@@ -1009,17 +1009,17 @@ async function initApp() {
       }
     } catch (_) {}
 
-    // Startup default: show the last played track in the player bar (display only, not playing)
-    restoreLastPlayedTrack();
+    // Startup default: restore saved per-zone queues and last reachable audio zone (display only, not playing)
+    restoreLastPlayedSession();
     // Kick off silent background online genre enrichment (iTunes -> MusicBrainz) for untagged albums
     scheduleBackgroundGenreEnrichment(3000);
     if (playerCoverImg && playerCoverImg.complete && playerCoverImg.naturalWidth > 0) {
       updateAlbumAccentFromCover(playerCoverImg.currentSrc || playerCoverImg.getAttribute('src') || '');
     }
-    console.log(`[Startup] last-played restore: queue=${state.queue.length} index=${state.currentTrackIndex} history=${getPlaybackHistory().length} tidalLoggedIn=${!!(window.tidalService && window.tidalService.isLoggedIn)}`);
+    console.log(`[Startup] last-played restore: zone=${state.activeAudioZone} queue=${state.queue.length} index=${state.currentTrackIndex} history=${getPlaybackHistory().length} tidalLoggedIn=${!!(window.tidalService && window.tidalService.isLoggedIn)}`);
 
-    // Set initial default volume
-    nativeAudio.volume = state.volume;
+    // Set initial default volume for System Output
+    nativeAudio.volume = (state.activeAudioZone === 'local' ? state.volume : getSavedZoneVolume('local', state.volume));
 
     // Initialize playback control button states
     updateShuffleUI();
@@ -1207,6 +1207,457 @@ function updateHistoryCountBadges() {
 //  - TIDAL logged in: the newest history entry that is restorable (TIDAL / KKBOX / local)
 //  - TIDAL not logged in: the newest entry that is a local library track
 // Display only - nothing plays until the user presses play (play then starts the track fresh).
+// =========================================================================
+// Startup Audio Zone & Queue Persistence (Restore Last Output + Tracklists)
+// =========================================================================
+const LAST_AUDIO_ZONE_STORAGE_KEY = 'rooplayer_last_audio_zone_v1';
+const SAVED_QUEUES_STORAGE_KEY = 'rooplayer_saved_queues_v1';
+const STARTUP_ZONE_RESTORE_TIMEOUT_MS = 12000;
+const MAX_PERSISTED_QUEUE_TRACKS = 400;
+
+let hasCompletedStartupRestore = false;
+let pendingStartupZoneRestore = null;
+let persistPlaybackStateTimer = null;
+
+function normalizeRepeatMode(mode) {
+  return (mode === 'all' || mode === 'one') ? mode : 'off';
+}
+
+function normalizeTrackPathKey(filePath) {
+  return String(filePath || '').replace(/\\/g, '/').toLowerCase();
+}
+
+function getDeviceProtocolKey(dev) {
+  if (!dev || dev === 'local' || dev.isLocal) return 'local';
+  if (dev.protocol) return String(dev.protocol).toLowerCase();
+  if (String(dev.id || '').startsWith('airplay:')) return 'airplay';
+  return 'dlna';
+}
+
+function getSavedLastAudioZone() {
+  try {
+    const raw = localStorage.getItem(LAST_AUDIO_ZONE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.zoneId) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveLastSelectedAudioZone(target) {
+  try {
+    const payload = (!target || target === 'local' || target.isLocal)
+      ? {
+          zoneId: 'local',
+          name: 'System Output',
+          ip: '',
+          protocol: 'local',
+          updatedAt: Date.now(),
+        }
+      : {
+          zoneId: String(target.id || ''),
+          name: String(target.name || ''),
+          ip: String(target.ip || ''),
+          protocol: getDeviceProtocolKey(target),
+          updatedAt: Date.now(),
+        };
+    if (!payload.zoneId) return;
+    localStorage.setItem(LAST_AUDIO_ZONE_STORAGE_KEY, JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function cancelPendingStartupZoneRestore() {
+  pendingStartupZoneRestore = null;
+}
+
+function findMatchingSavedDevice(devices, savedZone) {
+  if (!savedZone || !savedZone.zoneId || savedZone.zoneId === 'local') return null;
+  const list = Array.isArray(devices) ? devices : [];
+  const candidates = list.filter(d => (
+    d && !d.isLocal && isAudioRendererDevice(d) && !isAudioDeviceDisabled(d.id)
+  ));
+  if (candidates.length === 0) return null;
+
+  const byId = candidates.find(d => d.id === savedZone.zoneId);
+  if (byId) return byId;
+
+  const savedProto = String(savedZone.protocol || '').toLowerCase()
+    || (String(savedZone.zoneId).startsWith('airplay:') ? 'airplay' : 'dlna');
+
+  if (savedZone.name) {
+    const byName = candidates.filter(d => (
+      getDeviceProtocolKey(d) === savedProto && d.name === savedZone.name
+    ));
+    if (byName.length > 0) {
+      if (savedZone.ip) {
+        const exactIp = byName.find(d => d.ip === savedZone.ip);
+        if (exactIp) return exactIp;
+      }
+      return byName[0];
+    }
+  }
+
+  if (!savedZone.name && savedZone.ip) {
+    return candidates.find(d => (
+      getDeviceProtocolKey(d) === savedProto && d.ip === savedZone.ip
+    )) || null;
+  }
+
+  return null;
+}
+
+function serializeSavedTrack(t, omitDataCover = true) {
+  if (!t || typeof t !== 'object' || t.isDemo) return null;
+  const out = {};
+  const fields = [
+    'id', 'albumId', 'tidalId', 'tidalAlbumId', 'kkboxId',
+    'title', 'artist', 'albumArtist', 'album', 'genre', 'year',
+    'track', 'disc', 'duration', 'format', 'formatName',
+    'sampleRate', 'bitsPerSample', 'channels', 'bitrate',
+    'audioQuality', 'isrc', 'url', 'territory',
+    'isTidal', 'isKkbox'
+  ];
+  for (const key of fields) {
+    const val = t[key];
+    if (val !== undefined && val !== null && val !== '') {
+      out[key] = val;
+    }
+  }
+  // Streaming services use temporary local cache files; let playback re-check cache or fetch fresh URL
+  if (!t.isTidal && !t.isKkbox && t.filePath) {
+    out.filePath = t.filePath;
+  }
+  if (typeof t.cover === 'string' && t.cover) {
+    if (!omitDataCover || !t.cover.startsWith('data:') || t.cover.length <= 1024) {
+      out.cover = t.cover;
+    }
+  }
+  return (out.filePath || out.tidalId || out.kkboxId || out.id || out.title) ? out : null;
+}
+
+function serializeZoneQueueSlice(queue, currentIdx, repeatMode, isShuffle, maxTracks = MAX_PERSISTED_QUEUE_TRACKS) {
+  const srcQueue = Array.isArray(queue) ? queue : [];
+  let start = 0;
+  let end = srcQueue.length;
+  if (srcQueue.length > maxTracks) {
+    const safeIdx = (currentIdx >= 0 && currentIdx < srcQueue.length) ? currentIdx : 0;
+    const headKeep = Math.floor(maxTracks / 4);
+    start = Math.max(0, Math.min(srcQueue.length - maxTracks, safeIdx - headKeep));
+    end = start + maxTracks;
+  }
+
+  const serializedQueue = [];
+  let mappedIndex = -1;
+  for (let i = start; i < end; i++) {
+    const s = serializeSavedTrack(srcQueue[i]);
+    if (s) {
+      if (i === currentIdx) mappedIndex = serializedQueue.length;
+      serializedQueue.push(s);
+    }
+  }
+  if (mappedIndex === -1 && currentIdx >= 0 && serializedQueue.length > 0) {
+    mappedIndex = Math.max(0, Math.min(serializedQueue.length - 1, currentIdx - start));
+  }
+
+  return {
+    queue: serializedQueue,
+    currentTrackIndex: mappedIndex,
+    repeatMode: normalizeRepeatMode(repeatMode),
+    isShuffle: !!isShuffle,
+  };
+}
+
+function buildPersistedQueuesPayload(maxTracks = MAX_PERSISTED_QUEUE_TRACKS) {
+  const activeId = state.activeAudioZone || 'local';
+  const zonesOut = {};
+
+  zonesOut[activeId] = serializeZoneQueueSlice(
+    state.queue,
+    state.currentTrackIndex,
+    state.repeatMode,
+    state.isShuffle,
+    maxTracks
+  );
+
+  if (state.zones && typeof state.zones === 'object') {
+    for (const [zId, z] of Object.entries(state.zones)) {
+      if (!zId || zId === activeId || !z) continue;
+      const zQueue = Array.isArray(z.queue) ? z.queue : [];
+      if (zQueue.length === 0 && !z._explicitlySavedQueue) continue;
+      zonesOut[zId] = serializeZoneQueueSlice(
+        zQueue,
+        z.currentTrackIndex,
+        z.repeatMode,
+        !!(z.isShuffling || z.isShuffle),
+        maxTracks
+      );
+    }
+  }
+
+  return {
+    version: 1,
+    activeZoneId: activeId,
+    updatedAt: Date.now(),
+    zones: zonesOut,
+  };
+}
+
+function flushPersistPlaybackState() {
+  if (persistPlaybackStateTimer) {
+    clearTimeout(persistPlaybackStateTimer);
+    persistPlaybackStateTimer = null;
+  }
+  if (!hasCompletedStartupRestore) return;
+  try {
+    const payload = buildPersistedQueuesPayload(MAX_PERSISTED_QUEUE_TRACKS);
+    localStorage.setItem(SAVED_QUEUES_STORAGE_KEY, JSON.stringify(payload));
+  } catch (err) {
+    try {
+      const compact = buildPersistedQueuesPayload(100);
+      const activeOnly = {
+        version: 1,
+        activeZoneId: compact.activeZoneId,
+        updatedAt: compact.updatedAt,
+        zones: { [compact.activeZoneId]: compact.zones[compact.activeZoneId] },
+      };
+      localStorage.setItem(SAVED_QUEUES_STORAGE_KEY, JSON.stringify(activeOnly));
+    } catch (_) {}
+  }
+}
+
+function schedulePersistPlaybackState(delayMs = 150) {
+  if (!hasCompletedStartupRestore) return;
+  if (persistPlaybackStateTimer) clearTimeout(persistPlaybackStateTimer);
+  persistPlaybackStateTimer = setTimeout(() => {
+    persistPlaybackStateTimer = null;
+    flushPersistPlaybackState();
+  }, delayMs);
+}
+
+window.addEventListener('beforeunload', flushPersistPlaybackState);
+window.addEventListener('pagehide', flushPersistPlaybackState);
+
+function hydrateSavedTrack(item, tracksById, tracksByExactPath, tracksByNormPath) {
+  if (!item || typeof item !== 'object' || item.isDemo) return null;
+
+  if (!item.isTidal && !item.isKkbox) {
+    let libMatch = null;
+    if (item.id !== undefined && item.id !== null) {
+      libMatch = tracksById.get(String(item.id)) || null;
+    }
+    if (!libMatch && item.filePath) {
+      libMatch = tracksByExactPath.get(item.filePath)
+        || tracksByNormPath.get(normalizeTrackPathKey(item.filePath))
+        || null;
+    }
+    if (libMatch) {
+      return Object.assign({}, libMatch);
+    }
+    if (tracksById.size > 0 && !item.filePath) return null;
+  }
+
+  return Object.assign({}, item);
+}
+
+function maybeAutoRestoreLastAudioZone() {
+  if (!pendingStartupZoneRestore || !hasCompletedStartupRestore) return false;
+  if (Date.now() > pendingStartupZoneRestore.deadlineMs) {
+    pendingStartupZoneRestore = null;
+    return false;
+  }
+  if (state.isPlaying || (state.activeAudioZone && state.activeAudioZone !== 'local')) {
+    pendingStartupZoneRestore = null;
+    return false;
+  }
+
+  const matched = findMatchingSavedDevice(state.availableDevices, pendingStartupZoneRestore);
+  if (!matched) return false;
+
+  const savedRef = pendingStartupZoneRestore;
+  pendingStartupZoneRestore = null;
+
+  if (savedRef.zoneId && savedRef.zoneId !== matched.id && state.zones && state.zones[savedRef.zoneId]) {
+    const oldZone = state.zones[savedRef.zoneId];
+    const existingNew = state.zones[matched.id];
+    if (!existingNew || !Array.isArray(existingNew.queue) || existingNew.queue.length === 0) {
+      state.zones[matched.id] = Object.assign({}, oldZone, { device: matched });
+    }
+    delete state.zones[savedRef.zoneId];
+  }
+
+  const targetZ = ensureZoneState(matched.id, matched);
+  if (targetZ.queue && targetZ.queue.length > 0) {
+    const idx = (targetZ.currentTrackIndex >= 0 && targetZ.currentTrackIndex < targetZ.queue.length)
+      ? targetZ.currentTrackIndex
+      : 0;
+    targetZ.currentTrackIndex = idx;
+    targetZ.queue[idx] = Object.assign({}, targetZ.queue[idx], { _restoredSession: true });
+    targetZ.isPlaying = false;
+  }
+
+  switchAudioZone(matched, { isAutoRestore: true }).then(() => {
+    saveLastSelectedAudioZone(matched);
+    schedulePersistPlaybackState(100);
+    showToast(`📡 已自動恢復上次播放裝置：${matched.name}`);
+  }).catch(err => {
+    console.warn('[Startup] Auto-restore audio zone failed:', err);
+  });
+
+  return true;
+}
+
+function restoreLastPlayedSession() {
+  try {
+    if (pendingStartupZoneRestore) {
+      pendingStartupZoneRestore.deadlineMs = Math.max(pendingStartupZoneRestore.deadlineMs, Date.now() + 8000);
+    }
+    if (state.queue && state.queue.length > 0) {
+      hasCompletedStartupRestore = true;
+      maybeAutoRestoreLastAudioZone();
+      return;
+    }
+
+    const raw = localStorage.getItem(SAVED_QUEUES_STORAGE_KEY);
+    if (!raw) {
+      restoreLastPlayedTrack();
+      hasCompletedStartupRestore = true;
+      schedulePersistPlaybackState(200);
+      maybeAutoRestoreLastAudioZone();
+      return;
+    }
+
+    const savedData = JSON.parse(raw);
+    if (!savedData || typeof savedData !== 'object' || !savedData.zones || typeof savedData.zones !== 'object') {
+      restoreLastPlayedTrack();
+      hasCompletedStartupRestore = true;
+      schedulePersistPlaybackState(200);
+      maybeAutoRestoreLastAudioZone();
+      return;
+    }
+
+    const tracksById = new Map();
+    const tracksByExactPath = new Map();
+    const tracksByNormPath = new Map();
+    if (Array.isArray(state.tracks)) {
+      for (const t of state.tracks) {
+        if (!t) continue;
+        if (t.id !== undefined && t.id !== null) tracksById.set(String(t.id), t);
+        if (t.filePath) {
+          tracksByExactPath.set(t.filePath, t);
+          tracksByNormPath.set(normalizeTrackPathKey(t.filePath), t);
+        }
+      }
+    }
+
+    const hydratedZones = {};
+    let hadAnyRawTracks = false;
+
+    for (const [zId, zSaved] of Object.entries(savedData.zones)) {
+      if (!zId || !zSaved || typeof zSaved !== 'object') continue;
+      const rawQueue = Array.isArray(zSaved.queue) ? zSaved.queue : [];
+      if (rawQueue.length > 0) hadAnyRawTracks = true;
+      const savedIdx = (typeof zSaved.currentTrackIndex === 'number') ? zSaved.currentTrackIndex : -1;
+
+      const q = [];
+      let newIdx = -1;
+      for (let i = 0; i < rawQueue.length; i++) {
+        const h = hydrateSavedTrack(rawQueue[i], tracksById, tracksByExactPath, tracksByNormPath);
+        if (!h) continue;
+        if (i === savedIdx) newIdx = q.length;
+        q.push(h);
+      }
+      if (q.length > 0 && savedIdx >= 0 && (newIdx < 0 || newIdx >= q.length)) {
+        newIdx = Math.max(0, Math.min(q.length - 1, savedIdx));
+      }
+      if (newIdx >= 0 && q[newIdx]) {
+        q[newIdx] = Object.assign({}, q[newIdx], { _restoredSession: true });
+      }
+
+      const normRepeat = normalizeRepeatMode(zSaved.repeatMode);
+      const normShuffle = !!zSaved.isShuffle;
+      hydratedZones[zId] = {
+        queue: q,
+        currentTrackIndex: newIdx,
+        repeatMode: normRepeat,
+        isShuffle: normShuffle,
+      };
+
+      const z = ensureZoneState(zId);
+      z.queue = q.slice();
+      z.currentTrackIndex = newIdx;
+      z.isPlaying = false;
+      z.repeatMode = normRepeat;
+      z.isShuffling = normShuffle;
+      z.currentSec = 0;
+      z.dlnaPosEstSec = 0;
+      z._explicitlySavedQueue = true;
+    }
+
+    const localHydrated = hydratedZones['local'] || null;
+    const savedActiveId = (pendingStartupZoneRestore && pendingStartupZoneRestore.zoneId)
+      || savedData.activeZoneId
+      || 'local';
+    const remoteHydrated = (savedActiveId && savedActiveId !== 'local') ? hydratedZones[savedActiveId] : null;
+
+    let displayZone = null;
+    if (localHydrated && localHydrated.queue.length > 0) {
+      displayZone = localHydrated;
+    } else if (remoteHydrated && remoteHydrated.queue.length > 0) {
+      displayZone = {
+        queue: remoteHydrated.queue.map(t => Object.assign({}, t)),
+        currentTrackIndex: remoteHydrated.currentTrackIndex,
+        repeatMode: remoteHydrated.repeatMode,
+        isShuffle: remoteHydrated.isShuffle,
+      };
+    } else if (localHydrated) {
+      displayZone = localHydrated;
+    }
+
+    if (displayZone && displayZone.queue.length > 0) {
+      const displayIdx = (displayZone.currentTrackIndex >= 0 && displayZone.currentTrackIndex < displayZone.queue.length)
+        ? displayZone.currentTrackIndex
+        : 0;
+      state.repeatMode = displayZone.repeatMode;
+      state.isShuffle = !!displayZone.isShuffle;
+      state.isShuffling = state.isShuffle;
+      showRestoredTrack(displayZone.queue[displayIdx], displayZone.queue, displayIdx);
+      if (state.isShuffle) {
+        generateShuffleOrder(displayIdx);
+      }
+      const zLocal = ensureZoneState('local');
+      zLocal.queue = state.queue.slice();
+      zLocal.currentTrackIndex = state.currentTrackIndex;
+      zLocal.repeatMode = state.repeatMode;
+      zLocal.isShuffling = state.isShuffle;
+    } else if (!hadAnyRawTracks && savedData.zones && savedData.zones[savedActiveId]) {
+      const targetMeta = savedData.zones[savedActiveId];
+      state.queue = [];
+      state.currentTrackIndex = -1;
+      state.repeatMode = normalizeRepeatMode(targetMeta.repeatMode);
+      state.isShuffle = !!targetMeta.isShuffle;
+      state.isShuffling = state.isShuffle;
+      renderQueue();
+      syncPlayerBarForActiveZone();
+    } else {
+      restoreLastPlayedTrack();
+    }
+
+    updateShuffleUI();
+    updateRepeatUI();
+    renderAudioDevicesList();
+    hasCompletedStartupRestore = true;
+    schedulePersistPlaybackState(250);
+    maybeAutoRestoreLastAudioZone();
+  } catch (err) {
+    console.warn('[Startup] restoreLastPlayedSession error:', err);
+    restoreLastPlayedTrack();
+    hasCompletedStartupRestore = true;
+    maybeAutoRestoreLastAudioZone();
+  }
+}
+
 function restoreLastPlayedTrack() {
   try {
     if (state.queue && state.queue.length > 0) return; // a session is already active
@@ -11934,6 +12385,8 @@ function prefetchNextTidalTracks(count = 2) {
 async function playCurrentTrack() {
   if (state.currentTrackIndex < 0 || state.currentTrackIndex >= state.queue.length) return;
   const track = state.queue[state.currentTrackIndex];
+  cancelPendingStartupZoneRestore();
+  schedulePersistPlaybackState();
 
   // Record to recently played albums
   const foundAlbum = findAlbumForTrack(track);
@@ -16400,11 +16853,22 @@ function updatePlayPauseBtnUI() {
 }
 
 const NP_VIEW_MODE_STORAGE_KEY = 'rooplayer_np_view_mode';
+const NP_TRACKLIST_OPEN_STORAGE_KEY = 'rooplayer_np_tracklist_open';
+const NP_MAIN_VIEW_MODES = ['lyrics', 'cover', 'info'];
 const NP_VALID_VIEW_MODES = ['lyrics', 'cover', 'info', 'tracklist'];
+let npTracklistOpen = (() => {
+  try {
+    const savedOpen = localStorage.getItem(NP_TRACKLIST_OPEN_STORAGE_KEY);
+    if (savedOpen !== null) return savedOpen === '1';
+    return localStorage.getItem(NP_VIEW_MODE_STORAGE_KEY) === 'tracklist';
+  } catch (e) {
+    return false;
+  }
+})();
 let currentNpViewMode = (() => {
   try {
     const saved = localStorage.getItem(NP_VIEW_MODE_STORAGE_KEY);
-    return NP_VALID_VIEW_MODES.includes(saved) ? saved : 'lyrics';
+    return NP_MAIN_VIEW_MODES.includes(saved) ? saved : 'lyrics';
   } catch (e) {
     return 'lyrics';
   }
@@ -16420,19 +16884,30 @@ function getNowPlayingZoneLabel() {
   return 'System Output';
 }
 
-function setNowPlayingViewMode(mode) {
-  const safeMode = NP_VALID_VIEW_MODES.includes(mode) ? mode : 'lyrics';
-  currentNpViewMode = safeMode;
+function applyNowPlayingStageState() {
+  const mainMode = NP_MAIN_VIEW_MODES.includes(currentNpViewMode) ? currentNpViewMode : 'lyrics';
+  const showTracklist = !!npTracklistOpen && mainMode === 'lyrics';
+
   try {
-    localStorage.setItem(NP_VIEW_MODE_STORAGE_KEY, safeMode);
+    localStorage.setItem(NP_VIEW_MODE_STORAGE_KEY, mainMode);
+    localStorage.setItem(NP_TRACKLIST_OPEN_STORAGE_KEY, showTracklist ? '1' : '0');
   } catch (e) {}
+
+  const stageBody = document.querySelector('.np-roon-stage-body');
+  if (stageBody) {
+    stageBody.classList.toggle('has-tracklist', showTracklist);
+  }
 
   const toolbar = document.getElementById('npViewToolbar');
   if (toolbar) {
     toolbar.querySelectorAll('.np-roon-view-btn').forEach((btn) => {
-      const active = btn.dataset.npView === safeMode;
+      const view = btn.dataset.npView;
+      const active = view === 'tracklist' ? showTracklist : view === mainMode;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      if (view === 'tracklist') {
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
     });
   }
 
@@ -16443,25 +16918,42 @@ function setNowPlayingViewMode(mode) {
     tracklist: document.getElementById('npStageTracklist'),
   };
   Object.entries(stageMap).forEach(([key, el]) => {
-    if (el) el.classList.toggle('active', key === safeMode);
+    if (!el) return;
+    const isActive = key === 'tracklist' ? showTracklist : key === mainMode;
+    el.classList.toggle('active', isActive);
   });
 
   const fontControls = document.getElementById('npLyricsFontControls');
   if (fontControls) {
-    fontControls.style.display = safeMode === 'lyrics' ? 'inline-flex' : 'none';
+    fontControls.style.display = mainMode === 'lyrics' ? 'inline-flex' : 'none';
   }
 
-  if (safeMode === 'lyrics') {
+  if (mainMode === 'lyrics') {
     const activeLine = document.querySelector('#nowPlayingLyricsContainer .lyric-line.active');
     if (activeLine) {
       setTimeout(() => activeLine.scrollIntoView({ behavior: 'smooth', block: 'center' }), 40);
     }
-  } else if (safeMode === 'tracklist') {
+  }
+  if (showTracklist) {
     const activeRow = document.querySelector('#nowPlayingTracklistContainer .np-track-item.active');
     if (activeRow) {
       setTimeout(() => activeRow.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
     }
   }
+}
+
+function setNowPlayingViewMode(mode) {
+  if (mode === 'tracklist') {
+    npTracklistOpen = !npTracklistOpen;
+    if (npTracklistOpen) {
+      currentNpViewMode = 'lyrics';
+    }
+  } else {
+    const safeMode = NP_MAIN_VIEW_MODES.includes(mode) ? mode : 'lyrics';
+    currentNpViewMode = safeMode;
+    npTracklistOpen = false;
+  }
+  applyNowPlayingStageState();
 }
 
 function initNowPlayingViewSwitcher() {
@@ -16476,7 +16968,7 @@ function initNowPlayingViewSwitcher() {
       _npViewSwitcherBound = true;
     }
   }
-  setNowPlayingViewMode(currentNpViewMode);
+  applyNowPlayingStageState();
 }
 
 function renderNpInfoParagraphs(bioEl, text) {
@@ -16950,6 +17442,9 @@ function generateShuffleOrder(startQueueIndex = -1) {
 
 function setShuffleState(enable) {
   state.isShuffle = enable;
+  state.isShuffling = enable;
+  const activeZ = state.zones && state.zones[state.activeAudioZone || 'local'];
+  if (activeZ) activeZ.isShuffling = !!enable;
   if (state.isShuffle) {
     generateShuffleOrder(state.currentTrackIndex);
     showToast('🔀 隨機播放：已開啟');
@@ -16957,6 +17452,7 @@ function setShuffleState(enable) {
     showToast('🔀 隨機播放：已關閉 (依序播放)');
   }
   updateShuffleUI();
+  schedulePersistPlaybackState();
 }
 
 function updateShuffleUI() {
@@ -16975,7 +17471,10 @@ function cycleRepeatMode() {
     state.repeatMode = 'off';
     showToast('🔁 循環模式：已關閉 (播放至隊列結束即停止)');
   }
+  const activeZ = state.zones && state.zones[state.activeAudioZone || 'local'];
+  if (activeZ) activeZ.repeatMode = state.repeatMode;
   updateRepeatUI();
+  schedulePersistPlaybackState();
 }
 
 const REPEAT_ALL_SVG = `<svg class="ctrl-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`;
@@ -18170,6 +18669,7 @@ function renderQueue() {
     });
     queueList.appendChild(item);
   });
+  schedulePersistPlaybackState();
 }
 
 function updateQueueActiveItem() {
@@ -18177,6 +18677,7 @@ function updateQueueActiveItem() {
   items.forEach((el, idx) => {
     el.classList.toggle('current', idx === state.currentTrackIndex);
   });
+  schedulePersistPlaybackState();
   // 換曲＝升頻脈絡（源取樣率）變了：自訂濾波器編輯器開著時預覽圖要跟著重算
   try {
     const ed = document.getElementById('ufEditorPanel');
@@ -21029,6 +21530,12 @@ function setupPlayerControls() {
     state.currentTrackIndex = -1;
     state.shuffleOrder = [];
     state.shufflePointer = -1;
+    const activeZ = state.zones && state.zones[state.activeAudioZone || 'local'];
+    if (activeZ) {
+      activeZ.queue = [];
+      activeZ.currentTrackIndex = -1;
+      activeZ._explicitlySavedQueue = true;
+    }
     stopDemoSynth();
     stopVirtualProgress();
     exclusiveStopStream();
@@ -21500,6 +22007,16 @@ function initAudioZones() {
     });
   }
 
+  const savedLastZone = getSavedLastAudioZone();
+  if (savedLastZone && savedLastZone.zoneId && savedLastZone.zoneId !== 'local') {
+    pendingStartupZoneRestore = Object.assign({}, savedLastZone, {
+      deadlineMs: Date.now() + STARTUP_ZONE_RESTORE_TIMEOUT_MS,
+    });
+  }
+  if (typeof nativeAudio !== 'undefined' && nativeAudio) {
+    nativeAudio.addEventListener('play', cancelPendingStartupZoneRestore);
+  }
+
   // Render initial System Output row
   renderAudioDevicesList();
   updateBottomZoneIcon(state.activeAudioZone === 'local' ? 'local' : state.activeDlnaDevice);
@@ -21510,6 +22027,7 @@ function initAudioZones() {
       window.electronAPI.onDlnaDevicesChanged((list) => {
         state.availableDevices = (list || []).filter(isAudioRendererDevice);
         renderAudioDevicesList();
+        maybeAutoRestoreLastAudioZone();
       });
     }
 
@@ -21578,6 +22096,7 @@ function initAudioZones() {
         if (devices && devices.length > 0) {
           state.availableDevices = devices.filter(isAudioRendererDevice);
           renderAudioDevicesList();
+          maybeAutoRestoreLastAudioZone();
         }
       }).catch(err => console.warn('getDlnaDevices error:', err));
     }
@@ -21913,6 +22432,7 @@ async function stepZoneInlineTrack(zoneId, direction) {
     z.dlnaMaxProgressSec = 0;
   }
   renderAudioDevicesList();
+  schedulePersistPlaybackState();
 
   try {
     await resolveBackgroundTrackFilePath(track);
@@ -22697,7 +23217,7 @@ function ensureZoneState(zoneId, deviceObj = null) {
       volume: getSavedZoneVolume(zoneId, 1.0),
       lineOut: getSavedZoneLineOut(zoneId, false),
       lineOutRestoreVolume: getSavedZoneVolume(zoneId, 1.0),
-      repeatMode: 'none',
+      repeatMode: 'off',
       isShuffling: false,
       currentSec: 0,
       durationSec: 0,
@@ -22726,11 +23246,12 @@ function saveActiveZoneSnapshot() {
     ? lineOutRestoreVolume
     : getSavedZoneVolume(zId, state.volume);
   saveZoneLineOut(zId, z.lineOut);
-  z.repeatMode = state.repeatMode || 'none';
-  z.isShuffling = !!state.isShuffling;
+  z.repeatMode = normalizeRepeatMode(state.repeatMode);
+  z.isShuffling = !!(state.isShuffle || state.isShuffling);
   // Save per-zone independent rooDSP profile
   z.dsp = cloneDspConfig(state.dsp);
   saveZoneDspProfile(zId, z.dsp);
+  schedulePersistPlaybackState();
   if (zId === 'local') {
     const baseOff = isCurrentDsd ? currentDsdOffset : (isCurrentSox ? currentSoxOffset : 0);
     z.currentSec = baseOff + (nativeAudio && isFinite(nativeAudio.currentTime) ? nativeAudio.currentTime : 0);
@@ -22810,8 +23331,14 @@ function restoreZoneSnapshot(zoneId, deviceObj = null) {
     ? ((typeof z.lineOutRestoreVolume === 'number') ? z.lineOutRestoreVolume : getSavedZoneVolume(zoneId, 1.0))
     : null;
   if (typeof syncLineOutUI === 'function') syncLineOutUI(state.lineOut);
-  state.repeatMode = z.repeatMode || 'none';
-  state.isShuffling = !!z.isShuffling;
+  state.repeatMode = normalizeRepeatMode(z.repeatMode);
+  state.isShuffle = !!(z.isShuffling || z.isShuffle);
+  state.isShuffling = state.isShuffle;
+  if (state.isShuffle && Array.isArray(state.queue) && state.queue.length > 0) {
+    generateShuffleOrder(state.currentTrackIndex);
+  }
+  if (typeof updateShuffleUI === 'function') updateShuffleUI();
+  if (typeof updateRepeatUI === 'function') updateRepeatUI();
 
   // Restore per-zone independent rooDSP profile (matches UDN, device name, or IP)
   const zoneDsp = z.dsp || findSavedZoneDspProfile(zoneId, deviceObj);
@@ -22886,6 +23413,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
   z.dlnaHasStartedPlaying = false;
   z.dlnaMaxProgressSec = 0;
   renderAudioDevicesList();
+  schedulePersistPlaybackState();
 
   try {
     if (track.isTidal && (!track.filePath || !String(track.filePath).endsWith('.flac')) && window.electronAPI && window.electronAPI.tidalCacheTrack) {
@@ -22928,6 +23456,7 @@ async function advanceBackgroundLocalTrack() {
   z.currentSec = 0;
   z.durationSec = track.duration || 0;
   renderAudioDevicesList();
+  schedulePersistPlaybackState();
   try {
     if (track.filePath && window.electronAPI && window.electronAPI.getMediaUrl) {
       nativeAudio.src = window.electronAPI.getMediaUrl(track.filePath);
@@ -22940,7 +23469,13 @@ async function advanceBackgroundLocalTrack() {
   }
 }
 
-async function switchAudioZone(target) {
+async function switchAudioZone(target, options = {}) {
+  const isAutoRestore = !!(options && options.isAutoRestore);
+  if (!isAutoRestore) {
+    cancelPendingStartupZoneRestore();
+    saveLastSelectedAudioZone(target);
+    schedulePersistPlaybackState();
+  }
   const currentZoneName = document.getElementById('currentZoneName');
   const btnAudioOutput = document.getElementById('btnAudioOutput');
   const signalOutputIcon = document.getElementById('signalOutputIcon');
@@ -22970,7 +23505,10 @@ async function switchAudioZone(target) {
       restoreZoneSnapshot('local', null);
       stopDlnaVolumeSyncLoop();
       renderAudioDevicesList();
-      showToast('🔊 已切換控制區域：System Output（其他裝置保持獨立播放）');
+      schedulePersistPlaybackState();
+      if (!isAutoRestore) {
+        showToast('🔊 已切換控制區域：System Output（其他裝置保持獨立播放）');
+      }
     }
   } else {
     // DLNA target
@@ -22999,6 +23537,7 @@ async function switchAudioZone(target) {
         && prevIdx >= 0
         && prevIdx < prevQueue.length
         && !targetZoneState.isPlaying
+        && !(isAutoRestore && targetZoneState._explicitlySavedQueue)
         && (!targetZoneState.queue || targetZoneState.queue.length === 0 || targetZoneState.currentTrackIndex < 0)
       ) {
         targetZoneState.queue = prevQueue.map((t, i) => (i === prevIdx ? Object.assign({}, t, { _restoredSession: true }) : t));
@@ -23034,7 +23573,10 @@ async function switchAudioZone(target) {
         startDlnaVolumeSyncLoop(dev);
       }
       renderAudioDevicesList();
-      showToast(`📡 已切換控制區域：${dev.name}（其他裝置保持獨立播放）`);
+      schedulePersistPlaybackState();
+      if (!isAutoRestore) {
+        showToast(`📡 已切換控制區域：${dev.name}（其他裝置保持獨立播放）`);
+      }
     }
   }
 
@@ -23043,11 +23585,13 @@ async function switchAudioZone(target) {
   }
 
   // Close output popover after selection
-  if (typeof toggleRooOutputPopover === 'function') {
-    toggleRooOutputPopover(false);
+  if (!isAutoRestore) {
+    if (typeof toggleRooOutputPopover === 'function') {
+      toggleRooOutputPopover(false);
+    }
+    const modal = document.getElementById('audioDeviceModal');
+    if (modal) modal.style.display = 'none';
   }
-  const modal = document.getElementById('audioDeviceModal');
-  if (modal) modal.style.display = 'none';
 }
 
 // ----------------- DLNA 播放位置的連續推算 -----------------

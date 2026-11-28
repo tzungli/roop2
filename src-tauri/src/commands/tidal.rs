@@ -264,153 +264,46 @@ pub async fn tidal_focus_login_window(app: AppHandle) -> Result<bool, String> {
     }
 }
 
-#[tauri::command]
-pub async fn tidal_probe_auth(app: AppHandle) -> Result<serde_json::Value, String> {
-    if let Some(win) = app.get_webview_window("tidal-login") {
-        let _ = win.eval(r#"
-            (function() {
-                try {
-                    for (var i = 0; i < localStorage.length; i++) {
-                        var v = localStorage.getItem(localStorage.key(i));
-                        if (!v) continue;
-                        var m = v.match(/eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}/);
-                        if (m) {
-                            window.location.href = 'https://rooplayer.local/auth?token=' + encodeURIComponent(m[0]);
-                            return;
-                        }
-                    }
-                } catch(_) {}
-            })()
-        "#);
+fn tidal_webview_user_agent() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
     }
-    Ok(serde_json::json!({ "ok": true }))
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    }
 }
 
-#[tauri::command]
-pub async fn tidal_login_with_window(
-    app: AppHandle,
-    state: State<'_, TidalState>,
-) -> Result<serde_json::Value, String> {
-    // 1. Close any existing login window
-    if let Some(existing) = app.get_webview_window("tidal-login") {
-        let _ = existing.close();
+fn extract_rooplayer_token(url: &tauri::Url) -> Option<String> {
+    if url.host_str() != Some("rooplayer.local") {
+        return None;
     }
-
-    let (token_tx, mut token_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
-    let close_tx = Arc::new(Mutex::new(Some(close_tx)));
-
-    let login_url = tauri::Url::parse("https://listen.tidal.com/login")
-        .map_err(|e| format!("Failed to parse login URL: {}", e))?;
-
-    // In-page token capture script (Intercept headers, OAuth json responses, and storage)
-    let init_script = r#"
-        (function() {
-            var captured = false;
-            function sendToken(token) {
-                if (captured || !token) return;
-                token = String(token).trim();
-                if (token.length < 25) return;
-                if (!token.startsWith('eyJ') && token.indexOf('.') === -1) return;
-                captured = true;
-                try {
-                    window.location.href = 'https://rooplayer.local/auth?token=' + encodeURIComponent(token);
-                } catch(_) {}
-            }
-
-            // Hook fetch (both request headers and json responses)
-            var origFetch = window.fetch;
-            window.fetch = function() {
-                try {
-                    var req = arguments[0];
-                    if (req && req.headers) {
-                        var h0 = req.headers;
-                        var auth0 = (typeof Headers !== 'undefined' && h0 instanceof Headers)
-                            ? (h0.get('authorization') || h0.get('Authorization'))
-                            : (h0['Authorization'] || h0['authorization']);
-                        if (auth0 && String(auth0).toLowerCase().indexOf('bearer ') === 0) {
-                            sendToken(String(auth0).slice(7).trim());
-                        }
-                    }
-                    var opts = arguments[1];
-                    if (opts && opts.headers) {
-                        var h = opts.headers;
-                        var auth = null;
-                        if (typeof Headers !== 'undefined' && h instanceof Headers) {
-                            auth = h.get('authorization') || h.get('Authorization');
-                        } else if (typeof h === 'object') {
-                            auth = h['Authorization'] || h['authorization'];
-                        }
-                        if (auth && String(auth).toLowerCase().indexOf('bearer ') === 0) {
-                            sendToken(String(auth).slice(7).trim());
-                        }
-                    }
-                } catch(_) {}
-
-                var p = origFetch.apply(this, arguments);
-                if (p && typeof p.then === 'function') {
-                    p.then(function(res) {
-                        try {
-                            if (res && res.clone) {
-                                res.clone().json().then(function(data) {
-                                    if (data) {
-                                        if (data.access_token) sendToken(data.access_token);
-                                        else if (data.token) sendToken(data.token);
-                                        else if (data.session && data.session.token) sendToken(data.session.token);
-                                    }
-                                }).catch(function() {});
-                            }
-                        } catch(_) {}
-                    }).catch(function() {});
+    let query = url.query()?;
+    for param in query.split('&') {
+        let mut parts = param.splitn(2, '=');
+        if let (Some("token"), Some(v)) = (parts.next(), parts.next()) {
+            if let Ok(decoded) = urlencoding::decode(v) {
+                let tok = decoded.into_owned();
+                if !tok.is_empty() {
+                    return Some(tok);
                 }
-                return p;
-            };
-
-            // Hook XMLHttpRequest
-            if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
-                var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
-                XMLHttpRequest.prototype.setRequestHeader = function(header, value) {
-                    try {
-                        if (header && String(header).toLowerCase() === 'authorization' && value && String(value).toLowerCase().indexOf('bearer ') === 0) {
-                            sendToken(String(value).slice(7).trim());
-                        }
-                    } catch(_) {}
-                    return origSetHeader.apply(this, arguments);
-                };
             }
+        }
+    }
+    None
+}
 
-            // Periodic storage scan (every 400ms)
-            function scanStorage() {
-                if (captured) return;
-                try {
-                    var stores = [window.localStorage, window.sessionStorage];
-                    for (var sIdx = 0; sIdx < stores.length; sIdx++) {
-                        var s = stores[sIdx];
-                        if (!s) continue;
-                        for (var i = 0; i < s.length; i++) {
-                            var k = s.key(i);
-                            var v = s.getItem(k);
-                            if (!v) continue;
-                            var m = v.match(/eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}/);
-                            if (m) {
-                                sendToken(m[0]);
-                                return;
-                            }
-                        }
-                    }
-                } catch(_) {}
-            }
-
-            setInterval(scanStorage, 400);
-            if (document.readyState === 'complete' || document.readyState === 'interactive') {
-                scanStorage();
-            } else {
-                document.addEventListener('DOMContentLoaded', scanStorage);
-            }
-
-            // In-page floating sync banner
+fn build_tidal_token_hook_script(
+    redirect_path: &str,
+    old_token: Option<&str>,
+    include_banner: bool,
+) -> String {
+    let old_token_json = serde_json::to_string(old_token.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string());
+    let redirect_json = serde_json::to_string(redirect_path).unwrap_or_else(|_| "\"/auth\"".to_string());
+    let banner_block = if include_banner {
+        r#"
             setInterval(function() {
-                if (captured) return;
                 if (window.location && window.location.hostname && window.location.hostname.indexOf('tidal.com') !== -1 && window.location.pathname.indexOf('/login') === -1) {
                     if (!document.getElementById('rooplayer-sync-banner')) {
                         var banner = document.createElement('div');
@@ -419,6 +312,7 @@ pub async fn tidal_login_with_window(
                         banner.innerHTML = '<span>💎 已進入 TIDAL 首頁？點此立即同步授權至 rooPlayer</span>';
                         banner.onclick = function() {
                             banner.innerHTML = '<span>⏳ 正在同步授權...</span>';
+                            sentSet = {};
                             scanStorage();
                             try { fetch('https://api.tidal.com/v1/sessions').catch(function() {}); } catch(_) {}
                         };
@@ -426,153 +320,16 @@ pub async fn tidal_login_with_window(
                     }
                 }
             }, 1000);
-        })();
-    "#;
+        "#
+    } else {
+        ""
+    };
 
-    let token_tx_clone = token_tx.clone();
-    let win = WebviewWindowBuilder::new(&app, "tidal-login", WebviewUrl::External(login_url))
-        .title("TIDAL 官方帳號登入 — rooPlayer")
-        .inner_size(560.0, 780.0)
-        .center()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-        .initialization_script(init_script)
-        .on_navigation(move |url| {
-            if url.host_str() == Some("rooplayer.local") {
-                if let Some(query) = url.query() {
-                    for param in query.split('&') {
-                        let mut parts = param.splitn(2, '=');
-                        if let (Some(k), Some(v)) = (parts.next(), parts.next()) {
-                            if k == "token" {
-                                let decoded = urlencoding::decode(v).unwrap_or_default().to_string();
-                                let _ = token_tx_clone.send(decoded);
-                            }
-                        }
-                    }
-                }
-                return false;
-            }
-            true
-        })
-        .build()
-        .map_err(|e| format!("Failed to create TIDAL login window: {}", e))?;
-
-    let _ = win.show();
-    let _ = win.unminimize();
-    let _ = win.set_focus();
-
-    let close_tx_clone = close_tx.clone();
-    win.on_window_event(move |event| {
-        if let tauri::WindowEvent::Destroyed = event {
-            if let Ok(mut lock) = close_tx_clone.lock() {
-                if let Some(tx) = lock.take() {
-                    let _ = tx.send(());
-                }
-            }
-        }
-    });
-
-    // Wait for token OR user window close
-    tokio::select! {
-        Some(token) = token_rx.recv() => {
-            tracing::info!("TIDAL token received, verifying with sessions endpoint...");
-            let client = &state.http_client;
-            let sess_resp = client
-                .get("https://api.tidal.com/v1/sessions")
-                .header("Authorization", format!("Bearer {}", token))
-                .send()
-                .await;
-
-            let (user_id, session_id, country_code) = match sess_resp {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        (
-                            json.get("userId").and_then(|v| v.as_i64()).map(|id| id.to_string()).unwrap_or_default(),
-                            json.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                            json.get("countryCode").and_then(|v| v.as_str()).unwrap_or("TW").to_string(),
-                        )
-                    } else {
-                        (String::new(), String::new(), "TW".to_string())
-                    }
-                }
-                _ => (String::new(), String::new(), "TW".to_string()),
-            };
-
-            let now_iso = {
-                let dur = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                format!("{}Z", dur.as_secs())
-            };
-
-            let auth_data = serde_json::json!({
-                "accessToken": token,
-                "userId": user_id,
-                "sessionId": session_id,
-                "countryCode": country_code,
-                "channel": "",
-                "updatedAt": now_iso
-            });
-
-            *state.auth_data.write().unwrap() = Some(auth_data.clone());
-            if let Some(parent) = state.cache_file.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::write(
-                &state.cache_file,
-                serde_json::to_string_pretty(&auth_data).unwrap_or_default(),
-            );
-
-            // Close login window
-            if let Some(w) = app.get_webview_window("tidal-login") {
-                let _ = w.close();
-            }
-
-            Ok(serde_json::json!({
-                "success": true,
-                "auth": auth_data
-            }))
-        }
-        _ = close_rx => {
-            Ok(serde_json::json!({
-                "success": false,
-                "error": "使用者關閉了登入視窗"
-            }))
-        }
-    }
-}
-
-/// Silently refresh an expired TIDAL JWT access token in a hidden background WebView2 window
-/// using the persisted `listen.tidal.com` login cookies. Ignores the previous expired token
-/// and verifies any captured candidate against `/v1/sessions` before accepting it.
-#[tauri::command]
-pub async fn tidal_silent_refresh(
-    app: AppHandle,
-    state: State<'_, TidalState>,
-) -> Result<serde_json::Value, String> {
-    if let Some(existing) = app.get_webview_window("tidal-silent-refresh") {
-        let _ = existing.close();
-    }
-
-    let old_token = state
-        .auth_data
-        .read()
-        .unwrap()
-        .as_ref()
-        .and_then(|v| v.get("accessToken"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let (token_tx, mut token_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-
-    let refresh_url = tauri::Url::parse("https://listen.tidal.com/")
-        .map_err(|e| format!("Failed to parse TIDAL URL: {}", e))?;
-
-    let old_token_json = serde_json::to_string(&old_token).unwrap_or_else(|_| "\"\"".to_string());
-    let init_script = format!(
+    format!(
         r#"
         (function() {{
             var oldToken = {old_token_json};
+            var redirectPath = {redirect_json};
             var sentSet = {{}};
             function sendToken(token) {{
                 if (!token) return;
@@ -583,7 +340,7 @@ pub async fn tidal_silent_refresh(
                 if (sentSet[token]) return;
                 sentSet[token] = true;
                 try {{
-                    window.location.href = 'https://rooplayer.local/silent-auth?token=' + encodeURIComponent(token);
+                    window.location.href = 'https://rooplayer.local' + redirectPath + '?token=' + encodeURIComponent(token);
                 }} catch(_) {{}}
             }}
 
@@ -603,9 +360,12 @@ pub async fn tidal_silent_refresh(
                     var opts = arguments[1];
                     if (opts && opts.headers) {{
                         var h = opts.headers;
-                        var auth = (typeof Headers !== 'undefined' && h instanceof Headers)
-                            ? (h.get('authorization') || h.get('Authorization'))
-                            : (h['Authorization'] || h['authorization']);
+                        var auth = null;
+                        if (typeof Headers !== 'undefined' && h instanceof Headers) {{
+                            auth = h.get('authorization') || h.get('Authorization');
+                        }} else if (typeof h === 'object') {{
+                            auth = h['Authorization'] || h['authorization'];
+                        }}
                         if (auth && String(auth).toLowerCase().indexOf('bearer ') === 0) {{
                             sendToken(String(auth).slice(7).trim());
                         }}
@@ -664,30 +424,224 @@ pub async fn tidal_silent_refresh(
             }}
 
             setInterval(scanStorage, 350);
-            setTimeout(scanStorage, 200);
+            if (document.readyState === 'complete' || document.readyState === 'interactive') {{
+                scanStorage();
+            }} else {{
+                document.addEventListener('DOMContentLoaded', scanStorage);
+            }}
+            {banner_block}
         }})();
         "#
+    )
+}
+
+fn store_verified_tidal_auth(state: &TidalState, token: &str, json: &serde_json::Value) -> serde_json::Value {
+    let user_id = json.get("userId").and_then(|v| v.as_i64()).map(|id| id.to_string()).unwrap_or_default();
+    let session_id = json.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let country_code = json.get("countryCode").and_then(|v| v.as_str()).unwrap_or("TW").to_string();
+    let now_iso = format!(
+        "{}Z",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
     );
+    let auth_data = serde_json::json!({
+        "accessToken": token,
+        "userId": user_id,
+        "sessionId": session_id,
+        "countryCode": country_code,
+        "channel": "",
+        "updatedAt": now_iso
+    });
+    *state.auth_data.write().unwrap() = Some(auth_data.clone());
+    if let Some(parent) = state.cache_file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(
+        &state.cache_file,
+        serde_json::to_string_pretty(&auth_data).unwrap_or_default(),
+    );
+    auth_data
+}
+
+#[tauri::command]
+pub async fn tidal_probe_auth(app: AppHandle) -> Result<serde_json::Value, String> {
+    if let Some(win) = app.get_webview_window("tidal-login") {
+        let _ = win.eval(r#"
+            (function() {
+                try {
+                    var stores = [window.localStorage, window.sessionStorage];
+                    for (var sIdx = 0; sIdx < stores.length; sIdx++) {
+                        var s = stores[sIdx];
+                        if (!s) continue;
+                        for (var i = 0; i < s.length; i++) {
+                            var v = s.getItem(s.key(i));
+                            if (!v) continue;
+                            var m = v.match(/eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}/);
+                            if (m) {
+                                window.location.href = 'https://rooplayer.local/auth?token=' + encodeURIComponent(m[0]);
+                                return;
+                            }
+                        }
+                    }
+                } catch(_) {}
+            })()
+        "#);
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn tidal_login_with_window(
+    app: AppHandle,
+    state: State<'_, TidalState>,
+) -> Result<serde_json::Value, String> {
+    // 1. Close any existing login window
+    if let Some(existing) = app.get_webview_window("tidal-login") {
+        let _ = existing.close();
+    }
+
+    let (token_tx, mut token_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+    let close_tx = Arc::new(Mutex::new(Some(close_tx)));
+
+    let login_url = tauri::Url::parse("https://listen.tidal.com/login")
+        .map_err(|e| format!("Failed to parse login URL: {}", e))?;
+
+    let init_script = build_tidal_token_hook_script("/auth", None, true);
+
+    let token_tx_clone = token_tx.clone();
+    let win = WebviewWindowBuilder::new(&app, "tidal-login", WebviewUrl::External(login_url))
+        .title("TIDAL 官方帳號登入 — rooPlayer")
+        .inner_size(560.0, 780.0)
+        .center()
+        .user_agent(tidal_webview_user_agent())
+        .initialization_script(&init_script)
+        .on_navigation(move |url| {
+            if url.host_str() == Some("rooplayer.local") {
+                if let Some(tok) = extract_rooplayer_token(&url) {
+                    let _ = token_tx_clone.send(tok);
+                }
+                return false;
+            }
+            true
+        })
+        .build()
+        .map_err(|e| format!("Failed to create TIDAL login window: {}", e))?;
+
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_focus();
+
+    let close_tx_clone = close_tx.clone();
+    win.on_window_event(move |event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            if let Ok(mut lock) = close_tx_clone.lock() {
+                if let Some(tx) = lock.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+    });
+
+    tokio::pin!(close_rx);
+    let mut tested_tokens = std::collections::HashSet::<String>::new();
+
+    // Wait for a verified user session token OR user window close
+    loop {
+        tokio::select! {
+            maybe_token = token_rx.recv() => {
+                let Some(token) = maybe_token else {
+                    return Ok(serde_json::json!({
+                        "success": false,
+                        "error": "登入授權通道已結束"
+                    }));
+                };
+                if !tested_tokens.insert(token.clone()) {
+                    continue;
+                }
+                tracing::info!("TIDAL candidate token received, verifying with sessions endpoint...");
+                let sess_resp = state
+                    .http_client
+                    .get("https://api.tidal.com/v1/sessions")
+                    .header("Authorization", format!("Bearer {}", token))
+                    .send()
+                    .await;
+
+                match sess_resp {
+                    Ok(resp) if resp.status().is_success() => {
+                        let json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+                        let auth_data = store_verified_tidal_auth(&state, &token, &json);
+                        if let Some(w) = app.get_webview_window("tidal-login") {
+                            let _ = w.close();
+                        }
+                        return Ok(serde_json::json!({
+                            "success": true,
+                            "auth": auth_data
+                        }));
+                    }
+                    Ok(resp) => {
+                        tracing::warn!(
+                            "Ignoring unverified TIDAL token candidate (HTTP {}); waiting for authenticated session...",
+                            resp.status()
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to verify TIDAL token candidate: {}; keeping login window open", e);
+                    }
+                }
+            }
+            _ = &mut close_rx => {
+                return Ok(serde_json::json!({
+                    "success": false,
+                    "error": "使用者關閉了登入視窗"
+                }));
+            }
+        }
+    }
+}
+
+/// Silently refresh an expired TIDAL JWT access token in a hidden background WebView window
+/// using the persisted `listen.tidal.com` login cookies. Ignores the previous expired token
+/// and verifies any captured candidate against `/v1/sessions` before accepting it.
+#[tauri::command]
+pub async fn tidal_silent_refresh(
+    app: AppHandle,
+    state: State<'_, TidalState>,
+) -> Result<serde_json::Value, String> {
+    if let Some(existing) = app.get_webview_window("tidal-silent-refresh") {
+        let _ = existing.close();
+    }
+
+    let old_token = state
+        .auth_data
+        .read()
+        .unwrap()
+        .as_ref()
+        .and_then(|v| v.get("accessToken"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let (token_tx, mut token_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+    let refresh_url = tauri::Url::parse("https://listen.tidal.com/")
+        .map_err(|e| format!("Failed to parse TIDAL URL: {}", e))?;
+
+    let init_script = build_tidal_token_hook_script("/silent-auth", Some(&old_token), false);
 
     let token_tx_clone = token_tx.clone();
     let win_res = WebviewWindowBuilder::new(&app, "tidal-silent-refresh", WebviewUrl::External(refresh_url))
         .title("TIDAL Silent Refresh")
         .inner_size(400.0, 400.0)
         .visible(false)
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+        .user_agent(tidal_webview_user_agent())
         .initialization_script(&init_script)
         .on_navigation(move |url| {
             if url.host_str() == Some("rooplayer.local") {
-                if let Some(query) = url.query() {
-                    for param in query.split('&') {
-                        let mut parts = param.splitn(2, '=');
-                        if let (Some(k), Some(v)) = (parts.next(), parts.next()) {
-                            if k == "token" {
-                                let decoded = urlencoding::decode(v).unwrap_or_default().to_string();
-                                let _ = token_tx_clone.send(decoded);
-                            }
-                        }
-                    }
+                if let Some(tok) = extract_rooplayer_token(&url) {
+                    let _ = token_tx_clone.send(tok);
                 }
                 return false;
             }
@@ -723,32 +677,7 @@ pub async fn tidal_silent_refresh(
                     }
                     if resp.status().is_success() {
                         if let Ok(json) = resp.json::<serde_json::Value>().await {
-                            let user_id = json.get("userId").and_then(|v| v.as_i64()).map(|id| id.to_string()).unwrap_or_default();
-                            let session_id = json.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let country_code = json.get("countryCode").and_then(|v| v.as_str()).unwrap_or("TW").to_string();
-                            let now_iso = format!(
-                                "{}Z",
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_secs()
-                            );
-                            let auth_data = serde_json::json!({
-                                "accessToken": token,
-                                "userId": user_id,
-                                "sessionId": session_id,
-                                "countryCode": country_code,
-                                "channel": "",
-                                "updatedAt": now_iso
-                            });
-                            *state.auth_data.write().unwrap() = Some(auth_data.clone());
-                            if let Some(parent) = state.cache_file.parent() {
-                                let _ = fs::create_dir_all(parent);
-                            }
-                            let _ = fs::write(
-                                &state.cache_file,
-                                serde_json::to_string_pretty(&auth_data).unwrap_or_default(),
-                            );
+                            let auth_data = store_verified_tidal_auth(&state, &token, &json);
                             tracing::info!("TIDAL token silently refreshed successfully");
                             refreshed_auth = Some(auth_data);
                             break;
