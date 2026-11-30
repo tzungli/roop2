@@ -6335,45 +6335,18 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 /* ----------------- Artist Detail View ----------------- */
 .artist-detail-hero {
   position: relative;
-  border-radius: 4px;
-  overflow: hidden;
-  border: 1px solid var(--border-color);
+  border-radius: 0;
+  overflow: visible;
+  border: none;
   margin-bottom: 32px;
-  background-color: var(--bg-card);
-  min-height: 240px;
+  background: transparent;
+  box-shadow: none;
+  min-height: 0;
 }
 
-.artist-hero-backdrop {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-size: cover;
-  background-position: center 25%;
-  background-repeat: no-repeat;
-  filter: blur(16px) brightness(0.35);
-  transform: scale(1.15);
-  transition: opacity 0.5s ease-in-out;
-  z-index: 1;
-}
-
-[data-theme="light"] .artist-hero-backdrop {
-  filter: blur(16px) brightness(0.85);
-}
-
+.artist-hero-backdrop,
 .artist-hero-gradient {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: linear-gradient(90deg, rgba(14, 15, 19, 0.95) 0%, rgba(14, 15, 19, 0.75) 45%, rgba(14, 15, 19, 0.45) 100%);
-  z-index: 2;
-}
-
-[data-theme="light"] .artist-hero-gradient {
-  background: rgba(244, 245, 249, 0.94);
+  display: none;
 }
 
 .artist-hero-inner {
@@ -6382,7 +6355,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   display: flex;
   align-items: center;
   gap: 32px;
-  padding: 36px 40px;
+  padding: 8px 0;
 }
 
 .artist-detail-avatar-box {
@@ -11696,176 +11669,258 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 /* ==========================================================
-   Album Versions Comparison & Discography Integration
+   Album Versions Comparison (Roon-style Grouped List View)
    ========================================================== */
 .album-versions-section {
-  margin-top: 14px;
-  margin-bottom: 20px;
-  background: transparent !important;
-  border: none !important;
-  border-radius: 0 !important;
-  padding: 4px 0 !important;
-  backdrop-filter: none !important;
-  box-shadow: none !important;
+  margin-block: 4px 26px;
+  padding: 4px 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
 }
 
-.album-versions-header {
+.roon-versions-root {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-  padding-bottom: 0 !important;
-  border-bottom: none !important;
+  flex-direction: column;
+  gap: 28px;
 }
 
-.album-versions-title {
+.roon-versions-group {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.album-versions-heading {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-color, #f1f5f9);
-  letter-spacing: 0.15px;
-}
-
-[data-theme="light"] .album-versions-heading {
-  color: #1e2330;
-}
-
-.album-versions-sub {
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.8px;
-  color: #8b92a1;
-}
-
-.versions-count-badge {
-  background: rgba(255, 255, 255, 0.06);
-  color: #94a3b8;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 1px 8px;
-  border-radius: 10px;
-}
-
-[data-theme="light"] .versions-count-badge {
-  background: rgba(15, 23, 42, 0.05);
-  color: #64748b;
-  border-color: rgba(15, 23, 42, 0.09);
-}
-
-.album-versions-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 320px));
+  flex-direction: column;
   gap: 12px;
 }
 
-.album-version-card {
+.roon-versions-group-header {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 9px;
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-  position: relative;
-  overflow: hidden;
-  box-shadow: none;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
 }
 
-.album-version-card:hover {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.2);
-}
-
-.album-version-card.active {
-  border-color: rgba(124, 92, 255, 0.55);
-  background: rgba(124, 92, 255, 0.22);
-  box-shadow: none;
-}
-
-.album-version-card.active::before {
-  content: '使用中';
-  position: absolute;
-  top: 8px;
-  right: 12px;
-  font-size: 10px;
-  color: #c4b5fd;
-  font-weight: 500;
-  letter-spacing: 0.3px;
-}
-
-.version-source-icon {
-  width: 34px;
-  height: 34px;
-  display: flex;
+.roon-versions-group-icon {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.05);
-  color: #cbd5e1;
-  border-radius: 8px;
+  color: var(--text-main);
   flex-shrink: 0;
 }
 
-.album-version-card.active .version-source-icon {
-  background: rgba(124, 92, 255, 0.25);
-  color: #e9d5ff;
+.roon-versions-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
 }
 
-.version-card-meta {
-  flex: 1;
+.roon-versions-subgroup-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-sub);
+  margin-bottom: 4px;
+}
+
+.roon-versions-current-tag {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ef4444;
+  margin-bottom: 2px;
+}
+
+.roon-versions-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.roon-version-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(170px, auto);
+  align-items: center;
+  gap: 20px;
+  padding: 12px 14px;
+  margin-inline: -14px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.roon-version-row:not(:last-child) {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.roon-version-row:hover {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.roon-version-row:focus-visible {
+  outline: 2px solid var(--accent-purple);
+  outline-offset: -2px;
+}
+
+.roon-version-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
   min-width: 0;
 }
 
-.version-card-specs {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-color, #f1f5f9);
+.roon-version-cover {
+  width: 76px;
+  height: 76px;
+  border-radius: 3px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background-color: #181a24;
+  border: 1px solid var(--border-color);
+}
+
+.roon-version-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.roon-version-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-main);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.roon-version-artist {
+  font-size: 13px;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roon-version-meta-icons {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-right: 40px;
+  margin-top: 2px;
+  color: var(--text-sub);
 }
 
-.version-source-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.roon-version-source-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.85;
 }
 
-.version-format-pill {
-  font-size: 10px;
-  font-weight: 500;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #cbd5e1;
-  letter-spacing: 0.3px;
-  flex-shrink: 0;
+.roon-version-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  color: var(--accent-purple);
 }
 
-.album-version-card.active .version-format-pill {
-  background: rgba(124, 92, 255, 0.25);
-  border-color: rgba(124, 92, 255, 0.45);
-  color: #e9d5ff;
-}
-
-.version-card-sub {
-  font-size: 11px;
-  color: #8b92a1;
+.roon-version-spec-highlight {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
   margin-top: 4px;
+}
+
+.roon-version-storage {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.roon-version-storage-label {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 1px;
+}
+
+.roon-version-storage-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-sub);
+  word-break: break-word;
+}
+
+.roon-version-path-sep {
+  opacity: 0.55;
+}
+
+.roon-version-path-last {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.roon-version-tracks {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-main);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  padding-inline: 12px;
+  text-align: center;
+}
+
+.roon-version-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-width: 165px;
+}
+
+.roon-version-format-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  text-align: right;
+}
+
+.roon-version-format-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+.roon-version-subline {
+  font-size: 12px;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+@media (max-width: 780px) {
+  .roon-version-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .roon-version-tracks,
+  .roon-version-right {
+    justify-content: flex-start;
+    text-align: left;
+    padding-inline: 0;
+    padding-left: 92px;
+  }
+
+  .roon-version-format-col {
+    align-items: flex-start;
+    text-align: left;
+  }
 }
 
 /* TIDAL Library Toggle Button in Album Detail (unified lavender palette) */
@@ -12556,58 +12611,23 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 /* ==========================================================
-   TIDAL Light Theme Dynamic Adaptations
+   TIDAL & Album Versions Light Theme Dynamic Adaptations
    ========================================================== */
-[data-theme="light"] .album-version-card {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.11);
-  box-shadow: none;
+[data-theme="light"] .roon-versions-current-tag {
+  color: #dc2626;
 }
 
-[data-theme="light"] .album-version-card:hover {
-  background: #f8fafc;
-  border-color: rgba(15, 23, 42, 0.22);
-  box-shadow: none;
+[data-theme="light"] .roon-version-row:hover {
+  background-color: rgba(15, 23, 42, 0.04);
 }
 
-[data-theme="light"] .album-version-card.active {
-  border-color: #c4b5fd;
-  background: #e2e2fc;
-  box-shadow: none;
+[data-theme="light"] .roon-version-cover {
+  background-color: #e2e8f0;
+  border-color: rgba(15, 23, 42, 0.12);
 }
 
-[data-theme="light"] .album-version-card.active::before {
-  color: #4f3cc9;
-}
-
-[data-theme="light"] .version-source-icon {
-  background: rgba(15, 23, 42, 0.04);
-  color: #4b5563;
-}
-
-[data-theme="light"] .album-version-card.active .version-source-icon {
-  background: rgba(124, 92, 255, 0.14);
-  color: #4f3cc9;
-}
-
-[data-theme="light"] .version-card-specs {
-  color: #1e2330;
-}
-
-[data-theme="light"] .album-version-card.active .version-card-specs {
-  color: #312e81;
-}
-
-[data-theme="light"] .version-format-pill {
-  background: rgba(15, 23, 42, 0.05);
-  border-color: rgba(15, 23, 42, 0.1);
-  color: #4b5563;
-}
-
-[data-theme="light"] .album-version-card.active .version-format-pill {
-  background: rgba(124, 92, 255, 0.12);
-  border-color: rgba(124, 92, 255, 0.3);
-  color: #4f3cc9;
+[data-theme="light"] .roon-version-stars {
+  color: var(--accent-purple);
 }
 
 [data-theme="light"] #btnTidalLibraryToggle.in-library {

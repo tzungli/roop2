@@ -7705,6 +7705,7 @@ function renderArtistRecentAlbums(artistName) {
   const emptyHint = document.getElementById('artistNoRecentHint');
   const countBadge = document.getElementById('artistRecentAlbumsCount');
   container.innerHTML = '';
+  applyAlbumCoverSizeClass(container);
 
   let recent = [];
   try {
@@ -7734,6 +7735,7 @@ function renderArtistLocalAlbums(localAlbums) {
   const container = document.getElementById('artistLocalAlbumsGrid');
   const countBadge = document.getElementById('artistLocalAlbumsCount');
   container.innerHTML = '';
+  applyAlbumCoverSizeClass(container);
   countBadge.textContent = `${localAlbums.length} 張`;
 
   localAlbums.forEach(alb => {
@@ -7755,11 +7757,12 @@ async function fetchArtistMissingAlbums(artistName, localAlbums) {
   const seq = ++artistMissingAlbumsSeq;
   const isStale = () => seq !== artistMissingAlbumsSeq || state.currentArtistDetail !== artistName;
 
-  if (titleEl) titleEl.textContent = '線上專輯探索 (TIDAL 未收藏)';
+  if (titleEl) titleEl.textContent = '尚未收藏的專輯';
   if (tagsEl) tagsEl.innerHTML = '<span class="platform-tag tidal">TIDAL</span>';
   if (descEl) descEl.textContent = '顯示該藝術家在 TIDAL 上尚未列入收藏的專輯，可直接播放或點擊加入曲庫。';
 
   container.innerHTML = '';
+  applyAlbumCoverSizeClass(container);
 
   if (!artistName || isUnknownArtist(artistName)) {
     if (loadingEl) loadingEl.style.display = 'none';
@@ -10714,10 +10717,12 @@ function setupAlbumDetailTabs(initialTab = 'tracks') {
   const tablist = document.getElementById('albumDetailTablist');
   const tracksTab = document.getElementById('tabAlbumTracks');
   const introTab = document.getElementById('tabAlbumIntro');
+  const versionsTab = document.getElementById('tabAlbumVersions');
   const creditsTab = document.getElementById('tabAlbumCredits');
   const otherWorksTab = document.getElementById('tabAlbumOtherWorks');
   const tracksPanel = document.getElementById('panelAlbumTracks');
   const introPanel = document.getElementById('panelAlbumIntro');
+  const versionsPanel = document.getElementById('panelAlbumVersions');
   const creditsPanel = document.getElementById('panelAlbumCredits');
   const otherWorksPanel = document.getElementById('panelAlbumOtherWorks');
   if (!tablist || !introTab || !tracksTab || !creditsTab || !introPanel || !tracksPanel || !creditsPanel) return;
@@ -10725,6 +10730,9 @@ function setupAlbumDetailTabs(initialTab = 'tracks') {
   const entries = [
     { key: 'tracks', tab: tracksTab, panel: tracksPanel },
     { key: 'intro', tab: introTab, panel: introPanel },
+    ...(versionsTab && versionsPanel
+      ? [{ key: 'versions', tab: versionsTab, panel: versionsPanel }]
+      : []),
     { key: 'credits', tab: creditsTab, panel: creditsPanel },
     ...(otherWorksTab && otherWorksPanel
       ? [{ key: 'otherWorks', tab: otherWorksTab, panel: otherWorksPanel }]
@@ -10756,6 +10764,13 @@ function setupAlbumDetailTabs(initialTab = 'tracks') {
         } else {
           panel.removeAttribute('tabindex');
         }
+      } else if (key === 'versions') {
+        const versionsHasFocusables = Boolean(panel.querySelector('.roon-version-row, button'));
+        if (isActive && !versionsHasFocusables) {
+          panel.tabIndex = 0;
+        } else {
+          panel.removeAttribute('tabindex');
+        }
       }
 
       if (isActive && scrollTab) {
@@ -10767,6 +10782,10 @@ function setupAlbumDetailTabs(initialTab = 'tracks') {
         tab.focus();
       }
     });
+
+    if (resolvedKey === 'versions' && state.activeAlbumDetail && typeof onAlbumVersionsTabActivated === 'function') {
+      onAlbumVersionsTabActivated(state.activeAlbumDetail);
+    }
   };
 
   activate(initialTab, false, false);
@@ -12666,6 +12685,9 @@ async function addTidalAlbumToLibrary(tidalAlbumId, preloadedData = null) {
     if (state.currentView === 'artistDetail' && state.currentArtistDetail) {
       refreshArtistDetailLocalCollection(state.currentArtistDetail);
     }
+    if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof renderAlbumVersions === 'function') {
+      renderAlbumVersions(state.activeAlbumDetail);
+    }
 
     return true;
   } catch (err) {
@@ -12704,6 +12726,9 @@ async function removeTidalAlbumFromLibrary(tidalAlbumId) {
     });
     if (state.currentView === 'artistDetail' && state.currentArtistDetail) {
       refreshArtistDetailLocalCollection(state.currentArtistDetail);
+    }
+    if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof renderAlbumVersions === 'function') {
+      renderAlbumVersions(state.activeAlbumDetail);
     }
 
     return true;
@@ -12961,182 +12986,401 @@ function updateAlbumDetailLibraryButton(album) {
   }
 }
 
-async function renderAlbumVersions(album) {
-  const versionsSection = document.getElementById('albumVersionsSection');
-  const versionsGrid = document.getElementById('albumVersionsGrid');
-  const versionsCountBadge = document.getElementById('albumVersionsCountBadge');
-  if (!versionsSection || !versionsGrid) return;
+const _albumVersionsTidalCache = new Map();
+let _albumVersionsRenderSeq = 0;
 
-  versionsSection.style.display = 'none';
-  versionsGrid.innerHTML = '';
+const ROON_LIBRARY_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="5" x2="6" y2="19"/><line x1="11" y1="5" x2="11" y2="19"/><line x1="15" y1="5" x2="19" y2="19"/></svg>';
+const ROON_TIDAL_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="4,9.5 7,6.5 10,9.5 7,12.5"/><polygon points="10,9.5 13,6.5 16,9.5 13,12.5"/><polygon points="16,9.5 19,6.5 22,9.5 19,12.5"/><polygon points="10,15.5 13,12.5 16,15.5 13,18.5"/></svg>';
+const ROON_STAR_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
 
-  const norm = (s) => (s || '')
+function normalizeVersionAlbumKey(s) {
+  const folded = (window.RooCreditsMatcher && typeof window.RooCreditsMatcher.foldTraditionalToSimplified === 'function')
+    ? window.RooCreditsMatcher.foldTraditionalToSimplified(String(s || ''))
+    : String(s || '');
+  return folded
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^a-z0-9\u4e00-\u9fa5]/g, '').trim();
-  // 「其他版本」定義：同專輯名稱＋同藝術家，只有格式／解析度／平台不同。
-  // 同名但不同藝術家的專輯（翻唱、同名合輯）不是版本，一律排除。
-  const artistOf = (a) => {
-    let ar = a && (a.artist || a.albumArtist);
-    if (ar && typeof ar === 'object') ar = ar.name;
-    return norm(ar);
-  };
-  const currentTitleNorm = norm(album.title);
-  const currentArtistNorm = artistOf(album);
-  if (!currentTitleNorm || !currentArtistNorm) return;
+    .toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, '')
+    .replace(/[^a-z0-9\u4e00-\u9fa5]/g, '')
+    .trim();
+}
 
-  const versions = [];
-  const seenKeys = new Set();
-  const seenTidalIds = new Set();
-  const seenSpecs = new Set();
+function getVersionAlbumArtist(album) {
+  let ar = album && (album.artist || album.albumArtist);
+  if (ar && typeof ar === 'object') ar = ar.name;
+  return String(ar || '').trim();
+}
 
-  const getSemanticKey = (v) => {
-    const src = v.isTidal ? 'tidal' : 'local';
-    const specs = (v.specs || '').toLowerCase().replace(/\s+/g, '');
-    const trk = v.trackCount || 0;
-    return `${src}:::${specs}:::${trk}`;
-  };
+function extractVersionStorageSegments(album) {
+  if (!album || album.isTidal) return [];
+  const firstTrack = (Array.isArray(album.tracks) && album.tracks[0]) || {};
+  const rawPath = String(firstTrack.filePath || album.filePath || '').trim();
+  if (!rawPath) return [];
+  const isUnc = rawPath.startsWith('\\\\');
+  const segments = rawPath.split(/[\\/]+/).filter(Boolean);
+  if (segments.length === 0) return [];
+  const hasFileName = Boolean(firstTrack.filePath || /\.[a-z0-9]{2,5}$/i.test(segments[segments.length - 1]));
+  const dirs = (hasFileName && segments.length > 1) ? segments.slice(0, -1) : segments;
+  if (isUnc && dirs.length > 0) {
+    dirs[0] = `\\\\${dirs[0]}`;
+  }
+  return dirs;
+}
 
-  const currentFirstTrack = (album.tracks && album.tracks[0]) || {};
-  const currentFmt = getAudioFormatFromPath(currentFirstTrack.filePath || currentFirstTrack.fileName, album.formatName || 'PCM').toUpperCase();
-  const currentBitDepth = album.bitsPerSample || currentFirstTrack.bitsPerSample || 16;
-  const currentRate = album.sampleRate || currentFirstTrack.sampleRate || 44100;
-  const currentRateKhz = formatKhz(currentRate);
+function buildAlbumVersionDescriptor(album, { isCurrent = false, isInLibrary = false } = {}) {
+  const firstTrack = (Array.isArray(album.tracks) && album.tracks[0]) || {};
+  const isTidal = !!album.isTidal;
+  const tidalId = album.tidalId ? String(album.tidalId).replace(/^tidal_(?:album_)?/, '').trim() : '';
+  const trackCount = (Array.isArray(album.tracks) && album.tracks.length) || album.numberOfTracks || 0;
+  const fmt = getAudioFormatFromPath(firstTrack.filePath || firstTrack.fileName || album.filePath || '', album.formatName || (isTidal ? 'FLAC' : 'PCM')).toUpperCase();
+  const isDsd = !isTidal && (fmt === 'DSF' || fmt === 'DFF' || fmt === 'DSD');
 
-  const curVer = {
-    album: album,
-    isCurrent: true,
-    isTidal: !!album.isTidal,
-    sourceName: album.isTidal ? 'TIDAL 官方串流' : '本機檔案 (Local)',
-    format: currentFmt,
-    specs: album.isTidal
-      ? ((album.audioQuality === 'HI_RES_LOSSLESS' || album.bitsPerSample >= 24) ? 'Hi-Res 24-bit / 96kHz MAX' : 'Lossless 16-bit / 44.1kHz')
-      : `${currentFmt} ${currentBitDepth}-bit / ${currentRateKhz}`,
-    trackCount: (album.tracks && album.tracks.length) || album.numberOfTracks || 0,
-    year: album.year || ''
-  };
+  let bitDepth = album.bitsPerSample || firstTrack.bitsPerSample || 0;
+  let sampleRate = album.sampleRate || firstTrack.sampleRate || 0;
+  let shortSpec = '';
+  let formatText = '';
 
-  versions.push(curVer);
-  seenKeys.add(String(album.id));
-  if (album.tidalId) seenTidalIds.add(String(album.tidalId));
-  seenSpecs.add(getSemanticKey(curVer));
-
-  // 1. Scan other local or library albums
-  state.albums.forEach(alb => {
-    if (!alb) return;
-    if (String(alb.id) === String(album.id)) return;
-    if (seenKeys.has(String(alb.id))) return;
-    if (alb.tidalId && seenTidalIds.has(String(alb.tidalId))) return;
-
-    if (norm(alb.title) === currentTitleNorm && artistOf(alb) === currentArtistNorm) {
-      const tr0 = (alb.tracks && alb.tracks[0]) || {};
-      const f = getAudioFormatFromPath(tr0.filePath || tr0.fileName, alb.formatName || 'PCM').toUpperCase();
-      const b = alb.bitsPerSample || tr0.bitsPerSample || 16;
-      const r = formatKhz(alb.sampleRate || tr0.sampleRate || 44100);
-
-      const candVer = {
-        album: alb,
-        isCurrent: false,
-        isTidal: !!alb.isTidal,
-        sourceName: alb.isTidal ? 'TIDAL 官方串流' : '本機檔案 (Local)',
-        format: f,
-        specs: alb.isTidal
-          ? ((alb.audioQuality === 'HI_RES_LOSSLESS' || alb.bitsPerSample >= 24) ? 'Hi-Res 24-bit / 96kHz MAX' : 'Lossless 16-bit / 44.1kHz')
-          : `${f} ${b}-bit / ${r}`,
-        trackCount: (alb.tracks && alb.tracks.length) || alb.numberOfTracks || 0,
-        year: alb.year || ''
-      };
-
-      const semKey = getSemanticKey(candVer);
-      if (seenSpecs.has(semKey)) return;
-
-      seenKeys.add(String(alb.id));
-      if (alb.tidalId) seenTidalIds.add(String(alb.tidalId));
-      seenSpecs.add(semKey);
-      versions.push(candVer);
+  if (isTidal) {
+    const isHiRes = album.audioQuality === 'HI_RES_LOSSLESS' || album.audioQuality === 'HIRES' || bitDepth >= 24 || Boolean(album.mediaMetadata?.tags?.includes('HIRES_LOSSLESS'));
+    bitDepth = bitDepth || (isHiRes ? 24 : 16);
+    if (sampleRate > 0) {
+      const rateText = formatKhz(sampleRate);
+      shortSpec = `${bitDepth}bit-${rateText}`;
+      formatText = `FLAC ${rateText} ${bitDepth}bit`;
+    } else if (isHiRes) {
+      shortSpec = '24bit Hi-Res';
+      formatText = 'FLAC Hi-Res 24bit';
+    } else {
+      sampleRate = 44100;
+      shortSpec = '16bit-44.1kHz';
+      formatText = 'FLAC 44.1kHz 16bit';
     }
-  });
+  } else if (isDsd) {
+    bitDepth = 1;
+    sampleRate = sampleRate || 2822400;
+    const mhz = `${(sampleRate / 1000000).toFixed(1)}MHz`;
+    shortSpec = `DSD 1bit-${mhz}`;
+    formatText = `${fmt} ${mhz} 1bit`;
+  } else {
+    bitDepth = bitDepth || 16;
+    sampleRate = sampleRate || 44100;
+    const rateText = formatKhz(sampleRate);
+    shortSpec = `${bitDepth}bit-${rateText}`;
+    formatText = `${fmt} ${rateText} ${bitDepth}bit`;
+  }
 
-  // 2. Scan TIDAL online catalog versions (only for TIDAL albums to avoid HTTP 429 on local browsing)
-  if (album.isTidal && window.tidalService && window.tidalService.isLoggedIn) {
-    try {
-      const searchRes = await window.tidalService.searchAlbumVersions(album.title, album.artist);
-      (searchRes || []).forEach(ta => {
-        if (!ta) return;
-        const tidStr = String(ta.tidalId || ta.id || '');
-        if (tidStr && seenTidalIds.has(tidStr)) return;
+  return {
+    album,
+    isCurrent,
+    isTidal,
+    tidalId,
+    isInLibrary: isTidal ? (isInLibrary || (tidalId ? isTidalAlbumInLibrary(tidalId) : false)) : true,
+    title: album.title || '未知專輯',
+    artist: getVersionAlbumArtist(album) || '未知藝術家',
+    coverSrc: formatCoverSrc(album.cover) || '',
+    shortSpec,
+    formatText,
+    bitDepth,
+    sampleRate,
+    trackCount,
+    year: album.year || '',
+    label: album.label || '',
+    rating: typeof getAlbumRating === 'function' ? getAlbumRating(album) : 0,
+    pathSegments: extractVersionStorageSegments(album),
+  };
+}
 
-        if (norm(ta.title) === currentTitleNorm && artistOf(ta) === currentArtistNorm) {
-          const isHiRes = ta.audioQuality === 'HI_RES_LOSSLESS' || ta.audioQuality === 'HIRES' || (ta.mediaMetadata?.tags?.includes('HIRES_LOSSLESS'));
-          const candVer = {
-            album: ta,
-            isCurrent: false,
-            isTidal: true,
-            isOnlineOnly: !isTidalAlbumInLibrary(ta.tidalId),
-            sourceName: 'TIDAL 官方串流',
-            format: 'FLAC',
-            specs: isHiRes ? 'Hi-Res 24-bit / 96kHz MAX' : 'Lossless 16-bit / 44.1kHz',
-            trackCount: ta.numberOfTracks || 0,
-            year: ta.year || ''
-          };
+function compareAlbumVersionOrder(a, b) {
+  if (a.isTidal !== b.isTidal) return a.isTidal ? 1 : -1;
+  if (b.bitDepth !== a.bitDepth) return b.bitDepth - a.bitDepth;
+  if (b.sampleRate !== a.sampleRate) return b.sampleRate - a.sampleRate;
+  if (b.trackCount !== a.trackCount) return b.trackCount - a.trackCount;
+  return String(a.year || '').localeCompare(String(b.year || ''));
+}
 
-          const semKey = getSemanticKey(candVer);
-          if (seenSpecs.has(semKey)) return;
+function buildRoonVersionRow(ver) {
+  const row = document.createElement('div');
+  row.className = `roon-version-row${ver.isCurrent ? ' is-current' : ''}`;
+  row.setAttribute('role', 'button');
+  row.tabIndex = 0;
+  row.setAttribute('aria-label', `${ver.title} - ${ver.artist} (${ver.formatText})`);
 
-          if (tidStr) seenTidalIds.add(tidStr);
-          seenSpecs.add(semKey);
-          versions.push(candVer);
-        }
-      });
-    } catch (e) {
-      console.warn('Online version search warning:', e);
+  const defaultCover = createSvgCover(ver.title, ver.artist, '#27272a', '#09090b');
+  const coverSrc = ver.coverSrc || defaultCover;
+
+  const starsHtml = ver.rating > 0
+    ? `<span class="roon-version-stars" aria-label="評分 ${ver.rating} 星">${ROON_STAR_SVG.repeat(Math.min(5, ver.rating))}</span>`
+    : '';
+
+  let locationHtml = '';
+  if (ver.pathSegments.length > 0) {
+    const segHtml = ver.pathSegments.map((seg, idx) => {
+      const isLast = idx === ver.pathSegments.length - 1;
+      const cls = isLast ? 'roon-version-path-last' : '';
+      const sep = idx > 0 ? '<span class="roon-version-path-sep">&rsaquo;</span>' : '';
+      return `${sep}<span class="${cls}">${escapeXml(seg)}</span>`;
+    }).join('');
+    locationHtml = `
+      <div class="roon-version-storage">
+        <span class="roon-version-storage-label">儲存位置</span>
+        <div class="roon-version-storage-path">${segHtml}</div>
+      </div>
+    `;
+  } else if (ver.isTidal) {
+    const subParts = [ver.year, ver.label].filter(Boolean);
+    if (subParts.length > 0) {
+      locationHtml = `<div class="roon-version-storage">${escapeXml(subParts.join(' · '))}</div>`;
     }
   }
 
-  // 穩定排序：版本卡片位置不隨「目前選取」改變——本機在前、依位元深度與取樣率遞升，TIDAL 在後。
-  // 點選其他版本只更換 active 標記，不調換卡片位置（避免越點越亂）。
-  const specRank = (v) => {
-    const m = /(\d+)\s*-bit\s*\/\s*([\d.]+)\s*kHz/i.exec(v.specs || '');
-    const bits = m ? parseInt(m[1], 10) : 0;
-    const khz = m ? parseFloat(m[2]) : 0;
-    return (v.isTidal ? 1e12 : 0) + bits * 1000000 + khz;
-  };
-  versions.sort((a, b) => (specRank(a) - specRank(b)) || (a.trackCount - b.trackCount) || String(a.year || '').localeCompare(String(b.year || '')));
+  const libBtnHtml = ver.isTidal && ver.tidalId
+    ? `<button type="button" class="btn-tidal-lib-action ${ver.isInLibrary ? 'in-library' : ''}" data-tidal-id="${escapeXml(ver.tidalId)}" title="${ver.isInLibrary ? '已在曲庫（點擊從曲庫移除）' : '加入曲庫'}" aria-label="${ver.isInLibrary ? '已在曲庫' : '加入曲庫'}">${typeof getTidalLibBtnHtml === 'function' ? getTidalLibBtnHtml(ver.isInLibrary) : (ver.isInLibrary ? '✓' : '+')}</button>`
+    : '';
 
-  if (versions.length > 1) {
-    if (versionsCountBadge) versionsCountBadge.textContent = String(versions.length);
-    versionsSection.style.display = 'block';
-
-    const localSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
-    const tidalSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 21 12 12 21 3 12 12 3"/><line x1="7.5" y1="7.5" x2="16.5" y2="16.5" opacity="0.5"/></svg>`;
-
-    versions.forEach(ver => {
-      const card = document.createElement('div');
-      card.className = `album-version-card ${ver.isCurrent ? 'active' : ''}`;
-      const iconSvg = ver.isTidal ? tidalSvg : localSvg;
-      const formatLabel = ver.isTidal
-        ? (ver.specs.includes('24-bit') ? 'TIDAL MAX' : 'TIDAL FLAC')
-        : ver.format;
-
-      card.innerHTML = `
-        <div class="version-source-icon">${iconSvg}</div>
-        <div class="version-card-meta">
-          <div class="version-card-specs">
-            <span class="version-source-name">${escapeXml(ver.sourceName)}</span>
-            <span class="version-format-pill">${escapeXml(formatLabel)}</span>
-          </div>
-          <div class="version-card-sub">${escapeXml(ver.specs)} · ${ver.trackCount} 首${ver.year ? ' · ' + ver.year : ''}</div>
+  row.innerHTML = `
+    <div class="roon-version-main">
+      <img class="roon-version-cover" src="${coverSrc}" alt="${escapeXml(ver.title)}" loading="lazy">
+      <div class="roon-version-info">
+        <div class="roon-version-title">${escapeXml(ver.title)}</div>
+        <div class="roon-version-artist">${escapeXml(ver.artist)}</div>
+        <div class="roon-version-meta-icons">
+          <span class="roon-version-source-icon" title="${ver.isTidal ? 'TIDAL' : '本機音樂庫'}">${ver.isTidal ? ROON_TIDAL_ICON_SVG : ROON_LIBRARY_ICON_SVG}</span>
+          ${starsHtml}
         </div>
-      `;
+        <div class="roon-version-spec-highlight">${escapeXml(ver.shortSpec)}</div>
+        ${locationHtml}
+      </div>
+    </div>
+    <div class="roon-version-tracks">${ver.trackCount} 首曲目</div>
+    <div class="roon-version-right">
+      <div class="roon-version-format-col">
+        <div class="roon-version-format-text">${ver.isTidal ? ROON_TIDAL_ICON_SVG : ''}<span>${escapeXml(ver.formatText)}</span></div>
+      </div>
+      ${libBtnHtml}
+    </div>
+  `;
 
-      card.onclick = () => {
-        if (!ver.isCurrent) {
-          openAlbumDetail(ver.album);
-          showToast(`已切換至版本: ${ver.sourceName} (${ver.specs})`);
-        }
-      };
+  const img = row.querySelector('.roon-version-cover');
+  if (img && coverSrc !== defaultCover) {
+    img.addEventListener('error', () => {
+      img.src = defaultCover;
+    }, { once: true });
+  }
 
-      versionsGrid.appendChild(card);
+  const libBtn = row.querySelector('.btn-tidal-lib-action');
+  if (libBtn && ver.tidalId) {
+    libBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (isTidalAlbumInLibrary(ver.tidalId)) {
+        await removeTidalAlbumFromLibrary(ver.tidalId);
+      } else {
+        await addTidalAlbumToLibrary(ver.tidalId, ver.album);
+      }
     });
+  }
+
+  const activateVersion = () => {
+    if (ver.isCurrent) return;
+    openAlbumDetail(ver.album);
+    const label = ver.isTidal ? 'TIDAL 官方串流' : '本機檔案 (Local)';
+    showToast(`已切換至版本: ${label} (${ver.formatText})`);
+  };
+
+  row.addEventListener('click', (e) => {
+    if (e.target.closest('.btn-tidal-lib-action')) return;
+    activateVersion();
+  });
+  row.addEventListener('keydown', (e) => {
+    if (e.target !== row) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      activateVersion();
+    }
+  });
+
+  return row;
+}
+
+function buildRoonVersionSubgroup(label, items, showCurrentTag = false) {
+  const subgroup = document.createElement('div');
+  subgroup.className = 'roon-versions-subgroup';
+  if (label) {
+    const labelEl = document.createElement('div');
+    labelEl.className = 'roon-versions-subgroup-label';
+    labelEl.textContent = label;
+    subgroup.appendChild(labelEl);
+  }
+  if (showCurrentTag) {
+    const curTag = document.createElement('div');
+    curTag.className = 'roon-versions-current-tag';
+    curTag.textContent = '目前正在檢視';
+    subgroup.appendChild(curTag);
+  }
+  const list = document.createElement('div');
+  list.className = 'roon-versions-list';
+  items.forEach(item => list.appendChild(buildRoonVersionRow(item)));
+  subgroup.appendChild(list);
+  return subgroup;
+}
+
+function renderAlbumVersionsDOM(currentAlbum, tidalOnlineAlbums = [], { loadingTidal = false } = {}) {
+  const root = document.getElementById('albumVersionsListRoot');
+  if (!root || !currentAlbum) return;
+
+  const titleNorm = normalizeVersionAlbumKey(currentAlbum.title);
+  const artistNorm = normalizeVersionAlbumKey(getVersionAlbumArtist(currentAlbum));
+  const currentIdStr = String(currentAlbum.id || '');
+  const currentTidStr = currentAlbum.tidalId ? String(currentAlbum.tidalId).replace(/^tidal_(?:album_)?/, '').trim() : '';
+
+  const isCurrentInLib = !currentAlbum.isTidal
+    || (currentTidStr ? isTidalAlbumInLibrary(currentTidStr) : false)
+    || (state.albums || []).some(a => a && String(a.id) === currentIdStr);
+
+  const currentVer = buildAlbumVersionDescriptor(currentAlbum, { isCurrent: true, isInLibrary: isCurrentInLib });
+
+  const otherLibAlbums = [];
+  const seenLibIds = new Set(currentIdStr ? [currentIdStr] : []);
+  const seenLibTidalIds = new Set(currentTidStr ? [currentTidStr] : []);
+
+  if (titleNorm && artistNorm) {
+    (state.albums || []).forEach(alb => {
+      if (!alb) return;
+      const albId = String(alb.id || '');
+      const albTid = alb.tidalId ? String(alb.tidalId).replace(/^tidal_(?:album_)?/, '').trim() : '';
+      if (albId && seenLibIds.has(albId)) return;
+      if (albTid && seenLibTidalIds.has(albTid)) return;
+      if (normalizeVersionAlbumKey(alb.title) === titleNorm && normalizeVersionAlbumKey(getVersionAlbumArtist(alb)) === artistNorm) {
+        if (albId) seenLibIds.add(albId);
+        if (albTid) seenLibTidalIds.add(albTid);
+        otherLibAlbums.push(buildAlbumVersionDescriptor(alb, { isCurrent: false, isInLibrary: true }));
+      }
+    });
+  }
+  otherLibAlbums.sort(compareAlbumVersionOrder);
+
+  const frag = document.createDocumentFragment();
+
+  // Group 1: 音樂資料庫中的版本
+  const libTotalCount = (isCurrentInLib ? 1 : 0) + otherLibAlbums.length;
+  if (libTotalCount > 0) {
+    const libGroup = document.createElement('section');
+    libGroup.className = 'roon-versions-group';
+
+    const header = document.createElement('div');
+    header.className = 'roon-versions-group-header';
+    header.innerHTML = `<span class="roon-versions-group-icon">${ROON_LIBRARY_ICON_SVG}</span><span>${libTotalCount} 個音樂資料庫中的版本</span>`;
+    libGroup.appendChild(header);
+
+    if (isCurrentInLib) {
+      libGroup.appendChild(buildRoonVersionSubgroup('在此團體中', [currentVer], true));
+    }
+    if (otherLibAlbums.length > 0) {
+      libGroup.appendChild(buildRoonVersionSubgroup('同時也在你的音樂資料庫內', otherLibAlbums, false));
+    }
+
+    frag.appendChild(libGroup);
+  }
+
+  // Group 2: TIDAL 中的版本
+  const tidalDescs = [];
+  const seenGroup2TidalIds = new Set();
+
+  if (!isCurrentInLib && currentAlbum.isTidal) {
+    if (currentTidStr) seenGroup2TidalIds.add(currentTidStr);
+  } else if (currentAlbum.isTidal && currentTidStr) {
+    seenGroup2TidalIds.add(currentTidStr);
+  }
+
+  (tidalOnlineAlbums || []).forEach(ta => {
+    if (!ta) return;
+    const tidStr = String(ta.tidalId || ta.id || '').replace(/^tidal_(?:album_)?/, '').trim();
+    if (!tidStr || seenGroup2TidalIds.has(tidStr)) return;
+    seenGroup2TidalIds.add(tidStr);
+    // Prefer full library album object if already collected so tracks/cover are enriched
+    const libMatch = (state.albums || []).find(a => a && a.isTidal && String(a.tidalId || '').replace(/^tidal_(?:album_)?/, '') === tidStr);
+    tidalDescs.push(buildAlbumVersionDescriptor(libMatch || ta, {
+      isCurrent: false,
+      isInLibrary: Boolean(libMatch) || isTidalAlbumInLibrary(tidStr),
+    }));
+  });
+  tidalDescs.sort(compareAlbumVersionOrder);
+
+  const showTidalSection = loadingTidal || tidalDescs.length > 0 || (!isCurrentInLib && currentAlbum.isTidal);
+  if (showTidalSection) {
+    const tidalGroup = document.createElement('section');
+    tidalGroup.className = 'roon-versions-group';
+
+    const tidalTotalCount = ((!isCurrentInLib && currentAlbum.isTidal) ? 1 : 0) + tidalDescs.length;
+    const header = document.createElement('div');
+    header.className = 'roon-versions-group-header';
+
+    if (loadingTidal && tidalTotalCount === 0) {
+      header.innerHTML = `<span class="roon-versions-group-icon">${ROON_TIDAL_ICON_SVG}</span><span><span class="spinner" style="margin-right:8px;vertical-align:middle;"></span>正在搜尋 TIDAL 中的版本...</span>`;
+      tidalGroup.appendChild(header);
+    } else if (tidalTotalCount > 0) {
+      header.innerHTML = `<span class="roon-versions-group-icon">${ROON_TIDAL_ICON_SVG}</span><span>${tidalTotalCount} 個 TIDAL 中的版本</span>`;
+      tidalGroup.appendChild(header);
+
+      if (!isCurrentInLib && currentAlbum.isTidal) {
+        tidalGroup.appendChild(buildRoonVersionSubgroup('', [currentVer], true));
+      }
+      if (tidalDescs.length > 0) {
+        const listWrap = document.createElement('div');
+        listWrap.className = 'roon-versions-list';
+        tidalDescs.forEach(item => listWrap.appendChild(buildRoonVersionRow(item)));
+        tidalGroup.appendChild(listWrap);
+      }
+    }
+
+    if (tidalGroup.children.length > 0) {
+      frag.appendChild(tidalGroup);
+    }
+  }
+
+  root.innerHTML = '';
+  root.appendChild(frag);
+}
+
+function onAlbumVersionsTabActivated(album) {
+  if (!album) return;
+  renderAlbumVersions(album, { forceOnline: true });
+}
+
+async function renderAlbumVersions(album, { forceOnline = false } = {}) {
+  const root = document.getElementById('albumVersionsListRoot');
+  if (!root || !album) return;
+
+  const titleNorm = normalizeVersionAlbumKey(album.title);
+  const artistNorm = normalizeVersionAlbumKey(getVersionAlbumArtist(album));
+  if (!titleNorm || !artistNorm) {
+    renderAlbumVersionsDOM(album, []);
+    return;
+  }
+
+  const cacheKey = `${artistNorm}:::${titleNorm}`;
+  const cachedOnline = _albumVersionsTidalCache.get(cacheKey);
+  const canQueryTidal = Boolean(window.tidalService && window.tidalService.isLoggedIn);
+  const shouldFetchOnline = canQueryTidal && !cachedOnline && (forceOnline || album.isTidal);
+
+  renderAlbumVersionsDOM(album, cachedOnline || [], { loadingTidal: shouldFetchOnline });
+  if (!shouldFetchOnline) return;
+
+  const seq = ++_albumVersionsRenderSeq;
+  try {
+    const searchRes = await window.tidalService.searchAlbumVersions(album.title, getVersionAlbumArtist(album));
+    const matched = (searchRes || []).filter(ta =>
+      ta
+      && normalizeVersionAlbumKey(ta.title) === titleNorm
+      && normalizeVersionAlbumKey(getVersionAlbumArtist(ta)) === artistNorm
+    );
+    _albumVersionsTidalCache.set(cacheKey, matched);
+    if (seq !== _albumVersionsRenderSeq || state.activeAlbumDetail !== album) return;
+    renderAlbumVersionsDOM(album, matched, { loadingTidal: false });
+  } catch (e) {
+    console.warn('Online version search warning:', e);
+    if (seq === _albumVersionsRenderSeq && state.activeAlbumDetail === album) {
+      renderAlbumVersionsDOM(album, [], { loadingTidal: false });
+    }
   }
 }
 
@@ -13248,6 +13492,7 @@ function openAlbumDetail(album) {
         renderDetailTracklist(album);
         renderAlbumMetadata(album);
         try { loadAndRenderAlbumCredits(album); } catch (_) {}
+        try { renderAlbumVersions(album); } catch (_) {}
       }
     }).catch(err => {
       console.warn('Failed to fetch TIDAL album tracks:', err);
@@ -21282,6 +21527,13 @@ function openStreamingPlatform(platformId, query, customUrl = null) {
 }
 
 // ----------------- Album Cover Size Switcher (Grid & Detail) -----------------
+function applyAlbumCoverSizeClass(grid, size = state.albumCoverSize || 'small') {
+  if (!grid) return;
+  const normalizedSize = (size === 'medium' || size === 'large') ? size : 'small';
+  grid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+  grid.classList.add(`cover-size-${normalizedSize}`);
+}
+
 function applyAlbumCoverSize(size) {
   state.albumCoverSize = size;
   try {
@@ -21292,20 +21544,19 @@ function applyAlbumCoverSize(size) {
     btn.classList.toggle('active', btn.getAttribute('data-cover-size') === size);
   });
 
-  const grids = [
-    document.getElementById('allAlbumsGrid'),
-    document.getElementById('searchLocalAlbumsGrid'),
-    document.getElementById('favAlbumsGrid'),
-    document.getElementById('dailyRecommendGrid'),
-    document.getElementById('recentAlbumsGrid'),
-    document.getElementById('overviewGrid')
+  const gridIds = [
+    'allAlbumsGrid',
+    'searchLocalAlbumsGrid',
+    'favAlbumsGrid',
+    'dailyRecommendGrid',
+    'recentAlbumsGrid',
+    'overviewGrid',
+    'artistRecentAlbumsGrid',
+    'artistLocalAlbumsGrid',
+    'artistMissingAlbumsGrid'
   ];
 
-  grids.forEach(grid => {
-    if (!grid) return;
-    grid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
-    grid.classList.add(`cover-size-${size}`);
-  });
+  gridIds.forEach(id => applyAlbumCoverSizeClass(document.getElementById(id), size));
 }
 
 function applyDetailCoverSize(size) {

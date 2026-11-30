@@ -4,6 +4,57 @@
 
   const HARDWARE_PROFILES = [
     {
+      id: 'eversolo_t10',
+      brand: 'Eversolo',
+      label: 'Eversolo T10',
+      models: 'T10 (Reference Streaming Transport)',
+      match: /(?:\beversolo[\s_-]*t-?10\b|(?=.*\beversolo\b)(?=.*\bt-?10\b))/i,
+      svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2.5" y="7.2" width="39" height="16.8" rx="1.4" fill="currentColor" fill-opacity="0.04"/>
+        <line x1="3.9" y1="8.6" x2="3.9" y2="19.2" stroke-width="0.8" opacity="0.5"/>
+        <line x1="5.2" y1="8.6" x2="5.2" y2="19.2" stroke-width="0.8" opacity="0.5"/>
+        <line x1="38.8" y1="8.6" x2="38.8" y2="22.6" stroke-width="0.8" opacity="0.5"/>
+        <line x1="40.1" y1="8.6" x2="40.1" y2="22.6" stroke-width="0.8" opacity="0.5"/>
+        <circle cx="4.6" cy="21.7" r="0.95" stroke-width="0.9" opacity="0.85"/>
+        <rect x="7" y="8.8" width="30" height="13.6" rx="0.9" fill="currentColor" fill-opacity="0.07"/>
+        <rect x="9" y="10.4" width="11.5" height="8.2" rx="0.65" stroke-width="0.8" opacity="0.72"/>
+        <rect x="23.5" y="10.4" width="11.5" height="8.2" rx="0.65" stroke-width="0.8" opacity="0.72"/>
+        <path d="M 10.9 16.8 A 4.4 4.4 0 0 1 18.6 16.8" stroke-width="0.8" opacity="0.68"/>
+        <line x1="14.7" y1="17.5" x2="16.6" y2="13.1" stroke-width="0.9"/>
+        <path d="M 25.4 16.8 A 4.4 4.4 0 0 1 33.1 16.8" stroke-width="0.8" opacity="0.68"/>
+        <line x1="29.2" y1="17.5" x2="31.1" y2="13.1" stroke-width="0.9"/>
+        <line x1="9" y1="20.4" x2="35" y2="20.4" stroke-width="0.8" opacity="0.45"/>
+        <line x1="9" y1="20.4" x2="23.5" y2="20.4" stroke-width="1" opacity="0.85"/>
+        <rect x="5.8" y="24" width="3.6" height="1.7" rx="0.4" fill="currentColor" fill-opacity="0.16" stroke-width="1"/>
+        <rect x="34.6" y="24" width="3.6" height="1.7" rx="0.4" fill="currentColor" fill-opacity="0.16" stroke-width="1"/>
+      </svg>`
+    },
+    {
+      id: 'eversolo_t8',
+      brand: 'Eversolo',
+      label: 'Eversolo T8',
+      models: 'T8 (Streaming Transport)',
+      match: /(?:\beversolo[\s_-]*t-?8\b|(?=.*\beversolo\b)(?=.*\bt-?8\b))/i,
+      svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4.5" y="7.8" width="35" height="16.2" rx="1.6" fill="currentColor" fill-opacity="0.04"/>
+        <rect x="6" y="9.1" width="32" height="13.6" rx="1" stroke-width="0.85" opacity="0.55"/>
+        <rect x="11.5" y="10.4" width="21" height="11" rx="0.8" fill="currentColor" fill-opacity="0.08"/>
+        <rect x="13" y="12" width="5.6" height="5.6" rx="0.5" stroke-width="0.85" opacity="0.8"/>
+        <line x1="20.4" y1="13.4" x2="30.6" y2="13.4" stroke-width="0.95" opacity="0.85"/>
+        <line x1="20.4" y1="16" x2="27.8" y2="16" stroke-width="0.8" opacity="0.55"/>
+        <line x1="13" y1="19.5" x2="30.8" y2="19.5" stroke-width="0.8" opacity="0.45"/>
+        <line x1="13" y1="19.5" x2="21.5" y2="19.5" stroke-width="1.05" opacity="0.9"/>
+        <circle cx="8.8" cy="12" r="0.95" stroke-width="0.85" opacity="0.85"/>
+        <circle cx="8.8" cy="15.8" r="0.65" fill="currentColor" stroke="none" opacity="0.65"/>
+        <circle cx="8.8" cy="19.2" r="0.65" fill="currentColor" stroke="none" opacity="0.65"/>
+        <circle cx="35.2" cy="12.6" r="0.65" fill="currentColor" stroke="none" opacity="0.65"/>
+        <circle cx="35.2" cy="15.9" r="0.65" fill="currentColor" stroke="none" opacity="0.75"/>
+        <circle cx="35.2" cy="19.2" r="0.65" fill="currentColor" stroke="none" opacity="0.65"/>
+        <line x1="8" y1="24" x2="8" y2="25.6" stroke-width="1.5"/>
+        <line x1="36" y1="24" x2="36" y2="25.6" stroke-width="1.5"/>
+      </svg>`
+    },
+    {
       id: 'eversolo_streamer',
       brand: 'Eversolo',
       label: 'Eversolo Streamer',
