@@ -265,6 +265,9 @@
     '💿 本機音樂庫收藏': '💿 In your local library',
     '💿 本機音樂庫收藏（該公司發行）': '💿 In your local library (released by this label)',
     '🌐 線上專輯探索 (本機未收錄)': '🌐 Find online (not in your library)',
+    '線上專輯探索 (TIDAL 未收藏)': 'Online Album Discovery (Uncollected on TIDAL)',
+    '0 張未收藏': '0 uncollected',
+    '登入 TIDAL': 'Sign in to TIDAL',
     '🌐 Wikipedia 維基百科': '🌐 Wikipedia',
     '📖 歌手簡介與背景': '📖 Artist biography',
     '來源：Wikipedia 百科資料庫': 'Source: Wikipedia',
@@ -502,6 +505,7 @@
     '💡 KKBOX 線上曲庫模式：可一鍵點播排行榜、精選歌單與最新單曲，或匯入整張歌單至 rooPlayer 播放佇列，由原生播放核心與 DLNA 統一控制。': 'KKBOX online catalog: play the charts, featured playlists and new releases in one click, or import a whole playlist into the rooPlayer queue, controlled by the same playback engine and DLNA zones.',
 
     // ===== TIDAL =====
+    '搜尋 TIDAL 專輯、藝術家...': 'Search TIDAL albums or artists...',
     'TIDAL 帳號': 'TIDAL account',
     '💎 TIDAL 帳號': '💎 TIDAL account',
     '💎 發燒推薦': '💎 Audiophile picks',
@@ -921,8 +925,34 @@
     }
   }
 
+  let hasTranslatedToEn = (currentLang === 'en');
+
   function walk(root) {
-    const walker = document.createTreeWalker(root || document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, null);
+    const target = root || document.body;
+    if (!target) return;
+    if (target.nodeType === 3) {
+      applyToTextNode(target);
+      return;
+    }
+    if (target.nodeType === 1) {
+      if (SKIP_TAGS[target.tagName]) return;
+      if (target.closest && target.closest('[data-i18n-skip]')) return;
+      applyToAttributes(target);
+    }
+    const walker = document.createTreeWalker(
+      target,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+      {
+        acceptNode(node) {
+          if (node.nodeType === 1) {
+            if (SKIP_TAGS[node.tagName] || (node.hasAttribute && node.hasAttribute('data-i18n-skip'))) {
+              return NodeFilter.FILTER_REJECT;
+            }
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      }
+    );
     let n;
     while ((n = walker.nextNode())) {
       if (n.nodeType === 3) applyToTextNode(n);
@@ -931,12 +961,28 @@
   }
 
   let pending = false;
-  function scheduleTranslate() {
+  const pendingRoots = new Set();
+  function scheduleTranslate(rootNode) {
+    if (rootNode) pendingRoots.add(rootNode);
     if (pending) return;
     pending = true;
     setTimeout(() => {
       pending = false;
-      try { walk(document.body); } catch (e) {}
+      const roots = Array.from(pendingRoots);
+      pendingRoots.clear();
+      if (!roots.length) return;
+      const rootSet = new Set(roots);
+      for (const node of roots) {
+        if (!node || !node.isConnected) continue;
+        let dup = false;
+        let p = node.parentNode;
+        while (p && p !== document) {
+          if (rootSet.has(p)) { dup = true; break; }
+          p = p.parentNode;
+        }
+        if (dup) continue;
+        try { walk(node); } catch (e) {}
+      }
     }, 120);
   }
 
@@ -944,31 +990,42 @@
   function startObserver() {
     if (observer || typeof MutationObserver === 'undefined') return;
     observer = new MutationObserver((records) => {
-      let needed = false;
+      if (currentLang === 'zh-TW' && !hasTranslatedToEn) return;
       for (const rec of records) {
         if (rec.type === 'characterData') {
           const p = rec.target.parentElement;
-          if (p && !SKIP_TAGS[p.tagName] && !p.closest('[data-i18n-skip]')) { needed = true; break; }
+          if (p && !SKIP_TAGS[p.tagName] && !p.closest('[data-i18n-skip]')) {
+            scheduleTranslate(rec.target);
+          }
           continue;
         }
         for (const node of rec.addedNodes) {
-          if (node.nodeType === 1 && !SKIP_TAGS[node.tagName]) { needed = true; break; }
-          if (node.nodeType === 3) { const p = node.parentElement; if (p && !SKIP_TAGS[p.tagName]) { needed = true; break; } }
+          if (node.nodeType === 1) {
+            if (!SKIP_TAGS[node.tagName] && (!node.closest || !node.closest('[data-i18n-skip]'))) {
+              scheduleTranslate(node);
+            }
+          } else if (node.nodeType === 3) {
+            const p = node.parentElement;
+            if (p && !SKIP_TAGS[p.tagName] && !p.closest('[data-i18n-skip]')) {
+              scheduleTranslate(node);
+            }
+          }
         }
-        if (needed) break;
       }
-      if (needed) scheduleTranslate();
     });
     observer.observe(document.body, { subtree: true, childList: true, characterData: true });
   }
 
   function applyLanguage(lang, options) {
     currentLang = (lang === 'en') ? 'en' : 'zh-TW';
+    if (currentLang === 'en') hasTranslatedToEn = true;
     try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) {}
     document.documentElement.setAttribute('data-lang', currentLang);
     document.documentElement.setAttribute('lang', currentLang === 'en' ? 'en' : 'zh-Hant');
     applyToHtmlBlocks();
-    walk(document.body);
+    if (currentLang === 'en' || hasTranslatedToEn) {
+      walk(document.body);
+    }
     startObserver();
     if (!options || options.notify !== false) {
       try {

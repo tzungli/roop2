@@ -372,22 +372,31 @@ h1, h2, h3, h4, h5, h6 {
   background-color: var(--bg-main);
   overflow-y: auto;
   overflow-x: hidden;
+  scroll-padding-top: 44px;
   position: relative;
   padding: 20px 36px 36px 36px;
 }
 
-/* Content History Navigation (Back / Forward) */
+/* Content History Navigation (Sticky Floating Back / Forward) */
 .content-history-nav {
+  position: sticky;
+  top: 4px;
+  z-index: 105;
+  width: fit-content;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 16px;
+  margin: -16px 0 14px -18px;
+  pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
   flex-shrink: 0;
+  container-type: scroll-state;
+  container-name: content-history-nav;
 }
 
 .content-nav-btn {
+  pointer-events: auto;
   width: 32px;
   height: 32px;
   padding: 0;
@@ -395,11 +404,14 @@ h1, h2, h3, h4, h5, h6 {
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background-color: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: rgba(24, 26, 36, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   color: var(--text-main);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
 .content-nav-btn svg {
@@ -407,8 +419,8 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .content-nav-btn:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.2);
+  background-color: rgba(42, 46, 64, 0.94);
+  border-color: rgba(255, 255, 255, 0.26);
   color: #ffffff;
   transform: translateY(-1px);
 }
@@ -418,21 +430,49 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .content-nav-btn:disabled {
-  opacity: 0.25;
+  opacity: 1;
+  background-color: rgba(24, 26, 36, 0.72);
+  border-color: rgba(255, 255, 255, 0.09);
   cursor: not-allowed;
   pointer-events: none;
 }
 
+.content-nav-btn:disabled svg {
+  opacity: 0.35;
+}
+
 [data-theme="light"] .content-nav-btn {
-  background-color: rgba(0, 0, 0, 0.04);
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  background-color: rgba(241, 245, 249, 0.9);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
   color: var(--text-main);
 }
 
 [data-theme="light"] .content-nav-btn:hover:not(:disabled) {
-  background-color: rgba(0, 0, 0, 0.08);
-  border-color: rgba(0, 0, 0, 0.15);
+  background-color: rgba(255, 255, 255, 0.98);
+  border-color: rgba(15, 23, 42, 0.22);
   color: #000000;
+}
+
+[data-theme="light"] .content-nav-btn:disabled {
+  background-color: rgba(241, 245, 249, 0.85);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+@container content-history-nav scroll-state(stuck: top) {
+  .content-history-nav .content-nav-btn,
+  .content-history-nav .content-nav-btn:disabled {
+    background-color: rgba(20, 22, 32, 0.94);
+    border-color: rgba(255, 255, 255, 0.22);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  }
+
+  [data-theme="light"] .content-history-nav .content-nav-btn,
+  [data-theme="light"] .content-history-nav .content-nav-btn:disabled {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-color: rgba(15, 23, 42, 0.16);
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+  }
 }
 
 #mainContent:has(#viewDsp.active) .content-history-nav {
@@ -1847,6 +1887,9 @@ h1, h2, h3, h4, h5, h6 {
   #mainContent {
     padding: 16px 20px 32px 20px;
   }
+  .content-history-nav {
+    margin: -12px 0 12px -8px;
+  }
   .roo-stats-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 10px;
@@ -2351,9 +2394,50 @@ h1, h2, h3, h4, h5, h6 {
   contain-intrinsic-size: auto 180px;
 }
 
-#allTracksTbody tr {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 44px;
+#allTracksTbody tr.tracks-virtual-row {
+  height: 42px;
+}
+
+#allTracksTbody tr.tracks-virtual-row td {
+  height: 42px;
+  box-sizing: border-box;
+  padding-top: 0;
+  padding-bottom: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#allTracksTable .track-title-text {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+#allTracksTable .track-name-span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#allTracksTable .track-play-badge {
+  flex-shrink: 0;
+}
+
+#allTracksTbody tr.tracks-virtual-spacer,
+#allTracksTbody tr.tracks-virtual-spacer:hover {
+  background: transparent !important;
+  cursor: default;
+}
+
+#allTracksTbody tr.tracks-virtual-spacer td {
+  padding: 0 !important;
+  border: none !important;
+  line-height: 0;
 }
 
 .artist-card:hover {
@@ -2729,7 +2813,7 @@ body.table-col-resizing * {
 .track-title-text {
   font-weight: 600;
   color: var(--text-main);
-  line-height: 1.35;
+  line-height: 1.24;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2758,6 +2842,82 @@ body.table-col-resizing * {
 
 .track-name-span {
   display: inline;
+}
+
+.detail-tracklist-scroll {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.track-credits-subline .track-credit-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0;
+  min-inline-size: 0;
+}
+
+.track-credits-subline .track-credit-role-label {
+  color: var(--text-muted);
+  opacity: 0.78;
+  margin-inline-end: 4px;
+  white-space: nowrap;
+}
+
+.track-credits-subline .track-credit-sep {
+  color: var(--text-muted);
+  opacity: 0.72;
+  white-space: pre;
+}
+
+.track-credits-subline .track-credit-inline-btn {
+  display: inline;
+  min-block-size: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.22;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.track-credits-subline .track-credit-inline-btn:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-main);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.track-playcount-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.track-playcount-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  opacity: 0.75;
+}
+
+.track-playcount-badge.has-plays {
+  color: var(--text-sub);
+  opacity: 1;
+}
+
+.track-playcount-icon {
+  flex: none;
+  display: block;
 }
 
 .track-ext-link {
@@ -2792,13 +2952,15 @@ body.table-col-resizing * {
 }
 
 .format-chip {
-  font-size: 10px;
-  background-color: rgba(121, 82, 214, 0.12);
-  color: #c4b5fd;
-  border: 1px solid rgba(121, 82, 214, 0.25);
-  padding: 2px 6px;
-  border-radius: 2px;
-  font-family: monospace;
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  font-family: inherit;
 }
 
 /* ----------------- Storage Card ----------------- */
@@ -3025,12 +3187,19 @@ body.table-col-resizing * {
   color: #c084fc;
 }
 
+.detail-company-line {
+  font-size: 13.5px;
+  line-height: 1.45;
+  margin-bottom: 4px;
+  color: var(--text-sub);
+}
+
 .detail-meta-line {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--text-sub);
@@ -3038,13 +3207,15 @@ body.table-col-resizing * {
 
 .detail-meta-item {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 4px;
 }
 
 .detail-meta-label {
   color: var(--text-muted);
   font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
   user-select: none;
 }
 
@@ -3220,40 +3391,27 @@ body.table-col-resizing * {
 
 /* ----------------- Album Intro Section ----------------- */
 .album-intro-section {
-  margin-bottom: 24px;
+  margin-block: 4px 26px;
+  padding: 4px 0;
+  border-radius: 0;
   background: transparent;
   border: none;
-  border-radius: 0;
-  padding: 4px 0;
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.album-intro-section.collapsed {
-  margin-bottom: 16px;
-  padding: 4px 0;
+  transition: opacity 0.2s ease;
 }
 
 .album-intro-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: safe center;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 12px;
-  user-select: none;
-}
-
-.album-intro-section.collapsed .album-intro-header {
-  margin-bottom: 0;
 }
 
 .album-intro-title-wrap {
   display: flex;
   align-items: center;
   gap: 10px;
-  cursor: pointer;
-}
-
-.album-intro-title-wrap:hover .album-intro-title {
-  color: var(--accent-purple);
 }
 
 .album-intro-actions {
@@ -3452,6 +3610,7 @@ body.table-col-resizing * {
 
 [data-theme="light"] .album-intro-section {
   background: transparent;
+  border: none;
 }
 
 [data-theme="light"] .recommend-card {
@@ -6124,10 +6283,38 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   color: #0f172a;
 }
 
+[data-theme="light"] .track-credits-subline .track-credit-role-label,
+[data-theme="light"] .track-credits-subline .track-credit-sep {
+  color: #64748b;
+  opacity: 0.9;
+}
+
+[data-theme="light"] .track-credits-subline .track-credit-inline-btn {
+  background: transparent;
+  border-color: transparent;
+  color: #475569;
+}
+
+[data-theme="light"] .track-credits-subline .track-credit-inline-btn:hover {
+  background: transparent;
+  border-color: transparent;
+  color: #0f172a;
+}
+
+[data-theme="light"] .track-playcount-badge {
+  color: #64748b;
+  opacity: 0.85;
+}
+
+[data-theme="light"] .track-playcount-badge.has-plays {
+  color: #334155;
+  opacity: 1;
+}
+
 [data-theme="light"] .format-chip {
-  color: #6d28d9;
-  background-color: rgba(124, 58, 237, 0.1);
-  border-color: rgba(124, 58, 237, 0.25);
+  color: #64748b;
+  background: transparent;
+  border: none;
 }
 
 [data-theme="light"] .btn-close-modal {
@@ -6454,24 +6641,11 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 /* ================= Zero-CPU Idle Sleep Optimization ================= */
-/* Automatically pause all CSS animations when elements or parent views/modals are hidden */
-.content-view:not(.active) *,
-.content-view:not(.active) *::before,
-.content-view:not(.active) *::after,
-.modal-overlay[style*="display: none"] *,
-.modal-overlay[style*="display: none"] *::before,
-.modal-overlay[style*="display: none"] *::after,
-.modal-overlay:not([style*="display: flex"]):not([style*="display: block"]) *,
-[style*="display: none"] *,
-[style*="display: none"] *::before,
-[style*="display: none"] *::after,
-[hidden] *,
-[hidden] *::before,
-[hidden] *::after,
-.hidden *,
-.is-hidden *,
-.dlna-buffer-strip[style*="display: none"] *,
-.streaming-loading-box[style*="display: none"] * {
+/* Pause infinite spinner/progress animations inside hidden containers without universal * selectors */
+.content-view:not(.active) :is(.spinner, .dlna-buffer-fill, .roon-scan-svg.spinning, .vol-spin),
+.modal-overlay:not([style*="display: flex"]):not([style*="display: block"]) :is(.spinner, .dlna-buffer-fill, .roon-scan-svg.spinning, .vol-spin),
+.dlna-buffer-strip[style*="display: none"] .dlna-buffer-fill,
+.streaming-loading-box[style*="display: none"] .spinner {
   animation-play-state: paused !important;
 }
 
@@ -11458,7 +11632,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .detail-rating-row {
   display: inline-flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   margin-bottom: 14px;
   user-select: none;
   -webkit-user-select: none;
@@ -12384,18 +12558,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 /* ==========================================================
    TIDAL Light Theme Dynamic Adaptations
    ========================================================== */
-[data-theme="light"] #tidalStatusBadge.is-online {
-  background: #e2e2fc !important;
-  color: #4f3cc9 !important;
-  border-color: #c4b5fd !important;
-}
-
-[data-theme="light"] #tidalStatusBadge:not(.is-online) {
-  background: #f1f5f9 !important;
-  color: #64748b !important;
-  border-color: rgba(15, 23, 42, 0.1) !important;
-}
-
 [data-theme="light"] .album-version-card {
   background: #ffffff;
   border-color: rgba(15, 23, 42, 0.11);
@@ -13558,30 +13720,52 @@ body.is-music-playing .now-playing-scrubber-fill::before {
    Aligns with rooPlayer's clean monochrome + soft lavender UI
    ============================================================ */
 
-/* Sidebar Streaming Status Badges */
+/* Sidebar Streaming Connection Status Icons (SVG) */
 .streaming-status-badge {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-muted);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: #94a3b8;
+  transition: color 0.15s ease;
+}
+
+.streaming-status-badge svg {
+  display: block;
+}
+
+.streaming-status-badge .svg-connected {
+  display: none;
 }
 
 .streaming-status-badge.is-online {
-  background: rgba(124, 92, 255, 0.18);
-  color: #c4b5fd;
-  border-color: rgba(124, 92, 255, 0.36);
+  color: #34d399;
+}
+
+.streaming-status-badge.is-online .svg-connected {
+  display: block;
+}
+
+.streaming-status-badge.is-online .svg-disconnected {
+  display: none;
 }
 
 [data-theme="light"] .streaming-status-badge {
-  background: #f1f5f9;
+  background: transparent;
+  border: none;
   color: #64748b;
-  border-color: rgba(15, 23, 42, 0.1);
 }
 
 [data-theme="light"] .streaming-status-badge.is-online {
-  background: #e2e2fc;
-  color: #4f3cc9;
-  border-color: #c4b5fd;
+  background: transparent;
+  border: none;
+  color: #047857;
 }
 
 #navItemTidal .nav-label {
@@ -13597,7 +13781,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: #a78bfa;
+  color: #94a3b8;
   opacity: 0;
   visibility: hidden;
   transform: scale(0.8);
@@ -13609,7 +13793,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 [data-theme="light"] .tidal-query-indicator {
-  color: #6d28d9;
+  color: #64748b;
 }
 
 .tidal-query-indicator.is-querying {
@@ -14125,7 +14309,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .tracklist-table thead th {
   background: rgba(255, 255, 255, 0.02);
-  padding: 11px 16px;
+  padding: 8px 16px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-muted);
@@ -14134,9 +14318,26 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .tracklist-table td {
-  padding: 11px 16px;
+  padding: 7px 16px;
   font-size: 13px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  vertical-align: middle;
+}
+
+#detailTracklistTable thead th {
+  padding: 7px 14px;
+}
+
+#detailTracklistTable td {
+  padding: 5px 14px;
+}
+
+#detailTracklistTable .btn-track-fav {
+  padding: 2px 5px;
+}
+
+#detailTracklistTable .track-ext-link {
+  line-height: 1;
   vertical-align: middle;
 }
 
@@ -14176,22 +14377,23 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .format-chip {
   display: inline-block;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  background-color: rgba(255, 255, 255, 0.06);
-  color: var(--text-sub);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  padding: 2px 7px;
-  border-radius: 4px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.15px;
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  font-family: inherit;
   white-space: nowrap;
 }
 
 .format-chip.hires {
-  background-color: rgba(124, 92, 255, 0.18);
+  background: transparent;
   color: #c4b5fd;
-  border-color: rgba(124, 92, 255, 0.36);
+  border: none;
+  font-weight: 600;
 }
 
 #viewTracks .select-dropdown,
@@ -14243,15 +14445,16 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 [data-theme="light"] .format-chip {
-  background-color: #f1f5f9;
-  color: #475569;
-  border-color: rgba(15, 23, 42, 0.09);
+  background: transparent;
+  color: #64748b;
+  border: none;
 }
 
 [data-theme="light"] .format-chip.hires {
-  background-color: #e2e2fc;
-  color: #4f3cc9;
-  border-color: #c4b5fd;
+  background: transparent;
+  color: #5b21b6;
+  border: none;
+  font-weight: 600;
 }
 
 [data-theme="light"] .track-yt-cell:empty::after {
@@ -14435,7 +14638,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   contain-intrinsic-size: 180px 230px;
 }
 
-.tracklist-table tbody tr {
+.tracklist-table:not(#allTracksTable) tbody tr {
   content-visibility: auto;
   contain-intrinsic-size: auto 42px;
 }
@@ -16274,6 +16477,114 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 /* ============================================================
+   Supported Audio Devices SVG Gallery (設定 -> 支援的裝置)
+   ============================================================ */
+.supported-devices-brands {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.supported-brand-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.supported-brand-header {
+  display: flex;
+  align-items: safe center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block-end: 6px;
+  border-block-end: 1px solid var(--border-color);
+}
+
+.supported-brand-name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+  letter-spacing: 0.01em;
+}
+
+.supported-brand-count {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.supported-device-grid {
+  inline-size: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.supported-device-card {
+  display: grid;
+  grid-template-rows: 60px auto;
+  align-items: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 14px 12px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.03);
+  min-inline-size: 0;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.supported-device-card:hover {
+  border-color: rgba(167, 139, 250, 0.45);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.supported-device-svg-wrap {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 60px;
+  color: var(--text-main);
+}
+
+.supported-device-svg-wrap svg {
+  display: block;
+}
+
+.supported-device-model {
+  inline-size: 100%;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--text-sub);
+  word-break: break-word;
+}
+
+[data-theme="light"] .supported-brand-header {
+  border-block-end-color: rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .supported-device-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+[data-theme="light"] .supported-device-card:hover {
+  background: #f8fafc;
+  border-color: rgba(124, 58, 237, 0.35);
+}
+
+[data-theme="light"] .supported-device-svg-wrap {
+  color: #1e293b;
+}
+
+[data-theme="light"] .supported-device-model {
+  color: #334155;
+}
+
+/* ============================================================
    Auto-Updater (GitHub Releases + SHA-256 Verification)
    ============================================================ */
 .about-card.app-info-hero {
@@ -16622,19 +16933,19 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   }
 }
 
-/* High-contrast theme-aware TIDAL chip & accent text (Dark & Light modes) */
+/* High-contrast theme-aware TIDAL text (Dark & Light modes, unboxed) */
 .format-chip.tidal {
-  background: rgba(0, 229, 255, 0.12);
+  background: transparent;
   color: #00e5ff;
-  border-color: rgba(0, 229, 255, 0.32);
-  font-weight: 700;
+  border: none;
+  font-weight: 600;
 }
 
 [data-theme="light"] .format-chip.tidal {
-  background: rgba(8, 145, 178, 0.12);
+  background: transparent;
   color: #0e7490;
-  border-color: rgba(8, 145, 178, 0.4);
-  font-weight: 700;
+  border: none;
+  font-weight: 600;
 }
 
 .tidal-accent-text {
@@ -16644,4 +16955,475 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 [data-theme="light"] .tidal-accent-text {
   color: #0e7490;
+}
+
+/* =========================================================================
+   Roon-style Album Detail Primary Page Tabs (曲目 / 專輯介紹 / 製作團隊)
+   ========================================================================= */
+.album-detail-tabbar {
+  display: flex;
+  justify-content: safe center;
+  align-items: safe center;
+  gap: 36px;
+  overflow-x: auto;
+  scroll-snap-type: inline proximity;
+  scrollbar-width: none;
+  margin-block: 18px 20px;
+  border-block-end: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.album-detail-tabbar::-webkit-scrollbar {
+  display: none;
+}
+
+[data-theme="light"] .album-detail-tabbar {
+  border-block-end-color: rgba(15, 23, 42, 0.1);
+}
+
+.album-detail-tab {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+  min-block-size: 40px;
+  padding: 6px 4px 12px;
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font-size: 16px;
+  font-weight: 600;
+  font-family: inherit;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+}
+
+.album-detail-tabpanel[hidden] {
+  display: none;
+}
+
+.album-detail-tabpanel:focus-visible {
+  outline: 2px solid var(--accent-purple);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+.album-detail-tab:hover {
+  color: var(--text-main);
+}
+
+.album-detail-tab:focus-visible {
+  outline: 2px solid var(--accent-purple);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.album-detail-tab[aria-selected="true"] {
+  color: var(--text-main);
+}
+
+.album-detail-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 0;
+  inline-size: 28px;
+  border-block-end: 3px solid #ef4444;
+}
+
+[data-theme="light"] .album-detail-tab {
+  color: #71717a;
+}
+
+[data-theme="light"] .album-detail-tab:hover,
+[data-theme="light"] .album-detail-tab[aria-selected="true"] {
+  color: #18181b;
+}
+
+/* =========================================================================
+   Album Credits, Cross-Album Comparison & Person Credits Explorer
+   ========================================================================= */
+.album-credits-section,
+.album-other-works-section {
+  margin-block: 4px 26px;
+  padding: 4px 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+}
+
+[data-theme="light"] .album-credits-section {
+  background: transparent;
+  border: none;
+}
+
+.album-credits-header {
+  display: flex;
+  align-items: safe center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.btn-xs {
+  padding: 5px 10px;
+  font-size: 11.5px;
+  min-block-size: 26px;
+  border-radius: 6px;
+}
+
+.album-credits-grid-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.album-credit-role-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+@media (max-width: 680px) {
+  .album-credit-role-row {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+}
+
+.album-credit-role-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-block-start: 4px;
+}
+
+.credit-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  flex-wrap: balance;
+  gap: 7px;
+  min-inline-size: 0;
+}
+
+.credit-person-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 26px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.credit-person-chip:hover {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(167, 139, 250, 0.55);
+  color: #ffffff;
+}
+
+.credit-person-chip:focus-visible,
+.credit-role-tab:focus-visible,
+.track-credit-inline-btn:focus-visible,
+.credit-compare-card:focus-within {
+  outline: 2px solid var(--accent-purple);
+  outline-offset: 2px;
+}
+
+[data-theme="light"] .credit-person-chip {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+
+[data-theme="light"] .credit-person-chip:hover {
+  background: rgba(109, 40, 217, 0.12);
+  border-color: #6d28d9;
+  color: #4c1d95;
+}
+
+.credit-role-detail {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.9;
+}
+
+/* Per-track inline credits below title */
+.track-credits-subline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1px 10px;
+  margin-top: 1px;
+  min-inline-size: 0;
+  font-size: 11.5px;
+  line-height: 1.22;
+  color: var(--text-muted);
+}
+
+.track-credit-inline-btn {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.22;
+  font-family: inherit;
+  font-weight: 400;
+  cursor: pointer;
+  text-align: left;
+  transition: color 0.15s ease;
+}
+
+.track-credit-inline-btn:hover {
+  color: var(--text-main);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+[data-theme="light"] .track-credit-inline-btn {
+  background: transparent;
+  border-color: transparent;
+  color: #475569;
+}
+
+[data-theme="light"] .track-credit-inline-btn:hover {
+  background: transparent;
+  border-color: transparent;
+  color: #0f172a;
+}
+
+/* Single-row non-wrapping accessible role tablist */
+.credit-role-tablist {
+  display: flex;
+  align-items: safe center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-block-end: 6px;
+  border-block-end: 1px solid rgba(255, 255, 255, 0.08);
+  margin-block-end: 14px;
+}
+
+.credit-role-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+[data-theme="light"] .credit-role-tablist {
+  border-block-end-color: rgba(15, 23, 42, 0.1);
+}
+
+.credit-role-tab {
+  position: relative;
+  flex: none;
+  min-block-size: 30px;
+  padding: 6px 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-family: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.credit-role-tab:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.credit-role-tab[aria-selected="true"] {
+  color: var(--text-main);
+}
+
+.credit-role-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px 0;
+  border-block-end: 2.5px solid var(--accent-purple);
+}
+
+[data-theme="light"] .credit-role-tab:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.04);
+}
+
+[data-theme="light"] .credit-role-tab[aria-selected="true"] {
+  color: #5b21b6;
+}
+
+/* Responsive credit comparison cards grid */
+.credit-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(125px, 1fr));
+  gap: 12px;
+}
+
+.credit-compare-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  min-inline-size: 0;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+}
+
+.credit-compare-card:hover {
+  border-color: rgba(167, 139, 250, 0.45);
+  background: rgba(255, 255, 255, 0.06);
+  transform: translateY(-2px);
+}
+
+[data-theme="light"] .credit-compare-card {
+  background: rgba(15, 23, 42, 0.025);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+[data-theme="light"] .credit-compare-card:hover {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(109, 40, 217, 0.4);
+}
+
+.credit-compare-cover-btn {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  overflow: clip;
+  aspect-ratio: 1 / 1;
+  inline-size: 100%;
+  background: rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.credit-compare-cover-btn img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.credit-compare-source-tag {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  background: rgba(10, 12, 18, 0.8);
+  color: #e4e4e7;
+}
+
+.credit-compare-source-tag.is-tidal {
+  color: #38bdf8;
+}
+
+.credit-compare-title-btn {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.credit-compare-title-btn:hover {
+  color: var(--accent-purple);
+}
+
+.credit-compare-artist {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.credit-overlap-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.credit-overlap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: inherit;
+  color: #ddd6fe;
+  background: rgba(139, 92, 246, 0.16);
+  border: 1px solid rgba(139, 92, 246, 0.32);
+  cursor: pointer;
+  max-inline-size: 100%;
+}
+
+.credit-overlap-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.credit-overlap-pill:hover {
+  background: rgba(139, 92, 246, 0.28);
+  border-color: rgba(167, 139, 250, 0.65);
+}
+
+[data-theme="light"] .credit-overlap-pill {
+  color: #5b21b6;
+  background: rgba(124, 58, 237, 0.1);
+  border-color: rgba(124, 58, 237, 0.28);
+}
+
+.credit-person-role-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.credit-role-pill-badge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(6, 182, 212, 0.14);
+  color: #22d3ee;
+  border: 1px solid rgba(6, 182, 212, 0.28);
+}
+
+[data-theme="light"] .credit-role-pill-badge {
+  background: rgba(8, 145, 178, 0.1);
+  color: #0e7490;
+  border-color: rgba(8, 145, 178, 0.28);
 }

@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use roo_library::{
-    scan_directory, test_samba_share, LibraryDatabase, TrackRecord,
+    canonical_album_key_for_track, extract_artist_credits_from_track,
+    extract_credits_from_audio_file, parse_credit_inputs, scan_directory_with_credits,
+    test_samba_share, AlbumStatusInput, CreditRecord, LibraryDatabase, TrackRecord,
 };
 
 pub struct LibraryState {
@@ -440,7 +442,7 @@ pub async fn library_scan_folder(
     let covers = state.covers_dir.clone();
     let app_clone = app.clone();
 
-    let scanned_tracks = scan_directory(p, &covers, move |prog| {
+    let (scanned_tracks, scanned_credits) = scan_directory_with_credits(p, &covers, move |prog| {
         let _ = app_clone.emit("library:scanProgress", serde_json::json!({
             "current": prog.current,
             "total": prog.total,
@@ -450,6 +452,30 @@ pub async fn library_scan_folder(
     }).map_err(|e| e.to_string())?;
 
     let _ = state.db.bulk_upsert_tracks(&scanned_tracks);
+    if !scanned_tracks.is_empty() {
+        let mut status_map: std::collections::HashMap<String, AlbumStatusInput> = std::collections::HashMap::new();
+        for t in &scanned_tracks {
+            let a_key = canonical_album_key_for_track(t);
+            status_map.entry(a_key.clone()).or_insert_with(|| AlbumStatusInput {
+                album_key: a_key,
+                source: "local_tag".to_string(),
+                credit_count: 0,
+                album_title: t.album.clone(),
+                album_artist: if t.album_artist.trim().is_empty() { t.artist.clone() } else { t.album_artist.clone() },
+                is_tidal: false,
+                tidal_album_id: None,
+                year: t.year,
+                cover_path: t.cover_path.clone(),
+            });
+        }
+        for c in &scanned_credits {
+            if let Some(st) = status_map.get_mut(&c.album_key) {
+                st.credit_count += 1;
+            }
+        }
+        let statuses: Vec<AlbumStatusInput> = status_map.into_values().collect();
+        let _ = state.db.upsert_credits(&scanned_credits, &statuses);
+    }
     let _ = state.db.add_folder(&folder_path);
 
     let all_tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
@@ -552,6 +578,7 @@ pub async fn library_export(
 
     let tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
     let folders = state.db.get_folders().map_err(|e| e.to_string())?;
+    let credits = state.db.get_all_credits().unwrap_or_default();
     let extra = extra_data.unwrap_or_else(|| serde_json::json!({}));
 
     let fav_albums = extra
@@ -604,6 +631,7 @@ pub async fn library_export(
         "exportedAt": now_secs,
         "folders": folders,
         "tracks": tracks,
+        "credits": credits,
         "extra": extra
     });
 
@@ -754,6 +782,17 @@ pub async fn library_import(
         .db
         .bulk_upsert_tracks(&tracks_to_insert)
         .map_err(|e| format!("寫入曲庫資料失敗: {}", e))?;
+
+    if let Some(credits_arr) = json
+        .get("credits")
+        .or_else(|| json.get("data").and_then(|d| d.get("credits")))
+        .and_then(|v| v.as_array())
+    {
+        let parsed_credits = parse_credit_inputs(credits_arr, "local_tag");
+        if !parsed_credits.is_empty() {
+            let _ = state.db.upsert_credits(&parsed_credits, &[]);
+        }
+    }
 
     let imported_favorites = extra.get("favorites").cloned();
     let imported_favorite_snapshots = extra.get("favoriteSnapshots").cloned();
@@ -1008,6 +1047,286 @@ pub async fn library_match_songs(
 ) -> Result<Vec<roo_library::SongMatchHit>, String> {
     let tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
     Ok(roo_library::match_songs_against_library(&queries, &tracks))
+}
+
+#[tauri::command]
+pub async fn library_get_album_credits(
+    album_key: String,
+    track_ids: Vec<String>,
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
+    let checked = state.db.has_checked_album_credits(&album_key).unwrap_or(false);
+    let credits = state
+        .db
+        .get_credits_for_album(&album_key, &track_ids)
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "checked": checked,
+        "credits": credits,
+    }))
+}
+
+#[tauri::command]
+pub async fn library_save_credits(
+    credits: Vec<serde_json::Value>,
+    statuses: Option<Vec<serde_json::Value>>,
+    state: State<'_, LibraryState>,
+) -> Result<usize, String> {
+    let parsed_credits = parse_credit_inputs(&credits, "tidal");
+    let parsed_statuses: Vec<AlbumStatusInput> = statuses
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| {
+            let album_key = v
+                .get("albumKey")
+                .or_else(|| v.get("album_key"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if album_key.is_empty() {
+                return None;
+            }
+            Some(AlbumStatusInput {
+                album_key,
+                source: v
+                    .get("source")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("tidal")
+                    .to_string(),
+                credit_count: v
+                    .get("creditCount")
+                    .or_else(|| v.get("credit_count"))
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0) as usize,
+                album_title: v
+                    .get("albumTitle")
+                    .or_else(|| v.get("album_title"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                album_artist: v
+                    .get("albumArtist")
+                    .or_else(|| v.get("album_artist"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                is_tidal: v
+                    .get("isTidal")
+                    .or_else(|| v.get("is_tidal"))
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false),
+                tidal_album_id: v
+                    .get("tidalAlbumId")
+                    .or_else(|| v.get("tidal_album_id"))
+                    .and_then(|x| {
+                        x.as_str()
+                            .map(|s| s.to_string())
+                            .or_else(|| x.as_i64().map(|n| n.to_string()))
+                    }),
+                year: v.get("year").and_then(|x| x.as_u64()).map(|n| n as u32),
+                cover_path: v
+                    .get("coverPath")
+                    .or_else(|| v.get("cover"))
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string()),
+            })
+        })
+        .collect();
+
+    state
+        .db
+        .upsert_credits(&parsed_credits, &parsed_statuses)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn library_compare_album_credits(
+    album_key: String,
+    track_ids: Vec<String>,
+    inline_credits: Option<Vec<serde_json::Value>>,
+    role_filter: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<roo_library::AlbumComparisonMatch>, String> {
+    let inline_parsed = inline_credits
+        .as_deref()
+        .map(|items| parse_credit_inputs(items, "tidal"))
+        .unwrap_or_default();
+    state
+        .db
+        .compare_album_credits(
+            &album_key,
+            &track_ids,
+            &inline_parsed,
+            role_filter.as_deref(),
+            limit.unwrap_or(24),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn library_query_person_credits(
+    person_name: String,
+    role_filter: Option<String>,
+    state: State<'_, LibraryState>,
+) -> Result<roo_library::PersonCreditsBundle, String> {
+    state
+        .db
+        .query_person_credits(&person_name, role_filter.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn library_list_credit_people(
+    role_filter: Option<String>,
+    query: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<roo_library::CreditDirectoryEntry>, String> {
+    state
+        .db
+        .list_credit_people(role_filter.as_deref(), query.as_deref(), limit.unwrap_or(200))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn library_get_credit_stats(
+    state: State<'_, LibraryState>,
+) -> Result<roo_library::CreditStatsSummary, String> {
+    state.db.get_credit_stats().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn library_get_unchecked_tidal_albums(
+    limit: Option<usize>,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let list = state
+        .db
+        .get_unchecked_tidal_albums(limit.unwrap_or(20))
+        .map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|(album_key, tidal_album_id, title, artist)| {
+            serde_json::json!({
+                "albumKey": album_key,
+                "tidalAlbumId": tidal_album_id,
+                "title": title,
+                "artist": artist,
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn library_backfill_local_credits(
+    app: AppHandle,
+    state: State<'_, LibraryState>,
+    max_tracks: Option<usize>,
+    include_unc: Option<bool>,
+    specific_track_ids: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let db = state.db.clone();
+    let app_clone = app.clone();
+    let max_n = max_tracks.unwrap_or(400);
+    let allow_unc = include_unc.unwrap_or(false);
+
+    tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let targets: Vec<TrackRecord> = if let Some(ids) = specific_track_ids {
+            if ids.is_empty() {
+                db.get_unchecked_local_tracks(max_n, allow_unc)
+                    .map_err(|e| e.to_string())?
+            } else {
+                let id_set: std::collections::HashSet<String> = ids.into_iter().collect();
+                db.get_all_tracks()
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|t| !t.is_tidal && id_set.contains(&t.id))
+                    .collect()
+            }
+        } else {
+            db.get_unchecked_local_tracks(max_n, allow_unc)
+                .map_err(|e| e.to_string())?
+        };
+
+        if targets.is_empty() {
+            return Ok(serde_json::json!({
+                "processedTracks": 0,
+                "processedAlbums": 0,
+                "savedCredits": 0,
+                "remainingUnchecked": 0,
+            }));
+        }
+
+        let mut collected: Vec<CreditRecord> = Vec::new();
+        let mut status_map: std::collections::HashMap<String, AlbumStatusInput> =
+            std::collections::HashMap::new();
+
+        for t in &targets {
+            let a_key = canonical_album_key_for_track(t);
+            let status_entry = status_map
+                .entry(a_key.clone())
+                .or_insert_with(|| AlbumStatusInput {
+                    album_key: a_key.clone(),
+                    source: "local_tag".to_string(),
+                    credit_count: 0,
+                    album_title: t.album.clone(),
+                    album_artist: if t.album_artist.trim().is_empty() {
+                        t.artist.clone()
+                    } else {
+                        t.album_artist.clone()
+                    },
+                    is_tidal: false,
+                    tidal_album_id: None,
+                    year: t.year,
+                    cover_path: t.cover_path.clone(),
+                });
+
+            let mut track_creds = Vec::new();
+            let p = Path::new(&t.path);
+            if p.is_file() {
+                if let Some(mut extracted) = extract_credits_from_audio_file(p, &t.id, &a_key) {
+                    track_creds.append(&mut extracted);
+                }
+            }
+            for ac in extract_artist_credits_from_track(t) {
+                track_creds.push(ac);
+            }
+            status_entry.credit_count += track_creds.len();
+            collected.append(&mut track_creds);
+        }
+
+        let statuses: Vec<AlbumStatusInput> = status_map.into_values().collect();
+        let processed_albums = statuses.len();
+        let saved_credits = db
+            .upsert_credits(&collected, &statuses)
+            .map_err(|e| e.to_string())?;
+        let remaining_unchecked = db
+            .get_unchecked_local_tracks(1, allow_unc)
+            .map(|v| v.len())
+            .unwrap_or(0);
+
+        if processed_albums > 0 {
+            let _ = app_clone.emit(
+                "library:creditsUpdated",
+                serde_json::json!({
+                    "processedTracks": targets.len(),
+                    "processedAlbums": processed_albums,
+                    "savedCredits": saved_credits,
+                }),
+            );
+        }
+
+        Ok(serde_json::json!({
+            "processedTracks": targets.len(),
+            "processedAlbums": processed_albums,
+            "savedCredits": saved_credits,
+            "remainingUnchecked": remaining_unchecked,
+        }))
+    })
+    .await
+    .map_err(|e| format!("backfill local credits join error: {}", e))?
 }
 
 #[tauri::command]

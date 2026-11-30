@@ -7,5 +7,12 @@ fn main() {
     println!("cargo:rerun-if-changed=../frontend/index.html");
     println!("cargo:rerun-if-changed=../frontend/style.css");
     println!("cargo:rerun-if-changed=../frontend/app.js");
+    println!("cargo:rerun-if-changed=../frontend/tidal-service.js");
+    println!("cargo:rerun-if-changed=../frontend/tauri-shim.js");
+    println!("cargo:rerun-if-changed=../frontend/i18n.js");
+    println!("cargo:rerun-if-changed=../frontend/i18n-messages-en.js");
+    println!("cargo:rerun-if-changed=../frontend/genre-utils.js");
+    println!("cargo:rerun-if-changed=../frontend/device-icons.js");
+    println!("cargo:rerun-if-changed=../frontend/credits-matcher.js");
     tauri_build::build()
 }

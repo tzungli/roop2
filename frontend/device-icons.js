@@ -5,7 +5,9 @@
   const HARDWARE_PROFILES = [
     {
       id: 'eversolo_streamer',
+      brand: 'Eversolo',
       label: 'Eversolo Streamer',
+      models: 'DMP-A6 / DMP-A8 / DMP-A10 (Zidoo)',
       match: /\b(eversolo|dmp-?a6|dmp-?a8|dmp-?a10|dmp-?a\d*|zidoo)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3" y="8" width="38" height="16" rx="1.8" fill="currentColor" fill-opacity="0.04"/>
@@ -22,7 +24,9 @@
     },
     {
       id: 'hifirose',
+      brand: 'HiFi Rose',
       label: 'HiFi Rose',
+      models: 'RS130 / RS150 / RS201 / RS250 / RS520',
       match: /\b(hifi\s*rose|hifirose|rs150\w*|rs130\w*|rs250\w*|rs520\w*|rs201\w*)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3" y="7.5" width="38" height="17" rx="1.6" fill="currentColor" fill-opacity="0.04"/>
@@ -39,7 +43,9 @@
     },
     {
       id: 'wiim_ultra',
+      brand: 'WiiM',
       label: 'WiiM Ultra',
+      models: 'WiiM Ultra',
       match: /\bwiim\s*ultra\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <rect x="6" y="8" width="32" height="16" rx="2.6" fill="currentColor" fill-opacity="0.05"/>
@@ -53,7 +59,9 @@
     },
     {
       id: 'wiim_puck',
+      brand: 'WiiM',
       label: 'WiiM / LinkPlay Streamer',
+      models: 'WiiM / LinkPlay Streamer',
       match: /\b(wiim|linkplay)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M 7 14 Q 22 9.5 37 14 L 37 21 Q 22 25.5 7 21 Z" fill="currentColor" fill-opacity="0.05"/>
@@ -66,7 +74,9 @@
     },
     {
       id: 'naim_muso',
+      brand: 'Naim',
       label: 'Naim Mu-so',
+      models: 'Mu-so',
       match: /\b(mu-?so)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <path d="M 4 12 L 40 12 L 40 21.5 L 4 21.5 Z" fill="currentColor" fill-opacity="0.05"/>
@@ -78,7 +88,9 @@
     },
     {
       id: 'naim_uniti',
+      brand: 'Naim',
       label: 'Naim Uniti / Streamer',
+      models: 'Uniti Atom / Star / Nova / ND5 / NDX / ND555',
       match: /\b(naim|uniti\s*(atom|star|nova)|nd5\w*|ndx\w*|nd555)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <polygon points="8,11.5 22,6.5 36,11.5 22,16.5" fill="currentColor" fill-opacity="0.06"/>
@@ -94,7 +106,9 @@
     },
     {
       id: 'cambridge_audio',
+      brand: 'Cambridge Audio',
       label: 'Cambridge Audio',
+      models: 'CXN / MXN / AXN / Evo 75・150 / Edge NQ',
       match: /\b(cambridge|cxn\w*|mxn\d*|axn\d*|evo\s*(?:75|150)|edge\s*nq)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="4" y="9" width="36" height="14" rx="1.2" fill="currentColor" fill-opacity="0.05"/>
@@ -107,7 +121,9 @@
     },
     {
       id: 'nad_m33',
+      brand: 'NAD',
       label: 'NAD M33 Masters',
+      models: 'M10 / M33 / M66 Masters',
       match: /\b(nad\s*m(?:33|66|10)\w*|m33)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="4" y="7.5" width="36" height="17" rx="1.6" fill="currentColor" fill-opacity="0.05"/>
@@ -123,7 +139,9 @@
     },
     {
       id: 'bluesound_node',
+      brand: 'Bluesound',
       label: 'Bluesound / NAD BluOS',
+      models: 'NODE / NODE X / NODE ICON / POWERNODE / NAD BluOS',
       match: /\b(bluesound|bluos|powernode|node\s*(?:icon|x|2i?|n\d+)?|nad\s*(?:m10|m33|m66|c\s*\d+))\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <polygon points="8,12 36,12 39,17 5,17" fill="currentColor" fill-opacity="0.07"/>
@@ -134,7 +152,9 @@
     },
     {
       id: 'lumin',
+      brand: 'LUMIN',
       label: 'LUMIN Network Player',
+      models: 'LUMIN Network Player',
       match: /\blumin\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <path d="M 3 11 Q 22 8.5 41 11 L 41 13.5 L 3 13.5 Z" fill="currentColor" fill-opacity="0.08"/>
@@ -145,7 +165,9 @@
     },
     {
       id: 'aurender',
+      brand: 'Aurender',
       label: 'Aurender Music Server',
+      models: 'Aurender Music Server',
       match: /\baurender\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3.5" y="8.5" width="37" height="15" rx="1.2" fill="currentColor" fill-opacity="0.05"/>
@@ -161,7 +183,9 @@
     },
     {
       id: 'linn_dsm',
+      brand: 'Linn',
       label: 'Linn DSM',
+      models: 'Klimax / Selekt / Majik / Akurate DSM',
       match: /\b(linn|klimax|selekt|majik|akurate)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="4" y="10" width="36" height="13" rx="1.4" fill="currentColor" fill-opacity="0.05"/>
@@ -173,7 +197,9 @@
     },
     {
       id: 'nagra_streamer',
+      brand: 'Nagra',
       label: 'Nagra Streamer',
+      models: 'Nagra Streamer',
       match: /\bnagra\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <polygon points="10,12 34,12 36,15 8,15" fill="currentColor" fill-opacity="0.08"/>
@@ -184,8 +210,54 @@
       </svg>`
     },
     {
+      id: 'holo_red',
+      brand: 'Holo Audio',
+      label: 'Holo Audio Red',
+      models: 'Holo Red DDC / Network Streamer',
+      match: /\b(holo\s*(?:audio\s*)?red|holored)\b/i,
+      svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="10.5" width="36" height="12.5" rx="1.4" fill="currentColor" fill-opacity="0.06"/>
+        <line x1="5.5" y1="12.1" x2="38.5" y2="12.1" stroke-width="0.75" opacity="0.45"/>
+        <rect x="6" y="13.5" width="32" height="7.6" rx="0.8" stroke-width="0.8" opacity="0.5"/>
+        <circle cx="10.8" cy="17.3" r="2" stroke-width="0.95" fill="currentColor" fill-opacity="0.08"/>
+        <circle cx="10.8" cy="17.3" r="0.65" fill="currentColor" stroke="none" opacity="0.85"/>
+        <line x1="15.2" y1="17.3" x2="25.8" y2="17.3" stroke-width="0.95" opacity="0.75"/>
+        <circle cx="33.4" cy="17.3" r="0.85" fill="currentColor" stroke="none" opacity="0.9"/>
+        <circle cx="36" cy="17.3" r="0.75" stroke-width="0.8" opacity="0.6"/>
+        <line x1="8" y1="23" x2="8" y2="25" stroke-width="1.6"/>
+        <line x1="36" y1="23" x2="36" y2="25" stroke-width="1.6"/>
+      </svg>`
+    },
+    {
+      id: 'raspberry_pi',
+      brand: 'Raspberry Pi',
+      label: 'Raspberry Pi Streamer',
+      models: 'Raspberry Pi 3 / 4 / 5 (RoPieee / Volumio / moOde)',
+      match: /\b(raspberry\s*pi|raspi|rpi\s*[345]?|ropieee\w*|volumio|moode|dietpi|picoreplayer)\b/i,
+      svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6" y="6" width="29" height="20" rx="1.8" fill="currentColor" fill-opacity="0.05"/>
+        <rect x="4.4" y="14" width="1.6" height="4" rx="0.4" stroke-width="0.9" fill="currentColor" fill-opacity="0.1"/>
+        <circle cx="8.4" cy="8.4" r="0.9" stroke-width="0.8" opacity="0.65"/>
+        <circle cx="32.6" cy="8.4" r="0.9" stroke-width="0.8" opacity="0.65"/>
+        <circle cx="8.4" cy="23.6" r="0.9" stroke-width="0.8" opacity="0.65"/>
+        <circle cx="32.6" cy="23.6" r="0.9" stroke-width="0.8" opacity="0.65"/>
+        <rect x="11.5" y="7.4" width="18" height="3.2" rx="0.5" stroke-width="0.85" fill="currentColor" fill-opacity="0.08"/>
+        <line x1="12.8" y1="8.5" x2="28.2" y2="8.5" stroke-width="0.9" stroke-dasharray="0.9 1.1"/>
+        <line x1="12.8" y1="9.6" x2="28.2" y2="9.6" stroke-width="0.9" stroke-dasharray="0.9 1.1"/>
+        <rect x="14.2" y="13.8" width="7.2" height="7.2" rx="0.7" stroke-width="1" fill="currentColor" fill-opacity="0.1"/>
+        <rect x="16" y="15.6" width="3.6" height="3.6" rx="0.3" stroke-width="0.75" opacity="0.6"/>
+        <rect x="33" y="9.8" width="5.4" height="4.8" rx="0.6" fill="currentColor" fill-opacity="0.08"/>
+        <rect x="33" y="16.6" width="5.4" height="5.4" rx="0.6" fill="currentColor" fill-opacity="0.08"/>
+        <line x1="35" y1="19.3" x2="37.6" y2="19.3" stroke-width="0.75" opacity="0.55"/>
+        <rect x="11.2" y="25.2" width="3.2" height="1.6" rx="0.4" stroke-width="0.85" fill="currentColor" fill-opacity="0.1"/>
+        <rect x="16.8" y="25.2" width="2.6" height="1.6" rx="0.4" stroke-width="0.85" fill="currentColor" fill-opacity="0.1"/>
+      </svg>`
+    },
+    {
       id: 'mbl_c41',
+      brand: 'MBL',
       label: 'MBL C41 Cadenza',
+      models: 'MBL C41 Cadenza / C-Series',
       match: /\b(mbl\s*c41|mbl\s*c\d+|mbl)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3.5" y="7.5" width="37" height="17" rx="1.2" fill="currentColor" fill-opacity="0.06"/>
@@ -205,7 +277,9 @@
     },
     {
       id: 'marantz',
+      brand: 'Marantz',
       label: 'Marantz Hi-Fi',
+      models: 'Marantz Hi-Fi',
       match: /\bmarantz\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="4" y="7.5" width="36" height="17" rx="1.4" fill="currentColor" fill-opacity="0.05"/>
@@ -219,7 +293,9 @@
     },
     {
       id: 'mcintosh',
+      brand: 'McIntosh',
       label: 'McIntosh',
+      models: 'McIntosh',
       match: /\bmcintosh\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="4" y="6" width="36" height="20" rx="1.4" fill="currentColor" fill-opacity="0.06"/>
@@ -236,7 +312,10 @@
     },
     {
       id: 'fiio_desktop',
+      brand: '桌上型串流 / DAC（多品牌共用）',
       label: 'Desktop Hi-Fi Streamer / DAC',
+      models: 'FiiO / iFi NEO・ZEN Stream / Chord / Matrix Audio / Shanling / HiBy / Cayin / Aune / SMSL / Topping',
+      isSharedBrandGroup: true,
       match: /\b(fiio|shanling|hiby|cayin|aune|smsl|topping|matrix\s*audio|chord|ifi|neo\s*stream|zen\s*stream)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="13" y="3.5" width="18" height="25" rx="2" fill="currentColor" fill-opacity="0.05"/>
@@ -248,7 +327,9 @@
     },
     {
       id: 'esoteric_n01xd',
+      brand: 'ESOTERIC',
       label: 'ESOTERIC N-01XD',
+      models: 'N-01XD / N-05XD / N-03T',
       match: /\b(esoteric|n-?01xd\w*|n-?05xd\w*|n-?03t\w*)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3.5" y="7" width="37" height="18" rx="1.4" fill="currentColor" fill-opacity="0.05"/>
@@ -264,7 +345,9 @@
     },
     {
       id: 'teac_ud701n',
+      brand: 'TEAC',
       label: 'TEAC UD-701N',
+      models: 'UD-701N / NT-505 / UD-505 / VRDS-701',
       match: /\b(teac|ud-?701n|nt-?505\w*|ud-?505\w*|vrds-?701\w*)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3.5" y="8" width="37" height="16" rx="1.1" fill="currentColor" fill-opacity="0.05"/>
@@ -283,7 +366,9 @@
     },
     {
       id: 'yamaha_rn803',
+      brand: 'Yamaha',
       label: 'Yamaha R-N803',
+      models: 'R-N803 / R-N1000A / R-N800A / R-N600A / R-N602 / R-N500 / R-N303',
       match: /\b(r-?n803d?|r-?n800a?|r-?n1000a?|r-?n602|r-?n600a?|r-?n500|r-?n303d?)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3.5" y="7" width="37" height="18" rx="1.2" fill="currentColor" fill-opacity="0.05"/>
@@ -304,7 +389,10 @@
     },
     {
       id: 'av_receiver',
+      brand: 'Hi-Fi 網路綜合擴大機（多品牌共用）',
       label: 'Hi-Fi Network Receiver',
+      models: 'Denon HEOS / MusicCast / Onkyo / Pioneer / Integra / Arcam / Rotel / Sony / Luxman / Accuphase / Simaudio MOON',
+      isSharedBrandGroup: true,
       match: /\b(denon|heos|yamaha|musiccast|onkyo|pioneer|integra|arcam|rotel|sony|teac|esoteric|luxman|accuphase|simaudio|moon)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <rect x="4" y="7" width="36" height="18" rx="1.3" fill="currentColor" fill-opacity="0.05"/>
@@ -318,7 +406,9 @@
     },
     {
       id: 'kef_uniq',
+      brand: 'KEF',
       label: 'KEF Wireless Speaker',
+      models: 'LS50 Wireless / LSX / LS60',
       match: /\b(kef|ls50\w*|lsx\w*|ls60\w*)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <rect x="13" y="4" width="18" height="24" rx="2.6" fill="currentColor" fill-opacity="0.05"/>
@@ -333,7 +423,9 @@
     },
     {
       id: 'devialet_phantom',
+      brand: 'Devialet',
       label: 'Devialet Phantom',
+      models: 'Phantom',
       match: /\b(devialet|phantom)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <rect x="10" y="7" width="24" height="18" rx="9" fill="currentColor" fill-opacity="0.06"/>
@@ -345,7 +437,9 @@
     },
     {
       id: 'bo_beosound',
+      brand: 'Bang & Olufsen',
       label: 'Bang & Olufsen Beosound',
+      models: 'Beosound / Beolab / Beoplay',
       match: /\b(bang\s*&\s*olufsen|bang\s+and\s+olufsen|b&o|beosound|beolab|beoplay)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="22" cy="13.5" r="9.5" fill="currentColor" fill-opacity="0.06"/>
@@ -357,7 +451,9 @@
     },
     {
       id: 'bw_zeppelin',
+      brand: 'Bowers & Wilkins',
       label: 'Bowers & Wilkins Zeppelin',
+      models: 'Zeppelin / Formation',
       match: /\b(zeppelin|bowers|b&w|formation)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <ellipse cx="22" cy="14" rx="18" ry="6.2" fill="currentColor" fill-opacity="0.06"/>
@@ -367,8 +463,29 @@
       </svg>`
     },
     {
+      id: 'dynaudio_focus',
+      brand: 'Dynaudio',
+      label: 'Dynaudio Focus',
+      models: 'Focus 10 / Focus 30 / Focus 50',
+      match: /\b((?:dynaudio\s*)?focus\s*(?:10|30|50)|dynaudio\s*focus|focus\s*xd?\w*)\b/i,
+      svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="13.5" y="2.8" width="17" height="25.5" rx="1.6" fill="currentColor" fill-opacity="0.05"/>
+        <rect x="14.9" y="4.1" width="14.2" height="22.8" rx="0.9" stroke-width="0.7" opacity="0.32"/>
+        <circle cx="22" cy="8.4" r="2.7" stroke-width="0.95" fill="currentColor" fill-opacity="0.07"/>
+        <circle cx="22" cy="8.4" r="1.25" stroke-width="0.8" fill="currentColor" fill-opacity="0.14"/>
+        <circle cx="22" cy="8.4" r="0.4" fill="currentColor" stroke="none"/>
+        <circle cx="22" cy="18.2" r="5.6" stroke-width="1.05" fill="currentColor" fill-opacity="0.06"/>
+        <circle cx="22" cy="18.2" r="4.1" stroke-width="0.75" opacity="0.55"/>
+        <circle cx="22" cy="18.2" r="1.95" stroke-width="0.85" fill="currentColor" fill-opacity="0.14"/>
+        <circle cx="22" cy="25.6" r="0.65" fill="currentColor" stroke="none" opacity="0.8"/>
+        <line x1="12.5" y1="29" x2="31.5" y2="29" stroke-width="1.15" opacity="0.65"/>
+      </svg>`
+    },
+    {
       id: 'dynaudio_music',
+      brand: 'Dynaudio',
       label: 'Dynaudio Music 7',
+      models: 'Music 1 / Music 3 / Music 5 / Music 7',
       match: /\b(dynaudio|music\s*[1357])\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
         <polygon points="7,9 35.5,7.5 41.5,14.5 38,24 5.5,24 2.5,15.5" fill="currentColor" fill-opacity="0.06"/>
@@ -384,7 +501,9 @@
     },
     {
       id: 'sonos_era',
+      brand: 'Sonos',
       label: 'Sonos Wireless Speaker',
+      models: 'Era 100 / Era 300 / Play / One / Five / Arc / Beam / Port / Amp',
       match: /\b(sonos|era\s*100|era\s*300|play:\d|sonos\s*(?:one|five|arc|beam|port|amp))\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M 13 6.5 L 31 6.5 C 29 12.5 29 19.5 31 25.5 L 13 25.5 C 15 19.5 15 12.5 13 6.5 Z" fill="currentColor" fill-opacity="0.06"/>
@@ -395,7 +514,9 @@
     },
     {
       id: 'apple_homepod',
+      brand: 'Apple',
       label: 'Apple HomePod',
+      models: 'HomePod',
       match: /\bhomepod\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <rect x="14.5" y="6.5" width="15" height="19" rx="6" fill="currentColor" fill-opacity="0.06"/>
@@ -407,8 +528,25 @@
       </svg>`
     },
     {
+      id: 'mac_mini',
+      brand: 'Apple',
+      label: 'Apple Mac mini',
+      models: 'Mac mini (Intel / M1–M4)',
+      match: /\b(mac\s*mini|macmini(?:\d+,\d+)?)\b/i,
+      svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M 9.5 10.5 Q 22 9.6 34.5 10.5 L 39 14.5 L 5 14.5 Z" fill="currentColor" fill-opacity="0.04"/>
+        <rect x="5" y="14.5" width="34" height="6.8" rx="1.2" fill="currentColor" fill-opacity="0.08"/>
+        <rect x="9.5" y="21.3" width="25" height="2.2" rx="0.8" fill="currentColor" fill-opacity="0.12" stroke-width="0.95"/>
+        <line x1="10.2" y1="16.9" x2="10.2" y2="18.9" stroke-width="0.9" opacity="0.65"/>
+        <line x1="12.6" y1="16.9" x2="12.6" y2="18.9" stroke-width="0.9" opacity="0.65"/>
+        <circle cx="34.6" cy="17.9" r="0.8" fill="currentColor" stroke="none" opacity="0.88"/>
+      </svg>`
+    },
+    {
       id: 'apple_tv',
+      brand: 'Apple',
       label: 'Apple TV',
+      models: 'Apple TV',
       match: /\b(apple\s*tv|appletv)\b/i,
       svg: (w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M 8 13.5 Q 22 9 36 13.5 L 36 20 Q 22 24.5 8 20 Z" fill="currentColor" fill-opacity="0.05"/>

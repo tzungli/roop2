@@ -20,6 +20,7 @@ use commands::updater::*;
 use commands::window::*;
 use commands::metadata::*;
 use commands::kkbox::*;
+use commands::portrait_cache::*;
 
 use roo_dlna::DlnaManager;
 use roo_airplay::AirPlayManager;
@@ -86,6 +87,7 @@ async fn main() {
     let dlna_manager = DlnaManager::new();
     let airplay_manager = AirPlayManager::new();
     let window_state_path = app_data_dir.join("window_state.json");
+    let portrait_cache_state = PortraitCacheState::new(app_data_dir.clone());
     let tidal_state = TidalState::new(app_data_dir);
 
     #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -367,6 +369,7 @@ async fn main() {
         .manage(dlna_manager)
         .manage(airplay_manager)
         .manage(tidal_state)
+        .manage(portrait_cache_state)
         .invoke_handler(tauri::generate_handler![
             // Native HTTP request command
             native_http_request,
@@ -448,6 +451,14 @@ async fn main() {
             metadata_find_artist_by_album,
             library_parse_m3u,
             library_match_songs,
+            library_get_album_credits,
+            library_save_credits,
+            library_compare_album_credits,
+            library_query_person_credits,
+            library_list_credit_people,
+            library_get_credit_stats,
+            library_get_unchecked_tidal_albums,
+            library_backfill_local_credits,
             kkbox_api,
             kkbox_get_stream_url,
             // TIDAL commands
@@ -464,7 +475,20 @@ async fn main() {
             // Auto-updater commands (GitHub Releases + SHA-256 verification)
             updater_check,
             updater_download_and_install,
+            // Persistent Disk Artist Portrait Cache (20,000 LRU + local thumbnails)
+            portrait_cache_load_all,
+            portrait_cache_save,
+            portrait_cache_mark_miss,
+            portrait_cache_touch_many,
+            portrait_cache_migrate_legacy,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running rooPlayer application");
+        .build(tauri::generate_context!())
+        .expect("error while building rooPlayer application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(pc) = app.try_state::<Arc<PortraitCacheState>>() {
+                    pc.flush_if_dirty();
+                }
+            }
+        });
 }

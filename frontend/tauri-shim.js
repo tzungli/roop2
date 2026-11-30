@@ -325,6 +325,31 @@
     findArtistByAlbumNative: (albumTitle) => invoke('metadata_find_artist_by_album', { albumTitle }),
     parseM3uNative: (text) => invoke('library_parse_m3u', { text }),
     matchSongsNative: (queries) => invoke('library_match_songs', { queries }),
+    getAlbumCreditsNative: (albumKey, trackIds = []) =>
+      invoke('library_get_album_credits', { albumKey, trackIds }),
+    saveCreditsNative: (credits, statuses = []) =>
+      invoke('library_save_credits', { credits, statuses }),
+    compareAlbumCreditsNative: (albumKey, trackIds = [], inlineCredits = null, roleFilter = null, limit = 24) =>
+      invoke('library_compare_album_credits', { albumKey, trackIds, inlineCredits, roleFilter, limit }),
+    queryPersonCreditsNative: (personName, roleFilter = null) =>
+      invoke('library_query_person_credits', { personName, roleFilter }),
+    listCreditPeopleNative: (roleFilter = null, query = null, limit = 200) =>
+      invoke('library_list_credit_people', { roleFilter, query, limit }),
+    getCreditStatsNative: () => invoke('library_get_credit_stats'),
+    getUncheckedTidalAlbumsNative: (limit = 20) => invoke('library_get_unchecked_tidal_albums', { limit }),
+    backfillLocalCreditsNative: (maxTracks = 400, includeUnc = false, specificTrackIds = null) =>
+      invoke('library_backfill_local_credits', { maxTracks, includeUnc, specificTrackIds }),
+    onCreditsUpdated: (callback) => listen('library:creditsUpdated', callback),
+    loadPortraitCacheNative: () => invoke('portrait_cache_load_all'),
+    savePortraitCacheNative: (artistName, url, skipDownload = false) =>
+      invoke('portrait_cache_save', { artistName, url, skipDownload }),
+    markPortraitMissNative: (artistName) =>
+      invoke('portrait_cache_mark_miss', { artistName }),
+    touchPortraitCacheManyNative: (keys, ensureLocal = false) =>
+      invoke('portrait_cache_touch_many', { keys, ensureLocal }),
+    migratePortraitCacheNative: (items, misses = []) =>
+      invoke('portrait_cache_migrate_legacy', { items, misses }),
+    onPortraitCached: (callback) => listen('portrait:cached', callback),
     kkboxApi: (endpoint, territory = 'TW') => invoke('kkbox_api', { endpoint, territory }),
     kkboxGetStreamUrl: (trackId, territory = 'TW') => invoke('kkbox_get_stream_url', { trackId, territory }),
     openExternal: (url) => invoke('shell_open_external', { url }),

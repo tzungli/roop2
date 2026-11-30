@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策 — rooPlayer
 
-Effective Date / 生效日期：2026-11-28  
+Effective Date / 生效日期：2026-11-30  
 Publisher / 發行者：tzungli  
 Repository / 專案網址：https://github.com/tzungli/roop2
 

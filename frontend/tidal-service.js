@@ -33,6 +33,10 @@ class TidalService {
     // Persistent artistName -> { id, name, picture, missUntil } index to avoid redundant searchArtist calls
     this._artistIndex = new Map();
     this._artistIndexSaveTimer = null;
+    // L1 in-memory response cache, singleflight in-flight GET map, and real-network counter
+    this._l1Cache = new Map();
+    this._inFlightGets = new Map();
+    this._networkRequestCount = 0;
     try {
       const rawIdx = typeof localStorage !== 'undefined' && localStorage.getItem('roo_cache_tidal_artist_index_v1');
       if (rawIdx) {
@@ -100,19 +104,66 @@ class TidalService {
     }
   }
 
+  _getCacheTtlMs(endpoint) {
+    if (!endpoint || endpoint.startsWith('/sessions') || endpoint.includes('playbackinfo')) {
+      return 0;
+    }
+    if (endpoint.startsWith('/albums/') || endpoint.startsWith('/artists/')) {
+      return 14 * 86400 * 1000;
+    }
+    if (endpoint.includes('/favorites/') || endpoint.includes('/users/') || endpoint.includes('/playlists/')) {
+      return 30 * 60 * 1000;
+    }
+    return 24 * 3600 * 1000;
+  }
+
+  _getL1Cached(key, ttlMs) {
+    if (!ttlMs) return undefined;
+    const entry = this._l1Cache.get(key);
+    if (!entry) return undefined;
+    if (Date.now() - entry.ts <= ttlMs) {
+      this._l1Cache.delete(key);
+      this._l1Cache.set(key, entry);
+      return entry.data;
+    }
+    this._l1Cache.delete(key);
+    return undefined;
+  }
+
+  _putL1Cached(key, data, ttlMs) {
+    if (!ttlMs || data === undefined) return;
+    if (this._l1Cache.has(key)) this._l1Cache.delete(key);
+    this._l1Cache.set(key, { ts: Date.now(), data });
+    while (this._l1Cache.size > 500) {
+      const oldest = this._l1Cache.keys().next().value;
+      if (oldest === undefined) break;
+      this._l1Cache.delete(oldest);
+    }
+  }
+
+  _invalidateUserL1Cache() {
+    for (const key of this._l1Cache.keys()) {
+      if (key.includes('/users/') || key.includes('/favorites/') || key.includes('/playlists/')) {
+        this._l1Cache.delete(key);
+      }
+    }
+  }
+
   /**
    * Schedule a background enrichment task:
    * - Automatically pauses while TIDAL audio is playing so streaming gets 100% bandwidth & quota.
-   * - Automatically resumes (serialized 1-at-a-time with a 260ms pacing gap) when playback stops
-   *   or switches to a local track.
+   * - Skips the 260ms pacing sleep when all reads resolved from local cache (L1 or Rust disk cache).
    */
   runBackground(taskFn) {
     const run = async () => {
       await this.waitIfBackgroundPaused();
+      const beforeNet = this._networkRequestCount;
       try {
         return await taskFn();
       } finally {
-        await new Promise(r => setTimeout(r, 260));
+        if (this._networkRequestCount > beforeNet) {
+          await new Promise(r => setTimeout(r, 260));
+        }
       }
     };
     const p = this._bgChain.then(run, run);
@@ -218,6 +269,8 @@ class TidalService {
     this.isLoggedIn = true;
     this._authExpiredNotified = false;
     this.authExpired = false;
+    this._l1Cache.clear();
+    this._inFlightGets.clear();
     await this.verifySession();
     return true;
   }
@@ -233,6 +286,8 @@ class TidalService {
     this._authExpiredNotified = false;
     this.cachedFavorites = null;
     this.cachedPlaylists = [];
+    this._l1Cache.clear();
+    this._inFlightGets.clear();
     if (window.electronAPI && window.electronAPI.tidalLogout) {
       await window.electronAPI.tidalLogout();
     }
@@ -329,25 +384,47 @@ class TidalService {
   }
 
   /**
-   * Universal API call helper (with automatic silent token refresh & retry on HTTP 401)
+   * Universal API call helper (with L1 cache, in-flight singleflight coalescing,
+   * automatic silent token refresh & retry on HTTP 401)
    */
   async api(endpoint, params = {}, method = 'GET', body = null, _retried = false) {
     if (!this.auth || !this.auth.accessToken) {
       throw new Error('TIDAL 尚未登入');
     }
 
+    const methodUpper = String(method || 'GET').toUpperCase();
+    const isGet = methodUpper === 'GET';
+    const isGetOrHead = isGet || methodUpper === 'HEAD';
+
+    if (!isGetOrHead) {
+      this._invalidateUserL1Cache();
+    }
+
     const queryParams = new URLSearchParams();
     if (this.countryCode && !endpoint.includes('countryCode=')) {
       queryParams.set('countryCode', this.countryCode);
     }
-    for (const [k, v] of Object.entries(params)) {
+    for (const k of Object.keys(params || {}).sort()) {
+      const v = params[k];
       if (v !== undefined && v !== null) queryParams.set(k, String(v));
     }
 
     const qs = queryParams.toString();
-    const finalEndpoint = endpoint.includes('?') 
-      ? `${endpoint}${qs ? '&' + qs : ''}` 
+    const finalEndpoint = endpoint.includes('?')
+      ? `${endpoint}${qs ? '&' + qs : ''}`
       : (qs ? `${endpoint}?${qs}` : endpoint);
+
+    const ttlMs = isGet ? this._getCacheTtlMs(finalEndpoint) : 0;
+    if (isGet && !_retried && ttlMs > 0) {
+      const l1Hit = this._getL1Cached(finalEndpoint, ttlMs);
+      if (l1Hit !== undefined) {
+        return l1Hit;
+      }
+      const inFlight = this._inFlightGets.get(finalEndpoint);
+      if (inFlight) {
+        return inFlight;
+      }
+    }
 
     const handle401 = async () => {
       // First try silent background refresh (using persisted WebView2 cookies) before failing
@@ -362,87 +439,120 @@ class TidalService {
       return null; // token still valid: resource-specific 401, keep original error
     };
 
-    const isGetOrHead = method === 'GET' || method === 'HEAD';
-
-    // Prefer Rust IPC (`tidal_api`) first because it can set `Origin: https://listen.tidal.com`
-    // and `Referer: https://listen.tidal.com/` (WebView2 `fetch()` forces `Origin: http://tauri.localhost`,
-    // which TIDAL's WAF rejects with HTTP 429 on authenticated requests).
-    if (window.electronAPI && window.electronAPI.tidalApi) {
-      try {
-        return await window.electronAPI.tidalApi({
-          endpoint: finalEndpoint,
-          method,
-          body: isGetOrHead ? null : body,
-          token: this.auth.accessToken
-        });
-      } catch (err) {
-        const errMsg = (err && typeof err === 'object' && err.message) ? err.message : String(err || '');
-        if (/\b401\b/.test(errMsg) || /token.*expired|unauthorized/i.test(errMsg)) {
-          const res401 = await handle401();
-          if (res401 === 'RETRY') {
-            return this.api(endpoint, params, method, body, true);
+    const executeRequest = async () => {
+      // Prefer Rust IPC (`tidal_api`) first because it can set `Origin: https://listen.tidal.com`
+      // and `Referer: https://listen.tidal.com/` (WebView2 `fetch()` forces `Origin: http://tauri.localhost`,
+      // which TIDAL's WAF rejects with HTTP 429 on authenticated requests).
+      if (window.electronAPI && window.electronAPI.tidalApi) {
+        try {
+          const rawRes = await window.electronAPI.tidalApi({
+            endpoint: finalEndpoint,
+            method: methodUpper,
+            body: isGetOrHead ? null : body,
+            token: this.auth.accessToken,
+            includeMeta: true
+          });
+          const isWrapped = rawRes && typeof rawRes === 'object' && rawRes.__tidalMeta === true;
+          const data = isWrapped ? rawRes.data : rawRes;
+          const fromCache = isWrapped ? !!rawRes.fromCache : false;
+          if (!fromCache) {
+            this._networkRequestCount++;
           }
-          if (res401 instanceof Error) throw res401;
+          if (isGet && ttlMs > 0 && data !== undefined) {
+            this._putL1Cached(finalEndpoint, data, ttlMs);
+          }
+          return data;
+        } catch (err) {
+          this._networkRequestCount++;
+          const errMsg = (err && typeof err === 'object' && err.message) ? err.message : String(err || '');
+          if (/\b401\b/.test(errMsg) || /token.*expired|unauthorized/i.test(errMsg)) {
+            const res401 = await handle401();
+            if (res401 === 'RETRY') {
+              return this.api(endpoint, params, method, body, true);
+            }
+            if (res401 instanceof Error) throw res401;
+          }
+          throw (err instanceof Error) ? err : new Error(errMsg || 'TIDAL API 呼叫失敗');
         }
-        throw (err instanceof Error) ? err : new Error(errMsg || 'TIDAL API 呼叫失敗');
       }
-    }
 
-    // Browser-only fallback (when running outside Tauri)
-    const url = finalEndpoint.startsWith('http')
-      ? finalEndpoint
-      : (finalEndpoint === '/search' || finalEndpoint.startsWith('/search?'))
-        ? `https://api.tidal.com/v2${finalEndpoint}`
-        : `https://api.tidal.com/v1${finalEndpoint}`;
+      // Browser-only fallback (when running outside Tauri)
+      const url = finalEndpoint.startsWith('http')
+        ? finalEndpoint
+        : (finalEndpoint === '/search' || finalEndpoint.startsWith('/search?'))
+          ? `https://api.tidal.com/v2${finalEndpoint}`
+          : `https://api.tidal.com/v1${finalEndpoint}`;
 
-    const headers = {
-      'Authorization': `Bearer ${this.auth.accessToken}`,
-      'Accept': 'application/json, text/plain, */*'
+      const headers = {
+        'Authorization': `Bearer ${this.auth.accessToken}`,
+        'Accept': 'application/json, text/plain, */*'
+      };
+      if (!isGetOrHead && body) {
+        headers['Content-Type'] = 'application/json';
+      }
+
+      const ctrl = new AbortController();
+      const timeoutId = setTimeout(() => ctrl.abort(), 10000);
+      let res;
+      this._networkRequestCount++;
+      this._beginBrowserQuery();
+      try {
+        res = await fetch(url, {
+          method: methodUpper,
+          headers,
+          body: (!isGetOrHead && body) ? JSON.stringify(body) : undefined,
+          signal: ctrl.signal
+        });
+      } finally {
+        clearTimeout(timeoutId);
+        this._endBrowserQuery();
+      }
+
+      if (res.status === 401) {
+        const res401 = await handle401();
+        if (res401 === 'RETRY') {
+          return this.api(endpoint, params, method, body, true);
+        }
+        if (res401 instanceof Error) throw res401;
+        throw new Error(`TIDAL API HTTP 401: ${res.statusText}`);
+      }
+      if (!res.ok) {
+        const errText = await res.text().catch(() => res.statusText);
+        throw new Error(`TIDAL API HTTP ${res.status}: ${errText || res.statusText}`);
+      }
+      const data = await res.json();
+      if (isGet && ttlMs > 0 && data !== undefined) {
+        this._putL1Cached(finalEndpoint, data, ttlMs);
+      }
+      return data;
     };
-    if (!isGetOrHead && body) {
-      headers['Content-Type'] = 'application/json';
-    }
 
-    const ctrl = new AbortController();
-    const timeoutId = setTimeout(() => ctrl.abort(), 10000);
-    let res;
-    this._beginBrowserQuery();
-    try {
-      res = await fetch(url, {
-        method,
-        headers,
-        body: (!isGetOrHead && body) ? JSON.stringify(body) : undefined,
-        signal: ctrl.signal
+    if (isGet && !_retried && ttlMs > 0) {
+      const reqPromise = executeRequest().finally(() => {
+        if (this._inFlightGets.get(finalEndpoint) === reqPromise) {
+          this._inFlightGets.delete(finalEndpoint);
+        }
       });
-    } finally {
-      clearTimeout(timeoutId);
-      this._endBrowserQuery();
+      this._inFlightGets.set(finalEndpoint, reqPromise);
+      return reqPromise;
     }
 
-    if (res.status === 401) {
-      const res401 = await handle401();
-      if (res401 === 'RETRY') {
-        return this.api(endpoint, params, method, body, true);
-      }
-      if (res401 instanceof Error) throw res401;
-      throw new Error(`TIDAL API HTTP 401: ${res.statusText}`);
-    }
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`TIDAL API HTTP ${res.status}: ${errText || res.statusText}`);
-    }
-    return await res.json();
+    return executeRequest();
   }
 
   // ==========================================================
   // Catalog Discovery & Search
   // ==========================================================
 
-  async search(query, limit = 20) {
+  async search(query, limit = 20, types = null) {
     if (!query || !query.trim()) return { albums: [], tracks: [], artists: [], playlists: [] };
     // Normalize small limits (e.g. 5, 6, 8) to 10 so different UI widgets share the exact same Rust cache key
     const normalizedLimit = limit <= 10 ? 10 : (limit <= 20 ? 20 : limit);
-    const res = await this.api('/search', { query: query.trim(), limit: normalizedLimit });
+    const params = { query: query.trim(), limit: normalizedLimit };
+    if (types && typeof types === 'string' && types.trim()) {
+      params.types = types.trim().toUpperCase();
+    }
+    const res = await this.api('/search', params);
     const artists = (res.artists && res.artists.items) ? res.artists.items : [];
     // Harvest artist IDs & portraits into persistent local caches so artist pages never need extra TIDAL searches
     for (const ar of artists) {
@@ -467,14 +577,247 @@ class TidalService {
 
   async getAlbum(albumId) {
     const album = await this.api(`/albums/${albumId}`);
-    const itemsRes = await this.api(`/albums/${albumId}/items`, { limit: 100 });
-    const tracks = (itemsRes && itemsRes.items) 
-      ? itemsRes.items.map(item => this.normalizeTrack(item.item || item, album))
-      : [];
+    const firstPage = await this.api(`/albums/${albumId}/items`, { limit: 100, offset: 0 });
+    const allItems = (firstPage && Array.isArray(firstPage.items)) ? firstPage.items.slice() : [];
+    const total = Number(firstPage && firstPage.totalNumberOfItems) || allItems.length;
+    let offset = allItems.length;
+    while (offset > 0 && offset < total && offset < 500 && allItems.length >= offset) {
+      const nextPage = await this.api(`/albums/${albumId}/items`, { limit: 100, offset });
+      const batch = (nextPage && Array.isArray(nextPage.items)) ? nextPage.items : [];
+      if (!batch.length) break;
+      allItems.push(...batch);
+      offset += batch.length;
+      if (batch.length < 100) break;
+    }
+    const tracks = allItems.map(item => this.normalizeTrack(item.item || item, album)).filter(Boolean);
     return {
       album: this.normalizeAlbum(album),
       tracks
     };
+  }
+
+  normalizeTidalCreditRoles(rawRole) {
+    const lower = String(rawRole || '').trim().toLowerCase();
+    if (!lower) return [];
+
+    // Exclude non-musical packaging, visual, styling, and administrative roles
+    if (
+      lower.includes('hair')
+      || lower.includes('make-up')
+      || lower.includes('makeup')
+      || lower.includes('wardrobe')
+      || lower.includes('stylist')
+      || lower.includes('photograph')
+      || lower.includes('art direction')
+      || lower.includes('artwork')
+      || lower.includes('cover design')
+      || lower === 'design'
+      || lower.includes('graphic design')
+      || lower.includes('distributor')
+      || lower.includes('record label')
+      || lower === 'label'
+      || lower.includes('release coordinator')
+      || lower.includes('production coordination')
+      || lower.includes('contractor')
+      || lower.includes('management')
+      || lower.includes('publicist')
+      || lower.includes('liner notes')
+      || lower.includes('copyright')
+    ) {
+      return [];
+    }
+
+    const roles = [];
+    const add = (r) => { if (!roles.includes(r)) roles.push(r); };
+
+    if (lower.includes('lyric') || lower.includes('words') || lower.includes('text') || lower.includes('作詞')) {
+      add('lyricist');
+    }
+    if (lower.includes('compos') || lower.includes('songwriter') || lower.includes('作曲') || lower === 'music') {
+      add('composer');
+    }
+    if (lower.includes('arrang') || lower.includes('orchestrat') || lower.includes('編曲')) {
+      add('arranger');
+    }
+    if ((lower.includes('produc') && !lower.includes('coordination')) || lower.includes('製作') || lower === 'a&r') {
+      add('producer');
+    }
+    if ((lower.includes('writer') || lower.includes('author')) && !roles.includes('lyricist') && !roles.includes('composer')) {
+      add('composer');
+    }
+    if (lower.includes('artist') || lower.includes('lead vocal') || lower === 'vocal' || lower === 'vocals' || lower === 'singer' || lower.includes('featuring')) {
+      add('artist');
+    }
+    if (
+      lower.includes('engineer')
+      || lower.includes('mixer')
+      || lower.includes('mixing')
+      || lower.includes('surround mix')
+      || lower.includes('mastering')
+      || lower.includes('stereo master')
+      || lower.includes('recorded')
+      || lower.includes('studio personnel')
+    ) {
+      add('engineer');
+    }
+    if (roles.length > 0) return roles;
+    return ['musician'];
+  }
+
+  _extractCreditsList(creditGroups, trackId, albumKey, out, seen) {
+    if (!Array.isArray(creditGroups)) return;
+    for (const grp of creditGroups) {
+      if (!grp || typeof grp !== 'object') continue;
+      // Shape A: { type: "Producer", contributors: [{ name: "..." }] }
+      if (Array.isArray(grp.contributors)) {
+        const rawRole = String(grp.type || grp.role || 'Contributor').trim();
+        const roles = this.normalizeTidalCreditRoles(rawRole);
+        if (!roles.length) continue;
+        for (const c of grp.contributors) {
+          const name = String((c && (c.name || c.title)) || '').trim();
+          if (!name) continue;
+          for (const role of roles) {
+            const key = `${trackId}||${name.toLowerCase()}||${role}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push({ trackId, albumKey, personName: name, role, roleRaw: rawRole, source: 'tidal' });
+          }
+        }
+        continue;
+      }
+      // Shape B: { name: "...", role: "Producer" }
+      const flatName = String(grp.name || '').trim();
+      const flatRole = String(grp.role || grp.type || '').trim();
+      if (flatName) {
+        const roles = this.normalizeTidalCreditRoles(flatRole || 'Contributor');
+        if (!roles.length) continue;
+        for (const role of roles) {
+          const key = `${trackId}||${flatName.toLowerCase()}||${role}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({ trackId, albumKey, personName: flatName, role, roleRaw: flatRole || 'Contributor', source: 'tidal' });
+        }
+      }
+    }
+  }
+
+  async getAlbumCredits(albumId, albumMeta = null) {
+    const cleanId = String(albumId || '').replace(/^tidal_(?:album_)?/, '').trim();
+    if (!cleanId) return null;
+    const albumKey = `tidal:${cleanId}`;
+    const credits = [];
+    const seen = new Set();
+
+    const processItems = (items) => {
+      if (!Array.isArray(items)) return;
+      for (const entry of items) {
+        if (!entry || typeof entry !== 'object') continue;
+        const tr = entry.item || entry;
+        const tidRaw = tr && tr.id ? String(tr.id).replace(/^tidal_/, '') : '';
+        const trackId = tidRaw ? `tidal_${tidRaw}` : '';
+
+        if (tr && Array.isArray(tr.artists)) {
+          for (const ar of tr.artists) {
+            const arName = String((ar && ar.name) || '').trim();
+            if (!arName) continue;
+            const arRole = String((ar && ar.type) || 'Artist').trim();
+            const key = `${trackId}||${arName.toLowerCase()}||artist`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              credits.push({ trackId, albumKey, personName: arName, role: 'artist', roleRaw: arRole, source: 'tidal' });
+            }
+          }
+        }
+
+        if (Array.isArray(entry.credits)) {
+          this._extractCreditsList(entry.credits, trackId, albumKey, credits, seen);
+        }
+        if (tr && Array.isArray(tr.credits)) {
+          this._extractCreditsList(tr.credits, trackId, albumKey, credits, seen);
+        }
+        if (tr && Array.isArray(tr.contributors)) {
+          this._extractCreditsList(tr.contributors, trackId, albumKey, credits, seen);
+        }
+      }
+    };
+
+    try {
+      const res = await this.api(`/albums/${cleanId}/items/credits`, {
+        limit: 100,
+        offset: 0,
+        replace: true,
+        includeContributors: true
+      });
+      if (res && Array.isArray(res.items)) {
+        processItems(res.items);
+        if ((res.totalNumberOfItems || 0) > res.items.length && res.items.length >= 100) {
+          try {
+            const page2 = await this.api(`/albums/${cleanId}/items/credits`, {
+              limit: 100,
+              offset: 100,
+              replace: true,
+              includeContributors: true
+            });
+            if (page2 && Array.isArray(page2.items)) processItems(page2.items);
+          } catch (_) {}
+        }
+      }
+      // Also merge album-level credits (e.g. Conductor, Orchestra, Piano, Vocal) not always repeated on every track
+      if (!albumMeta || !albumMeta._skipAlbumLevelCredits) {
+        try {
+          const albCredits = await this.api(`/albums/${cleanId}/credits`, { includeContributors: true });
+          if (Array.isArray(albCredits)) {
+            this._extractCreditsList(albCredits, '', albumKey, credits, seen);
+          } else if (albCredits && Array.isArray(albCredits.credits)) {
+            this._extractCreditsList(albCredits.credits, '', albumKey, credits, seen);
+          }
+        } catch (_) {}
+      }
+    } catch (err) {
+      // Fallback: try album-level credits endpoint if items/credits isn't exposed for this token/release
+      try {
+        const fallback = await this.api(`/albums/${cleanId}/credits`, { includeContributors: true });
+        if (Array.isArray(fallback)) {
+          this._extractCreditsList(fallback, '', albumKey, credits, seen);
+        } else if (fallback && Array.isArray(fallback.credits)) {
+          this._extractCreditsList(fallback.credits, '', albumKey, credits, seen);
+        } else if (fallback && Array.isArray(fallback.items)) {
+          processItems(fallback.items);
+        }
+      } catch (_) {}
+    }
+
+    // Ensure album artists from metadata are also preserved when credits list only returned partial tracks
+    if (albumMeta && albumMeta.artist) {
+      for (const rawName of String(albumMeta.artist).split(/[、;,\/]+/)) {
+        const name = rawName.trim();
+        if (!name) continue;
+        const key = `||${name.toLowerCase()}||artist`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          credits.push({ trackId: '', albumKey, personName: name, role: 'artist', roleRaw: 'Album Artist', source: 'tidal' });
+        }
+      }
+    }
+
+    return {
+      albumKey,
+      tidalAlbumId: cleanId,
+      credits
+    };
+  }
+
+  async getTrackCredits(trackId, albumKey = '') {
+    const cleanId = String(trackId || '').replace(/^tidal_/, '').trim();
+    if (!cleanId) return [];
+    const out = [];
+    const seen = new Set();
+    try {
+      const res = await this.api(`/tracks/${cleanId}/credits`, { includeContributors: true });
+      const list = Array.isArray(res) ? res : (res && (res.credits || res.items || []));
+      this._extractCreditsList(list, `tidal_${cleanId}`, albumKey || `tidal_track_${cleanId}`, out, seen);
+    } catch (_) {}
+    return out;
   }
 
   async getAlbumReview(albumId) {
@@ -531,8 +874,11 @@ class TidalService {
   }
 
   async getArtistAlbums(artistId, limit = 50) {
-    const albumsRes = await this.api(`/artists/${artistId}/albums`, { limit });
-    return (albumsRes && albumsRes.items) ? albumsRes.items.map(a => this.normalizeAlbum(a.item || a)) : [];
+    // Normalize small limits (e.g. 4, 25, 30, 50) to 50 so Artist/Album/Label views share one cache key
+    const fetchLimit = limit <= 50 ? 50 : limit;
+    const albumsRes = await this.api(`/artists/${artistId}/albums`, { limit: fetchLimit });
+    const items = (albumsRes && albumsRes.items) ? albumsRes.items.map(a => this.normalizeAlbum(a.item || a)) : [];
+    return items.slice(0, limit);
   }
 
   async searchArtist(artistName) {
@@ -543,7 +889,7 @@ class TidalService {
       if (cached.id) return { id: cached.id, name: cached.name, picture: cached.picture };
       if (cached.missUntil && Date.now() < cached.missUntil) return null;
     }
-    const res = await this.search(artistName.trim(), 10);
+    const res = await this.search(artistName.trim(), 10, 'ARTISTS');
     if (res && res.artists && res.artists.length > 0) {
       const hit = res.artists.find(a => a && a.name && a.name.toLowerCase().trim() === key) || res.artists[0];
       if (hit && hit.id) {
@@ -561,15 +907,17 @@ class TidalService {
   async searchAlbumVersions(albumTitle, artistName = '') {
     if (!albumTitle || !albumTitle.trim()) return [];
     const query = `${albumTitle.trim()} ${artistName ? artistName.trim() : ''}`.trim();
-    const res = await this.search(query, 10);
+    const res = await this.search(query, 10, 'ALBUMS');
     return res.albums || [];
   }
 
   async getSimilarArtists(artistId, limit = 10) {
     if (!artistId) return [];
     try {
-      const res = await this.api(`/artists/${artistId}/similar`, { limit });
-      return (res && res.items) ? res.items : [];
+      const fetchLimit = limit <= 10 ? 10 : limit;
+      const res = await this.api(`/artists/${artistId}/similar`, { limit: fetchLimit });
+      const items = (res && res.items) ? res.items : [];
+      return items.slice(0, limit);
     } catch (e) {
       return [];
     }
@@ -777,7 +1125,7 @@ class TidalService {
     } catch (e) {
       console.warn('[TIDAL] getHomeModules failed, falling back to search:', e);
     }
-    const searchRes = await this.search('2026', limit);
+    const searchRes = await this.search('2026', limit, 'ALBUMS');
     return searchRes.albums || [];
   }
 
@@ -790,7 +1138,7 @@ class TidalService {
       pop: 'Master Hits'
     };
     const q = queries[curatedTag] || queries.audiophile;
-    const res = await this.search(q, limit);
+    const res = await this.search(q, limit, 'ALBUMS');
     return res.albums || [];
   }
 
@@ -805,7 +1153,7 @@ class TidalService {
       top: 'TIDAL Hits'
     };
     const q = queries[category] || queries.audiophile;
-    const res = await this.search(q, limit);
+    const res = await this.search(q, limit, 'PLAYLISTS');
     return res.playlists || [];
   }
 
@@ -878,17 +1226,27 @@ class TidalService {
 
   normalizeAlbum(a) {
     if (!a) return null;
-    const artists = (a.artists && Array.isArray(a.artists)) 
-      ? a.artists.map(ar => ar.name).join(', ') 
-      : (a.artist ? a.artist.name : 'Unknown Artist');
+    const rawArtists = (a.artists && Array.isArray(a.artists) && a.artists.length > 0)
+      ? a.artists
+      : (a.artist ? [a.artist] : []);
+    const artists = rawArtists.length > 0
+      ? rawArtists.map(ar => ar && ar.name).filter(Boolean).join(', ') || 'Unknown Artist'
+      : 'Unknown Artist';
+    const primaryArtistId = (rawArtists[0] && rawArtists[0].id) ? rawArtists[0].id : null;
+
+    for (const ar of rawArtists) {
+      if (ar && ar.id && ar.name) {
+        this._rememberArtistEntry(ar);
+      }
+    }
 
     const coverUrl = this.getCoverUrl(a.cover, 640);
     if (typeof window !== 'undefined') {
       if (coverUrl && a.title && typeof window.seedAlbumCoverCache === 'function') {
         window.seedAlbumCoverCache(a.title, artists, coverUrl);
       }
-      if (a.artists && Array.isArray(a.artists) && typeof window.seedArtistPortraitCache === 'function') {
-        for (const ar of a.artists) {
+      if (rawArtists.length > 0 && typeof window.seedArtistPortraitCache === 'function') {
+        for (const ar of rawArtists) {
           if (ar && ar.name && ar.picture) {
             const picUrl = this.getCoverUrl(ar.picture, 640);
             if (picUrl) window.seedArtistPortraitCache(ar.name, picUrl);
@@ -908,6 +1266,7 @@ class TidalService {
       isTidal: true,
       title: a.title || 'Unknown Album',
       artist: artists,
+      artistId: primaryArtistId,
       cover: coverUrl,
       coverId: a.cover,
       year: a.releaseDate ? new Date(a.releaseDate).getFullYear() : '',

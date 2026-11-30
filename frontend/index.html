@@ -224,7 +224,18 @@
               <circle class="tidal-query-core" cx="10" cy="10" r="2.1" fill="currentColor" />
             </svg>
           </span>
-          <span class="badge streaming-status-badge" id="tidalStatusBadge">未登入</span>
+          <span class="streaming-status-badge" id="tidalStatusBadge" title="TIDAL 未連線（未登入）">
+            <svg class="svg-connected" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="已連線" aria-hidden="true">
+              <path d="M9 17H7A5 5 0 0 1 7 7h2"></path>
+              <path d="M15 7h2a5 5 0 1 1 0 10h-2"></path>
+              <line x1="8" y1="12" x2="16" y2="12"></line>
+            </svg>
+            <svg class="svg-disconnected" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="未連線">
+              <path d="M9 17H7A5 5 0 0 1 7 7"></path>
+              <path d="M15 7h2a5 5 0 0 1 4 8"></path>
+              <line x1="2" y1="2" x2="22" y2="22"></line>
+            </svg>
+          </span>
         </button>
         <button class="nav-item" data-view="kkbox">
           <span class="nav-icon" aria-hidden="true">
@@ -234,7 +245,18 @@
             </svg>
           </span>
           <span class="nav-label">KKBOX</span>
-          <span class="badge streaming-status-badge is-online" id="kkboxStatusBadge">在線</span>
+          <span class="streaming-status-badge is-online" id="kkboxStatusBadge" title="KKBOX 已連線">
+            <svg class="svg-connected" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="已連線">
+              <path d="M9 17H7A5 5 0 0 1 7 7h2"></path>
+              <path d="M15 7h2a5 5 0 1 1 0 10h-2"></path>
+              <line x1="8" y1="12" x2="16" y2="12"></line>
+            </svg>
+            <svg class="svg-disconnected" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="未連線" aria-hidden="true">
+              <path d="M9 17H7A5 5 0 0 1 7 7"></path>
+              <path d="M15 7h2a5 5 0 0 1 4 8"></path>
+              <line x1="2" y1="2" x2="22" y2="22"></line>
+            </svg>
+          </span>
         </button>
       </div>
 
@@ -902,28 +924,22 @@
               <div class="detail-tag">ALBUM</div>
               <h1 class="detail-title" id="detailTitle">Album Title</h1>
               <div class="detail-artist-line">
-                <span class="detail-artist-label">歌手：</span>
                 <span class="detail-artist" id="detailArtist">Artist Name</span>
               </div>
+              <div class="detail-company-line" id="detailCompanyWrap">
+                <span class="detail-meta-value" id="detailCompany">獨立發行 / 未標記廠牌</span>
+              </div>
               <div class="detail-meta-line" id="detailMetaLine">
-                <span class="detail-meta-item" id="detailCompanyWrap">
-                  <span class="detail-meta-label">發行公司：</span>
-                  <span class="detail-meta-value" id="detailCompany">獨立發行 / 未標記廠牌</span>
-                </span>
-                <span class="detail-meta-sep">•</span>
                 <span class="detail-meta-item" id="detailYearWrap">
-                  <span class="detail-meta-label">年份：</span>
                   <span class="detail-meta-value" id="detailYear">未載明</span>
                 </span>
                 <span class="detail-meta-sep">•</span>
                 <span class="detail-meta-item" id="detailDurationWrap">
-                  <span class="detail-meta-label">總曲目總時長：</span>
                   <span class="detail-meta-value" id="detailTracksDuration">0 首歌曲</span>
                 </span>
               </div>
 
               <div class="detail-rating-row" id="detailAlbumRatingRow">
-                <span class="detail-rating-label">評分</span>
                 <div class="detail-rating-stars" id="detailAlbumRatingStars" role="radiogroup" aria-label="專輯評分"></div>
                 <span class="detail-rating-text" id="detailAlbumRatingText"></span>
               </div>
@@ -980,58 +996,113 @@
             </div>
           </div>
 
-          <!-- 簡短專輯介紹 (網路上搜尋，轉換成繁體中文) -->
-          <div class="album-intro-section" id="albumIntroSection">
-            <div class="album-intro-header" id="albumIntroHeader">
-              <div class="album-intro-title-wrap" title="點擊展開或縮小專輯介紹">
-                <h3 class="album-intro-title">專輯介紹 Album Review</h3>
-                <span class="data-source-badge" id="albumIntroSourceBadge">資料來源：維基百科音樂資料庫</span>
+          <!-- Roon-style 專輯主要內容分頁切換：曲目 / 專輯介紹 / 製作團隊 / 其他音樂作品 -->
+          <div class="album-detail-tabbar" id="albumDetailTablist" role="tablist" aria-label="專輯內容分頁">
+            <button type="button" class="album-detail-tab" id="tabAlbumTracks" role="tab" data-album-tab="tracks" aria-selected="true" tabindex="0">曲目</button>
+            <button type="button" class="album-detail-tab" id="tabAlbumIntro" role="tab" data-album-tab="intro" aria-selected="false" tabindex="-1">專輯介紹</button>
+            <button type="button" class="album-detail-tab" id="tabAlbumCredits" role="tab" data-album-tab="credits" aria-selected="false" tabindex="-1">製作團隊</button>
+            <button type="button" class="album-detail-tab" id="tabAlbumOtherWorks" role="tab" data-album-tab="otherWorks" aria-selected="false" tabindex="-1">其他音樂作品</button>
+          </div>
+
+          <div id="panelAlbumTracks" class="album-detail-tabpanel" role="tabpanel" aria-labelledby="tabAlbumTracks">
+            <div class="album-detail-tracklist">
+              <h3 id="detailTracklistHeading">曲目清單 (<span id="detailTrackCount">0</span> 首)</h3>
+              <div class="detail-tracklist-scroll" tabindex="0" role="region" aria-labelledby="detailTracklistHeading">
+                <table class="tracklist-table" id="detailTracklistTable">
+                  <thead>
+                    <tr>
+                      <th scope="col" style="width: 45px;">#</th>
+                      <th scope="col" style="width: 38px;" aria-label="最愛"></th>
+                      <th scope="col">曲目名稱</th>
+                      <th scope="col" style="width: 70px; text-align: center;">YouTube</th>
+                      <th scope="col" style="width: 136px;">格式</th>
+                      <th scope="col" style="width: 76px; text-align: right;">時長</th>
+                      <th scope="col" style="width: 68px; text-align: right;" title="播放次數">播放</th>
+                    </tr>
+                  </thead>
+                  <tbody id="detailTracklistTbody">
+                    <!-- Injected via JS -->
+                  </tbody>
+                </table>
               </div>
-              <div class="album-intro-actions">
-                <button class="btn-toggle-lang" id="btnToggleAlbumBioLang" style="display: none;" title="切換檢視原文或繁體中文翻譯">檢視原文</button>
-                <button class="btn-toggle-collapse" id="btnToggleAlbumIntroCollapse" title="縮小或展開專輯介紹">
-                  <span class="collapse-icon" id="albumIntroCollapseIcon">▲</span>
-                  <span class="collapse-text" id="albumIntroCollapseText">縮小</span>
-                </button>
-              </div>
-            </div>
-            <div class="album-intro-card" id="albumIntroCard">
-              <div class="bio-loading" id="albumBioLoading" style="display: none;">
-                <span class="spinner"></span> 正在搜尋專輯背景資料並自動翻譯為繁體中文...
-              </div>
-              <p class="bio-text" id="albumBioText" style="display: none;"></p>
             </div>
           </div>
 
-          <div class="album-detail-tracklist">
-            <h3>曲目清單 (<span id="detailTrackCount">0</span> 首)</h3>
-            <table class="tracklist-table" id="detailTracklistTable">
-              <thead>
-                <tr>
-                  <th style="width: 45px;">#</th>
-                  <th style="width: 38px;"></th>
-                  <th>曲目名稱</th>
-                  <th style="width: 70px; text-align: center;">YouTube</th>
-                  <th style="width: 140px;">格式</th>
-                  <th style="width: 80px; text-align: right;">時長</th>
-                </tr>
-              </thead>
-              <tbody id="detailTracklistTbody">
+          <div id="panelAlbumIntro" class="album-detail-tabpanel" role="tabpanel" aria-labelledby="tabAlbumIntro" hidden>
+            <!-- 簡短專輯介紹 (網路上搜尋，轉換成繁體中文) -->
+            <div class="album-intro-section" id="albumIntroSection">
+              <div class="album-intro-header" id="albumIntroHeader">
+                <div class="album-intro-title-wrap">
+                  <h3 class="album-intro-title">專輯介紹 Album Review</h3>
+                  <span class="data-source-badge" id="albumIntroSourceBadge">資料來源：維基百科音樂資料庫</span>
+                </div>
+                <div class="album-intro-actions">
+                  <button type="button" class="btn-toggle-lang" id="btnToggleAlbumBioLang" style="display: none;" title="切換檢視原文或繁體中文翻譯">檢視原文</button>
+                </div>
+              </div>
+              <div class="album-intro-card" id="albumIntroCard">
+                <div class="bio-loading" id="albumBioLoading" style="display: none;">
+                  <span class="spinner"></span> 正在搜尋專輯背景資料並自動翻譯為繁體中文...
+                </div>
+                <p class="bio-text" id="albumBioText" style="display: none;"></p>
+              </div>
+            </div>
+          </div>
+
+          <div id="panelAlbumCredits" class="album-detail-tabpanel" role="tabpanel" aria-labelledby="tabAlbumCredits" hidden>
+            <!-- 製作人／作詞／作曲／編曲／樂手資料庫 (TIDAL + 本機標籤) -->
+            <div class="album-credits-section" id="albumCreditsSection">
+              <div class="section-header album-credits-header">
+                <div class="header-with-tag">
+                  <h3>製作團隊 Credits</h3>
+                  <span class="data-source-badge" id="albumCreditsSourceBadge">讀取中...</span>
+                </div>
+                <button class="btn btn-xs btn-secondary" id="btnRefreshAlbumCredits" type="button" title="重新從本機標籤與 TIDAL 比對製作團隊資料">重新整理</button>
+              </div>
+              <div class="album-credits-body" id="albumCreditsBody">
+                <div class="empty-hint" id="albumCreditsEmptyHint" style="display: none;">尚無製作人員與詞曲詳細標籤。</div>
+              </div>
+            </div>
+          </div>
+
+          <div id="panelAlbumOtherWorks" class="album-detail-tabpanel" role="tabpanel" aria-labelledby="tabAlbumOtherWorks" hidden>
+            <!-- 該藝人的其他音樂作品 (本機 + TIDAL) -->
+            <div class="album-other-works-section" id="albumArtistOtherWorksSection">
+              <div class="section-header" style="margin-bottom: 12px;">
+                <h3 style="font-size: 16px;">其他音樂作品</h3>
+                <span class="section-count-badge" id="artistOtherWorksCountBadge">0 張作品</span>
+              </div>
+              <p class="section-desc" id="artistOtherWorksDesc" style="margin-bottom: 16px; font-size: 12px; color: var(--text-muted);">
+                <span id="artistOtherWorksName" style="color: var(--accent-purple); font-weight: 600;"></span> 在本機音樂庫與 TIDAL 上的其他音樂作品。
+              </p>
+              <div class="empty-hint" id="artistOtherWorksEmptyHint" style="display: none;">目前本機音樂庫與 TIDAL 尚無其他音樂作品。</div>
+              <div class="album-grid recommend-album-grid" id="albumArtistOtherWorksGrid">
                 <!-- Injected via JS -->
-              </tbody>
-            </table>
+              </div>
+            </div>
           </div>
 
-          <!-- 該藝人的其他音樂作品 (本機 + TIDAL) -->
-          <div class="album-recommendations-section" id="albumArtistOtherWorksSection" style="display: none;">
-            <div class="section-header" style="margin-bottom: 12px;">
-              <h3 style="font-size: 16px;">其他音樂作品</h3>
-              <span class="section-count-badge" id="artistOtherWorksCountBadge">0 張作品</span>
+          <!-- 相關專輯（跨專輯製作與詞曲班底互相比對：歌手 / 製作人 / 作詞 / 作曲 / 編曲 / 樂手） -->
+          <div class="album-recommendations-section album-credit-compare-section" id="albumCreditComparisonSection" style="display: none;">
+            <div class="section-header" style="margin-bottom: 10px;">
+              <div class="header-with-tag">
+                <h3 style="font-size: 16px;">相關專輯</h3>
+                <span class="section-count-badge" id="creditCompareCountBadge">0 張關聯</span>
+              </div>
             </div>
-            <p class="section-desc" id="artistOtherWorksDesc" style="margin-bottom: 16px; font-size: 12px; color: var(--text-muted);">
-              <span id="artistOtherWorksName" style="color: var(--accent-purple); font-weight: 600;"></span> 在本機音樂庫與 TIDAL 上的其他音樂作品。
+            <p class="section-desc" style="margin-bottom: 12px; font-size: 12px; color: var(--text-muted);">
+              與本專輯共有相同「歌手、製作人、作曲人、作詞人、編曲人或樂手」的館藏專輯（混合比對本機無損庫與 TIDAL 曲庫；滑過封面可檢視共同人員，點擊開啟專輯）。
             </p>
-            <div class="album-grid recommend-album-grid" id="albumArtistOtherWorksGrid">
+            <div class="credit-role-tablist" id="creditCompareTabs" role="tablist" aria-label="依製作與詞曲角色篩選相關專輯">
+              <button type="button" class="credit-role-tab" role="tab" data-credit-role="all" aria-selected="true" tabindex="0">全部共同人員</button>
+              <button type="button" class="credit-role-tab" role="tab" data-credit-role="producer" aria-selected="false" tabindex="-1">製作人</button>
+              <button type="button" class="credit-role-tab" role="tab" data-credit-role="composer" aria-selected="false" tabindex="-1">作曲</button>
+              <button type="button" class="credit-role-tab" role="tab" data-credit-role="lyricist" aria-selected="false" tabindex="-1">作詞</button>
+              <button type="button" class="credit-role-tab" role="tab" data-credit-role="arranger" aria-selected="false" tabindex="-1">編曲</button>
+              <button type="button" class="credit-role-tab" role="tab" data-credit-role="musician" aria-selected="false" tabindex="-1">樂手／演奏</button>
+              <button type="button" class="credit-role-tab" role="tab" data-credit-role="artist" aria-selected="false" tabindex="-1">歌手</button>
+            </div>
+            <div class="credit-compare-grid" id="albumCreditComparisonGrid" role="tabpanel" aria-labelledby="creditCompareTabs">
               <!-- Injected via JS -->
             </div>
           </div>
@@ -1046,20 +1117,6 @@
               依同藝術家、相同曲目收錄、音樂類型（<span id="recommendGenreTag" style="color: var(--accent-purple); font-weight: 600;">Genre</span>）與相近音樂類型、發行廠牌、製作或作曲、年代與音質規格綜合判斷；關聯不足者不顯示，卡片標示原因，滑過可看完整依據。
             </p>
             <div class="album-grid recommend-album-grid" id="albumRecommendationsGrid">
-              <!-- Injected via JS -->
-            </div>
-          </div>
-
-          <!-- 推薦藝術家 (參考相同流派隨機推薦) -->
-          <div class="album-recommendations-section" id="albumArtistsRecommendationsSection" style="margin-top: 36px;">
-            <div class="section-header" style="margin-bottom: 12px;">
-              <h3 style="font-size: 16px;">推薦藝術家</h3>
-              <span class="section-count-badge" id="recommendArtistCountBadge">0 位推薦</span>
-            </div>
-            <p class="section-desc" id="recommendArtistDesc" style="margin-bottom: 16px; font-size: 12px; color: var(--text-muted);">
-              為您隨機探索具備相同音樂流派（<span id="recommendArtistGenreTag" style="color: var(--accent-purple); font-weight: 600;">Genre</span>）的經典藝術家與音樂家。
-            </p>
-            <div class="artist-grid recommend-artist-grid" id="albumArtistRecommendationsGrid">
               <!-- Injected via JS -->
             </div>
           </div>
@@ -1182,25 +1239,21 @@
           </div>
         </div>
 
-        <!-- 2-4. 找尋 KKBOX, Tidal, Qobuz 等網站，列出本機沒有的專輯 -->
+        <!-- 2-4. TIDAL 未收藏專輯探索 -->
         <div class="artist-section-block">
           <div class="section-header">
             <div class="header-with-tag">
-              <h2 id="artistOnlineSectionTitle">線上專輯探索 (本機未收錄)</h2>
+              <h2 id="artistOnlineSectionTitle">線上專輯探索 (TIDAL 未收藏)</h2>
               <div class="streaming-platforms-tags" id="artistOnlinePlatformTags">
-                <span class="platform-tag tidal">Tidal</span>
-                <span class="platform-tag qobuz">Qobuz</span>
-                <span class="platform-tag kkbox">KKBOX</span>
-                <span class="platform-tag apple">Apple Music</span>
-                <span class="platform-tag spotify">Spotify</span>
+                <span class="platform-tag tidal">TIDAL</span>
               </div>
             </div>
             <span class="section-count-badge" id="artistMissingAlbumsCount">載入中...</span>
           </div>
-          <p class="section-desc" id="artistOnlineSectionDesc">比對線上音樂資料庫，為您挖掘該歌手尚未收藏的經典專輯，點擊按鈕可直接前往 Tidal、Qobuz Hi-Res、KKBOX、Apple Music 或 Spotify 平台搜尋聆聽。</p>
+          <p class="section-desc" id="artistOnlineSectionDesc">顯示該藝術家在 TIDAL 上尚未列入收藏的專輯，可直接播放或點擊加入曲庫。</p>
           
           <div class="bio-loading" id="missingAlbumsLoading" style="display: none;">
-            <span class="spinner"></span> 正在比對線上音樂庫 (Tidal / Qobuz / KKBOX 支援)...
+            <span class="spinner"></span> 正在從 TIDAL 檢索未收藏專輯...
           </div>
 
           <div class="album-grid missing-album-grid" id="artistMissingAlbumsGrid">
@@ -1277,6 +1330,87 @@
             <!-- Injected via JS -->
           </div>
           <div class="empty-hint" id="labelTidalEmptyHint" style="display: none;"></div>
+        </div>
+      </section>
+
+      <!-- 3.6 CREDIT PERSON EXPLORER VIEW (Roon-style Producer / Composer / Lyricist / Arranger / Musician) -->
+      <section id="viewCreditPerson" class="content-view">
+        <div class="artist-detail-hero" id="creditPersonHero">
+          <div class="artist-hero-backdrop" id="creditPersonBackdrop"></div>
+          <div class="artist-hero-gradient"></div>
+
+          <div class="artist-hero-inner">
+            <div class="artist-detail-avatar-box">
+              <img id="creditPersonAvatar" src="" alt="" class="artist-detail-avatar" style="display: none;">
+              <div id="creditPersonAvatarPlaceholder" class="artist-detail-avatar-placeholder" aria-hidden="true">♪</div>
+            </div>
+            <div class="artist-detail-info">
+              <div class="artist-detail-tag">CREDITS EXPLORER • 製作人／詞曲／編曲／樂手關聯總覽</div>
+              <h1 class="artist-detail-name" id="creditPersonName">音樂人名稱</h1>
+              <div class="artist-detail-stats" id="creditPersonStats">
+                <span class="stat-pill"><span id="creditPersonAlbumCount">0</span> 張參與專輯</span>
+                <span class="stat-pill"><span id="creditPersonTrackCount">0</span> 首參與曲目</span>
+              </div>
+              <div class="artist-detail-actions">
+                <button type="button" class="btn btn-primary" id="btnPlayCreditPersonTracks">▶ 播放參與曲目</button>
+                <button type="button" class="btn btn-secondary" id="btnShuffleCreditPersonTracks">隨機播放</button>
+                <button type="button" class="btn btn-secondary" id="btnOpenAsArtistProfile">檢視藝術家百科</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="artist-section-block" id="creditPersonCollabSection" style="display: none;">
+          <div class="section-header">
+            <h2>常共同合作的夥伴</h2>
+            <span class="section-count-badge" id="creditPersonCollabCount">0 位</span>
+          </div>
+          <div class="credit-chip-wrap" id="creditPersonCollaborators">
+            <!-- Injected via JS -->
+          </div>
+        </div>
+
+        <div class="artist-section-block">
+          <div class="section-header" style="margin-bottom: 10px;">
+            <h2>依身分角色探索作品（本機 + TIDAL）</h2>
+            <span class="section-count-badge" id="creditPersonFilteredCount">0 張專輯</span>
+          </div>
+          <div class="credit-role-tablist" id="creditPersonRoleTabs" role="tablist" aria-label="依參與角色篩選作品">
+            <button type="button" class="credit-role-tab" role="tab" data-person-role="all" aria-selected="true" tabindex="0">全部角色</button>
+            <button type="button" class="credit-role-tab" role="tab" data-person-role="producer" aria-selected="false" tabindex="-1">製作人</button>
+            <button type="button" class="credit-role-tab" role="tab" data-person-role="composer" aria-selected="false" tabindex="-1">作曲</button>
+            <button type="button" class="credit-role-tab" role="tab" data-person-role="lyricist" aria-selected="false" tabindex="-1">作詞</button>
+            <button type="button" class="credit-role-tab" role="tab" data-person-role="arranger" aria-selected="false" tabindex="-1">編曲</button>
+            <button type="button" class="credit-role-tab" role="tab" data-person-role="musician" aria-selected="false" tabindex="-1">樂手／演奏</button>
+            <button type="button" class="credit-role-tab" role="tab" data-person-role="artist" aria-selected="false" tabindex="-1">歌手</button>
+            <button type="button" class="credit-role-tab" role="tab" data-person-role="engineer" aria-selected="false" tabindex="-1">錄音／混音工程</button>
+          </div>
+          <div id="creditPersonPanel" role="tabpanel" aria-labelledby="creditPersonRoleTabs">
+            <div class="credit-compare-grid" id="creditPersonAlbumsGrid" style="margin-top: 16px;">
+              <!-- Injected via JS -->
+            </div>
+            <div class="empty-hint" id="creditPersonAlbumsEmpty" style="display: none;">此角色目前沒有對應的專輯紀錄。</div>
+
+            <div class="section-header" style="margin-top: 28px; margin-bottom: 10px;">
+              <h3>參與曲目明細</h3>
+              <span class="section-count-badge" id="creditPersonTracksBadge">0 首</span>
+            </div>
+            <div class="tracklist-table-container">
+              <table class="tracklist-table" id="creditPersonTracksTable">
+                <thead>
+                  <tr>
+                    <th scope="col" style="width: 45px;">#</th>
+                    <th scope="col">曲目名稱</th>
+                    <th scope="col" style="width: 180px;">參與角色</th>
+                    <th scope="col" style="width: 240px;">所屬專輯</th>
+                  </tr>
+                </thead>
+                <tbody id="creditPersonTracksTbody">
+                  <!-- Injected via JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1857,7 +1991,7 @@
                 <span class="tidal-search-icon" aria-hidden="true">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
                 </span>
-                <input type="text" id="tidalSearchInput" placeholder="搜尋 TIDAL 歌曲、專輯、藝術家..." class="tidal-search-input">
+                <input type="text" id="tidalSearchInput" placeholder="搜尋 TIDAL 專輯、藝術家..." class="tidal-search-input">
                 <button class="btn btn-sm btn-tidal-search" id="btnTidalSearch">搜尋</button>
               </div>
               <button class="btn btn-sm btn-tidal-account" id="btnOpenTidalAccount" title="直接開啟 TIDAL 官方登入視窗">
@@ -2068,13 +2202,6 @@
                     <!-- Injected via JS -->
                   </div>
                 </div>
-
-                <div class="tidal-search-section" style="margin-top: 24px;">
-                  <h3 class="tidal-search-group-title">曲目</h3>
-                  <div class="tidal-track-list" id="tidalSearchTracksList">
-                    <!-- Injected via JS -->
-                  </div>
-                </div>
               </div>
             </div>
           </div>
@@ -2124,7 +2251,7 @@
               <div class="app-info-titles">
                 <div class="app-title-row">
                   <h2>rooPlayer</h2>
-                  <span class="version-tag">v0.2.7</span>
+                  <span class="version-tag">v0.2.8</span>
                 </div>
                 <div class="app-meta-badges">
                   <span class="meta-badge">Rust Native Kernel</span>
@@ -2965,6 +3092,7 @@
             <button type="button" class="roo-settings-tab active" data-settings-tab="general">一般</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="audio">音訊裝置</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="display">外部顯示器</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="supportedDevices">支援的裝置</button>
           </aside>
 
           <div class="roo-settings-body">
@@ -2984,7 +3112,7 @@
                   </div>
                   <div class="roo-settings-core-info">
                     <div class="roo-settings-core-name">此 電腦</div>
-                    <div class="roo-settings-core-sub">本機 Hi-Res 音訊與多區域串流核心 • v0.2.7</div>
+                    <div class="roo-settings-core-sub">rooPlayer v0.2.8</div>
                   </div>
                 </div>
               </div>
@@ -3001,6 +3129,18 @@
                     <span class="roo-switch-slider"></span>
                     <span class="roo-switch-state" id="toggleCloseToTrayLabel">否</span>
                   </label>
+                </div>
+              </div>
+
+              <div class="roo-settings-group-title" style="margin-top: 22px;">曲庫資料庫</div>
+              <div class="roo-settings-list">
+                <div class="roo-settings-row">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">製作人／詞曲資料庫</div>
+                  </div>
+                  <button class="btn btn-secondary" id="btnBackfillAllCredits" style="flex-shrink: 0;" title="掃描既有本機音樂檔案標籤、TIDAL 與 MusicBrainz，補齊製作人、作詞、作曲、編曲與樂手資料庫">
+                    <span>補齊全館製作人／詞曲資料庫</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -3079,6 +3219,17 @@
                   </button>
                 </div>
                 <div class="roo-display-url-hint">請確保手機、平板或電視與此電腦連線至相同的區網 (Wi-Fi / LAN)。於網頁內點擊右下角按鈕或按 F 鍵即可切換全螢幕。</div>
+              </div>
+            </div>
+
+            <!-- Tab 4: Supported SVG Hardware Devices Gallery -->
+            <div class="roo-settings-panel" id="settingsPanelSupportedDevices">
+              <div class="roo-settings-head-row" style="margin-bottom: 18px;">
+                <h2 class="roo-settings-section-heading" style="margin-bottom: 0;">支援的裝置</h2>
+                <span class="section-count-badge" id="supportedDevicesCountBadge">0 款 SVG 圖案</span>
+              </div>
+              <div class="supported-devices-brands" id="supportedDevicesBrandList">
+                <!-- Injected via JS -->
               </div>
             </div>
           </div>
@@ -3979,9 +4130,9 @@
         <div>
           <h3 class="update-modal-title">✨ 發現新版本 rooPlayer</h3>
           <div class="update-version-row">
-            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.2.7</span>
+            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.2.8</span>
             <span class="update-ver-arrow">➔</span>
-            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.2.7</span>
+            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.2.8</span>
             <span class="update-size-label" id="updateAssetSizeLabel"></span>
           </div>
         </div>
@@ -4404,6 +4555,7 @@
   </div>
 
   <script src="genre-utils.js"></script>
+  <script src="credits-matcher.js"></script>
   <script src="tidal-service.js"></script>
   <script src="i18n-messages-en.js"></script>
   <script src="i18n.js"></script>

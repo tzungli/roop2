@@ -22,7 +22,9 @@ pub struct TidalState {
     pub auth_data: Arc<RwLock<Option<serde_json::Value>>>,
     pub api_cache: Arc<RwLock<HashMap<String, CachedTidalEntry>>>,
     pub api_semaphore: Arc<Semaphore>,
+    pub playback_semaphore: Arc<Semaphore>,
     pub rate_limit_until: Arc<Mutex<Option<Instant>>>,
+    pub playback_rate_limit_until: Arc<Mutex<Option<Instant>>>,
     pub active_queries: Arc<AtomicUsize>,
 }
 
@@ -123,7 +125,9 @@ impl TidalState {
             auth_data: Arc::new(RwLock::new(initial_auth)),
             api_cache: Arc::new(RwLock::new(initial_api_cache)),
             api_semaphore: Arc::new(Semaphore::new(3)),
+            playback_semaphore: Arc::new(Semaphore::new(4)),
             rate_limit_until: Arc::new(Mutex::new(None)),
+            playback_rate_limit_until: Arc::new(Mutex::new(None)),
             active_queries: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -192,9 +196,18 @@ impl TidalState {
         }
     }
 
-    pub async fn wait_rate_limit_cooldown(&self) {
+    pub fn is_priority_endpoint(endpoint: &str) -> bool {
+        endpoint.contains("playbackinfopostpaywall") || endpoint.starts_with("/sessions")
+    }
+
+    pub async fn wait_rate_limit_cooldown(&self, is_priority: bool) {
+        let lock = if is_priority {
+            &self.playback_rate_limit_until
+        } else {
+            &self.rate_limit_until
+        };
         let wait_dur = {
-            let guard = self.rate_limit_until.lock().unwrap();
+            let guard = lock.lock().unwrap();
             guard.and_then(|until| until.checked_duration_since(Instant::now()))
         };
         if let Some(dur) = wait_dur {
@@ -202,9 +215,14 @@ impl TidalState {
         }
     }
 
-    pub fn set_rate_limit_cooldown(&self, dur: Duration) {
+    pub fn set_rate_limit_cooldown(&self, is_priority: bool, dur: Duration) {
+        let lock = if is_priority {
+            &self.playback_rate_limit_until
+        } else {
+            &self.rate_limit_until
+        };
         let target = Instant::now() + dur;
-        let mut guard = self.rate_limit_until.lock().unwrap();
+        let mut guard = lock.lock().unwrap();
         let next = match *guard {
             Some(existing) if existing > target => existing,
             _ => target,
@@ -739,6 +757,22 @@ pub async fn tidal_api(
         .get("forceRefresh")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let include_meta = options
+        .get("includeMeta")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_priority = TidalState::is_priority_endpoint(endpoint);
+    let wrap_result = |data: serde_json::Value, from_cache: bool| -> serde_json::Value {
+        if include_meta {
+            serde_json::json!({
+                "__tidalMeta": true,
+                "fromCache": from_cache,
+                "data": data
+            })
+        } else {
+            data
+        }
+    };
     let ttl_secs = if method_upper == "GET" {
         TidalState::cache_ttl_secs(endpoint)
     } else {
@@ -748,7 +782,7 @@ pub async fn tidal_api(
 
     if method_upper == "GET" && !force_refresh && ttl_secs > 0 {
         if let Some(cached) = state.get_cached_api(&url, ttl_secs) {
-            return Ok(cached);
+            return Ok(wrap_result(cached, true));
         }
     }
 
@@ -758,9 +792,13 @@ pub async fn tidal_api(
     let mut last_err = "TIDAL API 請求過於頻繁（HTTP 429），請稍候再試".to_string();
 
     for attempt in 0..=max_retries {
-        state.wait_rate_limit_cooldown().await;
-        let _permit = state
-            .api_semaphore
+        state.wait_rate_limit_cooldown(is_priority).await;
+        let sem = if is_priority {
+            &state.playback_semaphore
+        } else {
+            &state.api_semaphore
+        };
+        let _permit = sem
             .acquire()
             .await
             .map_err(|e| format!("TIDAL 限流器錯誤: {}", e))?;
@@ -792,7 +830,7 @@ pub async fn tidal_api(
                 if method_upper == "GET" && ttl_secs > 0 {
                     if let Some(stale) = state.get_stale_cached_api(&url) {
                         tracing::warn!("[TIDAL] Network error on {} ({}), serving stale cache", endpoint, e);
-                        return Ok(stale);
+                        return Ok(wrap_result(stale, false));
                     }
                 }
                 return Err(e.to_string());
@@ -804,7 +842,7 @@ pub async fn tidal_api(
             let wait_dur = parse_retry_after_secs(resp.headers(), attempt);
             let err_text = resp.text().await.unwrap_or_default();
             drop(_permit);
-            state.set_rate_limit_cooldown(wait_dur);
+            state.set_rate_limit_cooldown(is_priority, wait_dur);
             let snippet: String = err_text.chars().take(120).collect();
             last_err = if snippet.trim().is_empty() {
                 format!("TIDAL API HTTP {}（{}）", status.as_u16(), url.split('?').next().unwrap_or(&url))
@@ -819,7 +857,7 @@ pub async fn tidal_api(
             if method_upper == "GET" && ttl_secs > 0 {
                 if let Some(stale) = state.get_stale_cached_api(&url) {
                     tracing::warn!("[TIDAL] HTTP {} on {} — serving stale cache fallback", status.as_u16(), endpoint);
-                    return Ok(stale);
+                    return Ok(wrap_result(stale, false));
                 }
             }
             return Err(last_err);
@@ -838,7 +876,7 @@ pub async fn tidal_api(
         if method_upper == "GET" && ttl_secs > 0 {
             state.put_cached_api(url.clone(), json_val.clone());
         }
-        return Ok(json_val);
+        return Ok(wrap_result(json_val, false));
     }
 
     Err(last_err)
@@ -1072,9 +1110,9 @@ async fn ensure_tidal_track_cached(
 
         let mut body_json_opt: Option<serde_json::Value> = None;
         for attempt in 0..=3u32 {
-            state.wait_rate_limit_cooldown().await;
+            state.wait_rate_limit_cooldown(true).await;
             let _permit = state
-                .api_semaphore
+                .playback_semaphore
                 .acquire()
                 .await
                 .map_err(|e| format!("TIDAL 限流器錯誤: {}", e))?;
@@ -1092,7 +1130,7 @@ async fn ensure_tidal_track_cached(
             {
                 let wait_dur = parse_retry_after_secs(resp.headers(), attempt);
                 drop(_permit);
-                state.set_rate_limit_cooldown(wait_dur);
+                state.set_rate_limit_cooldown(true, wait_dur);
                 if attempt < 3 {
                     tokio::time::sleep(wait_dur).await;
                     continue;
@@ -1281,6 +1319,21 @@ mod tests {
     }
 
     #[test]
+    fn test_priority_endpoint_and_isolated_cooldown() {
+        assert!(TidalState::is_priority_endpoint("/tracks/12345/playbackinfopostpaywall?audioquality=HI_RES_LOSSLESS"));
+        assert!(TidalState::is_priority_endpoint("/sessions"));
+        assert!(!TidalState::is_priority_endpoint("/search?query=test&types=ARTISTS"));
+        assert!(!TidalState::is_priority_endpoint("/artists/123/albums?limit=50"));
+
+        let temp_dir = std::env::temp_dir().join(format!("rooplayer_tidal_test_{}", std::process::id()));
+        let state = TidalState::new(temp_dir.clone());
+        state.set_rate_limit_cooldown(false, Duration::from_secs(10));
+        assert!(state.rate_limit_until.lock().unwrap().is_some());
+        assert!(state.playback_rate_limit_until.lock().unwrap().is_none());
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
     fn test_decode_base64_str() {
         let text = "Hello TIDAL";
         let encoded = "SGVsbG8gVElEQUw=";
@@ -1340,5 +1393,33 @@ mod tests {
         let body = resp.text().await.unwrap_or_default();
         println!("LIVE_V2_SEARCH_STATUS={} ELAPSED_MS={} BODY_LEN={}", code, t0.elapsed().as_millis(), body.len());
         assert_eq!(code, 200, "Expected 200 OK from v2/search, got {}: {}", code, &body[..body.len().min(200)]);
+    }
+
+    #[tokio::test]
+    async fn test_live_album_credits_endpoint() {
+        let Some(local_data) = dirs::data_local_dir() else { return };
+        let dir = local_data.join("rooPlayer");
+        let st = TidalState::new(dir);
+        let auth = st.auth_data.read().unwrap().clone();
+        let Some(auth_val) = auth else { return };
+        let token = auth_val.get("accessToken").and_then(|v| v.as_str()).unwrap_or("");
+        if token.is_empty() { return; }
+        let cc = auth_val.get("countryCode").and_then(|v| v.as_str()).unwrap_or("TW");
+
+        // Find one real album ID from search
+        let search_url = format!("https://api.tidal.com/v2/search?countryCode={}&query=Diana+Krall&limit=3", cc);
+        let s_resp = st.http_client.get(&search_url).header("Authorization", format!("Bearer {}", token)).send().await.expect("search");
+        if s_resp.status().as_u16() != 200 { return; }
+        let s_json: serde_json::Value = s_resp.json().await.expect("search json");
+        let alb_id = s_json.pointer("/albums/items/0/id").and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(|s| s.to_string())));
+        let Some(aid) = alb_id else { println!("NO_ALBUM_ID_FROM_SEARCH"); return; };
+
+        let ep = format!("https://api.tidal.com/v1/albums/{}/items/credits?countryCode={}&limit=10&offset=0&replace=true&includeContributors=true", aid, cc);
+        let r = st.http_client.get(&ep).header("Authorization", format!("Bearer {}", token)).send().await.expect("credits req");
+        let code = r.status().as_u16();
+        assert_eq!(code, 200, "Expected 200 OK from /v1/albums/{}/items/credits", aid);
+        let v: serde_json::Value = r.json().await.expect("credits json");
+        let items = v.get("items").and_then(|x| x.as_array()).expect("items array");
+        println!("LIVE_ITEMS_CREDITS STATUS={} ITEMS={}", code, items.len());
     }
 }

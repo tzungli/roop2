@@ -49,11 +49,11 @@
 
 ## 下載與安裝
 
-請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.2.5`**）：
+請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.2.8`**）：
 
-- **`rooPlayer_0.2.5_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援自動更新與 `/S` 靜默安裝）
-- **`rooPlayer_0.2.5_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/qn` 靜默安裝）
-- **`rooplayer-0.2.5-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
+- **`rooPlayer_0.2.8_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援自動更新與 `/S` 靜默安裝）
+- **`rooPlayer_0.2.8_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/qn` 靜默安裝）
+- **`rooplayer-0.2.8-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
 - **`SHA256SUMS.txt`** — 各檔案 SHA-256 校驗碼
 
 ---
