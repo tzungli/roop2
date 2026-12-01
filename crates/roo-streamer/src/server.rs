@@ -32,6 +32,30 @@ static COVER_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> =
             .unwrap_or_else(|_| reqwest::Client::new())
     });
 
+#[derive(Clone)]
+struct AirPlayRxLiveSource {
+    pcm_tx: tokio::sync::broadcast::Sender<Vec<u8>>,
+    output_rate: Arc<std::sync::atomic::AtomicU32>,
+    dsd_rate: Arc<std::sync::atomic::AtomicU32>,
+}
+
+static AIRPLAY_RX_SOURCE: std::sync::LazyLock<RwLock<Option<AirPlayRxLiveSource>>> =
+    std::sync::LazyLock::new(|| RwLock::new(None));
+
+pub fn register_airplay_receiver_source(
+    pcm_tx: tokio::sync::broadcast::Sender<Vec<u8>>,
+    output_rate: Arc<std::sync::atomic::AtomicU32>,
+    dsd_rate: Arc<std::sync::atomic::AtomicU32>,
+) {
+    if let Ok(mut w) = AIRPLAY_RX_SOURCE.write() {
+        *w = Some(AirPlayRxLiveSource {
+            pcm_tx,
+            output_rate,
+            dsd_rate,
+        });
+    }
+}
+
 pub fn register_cover_for_token(token: &str, cover_path: Option<String>, file_path: Option<String>) {
     let mut write = COVER_TOKEN_REGISTRY.write().unwrap();
     if write.len() > 200 {
@@ -113,6 +137,8 @@ impl StreamServer {
             .route("/cover/:token", get(handle_cover_token_simple))
             .route("/sox-stream", get(handle_stream))
             .route("/dsd-stream", get(handle_dsd_stream))
+            .route("/airplay-receiver/live.wav", get(handle_airplay_receiver_live_wav))
+            .route("/airplay-receiver/live.dsf", get(handle_airplay_receiver_live_dsf))
             .route("/cover", get(handle_cover))
             .layer(CorsLayer::permissive())
             .with_state(self.state.clone());
@@ -696,6 +722,129 @@ fn parse_range_header(s: &str, total: u64) -> Option<(u64, u64)> {
     }
 
     Some((start, end))
+}
+
+#[derive(serde::Deserialize)]
+struct AirPlayLiveQuery {
+    #[serde(default)]
+    rate: Option<u32>,
+}
+
+fn build_streaming_wav24_header(sample_rate: u32) -> Vec<u8> {
+    let channels: u16 = 2;
+    let bits_per_sample: u16 = 24;
+    let block_align: u16 = channels * (bits_per_sample / 8);
+    let byte_rate: u32 = sample_rate.saturating_mul(block_align as u32);
+    // Large streaming placeholder aligned to 6-byte 24-bit stereo frame boundary
+    let data_size: u32 = 0x7FFF_F000;
+    let riff_size: u32 = 36u32.saturating_add(data_size);
+
+    let mut hdr = Vec::with_capacity(44);
+    hdr.extend_from_slice(b"RIFF");
+    hdr.extend_from_slice(&riff_size.to_le_bytes());
+    hdr.extend_from_slice(b"WAVE");
+    hdr.extend_from_slice(b"fmt ");
+    hdr.extend_from_slice(&16u32.to_le_bytes());
+    hdr.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    hdr.extend_from_slice(&channels.to_le_bytes());
+    hdr.extend_from_slice(&sample_rate.to_le_bytes());
+    hdr.extend_from_slice(&byte_rate.to_le_bytes());
+    hdr.extend_from_slice(&block_align.to_le_bytes());
+    hdr.extend_from_slice(&bits_per_sample.to_le_bytes());
+    hdr.extend_from_slice(b"data");
+    hdr.extend_from_slice(&data_size.to_le_bytes());
+    hdr
+}
+
+fn build_airplay_live_stream_response(
+    header: bytes::Bytes,
+    rx: tokio::sync::broadcast::Receiver<Vec<u8>>,
+    content_type: &'static str,
+) -> Response {
+    let stream = futures_util::stream::unfold(
+        (Some(header), rx),
+        |(mut pending_header, mut rx)| async move {
+            if let Some(h) = pending_header.take() {
+                return Some((Ok::<bytes::Bytes, std::io::Error>(h), (None, rx)));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(chunk) => {
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        return Some((Ok(bytes::Bytes::from(chunk)), (None, rx)));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    let mut resp = Response::new(axum::body::Body::from_stream(stream));
+    *resp.status_mut() = StatusCode::OK;
+    let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers.insert(header::ACCEPT_RANGES, "none".parse().unwrap());
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+    headers.insert("transferMode.dlna.org", "Streaming".parse().unwrap());
+    headers.insert(
+        "contentFeatures.dlna.org",
+        "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+            .parse()
+            .unwrap(),
+    );
+    resp
+}
+
+async fn handle_airplay_receiver_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
+    let src = {
+        let r = AIRPLAY_RX_SOURCE.read().unwrap();
+        r.clone()
+    };
+    let Some(src) = src else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "AirPlay receiver not initialized").into_response();
+    };
+
+    let sample_rate = q
+        .rate
+        .filter(|&r| r >= 44100 && r <= 768_000)
+        .unwrap_or_else(|| src.output_rate.load(std::sync::atomic::Ordering::Relaxed).max(44100));
+    let header = bytes::Bytes::from(build_streaming_wav24_header(sample_rate));
+    let rx = src.pcm_tx.subscribe();
+    build_airplay_live_stream_response(header, rx, "audio/wav")
+}
+
+async fn handle_airplay_receiver_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
+    let src = {
+        let r = AIRPLAY_RX_SOURCE.read().unwrap();
+        r.clone()
+    };
+    let Some(src) = src else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "AirPlay receiver not initialized").into_response();
+    };
+
+    let dsd_rate = q
+        .rate
+        .filter(|&r| r >= 2_822_400)
+        .unwrap_or_else(|| {
+            let active = src.dsd_rate.load(std::sync::atomic::Ordering::Relaxed);
+            if active >= 2_822_400 { active } else { 11_289_600 }
+        });
+    // 12-hour streaming DSF placeholder aligned to 4096-byte/ch (32768-bit) blocks
+    let num_blocks = ((dsd_rate as u64) * 3600 * 12) / 32_768;
+    let total_samples_per_ch = num_blocks * 32_768;
+    let total_file_bytes = 92 + num_blocks * 8192;
+    let header = bytes::Bytes::from(roo_dsp::build_dsf_header(
+        total_file_bytes,
+        dsd_rate,
+        total_samples_per_ch,
+        4096,
+    ));
+    let rx = src.pcm_tx.subscribe();
+    build_airplay_live_stream_response(header, rx, "audio/x-dsf")
 }
 
 #[cfg(test)]

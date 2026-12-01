@@ -2394,6 +2394,327 @@ pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option
     Ok(None)
 }
 
+static MB_RATING_COOLDOWN_UNTIL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static DG_RATING_COOLDOWN_UNTIL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn rating_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn extract_discogs_api_url_from_web_url(raw_url: &str) -> Option<(bool, String)> {
+    let lower = raw_url.trim().to_ascii_lowercase();
+    if !lower.contains("discogs.com/") {
+        return None;
+    }
+    for (marker, is_master) in [("/master/", true), ("/release/", false)] {
+        if let Some(pos) = lower.find(marker) {
+            let tail = &raw_url[pos + marker.len()..];
+            let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                let api_url = if is_master {
+                    format!("https://api.discogs.com/masters/{}", digits)
+                } else {
+                    format!("https://api.discogs.com/releases/{}", digits)
+                };
+                return Some((is_master, api_url));
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_discogs_rating_from_api_url(
+    client: &reqwest::Client,
+    ua: &str,
+    is_master: bool,
+    api_url: &str,
+) -> Option<(f64, u64)> {
+    let now = rating_now_ms();
+    if now < DG_RATING_COOLDOWN_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let resp = client
+        .get(api_url)
+        .timeout(std::time::Duration::from_secs(8))
+        .header("User-Agent", ua)
+        .send()
+        .await
+        .ok()?;
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        DG_RATING_COOLDOWN_UNTIL_MS.store(
+            rating_now_ms() + 60_000,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        return None;
+    }
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json = resp.json::<serde_json::Value>().await.ok()?;
+    if is_master {
+        if let Some(main_rel_url) = json.get("main_release_url").and_then(|v| v.as_str()) {
+            let rel_resp = client
+                .get(main_rel_url)
+                .timeout(std::time::Duration::from_secs(8))
+                .header("User-Agent", ua)
+                .send()
+                .await
+                .ok()?;
+            if rel_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                DG_RATING_COOLDOWN_UNTIL_MS.store(
+                    rating_now_ms() + 60_000,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                return None;
+            }
+            if !rel_resp.status().is_success() {
+                return None;
+            }
+            let rel_json = rel_resp.json::<serde_json::Value>().await.ok()?;
+            let avg = rel_json.pointer("/community/rating/average").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let cnt = rel_json.pointer("/community/rating/count").and_then(|v| v.as_u64()).unwrap_or(0);
+            if avg > 0.0 && avg <= 5.0 && cnt > 0 {
+                return Some((avg, cnt));
+            }
+        }
+        return None;
+    }
+
+    let avg = json.pointer("/community/rating/average").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let cnt = json.pointer("/community/rating/count").and_then(|v| v.as_u64()).unwrap_or(0);
+    if avg > 0.0 && avg <= 5.0 && cnt > 0 {
+        Some((avg, cnt))
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn metadata_fetch_album_rating(
+    album_title: String,
+    artist_name: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let clean_title = strip_edition_parens(album_title.trim()).trim().to_string();
+    if clean_title.is_empty() {
+        return Ok(serde_json::json!({ "found": false }));
+    }
+    let artist_raw = artist_name.as_deref().unwrap_or("").trim();
+    let clean_artist = if is_unknown_artist(artist_raw) {
+        String::new()
+    } else {
+        artist_raw.to_string()
+    };
+    let cjk = has_cjk(&format!("{} {}", clean_title, clean_artist));
+    let (clean_title_cn, clean_artist_cn) = if cjk {
+        tokio::join!(
+            to_simplified_for_search(&clean_title),
+            async {
+                if clean_artist.is_empty() {
+                    String::new()
+                } else {
+                    to_simplified_for_search(&clean_artist).await
+                }
+            }
+        )
+    } else {
+        (clean_title.clone(), clean_artist.clone())
+    };
+
+    let client = crate::commands::http::shared_http_client();
+    let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)");
+    let mut discogs_hint: Option<(bool, String)> = None;
+
+    // 1. Primary: MusicBrainz release-group community rating
+    if rating_now_ms() >= MB_RATING_COOLDOWN_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        let art_clause = if clean_artist.is_empty() {
+            String::new()
+        } else {
+            format!("+AND+artist:{}", urlencoding::encode(&format!("\"{}\"", clean_artist)))
+        };
+        let mb_search_url = format!(
+            "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}{}&fmt=json&limit=5",
+            urlencoding::encode(&format!("\"{}\"", clean_title)),
+            art_clause
+        );
+        if let Ok(resp) = client
+            .get(&mb_search_url)
+            .timeout(std::time::Duration::from_secs(8))
+            .header("User-Agent", ua)
+            .send()
+            .await
+        {
+            if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+            {
+                MB_RATING_COOLDOWN_UNTIL_MS.store(
+                    rating_now_ms() + 30_000,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            } else if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(rg_hit) = json
+                        .get("release-groups")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find(|rg| {
+                                let art_name = rg
+                                    .get("artist-credit")
+                                    .and_then(|v| v.as_array())
+                                    .map(|credits| {
+                                        credits
+                                            .iter()
+                                            .filter_map(|ac| {
+                                                ac.get("name")
+                                                    .or_else(|| ac.pointer("/artist/name"))
+                                                    .and_then(|v| v.as_str())
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join(" ")
+                                    })
+                                    .unwrap_or_default();
+                                album_title_matches(
+                                    rg.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                                    &clean_title,
+                                    &clean_title_cn,
+                                ) && (clean_artist.is_empty()
+                                    || artist_name_matches(&art_name, &clean_artist, &clean_artist_cn))
+                            })
+                        })
+                    {
+                        if let Some(rg_id) = rg_hit.get("id").and_then(|v| v.as_str()) {
+                            let det_url = format!(
+                                "https://musicbrainz.org/ws/2/release-group/{}?inc=ratings+url-rels&fmt=json",
+                                rg_id
+                            );
+                            if let Ok(det_resp) = client
+                                .get(&det_url)
+                                .timeout(std::time::Duration::from_secs(8))
+                                .header("User-Agent", ua)
+                                .send()
+                                .await
+                            {
+                                if det_resp.status().is_success() {
+                                    if let Ok(det) = det_resp.json::<serde_json::Value>().await {
+                                        let val = det
+                                            .pointer("/rating/value")
+                                            .and_then(|v| v.as_f64())
+                                            .unwrap_or(0.0);
+                                        let votes = det
+                                            .pointer("/rating/votes-count")
+                                            .and_then(|v| v.as_u64())
+                                            .unwrap_or(0);
+                                        if val > 0.0 && val <= 5.0 && votes > 0 {
+                                            return Ok(serde_json::json!({
+                                                "found": true,
+                                                "rating": (val * 100.0).round() / 100.0,
+                                                "votes": votes,
+                                                "source": "MusicBrainz"
+                                            }));
+                                        }
+                                        // Grab Discogs master/release URL from url-rels if available
+                                        if let Some(rels) = det.get("relations").and_then(|v| v.as_array()) {
+                                            for rel in rels {
+                                                if let Some(u) = rel.pointer("/url/resource").and_then(|v| v.as_str()) {
+                                                    if let Some(parsed) = extract_discogs_api_url_from_web_url(u) {
+                                                        discogs_hint = Some(parsed);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: Discogs community rating (direct link from MusicBrainz or search)
+    if let Some((is_master, api_url)) = discogs_hint {
+        if let Some((avg, cnt)) = fetch_discogs_rating_from_api_url(&client, ua, is_master, &api_url).await {
+            return Ok(serde_json::json!({
+                "found": true,
+                "rating": (avg * 100.0).round() / 100.0,
+                "votes": cnt,
+                "source": "Discogs"
+            }));
+        }
+    }
+
+    if rating_now_ms() >= DG_RATING_COOLDOWN_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        let query_str = if clean_artist.is_empty() {
+            clean_title.clone()
+        } else {
+            format!("{} {}", clean_artist, clean_title)
+        };
+        for search_type in ["master", "release"] {
+            let dg_search_url = format!(
+                "https://api.discogs.com/database/search?q={}&type={}&per_page=5",
+                urlencoding::encode(&query_str),
+                search_type
+            );
+            let Ok(resp) = client
+                .get(&dg_search_url)
+                .timeout(std::time::Duration::from_secs(8))
+                .header("User-Agent", ua)
+                .send()
+                .await
+            else {
+                break;
+            };
+            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                DG_RATING_COOLDOWN_UNTIL_MS.store(
+                    rating_now_ms() + 60_000,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                break;
+            }
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(json) = resp.json::<serde_json::Value>().await else {
+                continue;
+            };
+            let Some(results) = json.get("results").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let matched = results.iter().find(|item| {
+                let raw_title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some((dg_art, dg_alb)) = raw_title.split_once(" - ") {
+                    album_title_matches(dg_alb, &clean_title, &clean_title_cn)
+                        && (clean_artist.is_empty()
+                            || artist_name_matches(dg_art, &clean_artist, &clean_artist_cn))
+                } else {
+                    album_title_matches(raw_title, &clean_title, &clean_title_cn)
+                }
+            });
+            if let Some(hit) = matched {
+                if let Some(res_url) = hit.get("resource_url").and_then(|v| v.as_str()) {
+                    let is_master = search_type == "master";
+                    if let Some((avg, cnt)) = fetch_discogs_rating_from_api_url(&client, ua, is_master, res_url).await {
+                        return Ok(serde_json::json!({
+                            "found": true,
+                            "rating": (avg * 100.0).round() / 100.0,
+                            "votes": cnt,
+                            "source": "Discogs"
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(serde_json::json!({ "found": false }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -476,6 +476,10 @@ impl LibraryDatabase {
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_album_gain REAL", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_album_peak REAL", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_source TEXT", []);
+        // Additive performance indexes (safe for all existing v0..v4 databases)
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_is_tidal ON tracks(is_tidal)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_tidal_album_id ON tracks(tidal_album_id)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_rg_track_gain ON tracks(rg_track_gain)", []);
 
         // Seed artist credits from pre-existing tracks rows for seamless v1/v2->v3 upgrade
         if prev_version < 3 {
@@ -700,7 +704,9 @@ impl LibraryDatabase {
             }
         }
         let _ = tx.execute(
-            "DELETE FROM track_credits WHERE source = 'track_meta' AND track_id NOT IN (SELECT id FROM tracks)",
+            "DELETE FROM track_credits
+             WHERE source = 'track_meta'
+               AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = track_credits.track_id)",
             [],
         );
 
@@ -800,7 +806,10 @@ impl LibraryDatabase {
         conn.execute("DELETE FROM folders WHERE path = ?1", params![path])?;
         conn.execute("DELETE FROM tracks WHERE path LIKE ?1", params![format!("{}%", path)])?;
         let _ = conn.execute(
-            "DELETE FROM track_credits WHERE source IN ('track_meta', 'local_tag') AND track_id != '' AND track_id NOT IN (SELECT id FROM tracks)",
+            "DELETE FROM track_credits
+             WHERE source IN ('track_meta', 'local_tag')
+               AND track_id != ''
+               AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = track_credits.track_id)",
             [],
         );
         Ok(())

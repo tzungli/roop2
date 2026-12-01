@@ -21,9 +21,10 @@ use commands::window::*;
 use commands::metadata::*;
 use commands::kkbox::*;
 use commands::portrait_cache::*;
+use commands::airplay_rx::*;
 
 use roo_dlna::DlnaManager;
-use roo_airplay::AirPlayManager;
+use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
 use roo_library::LibraryDatabase;
 use roo_output::ExclusiveController;
 use roo_streamer::StreamServer;
@@ -90,6 +91,13 @@ async fn main() {
     let exclusive_controller = ExclusiveController::new();
     let dlna_manager = DlnaManager::new();
     let airplay_manager = AirPlayManager::new();
+    let airplay_receiver = AirPlayReceiverController::new();
+    roo_streamer::register_airplay_receiver_source(
+        airplay_receiver.pcm_sender(),
+        airplay_receiver.output_rate_atomic(),
+        airplay_receiver.dsd_rate_atomic(),
+    );
+    let setup_airplay_rx = airplay_receiver.clone();
     let window_state_path = app_data_dir.join("window_state.json");
     let portrait_cache_state = PortraitCacheState::new(app_data_dir.clone());
     let tidal_state = TidalState::new(app_data_dir);
@@ -130,6 +138,26 @@ async fn main() {
             }
         }))
         .setup(move |app| {
+            // Wire AirPlay Receiver events to frontend
+            let rx_handle = app.handle().clone();
+            setup_airplay_rx.set_event_callback(move |ev| match ev {
+                AirPlayReceiverEvent::State { status } => {
+                    let _ = rx_handle.emit("airplay-rx:state", &status);
+                }
+                AirPlayReceiverEvent::Metadata { title, artist, album } => {
+                    let _ = rx_handle.emit(
+                        "airplay-rx:metadata",
+                        serde_json::json!({ "title": title, "artist": artist, "album": album }),
+                    );
+                }
+                AirPlayReceiverEvent::Artwork { data_url } => {
+                    let _ = rx_handle.emit("airplay-rx:artwork", serde_json::json!({ "dataUrl": data_url }));
+                }
+                AirPlayReceiverEvent::Volume { linear, volume_db } => {
+                    let _ = rx_handle.emit("airplay-rx:volume", serde_json::json!({ "linear": linear, "db": volume_db }));
+                }
+            });
+
             // Start background progressive HTTP audio streamer (Port 39840) only in the primary instance
             tokio::spawn(async {
                 let server = StreamServer::new(39840);
@@ -372,6 +400,7 @@ async fn main() {
         .manage(exclusive_controller)
         .manage(dlna_manager)
         .manage(airplay_manager)
+        .manage(airplay_receiver)
         .manage(tidal_state)
         .manage(portrait_cache_state)
         .invoke_handler(tauri::generate_handler![
@@ -419,6 +448,7 @@ async fn main() {
             dlna_get_diagnostics,
             dlna_select_device,
             dlna_play_track,
+            dlna_play_live_url,
             dlna_queue_next_track,
             dlna_pause,
             dlna_resume,
@@ -454,6 +484,7 @@ async fn main() {
             metadata_fetch_artist_portrait,
             metadata_fetch_artist_bio,
             metadata_fetch_album_credits,
+            metadata_fetch_album_rating,
             metadata_fetch_online_genre,
             metadata_find_artist_by_album,
             library_parse_m3u,
@@ -494,11 +525,21 @@ async fn main() {
             portrait_cache_mark_miss,
             portrait_cache_touch_many,
             portrait_cache_migrate_legacy,
+            // AirPlay 1 (RAOP) Receiver commands
+            airplay_receiver_start,
+            airplay_receiver_stop,
+            airplay_receiver_status,
+            airplay_receiver_update_dsp,
+            airplay_receiver_disconnect_client,
+            airplay_receiver_set_volume_bypass,
         ])
         .build(tauri::generate_context!())
         .expect("error while building rooPlayer application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(rx) = app.try_state::<AirPlayReceiverController>() {
+                    rx.stop();
+                }
                 if let Some(lib) = app.try_state::<LibraryState>() {
                     lib.folder_scan.cancel_current();
                     lib.rg_scan.cancel_current();

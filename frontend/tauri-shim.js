@@ -339,6 +339,7 @@
     fetchArtistPortraitNative: (artistName) => invoke('metadata_fetch_artist_portrait', { artistName }),
     fetchArtistBioNative: (artistName, nameVariants) => invoke('metadata_fetch_artist_bio', { artistName, nameVariants }),
     fetchAlbumCreditsNative: (title, artist) => invoke('metadata_fetch_album_credits', { title, artist }),
+    fetchAlbumRatingNative: (albumTitle, artistName) => invoke('metadata_fetch_album_rating', { albumTitle, artistName }),
     fetchOnlineGenreNative: (albumTitle, artistName) => invoke('metadata_fetch_online_genre', { albumTitle, artistName }),
     findArtistByAlbumNative: (albumTitle) => invoke('metadata_find_artist_by_album', { albumTitle }),
     parseM3uNative: (text) => invoke('library_parse_m3u', { text }),
@@ -419,6 +420,7 @@
     selectDlnaDevice: (deviceId) => invoke('dlna_select_device', { deviceId }),
     playDlnaTrack: (deviceId, track, startSec = 0, dspOptions = null) =>
       invoke('dlna_play_track', { deviceId, track, startSec, dspOptions }),
+    dlnaPlayLiveUrl: (payload) => invoke('dlna_play_live_url', payload),
     queueNextDlnaTrack: (deviceId, track, dspOptions = null) =>
       invoke('dlna_queue_next_track', { deviceId, track, dspOptions }),
     pauseDlna: (deviceId) => invoke('dlna_pause', { deviceId }),
@@ -443,6 +445,19 @@
     exclusiveStop: () => invoke('exclusive_stop'),
     exclusiveState: () => invoke('exclusive_state'),
     onExclusiveStatus: (callback) => listen('exclusive:status', callback),
+
+    // AirPlay 1 (RAOP) Receiver
+    airplayReceiverStart: (friendlyName, dspConfig) =>
+      invoke('airplay_receiver_start', { friendlyName: friendlyName || null, dspConfig: dspConfig || null }),
+    airplayReceiverStop: () => invoke('airplay_receiver_stop'),
+    airplayReceiverStatus: () => invoke('airplay_receiver_status'),
+    airplayReceiverUpdateDsp: (dspConfig) => invoke('airplay_receiver_update_dsp', { dspConfig }),
+    airplayReceiverDisconnectClient: () => invoke('airplay_receiver_disconnect_client'),
+    airplayReceiverSetVolumeBypass: (bypass) => invoke('airplay_receiver_set_volume_bypass', { bypass: !!bypass }),
+    onAirplayRxState: (callback) => listen('airplay-rx:state', callback),
+    onAirplayRxMetadata: (callback) => listen('airplay-rx:metadata', callback),
+    onAirplayRxArtwork: (callback) => listen('airplay-rx:artwork', callback),
+    onAirplayRxVolume: (callback) => listen('airplay-rx:volume', callback),
 
     // App Metadata & Auto-Updater
     getAppVersion: () => '0.2.4',

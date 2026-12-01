@@ -147,7 +147,16 @@ pub fn merged_devices_json(dlna: &DlnaManager, airplay: &AirPlayManager) -> Vec<
         .filter_map(|d| dlna_device_to_unified_json(&d))
         .collect();
 
+    let local_ips: std::collections::HashSet<String> = list_local_ipv4_interfaces()
+        .into_iter()
+        .map(|ip| ip.to_string())
+        .chain(std::iter::once("127.0.0.1".to_string()))
+        .collect();
+
     for ap in airplay.get_devices() {
+        if local_ips.contains(&ap.ip) && ap.model.eq_ignore_ascii_case("rooPlayer1,1") {
+            continue;
+        }
         out.push(airplay_to_unified_json(&ap, &dlna_name_by_ip));
     }
     out
@@ -1307,6 +1316,68 @@ pub async fn dlna_get_volume(
             "reason": e.to_string()
         })),
     }
+}
+
+#[tauri::command]
+pub async fn dlna_play_live_url(
+    manager: State<'_, DlnaManager>,
+    device_id: String,
+    stream_url: String,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    sample_rate: Option<u32>,
+    dsd_hz: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    if device_id.starts_with("airplay:") {
+        return Err("AirPlay 輸出目標不支援即時 HTTP WAV/DSF 串流轉送".to_string());
+    }
+    let ts_nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let live_token = format!("airplay-live-{}", ts_nanos);
+    if let Some(old_tok) = manager.replace_device_token(&device_id, live_token.clone()) {
+        roo_streamer::cancel_progressive_stream(&old_tok);
+    }
+    if let Some(old_next) = manager.take_device_next_token(&device_id) {
+        roo_streamer::cancel_progressive_stream(&old_next);
+    }
+
+    let t = title.unwrap_or_else(|| "AirPlay".to_string());
+    let a = artist.unwrap_or_else(|| "AirPlay".to_string());
+    let al = album.unwrap_or_default();
+    let dsd_rate_opt = dsd_hz.filter(|&r| r >= 2_822_400);
+    let pcm_rate_opt = if dsd_rate_opt.is_some() {
+        None
+    } else {
+        Some(sample_rate.unwrap_or(44100).max(44100))
+    };
+
+    manager
+        .play(
+            &device_id,
+            &stream_url,
+            &t,
+            &a,
+            &al,
+            None,
+            dsd_rate_opt,
+            pcm_rate_opt,
+            None,
+            0.0,
+            |_, _, _| {},
+            || {},
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({
+        "success": true,
+        "ok": true,
+        "token": live_token
+    }))
 }
 
 #[tauri::command]

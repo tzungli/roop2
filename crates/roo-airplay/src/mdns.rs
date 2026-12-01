@@ -199,6 +199,20 @@ pub fn parse_raop_friendly_name(instance_name: &str) -> String {
     base.trim().to_string()
 }
 
+/// Exclude our own built-in rooPlayer AirPlay Receiver on this host while keeping other LAN hosts.
+fn is_self_rooplayer_receiver(
+    inst_lower: &str,
+    model: &str,
+    ip: Ipv4Addr,
+    local_ip: Ipv4Addr,
+) -> bool {
+    if ip.is_loopback() {
+        return true;
+    }
+    ip == local_ip
+        && (model.eq_ignore_ascii_case("rooPlayer1,1") || inst_lower.starts_with("524f4f504c59@"))
+}
+
 /// Discover AirPlay / RAOP audio receivers on the local LAN via mDNS.
 pub fn discover_airplay_devices(timeout_ms: u64) -> Vec<AirPlayDevice> {
     let Ok(sock) = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)) else {
@@ -243,6 +257,7 @@ pub fn discover_airplay_devices(timeout_ms: u64) -> Vec<AirPlayDevice> {
     }
 
     // Build deduplicated AirPlayDevice list, preferring `_raop._tcp` (audio streaming port)
+    let local_ip = crate::receiver_mdns::detect_lan_ipv4();
     let mut by_ip: HashMap<String, AirPlayDevice> = HashMap::new();
 
     for (inst_lower, (orig_name, host_lower, port)) in &acc.srv {
@@ -261,6 +276,10 @@ pub fn discover_airplay_devices(timeout_ms: u64) -> Vec<AirPlayDevice> {
         let model = txt
             .and_then(|t| t.get("am").or_else(|| t.get("model")).cloned())
             .unwrap_or_else(|| "AirPlay Audio Receiver".to_string());
+
+        if is_self_rooplayer_receiver(inst_lower, &model, *ip, local_ip) {
+            continue;
+        }
 
         // `et` (encryption types): 0 = no encryption, 1 = RSA (AirPlay 1), 3 = FairPlay, 4 = MFiSAP
         let et_str = txt.and_then(|t| t.get("et")).map(|s| s.as_str()).unwrap_or("0");
@@ -320,5 +339,44 @@ mod tests {
         // Ends with QTYPE=PTR(12) and QCLASS=0x8001 (IN | QU)
         let tail = &q[q.len() - 4..];
         assert_eq!(tail, &[0x00, 0x0C, 0x80, 0x01]);
+    }
+
+    #[test]
+    fn test_is_self_rooplayer_receiver_filters_local_only() {
+        let local_ip = Ipv4Addr::new(192, 168, 1, 50);
+        let remote_ip = Ipv4Addr::new(192, 168, 1, 88);
+
+        assert!(is_self_rooplayer_receiver(
+            "524f4f504c59@rooplayer._raop._tcp.local",
+            "rooPlayer1,1",
+            local_ip,
+            local_ip
+        ));
+        assert!(is_self_rooplayer_receiver(
+            "aabbccddeeff@custom._raop._tcp.local",
+            "rooPlayer1,1",
+            local_ip,
+            local_ip
+        ));
+        assert!(is_self_rooplayer_receiver(
+            "anything._raop._tcp.local",
+            "AirPort",
+            Ipv4Addr::new(127, 0, 0, 1),
+            local_ip
+        ));
+        // Another rooPlayer instance on another machine on the LAN should remain visible
+        assert!(!is_self_rooplayer_receiver(
+            "524f4f504c59@rooplayer._raop._tcp.local",
+            "rooPlayer1,1",
+            remote_ip,
+            local_ip
+        ));
+        // Another AirPlay receiver running on the same IP (different software) remains visible
+        assert!(!is_self_rooplayer_receiver(
+            "112233445566@shairport._raop._tcp.local",
+            "ShairportSync",
+            local_ip,
+            local_ip
+        ));
     }
 }

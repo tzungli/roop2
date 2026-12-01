@@ -832,6 +832,7 @@
               <option value="year">依發行年份 (新到舊)</option>
               <option value="tracks">依曲目數量</option>
               <option value="playCount">依最常播放 (播放次數)</option>
+              <option value="rating">依評分 (高到低)</option>
               <option value="random">隨機排序</option>
             </select>
             <div class="cover-size-control" id="albumCoverSizeControl">
@@ -3179,6 +3180,32 @@
                   </label>
                 </div>
               </div>
+
+              <div class="roo-settings-group-title" style="margin-top: 14px;">無線串流接收</div>
+              <div class="roo-settings-list">
+                <div class="roo-settings-row">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">AirPlay 接收器</div>
+                    <div class="roo-settings-row-desc" id="airplayReceiverStatusText" style="display: none;"></div>
+                  </div>
+                  <label class="roo-switch-wrap">
+                    <input type="checkbox" id="toggleAirplayReceiver" class="roo-switch-input">
+                    <span class="roo-switch-slider"></span>
+                    <span class="roo-switch-state" id="toggleAirplayReceiverLabel">否</span>
+                  </label>
+                </div>
+                <div id="airplayReceiverKeyHelp" class="roo-settings-row" style="display: none; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 10px; font-size: 12px; line-height: 1.55;">
+                  <div>需要 RAOP 私鑰（<code>raop_airport.key</code>）以支援 iPhone / iPad 連線：</div>
+                  <div>
+                    <a id="airplayReceiverKeyUrlLink" href="https://raw.githubusercontent.com/juhovh/shairplay/master/airport.key" style="color: var(--accent-primary, #8b5cf6); word-break: break-all;">https://raw.githubusercontent.com/juhovh/shairplay/master/airport.key</a>
+                  </div>
+                  <ol style="margin: 0; padding-left: 18px;">
+                    <li>點擊上方連結下載 <code>airport.key</code>。</li>
+                    <li>改名為 <code>raop_airport.key</code>，放入 <code>%LOCALAPPDATA%\rooPlayer\</code>（macOS 為 <code>~/Library/Application Support/rooPlayer/</code>）或執行檔同資料夾。</li>
+                    <li>關閉再重新開啟上方「AirPlay 接收器」開關即可生效。</li>
+                  </ol>
+                </div>
+              </div>
             </div>
 
             <!-- Tab 2: Audio Device Management (Roon Audio Devices Style) -->
@@ -4332,6 +4359,16 @@
       <span class="player-rg-badge" id="playerRgBadge" style="display: none;" aria-hidden="true"></span>
       <button class="btn-heart" id="btnPlayerHeart" title="加入最愛"><svg class="fav-svg-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;pointer-events:none;"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button>
     </div>
+
+    <button id="btnAirplayRxDisconnect" class="btn-airplay-rx-icon" style="display: none;" title="AirPlay 接收中（點擊中斷連線）" aria-label="中斷 AirPlay 連線">
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6 17a8.5 8.5 0 1 1 12 0"/>
+        <path d="M8.46 14.54a5 5 0 1 1 7.08 0"/>
+        <circle cx="12" cy="11" r="1.4" fill="currentColor" stroke="none"/>
+        <polygon points="12 15 16.5 21 7.5 21" fill="currentColor" stroke="none"/>
+      </svg>
+      <span class="airplay-rx-label">停止串流</span>
+    </button>
 
     <!-- Center: Player controls with signal path light dot directly left of shuffle -->
     <div class="player-center">

@@ -1,6 +1,15 @@
 # Project Rules for rooPlayer
 
-## 資料庫與儲存格式異動強制通知（Database & Schema Change Alert）
+## 純問答模式前綴（Read-Only Q&A Prefix: `???`）
+
+當使用者的 prompt 開頭帶有連續三個問號 **`???`** 時，代表**單純問問題／討論，嚴禁修改任何程式碼或檔案**（僅可進行唯讀查詢與分析，不得執行 `write_file`、`edit_file` 或任何會改動檔案／Git 狀態的指令）。
+
+## 資料庫與儲存格式異動規範與強制通知（Database & Schema Change Alert & Seamless Upgrade）
+
+**鐵律：即使變更資料庫或儲存結構，都必須讓舊版使用者無痛升級（Zero-Data-Loss Seamless Upgrade）**：
+
+- **嚴禁破壞性升級**：不得要求舊版使用者手動刪除資料庫、重建曲庫、重新匯入資料夾，或導致既有曲庫、歌單、最愛、評分、聆聽紀錄與設定遺失。
+- **強制向下相容遷移**：所有異動必須採漸進式、冪等遷移（例如 `CREATE TABLE IF NOT EXISTS`、`ALTER TABLE ... ADD COLUMN`、`CREATE INDEX IF NOT EXISTS`、合理預設值或背景自動補齊），於升級 `PRAGMA user_version` 前**自動建立資料庫備份**（如 `.db.bak-v*`），並補上舊版資料庫升級的自動化單元測試驗證無資料遺失。
 
 只要有任何會動到資料庫格式或儲存結構的修改（包含但不限於 SQLite 資料表、欄位、索引、`PRAGMA user_version` 遷移、`.json` 匯入／匯出結構，或影響舊版相容性的本機儲存鍵值／欄位設計）：
 
