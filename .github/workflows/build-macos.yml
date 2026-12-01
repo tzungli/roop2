@@ -46,7 +46,7 @@ jobs:
 
       - name: Run Rust unit tests (native macOS libraries)
         run: |
-          cargo test -p roo-dsp --lib --release
+          cargo test -p roo-dsp --lib
           cargo test -p roo-library --lib
           cargo test -p roo-airplay --lib
 
