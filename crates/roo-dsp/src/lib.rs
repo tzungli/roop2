@@ -6,6 +6,7 @@ pub mod peq;
 pub mod convolution;
 pub mod sinc_m;
 pub mod registry;
+pub mod replaygain;
 
 pub use fir::*;
 pub use phase::*;
@@ -15,6 +16,26 @@ pub use peq::*;
 pub use convolution::*;
 pub use sinc_m::*;
 pub use registry::*;
+pub use replaygain::*;
+
+/// On macOS Apple Silicon, promotes the calling real-time DSP worker thread to
+/// `QOS_CLASS_USER_INITIATED` so the OS scheduler places it on Performance cores (P-cores)
+/// instead of Efficiency cores (E-cores). No-op on Windows and Linux.
+#[cfg(target_os = "macos")]
+#[inline]
+pub fn set_macos_dsp_thread_qos() {
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+    extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    unsafe {
+        let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub fn set_macos_dsp_thread_qos() {}
 
 #[cfg(test)]
 mod tests {

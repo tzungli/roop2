@@ -11,7 +11,7 @@ use crate::credits::{
     PersonCreditsBundle, SharedCreditPerson,
 };
 
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, Default)]
 pub struct AlbumStatusInput {
@@ -167,6 +167,16 @@ pub struct TrackRecord {
     pub tidal_album_id: Option<String>,
     #[serde(rename = "audioQuality", alias = "audio_quality", default)]
     pub audio_quality: Option<String>,
+    #[serde(rename = "rgTrackGain", alias = "rg_track_gain", default)]
+    pub rg_track_gain: Option<f64>,
+    #[serde(rename = "rgTrackPeak", alias = "rg_track_peak", default)]
+    pub rg_track_peak: Option<f64>,
+    #[serde(rename = "rgAlbumGain", alias = "rg_album_gain", default)]
+    pub rg_album_gain: Option<f64>,
+    #[serde(rename = "rgAlbumPeak", alias = "rg_album_peak", default)]
+    pub rg_album_peak: Option<f64>,
+    #[serde(rename = "rgSource", alias = "rg_source", default)]
+    pub rg_source: Option<String>,
 }
 
 impl TrackRecord {
@@ -260,6 +270,31 @@ impl TrackRecord {
             }
         });
 
+        let opt_f64_any = |keys: &[&str]| -> Option<f64> {
+            for k in keys {
+                if let Some(val) = v.get(*k) {
+                    let parsed = match val {
+                        serde_json::Value::Number(n) => n.as_f64(),
+                        serde_json::Value::String(s) => s
+                            .trim()
+                            .trim_end_matches("dB")
+                            .trim_end_matches("DB")
+                            .trim_end_matches("db")
+                            .trim()
+                            .parse::<f64>()
+                            .ok(),
+                        _ => None,
+                    };
+                    if let Some(x) = parsed {
+                        if x.is_finite() {
+                            return Some(x);
+                        }
+                    }
+                }
+            }
+            None
+        };
+
         TrackRecord {
             id,
             path,
@@ -281,6 +316,11 @@ impl TrackRecord {
             tidal_id,
             tidal_album_id,
             audio_quality: str_any(&["audioQuality", "audio_quality"]),
+            rg_track_gain: opt_f64_any(&["rgTrackGain", "rg_track_gain", "trackReplayGain", "replayGain"]),
+            rg_track_peak: opt_f64_any(&["rgTrackPeak", "rg_track_peak", "trackPeakAmplitude", "peak"]).filter(|p| *p > 0.0),
+            rg_album_gain: opt_f64_any(&["rgAlbumGain", "rg_album_gain", "albumReplayGain"]),
+            rg_album_peak: opt_f64_any(&["rgAlbumPeak", "rg_album_peak", "albumPeakAmplitude"]).filter(|p| *p > 0.0),
+            rg_source: str_any(&["rgSource", "rg_source"]),
         }
     }
 
@@ -305,20 +345,29 @@ pub struct LibraryDatabase {
 
 impl LibraryDatabase {
     pub fn open(db_path: &Path) -> Result<Self> {
-        // Safe automatic backup for pre-v2 user databases before additive credits migration
+        // Safe automatic backup for pre-upgrade user databases before additive migrations
         if db_path.is_file() {
-            let needs_backup = {
+            let backup_ver = {
                 if let Ok(probe_conn) = Connection::open(db_path) {
-                    probe_conn
+                    let ver = probe_conn
                         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                        .unwrap_or(0)
-                        < CURRENT_SCHEMA_VERSION
+                        .unwrap_or(0);
+                    if ver < CURRENT_SCHEMA_VERSION {
+                        Some(ver)
+                    } else {
+                        None
+                    }
                 } else {
-                    false
+                    None
                 }
             };
-            if needs_backup {
-                let bak_path = db_path.with_extension("db.bak-v1");
+            if let Some(prev_ver) = backup_ver {
+                let bak_ext = if prev_ver <= 1 {
+                    "db.bak-v1".to_string()
+                } else {
+                    format!("db.bak-v{}", prev_ver)
+                };
+                let bak_path = db_path.with_extension(bak_ext);
                 if !bak_path.exists() {
                     let _ = std::fs::copy(db_path, &bak_path);
                 }
@@ -375,7 +424,12 @@ impl LibraryDatabase {
                 is_tidal INTEGER DEFAULT 0,
                 tidal_id TEXT,
                 tidal_album_id TEXT,
-                audio_quality TEXT
+                audio_quality TEXT,
+                rg_track_gain REAL,
+                rg_track_peak REAL,
+                rg_album_gain REAL,
+                rg_album_peak REAL,
+                rg_source TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_album ON tracks(album);
             CREATE INDEX IF NOT EXISTS idx_artist ON tracks(artist);
@@ -417,12 +471,17 @@ impl LibraryDatabase {
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN tidal_id TEXT", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN tidal_album_id TEXT", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN audio_quality TEXT", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_track_gain REAL", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_track_peak REAL", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_album_gain REAL", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_album_peak REAL", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_source TEXT", []);
 
-        // Seed artist credits from pre-existing tracks rows for seamless v1->v2 upgrade
-        if prev_version < CURRENT_SCHEMA_VERSION {
+        // Seed artist credits from pre-existing tracks rows for seamless v1/v2->v3 upgrade
+        if prev_version < 3 {
             let existing: Vec<TrackRecord> = {
                 let mut stmt = conn.prepare(
-                    "SELECT id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, COALESCE(is_tidal, 0), tidal_id, tidal_album_id, audio_quality
+                    "SELECT id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, COALESCE(is_tidal, 0), tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source
                      FROM tracks"
                 )?;
                 let rows = stmt.query_map([], |row| {
@@ -449,6 +508,11 @@ impl LibraryDatabase {
                         tidal_id: row.get(17)?,
                         tidal_album_id: row.get(18)?,
                         audio_quality: row.get(19)?,
+                        rg_track_gain: row.get(20)?,
+                        rg_track_peak: row.get(21)?,
+                        rg_album_gain: row.get(22)?,
+                        rg_album_peak: row.get(23)?,
+                        rg_source: row.get(24)?,
                     })
                 })?;
                 rows.filter_map(|r| r.ok()).collect()
@@ -463,6 +527,18 @@ impl LibraryDatabase {
                 }
                 tx.commit()?;
             }
+        }
+        if prev_version < 4 {
+            let _ = conn.execute(
+                "UPDATE tracks
+                 SET rg_source = 'tag'
+                 WHERE (rg_source IS NULL OR rg_source = '')
+                   AND rg_track_gain IS NOT NULL
+                   AND (COALESCE(is_tidal, 0) = 1 OR path LIKE 'tidal://%')",
+                [],
+            );
+        }
+        if prev_version < CURRENT_SCHEMA_VERSION {
             let _ = conn.execute(&format!("PRAGMA user_version = {};", CURRENT_SCHEMA_VERSION), []);
         }
         Ok(())
@@ -531,14 +607,39 @@ impl LibraryDatabase {
     fn upsert_track_with_conn(conn: &Connection, t: &TrackRecord) -> Result<()> {
         let eff_path = t.effective_path();
         let is_tidal_int: i64 = if t.is_tidal || t.tidal_id.is_some() || eff_path.starts_with("tidal://") { 1 } else { 0 };
+        let (mut rg_tg, mut rg_tp, mut rg_ag, mut rg_ap, mut rg_src) =
+            (t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, t.rg_source.clone());
+        if rg_tg.is_none() || rg_tp.is_none() || rg_ag.is_none() || rg_ap.is_none() || rg_src.is_none() {
+            if let Ok(existing) = conn.query_row(
+                "SELECT rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source
+                 FROM tracks WHERE id = ?1 OR path = ?2 LIMIT 1",
+                params![t.id, eff_path],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<f64>>(0)?,
+                        row.get::<_, Option<f64>>(1)?,
+                        row.get::<_, Option<f64>>(2)?,
+                        row.get::<_, Option<f64>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            ) {
+                rg_tg = rg_tg.or(existing.0);
+                rg_tp = rg_tp.or(existing.1);
+                rg_ag = rg_ag.or(existing.2);
+                rg_ap = rg_ap.or(existing.3);
+                rg_src = rg_src.or(existing.4);
+            }
+        }
         let mut stmt = conn.prepare_cached(
-            "INSERT OR REPLACE INTO tracks (id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, is_tidal, tidal_id, tidal_album_id, audio_quality)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20);",
+            "INSERT OR REPLACE INTO tracks (id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, is_tidal, tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25);",
         )?;
         stmt.execute(params![
             t.id, eff_path, t.title, t.artist, t.album_artist, t.album, t.year, t.genre,
             t.track_number, t.disk_number, t.duration, t.sample_rate, t.bits_per_sample,
-            t.format, t.cover_path, t.date_added, is_tidal_int, t.tidal_id, t.tidal_album_id, t.audio_quality
+            t.format, t.cover_path, t.date_added, is_tidal_int, t.tidal_id, t.tidal_album_id, t.audio_quality,
+            rg_tg, rg_tp, rg_ag, rg_ap, rg_src
         ])?;
         Ok(())
     }
@@ -607,10 +708,41 @@ impl LibraryDatabase {
         Ok(())
     }
 
+    /// Incrementally remove all persisted TIDAL tracks belonging to `tidal_album_id`
+    /// without rewriting the rest of the library.
+    pub fn remove_tidal_album(&self, tidal_album_id: &str) -> Result<usize> {
+        let trimmed = tidal_album_id.trim();
+        if trimmed.is_empty() {
+            return Ok(0);
+        }
+        let bare = trimmed
+            .strip_prefix("tidal_album_")
+            .or_else(|| trimmed.strip_prefix("tidal_"))
+            .unwrap_or(trimmed);
+        let prefixed = format!("tidal_album_{}", bare);
+
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM tracks
+             WHERE (is_tidal = 1 OR path LIKE 'tidal://%')
+               AND (tidal_album_id = ?1 OR tidal_album_id = ?2 OR tidal_album_id = ?3)",
+            params![trimmed, bare, prefixed],
+        )?;
+        if deleted > 0 {
+            let _ = tx.execute(
+                "DELETE FROM track_credits WHERE source = 'track_meta' AND track_id NOT IN (SELECT id FROM tracks)",
+                [],
+            );
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     pub fn get_all_tracks(&self) -> Result<Vec<TrackRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, COALESCE(is_tidal, 0), tidal_id, tidal_album_id, audio_quality
+            "SELECT id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, COALESCE(is_tidal, 0), tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source
              FROM tracks ORDER BY album, track_number"
         )?;
 
@@ -638,6 +770,11 @@ impl LibraryDatabase {
                 tidal_id: row.get(17)?,
                 tidal_album_id: row.get(18)?,
                 audio_quality: row.get(19)?,
+                rg_track_gain: row.get(20)?,
+                rg_track_peak: row.get(21)?,
+                rg_album_gain: row.get(22)?,
+                rg_album_peak: row.get(23)?,
+                rg_source: row.get(24)?,
             })
         })?;
 
@@ -803,6 +940,132 @@ impl LibraryDatabase {
         Ok(rows_out)
     }
 
+    /// Return local tracks grouped by album for any local album having at least one track missing `rg_track_gain`.
+    pub fn get_local_tracks_missing_replaygain(&self, include_unc: bool) -> Result<Vec<TrackRecord>> {
+        let all = self.get_all_tracks()?;
+        let mut needs_album: HashSet<String> = HashSet::new();
+        let mut candidates: Vec<TrackRecord> = Vec::new();
+        for t in all {
+            if t.is_tidal || t.path.starts_with("tidal://") || t.path.trim().is_empty() {
+                continue;
+            }
+            if !include_unc && (t.path.starts_with("\\\\") || t.path.starts_with("//")) {
+                continue;
+            }
+            if t.rg_track_gain.is_none() {
+                needs_album.insert(canonical_album_key_for_track(&t));
+            }
+            candidates.push(t);
+        }
+        if needs_album.is_empty() {
+            return Ok(Vec::new());
+        }
+        candidates.retain(|t| needs_album.contains(&canonical_album_key_for_track(t)));
+        Ok(candidates)
+    }
+
+    /// Return saved TIDAL library tracks grouped by album for any TIDAL album having at least one
+    /// track missing `rg_track_gain` or `rg_album_gain`.
+    pub fn get_tidal_tracks_missing_replaygain(&self) -> Result<Vec<TrackRecord>> {
+        let all = self.get_all_tracks()?;
+        let mut needs_album: HashSet<String> = HashSet::new();
+        let mut candidates: Vec<TrackRecord> = Vec::new();
+        for t in all {
+            if !(t.is_tidal || t.path.starts_with("tidal://")) {
+                continue;
+            }
+            if t.rg_track_gain.is_none() || t.rg_album_gain.is_none() {
+                let grp = t
+                    .tidal_album_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|aid| format!("tidal_alb:{}", aid))
+                    .unwrap_or_else(|| canonical_album_key_for_track(&t));
+                needs_album.insert(grp);
+            }
+            candidates.push(t);
+        }
+        if needs_album.is_empty() {
+            return Ok(Vec::new());
+        }
+        candidates.retain(|t| {
+            let grp = t
+                .tidal_album_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|aid| format!("tidal_alb:{}", aid))
+                .unwrap_or_else(|| canonical_album_key_for_track(t));
+            needs_album.contains(&grp)
+        });
+        Ok(candidates)
+    }
+
+    /// Persist computed ReplayGain analysis values without overwriting non-NULL existing tags when `None` is passed.
+    pub fn update_tracks_replaygain(
+        &self,
+        updates: &[(String, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<String>)],
+    ) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut updated = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE tracks
+                 SET rg_track_gain = COALESCE(?2, rg_track_gain),
+                     rg_track_peak = COALESCE(?3, rg_track_peak),
+                     rg_album_gain = COALESCE(?4, rg_album_gain),
+                     rg_album_peak = COALESCE(?5, rg_album_peak),
+                     rg_source = COALESCE(NULLIF(rg_source, ''), ?6)
+                 WHERE id = ?1",
+            )?;
+            for (id, tg, tp, ag, ap, src) in updates {
+                updated += stmt.execute(params![id, tg, tp, ag, ap, src])?;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn get_local_tracks_missing_rg_source(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, path
+             FROM tracks
+             WHERE COALESCE(is_tidal, 0) = 0
+               AND path NOT LIKE 'tidal://%'
+               AND rg_track_gain IS NOT NULL
+               AND (rg_source IS NULL OR rg_source = '')",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn update_tracks_rg_source(&self, updates: &[(String, String)]) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut updated = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE tracks
+                 SET rg_source = ?2
+                 WHERE id = ?1 AND (rg_source IS NULL OR rg_source = '')",
+            )?;
+            for (id, src) in updates {
+                updated += stmt.execute(params![id, src])?;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
     pub fn get_unchecked_local_tracks(&self, limit: usize, include_unc: bool) -> Result<Vec<TrackRecord>> {
         let conn = self.conn.lock().unwrap();
         let all_tracks = {
@@ -810,7 +1073,8 @@ impl LibraryDatabase {
                 "SELECT t.id, t.path, t.title, t.artist, t.album_artist, t.album, t.year, t.genre,
                         t.track_number, t.disk_number, t.duration, t.sample_rate, t.bits_per_sample,
                         t.format, t.cover_path, t.date_added, COALESCE(t.is_tidal, 0), t.tidal_id,
-                        t.tidal_album_id, t.audio_quality
+                        t.tidal_album_id, t.audio_quality,
+                        t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, t.rg_source
                  FROM tracks t
                  WHERE COALESCE(t.is_tidal, 0) = 0 AND t.path NOT LIKE 'tidal://%'",
             )?;
@@ -838,6 +1102,11 @@ impl LibraryDatabase {
                     tidal_id: row.get(17)?,
                     tidal_album_id: row.get(18)?,
                     audio_quality: row.get(19)?,
+                    rg_track_gain: row.get(20)?,
+                    rg_track_peak: row.get(21)?,
+                    rg_album_gain: row.get(22)?,
+                    rg_album_peak: row.get(23)?,
+                    rg_source: row.get(24)?,
                 })
             })?;
             rows.filter_map(|r| r.ok()).collect::<Vec<_>>()
@@ -1817,5 +2086,296 @@ mod tests {
             .collaborators
             .iter()
             .any(|c| c.person_norm == "eric clapton"));
+    }
+
+    #[test]
+    fn test_schema_v2_to_v3_migration_and_replaygain_roundtrip() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "roo_v2_v3_rg_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db_path = tmp_dir.join("library.db");
+        let bak_path = db_path.with_extension("db.bak-v2");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 2;
+                CREATE TABLE tracks (
+                    id TEXT PRIMARY KEY,
+                    path TEXT UNIQUE,
+                    title TEXT,
+                    artist TEXT,
+                    album_artist TEXT,
+                    album TEXT,
+                    year INTEGER,
+                    genre TEXT,
+                    track_number INTEGER,
+                    disk_number INTEGER,
+                    duration REAL,
+                    sample_rate INTEGER,
+                    bits_per_sample INTEGER,
+                    format TEXT,
+                    cover_path TEXT,
+                    date_added INTEGER,
+                    is_tidal INTEGER DEFAULT 0,
+                    tidal_id TEXT,
+                    tidal_album_id TEXT,
+                    audio_quality TEXT
+                );
+                CREATE TABLE folders (path TEXT PRIMARY KEY, added_at INTEGER);
+                INSERT INTO tracks VALUES (
+                    'v2_1', 'D:\\Music\\v2.flac', 'V2 Track', 'Artist', 'Artist',
+                    'Album', 2022, 'Pop', 1, 1, 180.0, 44100, 16, 'FLAC', NULL, 1700000000, 0, NULL, NULL, NULL
+                );",
+            )
+            .unwrap();
+        }
+
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert!(bak_path.exists(), "Pre-v3 upgrade backup db.bak-v2 should exist");
+
+        let mut tracks = db.get_all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].rg_track_gain, None);
+
+        let rg_json = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "rg_1",
+            "filePath": "D:\\Music\\rg.flac",
+            "title": "RG Track",
+            "artist": "Artist",
+            "album": "Album",
+            "rgTrackGain": "-6.42 dB",
+            "rgTrackPeak": 0.985,
+            "rgAlbumGain": -7.1,
+            "rgAlbumPeak": "1.0"
+        }));
+        tracks.push(rg_json);
+        db.sync_library_tracks(&tracks).unwrap();
+
+        let reloaded = db.get_all_tracks().unwrap();
+        let rg_loaded = reloaded.iter().find(|t| t.id == "rg_1").unwrap();
+        assert_eq!(rg_loaded.rg_track_gain, Some(-6.42));
+        assert_eq!(rg_loaded.rg_track_peak, Some(0.985));
+        assert_eq!(rg_loaded.rg_album_gain, Some(-7.1));
+        assert_eq!(rg_loaded.rg_album_peak, Some(1.0));
+
+        // Verify re-scan upsert with None ReplayGain preserves existing analyzed ReplayGain values,
+        // and update_tracks_replaygain merges partial updates cleanly.
+        let mut blank_rescan = rg_loaded.clone();
+        blank_rescan.rg_track_gain = None;
+        blank_rescan.rg_track_peak = None;
+        blank_rescan.rg_album_gain = None;
+        blank_rescan.rg_album_peak = None;
+        db.bulk_upsert_tracks(&[blank_rescan]).unwrap();
+        let preserved = db.get_all_tracks().unwrap();
+        let rg_preserved = preserved.iter().find(|t| t.id == "rg_1").unwrap();
+        assert_eq!(rg_preserved.rg_track_gain, Some(-6.42));
+        assert_eq!(rg_preserved.rg_album_gain, Some(-7.1));
+
+        let missing = db.get_local_tracks_missing_replaygain(false).unwrap();
+        // Both v2_1 (untagged) and rg_1 (same "Album" / "Artist") are returned as a complete album batch
+        assert_eq!(missing.len(), 2);
+        assert!(missing.iter().any(|t| t.id == "v2_1"));
+
+        // Separate already-tagged album should not appear in missing scan list
+        let rg_separate = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "rg_sep",
+            "filePath": "D:\\Music\\rg_sep.flac",
+            "title": "RG Sep",
+            "artist": "Other Artist",
+            "album": "Other Album",
+            "rgTrackGain": -4.5,
+            "rgTrackPeak": 0.91
+        }));
+        db.insert_or_update_track(&rg_separate).unwrap();
+        let missing2 = db.get_local_tracks_missing_replaygain(false).unwrap();
+        assert!(!missing2.iter().any(|t| t.id == "rg_sep"));
+
+        db.update_tracks_replaygain(&[("v2_1".to_string(), Some(-5.2), Some(0.95), Some(-5.2), Some(0.95), Some("scan".to_string()))]).unwrap();
+        assert!(db.get_local_tracks_missing_replaygain(false).unwrap().is_empty());
+        let after_scan = db.get_all_tracks().unwrap();
+        let v2_after = after_scan.iter().find(|t| t.id == "v2_1").unwrap();
+        assert_eq!(v2_after.rg_source.as_deref(), Some("scan"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_get_tidal_tracks_missing_replaygain() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let local_trk = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "local_1",
+            "filePath": "D:\\Music\\local.flac",
+            "title": "Local Track",
+            "artist": "Local Artist",
+            "album": "Local Album"
+        }));
+        let tidal_a1 = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "tidal_101",
+            "isTidal": true,
+            "tidalId": "101",
+            "tidalAlbumId": "9001",
+            "title": "Tidal A1",
+            "artist": "Artist A",
+            "album": "Album A"
+        }));
+        let tidal_a2 = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "tidal_102",
+            "isTidal": true,
+            "tidalId": "102",
+            "tidalAlbumId": "9001",
+            "title": "Tidal A2",
+            "artist": "Artist A",
+            "album": "Album A",
+            "rgTrackGain": -6.0
+        }));
+        let tidal_b_done = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "tidal_201",
+            "isTidal": true,
+            "tidalId": "201",
+            "tidalAlbumId": "9002",
+            "title": "Tidal B",
+            "artist": "Artist B",
+            "album": "Album B",
+            "rgTrackGain": -4.2,
+            "rgTrackPeak": 0.92,
+            "rgAlbumGain": -4.5,
+            "rgAlbumPeak": 0.96
+        }));
+        let tidal_c_no_album_rg = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "tidal_301",
+            "isTidal": true,
+            "tidalId": "301",
+            "tidalAlbumId": "9003",
+            "title": "Tidal C",
+            "artist": "Artist C",
+            "album": "Album C",
+            "rgTrackGain": -7.1
+        }));
+        db.bulk_upsert_tracks(&[local_trk, tidal_a1, tidal_a2, tidal_b_done, tidal_c_no_album_rg]).unwrap();
+
+        let missing = db.get_tidal_tracks_missing_replaygain().unwrap();
+        let ids: HashSet<String> = missing.into_iter().map(|t| t.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains("tidal_101"));
+        assert!(ids.contains("tidal_102"));
+        assert!(ids.contains("tidal_301"));
+        assert!(!ids.contains("local_1"));
+        assert!(!ids.contains("tidal_201"));
+    }
+
+    #[test]
+    fn test_rg_source_migration_and_backfill() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "roo_rg_src_test_{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db_path = tmp_dir.join("library.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 3;
+                CREATE TABLE tracks (
+                    id TEXT PRIMARY KEY,
+                    path TEXT UNIQUE,
+                    title TEXT,
+                    artist TEXT,
+                    album_artist TEXT,
+                    album TEXT,
+                    year INTEGER,
+                    genre TEXT,
+                    track_number INTEGER,
+                    disk_number INTEGER,
+                    duration REAL,
+                    sample_rate INTEGER,
+                    bits_per_sample INTEGER,
+                    format TEXT,
+                    cover_path TEXT,
+                    date_added INTEGER,
+                    is_tidal INTEGER DEFAULT 0,
+                    tidal_id TEXT,
+                    tidal_album_id TEXT,
+                    audio_quality TEXT,
+                    rg_track_gain REAL,
+                    rg_track_peak REAL,
+                    rg_album_gain REAL,
+                    rg_album_peak REAL
+                );
+                INSERT INTO tracks VALUES (
+                    'loc_legacy', 'D:\\Music\\legacy.flac', 'Legacy', 'Art', 'Art',
+                    'Alb', 2021, 'Pop', 1, 1, 180.0, 44100, 16, 'FLAC', NULL, 1700000000,
+                    0, NULL, NULL, NULL, -5.5, 0.9, -5.5, 0.9
+                );
+                INSERT INTO tracks VALUES (
+                    'tid_legacy', 'tidal://track/999', 'Tidal Legacy', 'Art', 'Art',
+                    'Alb', 2021, 'Pop', 2, 1, 180.0, 44100, 16, 'FLAC', NULL, 1700000000,
+                    1, '999', '888', 'LOSSLESS', -6.1, 0.95, -6.1, 0.95
+                );",
+            )
+            .unwrap();
+        }
+
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert!(db_path.with_extension("db.bak-v3").exists());
+        let all = db.get_all_tracks().unwrap();
+        let tid = all.iter().find(|t| t.id == "tid_legacy").unwrap();
+        assert_eq!(tid.rg_source.as_deref(), Some("tag"));
+
+        let pending = db.get_local_tracks_missing_rg_source().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, "loc_legacy");
+
+        db.update_tracks_rg_source(&[("loc_legacy".to_string(), "scan".to_string())]).unwrap();
+        assert!(db.get_local_tracks_missing_rg_source().unwrap().is_empty());
+        let after = db.get_all_tracks().unwrap();
+        assert_eq!(after.iter().find(|t| t.id == "loc_legacy").unwrap().rg_source.as_deref(), Some("scan"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_remove_tidal_album_incremental() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let local_trk = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "loc_1",
+            "filePath": "D:\\Music\\a.flac",
+            "title": "Local Track",
+            "artist": "Local Artist",
+            "album": "Local Album"
+        }));
+        let tidal_a1 = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "tidal_101",
+            "isTidal": true,
+            "tidalId": "101",
+            "tidalAlbumId": "556677",
+            "title": "Tidal A1",
+            "artist": "Tidal Artist",
+            "album": "Tidal Album A"
+        }));
+        let tidal_b1 = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "tidal_201",
+            "isTidal": true,
+            "tidalId": "201",
+            "tidalAlbumId": "889900",
+            "title": "Tidal B1",
+            "artist": "Other Artist",
+            "album": "Tidal Album B"
+        }));
+        db.bulk_upsert_tracks(&[local_trk, tidal_a1, tidal_b1]).unwrap();
+        assert_eq!(db.get_all_tracks().unwrap().len(), 3);
+
+        let removed = db.remove_tidal_album("556677").unwrap();
+        assert_eq!(removed, 1);
+
+        let remaining = db.get_all_tracks().unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|t| t.id == "loc_1"));
+        assert!(remaining.iter().any(|t| t.id == "tidal_201"));
     }
 }

@@ -550,11 +550,16 @@ async fn handle_dsd_stream(
     headers: HeaderMap,
     State(state): State<Arc<StreamServerState>>,
 ) -> Response {
-    if opts.dsd_mode.is_none() {
-        opts.dsd_mode = Some("dsd64".to_string());
-    }
-    if opts.dop.is_none() {
+    if opts.dop == Some(true) {
+        if opts.dsd_mode.is_none() {
+            opts.dsd_mode = Some("dsd64".to_string());
+        }
+    } else {
         opts.dop = Some(false);
+        opts.dsd_mode = None;
+        if opts.target_rate == 0 {
+            opts.target_rate = 88200;
+        }
     }
     handle_stream(Query(opts), headers, State(state)).await
 }

@@ -687,6 +687,11 @@ pub async fn dlna_play_track(
             .and_then(|o| o.get("conv"))
             .map(|v| v.to_string())
             .filter(|s| !s.is_empty() && s != "null");
+        let ap_gain_db = dsp_options
+            .as_ref()
+            .and_then(|o| o.get("gainDb"))
+            .and_then(|v| v.as_f64())
+            .filter(|g| g.is_finite() && g.abs() >= 1e-4);
 
         let app_prog = app.clone();
         let app_end = app.clone();
@@ -725,6 +730,7 @@ pub async fn dlna_play_track(
                 &album_owned,
                 peq_json.as_deref(),
                 conv_json.as_deref(),
+                ap_gain_db,
                 on_progress,
                 on_ended,
             )
@@ -788,7 +794,7 @@ pub async fn dlna_play_track(
         if file_path.is_empty() { None } else { Some(file_path.to_string()) },
     );
 
-    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither) =
+    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither, dop) =
         if let Some(opts) = &dsp_options {
             let rate = opts.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let dsd_m = opts.get("dsdMode").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -798,16 +804,25 @@ pub async fn dlna_play_track(
             let conv = opts.get("conv").map(|v| v.to_string()).unwrap_or_default();
             let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("30k").to_string();
             let dith = opts.get("dither").and_then(|v| v.as_str()).map(|s| s.to_string());
-            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith)
+            let dop_flag = opts.get("dop").and_then(|v| v.as_bool()).unwrap_or(false);
+            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith, dop_flag)
         } else {
-            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None)
+            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None, false)
         };
+    let gain_db: Option<f64> = dsp_options
+        .as_ref()
+        .and_then(|o| o.get("gainDb"))
+        .and_then(|v| v.as_f64())
+        .filter(|g| g.is_finite() && g.abs() >= 1e-4);
 
     let is_native_dsf = file_path.to_lowercase().ends_with(".dsf");
     let is_dsd_upsample = !dsd_mode.is_empty();
     let is_dsd = is_dsd_upsample || is_native_dsf;
+    let use_dop = dop && is_dsd;
     let track_sample_rate = track.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(44100) as u32;
-    let dsd_hz: Option<u32> = if is_dsd_upsample {
+    let dsd_hz: Option<u32> = if use_dop {
+        None
+    } else if is_dsd_upsample {
         match dsd_mode.to_lowercase().as_str() {
             "dsd128" => Some(5644800),
             "dsd256" => Some(11289600),
@@ -819,14 +834,16 @@ pub async fn dlna_play_track(
     } else {
         None
     };
-    let pcm_hz: Option<u32> = if !is_dsd {
+    let pcm_hz: Option<u32> = if use_dop {
+        Some(176400)
+    } else if !is_dsd {
         let hz = if target_rate > 0 { target_rate } else { track_sample_rate };
         if hz > 0 { Some(hz) } else { None }
     } else {
         None
     };
 
-    let stream_filename = if is_dsd { "audio.dsf" } else { "audio.wav" };
+    let stream_filename = if is_dsd && !use_dop { "audio.dsf" } else { "audio.wav" };
     let stream_url = format!("http://{}:39840/stream/{}/{}", local_ip, stream_token, stream_filename);
 
     // Cancel ONLY this device's prior progressive stream & stale gapless stream (other zones keep streaming!)
@@ -837,7 +854,7 @@ pub async fn dlna_play_track(
         roo_streamer::cancel_progressive_stream(&old_next);
     }
 
-    if is_native_dsf && !is_dsd_upsample && peq_json.is_empty() && conv_json.is_empty() {
+    if is_native_dsf && !is_dsd_upsample && !use_dop && peq_json.is_empty() && conv_json.is_empty() && gain_db.is_none() {
         if let Err(e) = roo_streamer::register_direct_file_stream(
             &stream_token,
             std::path::Path::new(file_path),
@@ -851,14 +868,21 @@ pub async fn dlna_play_track(
             file_path: file_path.to_string(),
             start_sec: start,
             target_rate,
-            dsd_mode: if dsd_mode.is_empty() { None } else { Some(dsd_mode.clone()) },
+            dsd_mode: if use_dop {
+                Some("dsd64".to_string())
+            } else if dsd_mode.is_empty() {
+                None
+            } else {
+                Some(dsd_mode.clone())
+            },
             dsd_order,
             filter_phase: filter_phase.clone(),
             peq_json: if peq_json.is_empty() { None } else { Some(peq_json.clone()) },
             conv_json: if conv_json.is_empty() { None } else { Some(conv_json.clone()) },
             ultrasonic_filter: Some(ultrasonic_filter.clone()),
-            dop: Some(false), // Native DSD (DSF), NOT DoP!
+            dop: Some(use_dop),
             dither: dither.clone(),
+            gain_db,
         };
 
         let token_clone = stream_token.clone();
@@ -976,6 +1000,7 @@ pub async fn dlna_play_track(
                         ultrasonic_filter: Some(ultrasonic_filter.clone()),
                         dop: Some(false),
                         dither: dither.clone(),
+                        gain_db,
                     };
                     let fb_tok_clone = fb_token.clone();
                     let fb_start = tokio::task::spawn_blocking(move || {
@@ -1069,7 +1094,7 @@ pub async fn dlna_queue_next_track(
         Some(file_path.to_string()),
     );
 
-    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither) =
+    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither, dop) =
         if let Some(opts) = &dsp_options {
             let rate = opts.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let dsd_m = opts.get("dsdMode").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1079,16 +1104,25 @@ pub async fn dlna_queue_next_track(
             let conv = opts.get("conv").map(|v| v.to_string()).unwrap_or_default();
             let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("30k").to_string();
             let dith = opts.get("dither").and_then(|v| v.as_str()).map(|s| s.to_string());
-            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith)
+            let dop_flag = opts.get("dop").and_then(|v| v.as_bool()).unwrap_or(false);
+            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith, dop_flag)
         } else {
-            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None)
+            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None, false)
         };
+    let gain_db: Option<f64> = dsp_options
+        .as_ref()
+        .and_then(|o| o.get("gainDb"))
+        .and_then(|v| v.as_f64())
+        .filter(|g| g.is_finite() && g.abs() >= 1e-4);
 
     let is_native_dsf = file_path.to_lowercase().ends_with(".dsf");
     let is_dsd_upsample = !dsd_mode.is_empty();
     let is_dsd = is_dsd_upsample || is_native_dsf;
+    let use_dop = dop && is_dsd;
     let track_sample_rate = track.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(44100) as u32;
-    let dsd_hz: Option<u32> = if is_dsd_upsample {
+    let dsd_hz: Option<u32> = if use_dop {
+        None
+    } else if is_dsd_upsample {
         match dsd_mode.to_lowercase().as_str() {
             "dsd128" => Some(5644800),
             "dsd256" => Some(11289600),
@@ -1100,21 +1134,23 @@ pub async fn dlna_queue_next_track(
     } else {
         None
     };
-    let pcm_hz: Option<u32> = if !is_dsd {
+    let pcm_hz: Option<u32> = if use_dop {
+        Some(176400)
+    } else if !is_dsd {
         let hz = if target_rate > 0 { target_rate } else { track_sample_rate };
         if hz > 0 { Some(hz) } else { None }
     } else {
         None
     };
 
-    let stream_filename = if is_dsd { "audio.dsf" } else { "audio.wav" };
+    let stream_filename = if is_dsd && !use_dop { "audio.dsf" } else { "audio.wav" };
     let stream_url = format!("http://{}:39840/stream/{}/{}", local_ip, stream_token, stream_filename);
 
     if let Some(old_next) = manager.replace_device_next_token(&device_id, stream_token.clone()) {
         roo_streamer::cancel_progressive_stream(&old_next);
     }
 
-    if is_native_dsf && !is_dsd_upsample && peq_json.is_empty() && conv_json.is_empty() {
+    if is_native_dsf && !is_dsd_upsample && !use_dop && peq_json.is_empty() && conv_json.is_empty() && gain_db.is_none() {
         roo_streamer::register_direct_file_stream(
             &stream_token,
             std::path::Path::new(file_path),
@@ -1125,14 +1161,21 @@ pub async fn dlna_queue_next_track(
             file_path: file_path.to_string(),
             start_sec: 0.0,
             target_rate,
-            dsd_mode: if dsd_mode.is_empty() { None } else { Some(dsd_mode.clone()) },
+            dsd_mode: if use_dop {
+                Some("dsd64".to_string())
+            } else if dsd_mode.is_empty() {
+                None
+            } else {
+                Some(dsd_mode.clone())
+            },
             dsd_order,
             filter_phase: filter_phase.clone(),
             peq_json: if peq_json.is_empty() { None } else { Some(peq_json.clone()) },
             conv_json: if conv_json.is_empty() { None } else { Some(conv_json.clone()) },
             ultrasonic_filter: Some(ultrasonic_filter.clone()),
-            dop: Some(false),
+            dop: Some(use_dop),
             dither,
+            gain_db,
         };
         let token_clone = stream_token.clone();
         tokio::task::spawn_blocking(move || {

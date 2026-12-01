@@ -130,6 +130,68 @@ pub fn read_aiff_pcm(path: &str, start_sec: f64, max_duration_sec: f64) -> Resul
     Ok((sample_rate, left, right))
 }
 
+/// Stream decoded AIFF PCM samples in bounded chunks so callers can analyze arbitrarily
+/// long files in O(1) memory and abort early if `on_chunk` returns `false`.
+pub fn stream_aiff_pcm<F>(path: &str, mut on_chunk: F) -> Result<u32>
+where
+    F: FnMut(u32, &[f64], &[f64]) -> bool,
+{
+    let mut file = File::open(path)?;
+    let header = parse_aiff(&mut file)?;
+    if header.bits_per_sample == 0 || header.channels == 0 || header.sample_rate == 0 {
+        anyhow::bail!("Invalid AIFF header parameters");
+    }
+
+    let bytes_per_sample = (header.bits_per_sample / 8) as usize;
+    let frame_size = header.channels as usize * bytes_per_sample;
+    if frame_size == 0 {
+        anyhow::bail!("Invalid AIFF frame size");
+    }
+
+    let total_frames = header.num_sample_frames as u64;
+    file.seek(SeekFrom::Start(header.data_offset))?;
+
+    const CHUNK_FRAMES: usize = 4096;
+    let mut buf = vec![0u8; CHUNK_FRAMES * frame_size];
+    let mut left = Vec::with_capacity(CHUNK_FRAMES);
+    let mut right = Vec::with_capacity(CHUNK_FRAMES);
+    let mut remaining = total_frames;
+
+    while remaining > 0 {
+        let to_read_frames = (remaining as usize).min(CHUNK_FRAMES);
+        let bytes_target = to_read_frames * frame_size;
+        let bytes_read = file.read(&mut buf[..bytes_target])?;
+        if bytes_read == 0 {
+            break;
+        }
+        let actual_frames = bytes_read / frame_size;
+        if actual_frames == 0 {
+            break;
+        }
+
+        left.clear();
+        right.clear();
+        for frame_idx in 0..actual_frames {
+            let base = frame_idx * frame_size;
+            let l_sample = parse_be_sample(&buf[base..base + bytes_per_sample], header.bits_per_sample);
+            let r_sample = if header.channels >= 2 {
+                parse_be_sample(&buf[base + bytes_per_sample..base + 2 * bytes_per_sample], header.bits_per_sample)
+            } else {
+                l_sample
+            };
+            left.push(l_sample);
+            right.push(r_sample);
+        }
+
+        remaining = remaining.saturating_sub(actual_frames as u64);
+        if !on_chunk(header.sample_rate, &left, &right) {
+            break;
+        }
+    }
+
+    Ok(header.sample_rate)
+}
+
 #[inline]
 fn parse_be_sample(buf: &[u8], bits: u16) -> f64 {
     match bits {

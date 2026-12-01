@@ -29,17 +29,25 @@ pub async fn audio_get_dsd_stream_url(
     start_sec: Option<f64>,
     peq_json: Option<String>,
     conv_json: Option<String>,
+    gain_db: Option<f64>,
+    dop: Option<bool>,
 ) -> Result<String, String> {
     let start = start_sec.unwrap_or(0.0);
     let peq = peq_json.unwrap_or_default();
     let conv = conv_json.unwrap_or_default();
-    let url = format!(
+    let mut url = format!(
         "http://127.0.0.1:39840/dsd-stream?file_path={}&start_sec={}&peq_json={}&conv_json={}",
         urlencoding::encode(&file_path),
         start,
         urlencoding::encode(&peq),
         urlencoding::encode(&conv)
     );
+    if let Some(g) = gain_db.filter(|v| v.is_finite() && v.abs() >= 1e-4) {
+        url.push_str(&format!("&gain_db={:.4}", g));
+    }
+    if dop.unwrap_or(false) {
+        url.push_str("&dop=true");
+    }
     Ok(url)
 }
 
@@ -55,6 +63,8 @@ pub async fn audio_get_sox_stream_url(
     conv_json: Option<String>,
     ultrasonic_filter: Option<String>,
     dither: Option<String>,
+    gain_db: Option<f64>,
+    dop: Option<bool>,
 ) -> Result<String, String> {
     let start = start_sec.unwrap_or(0.0);
     let rate = sample_rate.unwrap_or(192000);
@@ -66,7 +76,7 @@ pub async fn audio_get_sox_stream_url(
     let ultra = ultrasonic_filter.unwrap_or_else(|| "30k".to_string());
     let dith = dither.unwrap_or_default();
 
-    let url = format!(
+    let mut url = format!(
         "http://127.0.0.1:39840/sox-stream?file_path={}&start_sec={}&target_rate={}&dsd_mode={}&dsd_order={}&filter_phase={}&peq_json={}&conv_json={}&ultrasonic_filter={}&dither={}",
         urlencoding::encode(&file_path),
         start,
@@ -79,6 +89,12 @@ pub async fn audio_get_sox_stream_url(
         urlencoding::encode(&ultra),
         urlencoding::encode(&dith)
     );
+    if let Some(g) = gain_db.filter(|v| v.is_finite() && v.abs() >= 1e-4) {
+        url.push_str(&format!("&gain_db={:.4}", g));
+    }
+    if dop.unwrap_or(false) {
+        url.push_str("&dop=true");
+    }
     Ok(url)
 }
 

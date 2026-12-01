@@ -131,9 +131,145 @@ function convPayloadJson() {
   return p ? JSON.stringify(p) : '';
 }
 
-// True when any native-DSP processing must run: upsampling engine on, PEQ active, or convolution active.
-function localDspActive() {
-  return !!(state.dsp && state.dsp.enabled) || countActivePeqBands() > 0 || !!buildConvPayload();
+function normalizeReplayGainSettings(rg) {
+  const raw = (rg && typeof rg === 'object') ? rg : {};
+  const mode = ['off', 'track', 'album', 'auto'].includes(raw.mode) ? raw.mode : 'off';
+  const lastActiveMode = ['track', 'album', 'auto'].includes(raw.lastActiveMode) ? raw.lastActiveMode : 'auto';
+  const num = (val, fallback, min, max) => {
+    if (val === null || val === undefined || val === '') return fallback;
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+  };
+  return {
+    mode,
+    lastActiveMode,
+    preampDb: num(raw.preampDb, 0, -12, 12),
+    untaggedGainDb: num(raw.untaggedGainDb, -4, -12, 0),
+    preventClipping: raw.preventClipping !== false
+  };
+}
+
+function sameReplayGainAlbum(a, b) {
+  if (!a || !b) return false;
+  if (a.tidalAlbumId && b.tidalAlbumId && String(a.tidalAlbumId) === String(b.tidalAlbumId)) return true;
+  if (a.albumId && b.albumId && String(a.albumId) === String(b.albumId)) return true;
+  const albA = String(a.album || '').trim().toLowerCase();
+  const albB = String(b.album || '').trim().toLowerCase();
+  if (!albA || !albB || albA !== albB) return false;
+  const artA = String(a.albumArtist || a.artist || '').trim().toLowerCase();
+  const artB = String(b.albumArtist || b.artist || '').trim().toLowerCase();
+  return !artA || !artB || artA === artB;
+}
+
+function computeReplayGainInfo(track = null, dspOverride = null) {
+  const dspCfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
+  const rg = normalizeReplayGainSettings(dspCfg.replayGain);
+  const trk = track || ((typeof state !== 'undefined' && state.currentTrackIndex >= 0 && state.queue && state.queue[state.currentTrackIndex]) || null);
+  const inactive = {
+    active: false,
+    hasGainOffset: false,
+    gainDb: 0,
+    mode: rg.mode,
+    effectiveMode: 'off',
+    rawDb: null,
+    peak: null,
+    clipped: false,
+    clipTrimDb: 0,
+    untagged: false,
+    rg
+  };
+  if (rg.mode === 'off' || !trk) return inactive;
+
+  const parseGain = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+  const parsePeak = (v) => {
+    const n = parseGain(v);
+    return (n !== null && n > 0) ? n : null;
+  };
+
+  let effectiveMode = rg.mode;
+  if (effectiveMode === 'auto') {
+    const queue = (typeof state !== 'undefined' && Array.isArray(state.queue)) ? state.queue : [];
+    const idx = (typeof state !== 'undefined' && state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex] === trk)
+      ? state.currentTrackIndex
+      : queue.indexOf(trk);
+    const isShuffling = (typeof state !== 'undefined') && !!state.isShuffle;
+    if (!isShuffling && idx >= 0 && queue.length > 1) {
+      const prev = idx > 0 ? queue[idx - 1] : null;
+      const next = idx + 1 < queue.length ? queue[idx + 1] : null;
+      effectiveMode = (sameReplayGainAlbum(trk, prev) || sameReplayGainAlbum(trk, next)) ? 'album' : 'track';
+    } else {
+      effectiveMode = 'track';
+    }
+  }
+
+  const tg = parseGain(trk.rgTrackGain ?? trk.rg_track_gain);
+  const tp = parsePeak(trk.rgTrackPeak ?? trk.rg_track_peak);
+  const ag = parseGain(trk.rgAlbumGain ?? trk.rg_album_gain);
+  const ap = parsePeak(trk.rgAlbumPeak ?? trk.rg_album_peak);
+
+  let rawDb = null;
+  let peak = null;
+  if (effectiveMode === 'album') {
+    if (ag !== null) {
+      rawDb = ag;
+      peak = ap ?? tp;
+    } else if (tg !== null) {
+      rawDb = tg;
+      peak = tp;
+      effectiveMode = 'track';
+    }
+  } else {
+    if (tg !== null) {
+      rawDb = tg;
+      peak = tp;
+    } else if (ag !== null) {
+      rawDb = ag;
+      peak = ap ?? tp;
+      effectiveMode = 'album';
+    }
+  }
+
+  let untagged = false;
+  let gainDb = 0;
+  if (rawDb !== null) {
+    gainDb = rawDb + rg.preampDb;
+  } else {
+    untagged = true;
+    gainDb = rg.untaggedGainDb;
+  }
+
+  let clipped = false;
+  let clipTrimDb = 0;
+  if (rg.preventClipping && peak !== null && peak > 0) {
+    const maxNoClipDb = -20 * Math.log10(peak);
+    if (gainDb > maxNoClipDb) {
+      clipTrimDb = gainDb - maxNoClipDb;
+      gainDb = maxNoClipDb;
+      clipped = true;
+    }
+  }
+
+  gainDb = Math.round(gainDb * 100) / 100;
+  if (Math.abs(gainDb) < 0.01) gainDb = 0;
+  return {
+    active: true,
+    hasGainOffset: Math.abs(gainDb) >= 0.01,
+    gainDb,
+    mode: rg.mode,
+    effectiveMode: untagged ? 'untagged' : effectiveMode,
+    rawDb,
+    peak,
+    clipped,
+    clipTrimDb: Math.round(clipTrimDb * 100) / 100,
+    untagged,
+    rg
+  };
+}
+
+// True when any native-DSP processing must run: upsampling engine on, PEQ active, convolution active, or non-zero ReplayGain.
+function localDspActive(track = null) {
+  const rg = computeReplayGainInfo(track);
+  return !!(state.dsp && state.dsp.enabled) || countActivePeqBands() > 0 || !!buildConvPayload() || (rg.active && rg.hasGainOffset);
 }
 
 // ----------------- Filter plugin registry UI -----------------
@@ -217,18 +353,24 @@ function buildDspOptions(track, dspOverride = null) {
   const engineOn = !!dspCfg.enabled;
   const peqPayload = buildPeqPayload();
   const convPayload = buildConvPayload();
-  if (!engineOn && !peqPayload && !convPayload) return null;
+  const rgInfo = computeReplayGainInfo(track, dspCfg);
+  const gainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
+  const dopMode = dspCfg.dsdTransport === 'dop';
+  const isNativeDsfTrack = !!(track && track.filePath && /\.dsf$/i.test(track.filePath));
+  if (!engineOn && !peqPayload && !convPayload && gainDb === null && !(dopMode && isNativeDsfTrack)) return null;
   const srcRate = (track && track.sampleRate) || 44100;
   return {
     enabled: engineOn,
     sampleRate: engineOn ? calculateTargetSampleRate(srcRate, dspCfg.rateMode) : srcRate,
     dsdMode: engineOn && isDsdRateMode(dspCfg.rateMode) ? dspCfg.rateMode : '',
     dsdOrder: dspCfg.dsdOrder || 5,
+    dop: dopMode,
     filterPhase: dspCfg.filterPhase || 'precise-linear',
     ultrasonicFilter: dspCfg.ultrasonicFilter || '30k',
     dither: dspCfg.dither || 'tpdf',
     peq: peqPayload,
-    conv: convPayload
+    conv: convPayload,
+    gainDb
   };
 }
 
@@ -283,14 +425,16 @@ const state = {
         enabled: saved.enabled === true,
         rateMode: saved.rateMode || '4x',
         dsdOrder: [5, 7, 50, 55, 70, 75].includes(parseInt(saved.dsdOrder, 10)) ? parseInt(saved.dsdOrder, 10) : 5,
+        dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
         filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
         ultrasonicFilter: ['none', '20k', '30k', '40k', '50k'].includes(saved.ultrasonicFilter) ? saved.ultrasonicFilter : '30k',
         dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
         peq: normalizePeqSettings(saved.peq),
-        conv: normalizeConvSettings(saved.conv)
+        conv: normalizeConvSettings(saved.conv),
+        replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', peq: normalizePeqSettings(null), conv: normalizeConvSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -810,7 +954,134 @@ const scanProgressBar = document.getElementById('scanProgressBar');
 const scanStatusLabel = document.getElementById('scanStatusLabel');
 const scanPercentLabel = document.getElementById('scanPercentLabel');
 const scanCurrentFile = document.getElementById('scanCurrentFile');
+const btnStopFolderScan = document.getElementById('btnStopFolderScan');
 const scannedFoldersList = document.getElementById('scannedFoldersList');
+const netScanProgressBox = document.getElementById('netScanProgressBox');
+const netScanProgressBar = document.getElementById('netScanProgressBar');
+const netScanStatusLabel = document.getElementById('netScanStatusLabel');
+const netScanPercentLabel = document.getElementById('netScanPercentLabel');
+const netScanCurrentFile = document.getElementById('netScanCurrentFile');
+const btnStopNetFolderScan = document.getElementById('btnStopNetFolderScan');
+
+const _folderScanUiState = {
+  active: false,
+  stopping: false,
+  seq: 0,
+  hideTimer: null,
+};
+
+function getScanUiElements(isNetwork) {
+  if (isNetwork) {
+    return {
+      box: netScanProgressBox,
+      bar: netScanProgressBar,
+      status: netScanStatusLabel,
+      percent: netScanPercentLabel,
+      file: netScanCurrentFile,
+      stopBtn: btnStopNetFolderScan,
+    };
+  }
+  return {
+    box: scanProgressBox,
+    bar: scanProgressBar,
+    status: scanStatusLabel,
+    percent: scanPercentLabel,
+    file: scanCurrentFile,
+    stopBtn: btnStopFolderScan,
+  };
+}
+
+function setFolderScanUiBusy(busy) {
+  if (btnSelectFolder) btnSelectFolder.disabled = !!busy;
+  const btnBrowseNet = document.getElementById('btnBrowseNetworkFolder');
+  if (btnBrowseNet) btnBrowseNet.disabled = !!busy;
+  const btnConnManual = document.getElementById('btnConnectManualSamba');
+  if (btnConnManual) btnConnManual.disabled = !!busy;
+  document.querySelectorAll('.btn-rescan').forEach(btn => {
+    btn.disabled = !!busy;
+  });
+}
+
+function beginFolderScanUi({ isNetwork = false, statusText = '', fileText = '準備中...' }) {
+  if (_folderScanUiState.hideTimer) {
+    clearTimeout(_folderScanUiState.hideTimer);
+    _folderScanUiState.hideTimer = null;
+  }
+  _folderScanUiState.seq += 1;
+  _folderScanUiState.active = true;
+  _folderScanUiState.stopping = false;
+  setFolderScanUiBusy(true);
+
+  const ui = getScanUiElements(isNetwork);
+  if (ui.box) ui.box.style.display = 'block';
+  if (ui.bar) ui.bar.style.width = '0%';
+  if (ui.status && statusText) ui.status.textContent = statusText;
+  if (ui.percent) ui.percent.textContent = '0%';
+  if (ui.file) ui.file.textContent = fileText;
+  if (ui.stopBtn) {
+    ui.stopBtn.style.display = '';
+    ui.stopBtn.disabled = false;
+    ui.stopBtn.textContent = '停止匯入';
+  }
+  return _folderScanUiState.seq;
+}
+
+function finishFolderScanUi(isNetwork) {
+  _folderScanUiState.active = false;
+  _folderScanUiState.stopping = false;
+  setFolderScanUiBusy(false);
+  const ui = getScanUiElements(isNetwork);
+  if (ui.stopBtn) {
+    ui.stopBtn.style.display = 'none';
+    ui.stopBtn.disabled = false;
+    ui.stopBtn.textContent = '停止匯入';
+  }
+}
+
+function scheduleHideFolderScanBox(isNetwork, seq, onAfterHide) {
+  const ui = getScanUiElements(isNetwork);
+  if (_folderScanUiState.hideTimer) {
+    clearTimeout(_folderScanUiState.hideTimer);
+  }
+  _folderScanUiState.hideTimer = setTimeout(() => {
+    _folderScanUiState.hideTimer = null;
+    if (_folderScanUiState.seq !== seq || _folderScanUiState.active) return;
+    if (ui.box) ui.box.style.display = 'none';
+    if (typeof onAfterHide === 'function') onAfterHide();
+  }, 1500);
+}
+
+function handleFolderScanCanceled(isNetwork, folderPath, seq) {
+  finishFolderScanUi(isNetwork);
+  const ui = getScanUiElements(isNetwork);
+  if (ui.status) ui.status.textContent = `已停止掃描匯入：${folderPath}`;
+  if (ui.file) ui.file.textContent = '已停止匯入，未變更資料庫。';
+  scheduleHideFolderScanBox(isNetwork, seq);
+}
+
+async function requestStopFolderScan() {
+  if (!_folderScanUiState.active || _folderScanUiState.stopping) return;
+  _folderScanUiState.stopping = true;
+  [false, true].forEach(isNet => {
+    const ui = getScanUiElements(isNet);
+    if (ui.box && ui.box.style.display !== 'none') {
+      if (ui.stopBtn) {
+        ui.stopBtn.disabled = true;
+        ui.stopBtn.textContent = '正在停止匯入...';
+      }
+      if (ui.status) {
+        ui.status.textContent = '正在停止匯入...';
+      }
+    }
+  });
+  if (window.electronAPI && typeof window.electronAPI.cancelScanFolder === 'function') {
+    try {
+      await window.electronAPI.cancelScanFolder();
+    } catch (err) {
+      console.warn('cancelScanFolder failed:', err);
+    }
+  }
+}
 
 // Import Report Modal DOM
 const importReportModal = document.getElementById('importReportModal');
@@ -1025,7 +1296,13 @@ async function initApp() {
         }
       });
     }
+    if (typeof initReplayGainBackgroundEvents === 'function') {
+      initReplayGainBackgroundEvents();
+    }
     scheduleBackgroundCreditBackfill(2600);
+    if (typeof scheduleReplayGainBackgroundScan === 'function') {
+      scheduleReplayGainBackgroundScan(3200);
+    }
     if (playerCoverImg && playerCoverImg.complete && playerCoverImg.naturalWidth > 0) {
       updateAlbumAccentFromCover(playerCoverImg.currentSrc || playerCoverImg.getAttribute('src') || '');
     }
@@ -1764,6 +2041,7 @@ function showRestoredTrack(track, queue, index) {
     playerHeartBtn.innerHTML = getHeartSvg(isFav, 16);
     playerHeartBtn.title = isFav ? '從最愛歌曲移除' : '加入最愛歌曲';
   }
+  updatePlayerReplayGainBadge(track);
 
   totalTimeLabel.textContent = formatDuration(track.duration || 0);
   updatePlayPauseBtnUI();
@@ -1921,6 +2199,7 @@ function creditTrackListeningSeconds(track, foundAlbum, deltaSec) {
 
 function beginTrackListeningSession(track, foundAlbum) {
   syncTidalBackgroundPauseState();
+  syncReplayGainPlaybackPauseState();
   if (!track) return;
   const trackKey = track.id || `${track.title || ''}___${track.artist || ''}`;
   _currentTrackPlaySession = {
@@ -1935,6 +2214,7 @@ function beginTrackListeningSession(track, foundAlbum) {
 
 function tickListeningTimeLedger() {
   syncTidalBackgroundPauseState();
+  syncReplayGainPlaybackPauseState();
   const nowMs = performance.now();
   const elapsedSec = _listeningLedgerLastTickMs > 0 ? (nowMs - _listeningLedgerLastTickMs) / 1000 : 1.0;
   _listeningLedgerLastTickMs = nowMs;
@@ -2024,6 +2304,35 @@ function syncTidalBackgroundPauseState() {
   if (window.tidalService && typeof window.tidalService.setBackgroundPaused === 'function') {
     window.tidalService.setBackgroundPaused(isAnyZonePlayingTidal());
   }
+}
+
+function isAnyZonePlaying() {
+  if (state.isPlaying) return true;
+  if (state.zones && typeof state.zones === 'object') {
+    for (const [zId, zState] of Object.entries(state.zones)) {
+      if (zId === state.activeAudioZone) continue;
+      if (zState && zState.isPlaying) return true;
+    }
+  }
+  return false;
+}
+
+let _lastSentRgPlaybackPaused = null;
+function syncReplayGainPlaybackPauseState(force = false) {
+  const paused = isAnyZonePlaying();
+  if (!force && _lastSentRgPlaybackPaused === paused) return Promise.resolve();
+  _lastSentRgPlaybackPaused = paused;
+  if (window.electronAPI && typeof window.electronAPI.setReplayGainPlaybackPausedNative === 'function') {
+    return window.electronAPI.setReplayGainPlaybackPausedNative(paused)
+      .then((status) => {
+        if (status && typeof syncReplayGainWaveIndicator === 'function') {
+          syncReplayGainWaveIndicator(status);
+        }
+        return status;
+      })
+      .catch(() => {});
+  }
+  return Promise.resolve();
 }
 
 setInterval(tickListeningTimeLedger, 1000);
@@ -2938,6 +3247,108 @@ function matchItemGenre(item, genreName) {
 // 曲庫每次重建就遞增；歌曲層級比對索引以此判斷是否需要重建
 let libraryCollectionVersion = 0;
 
+function getLocalTrackAlbumDir(t) {
+  const raw = String((t && (t.filePath || t.path)) || '').trim();
+  if (!raw || /^tidal:\/\//i.test(raw) || /^https?:\/\//i.test(raw)) return '';
+  const norm = raw.replace(/\\/g, '/');
+  const slashIdx = norm.lastIndexOf('/');
+  if (slashIdx <= 0) return '';
+  let dir = norm.slice(0, slashIdx).replace(/\/+$/, '');
+  // Merge multi-disc subfolders (e.g. CD1 / Disc 2) into the parent album folder
+  const leafIdx = dir.lastIndexOf('/');
+  if (leafIdx > 0) {
+    const leaf = dir.slice(leafIdx + 1).trim();
+    if (/^(?:cd|disc|disk)\s*\d+$/i.test(leaf)) {
+      dir = dir.slice(0, leafIdx).replace(/\/+$/, '');
+    }
+  }
+  return dir.toLowerCase();
+}
+
+function resolveMergedAlbumArtist(tracks, fallbackArtist) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return fallbackArtist || 'Unknown Artist';
+
+  // 1. Prefer explicit albumArtist tags (when at least one track sets albumArtist distinct from track artist)
+  const explicitAaVotes = new Map();
+  let hasDistinctAlbumArtist = false;
+  for (const tr of tracks) {
+    const aa = String((tr && tr.albumArtist) || '').trim();
+    const ar = String((tr && tr.artist) || '').trim();
+    if (aa && !isUnknownArtist(aa)) {
+      if (ar && aa.toLowerCase() !== ar.toLowerCase()) {
+        hasDistinctAlbumArtist = true;
+      }
+      const key = aa.toLowerCase();
+      const prev = explicitAaVotes.get(key) || { label: aa, count: 0 };
+      prev.count += 1;
+      explicitAaVotes.set(key, prev);
+    }
+  }
+  if (hasDistinctAlbumArtist && explicitAaVotes.size > 0) {
+    let best = null;
+    for (const v of explicitAaVotes.values()) {
+      if (!best || v.count > best.count) best = v;
+    }
+    if (best) return best.label;
+  }
+
+  // 2. If all non-unknown track artists are identical, keep it as-is
+  const fullArtistMap = new Map();
+  for (const tr of tracks) {
+    const ar = String((tr && tr.artist) || '').trim();
+    if (ar && !isUnknownArtist(ar)) {
+      const k = ar.toLowerCase();
+      const prev = fullArtistMap.get(k) || { label: ar, count: 0 };
+      prev.count += 1;
+      fullArtistMap.set(k, prev);
+    }
+  }
+  if (fullArtistMap.size === 1) {
+    return Array.from(fullArtistMap.values())[0].label;
+  }
+
+  // 3. Multiple per-track artists (e.g. classical soloists / feat. guests):
+  //    pick a shared primary artist present in >= 60% of tracks, else Various Artists
+  if (fullArtistMap.size > 1) {
+    const tokenVotes = new Map();
+    let nonEmptyTracks = 0;
+    for (const tr of tracks) {
+      const ar = String((tr && tr.artist) || '').trim();
+      if (!ar || isUnknownArtist(ar)) continue;
+      nonEmptyTracks += 1;
+      const parts = ar
+        .split(/\s*(?:,|;|\/|\bfeat\.?\b|\bft\.?\b)\s*/i)
+        .map(s => s.trim())
+        .filter(Boolean);
+      const seenInTrack = new Set();
+      parts.forEach((p, idx) => {
+        const k = p.toLowerCase();
+        if (seenInTrack.has(k)) return;
+        seenInTrack.add(k);
+        const prev = tokenVotes.get(k) || { label: p, count: 0, leadCount: 0 };
+        prev.count += 1;
+        if (idx === 0) prev.leadCount += 1;
+        tokenVotes.set(k, prev);
+      });
+    }
+    if (nonEmptyTracks > 0) {
+      const threshold = Math.ceil(nonEmptyTracks * 0.6);
+      let best = null;
+      for (const v of tokenVotes.values()) {
+        if (v.count >= threshold) {
+          if (!best || v.count > best.count || (v.count === best.count && v.leadCount > best.leadCount)) {
+            best = v;
+          }
+        }
+      }
+      if (best) return best.label;
+      return 'Various Artists';
+    }
+  }
+
+  return fallbackArtist || 'Unknown Artist';
+}
+
 function rebuildLibraryCollections() {
   libraryCollectionVersion++;
   const albumMap = new Map();
@@ -2972,19 +3383,38 @@ function rebuildLibraryCollections() {
     // Canonicalize track genre (Priority 1: file tag -> Priority 2: online genre -> Priority 3: album/artist rules -> Priority 4: fallback)
     t.genre = canonicalizeGenre(t.rawGenre || t.genre, t);
 
-    // Albums grouping
-    const albumKey = t.isTidal 
-      ? `tidal_album_${t.tidalAlbumId || t.albumId || (t.album + '___' + t.artist)}` 
-      : `${t.album}___${t.artist}`;
+    // Albums grouping:
+    // - TIDAL albums group by tidalAlbumId
+    // - Local albums group by (album directory + normalized album title) when a real folder path exists,
+    //   preventing classical / compilation / feat. albums with varying per-track artists from splitting.
+    //   Fallback to (album + albumArtist/artist) when no folder path is available.
+    let albumKey;
+    if (t.isTidal) {
+      albumKey = `tidal_album_${t.tidalAlbumId || t.albumId || (t.album + '___' + t.artist)}`;
+    } else {
+      const normAlbTitle = String(t.album || '').trim().toLowerCase();
+      const albumDir = getLocalTrackAlbumDir(t);
+      const effectiveArtist = (t.albumArtist && String(t.albumArtist).trim() && !isUnknownArtist(t.albumArtist))
+        ? String(t.albumArtist).trim()
+        : String(t.artist || '').trim();
+      if (albumDir && normAlbTitle && normAlbTitle !== 'unknown album') {
+        albumKey = `local_dir::${albumDir}::${normAlbTitle}`;
+      } else {
+        albumKey = `${t.album}___${effectiveArtist}`;
+      }
+    }
 
     if (!albumMap.has(albumKey)) {
+      const initArtist = (!t.isTidal && t.albumArtist && String(t.albumArtist).trim() && !isUnknownArtist(t.albumArtist))
+        ? String(t.albumArtist).trim()
+        : t.artist;
       albumMap.set(albumKey, {
         id: albumKey,
         isTidal: !!t.isTidal,
         tidalId: t.tidalAlbumId || t.albumId || t.tidalId || null,
         audioQuality: t.audioQuality || null,
         title: t.album,
-        artist: t.artist,
+        artist: initArtist,
         year: t.year,
         date: t.date || null,
         genre: t.genre,
@@ -3037,8 +3467,17 @@ function rebuildLibraryCollections() {
     genreSet.add(t.genre);
   });
 
-  // Post-process albums: inherit cover from any child track, sort tracks
+  // Post-process albums: resolve merged album artist, inherit cover, majority genre, sort by disc & track
+  const usedLocalIds = new Set();
   albumMap.forEach(alb => {
+    if (!alb.isTidal) {
+      alb.artist = resolveMergedAlbumArtist(alb.tracks, alb.artist);
+      const legacyId = `${alb.title}___${alb.artist}`;
+      if (!usedLocalIds.has(legacyId.toLowerCase())) {
+        usedLocalIds.add(legacyId.toLowerCase());
+        alb.id = legacyId;
+      }
+    }
     if (alb.isTidal) {
       alb.formatName = 'FLAC';
       alb.isLossless = true;
@@ -3082,7 +3521,10 @@ function rebuildLibraryCollections() {
     alb.genre = canonicalizeGenre(majorityGenre, { album: alb.title, artist: alb.artist, title: alb.title });
     alb.tracks.forEach(tr => { tr.genre = alb.genre; });
     genreSet.add(alb.genre);
-    alb.tracks.sort((a, b) => (a.trackNumber || 0) - (b.trackNumber || 0));
+    alb.tracks.sort((a, b) =>
+      ((a.discNumber || a.diskNumber || 1) - (b.discNumber || b.diskNumber || 1))
+      || ((a.trackNumber || 0) - (b.trackNumber || 0))
+    );
   });
 
   CANONICAL_GENRES.forEach(p => genreSet.add(p));
@@ -11700,10 +12142,14 @@ function scheduleBackgroundCreditBackfill(delayMs = 2600) {
 
   setTimeout(async () => {
     try {
+      if (typeof getCreditsAutoScanPref === 'function' && !getCreditsAutoScanPref()) return;
+      if (_creditsBackfillState.running) return;
       // 1. Silent non-UNC local tag backfill (up to 400 tracks on boot, non-blocking)
       if (window.electronAPI && window.electronAPI.backfillLocalCreditsNative) {
         await window.electronAPI.backfillLocalCreditsNative(400, false, null).catch(() => {});
       }
+
+      if (typeof getCreditsAutoScanPref === 'function' && !getCreditsAutoScanPref()) return;
 
       // 2. Gentle background enrichment for saved TIDAL albums (auto-pauses when streaming TIDAL)
       if (
@@ -11717,6 +12163,8 @@ function scheduleBackgroundCreditBackfill(delayMs = 2600) {
           : (fn) => fn();
         const targets = await window.electronAPI.getUncheckedTidalAlbumsNative(10).catch(() => []);
         for (const item of (targets || [])) {
+          if (typeof getCreditsAutoScanPref === 'function' && !getCreditsAutoScanPref()) break;
+          if (_creditsBackfillState.running) break;
           if (!item || !item.tidalAlbumId) continue;
           const matchingAlb = (state.albums || []).find(a =>
             a && a.isTidal && String(a.tidalId || a.tidalAlbumId || '').replace(/^tidal_(?:album_)?/, '') === String(item.tidalAlbumId)
@@ -12163,7 +12611,7 @@ function renderAlbumRecommendations(album) {
       || (b.shared - a.shared)
       || ((b.cand.tracks || []).length - (a.cand.tracks || []).length));
 
-  const localRecommendations = scored.slice(0, 4);
+  const localRecommendations = scored.slice(0, 8);
 
   localRecommendations.forEach(item => {
     displayedKeys.add(albumIdentityKey(item.cand));
@@ -12207,7 +12655,7 @@ function renderAlbumRecommendations(album) {
     });
 
     tidalScored.sort((a, b) => b.score - a.score);
-    const selectedTidal = tidalScored.slice(0, 4);
+    const selectedTidal = tidalScored.slice(0, 8);
 
     if (selectedTidal.length > 0) {
       const emptyHint = container.querySelector('.recommend-empty-hint');
@@ -12602,10 +13050,78 @@ function renderDetailTracklist(album) {
 // Unified Local + TIDAL Hybrid Library & Versions Engine
 // ==========================================================
 
+const _pendingTidalAlbumImports = new Map();
+let _tidalPostImportTimer = null;
+let _tidalCollectionRebuildTimer = null;
+
 function isTidalAlbumInLibrary(tidalAlbumId) {
-  if (!tidalAlbumId || !state.tracks) return false;
+  if (!tidalAlbumId) return false;
   const tidStr = String(tidalAlbumId);
+  const pending = _pendingTidalAlbumImports.get(tidStr);
+  if (pending && !pending.canceled) return true;
+  if (!state.tracks) return false;
   return state.tracks.some(t => t.isTidal && (String(t.tidalAlbumId) === tidStr || String(t.albumId) === tidStr));
+}
+
+function syncTidalAlbumLibraryButtons(tidalAlbumId, inLib) {
+  const tidStr = String(tidalAlbumId || '');
+  if (!tidStr) return;
+  if (state.activeAlbumDetail && (String(state.activeAlbumDetail.tidalId) === tidStr || state.activeAlbumDetail.id === `tidal_album_${tidStr}`)) {
+    updateAlbumDetailLibraryButton(state.activeAlbumDetail);
+  }
+  document.querySelectorAll(`.btn-tidal-lib-action[data-tidal-id="${tidStr}"]`).forEach(btn => {
+    syncTidalLibBtnState(btn, inLib);
+  });
+}
+
+function scheduleCoalescedTidalLibraryRebuild(immediate = false) {
+  const run = () => {
+    _tidalCollectionRebuildTimer = null;
+    rebuildLibraryCollections();
+    viewDirtyState.overview = true;
+    viewDirtyState.albums = true;
+    viewDirtyState.artists = true;
+    viewDirtyState.tracks = true;
+    if (typeof updateBadgesAndStats === 'function') {
+      updateBadgesAndStats();
+    }
+    if (state.currentView === 'albums') renderAlbums();
+    else if (state.currentView === 'artists') renderArtists();
+    else if (state.currentView === 'tracks') renderTracks();
+    else if (state.currentView === 'overview') renderOverview();
+    else if (state.currentView === 'artistDetail' && state.currentArtistDetail) {
+      refreshArtistDetailLocalCollection(state.currentArtistDetail);
+    } else if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof renderAlbumVersions === 'function') {
+      renderAlbumVersions(state.activeAlbumDetail);
+    }
+  };
+  if (_tidalCollectionRebuildTimer) {
+    clearTimeout(_tidalCollectionRebuildTimer);
+    _tidalCollectionRebuildTimer = null;
+  }
+  if (immediate || _pendingTidalAlbumImports.size === 0) {
+    run();
+  } else {
+    _tidalCollectionRebuildTimer = setTimeout(run, 350);
+  }
+}
+
+function scheduleCoalescedTidalPostImportTasks() {
+  if (_tidalPostImportTimer) {
+    clearTimeout(_tidalPostImportTimer);
+  }
+  _tidalPostImportTimer = setTimeout(() => {
+    _tidalPostImportTimer = null;
+    if (typeof triggerReplayGainAutoScanIfEnabled === 'function') {
+      triggerReplayGainAutoScanIfEnabled();
+    }
+    if (typeof triggerCreditsAutoScanIfEnabled === 'function') {
+      triggerCreditsAutoScanIfEnabled();
+    }
+    if (typeof scheduleBackgroundGenreEnrichment === 'function') {
+      scheduleBackgroundGenreEnrichment(1200);
+    }
+  }, 1500);
 }
 
 function getTidalLibBtnHtml(inLib) {
@@ -12628,107 +13144,157 @@ async function addTidalAlbumToLibrary(tidalAlbumId, preloadedData = null) {
     showToast('⚠️ TIDAL 服務尚未啟動');
     return false;
   }
-  if (isTidalAlbumInLibrary(tidalAlbumId)) {
+  const tidStr = String(tidalAlbumId || '');
+  if (!tidStr) return false;
+  if (isTidalAlbumInLibrary(tidStr)) {
     showToast('ℹ️ 此專輯已在您的音樂庫中');
     return true;
   }
 
-  showToast('⏳ 正在將 TIDAL 專輯加入曲庫...');
-  try {
-    let albumData = preloadedData;
-    if (!albumData || !albumData.tracks || albumData.tracks.length === 0) {
-      albumData = await window.tidalService.getAlbum(tidalAlbumId);
-    }
+  // Optimistic instant enrollment: flip button to checked immediately and hydrate tracks in background
+  const albumPreview = (preloadedData && (preloadedData.album || preloadedData)) || null;
+  const entry = {
+    albumMeta: albumPreview,
+    canceled: false,
+    promise: null,
+  };
+  _pendingTidalAlbumImports.set(tidStr, entry);
+  syncTidalAlbumLibraryButtons(tidStr, true);
 
-    if (!albumData || !albumData.tracks || albumData.tracks.length === 0) {
-      throw new Error('無法取得專輯曲目資訊');
-    }
-
-    const album = albumData.album || albumData;
-    const tracks = albumData.tracks;
-
-    const now = Date.now();
-    tracks.forEach(tr => {
-      tr.isTidal = true;
-      tr.tidalAlbumId = tidalAlbumId;
-      tr.album = album.title;
-      tr.artist = tr.artist || album.artist;
-      tr.cover = tr.cover || album.cover;
-      tr.genre = tr.genre || album.genre || 'Pop';
-      tr.addedAt = now;
-    });
-
-    state.tracks = [...state.tracks, ...tracks];
-    rebuildLibraryCollections();
-    viewDirtyState.overview = true;
-    viewDirtyState.albums = true;
-    viewDirtyState.artists = true;
-    viewDirtyState.tracks = true;
-
-    if (window.electronAPI && window.electronAPI.saveLibraryTracks) {
-      await window.electronAPI.saveLibraryTracks(state.tracks);
-    }
-    if (window.tidalService && window.tidalService.isLoggedIn && typeof fetchAndSaveTidalAlbumCredits === 'function') {
-      fetchAndSaveTidalAlbumCredits(Object.assign({}, album, { tidalId: tidalAlbumId, isTidal: true, tracks }), false).catch(() => {});
-    }
-    scheduleBackgroundGenreEnrichment(1200);
-
-    showToast(`✅ 已將《${album.title}》加入曲庫 (${tracks.length} 首曲目)`);
-
-    if (state.activeAlbumDetail && (String(state.activeAlbumDetail.tidalId) === String(tidalAlbumId) || state.activeAlbumDetail.id === `tidal_album_${tidalAlbumId}`)) {
-      updateAlbumDetailLibraryButton(state.activeAlbumDetail);
-    }
-
-    document.querySelectorAll(`.btn-tidal-lib-action[data-tidal-id="${tidalAlbumId}"]`).forEach(btn => {
-      syncTidalLibBtnState(btn, true);
-    });
-    if (state.currentView === 'artistDetail' && state.currentArtistDetail) {
-      refreshArtistDetailLocalCollection(state.currentArtistDetail);
-    }
-    if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof renderAlbumVersions === 'function') {
-      renderAlbumVersions(state.activeAlbumDetail);
-    }
-
-    return true;
-  } catch (err) {
-    console.error('Failed to add TIDAL album to library:', err);
-    showToast(`❌ 加入曲庫失敗: ${err.message || '網路或認證錯誤'}`);
-    return false;
+  if (albumPreview && albumPreview.title) {
+    showToast(`✅ 已將《${albumPreview.title}》加入曲庫`);
+  } else {
+    showToast('⏳ 正在將 TIDAL 專輯加入曲庫...');
   }
+
+  const hydratePromise = (async () => {
+    try {
+      let albumData = preloadedData;
+      if (!albumData || !Array.isArray(albumData.tracks) || albumData.tracks.length === 0) {
+        if (albumPreview && albumPreview.title && typeof window.tidalService.getAlbumItemsOnly === 'function') {
+          albumData = await window.tidalService.getAlbumItemsOnly(tidStr, albumPreview, { priority: true });
+        } else {
+          albumData = await window.tidalService.getAlbum(tidStr, { priority: true });
+        }
+      }
+
+      if (entry.canceled) return false;
+
+      if (!albumData || !Array.isArray(albumData.tracks) || albumData.tracks.length === 0) {
+        throw new Error('無法取得專輯曲目資訊');
+      }
+
+      const album = albumData.album || albumData;
+      const now = Date.now();
+      const tracks = albumData.tracks.map(tr => {
+        const copy = Object.assign({}, tr);
+        copy.isTidal = true;
+        copy.tidalAlbumId = tidStr;
+        copy.album = album.title || copy.album;
+        copy.artist = copy.artist || album.artist;
+        copy.cover = copy.cover || album.cover;
+        copy.genre = copy.genre || album.genre || 'Pop';
+        copy.addedAt = now;
+        return copy;
+      });
+
+      // Deduplicate against state.tracks before appending
+      const existingIds = new Set((state.tracks || []).map(t => String(t.id || t.filePath || '')));
+      const tracksToAdd = tracks.filter(tr => {
+        const k = String(tr.id || tr.filePath || '');
+        if (!k || existingIds.has(k)) return false;
+        existingIds.add(k);
+        return true;
+      });
+
+      if (tracksToAdd.length > 0) {
+        state.tracks = [...(state.tracks || []), ...tracksToAdd];
+      }
+
+      // Persist incrementally (only the new tracks, running in spawn_blocking on Rust side)
+      if (window.electronAPI && tracksToAdd.length > 0) {
+        if (typeof window.electronAPI.addLibraryTracks === 'function') {
+          await window.electronAPI.addLibraryTracks(tracksToAdd);
+        } else if (typeof window.electronAPI.saveLibraryTracks === 'function') {
+          await window.electronAPI.saveLibraryTracks(state.tracks);
+        }
+      }
+
+      // If user clicked remove while DB persistence was in flight, clean up both memory and DB
+      if (entry.canceled) {
+        state.tracks = (state.tracks || []).filter(t => !(t.isTidal && (String(t.tidalAlbumId) === tidStr || String(t.albumId) === tidStr)));
+        if (window.electronAPI && typeof window.electronAPI.removeTidalAlbumFromDb === 'function') {
+          window.electronAPI.removeTidalAlbumFromDb(tidStr).catch(() => {});
+        }
+        return false;
+      }
+
+      _pendingTidalAlbumImports.delete(tidStr);
+      scheduleCoalescedTidalLibraryRebuild();
+
+      if (!albumPreview || !albumPreview.title) {
+        showToast(`✅ 已將《${album.title}》加入曲庫 (${tracks.length} 首曲目)`);
+      }
+
+      syncTidalAlbumLibraryButtons(tidStr, true);
+
+      if (window.tidalService && window.tidalService.isLoggedIn && typeof fetchAndSaveTidalAlbumCredits === 'function') {
+        fetchAndSaveTidalAlbumCredits(Object.assign({}, album, { tidalId: tidStr, isTidal: true, tracks }), false).catch(() => {});
+      }
+      scheduleCoalescedTidalPostImportTasks();
+
+      return true;
+    } catch (err) {
+      if (_pendingTidalAlbumImports.get(tidStr) === entry) {
+        _pendingTidalAlbumImports.delete(tidStr);
+      }
+      if (!entry.canceled) {
+        console.error('Failed to add TIDAL album to library:', err);
+        syncTidalAlbumLibraryButtons(tidStr, isTidalAlbumInLibrary(tidStr));
+        showToast(`❌ 加入曲庫失敗: ${err.message || '網路或認證錯誤'}`);
+      }
+      return false;
+    }
+  })();
+
+  entry.promise = hydratePromise;
+  return true;
 }
 
 async function removeTidalAlbumFromLibrary(tidalAlbumId) {
-  if (!tidalAlbumId || !state.tracks) return false;
+  if (!tidalAlbumId) return false;
   const tidStr = String(tidalAlbumId);
 
-  const beforeCount = state.tracks.length;
-  state.tracks = state.tracks.filter(t => !(t.isTidal && (String(t.tidalAlbumId) === tidStr || String(t.albumId) === tidStr)));
+  // Cancel any in-flight optimistic import immediately
+  const pending = _pendingTidalAlbumImports.get(tidStr);
+  let canceledPending = false;
+  if (pending) {
+    pending.canceled = true;
+    _pendingTidalAlbumImports.delete(tidStr);
+    canceledPending = true;
+  }
+
+  const beforeCount = (state.tracks || []).length;
+  state.tracks = (state.tracks || []).filter(t => !(t.isTidal && (String(t.tidalAlbumId) === tidStr || String(t.albumId) === tidStr)));
   const removed = beforeCount - state.tracks.length;
 
-  if (removed > 0) {
-    rebuildLibraryCollections();
-    viewDirtyState.overview = true;
-    viewDirtyState.albums = true;
-    viewDirtyState.artists = true;
-    viewDirtyState.tracks = true;
-    if (window.electronAPI && window.electronAPI.saveLibraryTracks) {
-      await window.electronAPI.saveLibraryTracks(state.tracks);
-    }
-    scheduleBackgroundGenreEnrichment(1200);
-    showToast(`🗑️ 已從曲庫移除該專輯 (共 ${removed} 首曲目)`);
-
-    if (state.activeAlbumDetail && (String(state.activeAlbumDetail.tidalId) === String(tidalAlbumId) || state.activeAlbumDetail.id === `tidal_album_${tidalAlbumId}`)) {
-      updateAlbumDetailLibraryButton(state.activeAlbumDetail);
-    }
-
-    document.querySelectorAll(`.btn-tidal-lib-action[data-tidal-id="${tidalAlbumId}"]`).forEach(btn => {
-      syncTidalLibBtnState(btn, false);
-    });
-    if (state.currentView === 'artistDetail' && state.currentArtistDetail) {
-      refreshArtistDetailLocalCollection(state.currentArtistDetail);
-    }
-    if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof renderAlbumVersions === 'function') {
-      renderAlbumVersions(state.activeAlbumDetail);
+  if (removed > 0 || canceledPending) {
+    syncTidalAlbumLibraryButtons(tidStr, false);
+    if (removed > 0) {
+      scheduleCoalescedTidalLibraryRebuild(true);
+      showToast(`🗑️ 已從曲庫移除該專輯 (共 ${removed} 首曲目)`);
+      if (window.electronAPI) {
+        if (typeof window.electronAPI.removeTidalAlbumFromDb === 'function') {
+          window.electronAPI.removeTidalAlbumFromDb(tidStr).catch(err => {
+            console.error('Failed to remove TIDAL album from DB:', err);
+          });
+        } else if (typeof window.electronAPI.saveLibraryTracks === 'function') {
+          window.electronAPI.saveLibraryTracks(state.tracks).catch(() => {});
+        }
+      }
+      scheduleBackgroundGenreEnrichment(1200);
+    } else {
+      showToast('🗑️ 已從曲庫移除該專輯');
     }
 
     return true;
@@ -12805,7 +13371,9 @@ async function importAllTidalFavAlbumsToLibrary() {
           if (progressEl) {
             progressEl.textContent = `⏳ 正在匯入 (${idx}/${unimportedAlbums.length})：《${alb.title}》...`;
           }
-          const albData = await window.tidalService.getAlbum(alb.tidalId);
+          const albData = (typeof window.tidalService.getAlbumItemsOnly === 'function')
+            ? await window.tidalService.getAlbumItemsOnly(alb.tidalId, alb)
+            : await window.tidalService.getAlbum(alb.tidalId);
           if (albData && albData.tracks && albData.tracks.length > 0) {
             albData.tracks.forEach(tr => {
               tr.isTidal = true;
@@ -12834,8 +13402,14 @@ async function importAllTidalFavAlbumsToLibrary() {
       viewDirtyState.artists = true;
       viewDirtyState.tracks = true;
 
-      if (window.electronAPI && window.electronAPI.saveLibraryTracks) {
-        await window.electronAPI.saveLibraryTracks(state.tracks);
+      if (window.electronAPI) {
+        if (typeof window.electronAPI.addLibraryTracks === 'function') {
+          await window.electronAPI.addLibraryTracks(newTracks);
+        } else if (typeof window.electronAPI.saveLibraryTracks === 'function') {
+          await window.electronAPI.saveLibraryTracks(state.tracks);
+        }
+        triggerReplayGainAutoScanIfEnabled();
+        triggerCreditsAutoScanIfEnabled();
       }
 
       // Update buttons in UI
@@ -12919,8 +13493,14 @@ async function importTidalFavTracksToLibrary() {
     viewDirtyState.artists = true;
     viewDirtyState.tracks = true;
 
-    if (window.electronAPI && window.electronAPI.saveLibraryTracks) {
-      await window.electronAPI.saveLibraryTracks(state.tracks);
+    if (window.electronAPI) {
+      if (typeof window.electronAPI.addLibraryTracks === 'function') {
+        await window.electronAPI.addLibraryTracks(newTracks);
+      } else if (typeof window.electronAPI.saveLibraryTracks === 'function') {
+        await window.electronAPI.saveLibraryTracks(state.tracks);
+      }
+      triggerReplayGainAutoScanIfEnabled();
+      triggerCreditsAutoScanIfEnabled();
     }
     scheduleBackgroundGenreEnrichment(1200);
 
@@ -13712,6 +14292,59 @@ function playTrackList(tracks, startIndex = 0) {
 
 // Background prefetch: proactively cache the next TIDAL tracks in the queue so that
 // track switching with DSP upsampling / DLNA starts from a warm cache instantly.
+let _rgSaveLibraryTimer = null;
+function schedulePersistLibraryReplayGain() {
+  if (_rgSaveLibraryTimer) clearTimeout(_rgSaveLibraryTimer);
+  _rgSaveLibraryTimer = setTimeout(() => {
+    _rgSaveLibraryTimer = null;
+    if (window.electronAPI && window.electronAPI.saveLibraryTracks && Array.isArray(state.tracks) && state.tracks.length > 0) {
+      window.electronAPI.saveLibraryTracks(state.tracks).catch(() => {});
+    }
+  }, 1500);
+}
+
+function applyTidalStreamInfoToTrack(track, info) {
+  if (!track || !info) return;
+  if (info.url) track.streamUrl = info.url;
+  if (info.filePath) track.filePath = info.filePath;
+  if (info.sampleRate) track.sampleRate = info.sampleRate;
+  if (info.bitDepth) track.bitDepth = info.bitDepth;
+  if (info.audioQuality) track.audioQuality = info.audioQuality;
+  track.formatName = 'FLAC';
+
+  let rgUpdated = false;
+  for (const k of ['rgTrackGain', 'rgTrackPeak', 'rgAlbumGain', 'rgAlbumPeak']) {
+    if (info[k] !== null && info[k] !== undefined && Number.isFinite(Number(info[k]))) {
+      const val = Number(info[k]);
+      if (track[k] !== val) {
+        track[k] = val;
+        rgUpdated = true;
+      }
+    }
+  }
+  if (info.rgSource && track.rgSource !== info.rgSource) {
+    track.rgSource = info.rgSource;
+    rgUpdated = true;
+  } else if (!track.rgSource && (track.rgTrackGain !== undefined || track.rgAlbumGain !== undefined)) {
+    track.rgSource = 'tag';
+    rgUpdated = true;
+  }
+  if (rgUpdated && Array.isArray(state.tracks)) {
+    const match = state.tracks.find(t => t && ((track.id && t.id === track.id) || (track.tidalId && String(t.tidalId) === String(track.tidalId))));
+    if (match) {
+      if (track.rgTrackGain !== undefined) match.rgTrackGain = track.rgTrackGain;
+      if (track.rgTrackPeak !== undefined) match.rgTrackPeak = track.rgTrackPeak;
+      if (track.rgAlbumGain !== undefined) match.rgAlbumGain = track.rgAlbumGain;
+      if (track.rgAlbumPeak !== undefined) match.rgAlbumPeak = track.rgAlbumPeak;
+      if (track.rgSource !== undefined) match.rgSource = track.rgSource;
+      schedulePersistLibraryReplayGain();
+    }
+  }
+  if (rgUpdated && state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex] === track) {
+    updatePlayerReplayGainBadge(track);
+  }
+}
+
 let tidalPrefetchActive = false;
 function prefetchNextTidalTracks(count = 2) {
   if (tidalPrefetchActive) return;
@@ -13742,14 +14375,12 @@ function prefetchNextTidalTracks(count = 2) {
         try {
           const cachedFast = await window.electronAPI.tidalCacheTrack(t.tidalId);
           if (cachedFast) { t.filePath = cachedFast; continue; }
+          let sInfo = null;
           if (!t.streamUrl && window.tidalService) {
-            const quality = (localDspActive() && state.activeAudioZone === 'local') ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
-            const sInfo = await window.tidalService.getTrackStreamUrl(t.tidalId, quality);
+            const quality = (localDspActive(t) && state.activeAudioZone === 'local') ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
+            sInfo = await window.tidalService.getTrackStreamUrl(t.tidalId, quality);
             if (sInfo && sInfo.url) {
-              t.streamUrl = sInfo.url;
-              if (sInfo.sampleRate) t.sampleRate = sInfo.sampleRate;
-              if (sInfo.bitDepth) t.bitDepth = sInfo.bitDepth;
-              t.formatName = 'FLAC';
+              applyTidalStreamInfoToTrack(t, sInfo);
             }
           }
           if (t.streamUrl) {
@@ -13835,6 +14466,7 @@ async function playCurrentTrack() {
     playerHeartBtn.innerHTML = getHeartSvg(isFav, 16);
     playerHeartBtn.title = isFav ? '從最愛歌曲移除' : '加入最愛歌曲';
   }
+  updatePlayerReplayGainBadge(track);
 
   // Update Signal Path Badge & Modal
   updateSignalPathUI(track);
@@ -13874,7 +14506,7 @@ async function playCurrentTrack() {
 
     // Resolve TIDAL streamUrl and cache file for DLNA streaming
     if (track.isTidal) {
-      const tidalQuality = localDspActive() ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
+      const tidalQuality = localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
       let streamInfo = null;
 
       // Fast path: file already cached on disk (or manifest already registered in the
@@ -13895,11 +14527,7 @@ async function playCurrentTrack() {
         try {
           streamInfo = await window.tidalService.getTrackStreamUrl(track.tidalId, tidalQuality);
           if (streamInfo && streamInfo.url) {
-            track.streamUrl = streamInfo.url;
-            if (streamInfo.filePath) track.filePath = streamInfo.filePath;
-            track.sampleRate = streamInfo.sampleRate || track.sampleRate || 44100;
-            track.bitDepth = streamInfo.bitDepth || track.bitDepth || 16;
-            track.formatName = 'FLAC';
+            applyTidalStreamInfoToTrack(track, streamInfo);
           }
         } catch (e) {
           console.warn('[DLNA] TIDAL stream resolve failed:', e);
@@ -13967,6 +14595,8 @@ async function playCurrentTrack() {
           const dur = track.duration || 0;
           if (res && res.fallback) {
             showToast(`🔄 ${state.activeDlnaDevice.name} 不支援原輸出格式，已自動降轉為 ${formatKhz(res.fallbackRate || 48000)} 24-bit PCM 串流`);
+          } else if (dspOptions && dspOptions.dop && (dspOptions.dsdMode || (track.filePath && /\.dsf$/i.test(track.filePath)))) {
+            showToast(`⚡ 正在以 DSD64 DoP (176.4kHz / 24-bit) 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
           } else if (dspOptions && dspOptions.dsdMode) {
             showToast(`⚡ 正在以 1-bit ${dspOptions.dsdMode.toUpperCase()} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
           } else if (track.filePath && /\.dsf$/i.test(track.filePath) && (!dspOptions || !dspOptions.enabled)) {
@@ -14013,7 +14643,7 @@ async function playCurrentTrack() {
 
     // Fast path for DSP upsampling: a cached local FLAC file needs no stream URL
     // or TIDAL API round-trip — go straight into the progressive DSP session.
-    if (localDspActive() && window.electronAPI && window.electronAPI.getSoxStreamUrl && window.electronAPI.tidalCacheTrack) {
+    if (localDspActive(track) && window.electronAPI && window.electronAPI.getSoxStreamUrl && window.electronAPI.tidalCacheTrack) {
       if (!track.filePath || !String(track.filePath).endsWith('.flac')) {
         try {
           const cachedFast = await window.electronAPI.tidalCacheTrack(track.tidalId);
@@ -14035,25 +14665,20 @@ async function playCurrentTrack() {
     const getTidalStreamPromise = (track.streamUrl)
       ? Promise.resolve({ url: track.streamUrl, filePath: track.filePath, sampleRate: track.sampleRate, bitDepth: track.bitDepth, audioQuality: track.audioQuality })
       : ((window.tidalService)
-          ? window.tidalService.getTrackStreamUrl(track.tidalId, localDspActive() ? 'HI_RES_LOSSLESS' : 'LOSSLESS')
+          ? window.tidalService.getTrackStreamUrl(track.tidalId, localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS')
           : Promise.reject(new Error('TIDAL 服務模組未初始化'))
         ).then(info => {
-          track.streamUrl = info.url;
-          if (info.filePath) track.filePath = info.filePath;
-          track.sampleRate = info.sampleRate || 44100;
-          track.bitDepth = info.bitDepth || 16;
-          track.audioQuality = info.audioQuality || 'LOSSLESS';
-          track.formatName = 'FLAC';
+          applyTidalStreamInfoToTrack(track, info);
           return info;
         });
 
     getTidalStreamPromise.then(async (info) => {
       if (!info || !info.url) throw new Error('未取得有效音訊串流');
 
-      // If DSP Upsampling (SoX Hermite / DSD 1-bit modulator) is enabled:
-      if (localDspActive() && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
-        playerArtist.textContent = localDspActive() && !state.dsp.enabled
-          ? `🎚️ 正在透過參數化等化器處理 TIDAL 音訊 (原生採樣率)...`
+      // If DSP Upsampling (SoX Hermite / DSD 1-bit modulator) or ReplayGain is enabled:
+      if (localDspActive(track) && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
+        playerArtist.textContent = localDspActive(track) && !state.dsp.enabled
+          ? `🎚️ 正在透過 Native DSP 處理 TIDAL 音訊 (原生採樣率)...`
           : `⚡ 正在透過 DSP 升頻引擎調變 TIDAL 音訊...`;
         let cached = track.filePath;
         const buildOptionalInfo = (srcInfo) => (srcInfo && srcInfo.manifest) ? {
@@ -14072,7 +14697,7 @@ async function playCurrentTrack() {
             try {
               const freshInfo = await window.tidalService.getTrackStreamUrl(track.tidalId, 'HI_RES_LOSSLESS');
               if (freshInfo && freshInfo.url) {
-                track.streamUrl = freshInfo.url;
+                applyTidalStreamInfoToTrack(track, freshInfo);
                 cached = await window.electronAPI.tidalCacheTrack(track.tidalId, freshInfo.url, buildOptionalInfo(freshInfo));
               }
             } catch (e) {
@@ -14156,7 +14781,7 @@ async function playCurrentTrack() {
     currentSoxOffset = 0;
     playDemoSynth(track);
     state.isPlaying = true;
-    btnPlayPause.textContent = '⏸';
+    updatePlayPauseBtnUI();
     startVirtualProgress(track.duration || 300);
   } else if (isDsd && window.electronAPI && window.electronAPI.getDsdStreamUrl) {
     isCurrentSox = false;
@@ -14164,7 +14789,7 @@ async function playCurrentTrack() {
     stopVirtualProgress();
     stopDemoSynth();
     playDsdTrack(track, 0);
-  } else if (localDspActive() && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
+  } else if (localDspActive(track) && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
     isCurrentDsd = false;
     currentDsdOffset = 0;
     stopVirtualProgress();
@@ -14222,13 +14847,29 @@ async function playDsdTrack(track, startSec = 0) {
       }).catch(() => {});
     }
 
-    const streamUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqPayloadJson(), convPayloadJson());
+    const rgInfo = computeReplayGainInfo(track);
+    const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
+
+    // WASAPI 獨佔輸出：若啟用 DSD64 DoP 且裝置支援 176.4kHz 獨佔格式，以 DoP v1.1 (176.4kHz/24-bit) 直出
+    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    if (wantDop && state.exclusive && exclusiveZoneOk() && exclusiveSupportedRates().includes(176400)) {
+      const dopUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqPayloadJson(), convPayloadJson(), rgGainDb, true);
+      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400)) {
+        state.isPlaying = true;
+        updatePlayPauseBtnUI();
+        updateSignalPathUI(track);
+        showToast('🎚️ WASAPI 獨佔輸出: DSD64 DoP (176.4kHz / 24-bit) 直出（繞過混音器，系統音效暫停）');
+        return;
+      }
+    }
+
+    const streamUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqPayloadJson(), convPayloadJson(), rgGainDb, false);
     if (!streamUrl) {
       playerArtist.textContent = '無法建立 DSD 串流服務';
       return;
     }
 
-    // WASAPI 獨佔輸出：DSF 由引擎固定輸出 88.2kHz/24-bit，裝置需支援 88.2k 獨佔格式
+    // WASAPI 獨佔輸出：DSF 轉 PCM 固定輸出 88.2kHz/24-bit，裝置需支援 88.2k 獨佔格式
     if (state.exclusive && exclusiveZoneOk()) {
       const exRate = exclusiveChooseRate(88200, 88200);
       if (exRate === 88200 && await exclusiveStartStream(track, startSec, streamUrl, exRate)) {
@@ -14244,13 +14885,13 @@ async function playDsdTrack(track, startSec = 0) {
     nativeAudio.src = streamUrl;
     nativeAudio.play().then(() => {
       state.isPlaying = true;
-      btnPlayPause.textContent = '⏸';
+      updatePlayPauseBtnUI();
       showToast(`⚡ DSD 啟用: 即時轉為 24-bit/88.2kHz PCM 發燒音質`);
     }).catch(err => {
       console.error('DSD play error:', err);
       playerArtist.textContent = `DSD 播放錯誤: ${err.message || '解碼失敗'}`;
       state.isPlaying = false;
-      btnPlayPause.textContent = '▶';
+      updatePlayPauseBtnUI();
     });
   } catch (err) {
     console.error('getDsdStreamUrl error:', err);
@@ -14348,8 +14989,23 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const filterPhase = state.dsp.filterPhase || 'precise-linear';
     const ultrasonicFilter = (state.dsp && state.dsp.ultrasonicFilter) || '30k';
     const dither = (state.dsp && state.dsp.dither) || 'tpdf';
+    const rgInfo = computeReplayGainInfo(track);
+    const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
 
-    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither);
+    // WASAPI 獨佔輸出：若啟用 DSD64 DoP 且裝置支援 176.4kHz，優先以 DoP v1.1 (176.4kHz/24-bit) 直出
+    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    if (requestedDsd && wantDop && useExclusive && exclusiveSupportedRates().includes(176400)) {
+      const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, true);
+      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400)) {
+        state.isPlaying = true;
+        updatePlayPauseBtnUI();
+        updateSignalPathUI(track);
+        showToast(`🎚️ WASAPI 獨佔輸出: ${formatKhz(srcRate)} ➔ DSD64 DoP (176.4kHz / 24-bit) 直出（繞過混音器，系統音效暫停）`);
+        return;
+      }
+    }
+
+    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, false);
     if (!streamUrl) {
       playerArtist.textContent = '無法建立 SoX 升頻串流服務';
       return;
@@ -14361,7 +15017,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       const srcRate = track.sampleRate || 44100;
       const exRate = exclusiveChooseRate(srcRate, targetRate);
       if (exRate) {
-        const exUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, exRate, '', dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither);
+        const exUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, exRate, '', dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, false);
         if (exUrl && await exclusiveStartStream(track, startSec, exUrl, exRate)) {
           state.isPlaying = true;
           updatePlayPauseBtnUI();
@@ -14457,6 +15113,8 @@ function updateSignalPathUI(track = null) {
     if (signalOutputDesc) {
       if (isAirPlayZone) {
         signalOutputDesc.textContent = `透過區網即時傳輸 44.1kHz / 16-bit ALAC 無損串流至 ${state.activeDlnaDevice.ip} (AirPlay RAOP)`;
+      } else if (state.dsp && state.dsp.dsdTransport === 'dop' && ((state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) || (track && track.filePath && /\.dsf$/i.test(track.filePath)))) {
+        signalOutputDesc.textContent = `透過區網即時傳輸 DSD64 DoP (176.4kHz / 24-bit) 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
       } else if (state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) {
         signalOutputDesc.textContent = `透過區網即時傳輸 1-bit ${state.dsp.rateMode.toUpperCase()} DSF 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
       } else {
@@ -14505,6 +15163,13 @@ function updateSignalPathUI(track = null) {
 
   const curOrder = state.dsp.dsdOrder || 5;
   const curPhase = state.dsp.filterPhase || 'precise-linear';
+  const curDsdTransport = state.dsp.dsdTransport === 'dop' ? 'dop' : 'native';
+
+  const dsdTransportPill = document.querySelector(`#dspDsdTransportSelector .dsp-pill[data-dsd-transport="${curDsdTransport}"]`);
+  if (dsdTransportPill) {
+    document.querySelectorAll('#dspDsdTransportSelector .dsp-pill').forEach(p => p.classList.remove('active'));
+    dsdTransportPill.classList.add('active');
+  }
 
   const orderPill = document.querySelector(`#dspOrderSelector .dsp-pill[data-order="${curOrder}"]`);
   const dspActiveOrderHint = document.getElementById('dspActiveOrderHint');
@@ -14589,11 +15254,15 @@ function updateSignalPathUI(track = null) {
     const phaseDesc = filterLabel(curPhase);
 
     if (isDsdRateMode(state.dsp.rateMode)) {
-      const mhz = getDsdMhz(state.dsp.rateMode);
-      const modeUpper = state.dsp.rateMode.toUpperCase();
+      const isDopTransport = state.dsp.dsdTransport === 'dop';
+      const effectiveMode = isDopTransport ? 'dsd64' : state.dsp.rateMode;
+      const mhz = getDsdMhz(effectiveMode);
+      const modeUpper = isDopTransport ? 'DSD64 DoP' : state.dsp.rateMode.toUpperCase();
 
       const orderTag = dsdOrderLabel(orderNum);
-      if (signalPathBadge) signalPathBadge.textContent = `DSP (${modeUpper} / ${orderTag}) | 1-bit / ${mhz} ⚡`;
+      if (signalPathBadge) signalPathBadge.textContent = isDopTransport
+        ? `DSP (DSD64 DoP / ${orderTag}) | 176.4kHz / 24-bit ⚡`
+        : `DSP (${modeUpper} / ${orderTag}) | 1-bit / ${mhz} ⚡`;
       if (statusPill) statusPill.textContent = `DSP ENHANCED (PCM ➔ ${modeUpper} ${orderTag})`;
       if (sourceTitle) sourceTitle.textContent = `${trkFmt} ${track.bitDepth || track.bitsPerSample || 16}-bit / ${srcKhz} (${track.title || ''})`;
       if (sourceDesc) sourceDesc.textContent = customSourceDesc;
@@ -14601,7 +15270,9 @@ function updateSignalPathUI(track = null) {
       if (signalSoxArrow) signalSoxArrow.style.display = 'block';
       if (signalSoxStage) signalSoxStage.style.display = 'flex';
       if (signalSoxTitle) signalSoxTitle.textContent = `升頻引擎：1-bit ${modeUpper} Delta-Sigma 調變 (${orderTag})`;
-      if (signalSoxDesc) signalSoxDesc.textContent = `超取樣升頻規格：PCM ${srcKhz} ➔ ${modeUpper} (1-bit / ${mhz} • ${orderNum} 階 Delta-Sigma 噪聲整形 • ${phaseDesc})`;
+      if (signalSoxDesc) signalSoxDesc.textContent = isDopTransport
+        ? `超取樣升頻規格：PCM ${srcKhz} ➔ DSD64 DoP v1.1 (176.4kHz / 24-bit 封裝 • ${orderNum} 階 Delta-Sigma • ${phaseDesc})`
+        : `超取樣升頻規格：PCM ${srcKhz} ➔ ${modeUpper} (1-bit / ${mhz} • ${orderNum} 階 Delta-Sigma 噪聲整形 • ${phaseDesc})`;
 
       if (engineTitle) engineTitle.textContent = `rooPlayer 1-bit DSD Modulator Engine (${orderNum} 階)`;
       if (engineDesc) engineDesc.textContent = `${orderNum} 階 64-bit 浮點即時超取樣調變碼流 (${phaseDesc})，高頻噪聲上移至 100 kHz 射頻頻段，維持音訊帶平坦模擬聽感`;
@@ -14627,8 +15298,10 @@ function updateSignalPathUI(track = null) {
     const isDlna = state.activeAudioZone !== 'local' && state.activeDlnaDevice;
     const peqOn = countActivePeqBands() > 0;
     const convOn = !!buildConvPayload();
-    const procOn = peqOn || convOn;
-    const procLabel = [peqOn ? 'PEQ' : '', convOn ? '卷積 IR' : ''].filter(Boolean).join(' + ');
+    const rgInfoDsd = computeReplayGainInfo(track);
+    const rgOnDsd = rgInfoDsd.active && rgInfoDsd.hasGainOffset;
+    const procOn = peqOn || convOn || rgOnDsd;
+    const procLabel = [peqOn ? 'PEQ' : '', convOn ? '卷積 IR' : '', rgOnDsd ? `音量平衡 ${rgInfoDsd.gainDb >= 0 ? '+' : ''}${rgInfoDsd.gainDb.toFixed(1)}dB` : ''].filter(Boolean).join(' + ');
     if (isDlna) {
       if (procOn) {
         if (signalPathBadge) signalPathBadge.textContent = `${procLabel} + DSD ➔ 24/88.2kHz ⚡`;
@@ -14670,17 +15343,20 @@ function updateSignalPathUI(track = null) {
     const peqN = countActivePeqBands();
     const peqOn = peqN > 0;
     const convOn = !!buildConvPayload();
+    const rgInfoPcm = computeReplayGainInfo(track);
+    const rgOnPcm = rgInfoPcm.active && rgInfoPcm.hasGainOffset;
     const procParts = [];
     if (peqOn) procParts.push(`PEQ (${peqN}段)`);
     if (convOn) procParts.push('卷積 IR');
+    if (rgOnPcm) procParts.push(`音量平衡 ${rgInfoPcm.gainDb >= 0 ? '+' : ''}${rgInfoPcm.gainDb.toFixed(1)}dB`);
     const procLabel = procParts.join(' + ');
-    const procOn = peqOn || convOn;
+    const procOn = peqOn || convOn || rgOnPcm;
 
     if (signalPathBadge) signalPathBadge.textContent = procOn
       ? `${procLabel} ⚡ | ${trkFmt} ${bitDepth}/${sampleKhz}`
       : `${isLossless ? 'LOSSLESS' : 'ENHANCED'} | ${trkFmt} ${bitDepth}/${sampleKhz}`;
     if (sourceTitle) sourceTitle.textContent = `${trkFmt} ${bitDepth}-bit / ${sampleKhz} (${track.title})`;
-    if (statusPill) statusPill.textContent = convOn ? 'DSP ACTIVE (NATIVE-RATE DSP)' : (peqOn ? 'PEQ ACTIVE (NATIVE-RATE DSP)' : (isLossless ? 'LOSSLESS BIT-PERFECT' : 'ENHANCED'));
+    if (statusPill) statusPill.textContent = convOn ? 'DSP ACTIVE (NATIVE-RATE DSP)' : (peqOn ? 'PEQ ACTIVE (NATIVE-RATE DSP)' : (rgOnPcm ? 'REPLAYGAIN ACTIVE (NATIVE-RATE DSP)' : (isLossless ? 'LOSSLESS BIT-PERFECT' : 'ENHANCED')));
     if (sourceDesc) sourceDesc.textContent = customSourceDesc;
 
     if (signalSoxArrow) signalSoxArrow.style.display = 'none';
@@ -14821,14 +15497,17 @@ function updateSignalPathUI(track = null) {
     const peqN = countActivePeqBands();
     const peqOn = peqN > 0;
     const convOn = !!buildConvPayload();
+    const rgInfoPop = computeReplayGainInfo(track);
+    const rgOnPop = rgInfoPop.active && rgInfoPop.hasGainOffset;
     const procParts = [];
+    if (rgOnPop) procParts.push('音量平衡');
     if (peqOn) procParts.push('PEQ');
     if (convOn) procParts.push('卷積 IR');
     const procLabel = procParts.join(' + ');
 
     const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
     const isLocalExclusive = !isDlna && !!state.exclusive;
-    const isDsp = (state.dsp && state.dsp.enabled) || peqOn || convOn || (isNativeDsd && !isDlna);
+    const isDsp = (state.dsp && state.dsp.enabled) || peqOn || convOn || rgOnPop || (isNativeDsd && !isDlna);
 
     let qualityTitle = '訊號路徑: 高音質';
     let dotColor = 'green';
@@ -14904,14 +15583,34 @@ function updateSignalPathUI(track = null) {
       timelineSourceDesc.textContent = `${srcPrefix} ${circleFmt} ${srcKhz} ${bitDepthStr} 2ch`;
     }
 
+    // Node 1b: Optional ReplayGain
+    const timelineStepRg = document.getElementById('timelineStepRg');
+    const timelineRgDesc = document.getElementById('timelineRgDesc');
+    if (timelineStepRg) {
+      if (rgOnPop) {
+        timelineStepRg.style.display = 'flex';
+        if (timelineRgDesc) {
+          const sign = rgInfoPop.gainDb >= 0 ? '+' : '';
+          const modeLabel = rgInfoPop.effectiveMode === 'album'
+            ? '專輯模式'
+            : (rgInfoPop.effectiveMode === 'untagged' ? '無標籤預設' : '曲目模式');
+          const clipTag = rgInfoPop.clipped ? ' • 防削頂保護' : '';
+          timelineRgDesc.textContent = `${sign}${rgInfoPop.gainDb.toFixed(2)} dB（${modeLabel}${clipTag}）`;
+        }
+      } else {
+        timelineStepRg.style.display = 'none';
+      }
+    }
+
     // Node 2: Optional DSP
     const timelineStepDsp = document.getElementById('timelineStepDsp');
     const timelineDspCircle = document.getElementById('timelineDspCircle');
     const timelineDspTitle = document.getElementById('timelineDspTitle');
     const timelineDspDesc = document.getElementById('timelineDspDesc');
     const isDsdDsp = isDspActive && isDsdRateMode(curRateMode);
+    const hasEngineOrFilterDsp = isDspActive || peqOn || convOn || (isNativeDsd && !isDlna);
     if (timelineStepDsp) {
-      if (isDsp) {
+      if (hasEngineOrFilterDsp) {
         timelineStepDsp.style.display = 'flex';
         if (timelineDspCircle) timelineDspCircle.textContent = isDsdDsp ? 'DSD' : (peqOn && !isDspActive ? 'PEQ' : 'DSP');
         if (timelineDspTitle) timelineDspTitle.textContent = isDspActive ? '升頻處理' : 'DSP 音訊處理';
@@ -14969,6 +15668,9 @@ function updateSignalPathUI(track = null) {
         timelineOutputDesc.textContent = '作業系統混音器(OS Mixer)';
       }
     }
+    if (typeof renderReplayGainReadoutOnly === 'function') {
+      renderReplayGainReadoutOnly(track);
+    }
   } catch (err) {
     console.error('Error updating signal path presentation:', err);
   }
@@ -14999,26 +15701,18 @@ function peqStageSummary() {
   return `參數化等化器：${parts.join(' ・ ')}（自動預降 ${peqHeadroomDb().toFixed(1)} dB）`;
 }
 
-// Seamless live re-apply: restart the active stream from the current position with the new EQ
+// Seamless live re-apply: restart the active stream from the current position with the new DSP / ReplayGain settings
 function peqScheduleReapply() {
-  localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+  if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
+  else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
   updatePeqHint();
+  updateSignalPathUI();
   if (peqReapplyTimer) clearTimeout(peqReapplyTimer);
   peqReapplyTimer = setTimeout(() => {
     peqReapplyTimer = null;
-    if (!((state.dsp.enabled || countActivePeqBands() > 0 || buildConvPayload()) && state.isPlaying)) return;
-    const track = state.queue[state.currentTrackIndex];
-    if (!track || track.isDemo || !track.filePath) return;
-    const curSec = getCurrentPlaybackTime();
-    if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
-      window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(track), Math.floor(curSec), buildDspOptions(track));
-    } else {
-      const ext = (track.formatName || '').toUpperCase();
-      const isDsd = ext === 'DSF' || ext === 'DFF' || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
-      if (isDsd) playDsdTrack(track, Math.floor(curSec));
-      else playSoxTrack(track, Math.floor(curSec));
-    }
-  }, 450);
+    if (!state.isPlaying) return;
+    restartCurrentStreamWithDsp();
+  }, 350);
 }
 
 // Preview biquad coefficients - identical formulas to dsp-kernel.js biquadCoeffs
@@ -15349,6 +16043,7 @@ function switchMuseTab(tabName) {
     peq: 'musePanelPeq',
     src: 'musePanelSrc',
     headroom: 'musePanelHeadroom',
+    replaygain: 'musePanelReplayGain',
     crossfeed: 'musePanelCrossfeed',
     conv: 'musePanelConv'
   };
@@ -15682,6 +16377,91 @@ function initMuseControls() {
     });
   }
 
+  const syncRangeSliderVisual = (slider, outputEl, fmtFn) => {
+    if (!slider) return;
+    const min = Number(slider.min);
+    const max = Number(slider.max);
+    const val = Number(slider.value);
+    const pct = (Number.isFinite(min) && Number.isFinite(max) && max > min)
+      ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))
+      : 0;
+    slider.style.setProperty('--rg-pct', `${pct}%`);
+    const valStr = fmtFn(val);
+    slider.setAttribute('aria-valuetext', valStr);
+    if (outputEl) outputEl.textContent = valStr;
+  };
+  const fmtSignedDb = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
+
+  const toggleMuseReplayGain = document.getElementById('toggleMuseReplayGain');
+  if (toggleMuseReplayGain) {
+    toggleMuseReplayGain.addEventListener('change', () => {
+      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
+      if (toggleMuseReplayGain.checked) {
+        rg.mode = rg.lastActiveMode || 'auto';
+      } else {
+        if (rg.mode !== 'off') rg.lastActiveMode = rg.mode;
+        rg.mode = 'off';
+      }
+      state.dsp.replayGain = rg;
+      renderReplayGainPanelUI();
+      peqScheduleReapply();
+    });
+  }
+
+  document.querySelectorAll('input[name="rgMode"]').forEach(radio => {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
+      const nextMode = ['off', 'track', 'album', 'auto'].includes(radio.value) ? radio.value : 'off';
+      if (nextMode !== 'off') rg.lastActiveMode = nextMode;
+      rg.mode = nextMode;
+      state.dsp.replayGain = rg;
+      renderReplayGainPanelUI();
+      peqScheduleReapply();
+    });
+  });
+
+  const rgPreampSlider = document.getElementById('rgPreampSlider');
+  const rgPreampVal = document.getElementById('rgPreampVal');
+  if (rgPreampSlider) {
+    rgPreampSlider.addEventListener('input', () => {
+      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
+      rg.preampDb = Number(rgPreampSlider.value) || 0;
+      state.dsp.replayGain = rg;
+      syncRangeSliderVisual(rgPreampSlider, rgPreampVal, fmtSignedDb);
+      renderReplayGainReadoutOnly();
+    });
+    rgPreampSlider.addEventListener('change', () => {
+      peqScheduleReapply();
+    });
+  }
+
+  const rgUntaggedSlider = document.getElementById('rgUntaggedSlider');
+  const rgUntaggedVal = document.getElementById('rgUntaggedVal');
+  if (rgUntaggedSlider) {
+    rgUntaggedSlider.addEventListener('input', () => {
+      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
+      rg.untaggedGainDb = Number(rgUntaggedSlider.value) || 0;
+      state.dsp.replayGain = rg;
+      syncRangeSliderVisual(rgUntaggedSlider, rgUntaggedVal, fmtSignedDb);
+      renderReplayGainReadoutOnly();
+    });
+    rgUntaggedSlider.addEventListener('change', () => {
+      peqScheduleReapply();
+    });
+  }
+
+  const toggleRgPreventClip = document.getElementById('toggleRgPreventClip');
+  if (toggleRgPreventClip) {
+    toggleRgPreventClip.addEventListener('change', () => {
+      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
+      rg.preventClipping = toggleRgPreventClip.checked;
+      state.dsp.replayGain = rg;
+      renderReplayGainReadoutOnly();
+      peqScheduleReapply();
+    });
+  }
+
   const toggleMuseSrc = document.getElementById('toggleMuseSrc');
   if (toggleMuseSrc) {
     toggleMuseSrc.addEventListener('change', () => {
@@ -15893,8 +16673,119 @@ function updateLocalDsdNotice() {
   const notice = document.getElementById('dspLocalDsdNotice');
   if (!notice) return;
   const isLocal = !(state.activeAudioZone !== 'local' && state.activeDlnaDevice);
-  const show = isLocal && !!(state.dsp && isDsdRateMode(state.dsp.rateMode));
+  const canLocalDop = !!(state.dsp && state.dsp.dsdTransport === 'dop' && state.exclusive && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk() && typeof exclusiveSupportedRates === 'function' && exclusiveSupportedRates().includes(176400));
+  const show = isLocal && !!(state.dsp && isDsdRateMode(state.dsp.rateMode)) && !canLocalDop;
   notice.style.display = show ? '' : 'none';
+}
+
+function renderReplayGainReadoutOnly(track = null) {
+  const readoutEl = document.getElementById('rgCurrentTrackReadout');
+  if (!readoutEl) return;
+  const trk = track || (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) || null;
+  if (!trk) {
+    readoutEl.style.display = 'none';
+    return;
+  }
+  const info = computeReplayGainInfo(trk);
+  const parts = [];
+  if (Number.isFinite(Number(trk.rgTrackGain))) parts.push(`曲目 ${Number(trk.rgTrackGain) >= 0 ? '+' : ''}${Number(trk.rgTrackGain).toFixed(2)} dB`);
+  if (Number.isFinite(Number(trk.rgAlbumGain))) parts.push(`專輯 ${Number(trk.rgAlbumGain) >= 0 ? '+' : ''}${Number(trk.rgAlbumGain).toFixed(2)} dB`);
+  const peakVal = info.peak ?? (Number.isFinite(Number(trk.rgTrackPeak)) ? Number(trk.rgTrackPeak) : null);
+  if (peakVal !== null && peakVal > 0) parts.push(`峰值 ${peakVal.toFixed(4)}`);
+  if (info.active) {
+    const sign = info.gainDb >= 0 ? '+' : '';
+    const clipText = info.clipped ? ` (削頂保護 -${info.clipTrimDb.toFixed(2)} dB)` : '';
+    parts.push(`套用 ${sign}${info.gainDb.toFixed(2)} dB${clipText}`);
+  }
+  if (!parts.length) {
+    readoutEl.style.display = 'none';
+  } else {
+    readoutEl.textContent = parts.join(' · ');
+    readoutEl.style.display = 'block';
+  }
+}
+
+const PLAYER_RG_TAG_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7.25" cy="7.25" r="1.35" fill="currentColor" stroke="none"/></svg>';
+const PLAYER_RG_SCAN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 10v4"/><path d="M7.5 6v12"/><path d="M11.5 8.5v7"/><polyline points="14.5 13 17 15.5 21.5 9.5"/></svg>';
+
+function updatePlayerReplayGainBadge(track = undefined) {
+  const badge = document.getElementById('playerRgBadge');
+  if (!badge) return;
+  const trk = (track === null)
+    ? null
+    : (track || (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) || null);
+  const src = trk ? String(trk.rgSource ?? trk.rg_source ?? '').trim().toLowerCase() : '';
+  const tgRaw = trk ? (trk.rgTrackGain ?? trk.rg_track_gain) : null;
+  const agRaw = trk ? (trk.rgAlbumGain ?? trk.rg_album_gain) : null;
+  const hasTg = tgRaw !== null && tgRaw !== undefined && tgRaw !== '' && Number.isFinite(Number(tgRaw));
+  const hasAg = agRaw !== null && agRaw !== undefined && agRaw !== '' && Number.isFinite(Number(agRaw));
+
+  if (!trk || (!hasTg && !hasAg) || (src !== 'tag' && src !== 'scan')) {
+    badge.style.display = 'none';
+    badge.classList.remove('is-tag', 'is-scan');
+    badge.innerHTML = '';
+    badge.removeAttribute('title');
+    badge.setAttribute('aria-hidden', 'true');
+    return;
+  }
+
+  const label = src === 'tag'
+    ? (trk.isTidal ? 'TIDAL 官方 ReplayGain 標籤' : '內嵌 ReplayGain 標籤')
+    : '已完成 ReplayGain 音量掃描';
+  const details = [];
+  if (hasTg) {
+    const v = Number(tgRaw);
+    details.push(`曲目 ${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`);
+  }
+  if (hasAg) {
+    const v = Number(agRaw);
+    details.push(`專輯 ${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`);
+  }
+  badge.title = details.length ? `${label} (${details.join(' · ')})` : label;
+  badge.classList.toggle('is-tag', src === 'tag');
+  badge.classList.toggle('is-scan', src === 'scan');
+  badge.innerHTML = src === 'tag' ? PLAYER_RG_TAG_SVG : PLAYER_RG_SCAN_SVG;
+  badge.setAttribute('aria-hidden', 'false');
+  badge.style.display = '';
+}
+
+function renderReplayGainPanelUI() {
+  const rg = normalizeReplayGainSettings(state.dsp && state.dsp.replayGain);
+  if (state.dsp) state.dsp.replayGain = rg;
+  const enabled = rg.mode !== 'off';
+  const toggleMuseReplayGain = document.getElementById('toggleMuseReplayGain');
+  if (toggleMuseReplayGain) toggleMuseReplayGain.checked = enabled;
+  const statusEl = document.getElementById('museReplayGainStatus');
+  if (statusEl) {
+    const labelMap = { off: '停用', track: '曲目', album: '專輯', auto: '智慧' };
+    statusEl.textContent = labelMap[rg.mode] || '停用';
+  }
+
+  document.querySelectorAll('input[name="rgMode"]').forEach(radio => {
+    radio.checked = (radio.value === rg.mode);
+  });
+
+  const fmtSignedDb = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
+  const applyRgSlider = (slider, valEl, val) => {
+    if (slider) {
+      slider.value = String(val);
+      const min = Number(slider.min);
+      const max = Number(slider.max);
+      const pct = (Number.isFinite(min) && Number.isFinite(max) && max > min)
+        ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))
+        : 0;
+      slider.style.setProperty('--rg-pct', `${pct}%`);
+      slider.setAttribute('aria-valuetext', fmtSignedDb(val));
+    }
+    if (valEl) valEl.textContent = fmtSignedDb(val);
+  };
+  applyRgSlider(document.getElementById('rgPreampSlider'), document.getElementById('rgPreampVal'), rg.preampDb);
+  applyRgSlider(document.getElementById('rgUntaggedSlider'), document.getElementById('rgUntaggedVal'), rg.untaggedGainDb);
+
+  const toggleRgPreventClip = document.getElementById('toggleRgPreventClip');
+  if (toggleRgPreventClip) toggleRgPreventClip.checked = !!rg.preventClipping;
+
+  renderReplayGainReadoutOnly();
 }
 
 function renderDspView() {
@@ -15956,6 +16847,7 @@ function renderDspView() {
   updatePeqHeadroomNote();
   updatePeqHint();
   buildPeqSlotRow();
+  renderReplayGainPanelUI();
 }
 
 function updatePeqHeadroomNote() {
@@ -16386,7 +17278,7 @@ function restartCurrentStreamWithDsp() {
   const ext = (track.formatName || '').toUpperCase();
   const isDsd = ext === 'DSF' || ext === 'DFF' || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
   if (isDsd) { playDsdTrack(track, Math.floor(curSec)); return; }
-  if (localDspActive()) { playSoxTrack(track, Math.floor(curSec)); return; }
+  if (localDspActive(track)) { playSoxTrack(track, Math.floor(curSec)); return; }
   isCurrentSox = false;
   currentSoxOffset = 0;
   const mediaUrl = window.electronAPI ? window.electronAPI.getMediaUrl(track.filePath) : track.filePath;
@@ -17572,6 +18464,23 @@ function initDspControls() {
     });
   }
 
+  // DSD Transport selection handler (Native DSD vs DSD64 DoP)
+  const dspDsdTransportSelector = document.getElementById('dspDsdTransportSelector');
+  if (dspDsdTransportSelector) {
+    dspDsdTransportSelector.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-pill');
+      if (!btn) return;
+      const transport = btn.getAttribute('data-dsd-transport') === 'dop' ? 'dop' : 'native';
+      dspDsdTransportSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      state.dsp.dsdTransport = transport;
+      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      updateLocalDsdNotice();
+      updateSignalPathUI();
+      triggerLiveDspUpdate();
+    });
+  }
+
   // Filter Phase selection handler (Linear, Minimum, Intermediate)
   if (dspPhaseSelector) {
     dspPhaseSelector.addEventListener('click', (e) => {
@@ -17900,13 +18809,24 @@ async function fetchLyricsOnline(title, artist, album, duration, trackObj = null
 
 const NP_LYRICS_TRANSLATE_KEY = 'rooplayer_np_lyrics_translate_zhtw';
 let npLyricsTranslateEnabled = (() => {
-  try { return localStorage.getItem(NP_LYRICS_TRANSLATE_KEY) === '1'; } catch (_) { return false; }
+  try {
+    const saved = localStorage.getItem(NP_LYRICS_TRANSLATE_KEY);
+    return saved === null ? true : saved === '1';
+  } catch (_) {
+    return true;
+  }
 })();
 let _npLyricsTranslateBound = false;
 let currentPlainLyricsText = '';
 let currentLyricsTrackKey = '';
+let currentLyricsLoadedKey = '';
+let currentLyricsLoadSeq = 0;
 let npLyricsTranslateToken = 0;
 const npLyricsTranslationCache = createPersistentMap('roo_cache_lyrics_trans_zhtw_v1', 300);
+
+function hasValidLyricsTranslation(arr, expectedLen) {
+  return Array.isArray(arr) && arr.length === expectedLen && arr.some(s => typeof s === 'string' && s.trim().length > 0);
+}
 
 function updateLyricsTranslateBtnUI(isLoading = false) {
   const btn = document.getElementById('btnLyricsTranslateZhTw');
@@ -17942,7 +18862,7 @@ async function translateLyricsLinesToZhTw(rawLines) {
   const out = new Array(rawLines.length).fill('');
   if (texts.length === 0) return out;
 
-  const CHUNK_SIZE = 24;
+  const CHUNK_SIZE = 12;
   for (let start = 0; start < texts.length; start += CHUNK_SIZE) {
     const slice = texts.slice(start, start + CHUNK_SIZE);
     const joined = slice.join('\n');
@@ -17977,38 +18897,58 @@ async function applyNowPlayingLyricsTranslation() {
   if (currentSyncedLyrics.length > 0) {
     const cacheKey = currentLyricsTrackKey ? `sync::${currentLyricsTrackKey}` : '';
     let translated = cacheKey ? npLyricsTranslationCache.get(cacheKey) : null;
-    if (!Array.isArray(translated) || translated.length !== currentSyncedLyrics.length) {
+    if (!hasValidLyricsTranslation(translated, currentSyncedLyrics.length)) {
       updateLyricsTranslateBtnUI(true);
       try {
         translated = await translateLyricsLinesToZhTw(currentSyncedLyrics.map(l => l.text));
-        if (myToken !== npLyricsTranslateToken) return;
-        if (cacheKey) npLyricsTranslationCache.set(cacheKey, translated);
+        if (myToken !== npLyricsTranslateToken || !npLyricsTranslateEnabled) {
+          if (myToken === npLyricsTranslateToken) updateLyricsTranslateBtnUI(false);
+          return;
+        }
+        if (cacheKey && hasValidLyricsTranslation(translated, currentSyncedLyrics.length)) {
+          npLyricsTranslationCache.set(cacheKey, translated);
+        } else if (!hasValidLyricsTranslation(translated, currentSyncedLyrics.length)) {
+          showToast('翻譯服務暫時忙碌，請稍後再試');
+        }
       } catch (err) {
         console.warn('Translate synced lyrics failed:', err);
         if (myToken === npLyricsTranslateToken) updateLyricsTranslateBtnUI(false);
         return;
       }
     }
-    if (myToken !== npLyricsTranslateToken) return;
+    if (myToken !== npLyricsTranslateToken || !npLyricsTranslateEnabled) {
+      if (myToken === npLyricsTranslateToken) updateLyricsTranslateBtnUI(false);
+      return;
+    }
     updateLyricsTranslateBtnUI(false);
     renderSyncedLyrics(currentSyncedLyrics, translated);
   } else if (currentPlainLyricsText) {
     const rawLines = currentPlainLyricsText.replace(/\r\n/g, '\n').split('\n');
     const cacheKey = currentLyricsTrackKey ? `plain::${currentLyricsTrackKey}` : '';
     let translated = cacheKey ? npLyricsTranslationCache.get(cacheKey) : null;
-    if (!Array.isArray(translated) || translated.length !== rawLines.length) {
+    if (!hasValidLyricsTranslation(translated, rawLines.length)) {
       updateLyricsTranslateBtnUI(true);
       try {
         translated = await translateLyricsLinesToZhTw(rawLines);
-        if (myToken !== npLyricsTranslateToken) return;
-        if (cacheKey) npLyricsTranslationCache.set(cacheKey, translated);
+        if (myToken !== npLyricsTranslateToken || !npLyricsTranslateEnabled) {
+          if (myToken === npLyricsTranslateToken) updateLyricsTranslateBtnUI(false);
+          return;
+        }
+        if (cacheKey && hasValidLyricsTranslation(translated, rawLines.length)) {
+          npLyricsTranslationCache.set(cacheKey, translated);
+        } else if (!hasValidLyricsTranslation(translated, rawLines.length)) {
+          showToast('翻譯服務暫時忙碌，請稍後再試');
+        }
       } catch (err) {
         console.warn('Translate plain lyrics failed:', err);
         if (myToken === npLyricsTranslateToken) updateLyricsTranslateBtnUI(false);
         return;
       }
     }
-    if (myToken !== npLyricsTranslateToken) return;
+    if (myToken !== npLyricsTranslateToken || !npLyricsTranslateEnabled) {
+      if (myToken === npLyricsTranslateToken) updateLyricsTranslateBtnUI(false);
+      return;
+    }
     updateLyricsTranslateBtnUI(false);
     const html = rawLines.map((line, i) => {
       const tr = translated[i] ? `<span class="lyric-line-trans">${escapeXml(translated[i])}</span>` : '';
@@ -18027,9 +18967,22 @@ async function loadLyricsForNowPlaying(track) {
   const sourceEl = document.getElementById('nowPlayingLyricSource');
   if (!container) return;
 
+  const trackKey = `${String(track?.title || '').trim().toLowerCase()}::${String(track?.artist || '').trim().toLowerCase()}`;
+  // If lyrics for this exact track are already loaded (e.g. reopening fullscreen modal),
+  // avoid wiping state or cancelling an active translation; just ensure translation state is applied.
+  if (trackKey && trackKey === currentLyricsLoadedKey && (currentSyncedLyrics.length > 0 || currentPlainLyricsText)) {
+    currentLyricsTrackKey = trackKey;
+    if (npLyricsTranslateEnabled) {
+      applyNowPlayingLyricsTranslation();
+    }
+    return;
+  }
+
+  const myLoadSeq = ++currentLyricsLoadSeq;
   currentSyncedLyrics = [];
   currentPlainLyricsText = '';
-  currentLyricsTrackKey = `${String(track?.title || '').trim().toLowerCase()}::${String(track?.artist || '').trim().toLowerCase()}`;
+  currentLyricsTrackKey = trackKey;
+  currentLyricsLoadedKey = '';
   currentActiveLyricIndex = -1;
   npLyricsTranslateToken++;
 
@@ -18044,14 +18997,15 @@ async function loadLyricsForNowPlaying(track) {
 
   const lyricData = await fetchLyricsOnline(track.title, track.artist, track.album, track.duration, track);
 
-  // Prevent race condition if track changed during fetch
-  if (state.currentTrackIndex < 0 || state.queue[state.currentTrackIndex] !== track) {
+  // Prevent race condition if track changed or a newer load started during fetch
+  if (myLoadSeq !== currentLyricsLoadSeq || state.currentTrackIndex < 0 || state.queue[state.currentTrackIndex] !== track) {
     return;
   }
 
   if (lyricData && lyricData.synced) {
     if (sourceEl) sourceEl.textContent = `即時同步歌詞 • ${lyricData.source}`;
     currentSyncedLyrics = (Array.isArray(lyricData.lines) && lyricData.lines.length > 0) ? lyricData.lines : parseLrc(lyricData.synced);
+    currentLyricsLoadedKey = trackKey;
     renderSyncedLyrics(currentSyncedLyrics);
     if (npLyricsTranslateEnabled) {
       applyNowPlayingLyricsTranslation();
@@ -18060,6 +19014,7 @@ async function loadLyricsForNowPlaying(track) {
   } else if (lyricData && lyricData.plain) {
     if (sourceEl) sourceEl.textContent = `純文字歌詞 • ${lyricData.source}`;
     currentPlainLyricsText = lyricData.plain;
+    currentLyricsLoadedKey = trackKey;
     container.innerHTML = `<div class="lyrics-plain-box">${escapeXml(lyricData.plain)}</div>`;
     if (npLyricsTranslateEnabled) {
       applyNowPlayingLyricsTranslation();
@@ -18230,6 +19185,7 @@ const NP_PAUSE_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="curr
 
 function updatePlayPauseBtnUI() {
   syncTidalBackgroundPauseState();
+  syncReplayGainPlaybackPauseState();
   if (document.body) {
     document.body.classList.toggle('is-music-playing', !!state.isPlaying);
   }
@@ -18345,6 +19301,189 @@ function setNowPlayingViewMode(mode) {
   applyNowPlayingStageState();
 }
 
+const NP_DYNAMIC_BACKDROP_STORAGE_KEY = 'rooplayer_np_dynamic_backdrop';
+let npDynamicBackdropEnabled = (() => {
+  try {
+    const saved = localStorage.getItem(NP_DYNAMIC_BACKDROP_STORAGE_KEY);
+    return saved === null ? true : saved === '1';
+  } catch (e) {
+    return true;
+  }
+})();
+let _npDynamicBackdropBound = false;
+let npBackdropAnim = null;
+let npBackdropAnimIsResetting = false;
+let npBackdropAnimRunId = 0;
+let npBackdropAnimState = { scale: 1.03, tx: 0, ty: 0, zoomDir: 1 };
+
+function isNowPlayingModalVisible() {
+  const modal = document.getElementById('nowPlayingModal');
+  return !!(modal && modal.style.display !== 'none');
+}
+
+function formatNpBackdropTransform(pose) {
+  return `translate3d(${pose.tx.toFixed(3)}%, ${pose.ty.toFixed(3)}%, 0) scale(${pose.scale.toFixed(4)})`;
+}
+
+function updateNpDynamicBackdropBtnUI() {
+  const btn = document.getElementById('btnNpDynamicBackdrop');
+  if (!btn) return;
+  btn.classList.toggle('active', npDynamicBackdropEnabled);
+  btn.setAttribute('aria-pressed', npDynamicBackdropEnabled ? 'true' : 'false');
+  btn.title = npDynamicBackdropEnabled ? '關閉動態背景' : '開啟動態背景';
+}
+
+function pickNextNpBackdropPose(prev) {
+  // Subtle zoom range [1.12, 1.22] guarantees >= 6% edge margin (> blur radius) at all times
+  const minScale = 1.12;
+  const maxScale = 1.22;
+  const midScale = (minScale + maxScale) / 2;
+
+  let zoomDir = prev.zoomDir || 1;
+  if (prev.scale >= maxScale - 0.02) {
+    zoomDir = -1;
+  } else if (prev.scale <= minScale + 0.02) {
+    zoomDir = 1;
+  } else if (Math.random() < 0.65) {
+    zoomDir = -zoomDir;
+  }
+
+  let scale;
+  if (zoomDir > 0) {
+    const low = Math.max(midScale, prev.scale + 0.025);
+    scale = Math.min(maxScale, low + Math.random() * Math.max(0.015, maxScale - low));
+  } else {
+    const high = Math.min(midScale, prev.scale - 0.025);
+    scale = Math.max(minScale, minScale + Math.random() * Math.max(0.015, high - minScale));
+  }
+
+  // Keep pan strictly within safe margin so blurred edges never reveal background
+  const maxShift = Math.min(3.4, Math.max(1.6, (scale - 1.045) * 38));
+  let tx = 0;
+  let ty = 0;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    tx = (Math.random() * 2 - 1) * maxShift;
+    ty = (Math.random() * 2 - 1) * maxShift;
+    const dist = Math.hypot(tx - prev.tx, ty - prev.ty);
+    if (dist >= 1.8) break;
+  }
+
+  const duration = 16000 + Math.round(Math.random() * 8000); // 16s ~ 24s ultra-slow drift
+  return { scale, tx, ty, zoomDir, duration };
+}
+
+function stepNpBackdropAnimation(runId, startTransformOverride = null) {
+  if (runId !== npBackdropAnimRunId || !npDynamicBackdropEnabled || document.hidden || !isNowPlayingModalVisible()) {
+    return;
+  }
+  const imgEl = document.getElementById('nowPlayingBackdropImg');
+  if (!imgEl || typeof imgEl.animate !== 'function') return;
+
+  const fromTransform = startTransformOverride || formatNpBackdropTransform(npBackdropAnimState);
+  const next = pickNextNpBackdropPose(npBackdropAnimState);
+  const toTransform = formatNpBackdropTransform(next);
+
+  const anim = imgEl.animate(
+    [{ transform: fromTransform }, { transform: toTransform }],
+    {
+      duration: next.duration,
+      easing: 'cubic-bezier(0.37, 0, 0.63, 1)',
+      fill: 'forwards',
+    }
+  );
+  npBackdropAnim = anim;
+  npBackdropAnimIsResetting = false;
+  anim.onfinish = () => {
+    if (runId !== npBackdropAnimRunId || npBackdropAnim !== anim) return;
+    npBackdropAnimState = {
+      scale: next.scale,
+      tx: next.tx,
+      ty: next.ty,
+      zoomDir: next.zoomDir,
+    };
+    stepNpBackdropAnimation(runId);
+  };
+}
+
+function startNpBackdropAnimation() {
+  if (!npDynamicBackdropEnabled || document.hidden || !isNowPlayingModalVisible()) return;
+  const imgEl = document.getElementById('nowPlayingBackdropImg');
+  if (!imgEl || typeof imgEl.animate !== 'function') return;
+
+  // Already smoothly animating — do not interrupt or stutter on track switch
+  if (npBackdropAnim && !npBackdropAnimIsResetting && npBackdropAnim.playState === 'running') {
+    imgEl.classList.add('is-dynamic-motion');
+    return;
+  }
+
+  let startTransform = null;
+  if (npBackdropAnim) {
+    const computed = getComputedStyle(imgEl).transform;
+    if (computed && computed !== 'none') startTransform = computed;
+    try { npBackdropAnim.cancel(); } catch (e) {}
+    npBackdropAnim = null;
+    npBackdropAnimIsResetting = false;
+  } else {
+    npBackdropAnimState = { scale: 1.03, tx: 0, ty: 0, zoomDir: 1 };
+  }
+
+  imgEl.classList.add('is-dynamic-motion');
+  const runId = ++npBackdropAnimRunId;
+  stepNpBackdropAnimation(runId, startTransform);
+}
+
+function stopNpBackdropAnimation(smoothReset = true) {
+  const runId = ++npBackdropAnimRunId;
+  const imgEl = document.getElementById('nowPlayingBackdropImg');
+  if (!imgEl) {
+    if (npBackdropAnim) {
+      try { npBackdropAnim.cancel(); } catch (e) {}
+      npBackdropAnim = null;
+    }
+    npBackdropAnimState = { scale: 1.03, tx: 0, ty: 0, zoomDir: 1 };
+    return;
+  }
+
+  const currentTransform = npBackdropAnim ? getComputedStyle(imgEl).transform : null;
+  if (npBackdropAnim) {
+    try { npBackdropAnim.cancel(); } catch (e) {}
+    npBackdropAnim = null;
+  }
+  npBackdropAnimIsResetting = false;
+  npBackdropAnimState = { scale: 1.03, tx: 0, ty: 0, zoomDir: 1 };
+
+  if (smoothReset && isNowPlayingModalVisible() && currentTransform && currentTransform !== 'none' && typeof imgEl.animate === 'function') {
+    const resetAnim = imgEl.animate(
+      [{ transform: currentTransform }, { transform: 'translate3d(0%, 0%, 0) scale(1.03)' }],
+      { duration: 1100, easing: 'ease-out', fill: 'forwards' }
+    );
+    npBackdropAnim = resetAnim;
+    npBackdropAnimIsResetting = true;
+    resetAnim.onfinish = () => {
+      if (runId !== npBackdropAnimRunId || npBackdropAnim !== resetAnim) return;
+      try { resetAnim.cancel(); } catch (e) {}
+      npBackdropAnim = null;
+      npBackdropAnimIsResetting = false;
+      imgEl.classList.remove('is-dynamic-motion');
+    };
+  } else {
+    imgEl.classList.remove('is-dynamic-motion');
+  }
+}
+
+function toggleNpDynamicBackdrop() {
+  npDynamicBackdropEnabled = !npDynamicBackdropEnabled;
+  try {
+    localStorage.setItem(NP_DYNAMIC_BACKDROP_STORAGE_KEY, npDynamicBackdropEnabled ? '1' : '0');
+  } catch (e) {}
+  updateNpDynamicBackdropBtnUI();
+  if (npDynamicBackdropEnabled) {
+    startNpBackdropAnimation();
+  } else {
+    stopNpBackdropAnimation(true);
+  }
+}
+
 function initNowPlayingViewSwitcher() {
   if (!_npViewSwitcherBound) {
     const toolbar = document.getElementById('npViewToolbar');
@@ -18357,6 +19496,21 @@ function initNowPlayingViewSwitcher() {
       _npViewSwitcherBound = true;
     }
   }
+  if (!_npDynamicBackdropBound) {
+    const btnMotion = document.getElementById('btnNpDynamicBackdrop');
+    if (btnMotion) {
+      btnMotion.addEventListener('click', toggleNpDynamicBackdrop);
+      _npDynamicBackdropBound = true;
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopNpBackdropAnimation(false);
+      } else if (npDynamicBackdropEnabled && isNowPlayingModalVisible()) {
+        startNpBackdropAnimation();
+      }
+    });
+  }
+  updateNpDynamicBackdropBtnUI();
   applyNowPlayingStageState();
 }
 
@@ -18600,6 +19754,9 @@ function openNowPlayingModal() {
   if (!modal) return;
   modal.style.display = 'flex';
   updateNowPlayingModalContent();
+  if (npDynamicBackdropEnabled) {
+    startNpBackdropAnimation();
+  }
 
   if (!nowPlayingSyncInterval) {
     nowPlayingSyncInterval = setInterval(() => {
@@ -18611,6 +19768,7 @@ function openNowPlayingModal() {
 function closeNowPlayingModal() {
   const modal = document.getElementById('nowPlayingModal');
   if (!modal) return;
+  stopNpBackdropAnimation(false);
   modal.style.display = 'none';
   if (nowPlayingSyncInterval) {
     clearInterval(nowPlayingSyncInterval);
@@ -19689,6 +20847,17 @@ function initRooSignalPathControls() {
     timelineStepDsp.addEventListener('click', openDspModalHandler);
   }
 
+  const timelineStepRg = document.getElementById('timelineStepRg');
+  if (timelineStepRg) {
+    timelineStepRg.style.cursor = 'pointer';
+    timelineStepRg.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleRooSignalPathPopover(false);
+      navigateTo('dsp');
+      switchMuseTab('replaygain');
+    });
+  }
+
   document.addEventListener('click', (e) => {
     if (rooSignalPathPopover && rooSignalPathPopover.style.display !== 'none') {
       if (!rooSignalPathPopover.contains(e.target) && !btnSignalPath.contains(e.target) && (!popoverBtnSignalPath || !popoverBtnSignalPath.contains(e.target))) {
@@ -19956,7 +21125,9 @@ const baseUpdateSignalPathUI = updateSignalPathUI;
 updateSignalPathUI = function (track = null) {
   baseUpdateSignalPathUI(track);
   if (exclusiveActive && exclusiveRate) {
-    const isDsp = (state.dsp && state.dsp.enabled) || countActivePeqBands() > 0 || !!buildConvPayload();
+    const curTrk = track || ((state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) || null);
+    const rgEx = computeReplayGainInfo(curTrk);
+    const isDsp = (state.dsp && state.dsp.enabled) || countActivePeqBands() > 0 || !!buildConvPayload() || (rgEx.active && rgEx.hasGainOffset);
     const signalLightDot = document.getElementById('signalLightDot');
     const signalPopoverQualityTitle = document.getElementById('signalPopoverQualityTitle');
     const signalPopoverZoneDot = document.getElementById('signalPopoverZoneDot');
@@ -22028,6 +23199,19 @@ function setupScannerEvents() {
     }
     rebuildLibraryCollections();
     renderAll();
+    if (typeof getReplayGainAutoScanPref === 'function' && getReplayGainAutoScanPref()
+        && window.electronAPI && typeof window.electronAPI.startReplayGainScanNative === 'function') {
+      syncReplayGainPlaybackPauseState(true)
+        .then(() => window.electronAPI.startReplayGainScanNative())
+        .catch(() => {});
+    }
+    if (typeof triggerCreditsAutoScanIfEnabled === 'function') {
+      triggerCreditsAutoScanIfEnabled();
+    }
+  }
+
+  if (btnStopFolderScan) {
+    btnStopFolderScan.addEventListener('click', requestStopFolderScan);
   }
 
   btnSelectFolder.addEventListener('click', async () => {
@@ -22035,35 +23219,42 @@ function setupScannerEvents() {
       alert('請在 Electron 桌面環境中執行此功能');
       return;
     }
+    if (_folderScanUiState.active) return;
 
     const folderPath = await window.electronAPI.selectFolder();
     if (!folderPath) return;
 
-    scanProgressBox.style.display = 'block';
-    scanProgressBar.style.width = '0%';
-    scanStatusLabel.textContent = `正在掃描: ${folderPath}`;
-    scanPercentLabel.textContent = '0%';
-    scanCurrentFile.textContent = '準備中...';
+    const scanSeq = beginFolderScanUi({
+      isNetwork: false,
+      statusText: `正在掃描: ${folderPath}`,
+      fileText: '準備中...',
+    });
 
     try {
       const result = await window.electronAPI.scanFolder(folderPath);
 
-      if (result && result.tracks) {
+      if (result && result.canceled) {
+        handleFolderScanCanceled(false, folderPath, scanSeq);
+      } else if (result && result.tracks) {
+        finishFolderScanUi(false);
         mergeScannedTracksIntoLibrary(result, folderPath);
 
         scanStatusLabel.textContent = `掃描完成！本資料夾新增/更新 ${result.newCount || 0} 首，目前音樂庫總計 ${state.tracks.length} 首音訊。`;
         scanPercentLabel.textContent = '100%';
         scanProgressBar.style.width = '100%';
 
-        setTimeout(() => {
-          scanProgressBox.style.display = 'none';
+        scheduleHideFolderScanBox(false, scanSeq, () => {
           const albNav = document.querySelector('[data-view="albums"]');
           if (albNav) albNav.click();
-        }, 1500);
+        });
       } else if (result && result.error) {
+        finishFolderScanUi(false);
         scanStatusLabel.textContent = `掃描遭遇錯誤：${result.error}`;
+      } else {
+        finishFolderScanUi(false);
       }
     } catch (err) {
+      finishFolderScanUi(false);
       console.error('Scan folder failed:', err);
       scanStatusLabel.textContent = `掃描中斷：${err.message || err}`;
     }
@@ -22075,11 +23266,9 @@ function setupScannerEvents() {
   const manualSambaForm = document.getElementById('manualSambaForm');
   const btnCancelManualSamba = document.getElementById('btnCancelManualSamba');
   const btnConnectManualSamba = document.getElementById('btnConnectManualSamba');
-  const netScanProgressBox = document.getElementById('netScanProgressBox');
-  const netScanProgressBar = document.getElementById('netScanProgressBar');
-  const netScanStatusLabel = document.getElementById('netScanStatusLabel');
-  const netScanPercentLabel = document.getElementById('netScanPercentLabel');
-  const netScanCurrentFile = document.getElementById('netScanCurrentFile');
+  if (btnStopNetFolderScan) {
+    btnStopNetFolderScan.addEventListener('click', requestStopFolderScan);
+  }
 
   const btnAutoDiscoverSamba = document.getElementById('btnAutoDiscoverSamba');
   const discoveredServersBox = document.getElementById('discoveredServersBox');
@@ -22228,18 +23417,19 @@ function setupScannerEvents() {
 
   // 掃描網路資料夾通用流程
   async function runNetworkFolderScan(targetUncPath) {
-    if (!targetUncPath) return;
-    if (netScanProgressBox) {
-      netScanProgressBox.style.display = 'block';
-      if (netScanProgressBar) netScanProgressBar.style.width = '0%';
-      if (netScanStatusLabel) netScanStatusLabel.textContent = `正在掃描 SAMBA 網路資料夾: ${targetUncPath}`;
-      if (netScanPercentLabel) netScanPercentLabel.textContent = '0%';
-      if (netScanCurrentFile) netScanCurrentFile.textContent = '連線準備中...';
-    }
+    if (!targetUncPath || _folderScanUiState.active) return;
+    const scanSeq = beginFolderScanUi({
+      isNetwork: true,
+      statusText: `正在掃描 SAMBA 網路資料夾: ${targetUncPath}`,
+      fileText: '連線準備中...',
+    });
 
     try {
       const result = await window.electronAPI.scanFolder(targetUncPath);
-      if (result && result.tracks) {
+      if (result && result.canceled) {
+        handleFolderScanCanceled(true, targetUncPath, scanSeq);
+      } else if (result && result.tracks) {
+        finishFolderScanUi(true);
         mergeScannedTracksIntoLibrary(result, targetUncPath);
 
         if (netScanStatusLabel) netScanStatusLabel.textContent = `SAMBA 掃描完成！本資料夾新增/更新 ${result.newCount || 0} 首，音樂庫總計 ${state.tracks.length} 首音訊。`;
@@ -22248,15 +23438,18 @@ function setupScannerEvents() {
 
         if (manualSambaForm) manualSambaForm.style.display = 'none';
 
-        setTimeout(() => {
-          if (netScanProgressBox) netScanProgressBox.style.display = 'none';
+        scheduleHideFolderScanBox(true, scanSeq, () => {
           const albNav = document.querySelector('[data-view="albums"]');
           if (albNav) albNav.click();
-        }, 1500);
+        });
       } else if (result && result.error) {
+        finishFolderScanUi(true);
         if (netScanStatusLabel) netScanStatusLabel.textContent = `掃描遭遇錯誤：${result.error}`;
+      } else {
+        finishFolderScanUi(true);
       }
     } catch (err) {
+      finishFolderScanUi(true);
       console.error('Scan network folder failed:', err);
       if (netScanStatusLabel) netScanStatusLabel.textContent = `掃描中斷：${err.message || err}`;
     }
@@ -22295,6 +23488,7 @@ function setupScannerEvents() {
 
       if (netScanProgressBox) {
         netScanProgressBox.style.display = 'block';
+        if (btnStopNetFolderScan) btnStopNetFolderScan.style.display = 'none';
         if (netScanStatusLabel) netScanStatusLabel.textContent = `正在驗證並連線 SAMBA 伺服器: \\\\${host}\\${share}...`;
         if (netScanProgressBar) netScanProgressBar.style.width = '10%';
         if (netScanPercentLabel) netScanPercentLabel.textContent = '10%';
@@ -22376,98 +23570,7 @@ function setupScannerEvents() {
     });
   }
 
-  const btnBackfillCredits = document.getElementById('btnBackfillAllCredits');
-  if (btnBackfillCredits) {
-    btnBackfillCredits.addEventListener('click', async () => {
-      if (!window.electronAPI || !window.electronAPI.backfillLocalCreditsNative) {
-        showToast('請在桌面應用程式環境中執行此功能');
-        return;
-      }
-      if (btnBackfillCredits.disabled) return;
-      btnBackfillCredits.disabled = true;
-      const origHtml = btnBackfillCredits.innerHTML;
-      btnBackfillCredits.innerHTML = '<span>⏳ 正在解析全館標籤與詞曲資料...</span>';
-      try {
-        let totalLocalAlbums = 0;
-        let totalSaved = 0;
-        for (let pass = 0; pass < 20; pass++) {
-          const r = await window.electronAPI.backfillLocalCreditsNative(1500, true, null);
-          if (!r || !r.processedTracks) break;
-          totalLocalAlbums += (r.processedAlbums || 0);
-          totalSaved += (r.savedCredits || 0);
-          if (!r.remainingUnchecked) break;
-        }
-
-        let tidalAlbumsDone = 0;
-        let localTidalDone = 0;
-        let localMbDone = 0;
-        let allowTidalForLocals = !!(window.tidalService && window.tidalService.isLoggedIn);
-
-        if (allowTidalForLocals && window.electronAPI.getUncheckedTidalAlbumsNative) {
-          btnBackfillCredits.innerHTML = '<span>⏳ 正在補齊已收藏 TIDAL 專輯 Credits...</span>';
-          const uncheckedTidal = await window.electronAPI.getUncheckedTidalAlbumsNative(60).catch(() => []);
-          for (const item of (uncheckedTidal || [])) {
-            const matchingAlb = (state.albums || []).find(a =>
-              a && a.isTidal && String(a.tidalId || a.tidalAlbumId || '').replace(/^tidal_(?:album_)?/, '') === String(item.tidalAlbumId)
-            ) || { isTidal: true, tidalId: item.tidalAlbumId, tidalAlbumId: item.tidalAlbumId, title: item.title, artist: item.artist, tracks: [] };
-            await fetchAndSaveTidalAlbumCredits(matchingAlb, false).catch(() => {});
-            tidalAlbumsDone++;
-            await new Promise(res => setTimeout(res, 600));
-          }
-        }
-
-        if (window.electronAPI.getAlbumCreditsNative && window.RooCreditsMatcher) {
-          let allowMbForLocals = true;
-          const localAlbums = (state.albums || []).filter(a => a && !a.isTidal && a.title);
-          const pendingLocals = [];
-          for (const alb of localAlbums) {
-            const aKey = canonicalAlbumKeyForJs(alb);
-            const tIds = Array.isArray(alb.tracks) ? alb.tracks.map(t => String(t.id || '')).filter(Boolean) : [];
-            const dbRes = await window.electronAPI.getAlbumCreditsNative(aKey, tIds).catch(() => null);
-            const existingCredits = (dbRes && Array.isArray(dbRes.credits)) ? dbRes.credits : [];
-            if (hasPendingOnlineCreditLookup(alb, existingCredits, allowTidalForLocals, allowMbForLocals, false)) {
-              pendingLocals.push({ alb, existingCredits });
-            }
-          }
-
-          const batchCap = pendingLocals.slice(0, 60);
-          for (let i = 0; i < batchCap.length; i++) {
-            if (!allowTidalForLocals && !allowMbForLocals) break;
-            const { alb, existingCredits } = batchCap[i];
-            btnBackfillCredits.innerHTML = `<span>⏳ 正在線上補齊本機專輯 (${i + 1}/${batchCap.length})...</span>`;
-            const res = await enrichLocalAlbumWithFallback(alb, {
-              existingCredits,
-              forceRefresh: false,
-              allowTidal: allowTidalForLocals && !!(window.tidalService && window.tidalService.isLoggedIn),
-              allowMusicBrainz: allowMbForLocals,
-            }).catch(() => ({ source: null, credits: [], tidalRateLimited: false, mbRateLimited: false }));
-
-            if (res.source === 'tidal' && res.credits.length > 0) localTidalDone++;
-            else if (res.source === 'musicbrainz' && res.credits.length > 0) localMbDone++;
-
-            if (res.tidalRateLimited) allowTidalForLocals = false;
-            if (res.mbRateLimited) allowMbForLocals = false;
-
-            await new Promise(r => setTimeout(r, res.source === 'tidal' ? 400 : 250));
-          }
-        }
-
-        if (typeof renderRooOverviewHeader === 'function') renderRooOverviewHeader();
-        if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof loadAndRenderAlbumCredits === 'function') {
-          loadAndRenderAlbumCredits(state.activeAlbumDetail, { skipAutoFetch: true });
-        }
-        const parts = [`處理 ${totalLocalAlbums} 張本機專輯（寫入 ${totalSaved} 筆）`, `${tidalAlbumsDone} 張 TIDAL 專輯`];
-        if (localTidalDone > 0) parts.push(`${localTidalDone} 張本機由 TIDAL 補齊`);
-        if (localMbDone > 0) parts.push(`${localMbDone} 張本機由 MusicBrainz 補齊`);
-        showToast(`✅ 補齊完成：${parts.join(' ＋ ')}`);
-      } catch (err) {
-        showToast(`❌ 補齊失敗：${(err && err.message) || err}`);
-      } finally {
-        btnBackfillCredits.disabled = false;
-        btnBackfillCredits.innerHTML = origHtml;
-      }
-    });
-  }
+  // Auto-scan Credits & Library metadata switch initialized in initAdvancedSettingsUI().
 
   // Import Library Database and Merge with Skip Report
   if (btnImportLibrary) {
@@ -22732,6 +23835,7 @@ function setupScannerEvents() {
 
   if (window.electronAPI) {
     window.electronAPI.onScanProgress((data) => {
+      if (_folderScanUiState.stopping) return;
       const total = Number(data?.total) || 0;
       const current = Number(data?.current) || 0;
       const pct = total > 0 ? Math.round((current / total) * 100) : 0;
@@ -22848,14 +23952,21 @@ function showImportReportModal(report) {
 }
 
 window.rescanSpecificFolder = async function(folderPath) {
-  if (!window.electronAPI) return;
+  if (!window.electronAPI || _folderScanUiState.active) return;
   const storageNav = document.querySelector('[data-view="storage"]');
   if (storageNav) storageNav.click();
-  scanProgressBox.style.display = 'block';
-  scanProgressBar.style.width = '0%';
-  scanStatusLabel.textContent = `正在重新掃描: ${folderPath}`;
+  const scanSeq = beginFolderScanUi({
+    isNetwork: false,
+    statusText: `正在重新掃描: ${folderPath}`,
+    fileText: '準備中...',
+  });
   try {
     const result = await window.electronAPI.scanFolder(folderPath);
+    if (result && result.canceled) {
+      handleFolderScanCanceled(false, folderPath, scanSeq);
+      return;
+    }
+    finishFolderScanUi(false);
     if (result && result.tracks) {
       const nonDemoExisting = (state.tracks || []).filter(t => !t.isDemo && !String(t.id).startsWith('demo_'));
       let mergedTracks = [...result.tracks];
@@ -22872,8 +23983,15 @@ window.rescanSpecificFolder = async function(folderPath) {
       renderAll();
       scanProgressBox.style.display = 'none';
       scheduleBackgroundGenreEnrichment(1500);
+      if (typeof getReplayGainAutoScanPref === 'function' && getReplayGainAutoScanPref()
+          && window.electronAPI && typeof window.electronAPI.startReplayGainScanNative === 'function') {
+        syncReplayGainPlaybackPauseState(true)
+          .then(() => window.electronAPI.startReplayGainScanNative())
+          .catch(() => {});
+      }
     }
   } catch (err) {
+    finishFolderScanUi(false);
     console.error('Rescan failed:', err);
     scanProgressBox.style.display = 'none';
   }
@@ -23037,6 +24155,7 @@ function setupPlayerControls() {
     playerTitle.textContent = '未播放曲目';
     playerArtist.textContent = '點選任意曲目開始聆聽';
     if (playerCoverImg) playerCoverImg.src = 'icon.png';
+    updatePlayerReplayGainBadge(null);
     renderQueue();
   });
 
@@ -23212,6 +24331,13 @@ function updateBottomZoneIcon(target) {
 
   const museZoneName = document.getElementById('museZoneName');
   if (museZoneName) museZoneName.textContent = displayName;
+
+  // Also sync Fullscreen Now Playing bottom-right zone icon + name
+  const npZoneIcon = document.getElementById('npBottomZoneIconWrap');
+  if (npZoneIcon) npZoneIcon.innerHTML = svgHtml;
+
+  const npZoneName = document.getElementById('npBottomZoneName');
+  if (npZoneName) npZoneName.textContent = displayName;
 }
 
 function initAudioZones() {
@@ -23570,6 +24696,7 @@ function initAudioZones() {
           z.dlnaMaxProgressSec = 0;
           const nextTrk = z.queue[queued.nextIdx];
           z.durationSec = (nextTrk && nextTrk.duration) || 0;
+          syncReplayGainPlaybackPauseState();
           renderAudioDevicesList();
         }
       });
@@ -23669,6 +24796,7 @@ function cloneDspConfig(dspObj) {
     enabled: !!src.enabled,
     rateMode: src.rateMode || '2x',
     dsdOrder: src.dsdOrder || 5,
+    dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
     filterPhase: src.filterPhase || 'precise-linear',
     ultrasonicFilter: src.ultrasonicFilter || '30k',
     dither: src.dither || 'tpdf',
@@ -23676,6 +24804,7 @@ function cloneDspConfig(dspObj) {
     crossfeedLevel: src.crossfeedLevel || 'medium',
     peq: typeof normalizePeqSettings === 'function' ? normalizePeqSettings(src.peq) : src.peq,
     conv: typeof normalizeConvSettings === 'function' ? normalizeConvSettings(src.conv) : src.conv,
+    replayGain: typeof normalizeReplayGainSettings === 'function' ? normalizeReplayGainSettings(src.replayGain) : src.replayGain,
   };
 }
 
@@ -23787,6 +24916,11 @@ function syncDspControlsFromState() {
     }
   });
 
+  const curDsdTransport = state.dsp.dsdTransport === 'dop' ? 'dop' : 'native';
+  document.querySelectorAll('#dspDsdTransportSelector .dsp-pill').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-dsd-transport') === curDsdTransport);
+  });
+
   const curPhase = String(state.dsp.filterPhase || 'precise-linear');
   document.querySelectorAll('#dspPhaseSelector .dsp-pill').forEach(p => {
     const active = p.getAttribute('data-phase') === curPhase;
@@ -23820,6 +24954,7 @@ function syncDspControlsFromState() {
   if (typeof renderUserFilterChips === 'function') renderUserFilterChips();
   if (typeof updateLocalDsdNotice === 'function') updateLocalDsdNotice();
   if (typeof renderDspView === 'function') renderDspView();
+  if (typeof renderReplayGainPanelUI === 'function') renderReplayGainPanelUI();
   if (typeof updateSignalPathUI === 'function') updateSignalPathUI();
 }
 
@@ -23862,7 +24997,7 @@ async function resolveBackgroundTrackFilePath(track) {
     if (!cached && window.tidalService) {
       const info = await window.tidalService.getTrackStreamUrl(track.tidalId, 'HI_RES_LOSSLESS');
       if (info && info.url) {
-        track.streamUrl = info.url;
+        applyTidalStreamInfoToTrack(track, info);
         cached = await window.electronAPI.tidalCacheTrack(track.tidalId, info.url, info.manifest ? {
           manifest: info.manifest, manifestMimeType: info.manifestMimeType,
           bitDepth: info.bitDepth, sampleRate: info.sampleRate, audioQuality: info.audioQuality
@@ -24246,6 +25381,374 @@ function setCloseToTrayPref(enabled) {
   if (lbl) lbl.textContent = val ? '是' : '否';
 }
 
+const RG_AUTO_SCAN_STORAGE_KEY = 'rooplayer_rg_auto_scan';
+let _rgBgEventsBound = false;
+let _rgWaveHideTimer = null;
+let _rgScanScheduled = false;
+
+function getReplayGainAutoScanPref() {
+  try {
+    const raw = localStorage.getItem(RG_AUTO_SCAN_STORAGE_KEY);
+    return raw === null ? true : raw === '1';
+  } catch (_) {
+    return true;
+  }
+}
+
+function syncReplayGainWaveIndicator(payload = null) {
+  const navTracks = document.getElementById('navItemTracks');
+  const waveEl = document.getElementById('rgScanWaveIndicator');
+  const progressTextEl = document.getElementById('rgScanProgressText');
+  const p = payload || {};
+  const enabled = p.enabled !== undefined ? !!p.enabled : getReplayGainAutoScanPref();
+  const pausedByPlayback = enabled && !!p.pausedByPlayback;
+  const isScanning = enabled && !!p.scanning && !pausedByPlayback;
+  const processed = Number(p.processed) || 0;
+  const total = Number(p.total) || 0;
+
+  if (progressTextEl) {
+    if (isScanning && total > 0) {
+      const pct = Math.min(100, Math.round((processed / total) * 100));
+      progressTextEl.textContent = `正在分析 ${processed} / ${total} 首 (${pct}%)`;
+      progressTextEl.style.display = 'block';
+    } else if (pausedByPlayback && total > 0) {
+      const pct = Math.min(100, Math.round((processed / total) * 100));
+      progressTextEl.textContent = `播放音樂中，已暫停分析 (${processed} / ${total} 首 • ${pct}%)`;
+      progressTextEl.style.display = 'block';
+    } else {
+      progressTextEl.style.display = 'none';
+      progressTextEl.textContent = '';
+    }
+  }
+
+  if (!waveEl) return;
+  if (isScanning) {
+    if (_rgWaveHideTimer) {
+      clearTimeout(_rgWaveHideTimer);
+      _rgWaveHideTimer = null;
+    }
+    if (total > 0) {
+      waveEl.title = `正在分析曲目 ReplayGain 音量 (${processed} / ${total})...`;
+    } else {
+      waveEl.title = '正在分析曲目 ReplayGain 音量...';
+    }
+    waveEl.classList.add('is-scanning');
+    waveEl.setAttribute('aria-hidden', 'false');
+    if (navTracks) navTracks.setAttribute('aria-busy', 'true');
+  } else {
+    const applyHide = () => {
+      _rgWaveHideTimer = null;
+      waveEl.classList.remove('is-scanning');
+      waveEl.setAttribute('aria-hidden', 'true');
+      if (navTracks) navTracks.removeAttribute('aria-busy');
+    };
+    if (!enabled || pausedByPlayback) {
+      if (_rgWaveHideTimer) {
+        clearTimeout(_rgWaveHideTimer);
+        _rgWaveHideTimer = null;
+      }
+      applyHide();
+    } else if (!_rgWaveHideTimer) {
+      _rgWaveHideTimer = setTimeout(applyHide, 180);
+    }
+  }
+}
+
+function setReplayGainAutoScanPref(enabled, startIfEnabled = true) {
+  const val = !!enabled;
+  try {
+    localStorage.setItem(RG_AUTO_SCAN_STORAGE_KEY, val ? '1' : '0');
+  } catch (_) {}
+  const cb = document.getElementById('toggleReplayGainAutoScan');
+  const lbl = document.getElementById('toggleReplayGainAutoScanLabel');
+  if (cb) cb.checked = val;
+  if (lbl) lbl.textContent = val ? '是' : '否';
+  if (!val) {
+    syncReplayGainWaveIndicator({ enabled: false, scanning: false });
+  }
+  const applyNative = async () => {
+    await syncReplayGainPlaybackPauseState(true);
+    if (window.electronAPI && typeof window.electronAPI.setReplayGainAutoScanNative === 'function') {
+      const status = await window.electronAPI.setReplayGainAutoScanNative(val, startIfEnabled);
+      if (status) syncReplayGainWaveIndicator(status);
+    }
+  };
+  applyNative().catch(() => {});
+}
+
+function initReplayGainBackgroundEvents() {
+  if (_rgBgEventsBound) return;
+  _rgBgEventsBound = true;
+  if (window.electronAPI && typeof window.electronAPI.onReplayGainScanState === 'function') {
+    window.electronAPI.onReplayGainScanState((payload) => {
+      syncReplayGainWaveIndicator(payload);
+    });
+  }
+  if (window.electronAPI && typeof window.electronAPI.onReplayGainUpdated === 'function') {
+    window.electronAPI.onReplayGainUpdated((payload) => {
+      const updates = payload && Array.isArray(payload.updates) ? payload.updates : [];
+      if (!updates.length) return;
+      const byId = new Map();
+      for (const u of updates) {
+        if (u && u.id) byId.set(String(u.id), u);
+      }
+      const patchTracks = (arr) => {
+        if (!Array.isArray(arr)) return;
+        for (const t of arr) {
+          if (!t || !t.id) continue;
+          const u = byId.get(String(t.id));
+          if (!u) continue;
+          if (u.rgTrackGain !== null && u.rgTrackGain !== undefined) t.rgTrackGain = Number(u.rgTrackGain);
+          if (u.rgTrackPeak !== null && u.rgTrackPeak !== undefined) t.rgTrackPeak = Number(u.rgTrackPeak);
+          if (u.rgAlbumGain !== null && u.rgAlbumGain !== undefined) t.rgAlbumGain = Number(u.rgAlbumGain);
+          if (u.rgAlbumPeak !== null && u.rgAlbumPeak !== undefined) t.rgAlbumPeak = Number(u.rgAlbumPeak);
+          if (u.rgSource !== null && u.rgSource !== undefined && u.rgSource !== '') t.rgSource = String(u.rgSource);
+        }
+      };
+      patchTracks(state.tracks);
+      patchTracks(state.queue);
+      if (typeof updatePlayerReplayGainBadge === 'function') {
+        updatePlayerReplayGainBadge();
+      }
+      if (typeof renderReplayGainReadoutOnly === 'function') {
+        renderReplayGainReadoutOnly();
+      }
+    });
+  }
+  syncReplayGainPlaybackPauseState(true);
+}
+
+function scheduleReplayGainBackgroundScan(delayMs = 3200) {
+  if (_rgScanScheduled) return;
+  _rgScanScheduled = true;
+  setTimeout(async () => {
+    const enabled = getReplayGainAutoScanPref();
+    if (!enabled) return;
+    await syncReplayGainPlaybackPauseState(true);
+    if (window.electronAPI && typeof window.electronAPI.setReplayGainAutoScanNative === 'function') {
+      window.electronAPI.setReplayGainAutoScanNative(true, true).catch(() => {});
+    } else if (window.electronAPI && typeof window.electronAPI.startReplayGainScanNative === 'function') {
+      window.electronAPI.startReplayGainScanNative().catch(() => {});
+    }
+  }, delayMs);
+}
+
+function triggerReplayGainAutoScanIfEnabled() {
+  if (typeof getReplayGainAutoScanPref !== 'function' || !getReplayGainAutoScanPref()) return;
+  if (!window.electronAPI || typeof window.electronAPI.startReplayGainScanNative !== 'function') return;
+  syncReplayGainPlaybackPauseState(true)
+    .then(() => window.electronAPI.startReplayGainScanNative())
+    .catch(() => {});
+}
+
+const CREDITS_AUTO_SCAN_STORAGE_KEY = 'rooplayer_credits_auto_scan';
+const _creditsBackfillState = {
+  running: false,
+  stopping: false,
+  seq: 0,
+  sleepWake: null,
+};
+
+function getCreditsAutoScanPref() {
+  try {
+    const raw = localStorage.getItem(CREDITS_AUTO_SCAN_STORAGE_KEY);
+    return raw === null ? true : raw === '1';
+  } catch (_) {
+    return true;
+  }
+}
+
+function setCreditsProgressText(text = '') {
+  const el = document.getElementById('creditsScanProgressText');
+  if (!el) return;
+  if (text) {
+    el.textContent = text;
+    el.style.display = 'block';
+  } else {
+    el.style.display = 'none';
+    el.textContent = '';
+  }
+}
+
+function sleepCreditsStep(ms, seq) {
+  return new Promise((resolve) => {
+    if (_creditsBackfillState.seq !== seq || _creditsBackfillState.stopping || !getCreditsAutoScanPref()) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (_creditsBackfillState.sleepWake) _creditsBackfillState.sleepWake = null;
+      resolve();
+    }, ms);
+    _creditsBackfillState.sleepWake = () => {
+      clearTimeout(timer);
+      _creditsBackfillState.sleepWake = null;
+      resolve();
+    };
+  });
+}
+
+function stopCreditsBackfillScan() {
+  _creditsBackfillState.seq++;
+  if (typeof _creditsBackfillState.sleepWake === 'function') {
+    _creditsBackfillState.sleepWake();
+  }
+  if (window.electronAPI && typeof window.electronAPI.cancelCreditsBackfillNative === 'function') {
+    window.electronAPI.cancelCreditsBackfillNative().catch(() => {});
+  }
+  if (_creditsBackfillState.running) {
+    _creditsBackfillState.stopping = true;
+    setCreditsProgressText('正在停止掃描...');
+  } else {
+    setCreditsProgressText('');
+  }
+}
+
+async function startCreditsBackfillScan(options = {}) {
+  const silent = !!(options && options.silent);
+  if (!getCreditsAutoScanPref()) return;
+  if (!window.electronAPI || !window.electronAPI.backfillLocalCreditsNative) {
+    if (!silent) showToast('請在桌面應用程式環境中執行此功能');
+    return;
+  }
+  if (_creditsBackfillState.running) {
+    return;
+  }
+
+  _creditsBackfillState.running = true;
+  _creditsBackfillState.stopping = false;
+  const mySeq = ++_creditsBackfillState.seq;
+  const isRunActive = () =>
+    _creditsBackfillState.running
+    && !_creditsBackfillState.stopping
+    && _creditsBackfillState.seq === mySeq
+    && getCreditsAutoScanPref();
+
+  setCreditsProgressText('正在掃描本機檔案標籤...');
+
+  try {
+    const scanGen = (typeof window.electronAPI.beginCreditsScanNative === 'function')
+      ? await window.electronAPI.beginCreditsScanNative().catch(() => null)
+      : null;
+
+    let totalLocalAlbums = 0;
+    let totalSaved = 0;
+    for (let pass = 0; pass < 120 && isRunActive(); pass++) {
+      const r = await window.electronAPI.backfillLocalCreditsNative(250, true, null, scanGen);
+      if (!r || !r.processedTracks) break;
+      totalLocalAlbums += (r.processedAlbums || 0);
+      totalSaved += (r.savedCredits || 0);
+      setCreditsProgressText(`正在掃描本機檔案標籤（已處理 ${totalLocalAlbums} 張專輯）...`);
+      if (r.canceled || !r.remainingUnchecked || !isRunActive()) break;
+    }
+
+    let tidalAlbumsDone = 0;
+    let localTidalDone = 0;
+    let localMbDone = 0;
+    let allowTidalForLocals = !!(window.tidalService && window.tidalService.isLoggedIn);
+
+    if (isRunActive() && allowTidalForLocals && window.electronAPI.getUncheckedTidalAlbumsNative) {
+      setCreditsProgressText('正在掃描 TIDAL 專輯資料...');
+      const uncheckedTidal = await window.electronAPI.getUncheckedTidalAlbumsNative(60).catch(() => []);
+      const tidalTotal = Array.isArray(uncheckedTidal) ? uncheckedTidal.length : 0;
+      for (let ti = 0; ti < tidalTotal && isRunActive(); ti++) {
+        const item = uncheckedTidal[ti];
+        setCreditsProgressText(`正在掃描 TIDAL 專輯 (${ti + 1}/${tidalTotal})...`);
+        const matchingAlb = (state.albums || []).find(a =>
+          a && a.isTidal && String(a.tidalId || a.tidalAlbumId || '').replace(/^tidal_(?:album_)?/, '') === String(item.tidalAlbumId)
+        ) || { isTidal: true, tidalId: item.tidalAlbumId, tidalAlbumId: item.tidalAlbumId, title: item.title, artist: item.artist, tracks: [] };
+        await fetchAndSaveTidalAlbumCredits(matchingAlb, false).catch(() => {});
+        tidalAlbumsDone++;
+        if (!isRunActive()) break;
+        await sleepCreditsStep(600, mySeq);
+      }
+    }
+
+    if (isRunActive() && window.electronAPI.getAlbumCreditsNative && window.RooCreditsMatcher) {
+      let allowMbForLocals = true;
+      const localAlbums = (state.albums || []).filter(a => a && !a.isTidal && a.title);
+      const pendingLocals = [];
+      setCreditsProgressText('正在檢查待補齊專輯...');
+      for (const alb of localAlbums) {
+        if (!isRunActive()) break;
+        const aKey = canonicalAlbumKeyForJs(alb);
+        const tIds = Array.isArray(alb.tracks) ? alb.tracks.map(t => String(t.id || '')).filter(Boolean) : [];
+        const dbRes = await window.electronAPI.getAlbumCreditsNative(aKey, tIds).catch(() => null);
+        if (!isRunActive()) break;
+        const existingCredits = (dbRes && Array.isArray(dbRes.credits)) ? dbRes.credits : [];
+        if (hasPendingOnlineCreditLookup(alb, existingCredits, allowTidalForLocals, allowMbForLocals, false)) {
+          pendingLocals.push({ alb, existingCredits });
+        }
+      }
+
+      const batchCap = pendingLocals.slice(0, 60);
+      for (let i = 0; i < batchCap.length && isRunActive(); i++) {
+        if (!allowTidalForLocals && !allowMbForLocals) break;
+        const { alb, existingCredits } = batchCap[i];
+        setCreditsProgressText(`正在比對線上資料庫 (${i + 1}/${batchCap.length})...`);
+        const res = await enrichLocalAlbumWithFallback(alb, {
+          existingCredits,
+          forceRefresh: false,
+          allowTidal: allowTidalForLocals && !!(window.tidalService && window.tidalService.isLoggedIn),
+          allowMusicBrainz: allowMbForLocals,
+          isCurrentCheck: isRunActive,
+        }).catch(() => ({ source: null, credits: [], tidalRateLimited: false, mbRateLimited: false }));
+
+        if (res.source === 'tidal' && res.credits.length > 0) localTidalDone++;
+        else if (res.source === 'musicbrainz' && res.credits.length > 0) localMbDone++;
+
+        if (res.tidalRateLimited) allowTidalForLocals = false;
+        if (res.mbRateLimited) allowMbForLocals = false;
+
+        if (!isRunActive()) break;
+        await sleepCreditsStep(res.source === 'tidal' ? 400 : 250, mySeq);
+      }
+    }
+
+    if (typeof renderRooOverviewHeader === 'function') renderRooOverviewHeader();
+    if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof loadAndRenderAlbumCredits === 'function') {
+      loadAndRenderAlbumCredits(state.activeAlbumDetail, { skipAutoFetch: true });
+    }
+
+    if (!silent && isRunActive() && (totalLocalAlbums > 0 || tidalAlbumsDone > 0 || localTidalDone > 0 || localMbDone > 0)) {
+      const parts = [`處理 ${totalLocalAlbums} 張本機專輯（寫入 ${totalSaved} 筆）`, `${tidalAlbumsDone} 張 TIDAL 專輯`];
+      if (localTidalDone > 0) parts.push(`${localTidalDone} 張本機由 TIDAL 補齊`);
+      if (localMbDone > 0) parts.push(`${localMbDone} 張本機由 MusicBrainz 補齊`);
+      showToast(`✅ 掃描完成：${parts.join(' ＋ ')}`);
+    }
+  } catch (err) {
+    if (!silent && isRunActive()) {
+      showToast(`❌ 掃描失敗：${(err && err.message) || err}`);
+    }
+  } finally {
+    _creditsBackfillState.running = false;
+    _creditsBackfillState.stopping = false;
+    _creditsBackfillState.sleepWake = null;
+    setCreditsProgressText('');
+  }
+}
+
+function setCreditsAutoScanPref(enabled, startIfEnabled = true) {
+  const val = !!enabled;
+  try {
+    localStorage.setItem(CREDITS_AUTO_SCAN_STORAGE_KEY, val ? '1' : '0');
+  } catch (_) {}
+  const cb = document.getElementById('toggleCreditsAutoScan');
+  const lbl = document.getElementById('toggleCreditsAutoScanLabel');
+  if (cb) cb.checked = val;
+  if (lbl) lbl.textContent = val ? '是' : '否';
+  if (!val) {
+    stopCreditsBackfillScan();
+  } else if (startIfEnabled) {
+    startCreditsBackfillScan({ silent: false }).catch(() => {});
+  }
+}
+
+function triggerCreditsAutoScanIfEnabled() {
+  if (typeof getCreditsAutoScanPref !== 'function' || !getCreditsAutoScanPref()) return;
+  startCreditsBackfillScan({ silent: true }).catch(() => {});
+}
+
 function loadDisabledAudioDevices() {
   if (_disabledAudioDevicesSet) return _disabledAudioDevicesSet;
   try {
@@ -24510,8 +26013,10 @@ function initAdvancedSettingsUI() {
   if (_settingsViewBound) return;
   _settingsViewBound = true;
 
-  // Sync persisted close-to-tray & Web Display preferences to Rust backend immediately
+  // Sync persisted close-to-tray, Web Display, ReplayGain & Credits scan preferences cleanly
   setCloseToTrayPref(getCloseToTrayPref());
+  setReplayGainAutoScanPref(getReplayGainAutoScanPref(), false);
+  setCreditsAutoScanPref(getCreditsAutoScanPref(), false);
   setWebDisplayEnabledPref(getWebDisplayEnabledPref());
   refreshWebDisplayInfo();
 
@@ -24534,6 +26039,22 @@ function initAdvancedSettingsUI() {
     cbTray.addEventListener('change', () => {
       setCloseToTrayPref(cbTray.checked);
       showToast(cbTray.checked ? '已啟用：關閉視窗時縮小至系統狀態列' : '已關閉：按下關閉將直接結束程式');
+    });
+  }
+
+  const cbRgScan = document.getElementById('toggleReplayGainAutoScan');
+  if (cbRgScan) {
+    cbRgScan.addEventListener('change', () => {
+      setReplayGainAutoScanPref(cbRgScan.checked, true);
+      showToast(cbRgScan.checked ? '已開啟背景 ReplayGain 音量掃描分析' : '已關閉背景 ReplayGain 音量掃描');
+    });
+  }
+
+  const cbCreditsScan = document.getElementById('toggleCreditsAutoScan');
+  if (cbCreditsScan) {
+    cbCreditsScan.addEventListener('change', () => {
+      setCreditsAutoScanPref(cbCreditsScan.checked, true);
+      showToast(cbCreditsScan.checked ? '已開啟自動掃描歌曲資料庫' : '已關閉自動掃描歌曲資料庫');
     });
   }
 
@@ -24715,6 +26236,13 @@ function openAdvancedSettings(tabName = 'general') {
   navigateTo('settings');
   const mainContentEl = document.getElementById('mainContent');
   if (mainContentEl) mainContentEl.scrollTop = 0;
+  if (window.electronAPI && typeof window.electronAPI.getReplayGainScanStatusNative === 'function') {
+    window.electronAPI.getReplayGainScanStatusNative()
+      .then((status) => {
+        if (status) syncReplayGainWaveIndicator(status);
+      })
+      .catch(() => {});
+  }
 }
 
 function renderAudioDevicesList() {
@@ -24884,6 +26412,7 @@ function syncPlayerBarForActiveZone() {
     if (currentTimeLabel) currentTimeLabel.textContent = '0:00';
     if (totalTimeLabel) totalTimeLabel.textContent = '0:00';
   }
+  if (typeof updatePlayerReplayGainBadge === 'function') updatePlayerReplayGainBadge(track);
   if (typeof updateSignalPathUI === 'function') updateSignalPathUI(track);
   if (typeof updatePlayPauseBtnUI === 'function') {
     updatePlayPauseBtnUI();
@@ -24894,6 +26423,11 @@ function syncPlayerBarForActiveZone() {
   const npZoneLabel = document.getElementById('npBottomZoneName');
   if (npZoneLabel && typeof getNowPlayingZoneLabel === 'function') {
     npZoneLabel.textContent = getNowPlayingZoneLabel();
+  }
+  const npZoneIcon = document.getElementById('npBottomZoneIconWrap');
+  if (npZoneIcon && typeof getRoonDeviceIconSvg === 'function') {
+    const activeTarget = state.activeAudioZone !== 'local' && state.activeDlnaDevice ? state.activeDlnaDevice : 'speaker';
+    npZoneIcon.innerHTML = getRoonDeviceIconSvg(activeTarget, true);
   }
   if (typeof updateNowPlayingPlaybackProgress === 'function') updateNowPlayingPlaybackProgress();
 }
@@ -24978,6 +26512,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
   const nextIdx = nextIndexForZone(z);
   if (nextIdx < 0 || !z.queue[nextIdx]) {
     z.isPlaying = false;
+    syncReplayGainPlaybackPauseState();
     renderAudioDevicesList();
     return;
   }
@@ -24999,7 +26534,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
       if (!cached && window.tidalService) {
         const info = await window.tidalService.getTrackStreamUrl(track.tidalId, 'HI_RES_LOSSLESS');
         if (info && info.url) {
-          track.streamUrl = info.url;
+          applyTidalStreamInfoToTrack(track, info);
           cached = await window.electronAPI.tidalCacheTrack(track.tidalId, info.url, info.manifest ? {
             manifest: info.manifest, manifestMimeType: info.manifestMimeType,
             bitDepth: info.bitDepth, sampleRate: info.sampleRate, audioQuality: info.audioQuality
@@ -25016,6 +26551,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
   } catch (err) {
     console.warn(`[Multi-Zone] Background DLNA auto-next failed for ${deviceId}:`, err);
     z.isPlaying = false;
+    syncReplayGainPlaybackPauseState();
     renderAudioDevicesList();
   }
 }
@@ -25026,6 +26562,7 @@ async function advanceBackgroundLocalTrack() {
   const nextIdx = nextIndexForZone(z);
   if (nextIdx < 0 || !z.queue[nextIdx]) {
     z.isPlaying = false;
+    syncReplayGainPlaybackPauseState();
     renderAudioDevicesList();
     return;
   }
@@ -25043,6 +26580,7 @@ async function advanceBackgroundLocalTrack() {
   } catch (err) {
     console.warn('[Multi-Zone] Background local auto-next failed:', err);
     z.isPlaying = false;
+    syncReplayGainPlaybackPauseState();
     renderAudioDevicesList();
   }
 }
@@ -26452,6 +27990,8 @@ async function triggerTidalDirectLogin() {
     if (res && res.success) {
       showToast('🎉 TIDAL 官方帳號已成功登入！');
       updateTidalUIStatus();
+      triggerReplayGainAutoScanIfEnabled();
+      triggerCreditsAutoScanIfEnabled();
       if (state.currentView === 'tidal') {
         onOpenTidalView();
       }
@@ -26622,6 +28162,20 @@ async function initTidalStreaming() {
     });
   }
 
+  // Open TIDAL in system default browser (Safari / Chrome) as fallback when embedded WebView is restricted
+  const btnOpenInBrowser = document.getElementById('btnTidalOpenInBrowser');
+  if (btnOpenInBrowser) {
+    btnOpenInBrowser.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const url = 'https://listen.tidal.com/';
+      if (window.electronAPI && window.electronAPI.openExternal) {
+        window.electronAPI.openExternal(url);
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    });
+  }
+
   // Manual token save
   if (btnSaveManual) {
     btnSaveManual.addEventListener('click', async () => {
@@ -26636,6 +28190,8 @@ async function initTidalStreaming() {
         await tidalService.saveManualToken(token, uid);
         showToast('✅ TIDAL Token 儲存成功！');
         updateTidalUIStatus();
+        triggerReplayGainAutoScanIfEnabled();
+        triggerCreditsAutoScanIfEnabled();
         if (state.currentView === 'tidal') onOpenTidalView();
       } catch (err) {
         showToast(`❌ 驗證失敗: ${err.message}`);

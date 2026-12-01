@@ -116,7 +116,9 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['確定要將《‖》從您的音樂庫中移除嗎？', 'Remove “‖” from your music library?'],
   ['確定要從資料庫中移除「‖」嗎？（硬碟中的音樂檔案不會被刪除）', 'Remove “‖” from the database? (Music files on disk are not deleted)'],
   ['✅ 已將《‖》加入曲庫 (‖ 首曲目)', '✅ Added ‖ to your library (‖ tracks)'],
+  ['✅ 已將《‖》加入曲庫', '✅ Added ‖ to your library'],
   ['🗑️ 已從曲庫移除該專輯 (共 ‖ 首曲目)', '🗑️ Album removed from your library (‖ tracks)'],
+  ['🗑️ 已從曲庫移除該專輯', '🗑️ Album removed from your library'],
   ['ℹ️ 此專輯已在您的音樂庫中', 'ℹ️ This album is already in your library'],
   ['音樂庫中尚無歌曲，請先匯入音樂資料夾', 'Your library has no music yet — import a music folder first'],
   ['已篩選「‖」風格專輯', 'Filtered albums in the “‖” style'],
@@ -130,6 +132,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   // ---------------- 掃描與資料夾 ----------------
   ['正在掃描: ‖', 'Scanning: ‖'],
   ['正在重新掃描: ‖', 'Rescanning: ‖'],
+  ['已停止掃描匯入：‖', 'Scan import stopped: ‖'],
   ['掃描中斷：‖', 'Scan interrupted: ‖'],
   ['掃描遭遇錯誤：‖', 'Scan error: ‖'],
   ['掃描完成！本資料夾新增/更新 ‖ 首，目前音樂庫總計 ‖ 首音訊。', 'Scan complete: ‖ tracks added or updated in this folder, your library now holds ‖ tracks.'],

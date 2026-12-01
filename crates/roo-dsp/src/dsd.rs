@@ -689,6 +689,79 @@ unsafe fn upsample_stage1b_4x_interior_avx2(pcm: &[f64], n_begin: usize, n_limit
     }
 }
 
+/// ARM64 NEON + FMA Stage-1B 4x polyphase FIR interior kernel.
+/// Uses 4 independent `float64x2_t` accumulators (2x unrolled, emitting 8 f64/iter)
+/// to saturate Apple Silicon's 4-wide NEON FMA pipelines.
+#[cfg(target_arch = "aarch64")]
+unsafe fn upsample_stage1b_4x_interior_neon(
+    pcm: &[f64],
+    n_begin: usize,
+    n_limit: usize,
+    dst_offset: usize,
+    out: &mut [f64],
+) {
+    use std::arch::aarch64::*;
+    let mut clo = [vdupq_n_f64(0.0); 16];
+    let mut chi = [vdupq_n_f64(0.0); 16];
+    for j in 0..16 {
+        clo[j] = vld1q_f64(STAGE1B_4X_COLS[j].as_ptr());
+        chi[j] = vld1q_f64(STAGE1B_4X_COLS[j].as_ptr().add(2));
+    }
+
+    let src_ptr = pcm.as_ptr();
+    let dst_ptr = out.as_mut_ptr();
+    let mut n = n_begin;
+    let mut d = dst_offset;
+
+    while n + 1 < n_limit {
+        let p = src_ptr.add(n - 7);
+        let x0 = vdupq_n_f64(*p);
+        let mut a0_lo = vmulq_f64(x0, clo[0]);
+        let mut a0_hi = vmulq_f64(x0, chi[0]);
+
+        let x1 = vdupq_n_f64(*p.add(1));
+        let mut a1_lo = vmulq_f64(x1, clo[0]);
+        let mut a1_hi = vmulq_f64(x1, chi[0]);
+        a0_lo = vfmaq_f64(a0_lo, x1, clo[1]);
+        a0_hi = vfmaq_f64(a0_hi, x1, chi[1]);
+
+        for j in 1..15 {
+            let xj = vdupq_n_f64(*p.add(j + 1));
+            a1_lo = vfmaq_f64(a1_lo, xj, clo[j]);
+            a1_hi = vfmaq_f64(a1_hi, xj, chi[j]);
+            a0_lo = vfmaq_f64(a0_lo, xj, clo[j + 1]);
+            a0_hi = vfmaq_f64(a0_hi, xj, chi[j + 1]);
+        }
+
+        let x16 = vdupq_n_f64(*p.add(16));
+        a1_lo = vfmaq_f64(a1_lo, x16, clo[15]);
+        a1_hi = vfmaq_f64(a1_hi, x16, chi[15]);
+
+        vst1q_f64(dst_ptr.add(d), a0_lo);
+        vst1q_f64(dst_ptr.add(d + 2), a0_hi);
+        vst1q_f64(dst_ptr.add(d + 4), a1_lo);
+        vst1q_f64(dst_ptr.add(d + 6), a1_hi);
+        n += 2;
+        d += 8;
+    }
+
+    while n < n_limit {
+        let p = src_ptr.add(n - 7);
+        let x0 = vdupq_n_f64(*p);
+        let mut a0_lo = vmulq_f64(x0, clo[0]);
+        let mut a0_hi = vmulq_f64(x0, chi[0]);
+        for j in 1..16 {
+            let xj = vdupq_n_f64(*p.add(j));
+            a0_lo = vfmaq_f64(a0_lo, xj, clo[j]);
+            a0_hi = vfmaq_f64(a0_hi, xj, chi[j]);
+        }
+        vst1q_f64(dst_ptr.add(d), a0_lo);
+        vst1q_f64(dst_ptr.add(d + 2), a0_hi);
+        n += 1;
+        d += 4;
+    }
+}
+
 /// Stage-1B 4x polyphase FIR upsampler (`352.8 kHz -> 1.4112 MHz` or `176.4 kHz -> 705.6 kHz`).
 /// Suppresses the 330.75 kHz / 705.6 kHz / 1.058 MHz Stage-1 ultrasonic images by > 135 dB
 /// while leaving the 22.58 MHz per-bit modulator inner loop on ultra-fast 3-addition forward differences.
@@ -752,7 +825,11 @@ pub fn upsample_stage1b_4x_slice(
                 eval_edge_sample(n, &mut out[d..d + 4]);
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            upsample_stage1b_4x_interior_neon(pcm, int_begin, int_limit, (int_begin - n_start) * 4, &mut out);
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         for n in int_begin..int_limit {
             let d = (n - n_start) * 4;
             eval_edge_sample(n, &mut out[d..d + 4]);
@@ -1215,6 +1292,7 @@ impl DsdModulator {
         if num_blocks >= 4 {
             std::thread::scope(|s| {
                 s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
                     modulate_channel5(
                         left, in_len, start_bit, num_blocks, inv_ratio, p,
                         dither_type, dither_l, gf, poly_phases, phase_name,
@@ -1291,6 +1369,7 @@ impl DsdModulator {
         if num_blocks >= 4 {
             std::thread::scope(|s| {
                 s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
                     modulate_channel7(
                         left, in_len, start_bit, num_blocks, inv_ratio, p,
                         dither_type, dither_l, gf, poly_phases, phase_name,
@@ -1368,6 +1447,7 @@ impl DsdModulator {
         if num_blocks >= 2 {
             std::thread::scope(|s| {
                 s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
                     modulate_channel5_ec(
                         left, in_len, start_bit, num_blocks, inv_ratio, p,
                         dither_type, dither_l, gf, poly_phases, phase_name,
@@ -1446,6 +1526,7 @@ impl DsdModulator {
         if num_blocks >= 2 {
             std::thread::scope(|s| {
                 s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
                     modulate_channel7_ec(
                         left, in_len, start_bit, num_blocks, inv_ratio, p,
                         dither_type, dither_l, gf, poly_phases, phase_name,
@@ -1681,52 +1762,66 @@ fn modulate_channel5_ec(
             }
             return;
         }
-
-        let inv_w = 1.0 / w_period as f64;
-        let mut cur_idx = start_bit / w_period;
-        let mut cur_phi = start_bit - cur_idx * w_period;
-        let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-        for _ in 0..cur_phi {
-            r0 += r1; r1 += r2; r2 += r3;
+        #[cfg(target_arch = "aarch64")]
+        {
+            // Safety: NEON + FP/FMA are mandatory in AArch64 (ARMv8-A / Apple Silicon)
+            unsafe {
+                modulate_channel5_ec_neon(
+                    pcm, in_len, start_bit, total_bytes, p,
+                    dither_type, ditherer, w_period, beam, ch_out,
+                );
+            }
+            return;
         }
 
-        for byte_idx in 0..total_bytes {
-            let mut byte_val = 0u8;
-            for bit in 0..8 {
-                let u = r0;
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let inv_w = 1.0 / w_period as f64;
+            let mut cur_idx = start_bit / w_period;
+            let mut cur_phi = start_bit - cur_idx * w_period;
+            let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+            for _ in 0..cur_phi {
                 r0 += r1; r1 += r2; r2 += r3;
-                cur_phi += 1;
-                if cur_phi == w_period {
-                    cur_phi = 0;
-                    cur_idx += 1;
-                    let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-                    r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
-                }
+            }
 
-                let dither = if use_fast_gauss {
-                    next_reg_gauss(&mut prng)
-                } else if use_no_dither {
-                    0.0
-                } else {
-                    ditherer.next_dither(dither_type)
-                };
-                let b = trellis_step5(beam, u, dither, &p);
-                byte_val |= b << bit;
-            }
-            let base_cost = beam[0].cost;
-            for path in beam.iter_mut() {
-                if path.cost < 1e29 {
-                    path.cost -= base_cost;
+            for byte_idx in 0..total_bytes {
+                let mut byte_val = 0u8;
+                for bit in 0..8 {
+                    let u = r0;
+                    r0 += r1; r1 += r2; r2 += r3;
+                    cur_phi += 1;
+                    if cur_phi == w_period {
+                        cur_phi = 0;
+                        cur_idx += 1;
+                        let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                        r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+                    }
+
+                    let dither = if use_fast_gauss {
+                        next_reg_gauss(&mut prng)
+                    } else if use_no_dither {
+                        0.0
+                    } else {
+                        ditherer.next_dither(dither_type)
+                    };
+                    let b = trellis_step5(beam, u, dither, &p);
+                    byte_val |= b << bit;
                 }
-                if path.s1.abs() > clamp || path.s5.abs() > clamp || !path.s5.is_finite() {
-                    path.s1 = path.s1.clamp(-clamp, clamp);
-                    path.s2 = path.s2.clamp(-clamp, clamp);
-                    path.s3 = path.s3.clamp(-clamp, clamp);
-                    path.s4 = path.s4.clamp(-clamp, clamp);
-                    path.s5 = path.s5.clamp(-clamp, clamp);
+                let base_cost = beam[0].cost;
+                for path in beam.iter_mut() {
+                    if path.cost < 1e29 {
+                        path.cost -= base_cost;
+                    }
+                    if path.s1.abs() > clamp || path.s5.abs() > clamp || !path.s5.is_finite() {
+                        path.s1 = path.s1.clamp(-clamp, clamp);
+                        path.s2 = path.s2.clamp(-clamp, clamp);
+                        path.s3 = path.s3.clamp(-clamp, clamp);
+                        path.s4 = path.s4.clamp(-clamp, clamp);
+                        path.s5 = path.s5.clamp(-clamp, clamp);
+                    }
                 }
+                ch_out[byte_idx] = byte_val;
             }
-            ch_out[byte_idx] = byte_val;
         }
     } else {
         for byte_idx in 0..total_bytes {
@@ -1845,54 +1940,68 @@ fn modulate_channel7_ec(
             }
             return;
         }
-
-        let inv_w = 1.0 / w_period as f64;
-        let mut cur_idx = start_bit / w_period;
-        let mut cur_phi = start_bit - cur_idx * w_period;
-        let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-        for _ in 0..cur_phi {
-            r0 += r1; r1 += r2; r2 += r3;
+        #[cfg(target_arch = "aarch64")]
+        {
+            // Safety: NEON + FP/FMA are mandatory in AArch64 (ARMv8-A / Apple Silicon)
+            unsafe {
+                modulate_channel7_ec_neon(
+                    pcm, in_len, start_bit, total_bytes, p,
+                    dither_type, ditherer, w_period, beam, ch_out,
+                );
+            }
+            return;
         }
 
-        for byte_idx in 0..total_bytes {
-            let mut byte_val = 0u8;
-            for bit in 0..8 {
-                let u = r0;
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let inv_w = 1.0 / w_period as f64;
+            let mut cur_idx = start_bit / w_period;
+            let mut cur_phi = start_bit - cur_idx * w_period;
+            let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+            for _ in 0..cur_phi {
                 r0 += r1; r1 += r2; r2 += r3;
-                cur_phi += 1;
-                if cur_phi == w_period {
-                    cur_phi = 0;
-                    cur_idx += 1;
-                    let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-                    r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
-                }
+            }
 
-                let dither = if use_fast_gauss {
-                    next_reg_gauss(&mut prng)
-                } else if use_no_dither {
-                    0.0
-                } else {
-                    ditherer.next_dither(dither_type)
-                };
-                let b = trellis_step7(beam, u, dither, &p);
-                byte_val |= b << bit;
-            }
-            let base_cost = beam[0].cost;
-            for path in beam.iter_mut() {
-                if path.cost < 1e29 {
-                    path.cost -= base_cost;
+            for byte_idx in 0..total_bytes {
+                let mut byte_val = 0u8;
+                for bit in 0..8 {
+                    let u = r0;
+                    r0 += r1; r1 += r2; r2 += r3;
+                    cur_phi += 1;
+                    if cur_phi == w_period {
+                        cur_phi = 0;
+                        cur_idx += 1;
+                        let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                        r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+                    }
+
+                    let dither = if use_fast_gauss {
+                        next_reg_gauss(&mut prng)
+                    } else if use_no_dither {
+                        0.0
+                    } else {
+                        ditherer.next_dither(dither_type)
+                    };
+                    let b = trellis_step7(beam, u, dither, &p);
+                    byte_val |= b << bit;
                 }
-                if path.s1.abs() > clamp || path.s7.abs() > clamp || !path.s7.is_finite() {
-                    path.s1 = path.s1.clamp(-clamp, clamp);
-                    path.s2 = path.s2.clamp(-clamp, clamp);
-                    path.s3 = path.s3.clamp(-clamp, clamp);
-                    path.s4 = path.s4.clamp(-clamp, clamp);
-                    path.s5 = path.s5.clamp(-clamp, clamp);
-                    path.s6 = path.s6.clamp(-clamp, clamp);
-                    path.s7 = path.s7.clamp(-clamp, clamp);
+                let base_cost = beam[0].cost;
+                for path in beam.iter_mut() {
+                    if path.cost < 1e29 {
+                        path.cost -= base_cost;
+                    }
+                    if path.s1.abs() > clamp || path.s7.abs() > clamp || !path.s7.is_finite() {
+                        path.s1 = path.s1.clamp(-clamp, clamp);
+                        path.s2 = path.s2.clamp(-clamp, clamp);
+                        path.s3 = path.s3.clamp(-clamp, clamp);
+                        path.s4 = path.s4.clamp(-clamp, clamp);
+                        path.s5 = path.s5.clamp(-clamp, clamp);
+                        path.s6 = path.s6.clamp(-clamp, clamp);
+                        path.s7 = path.s7.clamp(-clamp, clamp);
+                    }
                 }
+                ch_out[byte_idx] = byte_val;
             }
-            ch_out[byte_idx] = byte_val;
         }
     } else {
         for byte_idx in 0..total_bytes {
@@ -1976,7 +2085,7 @@ const LANE_PERM_64: [i64; 4] = [
     0x0000_0007_0000_0006u64 as i64,
 ];
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const Y_MASK_LUT: [[f64; 4]; 16] = [
     [-1.0, -1.0, -1.0, -1.0], [ 1.0, -1.0, -1.0, -1.0], [-1.0,  1.0, -1.0, -1.0], [ 1.0,  1.0, -1.0, -1.0],
     [-1.0, -1.0,  1.0, -1.0], [ 1.0, -1.0,  1.0, -1.0], [-1.0,  1.0,  1.0, -1.0], [ 1.0,  1.0,  1.0, -1.0],
@@ -1984,7 +2093,7 @@ const Y_MASK_LUT: [[f64; 4]; 16] = [
     [-1.0, -1.0,  1.0,  1.0], [ 1.0, -1.0,  1.0,  1.0], [-1.0,  1.0,  1.0,  1.0], [ 1.0,  1.0,  1.0,  1.0],
 ];
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const Y_BIT_LUT: [[i64; 4]; 16] = [
     [0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0], [1, 1, 0, 0],
     [0, 0, 1, 0], [1, 0, 1, 0], [0, 1, 1, 0], [1, 1, 1, 0],
@@ -1992,7 +2101,7 @@ const Y_BIT_LUT: [[i64; 4]; 16] = [
     [0, 0, 1, 1], [1, 0, 1, 1], [0, 1, 1, 1], [1, 1, 1, 1],
 ];
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 fn cmp_swap_u64(a: &mut u64, b: &mut u64) {
     let x = *a;
@@ -2004,7 +2113,7 @@ fn cmp_swap_u64(a: &mut u64, b: &mut u64) {
 /// Ultra-fast branchless Batcher bitonic half-cleaner on u64-packed (f32_bits << 3 | idx).
 /// For non-negative f32 costs, IEEE-754 bit order is strictly monotonic; returns 4 winning indices (0..7)
 /// with result[0] guaranteed to be the global minimum.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 fn select_top4_of_8_fast(pos_bits: [u32; 4], neg_bits: [u32; 4]) -> [usize; 4] {
     let mut l0 = ((pos_bits[0] as u64) << 3) | 0;
@@ -2491,6 +2600,601 @@ unsafe fn modulate_channel7_ec_avx2(
     _mm256_storeu_pd(ay.as_mut_ptr(), vy);
     _mm256_storeu_pd(ac.as_mut_ptr(), vcost);
     _mm256_storeu_si256(ab.as_mut_ptr() as *mut __m256i, vbits);
+    for k in 0..4 {
+        beam[k] = TrellisPath7 {
+            s1: a1[k], s2: a2[k], s3: a3[k], s4: a4[k],
+            s5: a5[k], s6: a6[k], s7: a7[k],
+            y: ay[k],
+            cost: if ac[k] >= 1e19 { 1e30 } else { ac[k] },
+            bits: ab[k],
+        };
+    }
+}
+
+/// Byte-index table for `vqtbl2q_u8` to permute any pair of 64-bit lanes `(a, b)` from a 4-lane (32-byte) register pair.
+/// Index is `a | (b << 2)` where `a, b in 0..4`.
+#[cfg(target_arch = "aarch64")]
+const NEON_PERM_PAIR: [[u8; 16]; 16] = {
+    let mut table = [[0u8; 16]; 16];
+    let mut b = 0usize;
+    while b < 4 {
+        let mut a = 0usize;
+        while a < 4 {
+            let idx = a | (b << 2);
+            let mut k = 0usize;
+            while k < 8 {
+                table[idx][k] = (a * 8 + k) as u8;
+                table[idx][8 + k] = (b * 8 + k) as u8;
+                k += 1;
+            }
+            a += 1;
+        }
+        b += 1;
+    }
+    table
+};
+
+/// 4-wide `f64` SoA vector built from two ARM64 NEON `float64x2_t` registers (`lo` = lanes 0..1, `hi` = lanes 2..3).
+/// Maps naturally onto Apple Silicon's 32 × 128-bit NEON register file and 4-wide FMA pipelines.
+#[cfg(target_arch = "aarch64")]
+#[derive(Copy, Clone)]
+struct F64x4Neon(std::arch::aarch64::float64x2_t, std::arch::aarch64::float64x2_t);
+
+#[cfg(target_arch = "aarch64")]
+impl F64x4Neon {
+    #[inline(always)]
+    unsafe fn splat(v: f64) -> Self {
+        use std::arch::aarch64::*;
+        let q = vdupq_n_f64(v);
+        Self(q, q)
+    }
+
+    #[inline(always)]
+    unsafe fn load_arr(a: &[f64; 4]) -> Self {
+        use std::arch::aarch64::*;
+        Self(vld1q_f64(a.as_ptr()), vld1q_f64(a.as_ptr().add(2)))
+    }
+
+    #[inline(always)]
+    unsafe fn from_4(v0: f64, v1: f64, v2: f64, v3: f64) -> Self {
+        Self::load_arr(&[v0, v1, v2, v3])
+    }
+
+    #[inline(always)]
+    unsafe fn store_arr(self, dst: &mut [f64; 4]) {
+        use std::arch::aarch64::*;
+        vst1q_f64(dst.as_mut_ptr(), self.0);
+        vst1q_f64(dst.as_mut_ptr().add(2), self.1);
+    }
+
+    #[inline(always)]
+    unsafe fn add(self, rhs: Self) -> Self {
+        use std::arch::aarch64::*;
+        Self(vaddq_f64(self.0, rhs.0), vaddq_f64(self.1, rhs.1))
+    }
+
+    #[inline(always)]
+    unsafe fn sub(self, rhs: Self) -> Self {
+        use std::arch::aarch64::*;
+        Self(vsubq_f64(self.0, rhs.0), vsubq_f64(self.1, rhs.1))
+    }
+
+    #[inline(always)]
+    unsafe fn mul(self, rhs: Self) -> Self {
+        use std::arch::aarch64::*;
+        Self(vmulq_f64(self.0, rhs.0), vmulq_f64(self.1, rhs.1))
+    }
+
+    /// Computes `a * b + acc` using hardware ARM64 FMA (`vfmaq_f64(acc, a, b)`).
+    #[inline(always)]
+    unsafe fn fmadd(a: Self, b: Self, acc: Self) -> Self {
+        use std::arch::aarch64::*;
+        Self(vfmaq_f64(acc.0, a.0, b.0), vfmaq_f64(acc.1, a.1, b.1))
+    }
+
+    /// Computes `acc - a * b` using hardware ARM64 FNMA (`vfmsq_f64(acc, a, b)`).
+    #[inline(always)]
+    unsafe fn fnmadd(a: Self, b: Self, acc: Self) -> Self {
+        use std::arch::aarch64::*;
+        Self(vfmsq_f64(acc.0, a.0, b.0), vfmsq_f64(acc.1, a.1, b.1))
+    }
+
+    #[inline(always)]
+    unsafe fn abs(self) -> Self {
+        use std::arch::aarch64::*;
+        Self(vabsq_f64(self.0), vabsq_f64(self.1))
+    }
+
+    #[inline(always)]
+    unsafe fn max(self, rhs: Self) -> Self {
+        use std::arch::aarch64::*;
+        Self(vmaxq_f64(self.0, rhs.0), vmaxq_f64(self.1, rhs.1))
+    }
+
+    #[inline(always)]
+    unsafe fn min(self, rhs: Self) -> Self {
+        use std::arch::aarch64::*;
+        Self(vminq_f64(self.0, rhs.0), vminq_f64(self.1, rhs.1))
+    }
+
+    /// In-register 4-lane permutation via two single-instruction `vqtbl2q_u8` lookups.
+    #[inline(always)]
+    unsafe fn permute(
+        self,
+        idx_lo: std::arch::aarch64::uint8x16_t,
+        idx_hi: std::arch::aarch64::uint8x16_t,
+    ) -> Self {
+        use std::arch::aarch64::*;
+        let tbl = uint8x16x2_t(vreinterpretq_u8_f64(self.0), vreinterpretq_u8_f64(self.1));
+        let lo = vreinterpretq_f64_u8(vqtbl2q_u8(tbl, idx_lo));
+        let hi = vreinterpretq_f64_u8(vqtbl2q_u8(tbl, idx_hi));
+        Self(lo, hi)
+    }
+
+    /// Convert all 4 `f64` lanes to `f32` bit patterns (`[u32; 4]`) for monotonic Batcher sorting.
+    #[inline(always)]
+    unsafe fn to_f32_bits(self) -> [u32; 4] {
+        use std::arch::aarch64::*;
+        let f32_lo = vcvt_f32_f64(self.0);
+        let f32_all = vcvt_high_f32_f64(f32_lo, self.1);
+        let mut out = [0u32; 4];
+        vst1q_u32(out.as_mut_ptr(), vreinterpretq_u32_f32(f32_all));
+        out
+    }
+
+    /// Broadcast lane 0 to all 4 lanes.
+    #[inline(always)]
+    unsafe fn broadcast_lane0(self) -> Self {
+        use std::arch::aarch64::*;
+        let q = vdupq_laneq_f64::<0>(self.0);
+        Self(q, q)
+    }
+}
+
+/// ARM64 NEON + FMA 4-wide SoA Trellis kernel for ASDM5EC (M = 4 paths in parallel NEON Q-registers, L = 32).
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn modulate_channel5_ec_neon(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    total_bytes: usize,
+    p: Ciff5Coeffs,
+    dither_type: DitherType,
+    ditherer: &mut DsdChannelDither,
+    w_period: usize,
+    beam: &mut [TrellisPath5; EC_BEAM_WIDTH],
+    ch_out: &mut [u8],
+) {
+    use std::arch::aarch64::*;
+
+    let scale = CIFFR_5_SCALE;
+    let clamp = CIFFR_5_CLAMP;
+    let inv_w = 1.0 / w_period as f64;
+    let mut cur_idx = start_bit / w_period;
+    let mut cur_phi = start_bit - cur_idx * w_period;
+    let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+    for _ in 0..cur_phi {
+        r0 += r1; r1 += r2; r2 += r3;
+    }
+
+    let mut prng = if ditherer.prng1 == 0 { 0x9e37_79b9_7f4a_7c15 } else { ditherer.prng1 };
+    let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
+    let use_no_dither = matches!(dither_type, DitherType::None);
+
+    let mut vs1 = F64x4Neon::from_4(beam[0].s1, beam[1].s1, beam[2].s1, beam[3].s1);
+    let mut vs2 = F64x4Neon::from_4(beam[0].s2, beam[1].s2, beam[2].s2, beam[3].s2);
+    let mut vs3 = F64x4Neon::from_4(beam[0].s3, beam[1].s3, beam[2].s3, beam[3].s3);
+    let mut vs4 = F64x4Neon::from_4(beam[0].s4, beam[1].s4, beam[2].s4, beam[3].s4);
+    let mut vs5 = F64x4Neon::from_4(beam[0].s5, beam[1].s5, beam[2].s5, beam[3].s5);
+    let mut vy = F64x4Neon::from_4(beam[0].y, beam[1].y, beam[2].y, beam[3].y);
+    let mut vcost = F64x4Neon::from_4(
+        beam[0].cost.min(1e20),
+        beam[1].cost.min(1e20),
+        beam[2].cost.min(1e20),
+        beam[3].cost.min(1e20),
+    );
+    let init_bits: [u64; 4] = [beam[0].bits, beam[1].bits, beam[2].bits, beam[3].bits];
+    let mut vbits_lo = vld1q_u64(init_bits.as_ptr());
+    let mut vbits_hi = vld1q_u64(init_bits.as_ptr().add(2));
+
+    let vleak = F64x4Neon::splat(0.999999);
+    let vc1 = F64x4Neon::splat(CIFFR_5_C[0]);
+    let vc2 = F64x4Neon::splat(CIFFR_5_C[1]);
+    let vc3 = F64x4Neon::splat(CIFFR_5_C[2]);
+    let vc4 = F64x4Neon::splat(CIFFR_5_C[3]);
+    let vc5 = F64x4Neon::splat(CIFFR_5_C[4]);
+    let vg1 = F64x4Neon::splat(p.g1);
+    let vg2 = F64x4Neon::splat(p.g2);
+    let va1 = F64x4Neon::splat(p.a[0]);
+    let va2 = F64x4Neon::splat(p.a[1]);
+    let va3 = F64x4Neon::splat(p.a[2]);
+    let va4 = F64x4Neon::splat(p.a[3]);
+    let va5 = F64x4Neon::splat(p.a[4]);
+    let vone = F64x4Neon::splat(1.0);
+    let vzero = F64x4Neon::splat(0.0);
+    let vpen_w = F64x4Neon::splat(2.0);
+    let vthresh = F64x4Neon::splat(1.35);
+    let vprune_cost_q = vdupq_n_f64(1e20);
+    let vclamp_pos = F64x4Neon::splat(clamp);
+    let vclamp_neg = F64x4Neon::splat(-clamp);
+    let anc_bit_mask = vdupq_n_u64(1u64 << (EC_TRACEBACK - 1));
+
+    for byte_idx in 0..total_bytes {
+        let mut byte_val = 0u8;
+        for bit in 0..8 {
+            let u = r0;
+            r0 += r1; r1 += r2; r2 += r3;
+            cur_phi += 1;
+            if cur_phi == w_period {
+                cur_phi = 0;
+                cur_idx += 1;
+                let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+            }
+
+            let dither = if use_fast_gauss {
+                next_reg_gauss(&mut prng)
+            } else if use_no_dither {
+                0.0
+            } else {
+                ditherer.next_dither(dither_type)
+            };
+
+            let vu = F64x4Neon::splat(u);
+            let s1_base = vs1.mul(vleak);
+            let s2_base = F64x4Neon::fnmadd(vg1, vs3, vs2.mul(vleak));
+            let s3_base = vs3.mul(vleak);
+            let s4_base = F64x4Neon::fnmadd(vg2, vs5, vs4.mul(vleak));
+            let s5_base = vs5.mul(vleak);
+
+            let ns1 = F64x4Neon::fmadd(vc1, vu.sub(vy), s1_base);
+            let ns2 = F64x4Neon::fmadd(vc2, ns1, s2_base);
+            let ns3 = F64x4Neon::fmadd(vc3, ns2, s3_base);
+            let ns4 = F64x4Neon::fmadd(vc4, ns3, s4_base);
+            let ns5 = F64x4Neon::fmadd(vc5, ns4, s5_base);
+
+            let sig_a = F64x4Neon::fmadd(va3, ns3, F64x4Neon::fmadd(va1, ns1, F64x4Neon::splat(u + dither)));
+            let sig_b = F64x4Neon::fmadd(va4, ns4, va2.mul(ns2));
+            let sigma = F64x4Neon::fmadd(va5, ns5, sig_a.add(sig_b));
+
+            let ex4 = ns4.abs().sub(vthresh).max(vzero);
+            let ex5 = ns5.abs().sub(vthresh).max(vzero);
+            let ex_sq = F64x4Neon::fmadd(ex4, ex4, ex5.mul(ex5));
+            let base = F64x4Neon::fmadd(vpen_w, ex_sq, vcost);
+
+            let e_pos = sigma.sub(vone);
+            let e_neg = sigma.add(vone);
+            let vc_pos = F64x4Neon::fmadd(e_pos, e_pos, base);
+            let vc_neg = F64x4Neon::fmadd(e_neg, e_neg, base);
+
+            let pos_bits = vc_pos.to_f32_bits();
+            let neg_bits = vc_neg.to_f32_bits();
+
+            let w = select_top4_of_8_fast(pos_bits, neg_bits);
+            let p0 = w[0] & 3;
+            let p1 = w[1] & 3;
+            let p2 = w[2] & 3;
+            let p3 = w[3] & 3;
+
+            let idx_lo = vld1q_u8(NEON_PERM_PAIR[p0 | (p1 << 2)].as_ptr());
+            let idx_hi = vld1q_u8(NEON_PERM_PAIR[p2 | (p3 << 2)].as_ptr());
+
+            vs1 = ns1.permute(idx_lo, idx_hi);
+            vs2 = ns2.permute(idx_lo, idx_hi);
+            vs3 = ns3.permute(idx_lo, idx_hi);
+            vs4 = ns4.permute(idx_lo, idx_hi);
+            vs5 = ns5.permute(idx_lo, idx_hi);
+
+            let b0 = ((w[0] & 4) == 0) as usize;
+            let b1 = ((w[1] & 4) == 0) as usize;
+            let b2 = ((w[2] & 4) == 0) as usize;
+            let b3 = ((w[3] & 4) == 0) as usize;
+            let y_mask = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3);
+            vy = F64x4Neon::load_arr(&Y_MASK_LUT[y_mask]);
+
+            let vcp_perm = vc_pos.permute(idx_lo, idx_hi);
+            let vcn_perm = vc_neg.permute(idx_lo, idx_hi);
+            let neg_mask_lo = vcltzq_f64(vy.0);
+            let neg_mask_hi = vcltzq_f64(vy.1);
+            let cost_sel_lo = vbslq_f64(neg_mask_lo, vcn_perm.0, vcp_perm.0);
+            let cost_sel_hi = vbslq_f64(neg_mask_hi, vcn_perm.1, vcp_perm.1);
+
+            let bits_tbl = uint8x16x2_t(vreinterpretq_u8_u64(vbits_lo), vreinterpretq_u8_u64(vbits_hi));
+            let bp_lo = vreinterpretq_u64_u8(vqtbl2q_u8(bits_tbl, idx_lo));
+            let bp_hi = vreinterpretq_u64_u8(vqtbl2q_u8(bits_tbl, idx_hi));
+            let new_bits_ptr = Y_BIT_LUT[y_mask].as_ptr() as *const u64;
+            let nb_lo = vld1q_u64(new_bits_ptr);
+            let nb_hi = vld1q_u64(new_bits_ptr.add(2));
+            vbits_lo = vorrq_u64(vaddq_u64(bp_lo, bp_lo), nb_lo);
+            vbits_hi = vorrq_u64(vaddq_u64(bp_hi, bp_hi), nb_hi);
+
+            let anc_lo = vandq_u64(vbits_lo, anc_bit_mask);
+            let anc_hi = vandq_u64(vbits_hi, anc_bit_mask);
+            let out_bit = (vgetq_lane_u64::<0>(anc_lo) != 0) as u8;
+            byte_val |= out_bit << bit;
+
+            let anc0 = vdupq_laneq_u64::<0>(anc_lo);
+            let keep_lo = vceqq_u64(anc_lo, anc0);
+            let keep_hi = vceqq_u64(anc_hi, anc0);
+            vcost = F64x4Neon(
+                vbslq_f64(keep_lo, cost_sel_lo, vprune_cost_q),
+                vbslq_f64(keep_hi, cost_sel_hi, vprune_cost_q),
+            );
+        }
+
+        let base_c = vcost.broadcast_lane0();
+        vcost = vcost.sub(base_c).max(vzero);
+
+        let abs1 = vs1.abs();
+        let abs5 = vs5.abs();
+        let ov_lo = vorrq_u64(vcgtq_f64(abs1.0, vclamp_pos.0), vcgtq_f64(abs5.0, vclamp_pos.0));
+        let ov_hi = vorrq_u64(vcgtq_f64(abs1.1, vclamp_pos.1), vcgtq_f64(abs5.1, vclamp_pos.1));
+        let ov_any = vorrq_u64(ov_lo, ov_hi);
+        if (vgetq_lane_u64::<0>(ov_any) | vgetq_lane_u64::<1>(ov_any)) != 0 {
+            vs1 = vs1.max(vclamp_neg).min(vclamp_pos);
+            vs2 = vs2.max(vclamp_neg).min(vclamp_pos);
+            vs3 = vs3.max(vclamp_neg).min(vclamp_pos);
+            vs4 = vs4.max(vclamp_neg).min(vclamp_pos);
+            vs5 = vs5.max(vclamp_neg).min(vclamp_pos);
+        }
+        ch_out[byte_idx] = byte_val;
+    }
+
+    if use_fast_gauss {
+        ditherer.prng1 = prng;
+    }
+
+    let mut a1 = [0.0f64; 4]; let mut a2 = [0.0f64; 4]; let mut a3 = [0.0f64; 4];
+    let mut a4 = [0.0f64; 4]; let mut a5 = [0.0f64; 4];
+    let mut ay = [0.0f64; 4]; let mut ac = [0.0f64; 4]; let mut ab = [0u64; 4];
+    vs1.store_arr(&mut a1);
+    vs2.store_arr(&mut a2);
+    vs3.store_arr(&mut a3);
+    vs4.store_arr(&mut a4);
+    vs5.store_arr(&mut a5);
+    vy.store_arr(&mut ay);
+    vcost.store_arr(&mut ac);
+    vst1q_u64(ab.as_mut_ptr(), vbits_lo);
+    vst1q_u64(ab.as_mut_ptr().add(2), vbits_hi);
+    for k in 0..4 {
+        beam[k] = TrellisPath5 {
+            s1: a1[k], s2: a2[k], s3: a3[k], s4: a4[k], s5: a5[k],
+            y: ay[k],
+            cost: if ac[k] >= 1e19 { 1e30 } else { ac[k] },
+            bits: ab[k],
+        };
+    }
+}
+
+/// ARM64 NEON + FMA 4-wide SoA Trellis kernel for ASDM7EC (M = 4 paths in parallel NEON Q-registers, L = 32).
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn modulate_channel7_ec_neon(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    total_bytes: usize,
+    p: Ciff7Coeffs,
+    dither_type: DitherType,
+    ditherer: &mut DsdChannelDither,
+    w_period: usize,
+    beam: &mut [TrellisPath7; EC_BEAM_WIDTH],
+    ch_out: &mut [u8],
+) {
+    use std::arch::aarch64::*;
+
+    let scale = CIFFR_7_SCALE;
+    let clamp = CIFFR_7_CLAMP;
+    let inv_w = 1.0 / w_period as f64;
+    let mut cur_idx = start_bit / w_period;
+    let mut cur_phi = start_bit - cur_idx * w_period;
+    let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+    for _ in 0..cur_phi {
+        r0 += r1; r1 += r2; r2 += r3;
+    }
+
+    let mut prng = if ditherer.prng1 == 0 { 0x9e37_79b9_7f4a_7c15 } else { ditherer.prng1 };
+    let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
+    let use_no_dither = matches!(dither_type, DitherType::None);
+
+    let mut vs1 = F64x4Neon::from_4(beam[0].s1, beam[1].s1, beam[2].s1, beam[3].s1);
+    let mut vs2 = F64x4Neon::from_4(beam[0].s2, beam[1].s2, beam[2].s2, beam[3].s2);
+    let mut vs3 = F64x4Neon::from_4(beam[0].s3, beam[1].s3, beam[2].s3, beam[3].s3);
+    let mut vs4 = F64x4Neon::from_4(beam[0].s4, beam[1].s4, beam[2].s4, beam[3].s4);
+    let mut vs5 = F64x4Neon::from_4(beam[0].s5, beam[1].s5, beam[2].s5, beam[3].s5);
+    let mut vs6 = F64x4Neon::from_4(beam[0].s6, beam[1].s6, beam[2].s6, beam[3].s6);
+    let mut vs7 = F64x4Neon::from_4(beam[0].s7, beam[1].s7, beam[2].s7, beam[3].s7);
+    let mut vy = F64x4Neon::from_4(beam[0].y, beam[1].y, beam[2].y, beam[3].y);
+    let mut vcost = F64x4Neon::from_4(
+        beam[0].cost.min(1e20),
+        beam[1].cost.min(1e20),
+        beam[2].cost.min(1e20),
+        beam[3].cost.min(1e20),
+    );
+    let init_bits: [u64; 4] = [beam[0].bits, beam[1].bits, beam[2].bits, beam[3].bits];
+    let mut vbits_lo = vld1q_u64(init_bits.as_ptr());
+    let mut vbits_hi = vld1q_u64(init_bits.as_ptr().add(2));
+
+    let vleak = F64x4Neon::splat(0.999999);
+    let vc1 = F64x4Neon::splat(CIFFR_7_C[0]);
+    let vc2 = F64x4Neon::splat(CIFFR_7_C[1]);
+    let vc3 = F64x4Neon::splat(CIFFR_7_C[2]);
+    let vc4 = F64x4Neon::splat(CIFFR_7_C[3]);
+    let vc5 = F64x4Neon::splat(CIFFR_7_C[4]);
+    let vc6 = F64x4Neon::splat(CIFFR_7_C[5]);
+    let vc7 = F64x4Neon::splat(CIFFR_7_C[6]);
+    let vg1 = F64x4Neon::splat(p.g1);
+    let vg2 = F64x4Neon::splat(p.g2);
+    let vg3 = F64x4Neon::splat(p.g3);
+    let va1 = F64x4Neon::splat(p.a[0]);
+    let va2 = F64x4Neon::splat(p.a[1]);
+    let va3 = F64x4Neon::splat(p.a[2]);
+    let va4 = F64x4Neon::splat(p.a[3]);
+    let va5 = F64x4Neon::splat(p.a[4]);
+    let va6 = F64x4Neon::splat(p.a[5]);
+    let va7 = F64x4Neon::splat(p.a[6]);
+    let vone = F64x4Neon::splat(1.0);
+    let vzero = F64x4Neon::splat(0.0);
+    let vpen_w = F64x4Neon::splat(2.0);
+    let vthresh = F64x4Neon::splat(1.35);
+    let vprune_cost_q = vdupq_n_f64(1e20);
+    let vclamp_pos = F64x4Neon::splat(clamp);
+    let vclamp_neg = F64x4Neon::splat(-clamp);
+    let anc_bit_mask = vdupq_n_u64(1u64 << (EC_TRACEBACK - 1));
+
+    for byte_idx in 0..total_bytes {
+        let mut byte_val = 0u8;
+        for bit in 0..8 {
+            let u = r0;
+            r0 += r1; r1 += r2; r2 += r3;
+            cur_phi += 1;
+            if cur_phi == w_period {
+                cur_phi = 0;
+                cur_idx += 1;
+                let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+            }
+
+            let dither = if use_fast_gauss {
+                next_reg_gauss(&mut prng)
+            } else if use_no_dither {
+                0.0
+            } else {
+                ditherer.next_dither(dither_type)
+            };
+
+            let vu = F64x4Neon::splat(u);
+            let s1_base = vs1.mul(vleak);
+            let s2_base = F64x4Neon::fnmadd(vg1, vs3, vs2.mul(vleak));
+            let s3_base = vs3.mul(vleak);
+            let s4_base = F64x4Neon::fnmadd(vg2, vs5, vs4.mul(vleak));
+            let s5_base = vs5.mul(vleak);
+            let s6_base = F64x4Neon::fnmadd(vg3, vs7, vs6.mul(vleak));
+            let s7_base = vs7.mul(vleak);
+
+            let ns1 = F64x4Neon::fmadd(vc1, vu.sub(vy), s1_base);
+            let ns2 = F64x4Neon::fmadd(vc2, ns1, s2_base);
+            let ns3 = F64x4Neon::fmadd(vc3, ns2, s3_base);
+            let ns4 = F64x4Neon::fmadd(vc4, ns3, s4_base);
+            let ns5 = F64x4Neon::fmadd(vc5, ns4, s5_base);
+            let ns6 = F64x4Neon::fmadd(vc6, ns5, s6_base);
+            let ns7 = F64x4Neon::fmadd(vc7, ns6, s7_base);
+
+            let sig_a = F64x4Neon::fmadd(
+                va5,
+                ns5,
+                F64x4Neon::fmadd(va3, ns3, F64x4Neon::fmadd(va1, ns1, F64x4Neon::splat(u + dither))),
+            );
+            let sig_b = F64x4Neon::fmadd(va6, ns6, F64x4Neon::fmadd(va4, ns4, va2.mul(ns2)));
+            let sigma = F64x4Neon::fmadd(va7, ns7, sig_a.add(sig_b));
+
+            let ex5 = ns5.abs().sub(vthresh).max(vzero);
+            let ex6 = ns6.abs().sub(vthresh).max(vzero);
+            let ex7 = ns7.abs().sub(vthresh).max(vzero);
+            let ex_sq = F64x4Neon::fmadd(ex5, ex5, F64x4Neon::fmadd(ex6, ex6, ex7.mul(ex7)));
+            let base = F64x4Neon::fmadd(vpen_w, ex_sq, vcost);
+
+            let e_pos = sigma.sub(vone);
+            let e_neg = sigma.add(vone);
+            let vc_pos = F64x4Neon::fmadd(e_pos, e_pos, base);
+            let vc_neg = F64x4Neon::fmadd(e_neg, e_neg, base);
+
+            let pos_bits = vc_pos.to_f32_bits();
+            let neg_bits = vc_neg.to_f32_bits();
+
+            let w = select_top4_of_8_fast(pos_bits, neg_bits);
+            let p0 = w[0] & 3;
+            let p1 = w[1] & 3;
+            let p2 = w[2] & 3;
+            let p3 = w[3] & 3;
+
+            let idx_lo = vld1q_u8(NEON_PERM_PAIR[p0 | (p1 << 2)].as_ptr());
+            let idx_hi = vld1q_u8(NEON_PERM_PAIR[p2 | (p3 << 2)].as_ptr());
+
+            vs1 = ns1.permute(idx_lo, idx_hi);
+            vs2 = ns2.permute(idx_lo, idx_hi);
+            vs3 = ns3.permute(idx_lo, idx_hi);
+            vs4 = ns4.permute(idx_lo, idx_hi);
+            vs5 = ns5.permute(idx_lo, idx_hi);
+            vs6 = ns6.permute(idx_lo, idx_hi);
+            vs7 = ns7.permute(idx_lo, idx_hi);
+
+            let b0 = ((w[0] & 4) == 0) as usize;
+            let b1 = ((w[1] & 4) == 0) as usize;
+            let b2 = ((w[2] & 4) == 0) as usize;
+            let b3 = ((w[3] & 4) == 0) as usize;
+            let y_mask = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3);
+            vy = F64x4Neon::load_arr(&Y_MASK_LUT[y_mask]);
+
+            let vcp_perm = vc_pos.permute(idx_lo, idx_hi);
+            let vcn_perm = vc_neg.permute(idx_lo, idx_hi);
+            let neg_mask_lo = vcltzq_f64(vy.0);
+            let neg_mask_hi = vcltzq_f64(vy.1);
+            let cost_sel_lo = vbslq_f64(neg_mask_lo, vcn_perm.0, vcp_perm.0);
+            let cost_sel_hi = vbslq_f64(neg_mask_hi, vcn_perm.1, vcp_perm.1);
+
+            let bits_tbl = uint8x16x2_t(vreinterpretq_u8_u64(vbits_lo), vreinterpretq_u8_u64(vbits_hi));
+            let bp_lo = vreinterpretq_u64_u8(vqtbl2q_u8(bits_tbl, idx_lo));
+            let bp_hi = vreinterpretq_u64_u8(vqtbl2q_u8(bits_tbl, idx_hi));
+            let new_bits_ptr = Y_BIT_LUT[y_mask].as_ptr() as *const u64;
+            let nb_lo = vld1q_u64(new_bits_ptr);
+            let nb_hi = vld1q_u64(new_bits_ptr.add(2));
+            vbits_lo = vorrq_u64(vaddq_u64(bp_lo, bp_lo), nb_lo);
+            vbits_hi = vorrq_u64(vaddq_u64(bp_hi, bp_hi), nb_hi);
+
+            let anc_lo = vandq_u64(vbits_lo, anc_bit_mask);
+            let anc_hi = vandq_u64(vbits_hi, anc_bit_mask);
+            let out_bit = (vgetq_lane_u64::<0>(anc_lo) != 0) as u8;
+            byte_val |= out_bit << bit;
+
+            let anc0 = vdupq_laneq_u64::<0>(anc_lo);
+            let keep_lo = vceqq_u64(anc_lo, anc0);
+            let keep_hi = vceqq_u64(anc_hi, anc0);
+            vcost = F64x4Neon(
+                vbslq_f64(keep_lo, cost_sel_lo, vprune_cost_q),
+                vbslq_f64(keep_hi, cost_sel_hi, vprune_cost_q),
+            );
+        }
+
+        let base_c = vcost.broadcast_lane0();
+        vcost = vcost.sub(base_c).max(vzero);
+
+        let abs1 = vs1.abs();
+        let abs7 = vs7.abs();
+        let ov_lo = vorrq_u64(vcgtq_f64(abs1.0, vclamp_pos.0), vcgtq_f64(abs7.0, vclamp_pos.0));
+        let ov_hi = vorrq_u64(vcgtq_f64(abs1.1, vclamp_pos.1), vcgtq_f64(abs7.1, vclamp_pos.1));
+        let ov_any = vorrq_u64(ov_lo, ov_hi);
+        if (vgetq_lane_u64::<0>(ov_any) | vgetq_lane_u64::<1>(ov_any)) != 0 {
+            vs1 = vs1.max(vclamp_neg).min(vclamp_pos);
+            vs2 = vs2.max(vclamp_neg).min(vclamp_pos);
+            vs3 = vs3.max(vclamp_neg).min(vclamp_pos);
+            vs4 = vs4.max(vclamp_neg).min(vclamp_pos);
+            vs5 = vs5.max(vclamp_neg).min(vclamp_pos);
+            vs6 = vs6.max(vclamp_neg).min(vclamp_pos);
+            vs7 = vs7.max(vclamp_neg).min(vclamp_pos);
+        }
+        ch_out[byte_idx] = byte_val;
+    }
+
+    if use_fast_gauss {
+        ditherer.prng1 = prng;
+    }
+
+    let mut a1 = [0.0f64; 4]; let mut a2 = [0.0f64; 4]; let mut a3 = [0.0f64; 4];
+    let mut a4 = [0.0f64; 4]; let mut a5 = [0.0f64; 4]; let mut a6 = [0.0f64; 4];
+    let mut a7 = [0.0f64; 4]; let mut ay = [0.0f64; 4]; let mut ac = [0.0f64; 4]; let mut ab = [0u64; 4];
+    vs1.store_arr(&mut a1);
+    vs2.store_arr(&mut a2);
+    vs3.store_arr(&mut a3);
+    vs4.store_arr(&mut a4);
+    vs5.store_arr(&mut a5);
+    vs6.store_arr(&mut a6);
+    vs7.store_arr(&mut a7);
+    vy.store_arr(&mut ay);
+    vcost.store_arr(&mut ac);
+    vst1q_u64(ab.as_mut_ptr(), vbits_lo);
+    vst1q_u64(ab.as_mut_ptr().add(2), vbits_hi);
     for k in 0..4 {
         beam[k] = TrellisPath7 {
             s1: a1[k], s2: a2[k], s3: a3[k], s4: a4[k],

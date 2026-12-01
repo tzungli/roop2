@@ -164,6 +164,7 @@ impl AirPlayManager {
         album: &str,
         peq_json: Option<&str>,
         conv_json: Option<&str>,
+        gain_db: Option<f64>,
         on_progress: Arc<dyn Fn(f64, f64, &str) + Send + Sync>,
         on_ended: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<()> {
@@ -179,6 +180,19 @@ impl AirPlayManager {
         let (src_rate, mut left, mut right) = read_pcm_samples(file_path, 0.0, 3600.0)?;
         if left.is_empty() {
             bail!("No audio samples decoded from {}", file_path);
+        }
+
+        // 1b. Apply ReplayGain / Preamp in 64-bit floating point before downstream DSP
+        if let Some(db) = gain_db {
+            if db.is_finite() && db.abs() >= 1e-4 {
+                let lin = 10.0f64.powf(db.clamp(-60.0, 60.0) / 20.0);
+                for s in left.iter_mut() {
+                    *s *= lin;
+                }
+                for s in right.iter_mut() {
+                    *s *= lin;
+                }
+            }
         }
 
         // 2. Apply PEQ if active

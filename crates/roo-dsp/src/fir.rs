@@ -250,7 +250,46 @@ unsafe fn dot_product_avx2_fma(x: &[f64], g: &[f64]) -> f64 {
     acc
 }
 
-/// Vectorized 64-bit dot product with compile-time AVX2 + FMA inlining (or runtime fallback).
+/// ARM64 NEON + FMA 64-bit dot product (4 independent `float64x2_t` accumulators = 8 f64/iter,
+/// saturating all 4 of Apple Silicon's 128-bit NEON FMA pipelines).
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn dot_product_neon_fma(x: &[f64], g: &[f64]) -> f64 {
+    use std::arch::aarch64::*;
+    let n = x.len().min(g.len());
+    let px = x.as_ptr();
+    let pg = g.as_ptr();
+
+    let mut v0 = vdupq_n_f64(0.0);
+    let mut v1 = vdupq_n_f64(0.0);
+    let mut v2 = vdupq_n_f64(0.0);
+    let mut v3 = vdupq_n_f64(0.0);
+
+    let mut i = 0usize;
+    let n8 = n & !7;
+    while i < n8 {
+        v0 = vfmaq_f64(v0, vld1q_f64(px.add(i)), vld1q_f64(pg.add(i)));
+        v1 = vfmaq_f64(v1, vld1q_f64(px.add(i + 2)), vld1q_f64(pg.add(i + 2)));
+        v2 = vfmaq_f64(v2, vld1q_f64(px.add(i + 4)), vld1q_f64(pg.add(i + 4)));
+        v3 = vfmaq_f64(v3, vld1q_f64(px.add(i + 6)), vld1q_f64(pg.add(i + 6)));
+        i += 8;
+    }
+    let n2 = n & !1;
+    while i < n2 {
+        v0 = vfmaq_f64(v0, vld1q_f64(px.add(i)), vld1q_f64(pg.add(i)));
+        i += 2;
+    }
+
+    let sum01 = vaddq_f64(v0, v1);
+    let sum23 = vaddq_f64(v2, v3);
+    let mut acc = vaddvq_f64(vaddq_f64(sum01, sum23));
+    if i < n {
+        acc += *px.add(i) * *pg.add(i);
+    }
+    acc
+}
+
+/// Vectorized 64-bit dot product with compile-time AVX2+FMA (x86_64) or NEON+FMA (aarch64).
 #[inline(always)]
 pub fn polyphase_dot_product(x: &[f64], g: &[f64]) -> f64 {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
@@ -263,7 +302,14 @@ pub fn polyphase_dot_product(x: &[f64], g: &[f64]) -> f64 {
             return unsafe { dot_product_avx2_fma(x, g) };
         }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma")))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        return unsafe { dot_product_neon_fma(x, g) };
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"),
+        target_arch = "aarch64"
+    )))]
     {
         let t = x.len().min(g.len());
         let mut s0 = 0.0f64;

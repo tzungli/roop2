@@ -1,15 +1,160 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use roo_dsp::{AlbumLoudnessAccumulator, Bs1770Analyzer, ReplayGainAnalysis};
 use roo_library::{
     canonical_album_key_for_track, extract_artist_credits_from_track,
-    extract_credits_from_audio_file, parse_credit_inputs, scan_directory_with_credits,
+    extract_credits_from_audio_file, parse_credit_inputs, scan_directory_with_credits_cancelable,
     test_samba_share, AlbumStatusInput, CreditRecord, LibraryDatabase, TrackRecord,
 };
+use crate::commands::tidal::{TidalBgApiError, TidalReplayGainMeta, TidalState};
+
+struct ReplayGainWorkerLifecycle {
+    running: bool,
+    rescan_pending: bool,
+}
+
+pub struct ReplayGainScanControl {
+    pub enabled: AtomicBool,
+    pub scanning: AtomicBool,
+    pub playback_paused: AtomicBool,
+    pub paused_waiting: AtomicBool,
+    pub generation: AtomicU64,
+    pub processed: AtomicUsize,
+    pub total: AtomicUsize,
+    cancel_flag: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+    pause_lock: std::sync::Mutex<()>,
+    pause_cvar: std::sync::Condvar,
+    state_notify: tokio::sync::Notify,
+    lifecycle: std::sync::Mutex<ReplayGainWorkerLifecycle>,
+    worker_mutex: tokio::sync::Mutex<()>,
+}
+
+impl ReplayGainScanControl {
+    pub fn new(initial_enabled: bool) -> Arc<Self> {
+        Arc::new(Self {
+            enabled: AtomicBool::new(initial_enabled),
+            scanning: AtomicBool::new(false),
+            playback_paused: AtomicBool::new(false),
+            paused_waiting: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            processed: AtomicUsize::new(0),
+            total: AtomicUsize::new(0),
+            cancel_flag: std::sync::Mutex::new(None),
+            pause_lock: std::sync::Mutex::new(()),
+            pause_cvar: std::sync::Condvar::new(),
+            state_notify: tokio::sync::Notify::new(),
+            lifecycle: std::sync::Mutex::new(ReplayGainWorkerLifecycle {
+                running: false,
+                rescan_pending: false,
+            }),
+            worker_mutex: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    pub fn cancel_current(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = self.cancel_flag.lock() {
+            if let Some(flag) = guard.take() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        if let Ok(mut lc) = self.lifecycle.lock() {
+            lc.rescan_pending = false;
+        }
+        self.scanning.store(false, Ordering::SeqCst);
+        self.paused_waiting.store(false, Ordering::SeqCst);
+        let _pguard = self.pause_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.pause_cvar.notify_all();
+        self.state_notify.notify_waiters();
+    }
+
+    /// Update whether music playback is currently active; pauses or resumes analysis immediately.
+    pub fn set_playback_paused(&self, paused: bool) -> bool {
+        let _pguard = self.pause_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = self.playback_paused.swap(paused, Ordering::SeqCst);
+        if paused {
+            self.scanning.store(false, Ordering::SeqCst);
+        }
+        self.pause_cvar.notify_all();
+        self.state_notify.notify_waiters();
+        prev
+    }
+
+    pub fn status_json(&self, current_track: Option<&str>) -> serde_json::Value {
+        let enabled = self.enabled.load(Ordering::SeqCst);
+        let playback_paused = self.playback_paused.load(Ordering::SeqCst);
+        let processed = self.processed.load(Ordering::SeqCst);
+        let total = self.total.load(Ordering::SeqCst);
+        let running = self
+            .lifecycle
+            .lock()
+            .map(|lc| lc.running)
+            .unwrap_or(false);
+        let paused_by_playback = enabled
+            && playback_paused
+            && (self.paused_waiting.load(Ordering::SeqCst) || (running && total > processed));
+        let scanning = enabled && !playback_paused && self.scanning.load(Ordering::SeqCst);
+        serde_json::json!({
+            "enabled": enabled,
+            "scanning": scanning,
+            "pausedByPlayback": paused_by_playback,
+            "processed": processed,
+            "total": total,
+            "currentTrack": if scanning { current_track } else { None },
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct FolderScanControl {
+    cancel_flag: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl FolderScanControl {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Starts a new scan token, canceling any previously active scan token first.
+    pub fn begin_scan(&self) -> Arc<AtomicBool> {
+        let token = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.cancel_flag.lock() {
+            if let Some(prev) = guard.replace(token.clone()) {
+                prev.store(true, Ordering::SeqCst);
+            }
+        }
+        token
+    }
+
+    /// Clears the stored scan token only if it matches `token`.
+    pub fn finish_scan(&self, token: &Arc<AtomicBool>) {
+        if let Ok(mut guard) = self.cancel_flag.lock() {
+            if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, token)) {
+                *guard = None;
+            }
+        }
+    }
+
+    /// Signals cancellation for the currently running folder scan (if any).
+    pub fn cancel_current(&self) -> bool {
+        if let Ok(guard) = self.cancel_flag.lock() {
+            if let Some(flag) = guard.as_ref() {
+                flag.store(true, Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
+    }
+}
 
 pub struct LibraryState {
     pub db: Arc<LibraryDatabase>,
     pub covers_dir: PathBuf,
+    pub rg_scan: Arc<ReplayGainScanControl>,
+    pub credits_scan_generation: Arc<AtomicU64>,
+    pub folder_scan: Arc<FolderScanControl>,
 }
 
 #[tauri::command]
@@ -433,23 +578,59 @@ pub async fn samba_discover_servers() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
+pub async fn library_cancel_scan(
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
+    let canceled = state.folder_scan.cancel_current();
+    Ok(serde_json::json!({
+        "ok": true,
+        "canceled": canceled
+    }))
+}
+
+#[tauri::command]
 pub async fn library_scan_folder(
     app: AppHandle,
     state: State<'_, LibraryState>,
     folder_path: String,
 ) -> Result<serde_json::Value, String> {
-    let p = Path::new(&folder_path);
     let covers = state.covers_dir.clone();
     let app_clone = app.clone();
+    let scan_path = folder_path.clone();
+    let cancel_token = state.folder_scan.begin_scan();
+    let cancel_for_worker = cancel_token.clone();
+    let folder_scan_ctrl = state.folder_scan.clone();
 
-    let (scanned_tracks, scanned_credits) = scan_directory_with_credits(p, &covers, move |prog| {
-        let _ = app_clone.emit("library:scanProgress", serde_json::json!({
-            "current": prog.current,
-            "total": prog.total,
-            "file": prog.file,
-            "currentFile": prog.file
+    let scan_result = tokio::task::spawn_blocking(move || {
+        let p = Path::new(&scan_path);
+        scan_directory_with_credits_cancelable(p, &covers, &cancel_for_worker, move |prog| {
+            let _ = app_clone.emit("library:scanProgress", serde_json::json!({
+                "current": prog.current,
+                "total": prog.total,
+                "file": prog.file,
+                "currentFile": prog.file
+            }));
+        })
+    })
+    .await;
+
+    folder_scan_ctrl.finish_scan(&cancel_token);
+
+    let outcome = scan_result
+        .map_err(|e| format!("scan task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+
+    if outcome.canceled || cancel_token.load(Ordering::SeqCst) {
+        return Ok(serde_json::json!({
+            "ok": false,
+            "canceled": true,
+            "folderPath": folder_path,
+            "scannedCount": outcome.tracks.len()
         }));
-    }).map_err(|e| e.to_string())?;
+    }
+
+    let scanned_tracks = outcome.tracks;
+    let scanned_credits = outcome.credits;
 
     let _ = state.db.bulk_upsert_tracks(&scanned_tracks);
     if !scanned_tracks.is_empty() {
@@ -491,8 +672,50 @@ pub async fn library_scan_folder(
     }))
 }
 
+fn spawn_legacy_rg_source_backfill_once(app: AppHandle, db: Arc<LibraryDatabase>) {
+    static BACKFILL_STARTED: AtomicBool = AtomicBool::new(false);
+    if BACKFILL_STARTED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    tokio::spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || {
+            let Ok(pending) = db.get_local_tracks_missing_rg_source() else {
+                return;
+            };
+            if pending.is_empty() {
+                return;
+            }
+            let mut db_updates: Vec<(String, String)> = Vec::with_capacity(pending.len());
+            let mut ui_updates: Vec<serde_json::Value> = Vec::with_capacity(pending.len());
+            for (id, path) in pending {
+                if let Some(has_tag) = roo_library::file_has_replaygain_tag(Path::new(&path)) {
+                    let src = if has_tag { "tag" } else { "scan" }.to_string();
+                    db_updates.push((id.clone(), src.clone()));
+                    ui_updates.push(serde_json::json!({
+                        "id": id,
+                        "rgSource": src,
+                    }));
+                }
+            }
+            if !db_updates.is_empty() && db.update_tracks_rg_source(&db_updates).is_ok() {
+                let _ = app.emit(
+                    "library:replaygainUpdated",
+                    serde_json::json!({ "updates": ui_updates }),
+                );
+            }
+        })
+        .await;
+    });
+}
+
 #[tauri::command]
-pub async fn library_load_saved(state: State<'_, LibraryState>) -> Result<serde_json::Value, String> {
+pub async fn library_load_saved(
+    app: AppHandle,
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
     let mut tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
     for t in &mut tracks {
         t.genre = roo_library::genre::canonicalize_genre(
@@ -506,6 +729,7 @@ pub async fn library_load_saved(state: State<'_, LibraryState>) -> Result<serde_
         )
         .to_string();
     }
+    spawn_legacy_rg_source_backfill_once(app, state.db.clone());
     let folders = state.db.get_folders().map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
         "tracks": tracks,
@@ -518,13 +742,48 @@ pub async fn library_save_tracks(
     state: State<'_, LibraryState>,
     tracks: Vec<serde_json::Value>,
 ) -> Result<usize, String> {
-    let parsed: Vec<TrackRecord> = tracks
-        .iter()
-        .map(TrackRecord::from_json_value)
-        .collect();
-    let count = parsed.len();
-    state.db.sync_library_tracks(&parsed).map_err(|e| e.to_string())?;
-    Ok(count)
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let parsed: Vec<TrackRecord> = tracks
+            .iter()
+            .map(TrackRecord::from_json_value)
+            .collect();
+        let count = parsed.len();
+        db.sync_library_tracks(&parsed).map_err(|e| e.to_string())?;
+        Ok(count)
+    })
+    .await
+    .map_err(|e| format!("save tracks join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_add_tracks(
+    state: State<'_, LibraryState>,
+    tracks: Vec<serde_json::Value>,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let parsed: Vec<TrackRecord> = tracks
+            .iter()
+            .map(TrackRecord::from_json_value)
+            .collect();
+        db.bulk_upsert_tracks(&parsed).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("add tracks join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_remove_tidal_album(
+    state: State<'_, LibraryState>,
+    tidal_album_id: String,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.remove_tidal_album(&tidal_album_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("remove tidal album join error: {}", e))?
 }
 
 #[tauri::command]
@@ -910,46 +1169,178 @@ fn split_translate_chunks(text: &str, max_chars: usize) -> Vec<String> {
     chunks
 }
 
-async fn translate_chunk_zh_tw(client: &reqwest::Client, chunk: &str) -> Result<String, String> {
+static GOOGLE_TRANSLATE_429_UNTIL_SECS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn detect_mymemory_source_lang(text: &str) -> &'static str {
+    let mut has_kana = false;
+    let mut has_hangul = false;
+    for ch in text.chars() {
+        let cp = ch as u32;
+        if (0x3040..=0x30FF).contains(&cp) {
+            has_kana = true;
+            break;
+        }
+        if (0xAC00..=0xD7AF).contains(&cp) || (0x1100..=0x11FF).contains(&cp) {
+            has_hangul = true;
+        }
+    }
+    if has_kana {
+        "ja"
+    } else if has_hangul {
+        "ko"
+    } else {
+        "autodetect"
+    }
+}
+
+async fn translate_chunk_mymemory_single(
+    client: &reqwest::Client,
+    chunk: &str,
+    source_lang: &str,
+) -> Result<String, String> {
     let trimmed = chunk.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
     }
+    let langpair = format!("{}|zh-TW", source_lang);
     let resp = client
-        .post("https://translate.googleapis.com/translate_a/single")
-        .query(&[
-            ("client", "gtx"),
-            ("sl", "auto"),
-            ("tl", "zh-TW"),
-            ("dt", "t"),
-        ])
-        .form(&[("q", trimmed)])
+        .get("https://api.mymemory.translated.net/get")
+        .query(&[("q", trimmed), ("langpair", langpair.as_str())])
         .send()
         .await
-        .map_err(|e| format!("translate request failed: {}", e))?;
+        .map_err(|e| format!("mymemory request failed: {}", e))?;
 
     if !resp.status().is_success() {
-        return Err(format!("translate HTTP {}", resp.status()));
+        return Err(format!("mymemory HTTP {}", resp.status()));
     }
 
     let data: serde_json::Value = resp
         .json()
         .await
-        .map_err(|e| format!("translate JSON parse failed: {}", e))?;
+        .map_err(|e| format!("mymemory JSON parse failed: {}", e))?;
 
-    if let Some(sentences) = data.get(0).and_then(|v| v.as_array()) {
-        let mut out = String::new();
-        for seg in sentences {
-            if let Some(s) = seg.get(0).and_then(|v| v.as_str()) {
-                out.push_str(s);
-            }
+    if data.get("quotaFinished").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err("mymemory quota finished".to_string());
+    }
+    if let Some(status) = data.get("responseStatus").and_then(|v| v.as_i64()) {
+        if status != 200 {
+            return Err(format!("mymemory status {}", status));
         }
-        let res = out.trim().to_string();
-        if !res.is_empty() {
+    }
+    if let Some(translated) = data
+        .get("responseData")
+        .and_then(|v| v.get("translatedText"))
+        .and_then(|v| v.as_str())
+    {
+        let res = translated.trim().to_string();
+        if !res.is_empty() && !res.to_uppercase().starts_with("MYMEMORY WARNING") {
             return Ok(res);
         }
     }
-    Ok(trimmed.to_string())
+    Err("mymemory empty translation".to_string())
+}
+
+async fn translate_chunk_mymemory_zh_tw(
+    client: &reqwest::Client,
+    chunk: &str,
+) -> Result<String, String> {
+    let source_lang = detect_mymemory_source_lang(chunk);
+    // MyMemory GET query limit is ~500 bytes; split along newline boundaries into <= 320-char batches
+    if chunk.len() <= 380 {
+        return translate_chunk_mymemory_single(client, chunk, source_lang).await;
+    }
+
+    let lines: Vec<&str> = chunk.split('\n').collect();
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len());
+    let mut batch: Vec<&str> = Vec::new();
+    let mut batch_bytes: usize = 0;
+
+    for line in lines {
+        let line_bytes = line.len() + 1;
+        if !batch.is_empty() && batch_bytes + line_bytes > 380 {
+            let joined = batch.join("\n");
+            let translated = translate_chunk_mymemory_single(client, &joined, source_lang).await?;
+            out_lines.push(translated);
+            batch.clear();
+            batch_bytes = 0;
+        }
+        batch.push(line);
+        batch_bytes += line_bytes;
+    }
+    if !batch.is_empty() {
+        let joined = batch.join("\n");
+        let translated = translate_chunk_mymemory_single(client, &joined, source_lang).await?;
+        out_lines.push(translated);
+    }
+
+    Ok(out_lines.join("\n"))
+}
+
+async fn translate_chunk_zh_tw(client: &reqwest::Client, chunk: &str) -> Result<String, String> {
+    let trimmed = chunk.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let google_cooldown_until =
+        GOOGLE_TRANSLATE_429_UNTIL_SECS.load(std::sync::atomic::Ordering::Relaxed);
+
+    if now_secs >= google_cooldown_until {
+        let google_res = client
+            .post("https://translate.googleapis.com/translate_a/single")
+            .query(&[
+                ("client", "gtx"),
+                ("sl", "auto"),
+                ("tl", "zh-TW"),
+                ("dt", "t"),
+            ])
+            .form(&[("q", trimmed)])
+            .send()
+            .await;
+
+        match google_res {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(data) = resp.json::<serde_json::Value>().await {
+                    if let Some(sentences) = data.get(0).and_then(|v| v.as_array()) {
+                        let mut out = String::new();
+                        for seg in sentences {
+                            if let Some(s) = seg.get(0).and_then(|v| v.as_str()) {
+                                out.push_str(s);
+                            }
+                        }
+                        let res = out.trim().to_string();
+                        if !res.is_empty() {
+                            return Ok(res);
+                        }
+                    }
+                }
+            }
+            Ok(resp) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                // Back off Google Translate for 10 minutes and immediately fall back to MyMemory
+                GOOGLE_TRANSLATE_429_UNTIL_SECS.store(
+                    now_secs + 600,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                tracing::warn!("Google Translate returned HTTP 429; falling back to MyMemory");
+            }
+            Ok(resp) => {
+                tracing::warn!(
+                    "Google Translate returned HTTP {}; falling back to MyMemory",
+                    resp.status()
+                );
+            }
+            Err(e) => {
+                tracing::warn!("Google Translate request failed ({}); falling back to MyMemory", e);
+            }
+        }
+    }
+
+    translate_chunk_mymemory_zh_tw(client, trimmed).await
 }
 
 #[tauri::command]
@@ -1220,14 +1611,158 @@ pub async fn library_get_unchecked_tidal_albums(
 }
 
 #[tauri::command]
+pub async fn library_credits_begin_scan(state: State<'_, LibraryState>) -> Result<u64, String> {
+    Ok(state.credits_scan_generation.fetch_add(1, Ordering::SeqCst) + 1)
+}
+
+#[tauri::command]
+pub async fn library_credits_cancel_scan(state: State<'_, LibraryState>) -> Result<(), String> {
+    state.credits_scan_generation.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+}
+
+fn run_local_credits_backfill_batch(
+    db: &LibraryDatabase,
+    targets: Vec<TrackRecord>,
+    allow_unc: bool,
+    gen_counter: Option<&AtomicU64>,
+    scan_gen: Option<u64>,
+) -> Result<(serde_json::Value, usize), String> {
+    if targets.is_empty() {
+        return Ok((
+            serde_json::json!({
+                "processedTracks": 0,
+                "processedAlbums": 0,
+                "savedCredits": 0,
+                "remainingUnchecked": 0,
+                "canceled": false,
+            }),
+            0,
+        ));
+    }
+
+    let is_canceled = || -> bool {
+        match (gen_counter, scan_gen) {
+            (Some(counter), Some(expected)) => counter.load(Ordering::Relaxed) != expected,
+            _ => false,
+        }
+    };
+
+    // Group tracks by album so a mid-batch cancellation only commits complete albums
+    // and never falsely marks an interrupted album as checked in `album_credit_status`.
+    let mut album_order: Vec<String> = Vec::new();
+    let mut album_groups: std::collections::HashMap<String, Vec<TrackRecord>> =
+        std::collections::HashMap::new();
+    for t in targets {
+        let a_key = canonical_album_key_for_track(&t);
+        if !album_groups.contains_key(&a_key) {
+            album_order.push(a_key.clone());
+        }
+        album_groups.entry(a_key).or_default().push(t);
+    }
+
+    let mut collected: Vec<CreditRecord> = Vec::new();
+    let mut statuses: Vec<AlbumStatusInput> = Vec::new();
+    let mut processed_tracks = 0usize;
+    let mut was_canceled = false;
+
+    for a_key in album_order {
+        if is_canceled() {
+            was_canceled = true;
+            break;
+        }
+        let Some(album_tracks) = album_groups.remove(&a_key) else {
+            continue;
+        };
+        let Some(first) = album_tracks.first() else {
+            continue;
+        };
+
+        let mut album_creds: Vec<CreditRecord> = Vec::new();
+        let mut status_entry = AlbumStatusInput {
+            album_key: a_key.clone(),
+            source: "local_tag".to_string(),
+            credit_count: 0,
+            album_title: first.album.clone(),
+            album_artist: if first.album_artist.trim().is_empty() {
+                first.artist.clone()
+            } else {
+                first.album_artist.clone()
+            },
+            is_tidal: false,
+            tidal_album_id: None,
+            year: first.year,
+            cover_path: first.cover_path.clone(),
+        };
+
+        let mut album_interrupted = false;
+        for t in &album_tracks {
+            if is_canceled() {
+                was_canceled = true;
+                album_interrupted = true;
+                break;
+            }
+            let p = Path::new(&t.path);
+            if p.is_file() {
+                if let Some(mut extracted) = extract_credits_from_audio_file(p, &t.id, &a_key) {
+                    album_creds.append(&mut extracted);
+                }
+            }
+            for ac in extract_artist_credits_from_track(t) {
+                album_creds.push(ac);
+            }
+        }
+
+        if album_interrupted {
+            break;
+        }
+
+        status_entry.credit_count = album_creds.len();
+        processed_tracks += album_tracks.len();
+        collected.append(&mut album_creds);
+        statuses.push(status_entry);
+    }
+
+    let processed_albums = statuses.len();
+    let saved_credits = if processed_albums > 0 {
+        db.upsert_credits(&collected, &statuses)
+            .map_err(|e| e.to_string())?
+    } else {
+        0
+    };
+    let remaining_unchecked = if was_canceled {
+        db.get_unchecked_local_tracks(1, allow_unc)
+            .map(|v| v.len())
+            .unwrap_or(1)
+    } else {
+        db.get_unchecked_local_tracks(1, allow_unc)
+            .map(|v| v.len())
+            .unwrap_or(0)
+    };
+
+    Ok((
+        serde_json::json!({
+            "processedTracks": processed_tracks,
+            "processedAlbums": processed_albums,
+            "savedCredits": saved_credits,
+            "remainingUnchecked": remaining_unchecked,
+            "canceled": was_canceled,
+        }),
+        processed_albums,
+    ))
+}
+
+#[tauri::command]
 pub async fn library_backfill_local_credits(
     app: AppHandle,
     state: State<'_, LibraryState>,
     max_tracks: Option<usize>,
     include_unc: Option<bool>,
     specific_track_ids: Option<Vec<String>>,
+    scan_gen: Option<u64>,
 ) -> Result<serde_json::Value, String> {
     let db = state.db.clone();
+    let gen_counter = state.credits_scan_generation.clone();
     let app_clone = app.clone();
     let max_n = max_tracks.unwrap_or(400);
     let allow_unc = include_unc.unwrap_or(false);
@@ -1250,80 +1785,14 @@ pub async fn library_backfill_local_credits(
                 .map_err(|e| e.to_string())?
         };
 
-        if targets.is_empty() {
-            return Ok(serde_json::json!({
-                "processedTracks": 0,
-                "processedAlbums": 0,
-                "savedCredits": 0,
-                "remainingUnchecked": 0,
-            }));
-        }
-
-        let mut collected: Vec<CreditRecord> = Vec::new();
-        let mut status_map: std::collections::HashMap<String, AlbumStatusInput> =
-            std::collections::HashMap::new();
-
-        for t in &targets {
-            let a_key = canonical_album_key_for_track(t);
-            let status_entry = status_map
-                .entry(a_key.clone())
-                .or_insert_with(|| AlbumStatusInput {
-                    album_key: a_key.clone(),
-                    source: "local_tag".to_string(),
-                    credit_count: 0,
-                    album_title: t.album.clone(),
-                    album_artist: if t.album_artist.trim().is_empty() {
-                        t.artist.clone()
-                    } else {
-                        t.album_artist.clone()
-                    },
-                    is_tidal: false,
-                    tidal_album_id: None,
-                    year: t.year,
-                    cover_path: t.cover_path.clone(),
-                });
-
-            let mut track_creds = Vec::new();
-            let p = Path::new(&t.path);
-            if p.is_file() {
-                if let Some(mut extracted) = extract_credits_from_audio_file(p, &t.id, &a_key) {
-                    track_creds.append(&mut extracted);
-                }
-            }
-            for ac in extract_artist_credits_from_track(t) {
-                track_creds.push(ac);
-            }
-            status_entry.credit_count += track_creds.len();
-            collected.append(&mut track_creds);
-        }
-
-        let statuses: Vec<AlbumStatusInput> = status_map.into_values().collect();
-        let processed_albums = statuses.len();
-        let saved_credits = db
-            .upsert_credits(&collected, &statuses)
-            .map_err(|e| e.to_string())?;
-        let remaining_unchecked = db
-            .get_unchecked_local_tracks(1, allow_unc)
-            .map(|v| v.len())
-            .unwrap_or(0);
+        let (payload, processed_albums) =
+            run_local_credits_backfill_batch(&db, targets, allow_unc, Some(&gen_counter), scan_gen)?;
 
         if processed_albums > 0 {
-            let _ = app_clone.emit(
-                "library:creditsUpdated",
-                serde_json::json!({
-                    "processedTracks": targets.len(),
-                    "processedAlbums": processed_albums,
-                    "savedCredits": saved_credits,
-                }),
-            );
+            let _ = app_clone.emit("library:creditsUpdated", payload.clone());
         }
 
-        Ok(serde_json::json!({
-            "processedTracks": targets.len(),
-            "processedAlbums": processed_albums,
-            "savedCredits": saved_credits,
-            "remainingUnchecked": remaining_unchecked,
-        }))
+        Ok(payload)
     })
     .await
     .map_err(|e| format!("backfill local credits join error: {}", e))?
@@ -1395,4 +1864,1166 @@ pub async fn library_read_track_lyrics(file_path: String) -> Result<Option<serde
     })
     .await
     .map_err(|e| format!("read track lyrics join error: {}", e))
+}
+
+struct AnalyzedTrackAudio {
+    analysis: ReplayGainAnalysis,
+    block_powers: Vec<f64>,
+}
+
+enum TrackAnalyzeOutcome {
+    Done(AnalyzedTrackAudio),
+    FailedOrSkipped,
+    PausedByPlayback,
+    Canceled,
+}
+
+fn analyze_local_file_replaygain(
+    path: &str,
+    cancel: &AtomicBool,
+    ctrl: &ReplayGainScanControl,
+) -> TrackAnalyzeOutcome {
+    let p = Path::new(path);
+    if !p.is_file() {
+        return TrackAnalyzeOutcome::FailedOrSkipped;
+    }
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "dff" {
+        return TrackAnalyzeOutcome::FailedOrSkipped;
+    }
+
+    let mut analyzer: Option<Bs1770Analyzer> = None;
+    let mut canceled_abort = false;
+    let mut paused_abort = false;
+
+    let res = roo_decoder::stream_pcm_chunks(path, |sample_rate, left, right| {
+        if cancel.load(Ordering::Relaxed) || !ctrl.enabled.load(Ordering::Relaxed) {
+            canceled_abort = true;
+            return false;
+        }
+        if ctrl.playback_paused.load(Ordering::Relaxed) {
+            paused_abort = true;
+            return false;
+        }
+        let eng = analyzer.get_or_insert_with(|| Bs1770Analyzer::new(sample_rate));
+        eng.process_chunk(left, right);
+        if cancel.load(Ordering::Relaxed) || !ctrl.enabled.load(Ordering::Relaxed) {
+            canceled_abort = true;
+            return false;
+        }
+        if ctrl.playback_paused.load(Ordering::Relaxed) {
+            paused_abort = true;
+            return false;
+        }
+        true
+    });
+
+    if canceled_abort || cancel.load(Ordering::Relaxed) || !ctrl.enabled.load(Ordering::Relaxed) {
+        return TrackAnalyzeOutcome::Canceled;
+    }
+    if paused_abort {
+        return TrackAnalyzeOutcome::PausedByPlayback;
+    }
+    if res.is_err() {
+        return TrackAnalyzeOutcome::FailedOrSkipped;
+    }
+
+    let Some(eng) = analyzer else {
+        return TrackAnalyzeOutcome::FailedOrSkipped;
+    };
+    match eng.finish() {
+        Some(analysis) => TrackAnalyzeOutcome::Done(AnalyzedTrackAudio {
+            analysis,
+            block_powers: eng.block_powers().to_vec(),
+        }),
+        None => TrackAnalyzeOutcome::FailedOrSkipped,
+    }
+}
+
+fn emit_rg_scan_state(
+    app: &AppHandle,
+    ctrl: &ReplayGainScanControl,
+    current_track: Option<&str>,
+) {
+    let _ = app.emit("library:replaygainScanState", ctrl.status_json(current_track));
+}
+
+struct ReplayGainWorkerGuard {
+    ctrl: Arc<ReplayGainScanControl>,
+    disarmed: bool,
+}
+
+impl Drop for ReplayGainWorkerGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            if let Ok(mut lc) = self.ctrl.lifecycle.lock() {
+                lc.running = false;
+                lc.rescan_pending = false;
+            }
+            self.ctrl.scanning.store(false, Ordering::SeqCst);
+            self.ctrl.paused_waiting.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+fn wait_while_playback_paused<F>(
+    ctrl: &ReplayGainScanControl,
+    is_canceled: &F,
+    on_pause: impl Fn(),
+    on_resume: impl Fn(),
+) -> bool
+where
+    F: Fn() -> bool,
+{
+    if is_canceled() {
+        return false;
+    }
+    let mut guard = ctrl.pause_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if is_canceled() {
+        return false;
+    }
+    if !ctrl.playback_paused.load(Ordering::SeqCst) {
+        return true;
+    }
+    ctrl.scanning.store(false, Ordering::SeqCst);
+    ctrl.paused_waiting.store(true, Ordering::SeqCst);
+    drop(guard);
+    on_pause();
+
+    guard = ctrl.pause_lock.lock().unwrap_or_else(|e| e.into_inner());
+    while !is_canceled() && ctrl.playback_paused.load(Ordering::SeqCst) {
+        guard = ctrl.pause_cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+    }
+    drop(guard);
+
+    ctrl.paused_waiting.store(false, Ordering::SeqCst);
+    if is_canceled() {
+        return false;
+    }
+    ctrl.scanning.store(true, Ordering::SeqCst);
+    on_resume();
+    true
+}
+
+fn extract_tidal_track_id(t: &TrackRecord) -> Option<String> {
+    let candidate = t
+        .tidal_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| t.id.strip_prefix("tidal_"))
+        .or_else(|| t.path.strip_prefix("tidal://track/"));
+    let clean: String = candidate?
+        .trim()
+        .trim_start_matches("tidal_")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn extract_tidal_album_id(t: &TrackRecord) -> Option<String> {
+    let raw = t.tidal_album_id.as_deref()?.trim();
+    let clean: String = raw
+        .trim_start_matches("tidal_album_")
+        .trim_start_matches("tidal_")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn tidal_album_group_key(t: &TrackRecord) -> String {
+    extract_tidal_album_id(t)
+        .map(|aid| format!("tidal_alb:{}", aid))
+        .unwrap_or_else(|| canonical_album_key_for_track(t))
+}
+
+fn build_tidal_rg_plan(
+    raw_tidal: Vec<TrackRecord>,
+    tidal: Option<&TidalState>,
+) -> (Vec<(String, Option<String>, Vec<TrackRecord>)>, usize) {
+    let Some(tidal_st) = tidal else {
+        return (Vec::new(), 0);
+    };
+    if tidal_st.has_auth_token().is_none() || raw_tidal.is_empty() {
+        return (Vec::new(), 0);
+    }
+
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: std::collections::HashMap<String, (Option<String>, Vec<TrackRecord>)> =
+        std::collections::HashMap::new();
+    for t in raw_tidal {
+        let key = tidal_album_group_key(&t);
+        let aid = extract_tidal_album_id(&t);
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+            groups.insert(key.clone(), (aid.clone(), Vec::new()));
+        }
+        if let Some(entry) = groups.get_mut(&key) {
+            if entry.0.is_none() && aid.is_some() {
+                entry.0 = aid;
+            }
+            entry.1.push(t);
+        }
+    }
+
+    let mut planned = Vec::new();
+    let mut total_tracks = 0usize;
+    for key in order {
+        let Some((aid, trks)) = groups.remove(&key) else {
+            continue;
+        };
+        let needs_track = trks.iter().any(|t| {
+            t.rg_track_gain.is_none()
+                && extract_tidal_track_id(t)
+                    .map(|tid| !tidal_st.is_rg_checked_cached(&format!("track:{}", tid)))
+                    .unwrap_or(false)
+        });
+        let needs_album_rg = !tidal_st.is_rg_checked_cached(&format!("album_rg:{}", key))
+            && trks.iter().any(|t| t.rg_album_gain.is_none())
+            && trks.iter().any(|t| extract_tidal_track_id(t).is_some());
+        if needs_track || needs_album_rg {
+            total_tracks += trks.len();
+            planned.push((key, aid, trks));
+        }
+    }
+    (planned, total_tracks)
+}
+
+async fn wait_if_paused_async(
+    app: &AppHandle,
+    ctrl: &Arc<ReplayGainScanControl>,
+    my_gen: u64,
+    cancel: &Arc<AtomicBool>,
+) -> bool {
+    let app_c = app.clone();
+    let ctrl_c = ctrl.clone();
+    let cancel_c = cancel.clone();
+    tokio::task::spawn_blocking(move || {
+        let is_canceled = || {
+            cancel_c.load(Ordering::Relaxed)
+                || !ctrl_c.enabled.load(Ordering::SeqCst)
+                || ctrl_c.generation.load(Ordering::SeqCst) != my_gen
+        };
+        wait_while_playback_paused(
+            &ctrl_c,
+            &is_canceled,
+            || emit_rg_scan_state(&app_c, &ctrl_c, None),
+            || emit_rg_scan_state(&app_c, &ctrl_c, None),
+        )
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn pace_sleep_async(
+    ctrl: &ReplayGainScanControl,
+    dur: std::time::Duration,
+    my_gen: u64,
+    cancel: &AtomicBool,
+) {
+    let deadline = tokio::time::Instant::now() + dur;
+    loop {
+        let notified = ctrl.state_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if cancel.load(Ordering::Relaxed)
+            || !ctrl.enabled.load(Ordering::SeqCst)
+            || ctrl.generation.load(Ordering::SeqCst) != my_gen
+            || ctrl.playback_paused.load(Ordering::SeqCst)
+        {
+            break;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => break,
+            _ = notified => {},
+        }
+    }
+}
+
+async fn run_tidal_tier1_replaygain(
+    app: &AppHandle,
+    db: &Arc<LibraryDatabase>,
+    ctrl: &Arc<ReplayGainScanControl>,
+    tidal: &TidalState,
+    tidal_groups: Vec<(String, Option<String>, Vec<TrackRecord>)>,
+    my_gen: u64,
+    cancel: &Arc<AtomicBool>,
+    processed_count: &mut usize,
+) {
+    let is_canceled = || {
+        cancel.load(Ordering::Relaxed)
+            || !ctrl.enabled.load(Ordering::SeqCst)
+            || ctrl.generation.load(Ordering::SeqCst) != my_gen
+    };
+
+    let mut tidal_aborted = false;
+    let mut rate_limit_hits = 0u32;
+
+    for (grp_key, aid_opt, alb_tracks) in tidal_groups {
+        if is_canceled() || tidal_aborted {
+            break;
+        }
+        if !wait_if_paused_async(app, ctrl, my_gen, cancel).await {
+            break;
+        }
+
+        let mut resolved: std::collections::HashMap<String, TidalReplayGainMeta> =
+            std::collections::HashMap::new();
+        let mut album_gain: Option<f64> = alb_tracks.iter().find_map(|t| t.rg_album_gain);
+        let mut album_peak: Option<f64> = alb_tracks.iter().find_map(|t| t.rg_album_peak);
+        let any_missing_track_rg = alb_tracks.iter().any(|t| t.rg_track_gain.is_none());
+
+        // Step A: Inspect album items metadata first (cached or 1 call per album)
+        if any_missing_track_rg {
+            if let Some(ref aid) = aid_opt {
+                if is_canceled() || !wait_if_paused_async(app, ctrl, my_gen, cancel).await {
+                    break;
+                }
+                match tidal.bg_fetch_album_items_rg(aid).await {
+                    Ok(item_map) => {
+                        rate_limit_hits = 0;
+                        for trk in &alb_tracks {
+                            if let Some(tid) = extract_tidal_track_id(trk) {
+                                if let Some(meta) = item_map.get(&tid) {
+                                    album_gain = album_gain.or(meta.album_gain);
+                                    album_peak = album_peak.or(meta.album_peak);
+                                    if meta.track_gain.is_some() || meta.album_gain.is_some() {
+                                        resolved.insert(trk.id.clone(), *meta);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(TidalBgApiError::AuthExpired) => {
+                        tidal_aborted = true;
+                    }
+                    Err(TidalBgApiError::RateLimited(wait_dur)) => {
+                        rate_limit_hits += 1;
+                        if rate_limit_hits >= 2 {
+                            tidal_aborted = true;
+                        } else {
+                            pace_sleep_async(ctrl, wait_dur, my_gen, cancel).await;
+                        }
+                    }
+                    Err(TidalBgApiError::NotFound | TidalBgApiError::Transient) => {}
+                }
+                if !is_canceled() && !tidal_aborted {
+                    pace_sleep_async(ctrl, std::time::Duration::from_millis(80), my_gen, cancel).await;
+                }
+            }
+        }
+
+        if is_canceled() || tidal_aborted {
+            break;
+        }
+
+        // Step B: Query playbackinfopostpaywall JSON (no audio downloaded) for any remaining
+        // tracks missing `rg_track_gain`, or 1 representative track if `albumReplayGain` is missing.
+        let mut query_indices: Vec<usize> = Vec::new();
+        for (i, trk) in alb_tracks.iter().enumerate() {
+            let has_tg = trk.rg_track_gain.is_some()
+                || resolved.get(&trk.id).and_then(|m| m.track_gain).is_some();
+            if !has_tg {
+                if let Some(tid) = extract_tidal_track_id(trk) {
+                    if !tidal.is_rg_checked_cached(&format!("track:{}", tid)) {
+                        query_indices.push(i);
+                    }
+                }
+            }
+        }
+        if query_indices.is_empty()
+            && album_gain.is_none()
+            && !tidal.is_rg_checked_cached(&format!("album_rg:{}", grp_key))
+        {
+            if let Some((i, _)) = alb_tracks
+                .iter()
+                .enumerate()
+                .find(|(_, t)| extract_tidal_track_id(t).is_some())
+            {
+                query_indices.push(i);
+            }
+        }
+
+        let query_set: std::collections::HashSet<usize> = query_indices.iter().copied().collect();
+        let pre_done = alb_tracks.len().saturating_sub(query_set.len());
+        if pre_done > 0 {
+            *processed_count += pre_done;
+            ctrl.processed.store(*processed_count, Ordering::SeqCst);
+            emit_rg_scan_state(app, ctrl, None);
+        }
+
+        let mut album_had_transient_err = false;
+        let mut queried_any_ok = false;
+
+        for idx in query_indices {
+            if is_canceled() || tidal_aborted {
+                break;
+            }
+            if !wait_if_paused_async(app, ctrl, my_gen, cancel).await {
+                break;
+            }
+            let trk = &alb_tracks[idx];
+            let Some(tid) = extract_tidal_track_id(trk) else {
+                *processed_count += 1;
+                ctrl.processed.store(*processed_count, Ordering::SeqCst);
+                continue;
+            };
+            emit_rg_scan_state(app, ctrl, Some(&trk.title));
+
+            match tidal.bg_fetch_track_playbackinfo_rg(&tid).await {
+                Ok(meta) => {
+                    rate_limit_hits = 0;
+                    queried_any_ok = true;
+                    album_gain = album_gain.or(meta.album_gain);
+                    album_peak = album_peak.or(meta.album_peak);
+                    if meta.track_gain.is_some() || meta.album_gain.is_some() {
+                        resolved.insert(trk.id.clone(), meta);
+                    }
+                    if trk.rg_track_gain.is_none() && meta.track_gain.is_none() {
+                        tidal.mark_rg_checked(&format!("track:{}", tid));
+                    }
+                }
+                Err(TidalBgApiError::NotFound) => {
+                    tidal.mark_rg_checked(&format!("track:{}", tid));
+                }
+                Err(TidalBgApiError::AuthExpired) => {
+                    tidal_aborted = true;
+                    break;
+                }
+                Err(TidalBgApiError::RateLimited(wait_dur)) => {
+                    album_had_transient_err = true;
+                    rate_limit_hits += 1;
+                    if rate_limit_hits >= 2 {
+                        tidal_aborted = true;
+                        break;
+                    }
+                    pace_sleep_async(ctrl, wait_dur, my_gen, cancel).await;
+                }
+                Err(TidalBgApiError::Transient) => {
+                    album_had_transient_err = true;
+                }
+            }
+
+            *processed_count += 1;
+            ctrl.processed.store(*processed_count, Ordering::SeqCst);
+            emit_rg_scan_state(app, ctrl, None);
+
+            if !is_canceled() && !tidal_aborted {
+                pace_sleep_async(ctrl, std::time::Duration::from_millis(120), my_gen, cancel).await;
+            }
+        }
+
+        if queried_any_ok && !album_had_transient_err && !tidal_aborted && album_gain.is_none() {
+            tidal.mark_rg_checked(&format!("album_rg:{}", grp_key));
+        }
+
+        // Persist any newly resolved ReplayGain fields safely (COALESCE preserves existing non-NULL DB values)
+        let mut db_updates: Vec<(String, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<String>)> =
+            Vec::new();
+        let mut ui_updates: Vec<serde_json::Value> = Vec::new();
+        for trk in &alb_tracks {
+            let meta = resolved.get(&trk.id).copied().unwrap_or_default();
+            let new_tg = if trk.rg_track_gain.is_none() {
+                meta.track_gain
+            } else {
+                None
+            };
+            let new_tp = if trk.rg_track_peak.is_none() {
+                meta.track_peak
+            } else {
+                None
+            };
+            let new_ag = if trk.rg_album_gain.is_none() {
+                meta.album_gain.or(album_gain)
+            } else {
+                None
+            };
+            let new_ap = if trk.rg_album_peak.is_none() {
+                meta.album_peak.or(album_peak)
+            } else {
+                None
+            };
+            if new_tg.is_some() || new_tp.is_some() || new_ag.is_some() || new_ap.is_some() {
+                let eff_tg = trk.rg_track_gain.or(new_tg);
+                let eff_tp = trk.rg_track_peak.or(new_tp);
+                let eff_ag = trk.rg_album_gain.or(new_ag);
+                let eff_ap = trk.rg_album_peak.or(new_ap);
+                let new_src = if eff_tg.is_some() || eff_ag.is_some() {
+                    Some("tag".to_string())
+                } else {
+                    None
+                };
+                let eff_src = trk.rg_source.clone().or_else(|| new_src.clone());
+                db_updates.push((trk.id.clone(), new_tg, new_tp, new_ag, new_ap, new_src));
+                ui_updates.push(serde_json::json!({
+                    "id": trk.id,
+                    "rgTrackGain": eff_tg,
+                    "rgTrackPeak": eff_tp,
+                    "rgAlbumGain": eff_ag,
+                    "rgAlbumPeak": eff_ap,
+                    "rgSource": eff_src,
+                }));
+            }
+        }
+
+        if !db_updates.is_empty() {
+            let db_save = db.clone();
+            if let Ok(Ok(_)) = tokio::task::spawn_blocking(move || db_save.update_tracks_replaygain(&db_updates)).await {
+                let _ = app.emit(
+                    "library:replaygainUpdated",
+                    serde_json::json!({ "updates": ui_updates }),
+                );
+            }
+        }
+    }
+}
+
+fn spawn_replaygain_worker(
+    app: AppHandle,
+    db: Arc<LibraryDatabase>,
+    ctrl: Arc<ReplayGainScanControl>,
+) {
+    if !ctrl.enabled.load(Ordering::SeqCst) {
+        return;
+    }
+    {
+        let mut lc = ctrl.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        if lc.running {
+            lc.rescan_pending = true;
+            return;
+        }
+        lc.running = true;
+        lc.rescan_pending = false;
+    }
+
+    tokio::spawn(async move {
+        let mut lifecycle_guard = ReplayGainWorkerGuard {
+            ctrl: ctrl.clone(),
+            disarmed: false,
+        };
+        let _guard = ctrl.worker_mutex.lock().await;
+        let tidal_opt = app.try_state::<TidalState>().map(|s| s.inner().clone());
+
+        loop {
+            if !ctrl.enabled.load(Ordering::SeqCst) {
+                let mut lc = ctrl.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+                lc.running = false;
+                lc.rescan_pending = false;
+                ctrl.scanning.store(false, Ordering::SeqCst);
+                ctrl.paused_waiting.store(false, Ordering::SeqCst);
+                emit_rg_scan_state(&app, &ctrl, None);
+                lifecycle_guard.disarmed = true;
+                break;
+            }
+
+            let db_check = db.clone();
+            let tidal_check = tidal_opt.clone();
+            let (targets, tidal_groups, tidal_track_total) = match tokio::task::spawn_blocking(move || {
+                let local = db_check.get_local_tracks_missing_replaygain(false)?;
+                let raw_tidal = if tidal_check
+                    .as_ref()
+                    .and_then(|t| t.has_auth_token())
+                    .is_some()
+                {
+                    db_check.get_tidal_tracks_missing_replaygain().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let (groups, t_count) = build_tidal_rg_plan(raw_tidal, tidal_check.as_ref());
+                Ok::<_, anyhow::Error>((local, groups, t_count))
+            })
+            .await
+            {
+                Ok(Ok(v)) => v,
+                _ => {
+                    let mut lc = ctrl.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+                    lc.running = false;
+                    lc.rescan_pending = false;
+                    ctrl.scanning.store(false, Ordering::SeqCst);
+                    ctrl.paused_waiting.store(false, Ordering::SeqCst);
+                    emit_rg_scan_state(&app, &ctrl, None);
+                    lifecycle_guard.disarmed = true;
+                    break;
+                }
+            };
+
+            let combined_total = targets.len() + tidal_track_total;
+            if combined_total == 0 {
+                ctrl.processed.store(0, Ordering::SeqCst);
+                ctrl.total.store(0, Ordering::SeqCst);
+                ctrl.scanning.store(false, Ordering::SeqCst);
+                ctrl.paused_waiting.store(false, Ordering::SeqCst);
+                let mut lc = ctrl.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+                if ctrl.enabled.load(Ordering::SeqCst) && lc.rescan_pending {
+                    lc.rescan_pending = false;
+                    continue;
+                }
+                lc.running = false;
+                lc.rescan_pending = false;
+                emit_rg_scan_state(&app, &ctrl, None);
+                lifecycle_guard.disarmed = true;
+                break;
+            }
+
+            let my_gen = ctrl.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            let cancel = Arc::new(AtomicBool::new(false));
+            if let Ok(mut cguard) = ctrl.cancel_flag.lock() {
+                *cguard = Some(cancel.clone());
+            }
+
+            ctrl.processed.store(0, Ordering::SeqCst);
+            ctrl.total.store(combined_total, Ordering::SeqCst);
+            if ctrl.playback_paused.load(Ordering::SeqCst) {
+                ctrl.scanning.store(false, Ordering::SeqCst);
+                ctrl.paused_waiting.store(true, Ordering::SeqCst);
+            } else {
+                ctrl.paused_waiting.store(false, Ordering::SeqCst);
+                ctrl.scanning.store(true, Ordering::SeqCst);
+            }
+            emit_rg_scan_state(&app, &ctrl, None);
+
+            let mut processed_count = 0usize;
+
+            // Phase A: Local audio files (parallel multi-worker album BS.1770 PCM scan + fast embedded tag short-circuit)
+            if !targets.is_empty() {
+                let app_bg = app.clone();
+                let db_bg = db.clone();
+                let ctrl_bg = ctrl.clone();
+                let cancel_bg = cancel.clone();
+
+                processed_count = tokio::task::spawn_blocking(move || {
+                    let mut album_order: Vec<String> = Vec::new();
+                    let mut album_map: std::collections::HashMap<String, Vec<TrackRecord>> =
+                        std::collections::HashMap::new();
+                    for t in targets {
+                        let key = canonical_album_key_for_track(&t);
+                        if !album_map.contains_key(&key) {
+                            album_order.push(key.clone());
+                        }
+                        album_map.entry(key).or_default().push(t);
+                    }
+
+                    let mut queue_vec = std::collections::VecDeque::with_capacity(album_order.len());
+                    for key in album_order {
+                        if let Some(tracks) = album_map.remove(&key) {
+                            queue_vec.push_back(tracks);
+                        }
+                    }
+
+                    let album_count = queue_vec.len();
+                    let worker_count = std::thread::available_parallelism()
+                        .map(|n| (n.get() / 2).clamp(2, 6))
+                        .unwrap_or(2)
+                        .min(album_count.max(1));
+
+                    let album_queue = std::sync::Mutex::new(queue_vec);
+                    let local_done = AtomicUsize::new(0);
+                    let last_emit = std::sync::Mutex::new(
+                        std::time::Instant::now()
+                            .checked_sub(std::time::Duration::from_secs(1))
+                            .unwrap_or_else(std::time::Instant::now),
+                    );
+
+                    let emit_throttled = |track_title: Option<&str>| {
+                        if let Ok(mut guard) = last_emit.try_lock() {
+                            let now = std::time::Instant::now();
+                            if now.duration_since(*guard) >= std::time::Duration::from_millis(250) {
+                                *guard = now;
+                                emit_rg_scan_state(&app_bg, &ctrl_bg, track_title);
+                            }
+                        }
+                    };
+
+                    let is_canceled = || -> bool {
+                        cancel_bg.load(Ordering::Relaxed)
+                            || !ctrl_bg.enabled.load(Ordering::SeqCst)
+                            || ctrl_bg.generation.load(Ordering::SeqCst) != my_gen
+                    };
+
+                    enum TrackRgResult {
+                        Scanned(ReplayGainAnalysis),
+                        FromTag(roo_library::ReplayGainTags),
+                        None,
+                    }
+
+                    std::thread::scope(|scope| {
+                        for _ in 0..worker_count {
+                            let album_queue = &album_queue;
+                            let local_done = &local_done;
+                            let emit_throttled = &emit_throttled;
+                            let is_canceled = &is_canceled;
+                            let app_bg = &app_bg;
+                            let db_bg = &db_bg;
+                            let ctrl_bg = &ctrl_bg;
+                            let cancel_bg = &cancel_bg;
+
+                            scope.spawn(move || {
+                                loop {
+                                    if is_canceled() {
+                                        break;
+                                    }
+                                    let tracks = {
+                                        let Ok(mut q) = album_queue.lock() else {
+                                            break;
+                                        };
+                                        q.pop_front()
+                                    };
+                                    let Some(tracks) = tracks else {
+                                        break;
+                                    };
+
+                                    let is_single_track_album = tracks.len() == 1;
+                                    let mut album_acc = AlbumLoudnessAccumulator::default();
+                                    let mut analyzed_list: Vec<(TrackRecord, TrackRgResult)> =
+                                        Vec::with_capacity(tracks.len());
+
+                                    let mut idx = 0usize;
+                                    while idx < tracks.len() {
+                                        if !wait_while_playback_paused(
+                                            ctrl_bg,
+                                            is_canceled,
+                                            || emit_rg_scan_state(app_bg, ctrl_bg, None),
+                                            || emit_rg_scan_state(app_bg, ctrl_bg, None),
+                                        ) {
+                                            break;
+                                        }
+
+                                        let trk = &tracks[idx];
+                                        emit_throttled(Some(&trk.title));
+
+                                        // Fast header-only embedded ReplayGain tag short-circuit:
+                                        // skip full PCM decoding when complete track+album tags already exist.
+                                        if trk.rg_track_gain.is_none() || trk.rg_album_gain.is_none() {
+                                            if let Some(tag_rg) = roo_library::read_file_replaygain_tags(Path::new(&trk.path)) {
+                                                if tag_rg.track_gain.is_some()
+                                                    && (tag_rg.album_gain.is_some() || is_single_track_album)
+                                                {
+                                                    analyzed_list.push((trk.clone(), TrackRgResult::FromTag(tag_rg)));
+                                                    idx += 1;
+                                                    let done = local_done.fetch_add(1, Ordering::SeqCst) + 1;
+                                                    ctrl_bg.processed.store(done, Ordering::SeqCst);
+                                                    emit_throttled(None);
+                                                    continue;
+                                                }
+                                            }
+                                        }
+
+                                        match analyze_local_file_replaygain(&trk.path, cancel_bg, ctrl_bg) {
+                                            TrackAnalyzeOutcome::Canceled => {
+                                                break;
+                                            }
+                                            TrackAnalyzeOutcome::PausedByPlayback => {
+                                                if !wait_while_playback_paused(
+                                                    ctrl_bg,
+                                                    is_canceled,
+                                                    || emit_rg_scan_state(app_bg, ctrl_bg, None),
+                                                    || emit_rg_scan_state(app_bg, ctrl_bg, None),
+                                                ) {
+                                                    break;
+                                                }
+                                                continue;
+                                            }
+                                            TrackAnalyzeOutcome::Done(a) => {
+                                                album_acc.push_track(&a.block_powers, a.analysis.peak);
+                                                analyzed_list.push((trk.clone(), TrackRgResult::Scanned(a.analysis)));
+                                                idx += 1;
+                                                let done = local_done.fetch_add(1, Ordering::SeqCst) + 1;
+                                                ctrl_bg.processed.store(done, Ordering::SeqCst);
+                                                emit_throttled(None);
+                                            }
+                                            TrackAnalyzeOutcome::FailedOrSkipped => {
+                                                analyzed_list.push((trk.clone(), TrackRgResult::None));
+                                                idx += 1;
+                                                let done = local_done.fetch_add(1, Ordering::SeqCst) + 1;
+                                                ctrl_bg.processed.store(done, Ordering::SeqCst);
+                                                emit_throttled(None);
+                                            }
+                                        }
+                                    }
+
+                                    if is_canceled() {
+                                        break;
+                                    }
+
+                                    let album_res = album_acc.finish();
+                                    let mut db_updates: Vec<(String, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<String>)> =
+                                        Vec::with_capacity(analyzed_list.len());
+                                    let mut ui_updates: Vec<serde_json::Value> =
+                                        Vec::with_capacity(analyzed_list.len());
+
+                                    for (trk, res_kind) in analyzed_list {
+                                        let (tg, tp, ag, ap, new_src) = match res_kind {
+                                            TrackRgResult::FromTag(tag_rg) => {
+                                                let tg = trk.rg_track_gain.or(tag_rg.track_gain);
+                                                let tp = trk.rg_track_peak.or(tag_rg.track_peak);
+                                                let ag = trk.rg_album_gain.or(tag_rg.album_gain).or_else(|| album_res.map(|a| a.gain_db)).or(tg);
+                                                let ap = trk.rg_album_peak.or(tag_rg.album_peak).or_else(|| album_res.map(|a| a.peak)).or(tp);
+                                                let src = trk.rg_source.clone().or_else(|| Some("tag".to_string()));
+                                                (tg, tp, ag, ap, src)
+                                            }
+                                            TrackRgResult::Scanned(r) => {
+                                                let tg = trk.rg_track_gain.or(Some(r.gain_db));
+                                                let tp = trk.rg_track_peak.or(Some(r.peak));
+                                                let ag = album_res.map(|a| a.gain_db).or(tg);
+                                                let ap = album_res.map(|a| a.peak).or(tp);
+                                                let src = if trk.rg_track_gain.is_none() {
+                                                    Some("scan".to_string())
+                                                } else {
+                                                    trk.rg_source.clone()
+                                                };
+                                                (tg, tp, ag, ap, src)
+                                            }
+                                            TrackRgResult::None => {
+                                                let tg = trk.rg_track_gain;
+                                                let tp = trk.rg_track_peak;
+                                                let ag = album_res.map(|a| a.gain_db).or(tg);
+                                                let ap = album_res.map(|a| a.peak).or(tp);
+                                                (tg, tp, ag, ap, trk.rg_source.clone())
+                                            }
+                                        };
+                                        let eff_src = trk.rg_source.clone().or_else(|| new_src.clone());
+
+                                        if tg.is_some() || ag.is_some() {
+                                            db_updates.push((trk.id.clone(), tg, tp, ag, ap, new_src));
+                                            ui_updates.push(serde_json::json!({
+                                                "id": trk.id,
+                                                "rgTrackGain": tg,
+                                                "rgTrackPeak": tp,
+                                                "rgAlbumGain": ag,
+                                                "rgAlbumPeak": ap,
+                                                "rgSource": eff_src,
+                                            }));
+                                        }
+                                    }
+
+                                    if !db_updates.is_empty() {
+                                        if db_bg.update_tracks_replaygain(&db_updates).is_ok() {
+                                            let _ = app_bg.emit(
+                                                "library:replaygainUpdated",
+                                                serde_json::json!({ "updates": ui_updates }),
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    });
+
+                    emit_rg_scan_state(&app_bg, &ctrl_bg, None);
+                    local_done.load(Ordering::SeqCst)
+                })
+                .await
+                .unwrap_or(0);
+            }
+
+            // Phase B (Tier 1): Saved TIDAL albums official ReplayGain metadata lookup (JSON only, no audio download)
+            if !tidal_groups.is_empty()
+                && !cancel.load(Ordering::Relaxed)
+                && ctrl.enabled.load(Ordering::SeqCst)
+                && ctrl.generation.load(Ordering::SeqCst) == my_gen
+            {
+                if let Some(ref tidal_st) = tidal_opt {
+                    run_tidal_tier1_replaygain(
+                        &app,
+                        &db,
+                        &ctrl,
+                        tidal_st,
+                        tidal_groups,
+                        my_gen,
+                        &cancel,
+                        &mut processed_count,
+                    )
+                    .await;
+                }
+            }
+
+            let mut lc = ctrl.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+            if ctrl.enabled.load(Ordering::SeqCst) && lc.rescan_pending {
+                lc.rescan_pending = false;
+                continue;
+            }
+            lc.running = false;
+            lc.rescan_pending = false;
+            ctrl.paused_waiting.store(false, Ordering::SeqCst);
+            if ctrl.generation.load(Ordering::SeqCst) == my_gen {
+                ctrl.scanning.store(false, Ordering::SeqCst);
+                emit_rg_scan_state(&app, &ctrl, None);
+            }
+            lifecycle_guard.disarmed = true;
+            break;
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn library_replaygain_set_scan_enabled(
+    app: AppHandle,
+    state: State<'_, LibraryState>,
+    enabled: bool,
+    start_if_enabled: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    state.rg_scan.enabled.store(enabled, Ordering::SeqCst);
+    if !enabled {
+        state.rg_scan.cancel_current();
+        emit_rg_scan_state(&app, &state.rg_scan, None);
+    } else if start_if_enabled.unwrap_or(true) {
+        spawn_replaygain_worker(app.clone(), state.db.clone(), state.rg_scan.clone());
+    } else {
+        emit_rg_scan_state(&app, &state.rg_scan, None);
+    }
+    Ok(state.rg_scan.status_json(None))
+}
+
+#[tauri::command]
+pub async fn library_replaygain_set_playback_paused(
+    app: AppHandle,
+    state: State<'_, LibraryState>,
+    paused: bool,
+) -> Result<serde_json::Value, String> {
+    let prev = state.rg_scan.set_playback_paused(paused);
+    if prev != paused {
+        let running = state
+            .rg_scan
+            .lifecycle
+            .lock()
+            .map(|lc| lc.running)
+            .unwrap_or(false);
+        if running {
+            emit_rg_scan_state(&app, &state.rg_scan, None);
+        }
+    }
+    Ok(state.rg_scan.status_json(None))
+}
+
+#[tauri::command]
+pub async fn library_replaygain_start_scan(
+    app: AppHandle,
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
+    if state.rg_scan.enabled.load(Ordering::SeqCst) {
+        spawn_replaygain_worker(app, state.db.clone(), state.rg_scan.clone());
+    }
+    Ok(state.rg_scan.status_json(None))
+}
+
+#[tauri::command]
+pub async fn library_replaygain_scan_status(
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
+    Ok(state.rg_scan.status_json(None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_test_wav(path: &Path, num_frames: usize) {
+        let data_bytes = (num_frames * 4) as u32;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..num_frames {
+            let s = ((i as f64 * 0.05).sin() * 14000.0) as i16;
+            wav.extend_from_slice(&s.to_le_bytes());
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, wav).unwrap();
+    }
+
+    #[test]
+    fn test_replaygain_control_pause_status_and_wait() {
+        let ctrl = ReplayGainScanControl::new(true);
+        ctrl.total.store(10, Ordering::SeqCst);
+        ctrl.processed.store(3, Ordering::SeqCst);
+        ctrl.scanning.store(true, Ordering::SeqCst);
+        ctrl.paused_waiting.store(true, Ordering::SeqCst);
+
+        ctrl.set_playback_paused(true);
+        let paused_json = ctrl.status_json(Some("Track 4"));
+        assert_eq!(paused_json["scanning"], false);
+        assert_eq!(paused_json["pausedByPlayback"], true);
+        assert!(paused_json["currentTrack"].is_null());
+
+        let ctrl_thread = ctrl.clone();
+        let entered = Arc::new(AtomicBool::new(false));
+        let entered_c = entered.clone();
+        let handle = std::thread::spawn(move || {
+            wait_while_playback_paused(
+                &ctrl_thread,
+                &|| false,
+                || {
+                    entered_c.store(true, Ordering::SeqCst);
+                },
+                || {},
+            )
+        });
+
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ctrl.set_playback_paused(false);
+        let resumed = handle.join().unwrap();
+        assert!(resumed);
+        assert!(!ctrl.paused_waiting.load(Ordering::SeqCst));
+        assert!(ctrl.scanning.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_replaygain_wait_unblocks_on_cancel() {
+        let ctrl = ReplayGainScanControl::new(true);
+        ctrl.set_playback_paused(true);
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let ctrl_t = ctrl.clone();
+        let cancel_t = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            wait_while_playback_paused(
+                &ctrl_t,
+                &|| cancel_t.load(Ordering::SeqCst) || !ctrl_t.enabled.load(Ordering::SeqCst),
+                || {},
+                || {},
+            )
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        cancel.store(true, Ordering::SeqCst);
+        ctrl.cancel_current();
+        let ok = handle.join().unwrap();
+        assert!(!ok);
+    }
+
+    #[test]
+    fn test_analyze_local_file_aborts_when_playback_paused() {
+        let tmp = std::env::temp_dir().join(format!("roo_rg_pause_test_{}.wav", std::process::id()));
+        write_test_wav(&tmp, 22050);
+        let path_str = tmp.to_string_lossy().to_string();
+
+        let ctrl = ReplayGainScanControl::new(true);
+        let cancel = AtomicBool::new(false);
+
+        ctrl.set_playback_paused(true);
+        let paused_res = analyze_local_file_replaygain(&path_str, &cancel, &ctrl);
+        assert!(matches!(paused_res, TrackAnalyzeOutcome::PausedByPlayback));
+
+        ctrl.set_playback_paused(false);
+        let done_res = analyze_local_file_replaygain(&path_str, &cancel, &ctrl);
+        assert!(matches!(done_res, TrackAnalyzeOutcome::Done(_)));
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_local_credits_backfill_respects_cancel_generation() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let trk = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "t_cancel_1",
+            "filePath": "C:\\nonexistent\\a.flac",
+            "title": "Song A",
+            "artist": "Artist One",
+            "albumArtist": "Artist One",
+            "album": "Album Cancel Test"
+        }));
+        db.bulk_upsert_tracks(&[trk.clone()]).unwrap();
+
+        let gen_counter = AtomicU64::new(2);
+        let (canceled_payload, canceled_albums) =
+            run_local_credits_backfill_batch(&db, vec![trk.clone()], true, Some(&gen_counter), Some(1))
+                .unwrap();
+        assert_eq!(canceled_payload["canceled"], true);
+        assert_eq!(canceled_albums, 0);
+        assert_eq!(db.get_unchecked_local_tracks(10, true).unwrap().len(), 1);
+
+        let (ok_payload, ok_albums) =
+            run_local_credits_backfill_batch(&db, vec![trk], true, Some(&gen_counter), Some(2))
+                .unwrap();
+        assert_eq!(ok_payload["canceled"], false);
+        assert_eq!(ok_albums, 1);
+        assert_eq!(db.get_unchecked_local_tracks(10, true).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_tidal_rg_plan_filtering_and_id_extraction() {
+        let t_legacy = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "tidal_445566",
+            "filePath": "tidal://track/445566",
+            "isTidal": true,
+            "tidalAlbumId": "tidal_album_8899",
+            "title": "Legacy Tidal",
+            "artist": "Artist",
+            "album": "Tidal Alb"
+        }));
+        assert_eq!(extract_tidal_track_id(&t_legacy).as_deref(), Some("445566"));
+        assert_eq!(extract_tidal_album_id(&t_legacy).as_deref(), Some("8899"));
+
+        let tmp = std::env::temp_dir().join(format!("roo_rg_plan_test_{}", std::process::id()));
+        let tidal = TidalState::new(tmp.clone());
+        // Logged out -> empty plan
+        let (plan_no_auth, count_no_auth) = build_tidal_rg_plan(vec![t_legacy.clone()], Some(&tidal));
+        assert!(plan_no_auth.is_empty());
+        assert_eq!(count_no_auth, 0);
+
+        // Logged in -> includes un-checked track
+        *tidal.auth_data.write().unwrap() = Some(serde_json::json!({
+            "accessToken": "tok_test",
+            "countryCode": "TW"
+        }));
+        let (plan_auth, count_auth) = build_tidal_rg_plan(vec![t_legacy.clone()], Some(&tidal));
+        assert_eq!(plan_auth.len(), 1);
+        assert_eq!(count_auth, 1);
+
+        // Mark track + album checked -> skipped on subsequent planning passes
+        tidal.mark_rg_checked("track:445566");
+        tidal.mark_rg_checked("album_rg:tidal_alb:8899");
+        let (plan_cached, count_cached) = build_tidal_rg_plan(vec![t_legacy], Some(&tidal));
+        assert!(plan_cached.is_empty());
+        assert_eq!(count_cached, 0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_folder_scan_control_lifecycle() {
+        let ctrl = FolderScanControl::new();
+        assert!(!ctrl.cancel_current());
+
+        let tok1 = ctrl.begin_scan();
+        assert!(!tok1.load(Ordering::SeqCst));
+        assert!(ctrl.cancel_current());
+        assert!(tok1.load(Ordering::SeqCst));
+
+        // Starting a new scan keeps tok1 canceled and issues a fresh uncanceled token
+        let tok2 = ctrl.begin_scan();
+        assert!(tok1.load(Ordering::SeqCst));
+        assert!(!tok2.load(Ordering::SeqCst));
+
+        // Finishing stale tok1 must NOT clear active tok2
+        ctrl.finish_scan(&tok1);
+        assert!(ctrl.cancel_current());
+        assert!(tok2.load(Ordering::SeqCst));
+
+        ctrl.finish_scan(&tok2);
+        assert!(!ctrl.cancel_current());
+    }
 }

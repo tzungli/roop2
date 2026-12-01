@@ -387,7 +387,7 @@ class TidalService {
    * Universal API call helper (with L1 cache, in-flight singleflight coalescing,
    * automatic silent token refresh & retry on HTTP 401)
    */
-  async api(endpoint, params = {}, method = 'GET', body = null, _retried = false) {
+  async api(endpoint, params = {}, method = 'GET', body = null, _retried = false, extraOptions = null) {
     if (!this.auth || !this.auth.accessToken) {
       throw new Error('TIDAL 尚未登入');
     }
@@ -450,7 +450,8 @@ class TidalService {
             method: methodUpper,
             body: isGetOrHead ? null : body,
             token: this.auth.accessToken,
-            includeMeta: true
+            includeMeta: true,
+            priority: !!(extraOptions && extraOptions.priority)
           });
           const isWrapped = rawRes && typeof rawRes === 'object' && rawRes.__tidalMeta === true;
           const data = isWrapped ? rawRes.data : rawRes;
@@ -468,7 +469,7 @@ class TidalService {
           if (/\b401\b/.test(errMsg) || /token.*expired|unauthorized/i.test(errMsg)) {
             const res401 = await handle401();
             if (res401 === 'RETRY') {
-              return this.api(endpoint, params, method, body, true);
+              return this.api(endpoint, params, method, body, true, extraOptions);
             }
             if (res401 instanceof Error) throw res401;
           }
@@ -575,14 +576,17 @@ class TidalService {
     };
   }
 
-  async getAlbum(albumId) {
-    const album = await this.api(`/albums/${albumId}`);
-    const firstPage = await this.api(`/albums/${albumId}/items`, { limit: 100, offset: 0 });
+  async getAlbum(albumId, options = null) {
+    const apiOpts = (options && options.priority) ? { priority: true } : null;
+    const [album, firstPage] = await Promise.all([
+      this.api(`/albums/${albumId}`, {}, 'GET', null, false, apiOpts),
+      this.api(`/albums/${albumId}/items`, { limit: 100, offset: 0 }, 'GET', null, false, apiOpts)
+    ]);
     const allItems = (firstPage && Array.isArray(firstPage.items)) ? firstPage.items.slice() : [];
     const total = Number(firstPage && firstPage.totalNumberOfItems) || allItems.length;
     let offset = allItems.length;
     while (offset > 0 && offset < total && offset < 500 && allItems.length >= offset) {
-      const nextPage = await this.api(`/albums/${albumId}/items`, { limit: 100, offset });
+      const nextPage = await this.api(`/albums/${albumId}/items`, { limit: 100, offset }, 'GET', null, false, apiOpts);
       const batch = (nextPage && Array.isArray(nextPage.items)) ? nextPage.items : [];
       if (!batch.length) break;
       allItems.push(...batch);
@@ -592,6 +596,34 @@ class TidalService {
     const tracks = allItems.map(item => this.normalizeTrack(item.item || item, album)).filter(Boolean);
     return {
       album: this.normalizeAlbum(album),
+      tracks
+    };
+  }
+
+  /**
+   * Fast path when album metadata is already known (e.g. from a TIDAL album card):
+   * skips GET /albums/{id} and fetches only /albums/{id}/items.
+   */
+  async getAlbumItemsOnly(albumId, preloadedAlbum = null, options = null) {
+    if (!preloadedAlbum || !preloadedAlbum.title) {
+      return this.getAlbum(albumId, options);
+    }
+    const apiOpts = (options && options.priority) ? { priority: true } : null;
+    const firstPage = await this.api(`/albums/${albumId}/items`, { limit: 100, offset: 0 }, 'GET', null, false, apiOpts);
+    const allItems = (firstPage && Array.isArray(firstPage.items)) ? firstPage.items.slice() : [];
+    const total = Number(firstPage && firstPage.totalNumberOfItems) || allItems.length;
+    let offset = allItems.length;
+    while (offset > 0 && offset < total && offset < 500 && allItems.length >= offset) {
+      const nextPage = await this.api(`/albums/${albumId}/items`, { limit: 100, offset }, 'GET', null, false, apiOpts);
+      const batch = (nextPage && Array.isArray(nextPage.items)) ? nextPage.items : [];
+      if (!batch.length) break;
+      allItems.push(...batch);
+      offset += batch.length;
+      if (batch.length < 100) break;
+    }
+    const tracks = allItems.map(item => this.normalizeTrack(item.item || item, preloadedAlbum)).filter(Boolean);
+    return {
+      album: preloadedAlbum,
       tracks
     };
   }
@@ -1026,6 +1058,26 @@ class TidalService {
   // Audio Playback & Stream Manifest Resolution
   // ==========================================================
 
+  _extractReplayGain(info, extra = null) {
+    const pickNum = (val) => {
+      if (val === null || val === undefined || val === '') return null;
+      const n = Number(val);
+      return Number.isFinite(n) ? n : null;
+    };
+    const src = info || {};
+    const alt = extra || {};
+    const out = {};
+    const tg = pickNum(src.trackReplayGain ?? src.replayGain ?? alt.rgTrackGain);
+    const tp = pickNum(src.trackPeakAmplitude ?? src.peak ?? alt.rgTrackPeak);
+    const ag = pickNum(src.albumReplayGain ?? alt.rgAlbumGain);
+    const ap = pickNum(src.albumPeakAmplitude ?? alt.rgAlbumPeak);
+    if (tg !== null) out.rgTrackGain = tg;
+    if (tp !== null && tp > 0) out.rgTrackPeak = tp;
+    if (ag !== null) out.rgAlbumGain = ag;
+    if (ap !== null && ap > 0) out.rgAlbumPeak = ap;
+    return out;
+  }
+
   async getTrackStreamUrl(trackId, preferredQuality = 'LOSSLESS') {
     const endpoint = `/tracks/${trackId}/playbackinfopostpaywall`;
     const params = {
@@ -1053,7 +1105,8 @@ class TidalService {
                 sampleRate: info.sampleRate || res.sampleRate || 44100,
                 audioQuality: info.audioQuality || res.audioQuality || preferredQuality,
                 manifest: info.manifest,
-                manifestMimeType: info.manifestMimeType
+                manifestMimeType: info.manifestMimeType,
+                ...this._extractReplayGain(info, res)
               };
             }
           } catch (e) {
@@ -1076,7 +1129,8 @@ class TidalService {
               sampleRate: info.sampleRate || 44100,
               audioQuality: info.audioQuality || preferredQuality,
               manifest: info.manifest,
-              manifestMimeType: info.manifestMimeType
+              manifestMimeType: info.manifestMimeType,
+              ...this._extractReplayGain(info)
             };
           }
         } catch (e) {
@@ -1089,7 +1143,8 @@ class TidalService {
         return {
           url: info.urls[0],
           mimeType: 'audio/flac',
-          audioQuality: info.audioQuality || preferredQuality
+          audioQuality: info.audioQuality || preferredQuality,
+          ...this._extractReplayGain(info)
         };
       }
 
@@ -1169,7 +1224,9 @@ class TidalService {
   // Cover image helper
   getCoverUrl(coverId, size = 640) {
     if (!coverId) return '';
-    const cleanId = String(coverId).replace(/-/g, '/');
+    const str = String(coverId);
+    if (/^https?:\/\//i.test(str)) return str;
+    const cleanId = str.replace(/-/g, '/');
     return `https://resources.tidal.com/images/${cleanId}/${size}x${size}.jpg`;
   }
 
@@ -1220,7 +1277,8 @@ class TidalService {
       qualityLabel: qualityLabel,
       sampleRate: (quality === 'HI_RES_LOSSLESS' || quality === 'HIRES') ? 96000 : 44100,
       bitsPerSample: (quality === 'HI_RES_LOSSLESS' || quality === 'HIRES') ? 24 : 16,
-      channels: 2
+      channels: 2,
+      ...this._extractReplayGain(t)
     };
   }
 

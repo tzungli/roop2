@@ -195,6 +195,15 @@
         t.albumId = t.tidalAlbumId;
       }
     }
+    const normNum = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+    const rgTg = normNum(t.rgTrackGain ?? t.rg_track_gain);
+    const rgTp = normNum(t.rgTrackPeak ?? t.rg_track_peak);
+    const rgAg = normNum(t.rgAlbumGain ?? t.rg_album_gain);
+    const rgAp = normNum(t.rgAlbumPeak ?? t.rg_album_peak);
+    if (rgTg !== null) t.rgTrackGain = rgTg;
+    if (rgTp !== null && rgTp > 0) t.rgTrackPeak = rgTp;
+    if (rgAg !== null) t.rgAlbumGain = rgAg;
+    if (rgAp !== null && rgAp > 0) t.rgAlbumPeak = rgAp;
     return t;
   }
 
@@ -283,6 +292,7 @@
       }
       return res;
     },
+    cancelScanFolder: () => invoke('library_cancel_scan'),
     onScanProgress: (callback) => listen('library:scanProgress', callback),
     loadSavedLibrary: async () => {
       const res = await invoke('library_load_saved');
@@ -297,6 +307,14 @@
       }
       return invoke('library_save_tracks', { tracks });
     },
+    addLibraryTracks: (tracks) => {
+      if (Array.isArray(tracks)) {
+        tracks.forEach(normalizeShimTrack);
+      }
+      return invoke('library_add_tracks', { tracks });
+    },
+    removeTidalAlbumFromDb: (tidalAlbumId) =>
+      invoke('library_remove_tidal_album', { tidalAlbumId: String(tidalAlbumId || '') }),
     exportLibrary: (defaultFilename, extraData) => invoke('library_export', { defaultFilename, extraData }),
     importLibrary: async () => {
       const res = await invoke('library_import');
@@ -337,9 +355,19 @@
       invoke('library_list_credit_people', { roleFilter, query, limit }),
     getCreditStatsNative: () => invoke('library_get_credit_stats'),
     getUncheckedTidalAlbumsNative: (limit = 20) => invoke('library_get_unchecked_tidal_albums', { limit }),
-    backfillLocalCreditsNative: (maxTracks = 400, includeUnc = false, specificTrackIds = null) =>
-      invoke('library_backfill_local_credits', { maxTracks, includeUnc, specificTrackIds }),
+    beginCreditsScanNative: () => invoke('library_credits_begin_scan'),
+    cancelCreditsBackfillNative: () => invoke('library_credits_cancel_scan'),
+    backfillLocalCreditsNative: (maxTracks = 400, includeUnc = false, specificTrackIds = null, scanGen = null) =>
+      invoke('library_backfill_local_credits', { maxTracks, includeUnc, specificTrackIds, scanGen }),
     onCreditsUpdated: (callback) => listen('library:creditsUpdated', callback),
+    setReplayGainAutoScanNative: (enabled, startIfEnabled = true) =>
+      invoke('library_replaygain_set_scan_enabled', { enabled, startIfEnabled }),
+    setReplayGainPlaybackPausedNative: (paused) =>
+      invoke('library_replaygain_set_playback_paused', { paused }),
+    startReplayGainScanNative: () => invoke('library_replaygain_start_scan'),
+    getReplayGainScanStatusNative: () => invoke('library_replaygain_scan_status'),
+    onReplayGainScanState: (callback) => listen('library:replaygainScanState', callback),
+    onReplayGainUpdated: (callback) => listen('library:replaygainUpdated', callback),
     loadPortraitCacheNative: () => invoke('portrait_cache_load_all'),
     savePortraitCacheNative: (artistName, url, skipDownload = false) =>
       invoke('portrait_cache_save', { artistName, url, skipDownload }),
@@ -353,10 +381,10 @@
     kkboxApi: (endpoint, territory = 'TW') => invoke('kkbox_api', { endpoint, territory }),
     kkboxGetStreamUrl: (trackId, territory = 'TW') => invoke('kkbox_get_stream_url', { trackId, territory }),
     openExternal: (url) => invoke('shell_open_external', { url }),
-    getDsdStreamUrl: (filePath, startSec = 0, peqJson = '', convJson = '') =>
-      invoke('audio_get_dsd_stream_url', { filePath, startSec, peqJson, convJson }),
-    getSoxStreamUrl: (filePath, startSec = 0, sampleRate = 192000, dsdMode = '', dsdOrder = 5, filterPhase = 'linear', peqJson = '', convJson = '', ultrasonicFilter = '30k', dither = 'tpdf') =>
-      invoke('audio_get_sox_stream_url', { filePath, startSec, sampleRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither }),
+    getDsdStreamUrl: (filePath, startSec = 0, peqJson = '', convJson = '', gainDb = null, dop = false) =>
+      invoke('audio_get_dsd_stream_url', { filePath, startSec, peqJson, convJson, gainDb, dop: !!dop }),
+    getSoxStreamUrl: (filePath, startSec = 0, sampleRate = 192000, dsdMode = '', dsdOrder = 5, filterPhase = 'linear', peqJson = '', convJson = '', ultrasonicFilter = '30k', dither = 'tpdf', gainDb = null, dop = false) =>
+      invoke('audio_get_sox_stream_url', { filePath, startSec, sampleRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, gainDb, dop: !!dop }),
     pickIrFile: () => invoke('conv_pick_ir_file'),
     getIrInfo: (irPath) => invoke('conv_get_ir_info', { irPath }),
     listFilterPlugins: () => invoke('dsp_list_filter_plugins'),

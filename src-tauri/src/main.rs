@@ -78,9 +78,13 @@ async fn main() {
         }
     };
 
+    let rg_scan = commands::library::ReplayGainScanControl::new(true);
     let library_state = LibraryState {
         db,
         covers_dir,
+        rg_scan: rg_scan.clone(),
+        credits_scan_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        folder_scan: commands::library::FolderScanControl::new(),
     };
 
     let exclusive_controller = ExclusiveController::new();
@@ -430,8 +434,11 @@ async fn main() {
             samba_connect_and_scan,
             samba_discover_servers,
             library_scan_folder,
+            library_cancel_scan,
             library_load_saved,
             library_save_tracks,
+            library_add_tracks,
+            library_remove_tidal_album,
             library_remove_folder,
             library_update_album_artist,
             library_read_track_lyrics,
@@ -458,7 +465,13 @@ async fn main() {
             library_list_credit_people,
             library_get_credit_stats,
             library_get_unchecked_tidal_albums,
+            library_credits_begin_scan,
+            library_credits_cancel_scan,
             library_backfill_local_credits,
+            library_replaygain_set_scan_enabled,
+            library_replaygain_set_playback_paused,
+            library_replaygain_start_scan,
+            library_replaygain_scan_status,
             kkbox_api,
             kkbox_get_stream_url,
             // TIDAL commands
@@ -486,8 +499,16 @@ async fn main() {
         .expect("error while building rooPlayer application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(lib) = app.try_state::<LibraryState>() {
+                    lib.folder_scan.cancel_current();
+                    lib.rg_scan.cancel_current();
+                    lib.credits_scan_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 if let Some(pc) = app.try_state::<Arc<PortraitCacheState>>() {
                     pc.flush_if_dirty();
+                }
+                if let Some(ts) = app.try_state::<TidalState>() {
+                    ts.flush_api_cache_if_dirty();
                 }
             }
         });

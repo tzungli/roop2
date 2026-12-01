@@ -9,7 +9,9 @@ use roo_dsp::{
     build_dsf_header, ConvolutionEngine, DsdModulator, DitherType,
     PeqBand, PeqChain, REGISTRY, ir_response_peak, resample_ir_to_rate,
 };
-use roo_decoder::{read_pcm_samples, read_wav_pcm};
+use roo_decoder::{
+    build_native_dsf_dop64_wav, pack_dsd_pair_to_dop_frames, read_pcm_samples, read_wav_pcm,
+};
 use anyhow::{bail, Result};
 
 pub struct ProgressiveSession {
@@ -125,7 +127,10 @@ fn upsample_stage1_stereo(
     end_idx: usize,
 ) -> (Vec<f64>, Vec<f64>) {
     std::thread::scope(|s| {
-        let h_l = s.spawn(|| upsample_stage1_channel(left, gf, ratio, start_idx, end_idx));
+        let h_l = s.spawn(|| {
+            roo_dsp::set_macos_dsp_thread_qos();
+            upsample_stage1_channel(left, gf, ratio, start_idx, end_idx)
+        });
         let r_out = upsample_stage1_channel(right, gf, ratio, start_idx, end_idx);
         let l_out = h_l.join().unwrap();
         (l_out, r_out)
@@ -215,6 +220,93 @@ fn render_pcm_range_helper(
     }
 }
 
+fn has_active_dsp_or_gain(opts: &DspStreamOptions) -> bool {
+    let has_peq = opts
+        .peq_json
+        .as_deref()
+        .map(|s| {
+            let t = s.trim();
+            !t.is_empty()
+                && t != "null"
+                && serde_json::from_str::<PeqConfig>(t)
+                    .map(|c| c.enabled && !c.bands.is_empty())
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    let has_conv = opts
+        .conv_json
+        .as_deref()
+        .map(|s| {
+            let t = s.trim();
+            !t.is_empty()
+                && t != "null"
+                && serde_json::from_str::<ConvConfig>(t)
+                    .map(|c| {
+                        c.enabled
+                            && c.ir_path
+                                .as_deref()
+                                .map(|p| !p.trim().is_empty())
+                                .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    let has_gain = opts
+        .gain_db
+        .map(|g| g.is_finite() && g.abs() >= 1e-4)
+        .unwrap_or(false);
+    has_peq || has_conv || has_gain
+}
+
+fn build_dop_wav_header(carrier_rate: u32, num_frames: usize) -> Vec<u8> {
+    let pcm_data_size = num_frames as u64 * 6;
+    let mut header = Vec::with_capacity(44);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&((36 + pcm_data_size) as u32).to_le_bytes());
+    header.extend_from_slice(b"WAVE");
+    header.extend_from_slice(b"fmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&2u16.to_le_bytes());
+    header.extend_from_slice(&carrier_rate.to_le_bytes());
+    header.extend_from_slice(&(carrier_rate * 6).to_le_bytes());
+    header.extend_from_slice(&6u16.to_le_bytes());
+    header.extend_from_slice(&24u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&(pcm_data_size as u32).to_le_bytes());
+    header
+}
+
+fn pack_dsd_blocks_to_dop_pcm(
+    block_data: &[u8],
+    num_blocks: usize,
+    start_frame_idx: usize,
+    max_frames: usize,
+    out: &mut Vec<u8>,
+) -> usize {
+    let mut written = 0usize;
+    for b in 0..num_blocks {
+        if written >= max_frames {
+            break;
+        }
+        let left_off = b * 8192;
+        let right_off = left_off + 4096;
+        if right_off + 4096 > block_data.len() {
+            break;
+        }
+        let remaining = max_frames - written;
+        written += pack_dsd_pair_to_dop_frames(
+            &block_data[left_off..left_off + 4096],
+            &block_data[right_off..right_off + 4096],
+            true,
+            start_frame_idx + written,
+            remaining,
+            out,
+        );
+    }
+    written
+}
+
 pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<Arc<ProgressiveSession>> {
     cancel_progressive_stream(token);
 
@@ -234,11 +326,41 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         }
     }
 
+    // Fast path: Bit-exact Native DSD64 (.dsf) -> DoP v1.1 (176.4 kHz / 24-bit WAV) without PCM decimation
+    if opts.dop == Some(true)
+        && opts.file_path.to_lowercase().ends_with(".dsf")
+        && !has_active_dsp_or_gain(opts)
+    {
+        if let Ok(dop_wav) = build_native_dsf_dop64_wav(&opts.file_path, opts.start_sec) {
+            let total_bytes = dop_wav.len() as u64;
+            let temp_file_path = cache_dir.join(format!(
+                "stream_dop_{}_{}.wav",
+                token,
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+            ));
+            std::fs::write(&temp_file_path, &dop_wav)?;
+            let session = Arc::new(ProgressiveSession {
+                token: token.to_string(),
+                temp_file_path,
+                mime_type: "audio/wav",
+                total_bytes,
+                bytes_written: Arc::new(AtomicU64::new(total_bytes)),
+                is_completed: Arc::new(AtomicBool::new(true)),
+                is_cancelled: Arc::new(AtomicBool::new(false)),
+                notify: Arc::new(tokio::sync::Notify::new()),
+                is_temp_file: true,
+            });
+            PROGRESSIVE_SESSIONS.write().unwrap().insert(token.to_string(), session.clone());
+            return Ok(session);
+        }
+    }
+
     // 1. Read input audio PCM samples
     let (src_rate, mut left, mut right) = read_pcm_samples(&opts.file_path, opts.start_sec, 3600.0)?;
     if left.is_empty() {
         bail!("No audio samples read from file: {}", opts.file_path);
     }
+    apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
     // 2. Resync lead-in silence padding for DLNA streaming from start (start_sec == 0)
     // Prevents hardware DAC PLL clock lock and unmute delay from eating the first 0.5s of audio!
@@ -281,11 +403,16 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
 
     if is_dsd {
         let dsd_mode_str = opts.dsd_mode.as_ref().unwrap();
-        let dsd_multiplier: u32 = match dsd_mode_str.to_lowercase().as_str() {
-            "dsd128" => 128,
-            "dsd256" => 256,
-            "dsd512" => 512,
-            _ => 64,
+        let use_dop = opts.dop.unwrap_or(false);
+        let dsd_multiplier: u32 = if use_dop {
+            64 // DSD64 DoP v1.1 (176.4 kHz / 24-bit WAV carrier)
+        } else {
+            match dsd_mode_str.to_lowercase().as_str() {
+                "dsd128" => 128,
+                "dsd256" => 256,
+                "dsd512" => 512,
+                _ => 64,
+            }
         };
         let dsd_rate: u32 = 44100 * dsd_multiplier;
         let ratio = dsd_rate as f64 / src_rate as f64;
@@ -294,15 +421,29 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let total_dsd_samples = (left.len() as f64 * ratio).floor() as usize;
         let samples_per_block = 32768usize;
         let num_blocks = (total_dsd_samples + samples_per_block - 1) / samples_per_block;
-        let total_file_bytes = 92 + (num_blocks * 8192) as u64;
+        let total_dop_frames = (total_dsd_samples + 15) / 16;
 
-        let temp_file_path = cache_dir.join(format!(
-            "stream_{}_{}.dsf",
-            token,
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
-        ));
+        let (header, header_len, total_file_bytes, temp_file_path, mime_type): (Vec<u8>, u64, u64, PathBuf, &'static str) = if use_dop {
+            let carrier_rate = dsd_rate / 16; // 176400 Hz
+            let hdr = build_dop_wav_header(carrier_rate, total_dop_frames);
+            let total_bytes = 44 + (total_dop_frames as u64) * 6;
+            let path = cache_dir.join(format!(
+                "stream_dop_{}_{}.wav",
+                token,
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+            ));
+            (hdr, 44, total_bytes, path, "audio/wav")
+        } else {
+            let total_bytes = 92 + (num_blocks * 8192) as u64;
+            let hdr = build_dsf_header(total_bytes, dsd_rate, (num_blocks * samples_per_block) as u64, 4096);
+            let path = cache_dir.join(format!(
+                "stream_{}_{}.dsf",
+                token,
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+            ));
+            (hdr, 92, total_bytes, path, "audio/x-dsf")
+        };
 
-        let header = build_dsf_header(total_file_bytes, dsd_rate, (num_blocks * samples_per_block) as u64, 4096);
         {
             use std::io::{Seek, SeekFrom, Write};
             let mut file = std::fs::OpenOptions::new()
@@ -359,16 +500,34 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let target_initial_blocks = ((3.5 * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
         let initial_blocks = num_blocks.min(target_initial_blocks.max(32));
         let mut initial_data = vec![0u8; initial_blocks * 8192];
-        if initial_blocks > 0 {
+        let mut initial_dop_frames = 0usize;
+        let initial_bytes_written: u64 = if initial_blocks > 0 {
             run_dsd_batch(&mut modulator, &left, &right, stage1_gf.as_deref(), 0, initial_blocks, &mut initial_data);
             use std::io::{Seek, SeekFrom, Write};
             let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&temp_file_path)?;
-            file.seek(SeekFrom::Start(92))?;
-            file.write_all(&initial_data)?;
-            file.flush()?;
-        }
+            file.seek(SeekFrom::Start(header_len))?;
+            if use_dop {
+                let mut dop_buf = Vec::with_capacity(initial_blocks * 2048 * 6);
+                initial_dop_frames = pack_dsd_blocks_to_dop_pcm(
+                    &initial_data,
+                    initial_blocks,
+                    0,
+                    total_dop_frames,
+                    &mut dop_buf,
+                );
+                file.write_all(&dop_buf)?;
+                file.flush()?;
+                header_len + (initial_dop_frames as u64) * 6
+            } else {
+                file.write_all(&initial_data)?;
+                file.flush()?;
+                header_len + (initial_blocks * 8192) as u64
+            }
+        } else {
+            header_len
+        };
 
-        let bytes_written = Arc::new(AtomicU64::new(92 + (initial_blocks * 8192) as u64));
+        let bytes_written = Arc::new(AtomicU64::new(initial_bytes_written));
         let is_completed = Arc::new(AtomicBool::new(initial_blocks >= num_blocks));
         let is_cancelled = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(tokio::sync::Notify::new());
@@ -376,7 +535,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let session = Arc::new(ProgressiveSession {
             token: token.to_string(),
             temp_file_path: temp_file_path.clone(),
-            mime_type: "audio/x-dsf",
+            mime_type,
             total_bytes: total_file_bytes,
             bytes_written: bytes_written.clone(),
             is_completed: is_completed.clone(),
@@ -399,19 +558,25 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             let mut bg_modulator = modulator;
 
             std::thread::spawn(move || {
+                roo_dsp::set_macos_dsp_thread_qos();
                 use std::io::{Seek, SeekFrom, Write};
                 let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(&bg_file_path) else {
                     return;
                 };
-                let start_offset = 92 + (initial_blocks * 8192) as u64;
-                if file.seek(SeekFrom::Start(start_offset)).is_err() {
+                if file.seek(SeekFrom::Start(initial_bytes_written)).is_err() {
                     return;
                 }
 
                 // Scale batch size with DSD multiplier (~0.37s per batch) to minimize OS thread-spawn overhead
                 let batch_blocks = ((dsd_multiplier as usize) / 2).max(32);
                 let mut curr_block = initial_blocks;
+                let mut frames_written = initial_dop_frames;
                 let mut batch_buf = vec![0u8; batch_blocks * 8192];
+                let mut dop_buf = if use_dop {
+                    Vec::with_capacity(batch_blocks * 2048 * 6)
+                } else {
+                    Vec::new()
+                };
                 let bg_start = std::time::Instant::now();
 
                 while curr_block < num_blocks {
@@ -433,12 +598,30 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     } else {
                         bg_modulator.run_blocks(&bg_left, &bg_right, bg_left.len(), curr_block * samples_per_block, blocks_to_run, inv_ratio, slice);
                     }
-                    if file.write_all(slice).is_err() {
-                        return;
-                    }
-                    let _ = file.flush();
                     curr_block += blocks_to_run;
-                    bg_bytes_written.store(92 + (curr_block * 8192) as u64, Ordering::Release);
+                    if use_dop {
+                        dop_buf.clear();
+                        let remaining = total_dop_frames.saturating_sub(frames_written);
+                        let added = pack_dsd_blocks_to_dop_pcm(
+                            slice,
+                            blocks_to_run,
+                            frames_written,
+                            remaining,
+                            &mut dop_buf,
+                        );
+                        if !dop_buf.is_empty() && file.write_all(&dop_buf).is_err() {
+                            return;
+                        }
+                        let _ = file.flush();
+                        frames_written += added;
+                        bg_bytes_written.store(header_len + (frames_written as u64) * 6, Ordering::Release);
+                    } else {
+                        if file.write_all(slice).is_err() {
+                            return;
+                        }
+                        let _ = file.flush();
+                        bg_bytes_written.store(header_len + (curr_block * 8192) as u64, Ordering::Release);
+                    }
                     bg_notify.notify_waiters();
 
                     // Gentle CPU pacing once we have a >20s safety cushion ahead of playback time.
@@ -553,6 +736,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             let bg_gf = gf.clone();
 
             std::thread::spawn(move || {
+                roo_dsp::set_macos_dsp_thread_qos();
                 use std::io::{Seek, SeekFrom, Write};
                 let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(&bg_file_path) else {
                     return;
@@ -624,6 +808,8 @@ pub struct DspStreamOptions {
     pub dop: Option<bool>,
     #[serde(default)]
     pub dither: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_f64")]
+    pub gain_db: Option<f64>,
 }
 
 impl DspStreamOptions {
@@ -634,9 +820,10 @@ impl DspStreamOptions {
         let ultra = self.ultrasonic_filter.as_deref().unwrap_or("").trim();
         let dop = self.dop.unwrap_or(false);
         let dither = self.dither.as_deref().unwrap_or("").trim();
+        let gain_q = (self.gain_db.filter(|g| g.is_finite()).unwrap_or(0.0) * 100.0).round() as i64;
 
         format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             self.file_path,
             (self.start_sec * 10.0).round() as i64,
             self.target_rate,
@@ -647,8 +834,45 @@ impl DspStreamOptions {
             peq,
             conv,
             dop,
-            dither
+            dither,
+            gain_q
         )
+    }
+}
+
+fn deserialize_opt_f64<'de, D>(deserializer: D) -> std::result::Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(v) = val else { return Ok(None); };
+    let parsed = match v {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() || t.eq_ignore_ascii_case("null") {
+                None
+            } else {
+                t.parse::<f64>().ok()
+            }
+        }
+        _ => None,
+    };
+    Ok(parsed.filter(|x| x.is_finite()))
+}
+
+fn apply_gain_db_stereo(left: &mut [f64], right: &mut [f64], gain_db: Option<f64>) {
+    if let Some(db) = gain_db {
+        if db.is_finite() && db.abs() >= 1e-4 {
+            let lin = 10.0f64.powf(db.clamp(-60.0, 60.0) / 20.0);
+            for s in left.iter_mut() {
+                *s *= lin;
+            }
+            for s in right.iter_mut() {
+                *s *= lin;
+            }
+        }
     }
 }
 
@@ -747,11 +971,27 @@ pub struct GeneratedStream {
 }
 
 pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream> {
+    // Fast path: Bit-exact Native DSD64 (.dsf) -> DoP v1.1 (176.4 kHz / 24-bit WAV)
+    if opts.dop == Some(true)
+        && opts.file_path.to_lowercase().ends_with(".dsf")
+        && !has_active_dsp_or_gain(opts)
+    {
+        if let Ok(dop_wav) = build_native_dsf_dop64_wav(&opts.file_path, opts.start_sec) {
+            let total_bytes = dop_wav.len() as u64;
+            return Ok(GeneratedStream {
+                mime_type: "audio/wav",
+                total_bytes,
+                data: Arc::new(dop_wav),
+            });
+        }
+    }
+
     // 1. Read input audio PCM samples
     let (src_rate, mut left, mut right) = read_pcm_samples(&opts.file_path, opts.start_sec, 3600.0)?;
     if left.is_empty() {
         bail!("No audio samples read from file");
     }
+    apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
     // 2. Apply PEQ if configured (zero-allocation in-place)
     if let Some(peq_str) = &opts.peq_json {
@@ -783,12 +1023,15 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         let dsd_mode_str = opts.dsd_mode.as_ref().unwrap();
         let use_dop = opts.dop.unwrap_or(false);
 
-        let dsd_multiplier: u32 = match dsd_mode_str.to_lowercase().as_str() {
-            "dsd128" | "dsd256" | "dsd512" if use_dop => 128, // Clamp DLNA DoP to DSD128 (352.8k/384k)
-            "dsd128" => 128,
-            "dsd256" => 256,
-            "dsd512" => 512,
-            _ => 64,
+        let dsd_multiplier: u32 = if use_dop {
+            64 // DSD64 DoP v1.1 (176.4 kHz / 24-bit WAV carrier)
+        } else {
+            match dsd_mode_str.to_lowercase().as_str() {
+                "dsd128" => 128,
+                "dsd256" => 256,
+                "dsd512" => 512,
+                _ => 64,
+            }
         };
         let dsd_rate: u32 = 44100 * dsd_multiplier;
 
@@ -1030,6 +1273,7 @@ mod tests {
             ultrasonic_filter: Some("30k".to_string()),
             dop: Some(true),
             dither: None,
+            gain_db: None,
         };
 
         let res_dop = generate_audio_stream(&opts_dop);
@@ -1059,6 +1303,7 @@ mod tests {
             ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dither: None,
+            gain_db: None,
         };
 
         let res_dsf = generate_audio_stream(&opts_dsf);
@@ -1119,6 +1364,7 @@ mod tests {
             ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dither: None,
+            gain_db: None,
         };
 
         let t0 = std::time::Instant::now();
@@ -1141,6 +1387,103 @@ mod tests {
         // Clean up
         cancel_progressive_stream("test_token_123");
         let _ = std::fs::remove_file(temp_wav);
+    }
+
+    #[tokio::test]
+    async fn test_progressive_dsd64_dop_stream() {
+        let temp_wav = std::env::temp_dir().join("test_prog_dsd64_dop.wav");
+        let num_samples = 44100usize; // 1 second
+        let mut wav_data = Vec::new();
+        wav_data.extend_from_slice(b"RIFF");
+        let data_size = (num_samples * 4) as u32;
+        wav_data.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+        wav_data.extend_from_slice(b"WAVE");
+        wav_data.extend_from_slice(b"fmt ");
+        wav_data.extend_from_slice(&16u32.to_le_bytes());
+        wav_data.extend_from_slice(&1u16.to_le_bytes());
+        wav_data.extend_from_slice(&2u16.to_le_bytes());
+        wav_data.extend_from_slice(&44100u32.to_le_bytes());
+        wav_data.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+        wav_data.extend_from_slice(&4u16.to_le_bytes());
+        wav_data.extend_from_slice(&16u16.to_le_bytes());
+        wav_data.extend_from_slice(b"data");
+        wav_data.extend_from_slice(&data_size.to_le_bytes());
+        for i in 0..num_samples {
+            let val = ((i as f64 * 440.0 * 2.0 * std::f64::consts::PI / 44100.0).sin() * 8000.0) as i16;
+            wav_data.extend_from_slice(&val.to_le_bytes());
+            wav_data.extend_from_slice(&val.to_le_bytes());
+        }
+        std::fs::write(&temp_wav, &wav_data).unwrap();
+
+        let opts = DspStreamOptions {
+            file_path: temp_wav.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 176400,
+            dsd_mode: Some("dsd64".to_string()),
+            dsd_order: 5,
+            filter_phase: "precise-linear".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: Some("30k".to_string()),
+            dop: Some(true),
+            dither: None,
+            gain_db: None,
+        };
+
+        let session = start_progressive_stream(&opts, "test_token_dop64").expect("Failed to start progressive DoP stream");
+        assert_eq!(session.mime_type, "audio/wav");
+
+        for _ in 0..100 {
+            if session.is_completed.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(session.is_completed.load(Ordering::Acquire), "Progressive DoP stream did not complete in time");
+
+        let out = std::fs::read(&session.temp_file_path).expect("Failed to read progressive DoP output");
+        assert!(out.len() > 44 + 6 * 4096);
+        assert_eq!(&out[0..4], b"RIFF");
+        assert_eq!(&out[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(out[24..28].try_into().unwrap()), 176400);
+        assert_eq!(u16::from_le_bytes(out[34..36].try_into().unwrap()), 24);
+        // Verify alternating DoP v1.1 markers across batch boundary (0..5000 frames)
+        for frame in 0..5000usize {
+            let expected = if frame % 2 == 0 { 0x05u8 } else { 0xFAu8 };
+            let off = 44 + frame * 6;
+            assert_eq!(out[off + 2], expected, "Left DoP marker mismatch at frame {}", frame);
+            assert_eq!(out[off + 5], expected, "Right DoP marker mismatch at frame {}", frame);
+        }
+
+        cancel_progressive_stream("test_token_dop64");
+        let _ = std::fs::remove_file(temp_wav);
+    }
+
+    #[test]
+    fn test_replaygain_attenuation_in_stream() {
+        let mut left = vec![0.8_f64; 16];
+        let mut right = vec![-0.4_f64; 16];
+        apply_gain_db_stereo(&mut left, &mut right, Some(-6.0206));
+        assert!((left[0] - 0.4).abs() < 1e-3, "expected ~0.4 after -6.02dB, got {}", left[0]);
+        assert!((right[0] + 0.2).abs() < 1e-3, "expected ~-0.2 after -6.02dB, got {}", right[0]);
+
+        let mut opts_a = DspStreamOptions {
+            file_path: "dummy.flac".to_string(),
+            start_sec: 0.0,
+            target_rate: 44100,
+            dsd_mode: None,
+            dsd_order: 5,
+            filter_phase: "precise-linear".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: None,
+            dop: Some(false),
+            dither: Some("none".to_string()),
+            gain_db: None,
+        };
+        let key_zero = opts_a.cache_key();
+        opts_a.gain_db = Some(-6.5);
+        assert_ne!(key_zero, opts_a.cache_key(), "gain_db must differentiate stream cache key");
     }
 }
 

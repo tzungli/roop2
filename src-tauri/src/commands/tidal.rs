@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -15,12 +15,15 @@ pub struct CachedTidalEntry {
     pub data: serde_json::Value,
 }
 
+#[derive(Clone)]
 pub struct TidalState {
     pub cache_file: PathBuf,
     pub api_cache_file: PathBuf,
     pub http_client: reqwest::Client,
     pub auth_data: Arc<RwLock<Option<serde_json::Value>>>,
     pub api_cache: Arc<RwLock<HashMap<String, CachedTidalEntry>>>,
+    pub api_cache_dirty: Arc<AtomicBool>,
+    pub api_cache_flush_scheduled: Arc<AtomicBool>,
     pub api_semaphore: Arc<Semaphore>,
     pub playback_semaphore: Arc<Semaphore>,
     pub rate_limit_until: Arc<Mutex<Option<Instant>>>,
@@ -115,7 +118,7 @@ impl TidalState {
             cache_file,
             api_cache_file,
             http_client: reqwest::Client::builder()
-                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .user_agent(tidal_http_user_agent())
                 .default_headers(default_headers)
                 .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
                 .connect_timeout(Duration::from_secs(6))
@@ -124,6 +127,8 @@ impl TidalState {
                 .unwrap_or_else(|_| reqwest::Client::new()),
             auth_data: Arc::new(RwLock::new(initial_auth)),
             api_cache: Arc::new(RwLock::new(initial_api_cache)),
+            api_cache_dirty: Arc::new(AtomicBool::new(false)),
+            api_cache_flush_scheduled: Arc::new(AtomicBool::new(false)),
             api_semaphore: Arc::new(Semaphore::new(3)),
             playback_semaphore: Arc::new(Semaphore::new(4)),
             rate_limit_until: Arc::new(Mutex::new(None)),
@@ -166,9 +171,25 @@ impl TidalState {
         guard.get(key).map(|entry| entry.data.clone())
     }
 
+    pub fn flush_api_cache_if_dirty(&self) {
+        if !self.api_cache_dirty.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let snapshot = {
+            let Ok(guard) = self.api_cache.read() else { return };
+            guard.clone()
+        };
+        if let Some(parent) = self.api_cache_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json_str) = serde_json::to_string(&snapshot) {
+            let _ = fs::write(&self.api_cache_file, json_str);
+        }
+    }
+
     pub fn put_cached_api(&self, key: String, data: serde_json::Value) {
         let now = now_unix_secs();
-        let snapshot = {
+        {
             let Ok(mut guard) = self.api_cache.write() else { return };
             guard.insert(key, CachedTidalEntry { ts_secs: now, data });
             if guard.len() > 1500 {
@@ -180,13 +201,28 @@ impl TidalState {
                     guard.remove(&k);
                 }
             }
-            guard.clone()
-        };
-        if let Some(parent) = self.api_cache_file.parent() {
-            let _ = fs::create_dir_all(parent);
         }
-        if let Ok(json_str) = serde_json::to_string(&snapshot) {
-            let _ = fs::write(&self.api_cache_file, json_str);
+        self.api_cache_dirty.store(true, Ordering::SeqCst);
+        if self
+            .api_cache_flush_scheduled
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let this = self.clone();
+                handle.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    this.api_cache_flush_scheduled.store(false, Ordering::SeqCst);
+                    let flush_state = this.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        flush_state.flush_api_cache_if_dirty();
+                    })
+                    .await;
+                });
+            } else {
+                self.api_cache_flush_scheduled.store(false, Ordering::SeqCst);
+                self.flush_api_cache_if_dirty();
+            }
         }
     }
 
@@ -229,6 +265,189 @@ impl TidalState {
         };
         *guard = Some(next);
     }
+
+    pub fn has_auth_token(&self) -> Option<(String, String)> {
+        let guard = self.auth_data.read().ok()?;
+        let auth = guard.as_ref()?;
+        let tok = auth.get("accessToken").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if tok.is_empty() {
+            return None;
+        }
+        let cc = auth
+            .get("countryCode")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("TW")
+            .to_string();
+        Some((tok, cc))
+    }
+
+    pub fn extract_replaygain_meta(v: &serde_json::Value) -> TidalReplayGainMeta {
+        let pick_f64 = |keys: &[&str]| -> Option<f64> {
+            for k in keys {
+                if let Some(raw) = v.get(*k) {
+                    let parsed = raw
+                        .as_f64()
+                        .or_else(|| raw.as_i64().map(|n| n as f64))
+                        .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
+                    if let Some(num) = parsed {
+                        if num.is_finite() {
+                            return Some(num);
+                        }
+                    }
+                }
+            }
+            None
+        };
+        let pick_peak = |keys: &[&str]| -> Option<f64> {
+            pick_f64(keys).filter(|p| *p > 0.0)
+        };
+        TidalReplayGainMeta {
+            track_gain: pick_f64(&["trackReplayGain", "replayGain"]),
+            track_peak: pick_peak(&["trackPeakAmplitude", "peak"]),
+            album_gain: pick_f64(&["albumReplayGain"]),
+            album_peak: pick_peak(&["albumPeakAmplitude"]),
+        }
+    }
+
+    pub fn is_rg_checked_cached(&self, cache_key: &str) -> bool {
+        let full_key = format!("__rg_checked__:{}", cache_key);
+        self.get_cached_api(&full_key, 14 * 86400).is_some()
+    }
+
+    pub fn mark_rg_checked(&self, cache_key: &str) {
+        let full_key = format!("__rg_checked__:{}", cache_key);
+        self.put_cached_api(full_key, serde_json::json!(true));
+    }
+
+    /// Background-safe non-priority HTTP GET against TIDAL API. Never competes with playback semaphore.
+    pub async fn bg_fetch_json(&self, url: &str, cache_ttl_secs: u64) -> Result<serde_json::Value, TidalBgApiError> {
+        if cache_ttl_secs > 0 {
+            if let Some(cached) = self.get_cached_api(url, cache_ttl_secs) {
+                return Ok(cached);
+            }
+        }
+        let (token, _) = self.has_auth_token().ok_or(TidalBgApiError::AuthExpired)?;
+        self.wait_rate_limit_cooldown(false).await;
+        let _permit = self
+            .api_semaphore
+            .acquire()
+            .await
+            .map_err(|_| TidalBgApiError::Transient)?;
+
+        let resp = self
+            .http_client
+            .get(url)
+            .header("Authorization", format!("Bearer {}", token))
+            .send()
+            .await
+            .map_err(|_| TidalBgApiError::Transient)?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(TidalBgApiError::AuthExpired);
+        }
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            return Err(TidalBgApiError::NotFound);
+        }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            let wait_dur = parse_retry_after_secs(resp.headers(), 1);
+            drop(_permit);
+            self.set_rate_limit_cooldown(false, wait_dur);
+            return Err(TidalBgApiError::RateLimited(wait_dur));
+        }
+        if !status.is_success() {
+            return Err(TidalBgApiError::Transient);
+        }
+
+        let json_val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|_| TidalBgApiError::Transient)?;
+        if cache_ttl_secs > 0 {
+            self.put_cached_api(url.to_string(), json_val.clone());
+        }
+        Ok(json_val)
+    }
+
+    pub async fn bg_fetch_album_items_rg(
+        &self,
+        album_id: &str,
+    ) -> Result<HashMap<String, TidalReplayGainMeta>, TidalBgApiError> {
+        let (_, cc) = self.has_auth_token().ok_or(TidalBgApiError::AuthExpired)?;
+        let clean_alb = album_id.trim().trim_start_matches("tidal_album_").trim_start_matches("tidal_");
+        if clean_alb.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut out = HashMap::new();
+        let mut offset = 0usize;
+        for _page in 0..5 {
+            let url = format!(
+                "https://api.tidal.com/v1/albums/{}/items?countryCode={}&limit=100&offset={}",
+                clean_alb, cc, offset
+            );
+            let json = self.bg_fetch_json(&url, 14 * 86400).await?;
+            let Some(items) = json.get("items").and_then(|v| v.as_array()) else {
+                break;
+            };
+            let total = json
+                .get("totalNumberOfItems")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(offset + items.len());
+            for entry in items {
+                let item = entry.get("item").unwrap_or(entry);
+                let tid_opt = item.get("id").and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(|s| s.trim().to_string()))
+                });
+                if let Some(tid) = tid_opt.filter(|s| !s.is_empty()) {
+                    out.insert(tid, Self::extract_replaygain_meta(item));
+                }
+            }
+            offset += items.len();
+            if items.len() < 100 || offset >= total {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn bg_fetch_track_playbackinfo_rg(
+        &self,
+        track_id: &str,
+    ) -> Result<TidalReplayGainMeta, TidalBgApiError> {
+        let (_, cc) = self.has_auth_token().ok_or(TidalBgApiError::AuthExpired)?;
+        let clean_tid = track_id.trim().trim_start_matches("tidal_");
+        if clean_tid.is_empty() {
+            return Err(TidalBgApiError::NotFound);
+        }
+        let url = format!(
+            "https://api.tidal.com/v1/tracks/{}/playbackinfopostpaywall?countryCode={}&audioquality=LOSSLESS&playbackmode=STREAM&assetpresentation=FULL",
+            clean_tid, cc
+        );
+        let json = self.bg_fetch_json(&url, 0).await?;
+        Ok(Self::extract_replaygain_meta(&json))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TidalReplayGainMeta {
+    pub track_gain: Option<f64>,
+    pub track_peak: Option<f64>,
+    pub album_gain: Option<f64>,
+    pub album_peak: Option<f64>,
+}
+
+#[derive(Debug)]
+pub enum TidalBgApiError {
+    AuthExpired,
+    RateLimited(Duration),
+    NotFound,
+    Transient,
 }
 
 fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap, attempt: u32) -> Duration {
@@ -282,15 +501,19 @@ pub async fn tidal_focus_login_window(app: AppHandle) -> Result<bool, String> {
     }
 }
 
-fn tidal_webview_user_agent() -> &'static str {
+fn tidal_http_user_agent() -> &'static str {
     #[cfg(target_os = "macos")]
     {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
     }
     #[cfg(not(target_os = "macos"))]
     {
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
+}
+
+fn tidal_webview_user_agent() -> &'static str {
+    tidal_http_user_agent()
 }
 
 fn extract_rooplayer_token(url: &tauri::Url) -> Option<String> {
@@ -346,6 +569,17 @@ fn build_tidal_token_hook_script(
     format!(
         r#"
         (function() {{
+            // Only activate on TIDAL's authenticated web player origins (`tidal.com`, `www.tidal.com`, `listen.tidal.com`).
+            // Never monkey-patch fetch/XHR or touch navigation on `login.tidal.com`, `auth.tidal.com`, or third-party OAuth pages
+            // (prevents macOS WKWebView login blocks and redirect interruptions).
+            var currentHost = (window.location && window.location.hostname)
+                ? String(window.location.hostname).toLowerCase()
+                : '';
+            var isPlayerHost = currentHost === 'listen.tidal.com'
+                || currentHost === 'tidal.com'
+                || currentHost === 'www.tidal.com';
+            if (!isPlayerHost) return;
+
             var oldToken = {old_token_json};
             var redirectPath = {redirect_json};
             var sentSet = {{}};
@@ -761,7 +995,11 @@ pub async fn tidal_api(
         .get("includeMeta")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let is_priority = TidalState::is_priority_endpoint(endpoint);
+    let explicit_priority = options
+        .get("priority")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_priority = explicit_priority || TidalState::is_priority_endpoint(endpoint);
     let wrap_result = |data: serde_json::Value, from_cache: bool| -> serde_json::Value {
         if include_meta {
             serde_json::json!({
@@ -1250,16 +1488,47 @@ pub async fn tidal_get_stream_url(
     let bit_depth = playback_info.as_ref().and_then(|i| i.get("bitDepth")).and_then(|v| v.as_u64()).unwrap_or(16);
     let sample_rate = playback_info.as_ref().and_then(|i| i.get("sampleRate")).and_then(|v| v.as_u64()).unwrap_or(44100);
     let audio_quality = playback_info.as_ref().and_then(|i| i.get("audioQuality")).and_then(|v| v.as_str()).unwrap_or("LOSSLESS");
+    let rg_track_gain = playback_info
+        .as_ref()
+        .and_then(|i| i.get("trackReplayGain").or_else(|| i.get("replayGain")))
+        .and_then(|v| v.as_f64())
+        .filter(|g| g.is_finite());
+    let rg_track_peak = playback_info
+        .as_ref()
+        .and_then(|i| i.get("trackPeakAmplitude").or_else(|| i.get("peak")))
+        .and_then(|v| v.as_f64())
+        .filter(|p| p.is_finite() && *p > 0.0);
+    let rg_album_gain = playback_info
+        .as_ref()
+        .and_then(|i| i.get("albumReplayGain"))
+        .and_then(|v| v.as_f64())
+        .filter(|g| g.is_finite());
+    let rg_album_peak = playback_info
+        .as_ref()
+        .and_then(|i| i.get("albumPeakAmplitude"))
+        .and_then(|v| v.as_f64())
+        .filter(|p| p.is_finite() && *p > 0.0);
 
     let token = format!("tidal_{}", safe_id);
     let stream_url = format!("http://127.0.0.1:39840/stream/{}/track.flac", token);
+
+    let rg_source = if rg_track_gain.is_some() || rg_album_gain.is_some() {
+        Some("tag")
+    } else {
+        None
+    };
 
     Ok(serde_json::json!({
         "streamUrl": stream_url,
         "filePath": target_file.to_string_lossy(),
         "bitDepth": bit_depth,
         "sampleRate": sample_rate,
-        "audioQuality": audio_quality
+        "audioQuality": audio_quality,
+        "rgTrackGain": rg_track_gain,
+        "rgTrackPeak": rg_track_peak,
+        "rgAlbumGain": rg_album_gain,
+        "rgAlbumPeak": rg_album_peak,
+        "rgSource": rg_source
     }))
 }
 
@@ -1370,6 +1639,35 @@ mod tests {
         assert_eq!(res.segment_urls[0], "https://example.com/seg_1.mp4");
         assert_eq!(res.segment_urls[1], "https://example.com/seg_2.mp4");
         assert_eq!(res.segment_urls[2], "https://example.com/seg_3.mp4");
+    }
+
+    #[test]
+    fn test_extract_replaygain_meta_and_checked_cache() {
+        let m1 = TidalState::extract_replaygain_meta(&serde_json::json!({
+            "trackReplayGain": -7.54,
+            "trackPeakAmplitude": 0.9912,
+            "albumReplayGain": "-8.10",
+            "albumPeakAmplitude": "1.0"
+        }));
+        assert_eq!(m1.track_gain, Some(-7.54));
+        assert_eq!(m1.track_peak, Some(0.9912));
+        assert_eq!(m1.album_gain, Some(-8.10));
+        assert_eq!(m1.album_peak, Some(1.0));
+
+        let m2 = TidalState::extract_replaygain_meta(&serde_json::json!({
+            "replayGain": -4.2,
+            "peak": 0.0
+        }));
+        assert_eq!(m2.track_gain, Some(-4.2));
+        assert_eq!(m2.track_peak, None);
+        assert_eq!(m2.album_gain, None);
+
+        let tmp = std::env::temp_dir().join(format!("rooplayer_rg_miss_test_{}", std::process::id()));
+        let st = TidalState::new(tmp.clone());
+        assert!(!st.is_rg_checked_cached("track:123"));
+        st.mark_rg_checked("track:123");
+        assert!(st.is_rg_checked_cached("track:123"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]
