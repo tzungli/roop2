@@ -166,6 +166,7 @@
     'Hi-Res 24-bit': 'Hi-Res 24-bit',
     'FLAC 無損': 'FLAC Lossless',
     '最近新增': 'Recently Added',
+    '本機': 'Local',
     '依新增順序排列': 'Sort: Recently added',
     '依專輯名稱 A-Z': 'Sort: Album name A-Z',
     '依藝術家 A-Z': 'Sort: Artist A-Z',

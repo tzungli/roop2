@@ -2110,10 +2110,49 @@ fn cmp_swap_u64(a: &mut u64, b: &mut u64) {
     *b = x.max(y);
 }
 
+/// Ultra-fast branchless Batcher bitonic half-cleaner on u64-packed `((f64_bits & !7) | idx)`.
+/// Preserves 49 bits of IEEE-754 mantissa precision (~1.8e-15 relative accuracy, vs 24 bits for f32),
+/// preventing DSD512 trellis tie-break precision loss while avoiding f64->f32 conversion on ARM64.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn select_top4_of_8_f64(pos_bits: [u64; 4], neg_bits: [u64; 4]) -> [usize; 4] {
+    let mut l0 = (pos_bits[0] & !7u64) | 0;
+    let mut l1 = (pos_bits[1] & !7u64) | 1;
+    let mut l2 = (pos_bits[2] & !7u64) | 2;
+    let mut l3 = (pos_bits[3] & !7u64) | 3;
+    let mut h0 = (neg_bits[0] & !7u64) | 4;
+    let mut h1 = (neg_bits[1] & !7u64) | 5;
+    let mut h2 = (neg_bits[2] & !7u64) | 6;
+    let mut h3 = (neg_bits[3] & !7u64) | 7;
+
+    cmp_swap_u64(&mut l0, &mut h0);
+    cmp_swap_u64(&mut l1, &mut h1);
+    cmp_swap_u64(&mut l2, &mut h2);
+    cmp_swap_u64(&mut l3, &mut h3);
+
+    cmp_swap_u64(&mut l0, &mut l1);
+    cmp_swap_u64(&mut l2, &mut l3);
+    cmp_swap_u64(&mut l0, &mut l2);
+    cmp_swap_u64(&mut l1, &mut l3);
+    cmp_swap_u64(&mut l1, &mut l2);
+
+    cmp_swap_u64(&mut h0, &mut h1);
+    cmp_swap_u64(&mut h2, &mut h3);
+    cmp_swap_u64(&mut h0, &mut h2);
+    cmp_swap_u64(&mut h1, &mut h3);
+    cmp_swap_u64(&mut h1, &mut h2);
+
+    let w0 = l0;
+    let w1 = l1.min(h2);
+    let w2 = l2.min(h1);
+    let w3 = l3.min(h0);
+    [(w0 & 7) as usize, (w1 & 7) as usize, (w2 & 7) as usize, (w3 & 7) as usize]
+}
+
 /// Ultra-fast branchless Batcher bitonic half-cleaner on u64-packed (f32_bits << 3 | idx).
 /// For non-negative f32 costs, IEEE-754 bit order is strictly monotonic; returns 4 winning indices (0..7)
 /// with result[0] guaranteed to be the global minimum.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn select_top4_of_8_fast(pos_bits: [u32; 4], neg_bits: [u32; 4]) -> [usize; 4] {
     let mut l0 = ((pos_bits[0] as u64) << 3) | 0;
@@ -2731,14 +2770,13 @@ impl F64x4Neon {
         Self(lo, hi)
     }
 
-    /// Convert all 4 `f64` lanes to `f32` bit patterns (`[u32; 4]`) for monotonic Batcher sorting.
+    /// Reinterpret all 4 `f64` lanes as IEEE-754 `u64` bit patterns (`[u64; 4]`) for full-precision sorting.
     #[inline(always)]
-    unsafe fn to_f32_bits(self) -> [u32; 4] {
+    unsafe fn to_u64_bits(self) -> [u64; 4] {
         use std::arch::aarch64::*;
-        let f32_lo = vcvt_f32_f64(self.0);
-        let f32_all = vcvt_high_f32_f64(f32_lo, self.1);
-        let mut out = [0u32; 4];
-        vst1q_u32(out.as_mut_ptr(), vreinterpretq_u32_f32(f32_all));
+        let mut out = [0u64; 4];
+        vst1q_u64(out.as_mut_ptr(), vreinterpretq_u64_f64(self.0));
+        vst1q_u64(out.as_mut_ptr().add(2), vreinterpretq_u64_f64(self.1));
         out
     }
 
@@ -2868,10 +2906,10 @@ unsafe fn modulate_channel5_ec_neon(
             let vc_pos = F64x4Neon::fmadd(e_pos, e_pos, base);
             let vc_neg = F64x4Neon::fmadd(e_neg, e_neg, base);
 
-            let pos_bits = vc_pos.to_f32_bits();
-            let neg_bits = vc_neg.to_f32_bits();
+            let pos_bits = vc_pos.to_u64_bits();
+            let neg_bits = vc_neg.to_u64_bits();
 
-            let w = select_top4_of_8_fast(pos_bits, neg_bits);
+            let w = select_top4_of_8_f64(pos_bits, neg_bits);
             let p0 = w[0] & 3;
             let p1 = w[1] & 3;
             let p2 = w[2] & 3;
@@ -3100,10 +3138,10 @@ unsafe fn modulate_channel7_ec_neon(
             let vc_pos = F64x4Neon::fmadd(e_pos, e_pos, base);
             let vc_neg = F64x4Neon::fmadd(e_neg, e_neg, base);
 
-            let pos_bits = vc_pos.to_f32_bits();
-            let neg_bits = vc_neg.to_f32_bits();
+            let pos_bits = vc_pos.to_u64_bits();
+            let neg_bits = vc_neg.to_u64_bits();
 
-            let w = select_top4_of_8_fast(pos_bits, neg_bits);
+            let w = select_top4_of_8_f64(pos_bits, neg_bits);
             let p0 = w[0] & 3;
             let p1 = w[1] & 3;
             let p2 = w[2] & 3;

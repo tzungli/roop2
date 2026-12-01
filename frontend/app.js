@@ -7304,6 +7304,13 @@ function renderAlbums() {
     }
   }
 
+  const isTidalAlbum = (a) => !!(
+    a.isTidal ||
+    a.source === 'tidal' ||
+    a.tidalId ||
+    String(a.id || '').startsWith('tidal_') ||
+    (Array.isArray(a.tracks) && a.tracks.some(t => t && (t.isTidal || t.source === 'tidal' || t.tidalId || String(t.id || '').startsWith('tidal_'))))
+  );
   if (state.activeFilter === 'hires') {
     filtered = filtered.filter(a => (a.bitsPerSample >= 24) || (a.sampleRate > 48000));
   } else if (state.activeFilter === 'flac') {
@@ -7312,14 +7319,10 @@ function renderAlbums() {
       const fPath = fTrack.filePath || fTrack.fileName || a.filePath || '';
       return getAudioFormatFromPath(fPath, a.formatName || '').toUpperCase() === 'FLAC';
     });
+  } else if (state.activeFilter === 'local') {
+    filtered = filtered.filter(a => !isTidalAlbum(a));
   } else if (state.activeFilter === 'tidal') {
-    filtered = filtered.filter(a => !!(
-      a.isTidal ||
-      a.source === 'tidal' ||
-      a.tidalId ||
-      String(a.id || '').startsWith('tidal_') ||
-      (Array.isArray(a.tracks) && a.tracks.some(t => t && (t.isTidal || t.source === 'tidal' || t.tidalId || String(t.id || '').startsWith('tidal_'))))
-    ));
+    filtered = filtered.filter(isTidalAlbum);
   }
 
   // Sort
@@ -24682,6 +24685,10 @@ function initAudioZones() {
             try { recordTrackPlay(nextTrk); } catch (_) {}
           }
           syncPlayerBarForActiveZone();
+          if (typeof updateQueueActiveItem === 'function') updateQueueActiveItem();
+          if (typeof syncWebDisplayState === 'function') {
+            try { syncWebDisplayState(true); } catch (_) {}
+          }
           renderAudioDevicesList();
         } else {
           const z = state.zones && state.zones[devId];
@@ -26428,6 +26435,12 @@ function syncPlayerBarForActiveZone() {
   if (npZoneIcon && typeof getRoonDeviceIconSvg === 'function') {
     const activeTarget = state.activeAudioZone !== 'local' && state.activeDlnaDevice ? state.activeDlnaDevice : 'speaker';
     npZoneIcon.innerHTML = getRoonDeviceIconSvg(activeTarget, true);
+  }
+  if (typeof updateNowPlayingModalContent === 'function') {
+    const npModal = document.getElementById('nowPlayingModal');
+    if (npModal && npModal.style.display !== 'none') {
+      updateNowPlayingModalContent();
+    }
   }
   if (typeof updateNowPlayingPlaybackProgress === 'function') updateNowPlayingPlaybackProgress();
 }
