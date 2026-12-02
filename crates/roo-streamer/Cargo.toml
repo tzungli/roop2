@@ -6,9 +6,11 @@ edition = "2021"
 [dependencies]
 roo-dsp = { path = "../roo-dsp" }
 roo-decoder = { path = "../roo-decoder" }
+roo-library = { path = "../roo-library" }
 axum = { workspace = true }
 tower-http = { workspace = true }
 tokio = { workspace = true }
+rand = { workspace = true }
 bytes = "1.6"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 anyhow = { workspace = true }

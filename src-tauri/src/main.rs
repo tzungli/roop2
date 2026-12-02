@@ -24,6 +24,7 @@ use commands::portrait_cache::*;
 use commands::airplay_rx::*;
 use commands::dlna_rx::*;
 use commands::capture_rx::*;
+use commands::subsonic::*;
 
 use roo_dlna::{DlnaManager, DlnaReceiverController, DlnaReceiverEvent};
 use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
@@ -112,6 +113,8 @@ async fn main() {
         audio_capture.output_rate_atomic(),
         audio_capture.dsd_rate_atomic(),
     );
+    roo_streamer::register_subsonic_library(library_state.db.clone());
+    let subsonic_state = SubsonicState::new(app_data_dir.clone());
     let window_state_path = app_data_dir.join("window_state.json");
     let portrait_cache_state = PortraitCacheState::new(app_data_dir.clone());
     let tidal_state = TidalState::new(app_data_dir);
@@ -283,9 +286,27 @@ async fn main() {
                                 let dlna = h.state::<DlnaManager>();
                                 let airplay = h.state::<AirPlayManager>();
                                 airplay.stop_all();
-                                dlna.stop_active().await;
+                                let _ = tokio::time::timeout(
+                                    std::time::Duration::from_millis(1200),
+                                    dlna.stop_active(),
+                                ).await;
                                 roo_streamer::cancel_all_progressive_streams();
-                                h.exit(0);
+                                if let Some(cap) = h.try_state::<AudioCaptureController>() {
+                                    cap.stop();
+                                }
+                                if let Some(rx) = h.try_state::<AirPlayReceiverController>() {
+                                    rx.stop();
+                                }
+                                if let Some(drx) = h.try_state::<DlnaReceiverController>() {
+                                    drx.stop();
+                                }
+                                if let Some(pc) = h.try_state::<Arc<PortraitCacheState>>() {
+                                    pc.flush_if_dirty();
+                                }
+                                if let Some(ts) = h.try_state::<TidalState>() {
+                                    ts.flush_api_cache_if_dirty();
+                                }
+                                std::process::exit(0);
                             });
                         }
                         _ => {}
@@ -313,7 +334,9 @@ async fn main() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            let _ = tray_builder.build(app);
+            if let Ok(tray) = tray_builder.build(app) {
+                let _ = tray.set_visible(commands::window::is_close_to_tray_enabled());
+            }
 
             let handle = app.handle().clone();
             let dlna_warm_handle = app.handle().clone();
@@ -389,20 +412,8 @@ async fn main() {
                         let _ = window.hide();
                         return;
                     }
-                    static SHUTDOWN_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if !SHUTDOWN_STOPPED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        api.prevent_close();
-                        let win = window.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let dlna = win.state::<DlnaManager>();
-                            let airplay = win.state::<AirPlayManager>();
-                            // Stop DLNA & AirPlay renderers BEFORE tearing down HTTP streams
-                            airplay.stop_all();
-                            dlna.stop_active().await;
-                            roo_streamer::cancel_all_progressive_streams();
-                            let _ = win.close();
-                        });
-                    }
+                    api.prevent_close();
+                    commands::window::initiate_app_shutdown(window.clone());
                 }
                 tauri::WindowEvent::Resized(phys_size) if window.label() == "main" => {
                     let is_min = window.is_minimized().unwrap_or(false)
@@ -463,6 +474,7 @@ async fn main() {
         .manage(airplay_receiver)
         .manage(dlna_receiver)
         .manage(audio_capture)
+        .manage(subsonic_state)
         .manage(tidal_state)
         .manage(portrait_cache_state)
         .invoke_handler(tauri::generate_handler![
@@ -546,6 +558,7 @@ async fn main() {
             metadata_fetch_artist_portrait,
             metadata_fetch_artist_bio,
             metadata_fetch_album_credits,
+            metadata_fetch_wiki_album_credits,
             metadata_fetch_album_rating,
             metadata_fetch_online_genre,
             metadata_find_artist_by_album,
@@ -608,6 +621,13 @@ async fn main() {
             audio_capture_status,
             audio_capture_update_dsp,
             audio_capture_route_airplay,
+            // OpenSubsonic / Subsonic Media Server commands
+            subsonic_get_status,
+            subsonic_set_config,
+            subsonic_regenerate_password,
+            subsonic_update_dsp_profile,
+            subsonic_tailscale_status,
+            subsonic_tailscale_set_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("error while building rooPlayer application")
@@ -633,6 +653,7 @@ async fn main() {
                 if let Some(ts) = app.try_state::<TidalState>() {
                     ts.flush_api_cache_if_dirty();
                 }
+                std::process::exit(0);
             }
         });
 }

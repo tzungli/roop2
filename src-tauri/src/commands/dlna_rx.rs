@@ -7,18 +7,25 @@ use tauri::State;
 use tokio::io::AsyncWriteExt;
 
 #[tauri::command]
-pub fn dlna_receiver_start(
+pub async fn dlna_receiver_start(
     ctrl: State<'_, DlnaReceiverController>,
     friendly_name: Option<String>,
 ) -> Result<DlnaReceiverStatus, String> {
-    ctrl.start(friendly_name).map_err(|e| e.to_string())
+    let ctrl = ctrl.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.start(friendly_name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn dlna_receiver_stop(
+pub async fn dlna_receiver_stop(
     ctrl: State<'_, DlnaReceiverController>,
 ) -> Result<DlnaReceiverStatus, String> {
-    Ok(ctrl.stop())
+    let ctrl = ctrl.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.stop())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

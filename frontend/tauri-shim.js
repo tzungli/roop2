@@ -256,13 +256,14 @@
     },
     close: async () => {
       try {
-        if (window.__TAURI__?.window?.getCurrentWindow) {
-          return await window.__TAURI__.window.getCurrentWindow().close();
-        }
+        return await invoke('window_close');
       } catch (e) {
-        console.warn('[TauriShim] getCurrentWindow.close fallback', e);
+        console.warn('[TauriShim] window_close invoke failed, trying getCurrentWindow.close fallback', e);
       }
-      return await invoke('window_close');
+      if (window.__TAURI__?.window?.getCurrentWindow) {
+        return await window.__TAURI__.window.getCurrentWindow().close();
+      }
+      return null;
     },
     setCloseToTray: (enabled) => invoke('window_set_close_to_tray', { enabled: !!enabled }),
     getCloseToTray: () => invoke('window_get_close_to_tray'),
@@ -339,6 +340,7 @@
     fetchArtistPortraitNative: (artistName) => invoke('metadata_fetch_artist_portrait', { artistName }),
     fetchArtistBioNative: (artistName, nameVariants) => invoke('metadata_fetch_artist_bio', { artistName, nameVariants }),
     fetchAlbumCreditsNative: (title, artist) => invoke('metadata_fetch_album_credits', { title, artist }),
+    fetchWikiAlbumCreditsNative: (title, artist) => invoke('metadata_fetch_wiki_album_credits', { title, artist }),
     fetchAlbumRatingNative: (albumTitle, artistName) => invoke('metadata_fetch_album_rating', { albumTitle, artistName }),
     fetchOnlineGenreNative: (albumTitle, artistName) => invoke('metadata_fetch_online_genre', { albumTitle, artistName }),
     findArtistByAlbumNative: (albumTitle) => invoke('metadata_find_artist_by_album', { albumTitle }),
@@ -502,6 +504,20 @@
         artist: artist || null,
       }),
     onDlnaRxMute: (callback) => listen('dlna-rx:mute', callback),
+
+    // OpenSubsonic / Subsonic Media Server
+    subsonicGetStatus: () => invoke('subsonic_get_status'),
+    subsonicSetConfig: (enabled, username, password, useDsp) =>
+      invoke('subsonic_set_config', {
+        enabled: !!enabled,
+        username: username !== undefined && username !== null ? String(username) : null,
+        password: password !== undefined && password !== null ? String(password) : null,
+        useDsp: useDsp !== undefined && useDsp !== null ? !!useDsp : null,
+      }),
+    subsonicRegeneratePassword: () => invoke('subsonic_regenerate_password'),
+    subsonicUpdateDspProfile: (profile) => invoke('subsonic_update_dsp_profile', { profile }),
+    subsonicTailscaleStatus: () => invoke('subsonic_tailscale_status'),
+    subsonicTailscaleSetEnabled: (enabled) => invoke('subsonic_tailscale_set_enabled', { enabled: !!enabled }),
 
     // App Metadata & Auto-Updater
     getAppVersion: () => '0.2.4',

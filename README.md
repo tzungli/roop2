@@ -1,7 +1,7 @@
 # rooPlayer — Audiophile Music Media Manager
 
 [![Release](https://img.shields.io/github/v/release/tzungli/roop2?color=6c63ff&label=Release)](https://github.com/tzungli/roop2/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6)](#下載與安裝)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS-0078D6)](#下載與安裝)
 [![Built with](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-dea584)](#專案架構)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
@@ -27,7 +27,8 @@
 - **DLNA / UPnP 與 AirPlay 串流**：
   - 支援 SSDP / mDNS 區網探索與快取暖啟動（< 100 ms 迅速喚醒已知設備）、無縫預載（Gapless Queueing）、AirPlay 無損 ALAC 串流。
   - 各輸出區域支援獨立播放／暫停／上下曲控制與音量調節，並內建 **22 款 Hi-Fi 廠牌裝置 SVG 圖示**自動辨識（如 NAD、Nagra、MBL、ESOTERIC、TEAC、Yamaha、Dynaudio 等）。
-- **漸進式 HTTP 串流伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流與即時 PCM / DSD 升頻輸出。
+- **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、即時 PCM / DSD 升頻輸出，以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
+- **無線串流接收與外部音訊輸入擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器與 Windows WASAPI 外部音訊輸入／Loopback 擷取，可直接將外部音源匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
 
 ### 3. 外部顯示器：Roon 風格網頁顯示器（Web Display）
 - 於 **設定 → 外部顯示器** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），支援複製連結與直接在瀏覽器開啟。
@@ -38,22 +39,23 @@
 - **本機與 NAS / SMB 曲庫**：多執行緒高速掃描本機資料夾與 Windows Samba / UNC 共享路徑，SQLite 本機資料庫持久化索引與 M3U/M3U8 播放清單。
 - **TIDAL 與 KKBOX 線上整合**：支援瀏覽、收藏與串流播放；總覽頁提供每日精選（Daily Pick）與每 3 天自動更新的個人化推薦歌單。
 - **Roon 21 大類音樂類型專頁**：馬賽克曲風卡片與完整「音樂類型詳情頁」（曲風簡介、8 欄精簡專輯與藝術家列表、12 張新發行專輯），無對應本機專輯時自動由 TIDAL / KKBOX / iTunes 取得封面，並於背景自動透過 iTunes / MusicBrainz 補齊曲風標籤。
-- **多來源專輯評論、藝術家肖像與同步歌詞**：整合 TIDAL / TiVo、Apple Music、MusicBrainz / Wikidata、維基百科、網易雲、豆瓣與百度百科，並提供繁簡自動轉換與 LRCLIB / 網易雲即時同步滾動歌詞。
+- **多來源專輯元資料、藝術家肖像與同步歌詞**：整合 TIDAL / TiVo、KKBOX TW、iTunes TW、MusicBrainz / Discogs 專輯評分、中文維基百科（含曲目表詞曲編曲解析）、維基百科與百度百科，並具備統一按來源限流防護與繁簡自動轉換；同步歌詞支援 LRCLIB 與多來源滾動歌詞及繁中翻譯。
 
 ### 5. Roon 風格設定中心、系統列與 Microsoft Store 合規
-- **設定頁面**：包含「一般」、「音訊裝置」（2 欄式裝置卡片一鍵啟用／停用）與「外部顯示器」分頁。
+- **設定頁面**：包含「一般」、「音訊裝置」（2 欄式裝置卡片一鍵啟用／停用）、「外部顯示器」、「支援裝置」與「關於」分頁。
 - **桌面體驗**：支援關閉視窗縮小至 Windows 系統狀態列（Close-to-Tray）、單一執行個體保護（Single Instance）、深色／淺色雙主題與繁體中文／英文介面切換。
-- **自動更新與安全驗證**：內建 GitHub Releases 版本檢查與 `SHA256SUMS.txt` 完整性校驗；透過 Microsoft Store（`\WindowsApps\`）安裝時自動停用程式內自更新並交由 Store 管理，完整符合 Microsoft Store 規範。
+- **自動更新與安全驗證**：內建 GitHub Releases 版本檢查與 `SHA256SUMS.txt` 完整性校驗；透過 Microsoft Store（`\WindowsApps\`）安裝時自動停用程式內自更新並交由 Store 管理，NSIS 安裝包支援 `/S` 靜默安裝參數，完整符合 Microsoft Store 規範。
 
 ---
 
 ## 下載與安裝
 
-請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.2.9`**）：
+請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.2.10`**）：
 
-- **`rooPlayer_0.2.9_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援自動更新與 `/S` 靜默安裝）
-- **`rooPlayer_0.2.9_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/qn` 靜默安裝）
-- **`rooplayer-0.2.9-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
+- **`rooPlayer_0.2.10_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
+- **`rooPlayer_0.2.10_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
+- **`rooplayer-0.2.10-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
+- **`rooPlayer_0.2.10_macos_arm64.dmg`** / **`rooPlayer_0.2.10_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
 - **`SHA256SUMS.txt`** — 各檔案 SHA-256 校驗碼
 
 ---

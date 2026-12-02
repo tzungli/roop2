@@ -3942,9 +3942,11 @@ dependencies = [
  "futures-util",
  "image",
  "lofty",
+ "rand",
  "reqwest 0.12.28",
  "roo-decoder",
  "roo-dsp",
+ "roo-library",
  "serde",
  "serde_json",
  "tokio",
@@ -3954,7 +3956,7 @@ dependencies = [
 
 [[package]]
 name = "rooplayer"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "dirs 5.0.1",

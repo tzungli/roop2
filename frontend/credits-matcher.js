@@ -133,15 +133,18 @@
     if (!raw) return '';
     let cleaned = raw
       .replace(/^\s*(?:19|20)\d{2}\s*[-–—·._]\s*/, '')
+      .replace(/^\s*\d{2,4}\s*[.\-–—、]\s*(?=\S{2,})/, '')
+      .replace(/^\s*\d{3}\s+(?=\S{2,})/, '')
+      .replace(/(.{2,}?)(?:音響二十要|專測).*$/, '$1')
       .replace(/\s*[～~-]\s*\d+(?:st|nd|rd|th)?\s*anniversary[^～~-]*[～~-]?/gi, '')
       .replace(
-        /\s*[\(\[【（](?:[^)\]】）]*(?:deluxe|remaster(?:ed)?|anniversary|special|expanded|live|mono|stereo|hi-?res|lossless|24\s*bit|16\s*bit|24[\/-]\d+|16[\/-]\d+|dsd\d*|sacd|xrcd|hdcd|flac|wav|aiff|alac|ape|dsf|dff|mqa|disc\s*\d+|cd\s*\d+|edition|bonus|\d{4}\s*mix|\barr(?:\.|anged)?\b|初回|限定|通常|豪華|精裝|台版|港版|日版|\d{4}\s*[A-Z]{2,3})[^)\]】）]*)[\)\]】）]/gi,
+        /\s*[\(\[【（](?:[^)\]】）]*(?:deluxe|remaster(?:ed)?|anniversary|special|expanded|live|mono|stereo|hi-?res|lossless|24\s*bit|16\s*bit|24[\/-]\d+|16[\/-]\d+|dsd\d*|sacd|xrcd|hdcd|hqcd|flac|wav|aiff|alac|ape|dsf|dff|mqa|disc\s*\d+|cd\s*\d+|edition|bonus|\d{4}\s*mix|\barr(?:\.|anged)?\b|初回|限定|通常|豪華|精裝|台壓|台版|港版|日版|預購|慶功|影音|限量|\d{4}\s*[A-Z]{2,3})[^)\]】）]*)[\)\]】）]/gi,
         ''
       )
       .replace(/\s*\(\d{1,2}\)\s*$/, '')
       .replace(/\s+[A-Z]{2,5}-\d{3,6}\b/g, '')
       .replace(/\s*[-–—]\s*(?:(?:\d{4}\s*)?(?:deluxe|remaster(?:ed)?|anniversary|expanded|special\s+edition|ep|single))\b.*$/i, '')
-      .replace(/\(\s*\)|\[\s*\]/g, '')
+      .replace(/\(\s*\)|\[\s*\]|【\s*】|（\s*）/g, '')
       .replace(/\s+/g, ' ')
       .trim();
     return cleaned || raw;
@@ -534,7 +537,7 @@
   }
 
   function hasExternalDeepCredit(list) {
-    return (list || []).some(c => c && (c.source === 'tidal' || c.source === 'musicbrainz') && DEEP_CREDIT_ROLES.has(c.role));
+    return (list || []).some(c => c && (c.source === 'tidal' || c.source === 'wikipedia' || c.source === 'musicbrainz') && DEEP_CREDIT_ROLES.has(c.role));
   }
 
   function isFatalRateLimitError(err) {
@@ -563,6 +566,36 @@
     }
     if (cleanTitle) {
       pushQ(cleanTitle);
+    }
+
+    // Bilingual split title variants (e.g. "Bach Mania「發燒巴哈」", "紅 Rouge")
+    if (cleanTitle) {
+      const bracketMatch = cleanTitle.match(/^([^「《]*)[「《]([^」》]+)[」》](.*)$/);
+      if (bracketMatch) {
+        const outer = `${bracketMatch[1]} ${bracketMatch[3]}`.trim();
+        const inner = bracketMatch[2].trim();
+        if (outer.length >= 2) {
+          if (primaryArtist) pushQ(`${outer} ${primaryArtist}`);
+          pushQ(outer);
+        }
+        if (inner) {
+          if (primaryArtist) pushQ(`${inner} ${primaryArtist}`);
+          pushQ(inner);
+        }
+      }
+      if (/[\u4e00-\u9fff]/.test(cleanTitle) && /[a-zA-Z]/.test(cleanTitle)) {
+        const toks = cleanTitle.split(/\s+/);
+        const cjkPart = toks.filter(tk => /[\u4e00-\u9fff]/.test(tk) && !/[a-zA-Z]/.test(tk)).join(' ');
+        const latPart = toks.filter(tk => /[a-zA-Z]/.test(tk) && !/[\u4e00-\u9fff]/.test(tk)).join(' ');
+        if (cjkPart) {
+          if (primaryArtist) pushQ(`${cjkPart} ${primaryArtist}`);
+          pushQ(cjkPart);
+        }
+        if (latPart.length >= 3) {
+          if (primaryArtist) pushQ(`${latPart} ${primaryArtist}`);
+          pushQ(latPart);
+        }
+      }
     }
 
     // Immediate offline Traditional -> Simplified variants for local CJK tags
@@ -1013,6 +1046,63 @@
     };
   }
 
+  async function enrichLocalAlbumFromWikiCredits(album, deps = {}) {
+    if (!album || !album.title) {
+      return { credits: [], hit: null, transientError: false, rateLimited: false };
+    }
+    const fetchWikiFn = deps.fetchWikiAlbumCreditsNative
+      || (typeof window !== 'undefined' && window.electronAPI && typeof window.electronAPI.fetchWikiAlbumCreditsNative === 'function'
+        ? window.electronAPI.fetchWikiAlbumCreditsNative.bind(window.electronAPI)
+        : null);
+    if (!fetchWikiFn) {
+      return { credits: [], hit: null, transientError: false, rateLimited: false };
+    }
+
+    const albumKey = deps.albumKey || '';
+    const saveCreditsNative = deps.saveCreditsNative
+      || (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.saveCreditsNative);
+    const buildStatus = deps.buildAlbumStatusPayload
+      || (typeof window !== 'undefined' && typeof window.buildAlbumStatusPayload === 'function' ? window.buildAlbumStatusPayload : null);
+    const localTracks = Array.isArray(album.tracks) ? album.tracks : [];
+
+    let res;
+    try {
+      res = await fetchWikiFn(String(album.title || ''), String(album.artist || ''));
+    } catch (_) {
+      return { credits: [], hit: null, transientError: true, rateLimited: false };
+    }
+    if (res && res.rateLimited) {
+      return { credits: [], hit: null, transientError: true, rateLimited: true };
+    }
+    if (!res || !res.found || !Array.isArray(res.credits) || !res.credits.length) {
+      return { credits: [], hit: null, transientError: false, rateLimited: false };
+    }
+
+    const remoteTracks = Array.isArray(res.tracks) ? res.tracks : [];
+    if (localTracks.length > 0 && remoteTracks.length > 0) {
+      const overlap = computeTracklistOverlapCount(remoteTracks, localTracks);
+      if (overlap < 1 && localTracks.length > 1) {
+        return { credits: [], hit: null, transientError: false, rateLimited: false };
+      }
+    }
+
+    const remapped = mapRemoteCreditsToLocalTracks(res.credits, remoteTracks, localTracks, albumKey, 'wikipedia');
+    if (!hasDeepCreditRole(remapped)) {
+      return { credits: [], hit: null, transientError: false, rateLimited: false };
+    }
+
+    const hitMeta = {
+      wikiTitle: res.wikiTitle || '',
+      label: res.label || '',
+      year: res.year || '',
+    };
+    if (saveCreditsNative && albumKey) {
+      const status = buildStatus ? buildStatus(album, albumKey, 'wikipedia', remapped.length) : null;
+      await saveCreditsNative(remapped, status ? [status] : []).catch(() => {});
+    }
+    return { credits: remapped, hit: hitMeta, transientError: false, rateLimited: false };
+  }
+
   return {
     DEEP_CREDIT_ROLES,
     foldTraditionalToSimplified,
@@ -1037,5 +1127,6 @@
     normalizeMusicBrainzCreditRoles,
     extractMusicBrainzReleaseCredits,
     enrichLocalAlbumFromMusicBrainzCredits,
+    enrichLocalAlbumFromWikiCredits,
   };
 });

@@ -175,6 +175,10 @@ impl StreamServer {
             .route("/dlna-rx/control/:svc", post(handle_dlna_rx_control))
             .route("/cover", get(handle_cover))
             .route("/app-icon.jpg", get(handle_app_icon))
+            .route(
+                "/rest/:method",
+                get(crate::subsonic::handle_subsonic_rest).post(crate::subsonic::handle_subsonic_rest),
+            )
             .layer(CorsLayer::permissive())
             .with_state(self.state.clone());
 
@@ -301,6 +305,20 @@ async fn serve_cover_for_token(token: &str) -> Response {
         size: Some(360),
     };
     resolve_cover_response(q).await
+}
+
+pub(crate) async fn resolve_cover_for_subsonic(
+    cover_path: Option<String>,
+    file_path: Option<String>,
+    size: Option<u32>,
+) -> Response {
+    resolve_cover_response(CoverQuery {
+        path: cover_path,
+        url: None,
+        file_path,
+        size,
+    })
+    .await
 }
 
 async fn resolve_cover_response(q: CoverQuery) -> Response {
@@ -482,7 +500,7 @@ async fn handle_stream_for_token(token: &str, method: axum::http::Method, header
     }
 }
 
-async fn serve_progressive_stream(
+pub(crate) async fn serve_progressive_stream(
     session: &Arc<ProgressiveSession>,
     method: axum::http::Method,
     headers: &HeaderMap,
@@ -771,7 +789,7 @@ fn serve_stream_data(stream: &GeneratedStream, headers: &HeaderMap) -> Response 
     resp
 }
 
-fn parse_range_header(s: &str, total: u64) -> Option<(u64, u64)> {
+pub(crate) fn parse_range_header(s: &str, total: u64) -> Option<(u64, u64)> {
     if !s.starts_with("bytes=") {
         return None;
     }
@@ -846,9 +864,22 @@ fn build_airplay_live_stream_response(
             }
             loop {
                 match rx.recv().await {
-                    Ok(chunk) => {
+                    Ok(mut chunk) => {
                         if chunk.is_empty() {
                             continue;
+                        }
+                        while chunk.len() < 32_768 {
+                            match rx.try_recv() {
+                                Ok(next) => {
+                                    if !next.is_empty() {
+                                        chunk.extend_from_slice(&next);
+                                    }
+                                }
+                                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            }
                         }
                         return Some((Ok(bytes::Bytes::from(chunk)), (None, rx)));
                     }

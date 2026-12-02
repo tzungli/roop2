@@ -6,26 +6,34 @@ use roo_output::{
 use tauri::State;
 
 #[tauri::command]
-pub fn audio_capture_list_devices() -> Result<Vec<CaptureAudioDevice>, String> {
-    Ok(list_capture_devices())
+pub async fn audio_capture_list_devices() -> Result<Vec<CaptureAudioDevice>, String> {
+    tokio::task::spawn_blocking(list_capture_devices)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn audio_capture_start(
+pub async fn audio_capture_start(
     ctrl: State<'_, AudioCaptureController>,
     device_id: String,
     is_loopback: bool,
     dsp_config: Option<AudioCaptureDspConfig>,
 ) -> Result<AudioCaptureStatus, String> {
-    ctrl.start(device_id, is_loopback, dsp_config)
+    let ctrl = ctrl.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.start(device_id, is_loopback, dsp_config))
+        .await
+        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn audio_capture_stop(
+pub async fn audio_capture_stop(
     ctrl: State<'_, AudioCaptureController>,
 ) -> Result<AudioCaptureStatus, String> {
-    Ok(ctrl.stop())
+    let ctrl = ctrl.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.stop())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

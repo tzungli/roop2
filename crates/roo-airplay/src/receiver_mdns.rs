@@ -30,21 +30,33 @@ impl RaopMdnsConfig {
     }
 }
 
-/// Detect the primary non-loopback IPv4 LAN address via UDP route probing.
+pub fn is_cgnat(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (64..=127).contains(&o[1])
+}
+
+/// Detect the primary non-loopback IPv4 LAN address via UDP route probing,
+/// skipping Tailscale CGNAT (`100.64.0.0/10`) unless no other interface is reachable.
 pub fn detect_lan_ipv4() -> Ipv4Addr {
+    let mut cgnat_fallback: Option<Ipv4Addr> = None;
     for probe in ["192.168.1.1:80", "10.0.0.1:80", "8.8.8.8:80"] {
         if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
             if sock.connect(probe).is_ok() {
                 if let Ok(SocketAddr::V4(addr)) = sock.local_addr() {
                     let ip = *addr.ip();
                     if !ip.is_loopback() && !ip.is_unspecified() {
-                        return ip;
+                        if !is_cgnat(ip) {
+                            return ip;
+                        }
+                        if cgnat_fallback.is_none() {
+                            cgnat_fallback = Some(ip);
+                        }
                     }
                 }
             }
         }
     }
-    Ipv4Addr::new(127, 0, 0, 1)
+    cgnat_fallback.unwrap_or(Ipv4Addr::new(127, 0, 0, 1))
 }
 
 fn write_dns_name(buf: &mut Vec<u8>, fqdn: &str) {
@@ -163,6 +175,9 @@ fn bind_mdns_socket(local_ip: Ipv4Addr) -> anyhow::Result<UdpSocket> {
     }
     let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT);
     sock.bind(&bind_addr.into())?;
+    if !local_ip.is_loopback() {
+        let _ = sock.set_multicast_if_v4(&local_ip);
+    }
     let udp: UdpSocket = sock.into();
     let _ = udp.join_multicast_v4(&MDNS_ADDR, &local_ip);
     let _ = udp.join_multicast_v4(&MDNS_ADDR, &Ipv4Addr::UNSPECIFIED);
@@ -188,6 +203,10 @@ pub fn spawn_raop_mdns_responder(
                 );
                 match UdpSocket::bind("0.0.0.0:0") {
                     Ok(s) => {
+                        if !cfg.local_ip.is_loopback() {
+                            let _ = socket2::SockRef::from(&s).set_multicast_if_v4(&cfg.local_ip);
+                        }
+                        let _ = s.set_multicast_ttl_v4(255);
                         let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
                         s
                     }
@@ -263,5 +282,15 @@ mod tests {
         assert_eq!(u16::from_be_bytes([pkt[6], pkt[7]]), 4);
         assert!(pkt.windows(b"txtvers=1".len()).any(|w| w == b"txtvers=1"));
         assert!(pkt.windows(b"_raop".len()).any(|w| w == b"_raop"));
+    }
+
+    #[test]
+    fn test_is_cgnat_excludes_tailscale_range() {
+        assert!(is_cgnat(Ipv4Addr::new(100, 88, 76, 42)));
+        assert!(is_cgnat(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(is_cgnat(Ipv4Addr::new(100, 127, 255, 254)));
+        assert!(!is_cgnat(Ipv4Addr::new(100, 63, 255, 255)));
+        assert!(!is_cgnat(Ipv4Addr::new(100, 128, 0, 1)));
+        assert!(!is_cgnat(Ipv4Addr::new(192, 168, 50, 83)));
     }
 }

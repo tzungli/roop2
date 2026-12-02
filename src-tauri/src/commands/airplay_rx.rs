@@ -13,7 +13,7 @@ pub async fn airplay_receiver_start(
 }
 
 #[tauri::command]
-pub fn airplay_receiver_stop(
+pub async fn airplay_receiver_stop(
     ctrl: State<'_, AirPlayReceiverController>,
 ) -> Result<AirPlayReceiverStatus, String> {
     Ok(ctrl.stop())

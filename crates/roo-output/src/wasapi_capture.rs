@@ -13,16 +13,24 @@ use tokio::sync::broadcast;
 #[cfg(target_os = "windows")]
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 #[cfg(target_os = "windows")]
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(target_os = "windows")]
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
     IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
+    WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
+};
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentThread, SetThreadPriority, WaitForSingleObject,
+    THREAD_PRIORITY_TIME_CRITICAL,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
@@ -321,6 +329,7 @@ pub fn list_capture_devices() -> Vec<CaptureAudioDevice> {
     Vec::new()
 }
 
+#[derive(Clone)]
 pub struct AudioCaptureController {
     pcm_tx: broadcast::Sender<Vec<u8>>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
@@ -342,8 +351,8 @@ impl Default for AudioCaptureController {
 
 impl AudioCaptureController {
     pub fn new() -> Self {
-        let (pcm_tx, _) = broadcast::channel(256);
-        let (airplay_tx, _) = broadcast::channel(256);
+        let (pcm_tx, _) = broadcast::channel(512);
+        let (airplay_tx, _) = broadcast::channel(512);
         Self {
             pcm_tx,
             airplay_tx,
@@ -595,8 +604,6 @@ unsafe fn decode_wasapi_packet_to_stereo_f64(
     out_l: &mut Vec<f64>,
     out_r: &mut Vec<f64>,
 ) {
-    out_l.clear();
-    out_r.clear();
     let nf = num_frames as usize;
     if nf == 0 {
         return;
@@ -604,8 +611,9 @@ unsafe fn decode_wasapi_packet_to_stereo_f64(
     out_l.reserve(nf);
     out_r.reserve(nf);
     if silent || data_ptr.is_null() {
-        out_l.resize(nf, 0.0);
-        out_r.resize(nf, 0.0);
+        let target_len = out_l.len() + nf;
+        out_l.resize(target_len, 0.0);
+        out_r.resize(target_len, 0.0);
         return;
     }
     let ch = channels.max(1);
@@ -669,10 +677,11 @@ fn run_wasapi_capture_loop(
 ) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let dev = resolve_imm_device(&enumerator, device_id, is_loopback)?;
-        let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+        let mut client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
         let fmt_ptr = client.GetMixFormat()?;
         let wf = &*fmt_ptr;
         let in_rate = wf.nSamplesPerSec.max(8000);
@@ -680,17 +689,84 @@ fn run_wasapi_capture_loop(
         let block_align = wf.nBlockAlign as usize;
         let sample_fmt = detect_wasapi_sample_format(fmt_ptr);
 
-        let flags = if is_loopback {
-            AUDCLNT_STREAMFLAGS_LOOPBACK
-        } else {
-            0
-        };
-        // 40ms shared buffer
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400_000, 0, fmt_ptr, None)?;
-        CoTaskMemFree(Some(fmt_ptr as *const _));
+        const CAPTURE_BUF_HNS: i64 = 2_000_000; // 200ms shared buffer
+        let mut capture_event: Option<HANDLE> = None;
 
-        let capture_client: IAudioCaptureClient = client.GetService()?;
-        client.Start()?;
+        let init_res: Result<()> = if is_loopback {
+            // Windows forbids combining AUDCLNT_STREAMFLAGS_LOOPBACK with EVENTCALLBACK
+            client
+                .Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    CAPTURE_BUF_HNS,
+                    0,
+                    fmt_ptr,
+                    None,
+                )
+                .map_err(Into::into)
+        } else {
+            let ev_init = (|| -> Result<HANDLE> {
+                client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    CAPTURE_BUF_HNS,
+                    0,
+                    fmt_ptr,
+                    None,
+                )?;
+                let ev = CreateEventW(None, false, false, None)?;
+                if let Err(e) = client.SetEventHandle(ev) {
+                    let _ = CloseHandle(ev);
+                    return Err(e.into());
+                }
+                Ok(ev)
+            })();
+
+            match ev_init {
+                Ok(ev) => {
+                    capture_event = Some(ev);
+                    Ok(())
+                }
+                Err(_) => {
+                    // Fallback to polling shared capture when a driver rejects EVENTCALLBACK
+                    client = dev.Activate(CLSCTX_ALL, None)?;
+                    client
+                        .Initialize(
+                            AUDCLNT_SHAREMODE_SHARED,
+                            0,
+                            CAPTURE_BUF_HNS,
+                            0,
+                            fmt_ptr,
+                            None,
+                        )
+                        .map_err(Into::into)
+                }
+            }
+        };
+
+        CoTaskMemFree(Some(fmt_ptr as *const _));
+        if let Err(e) = init_res {
+            if let Some(ev) = capture_event {
+                let _ = CloseHandle(ev);
+            }
+            return Err(e);
+        }
+
+        let capture_client: IAudioCaptureClient = match client.GetService() {
+            Ok(cc) => cc,
+            Err(e) => {
+                if let Some(ev) = capture_event {
+                    let _ = CloseHandle(ev);
+                }
+                return Err(e.into());
+            }
+        };
+        if let Err(e) = client.Start() {
+            if let Some(ev) = capture_event {
+                let _ = CloseHandle(ev);
+            }
+            return Err(e.into());
+        }
 
         let mut last_gen = dsp_gen_arc.load(Ordering::Acquire);
         let mut dsp = {
@@ -702,12 +778,19 @@ fn run_wasapi_capture_loop(
         };
         let mut airplay_resampler = AirPlay44kResampler::new(in_rate);
 
-        let mut in_l = Vec::with_capacity(2048);
-        let mut in_r = Vec::with_capacity(2048);
-        let keepalive_frames = (in_rate as usize / 100).max(64);
+        let mut in_l = Vec::with_capacity(4096);
+        let mut in_r = Vec::with_capacity(4096);
+        let keepalive_frames = (in_rate as usize / 50).max(64); // 20ms keepalive
         let silence_l = vec![0.0f64; keepalive_frames];
         let silence_r = vec![0.0f64; keepalive_frames];
+        let idle_threshold = if is_loopback {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_millis(250)
+        };
         let mut last_audio_at = Instant::now();
+        let mut last_keepalive_at = Instant::now();
+        let mut idle_mode = false;
 
         while running.load(Ordering::Relaxed) {
             let cur_gen = dsp_gen_arc.load(Ordering::Acquire);
@@ -719,7 +802,8 @@ fn run_wasapi_capture_loop(
                 dsd_rate_arc.store(dsp.dsd_rate(), Ordering::Release);
             }
 
-            let mut any_packet = false;
+            in_l.clear();
+            in_r.clear();
             loop {
                 let pkt_len = capture_client.GetNextPacketSize().unwrap_or(0);
                 if pkt_len == 0 {
@@ -747,18 +831,40 @@ fn run_wasapi_capture_loop(
                     &mut in_r,
                 );
                 let _ = capture_client.ReleaseBuffer(num_frames);
+            }
 
-                if !in_l.is_empty() {
-                    any_packet = true;
-                    last_audio_at = Instant::now();
+            if !in_l.is_empty() {
+                last_audio_at = Instant::now();
+                idle_mode = false;
+                if pcm_tx.receiver_count() > 0 {
+                    let out_bytes = dsp.process_to_output(&in_l, &in_r, 1.0);
+                    if !out_bytes.is_empty() {
+                        let _ = pcm_tx.send(out_bytes);
+                    }
+                }
+                if airplay_tx.receiver_count() > 0 {
+                    let i16_samples =
+                        airplay_resampler.process(&in_l, &in_r, dsp.headroom_gain());
+                    if !i16_samples.is_empty() {
+                        let _ = airplay_tx.send(i16_samples);
+                    }
+                }
+            } else {
+                if !idle_mode && last_audio_at.elapsed() >= idle_threshold {
+                    idle_mode = true;
+                    last_keepalive_at = Instant::now();
+                }
+                if idle_mode && last_keepalive_at.elapsed() >= Duration::from_millis(20) {
+                    last_keepalive_at = Instant::now();
                     if pcm_tx.receiver_count() > 0 {
-                        let out_bytes = dsp.process_to_output(&in_l, &in_r, 1.0);
+                        let out_bytes = dsp.process_to_output(&silence_l, &silence_r, 1.0);
                         if !out_bytes.is_empty() {
                             let _ = pcm_tx.send(out_bytes);
                         }
                     }
                     if airplay_tx.receiver_count() > 0 {
-                        let i16_samples = airplay_resampler.process(&in_l, &in_r, dsp.headroom_gain());
+                        let i16_samples =
+                            airplay_resampler.process(&silence_l, &silence_r, dsp.headroom_gain());
                         if !i16_samples.is_empty() {
                             let _ = airplay_tx.send(i16_samples);
                         }
@@ -766,29 +872,17 @@ fn run_wasapi_capture_loop(
                 }
             }
 
-            // WASAPI loopback yields 0 packets when the render endpoint is completely idle.
-            // Emit a small silence keepalive every ~10ms so downstream streams stay alive.
-            if !any_packet && last_audio_at.elapsed() >= Duration::from_millis(12) {
-                last_audio_at = Instant::now();
-                if pcm_tx.receiver_count() > 0 {
-                    let out_bytes = dsp.process_to_output(&silence_l, &silence_r, 1.0);
-                    if !out_bytes.is_empty() {
-                        let _ = pcm_tx.send(out_bytes);
-                    }
-                }
-                if airplay_tx.receiver_count() > 0 {
-                    let i16_samples =
-                        airplay_resampler.process(&silence_l, &silence_r, dsp.headroom_gain());
-                    if !i16_samples.is_empty() {
-                        let _ = airplay_tx.send(i16_samples);
-                    }
-                }
+            if let Some(ev) = capture_event {
+                let _ = WaitForSingleObject(ev, 20);
+            } else {
+                thread::sleep(Duration::from_millis(5));
             }
-
-            thread::sleep(Duration::from_millis(4));
         }
 
         let _ = client.Stop();
+        if let Some(ev) = capture_event {
+            let _ = CloseHandle(ev);
+        }
     }
     Ok(())
 }

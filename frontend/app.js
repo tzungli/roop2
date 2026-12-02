@@ -2454,7 +2454,7 @@ const resolvedArtistCache = new Map();
 // Runs silently off the startup path, caches hits & misses in localStorage,
 // and persists upgraded genres into SQLite via saveLibraryTracks.
 // =========================================================================
-const ONLINE_GENRE_CACHE_KEY = 'rooplayer_online_album_genres_v1';
+const ONLINE_GENRE_CACHE_KEY = 'rooplayer_online_album_genres_v2';
 const ONLINE_GENRE_MISS_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 let _onlineGenreStore = null;
 let _onlineGenreEnrichRunning = false;
@@ -2533,7 +2533,12 @@ async function fetchOnlineAlbumGenre(albumTitle, artistName) {
     try {
       const res = await window.electronAPI.fetchOnlineGenreNative(cleanTitle, String(artistName || ''));
       if (res && res.genre) return res;
-    } catch (_) {}
+    } catch (err) {
+      const msg = String((err && err.message) || err || '');
+      if (msg.includes('RATE_LIMITED')) {
+        return { rateLimited: true };
+      }
+    }
   }
   return null;
 }
@@ -2606,6 +2611,10 @@ async function runBackgroundGenreEnrichment() {
     console.log(`[GenreEnrich] Starting background lookup for ${candidates.length} album(s)...`);
     for (const item of candidates) {
       const res = await fetchOnlineAlbumGenre(item.title, item.artist);
+      if (res && res.rateLimited) {
+        console.warn('[GenreEnrich] Rate limited by upstream API; pausing background batch without writing miss cache.');
+        break;
+      }
       if (res && res.genre) {
         setCachedOnlineAlbumGenre(item.title, item.artist, res.genre, res.raw, res.source);
         // Apply immediately to matching tracks in state.tracks
@@ -2630,8 +2639,8 @@ async function runBackgroundGenreEnrichment() {
       } else {
         setCachedOnlineAlbumGenre(item.title, item.artist, null, '', 'miss');
       }
-      // Polite rate limiting (350ms for iTunes, 1100ms if MusicBrainz fallback was touched)
-      await new Promise(r => setTimeout(r, (res && res.source === 'itunes') ? 350 : 1100));
+      // Polite rate limiting aligned with backend host limiters
+      await new Promise(r => setTimeout(r, 2600));
     }
     await commitBatch();
     if (updatedAlbumCount > 0) {
@@ -10431,7 +10440,7 @@ function renderNetworkFolders() {
 }
 
 // ----------------- Album Detail View & Web Bio / Recommendations -----------------
-const albumBioCache = createPersistentMap('roo_cache_album_bio_v1', 400);
+const albumBioCache = createPersistentMap('roo_cache_album_bio_v2', 400);
 const _albumBioPending = new Map();
 let currentAlbumBioState = {
   originalText: '',
@@ -10946,7 +10955,7 @@ async function fetchAlbumBio(album) {
 }
 
 // ----------------- Album Credits & Metadata Engine -----------------
-const albumCreditsCache = createPersistentMap('roo_cache_album_credits_v1', 500);
+const albumCreditsCache = createPersistentMap('roo_cache_album_credits_v2', 500);
 const _albumCreditsPending = new Map();
 
 function formatTotalAlbumDuration(tracks) {
@@ -11793,8 +11802,9 @@ function resolveLibraryOrVirtualAlbum(match) {
 }
 
 const _albumLocalTidalProbeDone = new Set();
+const _albumLocalWikiProbeDone = new Set();
 const _albumLocalMbProbeDone = new Set();
-const localCreditMissCache = createPersistentMap('roo_cache_local_credit_miss_v1', 2000);
+const localCreditMissCache = createPersistentMap('roo_cache_local_credit_miss_v2', 2000);
 const LOCAL_CREDIT_MISS_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 function isLocalCreditMissFresh(albumKey, provider) {
@@ -11823,7 +11833,7 @@ function clearLocalCreditMiss(albumKey, provider = null) {
   if (!prev || typeof prev !== 'object') return;
   const next = { ...prev };
   delete next[`${provider}At`];
-  if (!next.tidalAt && !next.mbAt) localCreditMissCache.delete(albumKey);
+  if (!next.tidalAt && !next.wikiAt && !next.mbAt) localCreditMissCache.delete(albumKey);
   else localCreditMissCache.set(albumKey, next);
 }
 let albumCreditsRenderSeq = 0;
@@ -12117,6 +12127,25 @@ async function enrichLocalAlbumFromMusicBrainzCredits(album) {
   });
 }
 
+async function enrichLocalAlbumFromWikiCredits(album) {
+  if (!album || !window.RooCreditsMatcher || typeof window.RooCreditsMatcher.enrichLocalAlbumFromWikiCredits !== 'function') {
+    return { credits: [], hit: null, transientError: false };
+  }
+  const albumKey = canonicalAlbumKeyForJs(album);
+  const saveFn = (window.electronAPI && window.electronAPI.saveCreditsNative)
+    ? window.electronAPI.saveCreditsNative.bind(window.electronAPI)
+    : null;
+  const fetchWikiFn = (window.electronAPI && typeof window.electronAPI.fetchWikiAlbumCreditsNative === 'function')
+    ? window.electronAPI.fetchWikiAlbumCreditsNative.bind(window.electronAPI)
+    : null;
+  return window.RooCreditsMatcher.enrichLocalAlbumFromWikiCredits(album, {
+    albumKey,
+    fetchWikiAlbumCreditsNative: fetchWikiFn,
+    saveCreditsNative: saveFn,
+    buildAlbumStatusPayload,
+  });
+}
+
 function applyMatchedAlbumMetadata(album, hit) {
   if (!album || !hit) return false;
   let metaUpdated = false;
@@ -12134,7 +12163,7 @@ function applyMatchedAlbumMetadata(album, hit) {
   return metaUpdated;
 }
 
-function hasPendingOnlineCreditLookup(album, existingCredits = [], allowTidal = true, allowMusicBrainz = true, forceRefresh = false) {
+function hasPendingOnlineCreditLookup(album, existingCredits = [], allowTidal = true, allowMusicBrainz = true, forceRefresh = false, allowWiki = true) {
   if (!album || album.isTidal || !album.title || !window.RooCreditsMatcher) return false;
   const matcher = window.RooCreditsMatcher;
   if (matcher.hasExternalDeepCredit(existingCredits)) return false;
@@ -12145,9 +12174,11 @@ function hasPendingOnlineCreditLookup(album, existingCredits = [], allowTidal = 
     return false;
   }
   const albumKey = canonicalAlbumKeyForJs(album);
+  const isCjk = /[\u4e00-\u9fff]/.test(`${album.title || ''} ${album.artist || ''}`);
   const needTidal = allowTidal && !_albumLocalTidalProbeDone.has(albumKey) && !isLocalCreditMissFresh(albumKey, 'tidal');
+  const needWiki = allowWiki && isCjk && !_albumLocalWikiProbeDone.has(albumKey) && !isLocalCreditMissFresh(albumKey, 'wiki');
   const needMb = allowMusicBrainz && !_albumLocalMbProbeDone.has(albumKey) && !isLocalCreditMissFresh(albumKey, 'mb');
-  return needTidal || needMb;
+  return needTidal || needWiki || needMb;
 }
 
 async function enrichLocalAlbumWithFallback(album, options = {}) {
@@ -12155,6 +12186,7 @@ async function enrichLocalAlbumWithFallback(album, options = {}) {
     existingCredits = [],
     forceRefresh = false,
     allowTidal = true,
+    allowWiki = true,
     allowMusicBrainz = true,
     onStage = null,
     isCurrentCheck = null,
@@ -12162,12 +12194,13 @@ async function enrichLocalAlbumWithFallback(album, options = {}) {
 
   const matcher = window.RooCreditsMatcher;
   if (!album || album.isTidal || !matcher) {
-    return { source: null, credits: [], hit: null, tidalRateLimited: false, mbRateLimited: false };
+    return { source: null, credits: [], hit: null, tidalRateLimited: false, wikiRateLimited: false, mbRateLimited: false };
   }
 
   const albumKey = canonicalAlbumKeyForJs(album);
   if (forceRefresh) {
     _albumLocalTidalProbeDone.delete(albumKey);
+    _albumLocalWikiProbeDone.delete(albumKey);
     _albumLocalMbProbeDone.delete(albumKey);
     clearLocalCreditMiss(albumKey);
   }
@@ -12175,9 +12208,11 @@ async function enrichLocalAlbumWithFallback(album, options = {}) {
   const hasTidalDeep = matcher.hasTidalDeepCredit(existingCredits);
   const hasExternalDeep = matcher.hasExternalDeepCredit(existingCredits);
   const isTidalLogged = allowTidal && !!(window.tidalService && window.tidalService.isLoggedIn);
+  const isCjkAlbum = /[\u4e00-\u9fff]/.test(`${album.title || ''} ${album.artist || ''}`);
 
   let mergedHit = null;
   let tidalRateLimited = false;
+  let wikiRateLimited = false;
   let mbRateLimited = false;
 
   // Priority 1: TIDAL (if logged in and not cached as empty miss within TTL)
@@ -12190,7 +12225,7 @@ async function enrichLocalAlbumWithFallback(album, options = {}) {
       rateLimited: false,
     }));
     if (typeof isCurrentCheck === 'function' && !isCurrentCheck()) {
-      return { aborted: true, source: null, credits: [], hit: null, tidalRateLimited: false, mbRateLimited: false };
+      return { aborted: true, source: null, credits: [], hit: null, tidalRateLimited: false, wikiRateLimited: false, mbRateLimited: false };
     }
     if (tidalRes.hit) mergedHit = tidalRes.hit;
     if (tidalRes.rateLimited) tidalRateLimited = true;
@@ -12199,13 +12234,38 @@ async function enrichLocalAlbumWithFallback(album, options = {}) {
       _albumLocalTidalProbeDone.add(albumKey);
       if (matcher.hasDeepCreditRole(tidalRes.credits)) {
         clearLocalCreditMiss(albumKey, 'tidal');
-        return { source: 'tidal', credits: tidalRes.credits, hit: mergedHit, tidalRateLimited: false, mbRateLimited: false };
+        return { source: 'tidal', credits: tidalRes.credits, hit: mergedHit, tidalRateLimited: false, wikiRateLimited: false, mbRateLimited: false };
       }
       markLocalCreditMiss(albumKey, 'tidal');
     }
   }
 
-  // Priority 2: MusicBrainz fallback (only if TIDAL unavailable/unmatched/lacked deep roles)
+  // Priority 2 (CJK albums): ZH Wikipedia Tracklist & Infobox Credits
+  if (allowWiki && isCjkAlbum && (forceRefresh || (!hasExternalDeep && !_albumLocalWikiProbeDone.has(albumKey) && !isLocalCreditMissFresh(albumKey, 'wiki')))) {
+    if (typeof onStage === 'function') onStage('wikipedia');
+    const wikiRes = await enrichLocalAlbumFromWikiCredits(album).catch(() => ({
+      credits: [],
+      hit: null,
+      transientError: true,
+      rateLimited: false,
+    }));
+    if (typeof isCurrentCheck === 'function' && !isCurrentCheck()) {
+      return { aborted: true, source: null, credits: [], hit: mergedHit, tidalRateLimited, wikiRateLimited: false, mbRateLimited: false };
+    }
+    if (wikiRes.hit && !mergedHit) mergedHit = wikiRes.hit;
+    if (wikiRes.rateLimited) wikiRateLimited = true;
+
+    if (!wikiRes.transientError && !wikiRes.rateLimited) {
+      _albumLocalWikiProbeDone.add(albumKey);
+      if (matcher.hasDeepCreditRole(wikiRes.credits)) {
+        clearLocalCreditMiss(albumKey, 'wiki');
+        return { source: 'wikipedia', credits: wikiRes.credits, hit: mergedHit, tidalRateLimited, wikiRateLimited: false, mbRateLimited: false };
+      }
+      markLocalCreditMiss(albumKey, 'wiki');
+    }
+  }
+
+  // Priority 3: MusicBrainz fallback
   if (allowMusicBrainz && (forceRefresh || (!hasExternalDeep && !_albumLocalMbProbeDone.has(albumKey) && !isLocalCreditMissFresh(albumKey, 'mb')))) {
     if (typeof onStage === 'function') onStage('musicbrainz');
     const mbRes = await enrichLocalAlbumFromMusicBrainzCredits(album).catch(() => ({
@@ -12215,7 +12275,7 @@ async function enrichLocalAlbumWithFallback(album, options = {}) {
       rateLimited: false,
     }));
     if (typeof isCurrentCheck === 'function' && !isCurrentCheck()) {
-      return { aborted: true, source: null, credits: [], hit: mergedHit, tidalRateLimited, mbRateLimited: false };
+      return { aborted: true, source: null, credits: [], hit: mergedHit, tidalRateLimited, wikiRateLimited, mbRateLimited: false };
     }
     if (mbRes.hit && !mergedHit) mergedHit = mbRes.hit;
     if (mbRes.rateLimited) mbRateLimited = true;
@@ -12224,22 +12284,25 @@ async function enrichLocalAlbumWithFallback(album, options = {}) {
       _albumLocalMbProbeDone.add(albumKey);
       if (matcher.hasDeepCreditRole(mbRes.credits)) {
         clearLocalCreditMiss(albumKey, 'mb');
-        return { source: 'musicbrainz', credits: mbRes.credits, hit: mergedHit, tidalRateLimited, mbRateLimited: false };
+        return { source: 'musicbrainz', credits: mbRes.credits, hit: mergedHit, tidalRateLimited, wikiRateLimited, mbRateLimited: false };
       }
       markLocalCreditMiss(albumKey, 'mb');
     }
   }
 
-  return { source: null, credits: [], hit: mergedHit, tidalRateLimited, mbRateLimited };
+  return { source: null, credits: [], hit: mergedHit, tidalRateLimited, wikiRateLimited, mbRateLimited };
 }
 
 function resolveAlbumCreditsSourceBadge(album, credits) {
   if (album && album.isTidal) return '資料來源：TIDAL Credits 資料庫';
   const hasTidal = (credits || []).some(c => c && c.source === 'tidal');
+  const hasWiki = (credits || []).some(c => c && c.source === 'wikipedia');
   const hasMb = (credits || []).some(c => c && c.source === 'musicbrainz');
-  if (hasTidal && hasMb) return '資料來源：本機標籤 + TIDAL / MusicBrainz';
-  if (hasTidal) return '資料來源：本機標籤 + TIDAL 資料庫比對';
-  if (hasMb) return '資料來源：本機標籤 + MusicBrainz 資料庫比對';
+  const sources = [];
+  if (hasTidal) sources.push('TIDAL');
+  if (hasWiki) sources.push('維基百科');
+  if (hasMb) sources.push('MusicBrainz');
+  if (sources.length > 0) return `資料來源：本機標籤 + ${sources.join(' / ')} 資料庫比對`;
   return '資料來源：本機檔案內嵌標籤';
 }
 
@@ -12304,9 +12367,13 @@ async function loadAndRenderAlbumCredits(album, options = {}) {
         isCurrentCheck: () => seq === albumCreditsRenderSeq && state.activeAlbumDetail === album,
         onStage: (stage) => {
           if (!badgeEl) return;
-          badgeEl.textContent = stage === 'tidal'
-            ? '正在從 TIDAL 搜尋比對製作團隊與詞曲...'
-            : 'TIDAL 查無詞曲，改由 MusicBrainz 補齊中...';
+          if (stage === 'tidal') {
+            badgeEl.textContent = '正在從 TIDAL 搜尋比對製作團隊與詞曲...';
+          } else if (stage === 'wikipedia') {
+            badgeEl.textContent = '改由中文維基百科曲目表補齊詞曲與編曲中...';
+          } else {
+            badgeEl.textContent = '改由 MusicBrainz 資料庫補齊中...';
+          }
         },
       });
       if (res.aborted || seq !== albumCreditsRenderSeq || state.activeAlbumDetail !== album) return;
@@ -12328,7 +12395,7 @@ async function loadAndRenderAlbumCredits(album, options = {}) {
     if (forceRefresh) {
       showToast(hasDeepRole(credits)
         ? `✅ 已更新《${album.title}》製作人員與詞曲資料庫`
-        : `ℹ️ 目前本機標籤、TIDAL 與 MusicBrainz 未回報此專輯額外詞曲製作人員`);
+        : `ℹ️ 目前本機標籤、TIDAL、維基百科與 MusicBrainz 未回報此專輯額外詞曲製作人員`);
     }
   } catch (err) {
     console.warn('[Credits] loadAndRenderAlbumCredits error:', err);
@@ -18850,6 +18917,7 @@ function initDspControls() {
       const ed = document.getElementById('ufEditorPanel');
       if (ed && ed.style.display !== 'none') ufSchedulePreview();
     } catch (e) {}
+    if (typeof syncSubsonicDspProfile === 'function') syncSubsonicDspProfile();
     if (state.dsp.enabled && state.isPlaying) {
       const track = state.queue[state.currentTrackIndex];
       if (track && !track.isDemo && track.filePath) {
@@ -18872,6 +18940,7 @@ function initDspControls() {
       if (dspSoxCard) dspSoxCard.classList.toggle('active', state.dsp.enabled);
       if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      if (typeof syncSubsonicDspProfile === 'function') syncSubsonicDspProfile();
       updateSignalPathUI();
 
       // If a track is currently playing, switch stream seamlessly
@@ -26072,6 +26141,86 @@ function restoreExternalSourcePlayerSnapshot(restorePlayerUi = true, clearSnapsh
   }
 }
 
+function setExternalSourceInfoUI(title, detail) {
+  const box = document.getElementById('externalSourceInfo');
+  const titleEl = document.getElementById('externalSourceTitle');
+  const detailEl = document.getElementById('externalSourceDetail');
+  const t = title || '';
+  const d = detail || '';
+  if (titleEl) {
+    titleEl.textContent = t;
+    titleEl.title = t;
+  }
+  if (detailEl) {
+    detailEl.textContent = d;
+    detailEl.title = d;
+  }
+  if (box) box.style.display = 'flex';
+}
+
+function clearExternalSourceInfoUI() {
+  const box = document.getElementById('externalSourceInfo');
+  const titleEl = document.getElementById('externalSourceTitle');
+  const detailEl = document.getElementById('externalSourceDetail');
+  if (box) box.style.display = 'none';
+  if (titleEl) {
+    titleEl.textContent = '';
+    titleEl.title = '';
+  }
+  if (detailEl) {
+    detailEl.textContent = '';
+    detailEl.title = '';
+  }
+}
+
+function formatKhzLabel(hz) {
+  const rate = Number(hz) || 44100;
+  return (rate / 1000).toFixed(rate % 1000 === 0 ? 0 : 1);
+}
+
+function buildAirplayRxExternalDetail(status) {
+  const outRate = Number(status && status.outputRate) || 44100;
+  const dsdRate = Number(status && status.dsdRate) || 0;
+  const isDlna = isActiveZoneDlnaTarget();
+  const isDsdOut = isDlna && dsdRate >= 2822400;
+  const targetName = (isDlna && state.activeDlnaDevice && state.activeDlnaDevice.name)
+    ? state.activeDlnaDevice.name
+    : 'System Output';
+  const outLabel = isDsdOut
+    ? String((status && status.dsdMode) || 'DSD').toUpperCase()
+    : `${formatKhzLabel(outRate)}kHz`;
+  const convText = `44.1kHz → ${outLabel} (${targetName})`;
+  const artist = (_airplayRxMeta && (_airplayRxMeta.artist || _airplayRxMeta.album)) || '';
+  return artist ? `${artist} · ${convText}` : convText;
+}
+
+function buildDlnaRxExternalDetail(track, fallbackText = 'DLNA') {
+  if (!track) return fallbackText;
+  const srcRate = Number(track.sampleRate) || 44100;
+  const isDlna = isActiveZoneDlnaTarget();
+  const targetName = (isDlna && state.activeDlnaDevice && state.activeDlnaDevice.name)
+    ? state.activeDlnaDevice.name
+    : 'System Output';
+  const dspCfg = state.dsp || {};
+  const engineOn = !!dspCfg.enabled;
+  const isNativeDsd = String(track.formatName || '').toUpperCase() === 'DSF'
+    || /\.(dsf|dff)$/i.test(track.filePath || '');
+  const dsdUpsample = !!(engineOn && typeof isDsdRateMode === 'function' && isDsdRateMode(dspCfg.rateMode));
+  const inLabel = isNativeDsd ? 'DSD' : `${formatKhzLabel(srcRate)}kHz`;
+  let outLabel;
+  if (dsdUpsample) {
+    outLabel = String(dspCfg.rateMode || 'DSD').toUpperCase();
+  } else if (isNativeDsd) {
+    outLabel = 'DSD';
+  } else if (engineOn && typeof calculateTargetSampleRate === 'function') {
+    const outRate = calculateTargetSampleRate(srcRate, dspCfg.rateMode);
+    outLabel = `${formatKhzLabel(outRate)}kHz`;
+  } else {
+    outLabel = `${formatKhzLabel(srcRate)}kHz`;
+  }
+  return `${inLabel} → ${outLabel} (${targetName})`;
+}
+
 function pauseAppPlaybackForExternalSource(skipSrcFragment = '') {
   try {
     if (nativeAudio && !nativeAudio.paused && (!skipSrcFragment || !String(nativeAudio.src || '').includes(skipSrcFragment))) {
@@ -26244,6 +26393,7 @@ function stopAirplayReceiverPlayback(restorePlayerUi = true) {
 
   const btnDisc = document.getElementById('btnAirplayRxDisconnect');
   if (btnDisc) btnDisc.style.display = 'none';
+  clearExternalSourceInfoUI();
 
   restoreExternalSourcePlayerSnapshot(restorePlayerUi, false);
 
@@ -26283,8 +26433,8 @@ async function startAirplayReceiverPlayback(status) {
   }
   const btnDisc = document.getElementById('btnAirplayRxDisconnect');
   if (btnDisc) btnDisc.style.display = 'inline-flex';
-  if (playerTitle) playerTitle.textContent = _airplayRxMeta.title || `AirPlay · ${status.friendlyName || 'rooPlayer'}`;
-  if (playerArtist) playerArtist.textContent = _airplayRxMeta.artist || _airplayRxMeta.album || status.clientName || 'AirPlay';
+  const apTitle = _airplayRxMeta.title || `AirPlay · ${status.friendlyName || 'rooPlayer'}`;
+  setExternalSourceInfoUI(apTitle, buildAirplayRxExternalDetail(status));
 
   const hasInitialDb = !!(status && Number.isFinite(status.volumeDb));
   const initDb = hasInitialDb ? Number(status.volumeDb) : 0;
@@ -26432,10 +26582,9 @@ function bindAirplayReceiverEvents() {
         album: meta.album || '',
       };
       if (_airplayRxActiveStreamId !== 0) {
-        if (playerTitle && _airplayRxMeta.title) playerTitle.textContent = _airplayRxMeta.title;
-        if (playerArtist) {
-          playerArtist.textContent = _airplayRxMeta.artist || _airplayRxMeta.album || 'AirPlay';
-        }
+        const curTitle = _airplayRxMeta.title
+          || (_airplayRxLastStatus ? `AirPlay · ${_airplayRxLastStatus.friendlyName || 'rooPlayer'}` : 'AirPlay');
+        setExternalSourceInfoUI(curTitle, buildAirplayRxExternalDetail(_airplayRxLastStatus));
       }
     });
   }
@@ -26577,6 +26726,7 @@ function stopDlnaReceiverPlayback(restorePlayerUi = true) {
 
   const btnDisc = document.getElementById('btnDlnaRxDisconnect');
   if (btnDisc) btnDisc.style.display = 'none';
+  clearExternalSourceInfoUI();
 
   restoreExternalSourcePlayerSnapshot(restorePlayerUi, false);
 
@@ -26588,6 +26738,10 @@ function stopDlnaReceiverPlayback(restorePlayerUi = true) {
 async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
   if (!track || !track.filePath) return;
   const isDlna = isActiveZoneDlnaTarget();
+  setExternalSourceInfoUI(
+    track.title || 'DLNA Stream',
+    buildDlnaRxExternalDetail(track, track.artist || track.album || 'DLNA')
+  );
 
   if (_dlnaRxActiveDlnaDeviceId && _dlnaRxActiveDlnaDeviceId !== state.activeAudioZone) {
     const oldId = _dlnaRxActiveDlnaDeviceId;
@@ -26633,9 +26787,7 @@ async function startDlnaReceiverPlayback(loadInfo, startSec = 0) {
   if (signalPathBadge) signalPathBadge.style.display = 'none';
   const btnDisc = document.getElementById('btnDlnaRxDisconnect');
   if (btnDisc) btnDisc.style.display = 'inline-flex';
-  if (playerTitle) playerTitle.textContent = loadInfo.title || 'DLNA Stream';
-  if (playerArtist) playerArtist.textContent = loadInfo.artist || loadInfo.album || 'DLNA';
-  if (playerCoverImg) playerCoverImg.src = loadInfo.coverUrl || 'icon.png';
+  setExternalSourceInfoUI(loadInfo.title || 'DLNA Stream', loadInfo.artist || loadInfo.album || 'DLNA');
 
   try {
     const cached = await window.electronAPI.dlnaReceiverCacheUri(loadInfo.uri);
@@ -26964,6 +27116,7 @@ function stopAudioCapturePlayback(restorePlayerUi = true) {
 
   const btnStop = document.getElementById('btnAudioCaptureStop');
   if (btnStop) btnStop.style.display = 'none';
+  clearExternalSourceInfoUI();
 
   restoreExternalSourcePlayerSnapshot(restorePlayerUi, false);
 
@@ -26999,15 +27152,12 @@ async function startAudioCapturePlayback(status) {
   if (signalPathBadge) signalPathBadge.style.display = 'none';
   const btnStop = document.getElementById('btnAudioCaptureStop');
   if (btnStop) btnStop.style.display = 'inline-flex';
-  if (playerTitle) playerTitle.textContent = `外部輸入 · ${srcName}`;
-  if (playerArtist) {
-    const outDesc = isAirplay
-      ? `${inKhz}kHz → 44.1kHz ALAC (${state.activeDlnaDevice?.name || 'AirPlay'})`
-      : (isDsdOut
-        ? `${inKhz}kHz → ${String(status.dsdMode || 'DSD').toUpperCase()} (${state.activeDlnaDevice?.name || 'DLNA'})`
-        : `${inKhz}kHz → ${outKhz}kHz (${isDlna && state.activeDlnaDevice ? state.activeDlnaDevice.name : 'System Output'})`);
-    playerArtist.textContent = outDesc;
-  }
+  const outDesc = isAirplay
+    ? `${inKhz}kHz → 44.1kHz ALAC (${state.activeDlnaDevice?.name || 'AirPlay'})`
+    : (isDsdOut
+      ? `${inKhz}kHz → ${String(status.dsdMode || 'DSD').toUpperCase()} (${state.activeDlnaDevice?.name || 'DLNA'})`
+      : `${inKhz}kHz → ${outKhz}kHz (${isDlna && state.activeDlnaDevice ? state.activeDlnaDevice.name : 'System Output'})`);
+  setExternalSourceInfoUI(`外部輸入 · ${srcName}`, outDesc);
 
   // 1. AirPlay target (44.1kHz / 16-bit ALAC live stream)
   if (isAirplay && window.electronAPI && typeof window.electronAPI.audioCaptureRouteAirplay === 'function') {
@@ -27447,6 +27597,7 @@ async function startCreditsBackfillScan(options = {}) {
 
     let tidalAlbumsDone = 0;
     let localTidalDone = 0;
+    let localWikiDone = 0;
     let localMbDone = 0;
     let allowTidalForLocals = !!(window.tidalService && window.tidalService.isLoggedIn);
 
@@ -27468,6 +27619,7 @@ async function startCreditsBackfillScan(options = {}) {
     }
 
     if (isRunActive() && window.electronAPI.getAlbumCreditsNative && window.RooCreditsMatcher) {
+      let allowWikiForLocals = true;
       let allowMbForLocals = true;
       const localAlbums = (state.albums || []).filter(a => a && !a.isTidal && a.title);
       const pendingLocals = [];
@@ -27479,32 +27631,36 @@ async function startCreditsBackfillScan(options = {}) {
         const dbRes = await window.electronAPI.getAlbumCreditsNative(aKey, tIds).catch(() => null);
         if (!isRunActive()) break;
         const existingCredits = (dbRes && Array.isArray(dbRes.credits)) ? dbRes.credits : [];
-        if (hasPendingOnlineCreditLookup(alb, existingCredits, allowTidalForLocals, allowMbForLocals, false)) {
+        if (hasPendingOnlineCreditLookup(alb, existingCredits, allowTidalForLocals, allowMbForLocals, false, allowWikiForLocals)) {
           pendingLocals.push({ alb, existingCredits });
         }
       }
 
-      const batchCap = pendingLocals.slice(0, 60);
+      const batchCap = pendingLocals.slice(0, 150);
       for (let i = 0; i < batchCap.length && isRunActive(); i++) {
-        if (!allowTidalForLocals && !allowMbForLocals) break;
+        if (!allowTidalForLocals && !allowWikiForLocals && !allowMbForLocals) break;
         const { alb, existingCredits } = batchCap[i];
         setCreditsProgressText(`正在比對線上資料庫 (${i + 1}/${batchCap.length})...`);
         const res = await enrichLocalAlbumWithFallback(alb, {
           existingCredits,
           forceRefresh: false,
           allowTidal: allowTidalForLocals && !!(window.tidalService && window.tidalService.isLoggedIn),
+          allowWiki: allowWikiForLocals,
           allowMusicBrainz: allowMbForLocals,
           isCurrentCheck: isRunActive,
-        }).catch(() => ({ source: null, credits: [], tidalRateLimited: false, mbRateLimited: false }));
+        }).catch(() => ({ source: null, credits: [], tidalRateLimited: false, wikiRateLimited: false, mbRateLimited: false }));
 
         if (res.source === 'tidal' && res.credits.length > 0) localTidalDone++;
+        else if (res.source === 'wikipedia' && res.credits.length > 0) localWikiDone++;
         else if (res.source === 'musicbrainz' && res.credits.length > 0) localMbDone++;
 
         if (res.tidalRateLimited) allowTidalForLocals = false;
+        if (res.wikiRateLimited) allowWikiForLocals = false;
         if (res.mbRateLimited) allowMbForLocals = false;
 
         if (!isRunActive()) break;
-        await sleepCreditsStep(res.source === 'tidal' ? 400 : 250, mySeq);
+        const stepDelay = res.source === 'wikipedia' ? 500 : (res.source === 'tidal' ? 400 : 250);
+        await sleepCreditsStep(stepDelay, mySeq);
       }
     }
 
@@ -27513,9 +27669,10 @@ async function startCreditsBackfillScan(options = {}) {
       loadAndRenderAlbumCredits(state.activeAlbumDetail, { skipAutoFetch: true });
     }
 
-    if (!silent && isRunActive() && (totalLocalAlbums > 0 || tidalAlbumsDone > 0 || localTidalDone > 0 || localMbDone > 0)) {
+    if (!silent && isRunActive() && (totalLocalAlbums > 0 || tidalAlbumsDone > 0 || localTidalDone > 0 || localWikiDone > 0 || localMbDone > 0)) {
       const parts = [`處理 ${totalLocalAlbums} 張本機專輯（寫入 ${totalSaved} 筆）`, `${tidalAlbumsDone} 張 TIDAL 專輯`];
       if (localTidalDone > 0) parts.push(`${localTidalDone} 張本機由 TIDAL 補齊`);
+      if (localWikiDone > 0) parts.push(`${localWikiDone} 張本機由維基百科補齊`);
       if (localMbDone > 0) parts.push(`${localMbDone} 張本機由 MusicBrainz 補齊`);
       showToast(`✅ 掃描完成：${parts.join(' ＋ ')}`);
     }
@@ -27812,6 +27969,287 @@ function syncWebDisplayState(force = false) {
   }).catch(() => {});
 }
 
+function buildSubsonicDspProfile() {
+  const dspCfg = state.dsp || {};
+  const peqStr = (typeof peqPayloadJson === 'function') ? peqPayloadJson() : '';
+  const convStr = (typeof convPayloadJson === 'function') ? convPayloadJson() : '';
+  return {
+    enabled: !!dspCfg.enabled,
+    rateMode: String(dspCfg.rateMode || 'native'),
+    filterPhase: String(dspCfg.filterPhase || 'precise-linear'),
+    dsdOrder: Number(dspCfg.dsdOrder) || 5,
+    dither: dspCfg.dither || 'tpdf',
+    ultrasonicFilter: dspCfg.ultrasonicFilter || '30k',
+    peqJson: peqStr || null,
+    convJson: convStr || null,
+    dop: dspCfg.dsdTransport === 'dop',
+  };
+}
+
+function syncSubsonicDspProfile() {
+  if (!window.electronAPI || typeof window.electronAPI.subsonicUpdateDspProfile !== 'function') return;
+  window.electronAPI.subsonicUpdateDspProfile(buildSubsonicDspProfile()).catch(() => {});
+}
+
+function renderSubsonicStatus(status) {
+  const cb = document.getElementById('toggleSubsonicServer');
+  const lbl = document.getElementById('toggleSubsonicServerLabel');
+  const cbDsp = document.getElementById('toggleSubsonicDsp');
+  const lblDsp = document.getElementById('toggleSubsonicDspLabel');
+  const desc = document.getElementById('subsonicServerStatusText');
+  const panel = document.getElementById('subsonicServerPanel');
+  const urlEl = document.getElementById('subsonicServerUrlText');
+  const userEl = document.getElementById('inputSubsonicUsername');
+  const passEl = document.getElementById('inputSubsonicPassword');
+  if (!status) return;
+
+  const enabled = !!status.enabled;
+  const useDsp = !!status.useDsp;
+  if (cb) cb.checked = enabled;
+  if (lbl) lbl.textContent = enabled ? '是' : '否';
+  if (cbDsp) cbDsp.checked = useDsp;
+  if (lblDsp) lblDsp.textContent = useDsp ? '是' : '否';
+  if (panel) panel.style.display = enabled ? 'flex' : 'none';
+  if (urlEl && status.url) urlEl.textContent = status.url;
+  if (userEl && document.activeElement !== userEl && status.username) userEl.value = status.username;
+  if (passEl && document.activeElement !== passEl && status.password) passEl.value = status.password;
+  if (desc) {
+    if (enabled) {
+      desc.style.display = '';
+      desc.textContent = `${status.url} • ${status.albumCount || 0} 張專輯 / ${status.trackCount || 0} 首曲目`;
+    } else {
+      desc.style.display = 'none';
+      desc.textContent = '';
+    }
+  }
+}
+
+function renderSubsonicTailscaleStatus(ts) {
+  const cb = document.getElementById('toggleSubsonicTailscale');
+  const lbl = document.getElementById('toggleSubsonicTailscaleLabel');
+  const desc = document.getElementById('subsonicTailscaleStatusText');
+  const urlRow = document.getElementById('subsonicTailscaleUrlRow');
+  const urlEl = document.getElementById('subsonicTailscaleUrlText');
+  if (!ts) return;
+
+  const serving = !!ts.serving;
+  if (cb) {
+    cb.checked = serving;
+    cb.disabled = !ts.installed || !ts.loggedIn;
+  }
+  if (lbl) lbl.textContent = serving ? '是' : '否';
+
+  if (urlRow && urlEl) {
+    if (serving && ts.httpsUrl) {
+      urlRow.style.display = 'flex';
+      urlEl.textContent = ts.httpsUrl;
+    } else {
+      urlRow.style.display = 'none';
+      urlEl.textContent = '';
+    }
+  }
+
+  if (desc) {
+    if (!ts.installed) {
+      desc.style.display = '';
+      desc.innerHTML = '未偵測到 Tailscale（<a href="https://tailscale.com/download" class="tailscale-dl-link" style="color: var(--accent-purple); text-decoration: underline;">前往下載</a>）';
+      const link = desc.querySelector('.tailscale-dl-link');
+      if (link) {
+        link.addEventListener('click', (e) => {
+          e.preventDefault();
+          const u = link.getAttribute('href') || 'https://tailscale.com/download';
+          if (window.electronAPI && typeof window.electronAPI.openExternal === 'function') {
+            window.electronAPI.openExternal(u).catch(() => {});
+          } else {
+            window.open(u, '_blank');
+          }
+        });
+      }
+    } else if (!ts.loggedIn) {
+      desc.style.display = '';
+      desc.textContent = ts.error ? `Tailscale 未連線：${ts.error}` : '請先登入本機 Tailscale 帳號';
+    } else if (!ts.httpsEnabled && !serving) {
+      desc.style.display = '';
+      desc.innerHTML = '請先於 Tailscale 後台開啟 HTTPS Certificates（<a href="https://login.tailscale.com/admin/dns" class="tailscale-dns-link" style="color: var(--accent-purple); text-decoration: underline;">前往開啟</a>）';
+      const dnsLink = desc.querySelector('.tailscale-dns-link');
+      if (dnsLink) {
+        dnsLink.addEventListener('click', (e) => {
+          e.preventDefault();
+          const u = dnsLink.getAttribute('href') || 'https://login.tailscale.com/admin/dns';
+          if (window.electronAPI && typeof window.electronAPI.openExternal === 'function') {
+            window.electronAPI.openExternal(u).catch(() => {});
+          } else {
+            window.open(u, '_blank');
+          }
+        });
+      }
+    } else if (ts.error) {
+      desc.style.display = '';
+      desc.textContent = ts.error;
+    } else {
+      desc.style.display = 'none';
+      desc.textContent = '';
+    }
+  }
+}
+
+async function refreshSubsonicTailscaleStatus() {
+  if (!window.electronAPI || typeof window.electronAPI.subsonicTailscaleStatus !== 'function') return null;
+  try {
+    const ts = await window.electronAPI.subsonicTailscaleStatus();
+    renderSubsonicTailscaleStatus(ts);
+    return ts;
+  } catch (err) {
+    console.warn('[Subsonic] refreshSubsonicTailscaleStatus failed:', err);
+    return null;
+  }
+}
+
+async function refreshSubsonicStatus() {
+  if (!window.electronAPI || typeof window.electronAPI.subsonicGetStatus !== 'function') return null;
+  try {
+    syncSubsonicDspProfile();
+    const status = await window.electronAPI.subsonicGetStatus();
+    renderSubsonicStatus(status);
+    if (status && status.enabled) {
+      refreshSubsonicTailscaleStatus();
+    }
+    return status;
+  } catch (err) {
+    console.warn('[Subsonic] refreshSubsonicStatus failed:', err);
+    return null;
+  }
+}
+
+function initSubsonicSettingsUI() {
+  const cb = document.getElementById('toggleSubsonicServer');
+  const cbDsp = document.getElementById('toggleSubsonicDsp');
+  const cbTs = document.getElementById('toggleSubsonicTailscale');
+  const btnCopyTs = document.getElementById('btnCopySubsonicTailscaleUrl');
+  const btnCopy = document.getElementById('btnCopySubsonicUrl');
+  const btnSave = document.getElementById('btnSaveSubsonicCreds');
+  const btnRegen = document.getElementById('btnRegenSubsonicPass');
+  const userEl = document.getElementById('inputSubsonicUsername');
+  const passEl = document.getElementById('inputSubsonicPassword');
+
+  if (cb && !cb.dataset.bound) {
+    cb.dataset.bound = '1';
+    cb.addEventListener('change', async () => {
+      if (!window.electronAPI || typeof window.electronAPI.subsonicSetConfig !== 'function') return;
+      try {
+        syncSubsonicDspProfile();
+        const res = await window.electronAPI.subsonicSetConfig(cb.checked, null, null, null);
+        renderSubsonicStatus(res);
+        if (cb.checked) {
+          refreshSubsonicTailscaleStatus();
+        }
+        showToast(cb.checked ? '已啟用 OpenSubsonic / Subsonic 伺服器' : '已關閉 OpenSubsonic / Subsonic 伺服器');
+      } catch (err) {
+        cb.checked = !cb.checked;
+        showToast(`❌ 設定失敗：${(err && err.message) || err}`);
+      }
+    });
+  }
+
+  if (cbTs && !cbTs.dataset.bound) {
+    cbTs.dataset.bound = '1';
+    cbTs.addEventListener('change', async () => {
+      if (!window.electronAPI || typeof window.electronAPI.subsonicTailscaleSetEnabled !== 'function') return;
+      const desired = cbTs.checked;
+      cbTs.disabled = true;
+      try {
+        const res = await window.electronAPI.subsonicTailscaleSetEnabled(desired);
+        renderSubsonicTailscaleStatus(res);
+        showToast(desired ? '✅ 已啟用 Tailscale HTTPS 遠端存取' : '已關閉 Tailscale HTTPS 遠端存取');
+      } catch (err) {
+        cbTs.checked = !desired;
+        await refreshSubsonicTailscaleStatus();
+        showToast(`❌ Tailscale 設定失敗：${(err && err.message) || err}`);
+      }
+    });
+  }
+
+  if (btnCopyTs && !btnCopyTs.dataset.bound) {
+    btnCopyTs.dataset.bound = '1';
+    btnCopyTs.addEventListener('click', () => {
+      const urlEl = document.getElementById('subsonicTailscaleUrlText');
+      const txt = urlEl ? urlEl.textContent.trim() : '';
+      if (!txt) return;
+      navigator.clipboard?.writeText(txt).then(() => {
+        showToast('✅ 已複製 Tailscale HTTPS 網址');
+      }).catch(() => {
+        showToast(txt);
+      });
+    });
+  }
+
+  if (cbDsp && !cbDsp.dataset.bound) {
+    cbDsp.dataset.bound = '1';
+    cbDsp.addEventListener('change', async () => {
+      if (!window.electronAPI || typeof window.electronAPI.subsonicSetConfig !== 'function') return;
+      try {
+        syncSubsonicDspProfile();
+        const enabled = cb ? cb.checked : true;
+        const res = await window.electronAPI.subsonicSetConfig(enabled, null, null, cbDsp.checked);
+        renderSubsonicStatus(res);
+        showToast(cbDsp.checked ? '已啟用：OpenSubsonic 串流套用 rooDSP 漸進式升頻' : '已關閉：OpenSubsonic 串流恢復原檔直出');
+      } catch (err) {
+        cbDsp.checked = !cbDsp.checked;
+        showToast(`❌ 設定失敗：${(err && err.message) || err}`);
+      }
+    });
+  }
+
+  if (btnCopy && !btnCopy.dataset.bound) {
+    btnCopy.dataset.bound = '1';
+    btnCopy.addEventListener('click', () => {
+      const urlEl = document.getElementById('subsonicServerUrlText');
+      const txt = urlEl ? urlEl.textContent.trim() : '';
+      if (!txt) return;
+      navigator.clipboard?.writeText(txt).then(() => {
+        showToast('✅ 已複製 OpenSubsonic 伺服器網址');
+      }).catch(() => {
+        showToast(txt);
+      });
+    });
+  }
+
+  if (btnSave && !btnSave.dataset.bound) {
+    btnSave.dataset.bound = '1';
+    btnSave.addEventListener('click', async () => {
+      if (!window.electronAPI || typeof window.electronAPI.subsonicSetConfig !== 'function') return;
+      const username = userEl ? userEl.value.trim() : '';
+      const password = passEl ? passEl.value.trim() : '';
+      if (!username || !password) {
+        showToast('❌ 帳號與密碼不可為空白');
+        return;
+      }
+      try {
+        const enabled = cb ? cb.checked : true;
+        const res = await window.electronAPI.subsonicSetConfig(enabled, username, password);
+        renderSubsonicStatus(res);
+        showToast('✅ 已更新 OpenSubsonic 連線帳密');
+      } catch (err) {
+        showToast(`❌ 儲存失敗：${(err && err.message) || err}`);
+      }
+    });
+  }
+
+  if (btnRegen && !btnRegen.dataset.bound) {
+    btnRegen.dataset.bound = '1';
+    btnRegen.addEventListener('click', async () => {
+      if (!window.electronAPI || typeof window.electronAPI.subsonicRegeneratePassword !== 'function') return;
+      try {
+        const res = await window.electronAPI.subsonicRegeneratePassword();
+        renderSubsonicStatus(res);
+        showToast('🔑 已產生新的 OpenSubsonic 隨機密碼');
+      } catch (err) {
+        showToast(`❌ 重設密碼失敗：${(err && err.message) || err}`);
+      }
+    });
+  }
+}
+
 function initAdvancedSettingsUI() {
   if (_settingsViewBound) return;
   _settingsViewBound = true;
@@ -27824,6 +28262,8 @@ function initAdvancedSettingsUI() {
   setDlnaReceiverEnabledPref(getDlnaReceiverEnabledPref(), false);
   bindAudioCaptureEvents();
   refreshCaptureDevicesList(false);
+  initSubsonicSettingsUI();
+  refreshSubsonicStatus();
   setWebDisplayEnabledPref(getWebDisplayEnabledPref());
   refreshWebDisplayInfo();
 
@@ -28080,6 +28520,9 @@ function switchSettingsTab(tabName) {
   if (pDis) pDis.classList.toggle('active', tabName === 'display');
   if (tabName === 'general' && _audioCaptureActiveStreamId === 0 && typeof refreshCaptureDevicesList === 'function') {
     refreshCaptureDevicesList(false);
+  }
+  if (tabName === 'general' && typeof refreshSubsonicStatus === 'function') {
+    refreshSubsonicStatus();
   }
   if (pSup) pSup.classList.toggle('active', tabName === 'supportedDevices');
   if (pAbt) pAbt.classList.toggle('active', tabName === 'about');

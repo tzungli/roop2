@@ -218,6 +218,10 @@ pub fn discover_airplay_devices(timeout_ms: u64) -> Vec<AirPlayDevice> {
     let Ok(sock) = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)) else {
         return Vec::new();
     };
+    let local_ip = crate::receiver_mdns::detect_lan_ipv4();
+    if !local_ip.is_loopback() {
+        let _ = socket2::SockRef::from(&sock).set_multicast_if_v4(&local_ip);
+    }
     let _ = sock.set_multicast_ttl_v4(255);
     let _ = sock.set_read_timeout(Some(Duration::from_millis(120)));
 
@@ -257,7 +261,6 @@ pub fn discover_airplay_devices(timeout_ms: u64) -> Vec<AirPlayDevice> {
     }
 
     // Build deduplicated AirPlayDevice list, preferring `_raop._tcp` (audio streaming port)
-    let local_ip = crate::receiver_mdns::detect_lan_ipv4();
     let mut by_ip: HashMap<String, AirPlayDevice> = HashMap::new();
 
     for (inst_lower, (orig_name, host_lower, port)) in &acc.srv {

@@ -1,6 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{Emitter, State, Window};
-use roo_dlna::DlnaManager;
+use std::sync::Arc;
+use tauri::{Emitter, Manager, State, Window};
+use roo_airplay::{AirPlayManager, AirPlayReceiverController};
+use roo_dlna::{DlnaManager, DlnaReceiverController};
+use roo_output::AudioCaptureController;
+
+use crate::commands::library::LibraryState;
+use crate::commands::portrait_cache::PortraitCacheState;
+use crate::commands::tidal::TidalState;
 
 static PENDING_MAXIMIZE: AtomicBool = AtomicBool::new(false);
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
@@ -27,9 +34,12 @@ pub fn mark_force_exit_requested() {
 }
 
 #[tauri::command]
-pub fn window_set_close_to_tray(enabled: bool) -> Result<bool, String> {
+pub fn window_set_close_to_tray(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
     tracing::info!("Set close-to-tray enabled = {}", enabled);
     set_close_to_tray_enabled(enabled);
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_visible(enabled);
+    }
     Ok(enabled)
 }
 
@@ -107,16 +117,61 @@ pub async fn window_show(window: Window) -> Result<(), String> {
     Ok(())
 }
 
+pub fn initiate_app_shutdown(window: Window) {
+    static SHUTDOWN_STOPPED: AtomicBool = AtomicBool::new(false);
+    if !SHUTDOWN_STOPPED.swap(true, Ordering::SeqCst) {
+        let _ = window.hide();
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::process::exit(0);
+        });
+        let win = window.clone();
+        tauri::async_runtime::spawn(async move {
+            let dlna = win.state::<DlnaManager>();
+            let airplay = win.state::<AirPlayManager>();
+            // Stop DLNA & AirPlay renderers BEFORE tearing down HTTP streams
+            airplay.stop_all();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
+                dlna.stop_active(),
+            )
+            .await;
+            roo_streamer::cancel_all_progressive_streams();
+            if let Some(cap) = win.try_state::<AudioCaptureController>() {
+                cap.stop();
+            }
+            if let Some(rx) = win.try_state::<AirPlayReceiverController>() {
+                rx.stop();
+            }
+            if let Some(drx) = win.try_state::<DlnaReceiverController>() {
+                drx.stop();
+            }
+            if let Some(lib) = win.try_state::<LibraryState>() {
+                lib.folder_scan.cancel_current();
+                lib.rg_scan.cancel_current();
+                lib.credits_scan_generation.fetch_add(1, Ordering::SeqCst);
+            }
+            if let Some(pc) = win.try_state::<Arc<PortraitCacheState>>() {
+                pc.flush_if_dirty();
+            }
+            if let Some(ts) = win.try_state::<TidalState>() {
+                ts.flush_api_cache_if_dirty();
+            }
+            std::process::exit(0);
+        });
+    } else {
+        std::process::exit(0);
+    }
+}
+
 #[tauri::command]
-pub async fn window_close(window: Window, dlna: State<'_, DlnaManager>) -> Result<(), String> {
+pub async fn window_close(window: Window, _dlna: State<'_, DlnaManager>) -> Result<(), String> {
     if is_close_to_tray_enabled() && !is_force_exit_requested() {
         tracing::info!("Close-to-tray enabled: hiding main window to system tray");
         window.hide().map_err(|e| e.to_string())?;
         return Ok(());
     }
-    tracing::info!("Closing window — stopping active DLNA renderer & streams");
-    // Stop DLNA renderer BEFORE cancelling HTTP streams so it receives Pause/Stop/ClearURI cleanly
-    dlna.stop_active().await;
-    roo_streamer::cancel_all_progressive_streams();
-    window.close().map_err(|e| e.to_string())
+    tracing::info!("Closing window via window_close — initiating deterministic shutdown");
+    initiate_app_shutdown(window);
+    Ok(())
 }

@@ -2266,7 +2266,7 @@
                   </div>
                   <div class="roo-settings-core-info">
                     <div class="roo-settings-core-name">此 電腦</div>
-                    <div class="roo-settings-core-sub">rooPlayer v0.2.9</div>
+                    <div class="roo-settings-core-sub">rooPlayer v0.2.10</div>
                   </div>
                 </div>
               </div>
@@ -2370,6 +2370,66 @@
                   </div>
                 </div>
               </div>
+
+              <div class="roo-settings-group-title" style="margin-top: 14px;">媒體伺服器</div>
+              <div class="roo-settings-list">
+                <div class="roo-settings-row">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">OpenSubsonic / Subsonic 伺服器</div>
+                    <div class="roo-settings-row-desc" id="subsonicServerStatusText" style="display: none;"></div>
+                  </div>
+                  <label class="roo-switch-wrap">
+                    <input type="checkbox" id="toggleSubsonicServer" class="roo-switch-input">
+                    <span class="roo-switch-slider"></span>
+                    <span class="roo-switch-state" id="toggleSubsonicServerLabel">否</span>
+                  </label>
+                </div>
+                <div id="subsonicServerPanel" class="roo-subsonic-panel" style="display: none;">
+                  <div class="roo-subsonic-url-row">
+                    <span class="roo-subsonic-field-label">伺服器網址</span>
+                    <code id="subsonicServerUrlText" class="roo-subsonic-url-code">http://127.0.0.1:39840</code>
+                    <button type="button" id="btnCopySubsonicUrl" class="roo-settings-action-btn">複製網址</button>
+                  </div>
+                  <div class="roo-subsonic-cred-row">
+                    <label class="roo-subsonic-input-group">
+                      <span class="roo-subsonic-field-label">帳號</span>
+                      <input type="text" id="inputSubsonicUsername" class="roo-subsonic-input" autocomplete="off" spellcheck="false">
+                    </label>
+                    <label class="roo-subsonic-input-group">
+                      <span class="roo-subsonic-field-label">密碼</span>
+                      <input type="text" id="inputSubsonicPassword" class="roo-subsonic-input" autocomplete="off" spellcheck="false">
+                    </label>
+                    <button type="button" id="btnSaveSubsonicCreds" class="roo-settings-action-btn">儲存帳密</button>
+                    <button type="button" id="btnRegenSubsonicPass" class="roo-settings-action-btn">隨機新密碼</button>
+                  </div>
+                  <div class="roo-settings-row roo-settings-row-no-divider" style="padding: 6px 0 2px 0;">
+                    <div class="roo-settings-row-text">
+                      <div class="roo-settings-row-label">串流套用 rooDSP 漸進式升頻</div>
+                    </div>
+                    <label class="roo-switch-wrap">
+                      <input type="checkbox" id="toggleSubsonicDsp" class="roo-switch-input">
+                      <span class="roo-switch-slider"></span>
+                      <span class="roo-switch-state" id="toggleSubsonicDspLabel">否</span>
+                    </label>
+                  </div>
+                  <div class="roo-settings-row roo-settings-row-no-divider" style="padding: 6px 0 2px 0;">
+                    <div class="roo-settings-row-text">
+                      <div class="roo-settings-row-label">Tailscale HTTPS 遠端存取</div>
+                      <div class="roo-settings-row-desc" id="subsonicTailscaleStatusText" style="display: none;"></div>
+                    </div>
+                    <label class="roo-switch-wrap">
+                      <input type="checkbox" id="toggleSubsonicTailscale" class="roo-switch-input">
+                      <span class="roo-switch-slider"></span>
+                      <span class="roo-switch-state" id="toggleSubsonicTailscaleLabel">否</span>
+                    </label>
+                  </div>
+                  <div id="subsonicTailscaleUrlRow" class="roo-subsonic-url-row" style="display: none; padding-top: 2px;">
+                    <span class="roo-subsonic-field-label">HTTPS 網址</span>
+                    <code id="subsonicTailscaleUrlText" class="roo-subsonic-url-code"></code>
+                    <button type="button" id="btnCopySubsonicTailscaleUrl" class="roo-settings-action-btn">複製 HTTPS 網址</button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <!-- Tab 2: Audio Device Management (Roon Audio Devices Style) -->
@@ -2470,7 +2530,7 @@
                   <div class="app-info-titles">
                     <div class="app-title-row">
                       <h2>rooPlayer</h2>
-                      <span class="version-tag">v0.2.9</span>
+                      <span class="version-tag">v0.2.10</span>
                     </div>
                     <div class="app-meta-badges">
                       <span class="meta-badge">Rust Native Kernel</span>
@@ -4306,9 +4366,9 @@
         <div>
           <h3 class="update-modal-title">✨ 發現新版本 rooPlayer</h3>
           <div class="update-version-row">
-            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.2.9</span>
+            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.2.10</span>
             <span class="update-ver-arrow">➔</span>
-            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.2.9</span>
+            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.2.10</span>
             <span class="update-size-label" id="updateAssetSizeLabel"></span>
           </div>
         </div>
@@ -4395,6 +4455,11 @@
       </svg>
       <span class="airplay-rx-label">停止擷取</span>
     </button>
+
+    <div id="externalSourceInfo" class="external-source-info" style="display: none;">
+      <div id="externalSourceTitle" class="external-source-title"></div>
+      <div id="externalSourceDetail" class="external-source-detail"></div>
+    </div>
 
     <!-- Center: Player controls with signal path light dot directly left of shuffle -->
     <div class="player-center">

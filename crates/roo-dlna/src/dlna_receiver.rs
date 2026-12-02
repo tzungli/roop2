@@ -117,7 +117,7 @@ struct DlnaRxInternalMedia {
 #[derive(Clone)]
 pub struct DlnaReceiverController {
     running: Arc<AtomicBool>,
-    stop_flag: Arc<AtomicBool>,
+    stop_flag: Arc<Mutex<Arc<AtomicBool>>>,
     session_seq: Arc<AtomicU64>,
     status: Arc<RwLock<DlnaReceiverStatus>>,
     media: Arc<RwLock<DlnaRxInternalMedia>>,
@@ -134,7 +134,7 @@ impl DlnaReceiverController {
     pub fn new() -> Self {
         Self {
             running: Arc::new(AtomicBool::new(false)),
-            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_flag: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
             session_seq: Arc::new(AtomicU64::new(0)),
             status: Arc::new(RwLock::new(DlnaReceiverStatus::default())),
             media: Arc::new(RwLock::new(DlnaRxInternalMedia::default())),
@@ -178,7 +178,11 @@ impl DlnaReceiverController {
             .next()
             .unwrap_or_else(|| detect_primary_ipv4());
 
-        self.stop_flag.store(false, Ordering::SeqCst);
+        let session_stop = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.stop_flag.lock() {
+            let prev = std::mem::replace(&mut *guard, session_stop.clone());
+            prev.store(true, Ordering::SeqCst);
+        }
         self.running.store(true, Ordering::SeqCst);
 
         let st = {
@@ -194,7 +198,7 @@ impl DlnaReceiverController {
             w.clone()
         };
 
-        spawn_ssdp_responder(primary_ip, DLNA_RX_HTTP_PORT, self.stop_flag.clone());
+        spawn_ssdp_responder(primary_ip, DLNA_RX_HTTP_PORT, session_stop);
         self.emit(DlnaReceiverEvent::State { status: st.clone() });
         tracing::info!(
             "DLNA MediaRenderer started as '{}' at http://{}:{}/dlna-rx/device.xml",
@@ -206,7 +210,9 @@ impl DlnaReceiverController {
     }
 
     pub fn stop(&self) -> DlnaReceiverStatus {
-        self.stop_flag.store(true, Ordering::SeqCst);
+        if let Ok(guard) = self.stop_flag.lock() {
+            guard.store(true, Ordering::SeqCst);
+        }
         self.running.store(false, Ordering::SeqCst);
         if let Ok(mut m) = self.media.write() {
             *m = DlnaRxInternalMedia::default();
@@ -736,6 +742,10 @@ fn spawn_ssdp_responder(local_ip: Ipv4Addr, port: u16, stop_flag: Arc<AtomicBool
             if sock2.bind(&fallback.into()).is_err() {
                 return;
             }
+        }
+        if !local_ip.is_loopback() {
+            let _ = sock2.set_multicast_if_v4(&local_ip);
+            let _ = sock2.set_multicast_ttl_v4(4);
         }
         let sock: UdpSocket = sock2.into();
         let _ = sock.join_multicast_v4(&SSDP_ADDR, &Ipv4Addr::UNSPECIFIED);

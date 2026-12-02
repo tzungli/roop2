@@ -1,8 +1,10 @@
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::io::Read;
+use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 #[cfg(target_os = "windows")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "windows")]
 use windows::Win32::Media::Audio::{
@@ -18,7 +20,7 @@ use windows::Win32::System::Threading::{
     THREAD_PRIORITY_TIME_CRITICAL,
 };
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 #[cfg(target_os = "windows")]
 use windows::core::HRESULT;
 #[cfg(target_os = "windows")]
@@ -147,6 +149,156 @@ impl ExclusiveController {
 }
 
 #[cfg(target_os = "windows")]
+struct StreamFifo {
+    buf: VecDeque<u8>,
+    eof: bool,
+    pending_seek: Option<u64>,
+    stop: bool,
+}
+
+fn is_riff_wav_header(buf: &[u8]) -> bool {
+    buf.len() >= 44 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WAVE"
+}
+
+fn read_exact_or_eof(reader: &mut impl Read, dst: &mut [u8]) -> std::io::Result<usize> {
+    let mut read_total = 0usize;
+    while read_total < dst.len() {
+        match reader.read(&mut dst[read_total..]) {
+            Ok(0) => break,
+            Ok(n) => read_total += n,
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(read_total)
+}
+
+#[cfg(target_os = "windows")]
+fn run_http_reader_thread(
+    url: String,
+    initial_start_byte: u64,
+    initial_resp: reqwest::blocking::Response,
+    max_buf_bytes: usize,
+    shared: Arc<(Mutex<StreamFifo>, Condvar)>,
+) {
+    let (lock, cvar) = &*shared;
+    let http_client = reqwest::blocking::Client::new();
+    let mut resp = initial_resp;
+    let mut current_start_byte = initial_start_byte;
+    let mut need_header_check = current_start_byte == 0;
+    let mut chunk = [0u8; 4096];
+
+    loop {
+        // Check stop or seek before reading
+        {
+            let mut fifo = lock.lock().unwrap();
+            if fifo.stop {
+                cvar.notify_all();
+                return;
+            }
+            if let Some(seek_pos) = fifo.pending_seek.take() {
+                fifo.buf.clear();
+                fifo.eof = false;
+                drop(fifo);
+                match http_client
+                    .get(&url)
+                    .header("Range", format!("bytes={}-", seek_pos))
+                    .send()
+                {
+                    Ok(new_resp) => {
+                        resp = new_resp;
+                        current_start_byte = seek_pos;
+                        need_header_check = current_start_byte == 0;
+                    }
+                    Err(e) => {
+                        tracing::warn!("WASAPI exclusive seek HTTP failed: {}", e);
+                        let mut fifo = lock.lock().unwrap();
+                        fifo.eof = true;
+                        cvar.notify_all();
+                        return;
+                    }
+                }
+                continue;
+            }
+            while fifo.buf.len() >= max_buf_bytes && !fifo.stop && fifo.pending_seek.is_none() {
+                fifo = cvar.wait(fifo).unwrap();
+            }
+            if fifo.stop {
+                cvar.notify_all();
+                return;
+            }
+            if fifo.pending_seek.is_some() {
+                continue;
+            }
+        }
+
+        if need_header_check {
+            need_header_check = false;
+            let mut hdr = [0u8; 44];
+            match read_exact_or_eof(&mut resp, &mut hdr) {
+                Ok(n) if n > 0 => {
+                    if !(n == 44 && is_riff_wav_header(&hdr)) {
+                        let mut fifo = lock.lock().unwrap();
+                        if !fifo.stop && fifo.pending_seek.is_none() {
+                            fifo.buf.extend(&hdr[..n]);
+                            cvar.notify_all();
+                        }
+                    }
+                }
+                Ok(_) => {
+                    let mut fifo = lock.lock().unwrap();
+                    fifo.eof = true;
+                    cvar.notify_all();
+                    while fifo.pending_seek.is_none() && !fifo.stop {
+                        fifo = cvar.wait(fifo).unwrap();
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!("WASAPI exclusive HTTP header read failed: {}", e);
+                    let mut fifo = lock.lock().unwrap();
+                    fifo.eof = true;
+                    cvar.notify_all();
+                    return;
+                }
+            }
+            continue;
+        }
+
+        match resp.read(&mut chunk) {
+            Ok(0) => {
+                let mut fifo = lock.lock().unwrap();
+                fifo.eof = true;
+                cvar.notify_all();
+                while fifo.pending_seek.is_none() && !fifo.stop {
+                    fifo = cvar.wait(fifo).unwrap();
+                }
+            }
+            Ok(n) => {
+                let mut fifo = lock.lock().unwrap();
+                if fifo.stop {
+                    cvar.notify_all();
+                    return;
+                }
+                if fifo.pending_seek.is_none() {
+                    fifo.buf.extend(&chunk[..n]);
+                    cvar.notify_all();
+                }
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                let mut fifo = lock.lock().unwrap();
+                fifo.eof = true;
+                cvar.notify_all();
+                while fifo.pending_seek.is_none() && !fifo.stop {
+                    fifo = cvar.wait(fifo).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn run_wasapi_playback_loop<F>(
     opts: &ExclusiveStartOptions,
     _running: &Arc<AtomicBool>,
@@ -228,14 +380,26 @@ where
         let audio_event: HANDLE = CreateEventW(None, false, false, None)
             .map_err(|e| format!("CreateEventW failed: {}", e))?;
 
-        client.SetEventHandle(audio_event)
-            .map_err(|e| format!("SetEventHandle failed: {}", e))?;
+        if let Err(e) = client.SetEventHandle(audio_event) {
+            let _ = CloseHandle(audio_event);
+            return Err(format!("SetEventHandle failed: {}", e));
+        }
 
-        let buffer_frame_count = client.GetBufferSize()
-            .map_err(|e| format!("GetBufferSize failed: {}", e))?;
+        let buffer_frame_count = match client.GetBufferSize() {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = CloseHandle(audio_event);
+                return Err(format!("GetBufferSize failed: {}", e));
+            }
+        };
 
-        let render_client: IAudioRenderClient = client.GetService()
-            .map_err(|e| format!("GetService IAudioRenderClient failed: {}", e))?;
+        let render_client: IAudioRenderClient = match client.GetService() {
+            Ok(rc) => rc,
+            Err(e) => {
+                let _ = CloseHandle(audio_event);
+                return Err(format!("GetService IAudioRenderClient failed: {}", e));
+            }
+        };
 
         emit_event(serde_json::json!({
             "ev": "ready",
@@ -243,34 +407,99 @@ where
             "bufferMs": buffer_duration_hns / 10000
         }));
 
-        // HTTP streaming client
-        let http_client = reqwest::blocking::Client::new();
-        let mut stream_resp = http_client.get(&opts.url)
-            .header("Range", format!("bytes={}-", opts.start_byte))
-            .send()
-            .map_err(|e| format!("Failed to connect to audio stream: {}", e))?;
-
-        client.Start().map_err(|e| format!("client.Start failed: {}", e))?;
-
-        let mut total_bytes_streamed = opts.start_byte;
-        let mut last_progress_report = std::time::Instant::now();
         let bytes_per_frame = 6usize; // 24-bit stereo in stream
-        let mut raw_buf = vec![0u8; buffer_frame_count as usize * bytes_per_frame + bytes_per_frame];
-        let mut leftover_len = 0usize;
+        let initial_start = if opts.start_byte == 0 {
+            0
+        } else {
+            44 + ((opts.start_byte.saturating_sub(44)) / bytes_per_frame as u64)
+                * bytes_per_frame as u64
+        };
+
+        // Initial HTTP connection before spawning background reader thread
+        let http_client = reqwest::blocking::Client::new();
+        let initial_resp = match http_client
+            .get(&opts.url)
+            .header("Range", format!("bytes={}-", initial_start))
+            .send()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = CloseHandle(audio_event);
+                return Err(format!("Failed to connect to audio stream: {}", e));
+            }
+        };
+
+        let max_buf_bytes = (rate as usize).saturating_mul(bytes_per_frame).saturating_mul(2).max(65536);
+        let prebuf_bytes = ((((rate as usize).saturating_mul(150) / 1000) * bytes_per_frame)
+            / bytes_per_frame)
+            * bytes_per_frame;
+
+        let shared = Arc::new((
+            Mutex::new(StreamFifo {
+                buf: VecDeque::with_capacity(max_buf_bytes.min(512 * 1024)),
+                eof: false,
+                pending_seek: None,
+                stop: false,
+            }),
+            Condvar::new(),
+        ));
+
+        let reader_shared = shared.clone();
+        let reader_url = opts.url.clone();
+        let reader_handle = thread::spawn(move || {
+            run_http_reader_thread(reader_url, initial_start, initial_resp, max_buf_bytes, reader_shared);
+        });
+
+        // Pre-buffer ~150ms before starting WASAPI hardware clock (or timeout at 1500ms)
+        {
+            let (lock, cvar) = &*shared;
+            let prebuf_deadline = Instant::now() + Duration::from_millis(1500);
+            let mut fifo = lock.lock().unwrap();
+            while fifo.buf.len() < prebuf_bytes
+                && !fifo.eof
+                && !stop_signal.load(Ordering::SeqCst)
+            {
+                let now = Instant::now();
+                if now >= prebuf_deadline {
+                    break;
+                }
+                let wait_dur = (prebuf_deadline - now).min(Duration::from_millis(50));
+                let (next_fifo, _) = cvar.wait_timeout(fifo, wait_dur).unwrap();
+                fifo = next_fifo;
+            }
+        }
+
+        if let Err(e) = client.Start() {
+            {
+                let (lock, cvar) = &*shared;
+                let mut fifo = lock.lock().unwrap();
+                fifo.stop = true;
+                cvar.notify_all();
+            }
+            let _ = reader_handle.join();
+            let _ = CloseHandle(audio_event);
+            return Err(format!("client.Start failed: {}", e));
+        }
+
+        let mut total_bytes_streamed = if opts.start_byte == 0 { 44 } else { initial_start };
+        let mut last_progress_report = Instant::now();
+        let mut raw_buf = vec![0u8; buffer_frame_count as usize * bytes_per_frame];
+        let mut underruns: u64 = 0;
 
         while !stop_signal.load(Ordering::SeqCst) {
             // Check if seek requested
             let req_seek = seek_byte.swap(0, Ordering::SeqCst);
             if req_seek > 0 {
-                let aligned_seek = 44 + ((req_seek.saturating_sub(44)) / bytes_per_frame as u64) * bytes_per_frame as u64;
-                if let Ok(new_resp) = http_client.get(&opts.url)
-                    .header("Range", format!("bytes={}-", aligned_seek))
-                    .send()
-                {
-                    stream_resp = new_resp;
-                    total_bytes_streamed = aligned_seek;
-                    leftover_len = 0;
-                }
+                let aligned_seek = 44
+                    + ((req_seek.saturating_sub(44)) / bytes_per_frame as u64)
+                        * bytes_per_frame as u64;
+                let (lock, cvar) = &*shared;
+                let mut fifo = lock.lock().unwrap();
+                fifo.pending_seek = Some(aligned_seek);
+                fifo.buf.clear();
+                fifo.eof = false;
+                cvar.notify_all();
+                total_bytes_streamed = aligned_seek;
             }
 
             if paused.load(Ordering::SeqCst) {
@@ -280,7 +509,6 @@ where
 
             let wait_res = WaitForSingleObject(audio_event, 2000);
             if wait_res.0 != 0 {
-                // Timeout or error
                 continue;
             }
 
@@ -290,28 +518,35 @@ where
             };
 
             let bytes_needed = buffer_frame_count as usize * bytes_per_frame;
-            if raw_buf.len() < bytes_needed + bytes_per_frame {
-                raw_buf.resize(bytes_needed + bytes_per_frame, 0);
+            if raw_buf.len() < bytes_needed {
+                raw_buf.resize(bytes_needed, 0);
             }
 
-            // Fill full WASAPI buffer without leaving partial (< 6 byte) frame splits across TCP reads
-            let mut total_read = leftover_len;
-            while total_read < bytes_needed {
-                match std::io::Read::read(&mut stream_resp, &mut raw_buf[total_read..bytes_needed]) {
-                    Ok(0) => break, // EOF
-                    Ok(n) => total_read += n,
-                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+            let (valid_bytes, is_eof) = {
+                let (lock, cvar) = &*shared;
+                let mut fifo = lock.lock().unwrap();
+                let available = fifo.buf.len().min(bytes_needed);
+                let aligned = (available / bytes_per_frame) * bytes_per_frame;
+                for dst in raw_buf.iter_mut().take(aligned) {
+                    if let Some(b) = fifo.buf.pop_front() {
+                        *dst = b;
+                    }
                 }
-            }
+                let eof_now = fifo.eof && fifo.buf.len() < bytes_per_frame;
+                if aligned > 0 {
+                    cvar.notify_all();
+                }
+                (aligned, eof_now)
+            };
 
-            let valid_bytes = (total_read / bytes_per_frame) * bytes_per_frame;
-            leftover_len = total_read - valid_bytes;
-
-            if valid_bytes == 0 {
+            if valid_bytes == 0 && is_eof {
                 let _ = render_client.ReleaseBuffer(buffer_frame_count, 0x2); // AUDCLNT_BUFFERFLAGS_SILENT
                 emit_event(serde_json::json!({ "ev": "eof" }));
                 break;
+            }
+
+            if valid_bytes < bytes_needed {
+                underruns = underruns.saturating_add(1);
             }
 
             let frames_read = (valid_bytes / bytes_per_frame) as u32;
@@ -322,28 +557,25 @@ where
                 let src_base = f * 6;
                 let dst_base = f * 8;
 
-                // Left: 24-bit aligned in 32-bit (byte 0 zeroed or lower 8 bits, 1,2,3 data)
                 dest_slice[dst_base] = 0;
                 dest_slice[dst_base + 1] = raw_buf[src_base];
                 dest_slice[dst_base + 2] = raw_buf[src_base + 1];
                 dest_slice[dst_base + 3] = raw_buf[src_base + 2];
 
-                // Right
                 dest_slice[dst_base + 4] = 0;
                 dest_slice[dst_base + 5] = raw_buf[src_base + 3];
                 dest_slice[dst_base + 6] = raw_buf[src_base + 4];
                 dest_slice[dst_base + 7] = raw_buf[src_base + 5];
             }
 
-            // Preserve any partial trailing bytes (< 6) for the next WASAPI period
-            if leftover_len > 0 {
-                raw_buf.copy_within(valid_bytes..total_read, 0);
-            }
-
-            // Zero fill remainder
+            // Zero fill remainder on partial period / graceful live underrun recovery
             if frames_read < buffer_frame_count {
-                for i in (frames_read as usize * 8)..(buffer_frame_count as usize * 8) {
-                    dest_slice[i] = 0;
+                for item in dest_slice
+                    .iter_mut()
+                    .take(buffer_frame_count as usize * 8)
+                    .skip(frames_read as usize * 8)
+                {
+                    *item = 0;
                 }
             }
 
@@ -356,14 +588,22 @@ where
                     "ev": "pos",
                     "sec": sec,
                     "bytes": total_bytes_streamed,
-                    "underruns": 0
+                    "underruns": underruns
                 }));
-                last_progress_report = std::time::Instant::now();
+                last_progress_report = Instant::now();
             }
         }
 
+        {
+            let (lock, cvar) = &*shared;
+            let mut fifo = lock.lock().unwrap();
+            fifo.stop = true;
+            cvar.notify_all();
+        }
+        let _ = reader_handle.join();
         let _ = client.Stop();
         let _ = client.Reset();
+        let _ = CloseHandle(audio_event);
     }
 
     Ok(())
@@ -382,4 +622,36 @@ where
     F: Fn(serde_json::Value),
 {
     Err("WASAPI exclusive mode is only available on Windows".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn test_is_riff_wav_header() {
+        let mut hdr = vec![0u8; 44];
+        hdr[0..4].copy_from_slice(b"RIFF");
+        hdr[8..12].copy_from_slice(b"WAVE");
+        assert!(is_riff_wav_header(&hdr));
+        assert!(!is_riff_wav_header(&hdr[..43]));
+        hdr[8..12].copy_from_slice(b"TEST");
+        assert!(!is_riff_wav_header(&hdr));
+    }
+
+    #[test]
+    fn test_read_exact_or_eof_partial_and_full() {
+        let data = vec![1u8; 10];
+        let mut cursor = Cursor::new(data);
+        let mut dst = [0u8; 44];
+        let n = read_exact_or_eof(&mut cursor, &mut dst).unwrap();
+        assert_eq!(n, 10);
+
+        let full = vec![7u8; 60];
+        let mut cursor2 = Cursor::new(full);
+        let n2 = read_exact_or_eof(&mut cursor2, &mut dst).unwrap();
+        assert_eq!(n2, 44);
+        assert!(dst.iter().all(|&b| b == 7));
+    }
 }

@@ -1,5 +1,66 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
+use tokio::sync::Mutex;
 use crate::commands::http::shared_http_client;
+
+fn limiter_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+struct HostRateLimiter {
+    min_interval_ms: u64,
+    cooldown_until_ms: AtomicU64,
+    last_req_ms: Mutex<u64>,
+}
+
+impl HostRateLimiter {
+    fn new(min_interval_ms: u64) -> Self {
+        Self {
+            min_interval_ms,
+            cooldown_until_ms: AtomicU64::new(0),
+            last_req_ms: Mutex::new(0),
+        }
+    }
+
+    fn is_cooling_down(&self) -> bool {
+        limiter_now_ms() < self.cooldown_until_ms.load(Ordering::Relaxed)
+    }
+
+    fn trigger_cooldown(&self, duration_ms: u64) {
+        self.cooldown_until_ms
+            .store(limiter_now_ms().saturating_add(duration_ms), Ordering::Relaxed);
+    }
+
+    async fn acquire(&self) -> bool {
+        if self.is_cooling_down() {
+            return false;
+        }
+        let mut last = self.last_req_ms.lock().await;
+        if self.is_cooling_down() {
+            return false;
+        }
+        let now = limiter_now_ms();
+        let elapsed = now.saturating_sub(*last);
+        if *last > 0 && elapsed < self.min_interval_ms {
+            let wait = self.min_interval_ms - elapsed;
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+        }
+        if self.is_cooling_down() {
+            return false;
+        }
+        *last = limiter_now_ms();
+        true
+    }
+}
+
+static ITUNES_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(2600));
+static WIKI_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(500));
+static MB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1150));
+static KKBOX_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(250));
 
 // =========================================================================
 // Shared Text, Base64 & HTML Helpers
@@ -273,17 +334,21 @@ fn clean_title_for_lyrics(title: &str) -> String {
 fn strip_edition_parens(input: &str) -> String {
     let keywords = [
         "feat", "ft.", "live", "version", "remaster", "mix", "acoustic", "edit", "deluxe",
-        "bonus", "stereo", "mono", "24bit", "hi-res", "hires", "翻唱", "現場", "伴奏", "純音樂",
+        "bonus", "stereo", "mono", "24bit", "16bit", "hi-res", "hires", "sacd", "xrcd",
+        "hdcd", "hqcd", "dsd", "flac", "wav", "disc", "cd0", "cd1", "cd2", "cd ",
+        "anniversary", "edition", "翻唱", "現場", "伴奏", "純音樂", "預購", "精裝",
+        "台壓", "港版", "日版", "慶功", "影音", "限量", "限定", "通常", "豪華", "初回",
     ];
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(open_pos) = rest.find(['(', '（', '[']) {
+    while let Some(open_pos) = rest.find(['(', '（', '[', '【']) {
         out.push_str(&rest[..open_pos]);
         let open_ch = rest[open_pos..].chars().next().unwrap();
         let close_ch = match open_ch {
             '(' => ')',
             '（' => '）',
-            _ => ']',
+            '[' => ']',
+            _ => '】',
         };
         let after_open = &rest[open_pos + open_ch.len_utf8()..];
         if let Some(close_pos) = after_open.find(close_ch) {
@@ -302,6 +367,208 @@ fn strip_edition_parens(input: &str) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
+
+fn clean_album_title_for_metadata(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s.is_empty() {
+        return String::new();
+    }
+
+    // Strip leading catalog prefixes like "001.", "019. ", "001 - ", "1999 - "
+    // while preserving standalone numeric titles like "1989" or "30 y/o".
+    let bytes = s.as_bytes();
+    let mut digit_end = 0usize;
+    while digit_end < bytes.len() && digit_end < 4 && bytes[digit_end].is_ascii_digit() {
+        digit_end += 1;
+    }
+    if (2..=4).contains(&digit_end) && digit_end < bytes.len() {
+        let after_digits = &s[digit_end..];
+        let trimmed_after = after_digits.trim_start();
+        let has_sep = trimmed_after.starts_with('.')
+            || trimmed_after.starts_with('-')
+            || trimmed_after.starts_with('–')
+            || trimmed_after.starts_with('—')
+            || trimmed_after.starts_with('、');
+        if has_sep {
+            let mut rest = trimmed_after;
+            while let Some(ch) = rest.chars().next() {
+                if matches!(ch, '.' | '-' | '–' | '—' | '、' | ' ' | '\t') {
+                    rest = &rest[ch.len_utf8()..];
+                } else {
+                    break;
+                }
+            }
+            if rest.trim().chars().count() >= 2 {
+                s = rest.trim().to_string();
+            }
+        } else if digit_end == 3 && after_digits.starts_with(' ') {
+            let rest = after_digits.trim();
+            if rest.chars().count() >= 2 {
+                s = rest.to_string();
+            }
+        }
+    }
+
+    // Strip trailing audiophile commentary suffixes glued onto album titles
+    for marker in ["音響二十要", "專測"] {
+        if let Some(pos) = s.find(marker) {
+            if s[..pos].trim().chars().count() >= 2 {
+                s = s[..pos].trim().to_string();
+            }
+        }
+    }
+
+    let stripped = strip_edition_parens(&s);
+    let cleaned = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        raw.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn push_unique_variant(list: &mut Vec<String>, candidate: &str) {
+    let t = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.is_empty() {
+        return;
+    }
+    if !list.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+        list.push(t);
+    }
+}
+
+fn extract_bilingual_title_variants(cleaned: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return out;
+    }
+    push_unique_variant(&mut out, trimmed);
+
+    // Extract text inside 「...」 / 《...》 and the outer text
+    for (open_ch, close_ch) in [('「', '」'), ('《', '》')] {
+        if let Some(op) = trimmed.find(open_ch) {
+            let after = &trimmed[op + open_ch.len_utf8()..];
+            if let Some(cl) = after.find(close_ch) {
+                let inner = after[..cl].trim();
+                let outer = format!(
+                    "{} {}",
+                    trimmed[..op].trim(),
+                    after[cl + close_ch.len_utf8()..].trim()
+                )
+                .trim()
+                .to_string();
+                if outer.chars().count() >= 2 {
+                    push_unique_variant(&mut out, &outer);
+                }
+                if !inner.is_empty() {
+                    push_unique_variant(&mut out, inner);
+                }
+            }
+        }
+    }
+
+    // If title mixes whitespace-separated CJK and Latin segments (e.g. "紅 Rouge", "歌 Songs of ...")
+    let has_c = has_cjk(trimmed);
+    let has_lat = trimmed.chars().any(|c| c.is_ascii_alphabetic());
+    if has_c && has_lat {
+        let mut cjk_parts = Vec::new();
+        let mut lat_parts = Vec::new();
+        for tok in trimmed.split_whitespace() {
+            let tok_cjk = has_cjk(tok);
+            let tok_lat = tok.chars().any(|c| c.is_ascii_alphabetic());
+            if tok_cjk && !tok_lat {
+                cjk_parts.push(tok);
+            } else if tok_lat && !tok_cjk {
+                lat_parts.push(tok);
+            }
+        }
+        let cjk_joined = cjk_parts.join(" ");
+        let lat_joined = lat_parts.join(" ");
+        if !cjk_joined.is_empty() {
+            push_unique_variant(&mut out, &cjk_joined);
+        }
+        if lat_joined.chars().count() >= 3 {
+            push_unique_variant(&mut out, &lat_joined);
+        }
+    }
+
+    out
+}
+
+fn extract_artist_variants(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || is_unknown_artist(trimmed) {
+        return out;
+    }
+    push_unique_variant(&mut out, trimmed);
+
+    let no_parens = clean_artist_for_lyrics(trimmed);
+    if !no_parens.is_empty() && !is_unknown_artist(&no_parens) {
+        push_unique_variant(&mut out, &no_parens);
+    }
+
+    // Extract parenthesized aliases like "周杰倫 (Jay Chou)"
+    let mut rest = trimmed;
+    while let Some(op) = rest.find(['(', '（', '[', '【']) {
+        let open_ch = rest[op..].chars().next().unwrap();
+        let close_ch = match open_ch {
+            '(' => ')',
+            '（' => '）',
+            '[' => ']',
+            _ => '】',
+        };
+        let after = &rest[op + open_ch.len_utf8()..];
+        if let Some(cl) = after.find(close_ch) {
+            let inner = after[..cl].trim();
+            if !inner.is_empty() && !is_unknown_artist(inner) {
+                push_unique_variant(&mut out, inner);
+            }
+            rest = &after[cl + close_ch.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+
+    // Split multi-artist delimiters and mixed CJK/Latin aliases
+    let normalized_seps = no_parens
+        .replace("feat.", ",")
+        .replace("Feat.", ",")
+        .replace("FEAT.", ",")
+        .replace("ft.", ",")
+        .replace("Ft.", ",");
+    for part in normalized_seps.split([',', ';', '&', '/', '、', '|', '｜']) {
+        let p = part.trim();
+        if p.is_empty() || is_unknown_artist(p) {
+            continue;
+        }
+        push_unique_variant(&mut out, p);
+        if has_cjk(p) && p.chars().any(|c| c.is_ascii_alphabetic()) {
+            let mut cjk_toks = Vec::new();
+            let mut lat_toks = Vec::new();
+            for tok in p.split_whitespace() {
+                let tc = has_cjk(tok);
+                let tl = tok.chars().any(|c| c.is_ascii_alphabetic());
+                if tc && !tl {
+                    cjk_toks.push(tok);
+                } else if tl && !tc {
+                    lat_toks.push(tok);
+                }
+            }
+            let cj = cjk_toks.join(" ");
+            let lj = lat_toks.join(" ");
+            if cj.chars().count() >= 2 && !is_unknown_artist(&cj) {
+                push_unique_variant(&mut out, &cj);
+            }
+            if lj.chars().count() >= 2 && !is_unknown_artist(&lj) {
+                push_unique_variant(&mut out, &lj);
+            }
+        }
+    }
+
     out
 }
 
@@ -1069,6 +1336,7 @@ pub struct AlbumBioRequest {
     #[serde(default)]
     pub year: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     pub track_titles: Vec<String>,
     #[serde(default)]
     pub track_count: usize,
@@ -1106,17 +1374,181 @@ fn album_title_matches(cand: &str, t1: &str, t2: &str) -> bool {
 }
 
 fn artist_name_matches(cand: &str, a1: &str, a2: &str) -> bool {
-    if a1.trim().is_empty() {
+    if a1.trim().is_empty() && a2.trim().is_empty() {
         return true;
     }
-    let cn = normalize_match_str(cand);
-    if cn.is_empty() {
+    let mut target_norms: Vec<String> = Vec::new();
+    for src in [a1, a2] {
+        for v in extract_artist_variants(src) {
+            let n = normalize_match_str(&v);
+            if !n.is_empty() && !target_norms.contains(&n) {
+                target_norms.push(n);
+            }
+        }
+    }
+    if target_norms.is_empty() {
+        return true;
+    }
+    let mut cand_norms: Vec<String> = Vec::new();
+    let cn_full = normalize_match_str(cand);
+    if !cn_full.is_empty() {
+        cand_norms.push(cn_full);
+    }
+    for v in extract_artist_variants(cand) {
+        let n = normalize_match_str(&v);
+        if !n.is_empty() && !cand_norms.contains(&n) {
+            cand_norms.push(n);
+        }
+    }
+    if cand_norms.is_empty() {
         return false;
     }
-    let x = normalize_match_str(a1);
-    let y = normalize_match_str(a2);
-    (!x.is_empty() && (cn.contains(&x) || x.contains(&cn)))
-        || (!y.is_empty() && (cn.contains(&y) || y.contains(&cn)))
+    for cn in &cand_norms {
+        for tn in &target_norms {
+            if cn == tn {
+                return true;
+            }
+            if cn.chars().count() >= 2 && tn.chars().count() >= 2 && (cn.contains(tn) || tn.contains(cn)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct KkboxAlbumHit {
+    id: String,
+    name: String,
+    artist: String,
+    release_date: String,
+    cover_url: String,
+}
+
+async fn search_kkbox_album_tw(
+    title_variants: &[String],
+    artist_variants: &[String],
+) -> Option<KkboxAlbumHit> {
+    let mut queries = Vec::new();
+    let primary_artist = artist_variants.first().map(|s| s.as_str()).unwrap_or("");
+    for t in title_variants.iter().take(2) {
+        if !primary_artist.is_empty() {
+            push_unique_variant(&mut queries, &format!("{} {}", t, primary_artist));
+        }
+        push_unique_variant(&mut queries, t);
+    }
+
+    for q in queries.into_iter().take(3) {
+        if !KKBOX_LIMITER.acquire().await {
+            return None;
+        }
+        let endpoint = format!(
+            "/search?q={}&type=album&territory=TW&limit=5",
+            urlencoding::encode(&q)
+        );
+        let json = match crate::commands::kkbox::kkbox_api(endpoint, None).await {
+            Ok(j) => j,
+            Err(e) => {
+                if e.contains("429") {
+                    KKBOX_LIMITER.trigger_cooldown(30_000);
+                    return None;
+                }
+                continue;
+            }
+        };
+        let items = json
+            .pointer("/albums/data")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for item in items {
+            let alb_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let alb_name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if alb_id.is_empty() || alb_name.is_empty() {
+                continue;
+            }
+            let title_ok = title_variants.iter().any(|tv| album_title_matches(&alb_name, tv, ""));
+            if !title_ok {
+                continue;
+            }
+            let mut art_name = item
+                .pointer("/artist/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if art_name.is_empty() {
+                if let Some(arr) = item.get("artists").and_then(|v| v.as_array()) {
+                    art_name = arr
+                        .iter()
+                        .filter_map(|a| a.get("name").and_then(|v| v.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                }
+            }
+            // Fetch album detail if artist is missing on search item and we need artist verification
+            if art_name.is_empty() {
+                if !KKBOX_LIMITER.acquire().await {
+                    return None;
+                }
+                match crate::commands::kkbox::kkbox_api(
+                    format!("/albums/{}?territory=TW", urlencoding::encode(&alb_id)),
+                    None,
+                )
+                .await
+                {
+                    Ok(det) => {
+                        art_name = det
+                            .pointer("/artist/name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                    }
+                    Err(e) if e.contains("429") => {
+                        KKBOX_LIMITER.trigger_cooldown(30_000);
+                        return None;
+                    }
+                    Err(_) => {}
+                }
+            }
+            let artist_ok = if artist_variants.is_empty() {
+                true
+            } else {
+                !art_name.is_empty()
+                    && artist_variants
+                        .iter()
+                        .any(|av| artist_name_matches(&art_name, av, ""))
+            };
+            if !artist_ok {
+                continue;
+            }
+            let release_date = item
+                .get("release_date")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let cover_url = item
+                .get("images")
+                .and_then(|v| v.as_array())
+                .and_then(|imgs| imgs.last())
+                .and_then(|img| img.get("url"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            return Some(KkboxAlbumHit {
+                id: alb_id,
+                name: alb_name,
+                artist: art_name,
+                release_date,
+                cover_url,
+            });
+        }
+    }
+    None
 }
 
 fn trim_review_length(text: &str, max_chars: usize) -> String {
@@ -1187,15 +1619,14 @@ fn merge_tags(tags: &mut Vec<String>, items: &[String]) {
 
 #[tauri::command]
 pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<AlbumBioResponse>, String> {
-    let clean_title = strip_edition_parens(req.title.trim()).trim().to_string();
+    let clean_title = clean_album_title_for_metadata(req.title.trim());
     if clean_title.is_empty() {
         return Ok(None);
     }
-    let clean_artist = if is_unknown_artist(&req.artist) {
-        String::new()
-    } else {
-        req.artist.trim().to_string()
-    };
+    let mut artist_variants = extract_artist_variants(&req.artist);
+    let clean_artist = artist_variants.first().cloned().unwrap_or_default();
+    let mut title_variants = extract_bilingual_title_variants(&clean_title);
+
     let cjk = has_cjk(&format!("{} {}", clean_title, clean_artist));
     let kana = has_kana(&format!("{} {}", clean_title, clean_artist));
     let (clean_title_cn, clean_artist_cn) = if cjk {
@@ -1212,11 +1643,12 @@ pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<Alb
     } else {
         (clean_title.clone(), clean_artist.clone())
     };
-    let search_query = if clean_artist.is_empty() {
-        clean_title.clone()
-    } else {
-        format!("{} {}", clean_title, clean_artist)
-    };
+    if !clean_title_cn.is_empty() {
+        push_unique_variant(&mut title_variants, &clean_title_cn);
+    }
+    if !clean_artist_cn.is_empty() {
+        push_unique_variant(&mut artist_variants, &clean_artist_cn);
+    }
 
     let client = shared_http_client();
     let mut release_date = String::new();
@@ -1229,287 +1661,183 @@ pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<Alb
     let mut is_from_en_wiki = false;
     let mut source_label = String::new();
     let mut source_lang_is_cn = false;
+    let mut kkbox_matched = false;
+    let mut itunes_matched = false;
+    let artist_joined_for_match = artist_variants.join(" / ");
 
-    // 1. NetEase Cloud Music Official Album Description
-    {
-        let queries = vec![
-            if !clean_artist_cn.is_empty() { format!("{} {}", clean_title_cn, clean_artist_cn) } else { String::new() },
-            clean_title_cn.clone(),
-            if !clean_artist.is_empty() { search_query.clone() } else { String::new() },
-            clean_title.clone(),
-        ];
-        let mut cand_id: Option<i64> = None;
-        let mut direct_match = false;
-        let mut fallback_ids: Vec<i64> = Vec::new();
-        for q in queries.into_iter().filter(|s| !s.is_empty()) {
-            if let Ok(resp) = client
-                .get(&format!(
-                    "https://music.163.com/api/search/get/web?s={}&type=10&offset=0&limit=8",
-                    urlencoding::encode(&q)
-                ))
-                .timeout(std::time::Duration::from_secs(7))
-                .header("Referer", "https://music.163.com/")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .send()
-                .await
-            {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    for a in json.pointer("/result/albums").and_then(|v| v.as_array()).into_iter().flatten() {
-                        let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        if !album_title_matches(name, &clean_title, &clean_title_cn) {
-                            continue;
-                        }
-                        let mut art_parts = Vec::new();
-                        if let Some(an) = a.pointer("/artist/name").and_then(|v| v.as_str()) {
-                            art_parts.push(an);
-                        }
-                        for al in a.pointer("/artist/alias").and_then(|v| v.as_array()).into_iter().flatten() {
-                            if let Some(s) = al.as_str() { art_parts.push(s); }
-                        }
-                        for x in a.get("artists").and_then(|v| v.as_array()).into_iter().flatten() {
-                            if let Some(s) = x.get("name").and_then(|v| v.as_str()) { art_parts.push(s); }
-                        }
-                        let art_joined = art_parts.join(" ");
-                        if let Some(id) = a.get("id").and_then(|v| v.as_i64()) {
-                            if artist_name_matches(&art_joined, &clean_artist, &clean_artist_cn) {
-                                cand_id = Some(id);
-                                direct_match = true;
-                                break;
-                            } else if !fallback_ids.contains(&id) {
-                                fallback_ids.push(id);
-                            }
-                        }
-                    }
-                    if direct_match {
-                        break;
-                    }
-                }
+    // 1. KKBOX TW Primary Lookup (strongest canonical TW names, release date & artist bridge for Mandarin/CJK)
+    if cjk || has_cjk(&clean_title) {
+        if let Some(kb) = search_kkbox_album_tw(&title_variants, &artist_variants).await {
+            kkbox_matched = true;
+            if release_date.is_empty() && !kb.release_date.is_empty() {
+                release_date = kb.release_date;
+            }
+            let kb_clean_title = clean_album_title_for_metadata(&kb.name);
+            if !kb_clean_title.is_empty() {
+                push_unique_variant(&mut title_variants, &kb_clean_title);
+            }
+            for av in extract_artist_variants(&kb.artist) {
+                push_unique_variant(&mut artist_variants, &av);
             }
         }
-        let inspect_ids: Vec<i64> = if let Some(id) = cand_id {
-            vec![id]
+    }
+    let effective_artist = artist_variants.get(1).or(artist_variants.first()).cloned().unwrap_or_default();
+    let primary_artist_clean = artist_variants
+        .iter()
+        .find(|a| !a.contains('(') && !a.contains('（') && !a.contains('/'))
+        .cloned()
+        .unwrap_or_else(|| effective_artist.clone());
+
+    // 2. Fast iTunes Search Metadata (TW -> Global across bilingual variants)
+    let mut it_queries = Vec::new();
+    for tv in title_variants.iter().take(2) {
+        if !primary_artist_clean.is_empty() {
+            push_unique_variant(&mut it_queries, &format!("{} {}", tv, primary_artist_clean));
         } else {
-            fallback_ids.into_iter().take(2).collect()
-        };
-        let local_norms: Vec<String> = req.track_titles.iter().map(|t| normalize_album_match(t)).filter(|n| n.chars().count() >= 2).collect();
-        for id in inspect_ids {
-            if let Ok(resp) = client
-                .get(&format!("https://music.163.com/api/v1/album/{}", id))
-                .timeout(std::time::Duration::from_secs(7))
-                .header("Referer", "https://music.163.com/")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .send()
-                .await
-            {
-                if let Ok(alb_data) = resp.json::<serde_json::Value>().await {
-                    let Some(alb_info) = alb_data.get("album") else { continue };
-                    if !direct_match {
-                        let remote_norms: Vec<String> = alb_data
-                            .get("songs")
-                            .and_then(|v| v.as_array())
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|s| s.get("name").and_then(|v| v.as_str()))
-                            .map(normalize_album_match)
-                            .filter(|n| n.chars().count() >= 2)
-                            .collect();
-                        let overlap = local_norms.iter().any(|ln| {
-                            remote_norms.iter().any(|rn| ln == rn || (ln.chars().count() >= 3 && (ln.contains(rn) || rn.contains(ln))))
-                        });
-                        let exact_only = !has_cjk(&clean_artist)
-                            && normalize_album_match(alb_info.get("name").and_then(|v| v.as_str()).unwrap_or(""))
-                                == normalize_album_match(&clean_title);
-                        if !overlap && !exact_only {
-                            continue;
-                        }
-                    }
-                    if label.is_empty() {
-                        if let Some(c) = alb_info.get("company").and_then(|v| v.as_str()) {
-                            label = c.trim().to_string();
-                        }
-                    }
-                    let desc = trim_review_length(alb_info.get("description").and_then(|v| v.as_str()).unwrap_or(""), 2400);
-                    if desc.chars().count() >= 35 {
-                        raw_bio_text = desc;
-                        is_from_en_wiki = !has_cjk(&raw_bio_text);
-                        source_lang_is_cn = has_cjk(&raw_bio_text);
-                        source_label = "唱片官方專輯簡介".to_string();
-                        break;
-                    }
-                }
-            }
+            push_unique_variant(&mut it_queries, tv);
         }
     }
-
-    // 2. Douban Music Official Album Notes
-    if raw_bio_text.is_empty() && cjk {
-        let db_queries = vec![
-            if !clean_artist_cn.is_empty() { format!("{} {}", clean_title_cn, clean_artist_cn) } else { String::new() },
-            clean_title_cn.clone(),
-            clean_title.clone(),
-        ];
-        let mut matched_id: Option<String> = None;
-        for dq in db_queries.into_iter().filter(|s| !s.is_empty()) {
+    'it_outer: for q in it_queries.into_iter().take(2) {
+        for country_param in ["&country=tw", ""] {
+            if !ITUNES_LIMITER.acquire().await {
+                break 'it_outer;
+            }
             if let Ok(resp) = client
                 .get(&format!(
-                    "https://m.douban.com/rexxar/api/v2/search?q={}&type=music&count=6",
-                    urlencoding::encode(&dq)
+                    "https://itunes.apple.com/search?term={}&entity=album{}&limit=6",
+                    urlencoding::encode(&q),
+                    country_param
                 ))
-                .timeout(std::time::Duration::from_secs(7))
-                .header("Referer", "https://m.douban.com/search/")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .timeout(std::time::Duration::from_secs(6))
                 .send()
                 .await
             {
+                if resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                {
+                    ITUNES_LIMITER.trigger_cooldown(60_000);
+                    break 'it_outer;
+                }
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    for it in json.pointer("/subjects/items").and_then(|v| v.as_array()).into_iter().flatten() {
-                        if it.get("target_type").and_then(|v| v.as_str()) != Some("music") {
-                            continue;
-                        }
-                        let Some(target) = it.get("target") else { continue };
-                        let t_title = target.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                        let sub = target.get("card_subtitle").and_then(|v| v.as_str()).unwrap_or("");
-                        if album_title_matches(t_title, &clean_title, &clean_title_cn)
-                            && artist_name_matches(sub, &clean_artist, &clean_artist_cn)
-                        {
-                            matched_id = target.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())
-                                .or_else(|| target.get("id").and_then(|v| v.as_i64()).map(|n| n.to_string()));
-                            break;
-                        }
-                    }
-                    if matched_id.is_some() {
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some(did) = matched_id {
-            if let Ok(resp) = client
-                .get(&format!("https://m.douban.com/rexxar/api/v2/music/{}", did))
-                .timeout(std::time::Duration::from_secs(7))
-                .header("Referer", &format!("https://m.douban.com/music/subject/{}/", did))
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .send()
-                .await
-            {
-                if let Ok(dd) = resp.json::<serde_json::Value>().await {
-                    if release_date.is_empty() {
-                        if let Some(p) = dd.get("pubdate").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()) {
-                            release_date = p.trim().to_string();
-                        }
-                    }
-                    if label.is_empty() {
-                        if let Some(p) = dd.get("publishers").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()) {
-                            label = p.trim().to_string();
-                        }
-                    }
-                    let d_tags: Vec<String> = dd
-                        .get("genres")
-                        .and_then(|v| v.as_array())
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect();
-                    merge_tags(&mut tags, &d_tags);
-                    let intro = trim_review_length(dd.get("intro").and_then(|v| v.as_str()).unwrap_or(""), 2400);
-                    if intro.chars().count() >= 35 {
-                        raw_bio_text = intro;
-                        is_from_en_wiki = !has_cjk(&raw_bio_text);
-                        source_lang_is_cn = has_cjk(&raw_bio_text);
-                        source_label = "豆瓣音樂專輯簡介".to_string();
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. Fast iTunes Search Metadata
-    if let Ok(resp) = client
-        .get(&format!(
-            "https://itunes.apple.com/search?term={}&entity=album&country=tw&limit=5",
-            urlencoding::encode(&search_query)
-        ))
-        .timeout(std::time::Duration::from_secs(6))
-        .send()
-        .await
-    {
-        if let Ok(json) = resp.json::<serde_json::Value>().await {
-            let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let hit = results
-                .iter()
-                .find(|r| {
-                    album_title_matches(r.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""), &clean_title, &clean_title_cn)
-                        && artist_name_matches(r.get("artistName").and_then(|v| v.as_str()).unwrap_or(""), &clean_artist, &clean_artist_cn)
-                })
-                .or_else(|| {
-                    if !has_cjk(&clean_artist) {
-                        results.iter().find(|r| album_title_matches(r.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""), &clean_title, &clean_title_cn))
-                    } else {
-                        None
-                    }
-                });
-            if let Some(h) = hit {
-                if release_date.is_empty() {
-                    if let Some(rd) = h.get("releaseDate").and_then(|v| v.as_str()) {
-                        release_date = rd.chars().take(10).collect();
-                    }
-                }
-                if copyright.is_empty() {
-                    if let Some(cp) = h.get("copyright").and_then(|v| v.as_str()) {
-                        copyright = cp.trim().to_string();
-                        if label.is_empty() {
-                            let clean_lbl = copyright.trim_start_matches(|c: char| !c.is_alphabetic() && !has_cjk(&c.to_string())).trim();
-                            if clean_lbl.chars().count() > 2 {
-                                label = clean_lbl.to_string();
+                    let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                    let hit = results
+                        .iter()
+                        .find(|r| {
+                            let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+                            let aname = r.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+                            title_variants.iter().any(|tv| album_title_matches(cname, tv, &clean_title_cn))
+                                && artist_name_matches(aname, &artist_joined_for_match, &clean_artist_cn)
+                        })
+                        .or_else(|| {
+                            if !has_cjk(&primary_artist_clean) {
+                                results.iter().find(|r| {
+                                    let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+                                    title_variants.iter().any(|tv| album_title_matches(cname, tv, &clean_title_cn))
+                                })
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(h) = hit {
+                        itunes_matched = true;
+                        if release_date.is_empty() {
+                            if let Some(rd) = h.get("releaseDate").and_then(|v| v.as_str()) {
+                                release_date = rd.chars().take(10).collect();
                             }
                         }
-                    }
-                }
-                if let Some(gn) = h.get("primaryGenreName").and_then(|v| v.as_str()) {
-                    if gn != "Music" {
-                        merge_tags(&mut tags, &[gn.to_string()]);
+                        if copyright.is_empty() {
+                            if let Some(cp) = h.get("copyright").and_then(|v| v.as_str()) {
+                                copyright = cp.trim().to_string();
+                                if label.is_empty() {
+                                    let clean_lbl = copyright
+                                        .trim_start_matches(|c: char| !c.is_alphabetic() && !has_cjk(&c.to_string()))
+                                        .trim();
+                                    if clean_lbl.chars().count() > 2 {
+                                        label = clean_lbl.to_string();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(gn) = h.get("primaryGenreName").and_then(|v| v.as_str()) {
+                            if gn != "Music" {
+                                merge_tags(&mut tags, &[gn.to_string()]);
+                            }
+                        }
+                        break 'it_outer;
                     }
                 }
             }
         }
     }
 
-    // 4. Wikipedia (zh -> ja -> en)
+    // 3. Wikipedia (zh -> ja -> en) with cleaned title/artist variants & direct title match
     if raw_bio_text.is_empty() {
         let mut wiki_plans: Vec<(&str, String, bool)> = vec![];
-        if !clean_artist.is_empty() {
-            wiki_plans.push(("zh", format!("{} 專輯 {}", clean_title, clean_artist), false));
-        }
-        wiki_plans.push(("zh", format!("{} 專輯", clean_title), false));
-        if clean_title_cn != clean_title {
-            wiki_plans.push(("zh", format!("{} 專輯", clean_title_cn), false));
+        for tv in title_variants.iter().take(3) {
+            if has_cjk(tv) || cjk {
+                if !primary_artist_clean.is_empty() {
+                    wiki_plans.push(("zh", format!("{} {} 專輯", tv, primary_artist_clean), false));
+                }
+                wiki_plans.push(("zh", format!("{} 專輯", tv), false));
+                wiki_plans.push(("zh", tv.clone(), false));
+            }
         }
         if kana {
-            if !clean_artist.is_empty() {
-                wiki_plans.push(("ja", format!("{} {}", clean_title, clean_artist), true));
+            if !primary_artist_clean.is_empty() {
+                wiki_plans.push(("ja", format!("{} {}", clean_title, primary_artist_clean), true));
             }
             wiki_plans.push(("ja", format!("{} アルバム", clean_title), true));
         }
-        wiki_plans.push(("en", format!("{} {} album", clean_title, clean_artist), true));
+        for tv in title_variants.iter().take(2) {
+            if !primary_artist_clean.is_empty() {
+                wiki_plans.push(("en", format!("{} {} album", tv, primary_artist_clean), true));
+            } else {
+                wiki_plans.push(("en", format!("{} album", tv), true));
+            }
+        }
 
-        for (lang, wq, en_flag) in wiki_plans {
+        let artist_check_str = if artist_joined_for_match.is_empty() {
+            primary_artist_clean.as_str()
+        } else {
+            artist_joined_for_match.as_str()
+        };
+
+        'wiki_bio_loop: for (lang, wq, en_flag) in wiki_plans {
+            if !WIKI_LIMITER.acquire().await {
+                break 'wiki_bio_loop;
+            }
             let search_url = format!(
                 "https://{}.wikipedia.org/w/api.php?action=query&list=search&srlimit=5&srsearch={}&format=json&origin=*",
                 lang,
                 urlencoding::encode(&wq)
             );
-            if let Ok(resp) = client.get(&search_url).timeout(std::time::Duration::from_secs(7)).send().await {
+            if let Ok(resp) = client
+                .get(&search_url)
+                .timeout(std::time::Duration::from_secs(7))
+                .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION")))
+                .send()
+                .await
+            {
+                if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                {
+                    WIKI_LIMITER.trigger_cooldown(60_000);
+                    break 'wiki_bio_loop;
+                }
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     for h in json.pointer("/query/search").and_then(|v| v.as_array()).into_iter().flatten().take(4) {
                         let hit_title = h.get("title").and_then(|v| v.as_str()).unwrap_or("");
                         if hit_title.is_empty() {
                             continue;
                         }
-                        if !clean_artist.is_empty()
-                            && normalize_album_match(hit_title) == normalize_album_match(&clean_artist)
-                            && normalize_album_match(&clean_title) != normalize_album_match(&clean_artist)
+                        if !primary_artist_clean.is_empty()
+                            && normalize_album_match(hit_title) == normalize_album_match(&primary_artist_clean)
+                            && normalize_album_match(&clean_title) != normalize_album_match(&primary_artist_clean)
                         {
                             continue;
+                        }
+                        if !WIKI_LIMITER.acquire().await {
+                            break 'wiki_bio_loop;
                         }
                         let variant = if lang == "zh" { "&variant=zh-tw" } else { "" };
                         let ext_url = format!(
@@ -1518,14 +1846,26 @@ pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<Alb
                             variant,
                             urlencoding::encode(hit_title)
                         );
-                        if let Ok(ext_resp) = client.get(&ext_url).timeout(std::time::Duration::from_secs(7)).send().await {
+                        if let Ok(ext_resp) = client
+                            .get(&ext_url)
+                            .timeout(std::time::Duration::from_secs(7))
+                            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION")))
+                            .send()
+                            .await
+                        {
+                            if ext_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                                || ext_resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                            {
+                                WIKI_LIMITER.trigger_cooldown(60_000);
+                                break 'wiki_bio_loop;
+                            }
                             if let Ok(ext_json) = ext_resp.json::<serde_json::Value>().await {
                                 if let Some(pages) = ext_json.pointer("/query/pages").and_then(|v| v.as_object()) {
                                     if let Some(raw_ext) = pages.values().next().and_then(|p| p.get("extract")).and_then(|v| v.as_str()) {
                                         let cleaned = clean_wikipedia_extract(raw_ext, 2200);
-                                        let min_len = if lang == "en" { 80 } else { 60 };
+                                        let min_len = if lang == "en" { 80 } else { 55 };
                                         if cleaned.chars().count() >= min_len
-                                            && is_genuine_album_wiki(hit_title, &cleaned, &clean_title, &clean_artist, &clean_title_cn)
+                                            && is_genuine_album_wiki(hit_title, &cleaned, &clean_title, artist_check_str, &clean_title_cn)
                                         {
                                             raw_bio_text = cleaned;
                                             is_from_en_wiki = en_flag;
@@ -1545,15 +1885,19 @@ pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<Alb
         }
     }
 
-    // 5. Baidu Baike OpenAPI
+    // 4. Baidu Baike OpenAPI
     if raw_bio_text.is_empty() && cjk {
-        for bk_key in [clean_title_cn.as_str(), clean_title.as_str()] {
-            if bk_key.is_empty() {
-                continue;
-            }
+        let mut bk_keys = Vec::new();
+        if !clean_title_cn.is_empty() {
+            push_unique_variant(&mut bk_keys, &clean_title_cn);
+        }
+        for tv in &title_variants {
+            push_unique_variant(&mut bk_keys, tv);
+        }
+        for bk_key in bk_keys.into_iter().take(4) {
             let url = format!(
                 "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi?scope=103&format=json&appid=379020&bk_key={}&bk_length=800",
-                urlencoding::encode(bk_key)
+                urlencoding::encode(&bk_key)
             );
             if let Ok(resp) = client.get(&url).timeout(std::time::Duration::from_secs(7)).send().await {
                 if let Ok(bd) = resp.json::<serde_json::Value>().await {
@@ -1564,8 +1908,8 @@ pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<Alb
                     let desc = bd.get("desc").and_then(|v| v.as_str()).unwrap_or("");
                     let combined = format!("{} {}", desc, abs);
                     let is_album = ["专辑", "唱片", "大碟", "单曲", "原声", "精选", "录音室"].iter().any(|k| combined.contains(k));
-                    let art_ok = artist_name_matches(&combined, &clean_artist, &clean_artist_cn)
-                        || (!has_cjk(&clean_artist) && (desc.contains("发行专辑") || desc.contains("音乐专辑")));
+                    let art_ok = artist_name_matches(&combined, &artist_joined_for_match, &clean_artist_cn)
+                        || (!has_cjk(&primary_artist_clean) && (desc.contains("发行专辑") || desc.contains("音乐专辑")));
                     if is_album && art_ok {
                         let cleaned = strip_html_tags(abs);
                         if cleaned.chars().count() >= 45 {
@@ -1580,98 +1924,126 @@ pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<Alb
         }
     }
 
-    // 6. MusicBrainz Release-Group -> Annotation / Wikidata Wikipedia sitelink
+    // 5. MusicBrainz Release-Group -> Annotation (with relaxed title-only fallback validated by artist_name_matches)
     if raw_bio_text.is_empty() {
         let mb_ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)");
-        let art_clause = if clean_artist.is_empty() {
-            String::new()
-        } else {
-            format!("+AND+artist:{}", urlencoding::encode(&format!("\"{}\"", clean_artist)))
-        };
-        let mb_url = format!(
-            "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}{}&fmt=json&limit=5",
-            urlencoding::encode(&format!("\"{}\"", clean_title)),
-            art_clause
-        );
-        if let Ok(resp) = client.get(&mb_url).timeout(std::time::Duration::from_secs(8)).header("User-Agent", mb_ua).send().await {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(rg_hit) = json
-                    .get("release-groups")
-                    .and_then(|v| v.as_array())
-                    .and_then(|arr| {
-                        arr.iter().find(|rg| {
-                            let art_name = rg
-                                .get("artist-credit")
-                                .and_then(|v| v.as_array())
-                                .map(|credits| {
-                                    credits
-                                        .iter()
-                                        .filter_map(|ac| ac.get("name").or_else(|| ac.pointer("/artist/name")).and_then(|v| v.as_str()))
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
-                                })
-                                .unwrap_or_default();
-                            album_title_matches(rg.get("title").and_then(|v| v.as_str()).unwrap_or(""), &clean_title, &clean_title_cn)
-                                && artist_name_matches(&art_name, &clean_artist, &clean_artist_cn)
-                        })
-                    })
+        let mut mb_queries = Vec::new();
+        for tv in title_variants.iter().take(2) {
+            if !primary_artist_clean.is_empty() {
+                mb_queries.push(format!(
+                    "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}+AND+artist:{}&fmt=json&limit=5",
+                    urlencoding::encode(&format!("\"{}\"", tv)),
+                    urlencoding::encode(&format!("\"{}\"", primary_artist_clean))
+                ));
+            }
+            mb_queries.push(format!(
+                "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}&fmt=json&limit=8",
+                urlencoding::encode(&format!("\"{}\"", tv))
+            ));
+        }
+        'mb_bio_loop: for mb_url in mb_queries.into_iter().take(3) {
+            if !MB_LIMITER.acquire().await {
+                break 'mb_bio_loop;
+            }
+            if let Ok(resp) = client.get(&mb_url).timeout(std::time::Duration::from_secs(8)).header("User-Agent", mb_ua).send().await {
+                if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
                 {
-                    if release_date.is_empty() {
-                        if let Some(rd) = rg_hit.get("first-release-date").and_then(|v| v.as_str()) {
-                            release_date = rd.to_string();
-                        }
-                    }
-                    if let Some(pt) = rg_hit.get("primary-type").and_then(|v| v.as_str()) {
-                        primary_type = pt.to_string();
-                    }
-                    for st in rg_hit.get("secondary-types").and_then(|v| v.as_array()).into_iter().flatten() {
-                        if let Some(s) = st.as_str() {
-                            secondary_types.push(s.to_string());
-                        }
-                    }
-                    if let Some(rg_id) = rg_hit.get("id").and_then(|v| v.as_str()) {
-                        if let Ok(det_resp) = client
-                            .get(&format!(
-                                "https://musicbrainz.org/ws/2/release-group/{}?inc=url-rels+tags+annotation&fmt=json",
-                                rg_id
-                            ))
-                            .timeout(std::time::Duration::from_secs(8))
-                            .header("User-Agent", mb_ua)
-                            .send()
-                            .await
-                        {
-                            if let Ok(det) = det_resp.json::<serde_json::Value>().await {
-                                let top_tags: Vec<String> = det
-                                    .get("tags")
+                    MB_LIMITER.trigger_cooldown(45_000);
+                    break 'mb_bio_loop;
+                }
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(rg_hit) = json
+                        .get("release-groups")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find(|rg| {
+                                let art_name = rg
+                                    .get("artist-credit")
                                     .and_then(|v| v.as_array())
-                                    .into_iter()
-                                    .flatten()
-                                    .filter(|t| t.get("count").and_then(|c| c.as_i64()).unwrap_or(0) > 0)
-                                    .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
-                                    .take(6)
-                                    .collect();
-                                merge_tags(&mut tags, &top_tags);
+                                    .map(|credits| {
+                                        credits
+                                            .iter()
+                                            .filter_map(|ac| ac.get("name").or_else(|| ac.pointer("/artist/name")).and_then(|v| v.as_str()))
+                                            .collect::<Vec<_>>()
+                                            .join(" ")
+                                    })
+                                    .unwrap_or_default();
+                                let rg_title = rg.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                                title_variants.iter().any(|tv| album_title_matches(rg_title, tv, &clean_title_cn))
+                                    && artist_name_matches(&art_name, &artist_joined_for_match, &clean_artist_cn)
+                            })
+                        })
+                    {
+                        if release_date.is_empty() {
+                            if let Some(rd) = rg_hit.get("first-release-date").and_then(|v| v.as_str()) {
+                                release_date = rd.to_string();
+                            }
+                        }
+                        if let Some(pt) = rg_hit.get("primary-type").and_then(|v| v.as_str()) {
+                            primary_type = pt.to_string();
+                        }
+                        for st in rg_hit.get("secondary-types").and_then(|v| v.as_array()).into_iter().flatten() {
+                            if let Some(s) = st.as_str() {
+                                secondary_types.push(s.to_string());
+                            }
+                        }
+                        if let Some(rg_id) = rg_hit.get("id").and_then(|v| v.as_str()) {
+                            if !MB_LIMITER.acquire().await {
+                                break 'mb_bio_loop;
+                            }
+                            if let Ok(det_resp) = client
+                                .get(&format!(
+                                    "https://musicbrainz.org/ws/2/release-group/{}?inc=url-rels+tags+annotation&fmt=json",
+                                    rg_id
+                                ))
+                                .timeout(std::time::Duration::from_secs(8))
+                                .header("User-Agent", mb_ua)
+                                .send()
+                                .await
+                            {
+                                if det_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                                    || det_resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                                {
+                                    MB_LIMITER.trigger_cooldown(45_000);
+                                    break 'mb_bio_loop;
+                                }
+                                if let Ok(det) = det_resp.json::<serde_json::Value>().await {
+                                    let top_tags: Vec<String> = det
+                                        .get("tags")
+                                        .and_then(|v| v.as_array())
+                                        .into_iter()
+                                        .flatten()
+                                        .filter(|t| t.get("count").and_then(|c| c.as_i64()).unwrap_or(0) > 0)
+                                        .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                                        .take(6)
+                                        .collect();
+                                    merge_tags(&mut tags, &top_tags);
 
-                                let ann = strip_html_tags(det.get("annotation").and_then(|v| v.as_str()).unwrap_or(""));
-                                if ann.chars().count() >= 45 {
-                                    raw_bio_text = ann;
-                                    is_from_en_wiki = !has_cjk(&raw_bio_text);
-                                    source_label = "MusicBrainz 專輯典藏註記".to_string();
+                                    let ann = strip_html_tags(det.get("annotation").and_then(|v| v.as_str()).unwrap_or(""));
+                                    if ann.chars().count() >= 45 {
+                                        raw_bio_text = ann;
+                                        is_from_en_wiki = !has_cjk(&raw_bio_text);
+                                        source_label = "MusicBrainz 專輯典藏註記".to_string();
+                                        break 'mb_bio_loop;
+                                    }
                                 }
                             }
                         }
+                        break 'mb_bio_loop;
                     }
                 }
             }
         }
     }
 
-    // 7. TheAudioDB Album Database
-    if raw_bio_text.is_empty() && !clean_artist.is_empty() {
+    // 6. TheAudioDB Album Database
+    if raw_bio_text.is_empty() && !primary_artist_clean.is_empty() {
+        let tadb_title = title_variants.last().filter(|t| !has_cjk(t)).cloned().unwrap_or_else(|| clean_title.clone());
         let tadb_url = format!(
             "https://www.theaudiodb.com/api/v1/json/2/searchalbum.php?s={}&a={}",
-            urlencoding::encode(&clean_artist),
-            urlencoding::encode(&clean_title)
+            urlencoding::encode(&primary_artist_clean),
+            urlencoding::encode(&tadb_title)
         );
         if let Ok(resp) = client.get(&tadb_url).timeout(std::time::Duration::from_secs(7)).send().await {
             if let Ok(json) = resp.json::<serde_json::Value>().await {
@@ -1705,10 +2077,10 @@ pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<Alb
         }
     }
 
-    // 8. Structured Factual Summary Fallback
+    // 7. Structured Factual Summary Fallback
     if raw_bio_text.is_empty() && (!release_date.is_empty() || !label.is_empty() || !tags.is_empty() || !primary_type.is_empty()) {
         let mut parts = Vec::new();
-        let art_disp = if clean_artist.is_empty() { "未知藝術家" } else { clean_artist.as_str() };
+        let art_disp = if primary_artist_clean.is_empty() { "未知藝術家" } else { primary_artist_clean.as_str() };
         let type_key = secondary_types.first().map(|s| s.as_str()).unwrap_or(primary_type.as_str());
         let type_label = match type_key {
             "Album" => "錄音室專輯",
@@ -1746,11 +2118,16 @@ pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<Alb
             parts.push(format!("版權資訊：{}。", copyright));
         }
         let summary = parts.join("");
+        let fallback_src = if kkbox_matched || itunes_matched {
+            "KKBOX / iTunes / MusicBrainz 唱片檔案"
+        } else {
+            "iTunes / MusicBrainz 唱片檔案"
+        };
         return Ok(Some(AlbumBioResponse {
             original_text: summary.clone(),
             translated_text: summary,
             is_from_en_wiki: false,
-            source_label: "iTunes / MusicBrainz 唱片檔案".to_string(),
+            source_label: fallback_src.to_string(),
             release_date,
             label,
             copyright,
@@ -2128,48 +2505,104 @@ pub async fn metadata_fetch_album_credits(title: String, artist: String) -> Resu
     let mut release_date: Option<String> = None;
     let mut copyright: Option<String> = None;
 
-    let norm_t = title.trim().to_lowercase();
-    let norm_a = artist.trim().to_lowercase();
+    let clean_title = clean_album_title_for_metadata(title.trim());
+    let title_variants = extract_bilingual_title_variants(&clean_title);
+    let artist_variants = extract_artist_variants(&artist);
+    let primary_artist = artist_variants
+        .iter()
+        .find(|a| !a.contains('(') && !a.contains('（') && !a.contains('/'))
+        .cloned()
+        .unwrap_or_else(|| artist_variants.first().cloned().unwrap_or_default());
+    let artist_joined = artist_variants.join(" / ");
+    let cjk = has_cjk(&format!("{} {}", clean_title, primary_artist));
 
-    // 1. iTunes Search API
-    let it_url = format!(
-        "https://itunes.apple.com/search?term={}&entity=album&limit=5",
-        urlencoding::encode(&format!("{} {}", title.trim(), artist.trim()))
-    );
-    if let Ok(resp) = client.get(&it_url).timeout(std::time::Duration::from_secs(6)).send().await {
-        if let Ok(json) = resp.json::<serde_json::Value>().await {
-            let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let hit = results
-                .iter()
-                .find(|r| {
-                    let rt = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                    let ra = r.get("artistName").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                    (rt.contains(&norm_t) || norm_t.contains(&rt)) && (ra.contains(&norm_a) || norm_a.contains(&ra))
-                })
-                .or_else(|| results.first());
-            if let Some(h) = hit {
-                if let Some(cp) = h.get("copyright").and_then(|v| v.as_str()) {
-                    copyright = Some(cp.to_string());
-                    let clean = cp
-                        .trim_start_matches(|c: char| !c.is_alphabetic() && !has_cjk(&c.to_string()))
-                        .trim();
-                    if clean.chars().count() > 2 {
-                        label = Some(clean.to_string());
-                    }
+    // 1. iTunes Search API (TW first -> Global)
+    let mut it_queries = Vec::new();
+    for tv in title_variants.iter().take(2) {
+        if !primary_artist.is_empty() {
+            push_unique_variant(&mut it_queries, &format!("{} {}", tv, primary_artist));
+        } else {
+            push_unique_variant(&mut it_queries, tv);
+        }
+    }
+    'it_cred_loop: for q in it_queries.into_iter().take(2) {
+        for country_param in ["&country=tw", ""] {
+            if !ITUNES_LIMITER.acquire().await {
+                break 'it_cred_loop;
+            }
+            let it_url = format!(
+                "https://itunes.apple.com/search?term={}&entity=album{}&limit=6",
+                urlencoding::encode(&q),
+                country_param
+            );
+            if let Ok(resp) = client.get(&it_url).timeout(std::time::Duration::from_secs(6)).send().await {
+                if resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                {
+                    ITUNES_LIMITER.trigger_cooldown(60_000);
+                    break 'it_cred_loop;
                 }
-                if let Some(rd) = h.get("releaseDate").and_then(|v| v.as_str()) {
-                    release_date = Some(rd.chars().take(10).collect());
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                    let hit = results
+                        .iter()
+                        .find(|r| {
+                            let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+                            let aname = r.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+                            title_variants.iter().any(|tv| album_title_matches(cname, tv, ""))
+                                && (artist_joined.is_empty() || artist_name_matches(aname, &artist_joined, ""))
+                        })
+                        .or_else(|| {
+                            if !has_cjk(&primary_artist) {
+                                results.iter().find(|r| {
+                                    let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+                                    title_variants.iter().any(|tv| album_title_matches(cname, tv, ""))
+                                })
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(h) = hit {
+                        if let Some(cp) = h.get("copyright").and_then(|v| v.as_str()) {
+                            copyright = Some(cp.to_string());
+                            let clean = cp
+                                .trim_start_matches(|c: char| !c.is_alphabetic() && !has_cjk(&c.to_string()))
+                                .trim();
+                            if clean.chars().count() > 2 {
+                                label = Some(clean.to_string());
+                            }
+                        }
+                        if let Some(rd) = h.get("releaseDate").and_then(|v| v.as_str()) {
+                            release_date = Some(rd.chars().take(10).collect());
+                        }
+                        break 'it_cred_loop;
+                    }
                 }
             }
         }
     }
 
-    // 2. MusicBrainz Release API fallback
-    if label.is_none() || release_date.is_none() {
+    // 2. KKBOX TW fallback for release_date when CJK
+    if release_date.is_none() && cjk {
+        if let Some(kb) = search_kkbox_album_tw(&title_variants, &artist_variants).await {
+            if !kb.release_date.is_empty() {
+                release_date = Some(kb.release_date);
+            }
+        }
+    }
+
+    // 3. MusicBrainz Release API fallback
+    if (label.is_none() || release_date.is_none()) && MB_LIMITER.acquire().await {
+        let mb_title = title_variants.first().map(|s| s.as_str()).unwrap_or(clean_title.as_str());
+        let art_clause = if primary_artist.is_empty() {
+            String::new()
+        } else {
+            format!("+AND+artist:{}", urlencoding::encode(&primary_artist))
+        };
         let mb_url = format!(
-            "https://musicbrainz.org/ws/2/release/?query=release:{}+AND+artist:{}&fmt=json&limit=3",
-            urlencoding::encode(title.trim()),
-            urlencoding::encode(artist.trim())
+            "https://musicbrainz.org/ws/2/release/?query=release:{}{}&fmt=json&limit=3",
+            urlencoding::encode(mb_title),
+            art_clause
         );
         if let Ok(resp) = client
             .get(&mb_url)
@@ -2178,7 +2611,11 @@ pub async fn metadata_fetch_album_credits(title: String, artist: String) -> Resu
             .send()
             .await
         {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
+            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            {
+                MB_LIMITER.trigger_cooldown(45_000);
+            } else if let Ok(json) = resp.json::<serde_json::Value>().await {
                 if let Some(rel) = json.get("releases").and_then(|v| v.as_array()).and_then(|a| a.first()) {
                     if label.is_none() {
                         let lbls: Vec<&str> = rel
@@ -2228,59 +2665,82 @@ pub async fn metadata_fetch_online_genre(
     album_title: String,
     artist_name: String,
 ) -> Result<Option<OnlineGenreResponse>, String> {
-    let clean_title = strip_edition_parens(album_title.trim()).trim().to_string();
+    let clean_title = clean_album_title_for_metadata(album_title.trim());
     if clean_title.chars().count() < 2 {
         return Ok(None);
     }
-    let clean_artist = if is_unknown_artist(&artist_name) {
-        String::new()
-    } else {
-        artist_name.trim().to_string()
-    };
-    let query = if clean_artist.is_empty() {
-        clean_title.clone()
-    } else {
-        format!("{} {}", clean_title, clean_artist)
-    };
+    let title_variants = extract_bilingual_title_variants(&clean_title);
+    let artist_variants = extract_artist_variants(&artist_name);
+    let primary_artist = artist_variants
+        .iter()
+        .find(|a| !a.contains('(') && !a.contains('（') && !a.contains('/'))
+        .cloned()
+        .unwrap_or_else(|| artist_variants.first().cloned().unwrap_or_default());
+    let artist_joined = artist_variants.join(" / ");
     let client = shared_http_client();
+    let mut hit_rate_limit = false;
 
-    // 1. iTunes Search API (TW -> Global)
-    for url in [
-        format!("https://itunes.apple.com/search?term={}&entity=album&country=tw&limit=6", urlencoding::encode(&query)),
-        format!("https://itunes.apple.com/search?term={}&entity=album&limit=6", urlencoding::encode(&query)),
-    ] {
-        if let Ok(resp) = client.get(&url).timeout(std::time::Duration::from_secs(6)).send().await {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                let hit = results
-                    .iter()
-                    .find(|r| {
-                        let gn = r.get("primaryGenreName").and_then(|v| v.as_str()).unwrap_or("");
-                        !gn.is_empty()
-                            && gn != "Music"
-                            && album_title_matches(r.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""), &clean_title, "")
-                            && artist_name_matches(r.get("artistName").and_then(|v| v.as_str()).unwrap_or(""), &clean_artist, "")
-                    })
-                    .or_else(|| {
-                        if !has_cjk(&clean_artist) {
-                            results.iter().find(|r| {
-                                let gn = r.get("primaryGenreName").and_then(|v| v.as_str()).unwrap_or("");
-                                !gn.is_empty()
-                                    && gn != "Music"
-                                    && album_title_matches(r.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""), &clean_title, "")
-                            })
-                        } else {
-                            None
+    // 1. iTunes Search API (TW -> Global across bilingual variants)
+    let mut queries = Vec::new();
+    for tv in title_variants.iter().take(2) {
+        if !primary_artist.is_empty() {
+            push_unique_variant(&mut queries, &format!("{} {}", tv, primary_artist));
+        } else {
+            push_unique_variant(&mut queries, tv);
+        }
+    }
+    'it_genre_loop: for query in queries.into_iter().take(2) {
+        for url in [
+            format!("https://itunes.apple.com/search?term={}&entity=album&country=tw&limit=6", urlencoding::encode(&query)),
+            format!("https://itunes.apple.com/search?term={}&entity=album&limit=6", urlencoding::encode(&query)),
+        ] {
+            if !ITUNES_LIMITER.acquire().await {
+                hit_rate_limit = true;
+                break 'it_genre_loop;
+            }
+            if let Ok(resp) = client.get(&url).timeout(std::time::Duration::from_secs(6)).send().await {
+                if resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                {
+                    ITUNES_LIMITER.trigger_cooldown(60_000);
+                    hit_rate_limit = true;
+                    break 'it_genre_loop;
+                }
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                    let hit = results
+                        .iter()
+                        .find(|r| {
+                            let gn = r.get("primaryGenreName").and_then(|v| v.as_str()).unwrap_or("");
+                            let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+                            let aname = r.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+                            !gn.is_empty()
+                                && gn != "Music"
+                                && title_variants.iter().any(|tv| album_title_matches(cname, tv, ""))
+                                && artist_name_matches(aname, &artist_joined, "")
+                        })
+                        .or_else(|| {
+                            if !has_cjk(&primary_artist) {
+                                results.iter().find(|r| {
+                                    let gn = r.get("primaryGenreName").and_then(|v| v.as_str()).unwrap_or("");
+                                    let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+                                    !gn.is_empty()
+                                        && gn != "Music"
+                                        && title_variants.iter().any(|tv| album_title_matches(cname, tv, ""))
+                                })
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(h) = hit {
+                        if let Some(raw_g) = h.get("primaryGenreName").and_then(|v| v.as_str()) {
+                            let mapped = roo_library::genre::canonicalize_genre(raw_g, raw_g, "", "", "", "", "");
+                            return Ok(Some(OnlineGenreResponse {
+                                genre: mapped.to_string(),
+                                raw: raw_g.to_string(),
+                                source: "itunes".to_string(),
+                            }));
                         }
-                    });
-                if let Some(h) = hit {
-                    if let Some(raw_g) = h.get("primaryGenreName").and_then(|v| v.as_str()) {
-                        let mapped = roo_library::genre::canonicalize_genre(raw_g, raw_g, "", "", "", "", "");
-                        return Ok(Some(OnlineGenreResponse {
-                            genre: mapped.to_string(),
-                            raw: raw_g.to_string(),
-                            source: "itunes".to_string(),
-                        }));
                     }
                 }
             }
@@ -2288,103 +2748,153 @@ pub async fn metadata_fetch_online_genre(
     }
 
     // 2. MusicBrainz Release-Group tags fallback
-    let art_clause = if clean_artist.is_empty() {
-        String::new()
-    } else {
-        format!("+AND+artist:{}", urlencoding::encode(&format!("\"{}\"", clean_artist)))
-    };
-    let mb_url = format!(
-        "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}{}&fmt=json&limit=5",
-        urlencoding::encode(&format!("\"{}\"", clean_title)),
-        art_clause
-    );
-    if let Ok(resp) = client
-        .get(&mb_url)
-        .timeout(std::time::Duration::from_secs(7))
-        .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"))
-        .send()
-        .await
-    {
-        if let Ok(json) = resp.json::<serde_json::Value>().await {
-            if let Some(rg) = json.get("release-groups").and_then(|v| v.as_array()).and_then(|arr| {
-                arr.iter().find(|r| album_title_matches(r.get("title").and_then(|v| v.as_str()).unwrap_or(""), &clean_title, ""))
-            }) {
-                let mut tag_pairs: Vec<(i64, String)> = rg
-                    .get("tags")
-                    .and_then(|v| v.as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|t| {
-                        let name = t.get("name").and_then(|v| v.as_str())?;
-                        let cnt = t.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
-                        Some((cnt, name.to_string()))
+    if MB_LIMITER.acquire().await {
+        let mb_title = title_variants.first().map(|s| s.as_str()).unwrap_or(clean_title.as_str());
+        let art_clause = if primary_artist.is_empty() {
+            String::new()
+        } else {
+            format!("+AND+artist:{}", urlencoding::encode(&format!("\"{}\"", primary_artist)))
+        };
+        let mb_url = format!(
+            "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}{}&fmt=json&limit=5",
+            urlencoding::encode(&format!("\"{}\"", mb_title)),
+            art_clause
+        );
+        if let Ok(resp) = client
+            .get(&mb_url)
+            .timeout(std::time::Duration::from_secs(7))
+            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"))
+            .send()
+            .await
+        {
+            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            {
+                MB_LIMITER.trigger_cooldown(45_000);
+                hit_rate_limit = true;
+            } else if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(rg) = json.get("release-groups").and_then(|v| v.as_array()).and_then(|arr| {
+                    arr.iter().find(|r| {
+                        let rt = r.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                        title_variants.iter().any(|tv| album_title_matches(rt, tv, ""))
                     })
-                    .collect();
-                tag_pairs.sort_by(|a, b| b.0.cmp(&a.0));
-                for (_, tg) in tag_pairs {
-                    if let Some(mapped) = roo_library::genre::match_roon_genre_rules(&tg, false) {
-                        return Ok(Some(OnlineGenreResponse {
-                            genre: mapped.to_string(),
-                            raw: tg,
-                            source: "musicbrainz".to_string(),
-                        }));
+                }) {
+                    let mut tag_pairs: Vec<(i64, String)> = rg
+                        .get("tags")
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|t| {
+                            let name = t.get("name").and_then(|v| v.as_str())?;
+                            let cnt = t.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
+                            Some((cnt, name.to_string()))
+                        })
+                        .collect();
+                    tag_pairs.sort_by(|a, b| b.0.cmp(&a.0));
+                    for (_, tg) in tag_pairs {
+                        if let Some(mapped) = roo_library::genre::match_roon_genre_rules(&tg, false) {
+                            return Ok(Some(OnlineGenreResponse {
+                                genre: mapped.to_string(),
+                                raw: tg,
+                                source: "musicbrainz".to_string(),
+                            }));
+                        }
                     }
                 }
             }
         }
+    } else {
+        hit_rate_limit = true;
     }
 
+    if hit_rate_limit {
+        return Err("RATE_LIMITED".to_string());
+    }
     Ok(None)
 }
 
 #[tauri::command]
 pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option<String>, String> {
-    let clean_title = strip_edition_parens(album_title.trim()).trim().to_string();
+    let clean_title = clean_album_title_for_metadata(album_title.trim());
     if clean_title.chars().count() < 2 {
         return Ok(None);
     }
+    let title_variants = extract_bilingual_title_variants(&clean_title);
     let client = shared_http_client();
 
-    // 1. MusicBrainz Release API
-    let mb_url = format!(
-        "https://musicbrainz.org/ws/2/release/?query=release:{}&fmt=json&limit=5",
-        urlencoding::encode(&clean_title)
-    );
-    if let Ok(resp) = client
-        .get(&mb_url)
-        .timeout(std::time::Duration::from_secs(7))
-        .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"))
-        .send()
-        .await
-    {
-        if let Ok(json) = resp.json::<serde_json::Value>().await {
-            for rel in json.get("releases").and_then(|v| v.as_array()).into_iter().flatten() {
-                let names: Vec<&str> = rel
-                    .get("artist-credit")
-                    .and_then(|v| v.as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|a| a.get("name").and_then(|v| v.as_str()))
-                    .collect();
-                let joined = names.join(", ");
-                if !joined.is_empty() && !is_unknown_artist(&joined) {
-                    return Ok(Some(joined));
+    // 1. KKBOX TW (when CJK)
+    if has_cjk(&clean_title) {
+        if let Some(kb) = search_kkbox_album_tw(&title_variants, &[]).await {
+            if !kb.artist.is_empty() && !is_unknown_artist(&kb.artist) {
+                return Ok(Some(kb.artist));
+            }
+        }
+    }
+
+    // 2. iTunes Search API (TW -> Global)
+    'it_find_loop: for tv in title_variants.iter().take(2) {
+        for country_param in ["&country=tw", ""] {
+            if !ITUNES_LIMITER.acquire().await {
+                break 'it_find_loop;
+            }
+            let it_url = format!(
+                "https://itunes.apple.com/search?term={}&entity=album{}&limit=5",
+                urlencoding::encode(tv),
+                country_param
+            );
+            if let Ok(resp) = client.get(&it_url).timeout(std::time::Duration::from_secs(6)).send().await {
+                if resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                {
+                    ITUNES_LIMITER.trigger_cooldown(60_000);
+                    break 'it_find_loop;
+                }
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    for r in json.get("results").and_then(|v| v.as_array()).into_iter().flatten() {
+                        let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+                        if !album_title_matches(cname, tv, "") {
+                            continue;
+                        }
+                        if let Some(a) = r.get("artistName").and_then(|v| v.as_str()) {
+                            if !a.trim().is_empty() && !is_unknown_artist(a) {
+                                return Ok(Some(a.trim().to_string()));
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    // 2. iTunes Search API
-    let it_url = format!(
-        "https://itunes.apple.com/search?term={}&entity=album&limit=5",
-        urlencoding::encode(&clean_title)
-    );
-    if let Ok(resp) = client.get(&it_url).timeout(std::time::Duration::from_secs(6)).send().await {
-        if let Ok(json) = resp.json::<serde_json::Value>().await {
-            for r in json.get("results").and_then(|v| v.as_array()).into_iter().flatten() {
-                if let Some(a) = r.get("artistName").and_then(|v| v.as_str()) {
-                    if !a.trim().is_empty() && !is_unknown_artist(a) {
-                        return Ok(Some(a.trim().to_string()));
+    // 3. MusicBrainz Release API fallback
+    if MB_LIMITER.acquire().await {
+        let mb_url = format!(
+            "https://musicbrainz.org/ws/2/release/?query=release:{}&fmt=json&limit=5",
+            urlencoding::encode(&clean_title)
+        );
+        if let Ok(resp) = client
+            .get(&mb_url)
+            .timeout(std::time::Duration::from_secs(7))
+            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"))
+            .send()
+            .await
+        {
+            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            {
+                MB_LIMITER.trigger_cooldown(45_000);
+            } else if let Ok(json) = resp.json::<serde_json::Value>().await {
+                for rel in json.get("releases").and_then(|v| v.as_array()).into_iter().flatten() {
+                    let names: Vec<&str> = rel
+                        .get("artist-credit")
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|a| a.get("name").and_then(|v| v.as_str()))
+                        .collect();
+                    let joined = names.join(", ");
+                    if !joined.is_empty() && !is_unknown_artist(&joined) {
+                        return Ok(Some(joined));
                     }
                 }
             }
@@ -2394,8 +2904,572 @@ pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option
     Ok(None)
 }
 
-static MB_RATING_COOLDOWN_UNTIL_MS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiTrackStub {
+    pub id: String,
+    pub title: String,
+    pub track_number: usize,
+    pub disc_number: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiCreditItem {
+    pub track_id: String,
+    pub person_name: String,
+    pub role: String,
+    pub role_raw: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiAlbumCreditsResponse {
+    pub found: bool,
+    pub rate_limited: bool,
+    pub wiki_title: String,
+    pub label: String,
+    pub year: Option<u32>,
+    pub tracks: Vec<WikiTrackStub>,
+    pub credits: Vec<WikiCreditItem>,
+}
+
+struct ParsedWikiAlbumCredits {
+    label: String,
+    year: Option<u32>,
+    tracks: Vec<WikiTrackStub>,
+    credits: Vec<WikiCreditItem>,
+}
+
+fn strip_xml_comments_and_refs(input: &str) -> String {
+    // 1. Strip <!-- ... -->
+    let mut no_comm = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("<!--") {
+        no_comm.push_str(&rest[..pos]);
+        if let Some(end) = rest[pos + 4..].find("-->") {
+            rest = &rest[pos + 4 + end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    no_comm.push_str(rest);
+
+    // 2. Replace <br>, <br/>, <br /> with ", " so multi-line credits split cleanly
+    let mut br_norm = String::with_capacity(no_comm.len());
+    let mut r = no_comm.as_str();
+    while let Some(pos) = r.find('<') {
+        br_norm.push_str(&r[..pos]);
+        let after = &r[pos..];
+        let lower_prefix: String = after.chars().take(12).collect::<String>().to_ascii_lowercase();
+        if lower_prefix.starts_with("<br") {
+            if let Some(gt) = after.find('>') {
+                br_norm.push_str(", ");
+                r = &after[gt + 1..];
+                continue;
+            }
+        }
+        if lower_prefix.starts_with("<ref") {
+            if let Some(gt) = after.find('>') {
+                let tag_body = &after[..gt];
+                if tag_body.ends_with('/') {
+                    r = &after[gt + 1..];
+                    continue;
+                }
+                let after_open = &after[gt + 1..];
+                if let Some(close_idx) = after_open.to_ascii_lowercase().find("</ref>") {
+                    r = &after_open[close_idx + 6..];
+                    continue;
+                }
+                r = &after[gt + 1..];
+                continue;
+            }
+        }
+        br_norm.push('<');
+        r = &after[1..];
+    }
+    br_norm.push_str(r);
+    br_norm
+}
+
+fn clean_wiki_value(raw: &str) -> String {
+    let mut s = strip_xml_comments_and_refs(raw);
+
+    // Unwrap [[Target|Label]] -> Label and [[Target]] -> Target
+    let mut link_out = String::with_capacity(s.len());
+    let mut rest = s.as_str();
+    while let Some(op) = rest.find("[[") {
+        link_out.push_str(&rest[..op]);
+        let after = &rest[op + 2..];
+        if let Some(cl) = after.find("]]") {
+            let inner = &after[..cl];
+            if let Some(pipe) = inner.rfind('|') {
+                link_out.push_str(inner[pipe + 1..].trim());
+            } else {
+                link_out.push_str(inner.trim());
+            }
+            rest = &after[cl + 2..];
+        } else {
+            link_out.push_str(&rest[op..]);
+            rest = "";
+            break;
+        }
+    }
+    link_out.push_str(rest);
+    s = link_out;
+
+    // Strip / unwrap simple {{...}} templates
+    let mut tpl_out = String::with_capacity(s.len());
+    let mut trest = s.as_str();
+    while let Some(op) = trest.find("{{") {
+        tpl_out.push_str(&trest[..op]);
+        let after = &trest[op + 2..];
+        if let Some(cl) = after.find("}}") {
+            let inner = after[..cl].trim();
+            let parts: Vec<&str> = inner.split('|').collect();
+            let name_l = parts.first().map(|x| x.trim().to_ascii_lowercase()).unwrap_or_default();
+            if matches!(name_l.as_str(), "link" | "ilh" | "le" | "tsl" | "nowrap" | "lang" | "zh-hant" | "zh-hans") {
+                if let Some(disp) = parts.get(1) {
+                    let cleaned_disp = disp.split('=').next_back().unwrap_or(disp).trim();
+                    if !cleaned_disp.is_empty() {
+                        tpl_out.push_str(cleaned_disp);
+                    }
+                }
+            } else if name_l.starts_with("start date") {
+                let digits: String = parts
+                    .iter()
+                    .skip(1)
+                    .filter(|p| p.trim().chars().all(|c| c.is_ascii_digit()))
+                    .take(3)
+                    .map(|p| p.trim())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                tpl_out.push_str(&digits);
+            }
+            trest = &after[cl + 2..];
+        } else {
+            tpl_out.push_str(&trest[op..]);
+            trest = "";
+            break;
+        }
+    }
+    tpl_out.push_str(trest);
+
+    let stripped = tpl_out.replace("'''", "").replace("''", "");
+    decode_html_entities(&stripped).trim().to_string()
+}
+
+fn split_wiki_people(val: &str) -> Vec<String> {
+    let cleaned = strip_edition_parens(&clean_wiki_value(val));
+    let mut people = Vec::new();
+    for raw_part in cleaned.split([',', '，', '、', '/', '；', ';', '\n']) {
+        let mut p = raw_part.trim().to_string();
+        // Strip leading inline role labels like "詞：" / "曲：" / "編曲："
+        for prefix in ["作詞：", "作詞:", "作词：", "作词:", "作曲：", "作曲:", "編曲：", "編曲:", "编曲：", "编曲:", "製作人：", "製作人:", "製作：", "製作:", "監製：", "監製:", "詞：", "詞:", "曲：", "曲:"] {
+            if let Some(stripped) = p.strip_prefix(prefix) {
+                p = stripped.trim().to_string();
+            }
+        }
+        let p_l = p.to_ascii_lowercase();
+        if p.is_empty()
+            || p == "-"
+            || p == "—"
+            || p == "無"
+            || p == "无"
+            || p == "純音樂"
+            || p == "纯音乐"
+            || p_l == "instrumental"
+            || p_l == "n/a"
+            || p.chars().count() > 40
+        {
+            continue;
+        }
+        if !people.iter().any(|x: &String| x.eq_ignore_ascii_case(&p)) {
+            people.push(p);
+        }
+    }
+    people
+}
+
+fn map_wiki_extra_role(extra_col: &str, raw_val: &str) -> (&'static str, String) {
+    let col_l = extra_col.trim().to_ascii_lowercase();
+    let val_l = raw_val.trim();
+    if val_l.contains("監製") || val_l.contains("监制") || val_l.contains("製作") || val_l.contains("制作") {
+        return ("producer", "製作人".to_string());
+    }
+    if val_l.contains("混音") || val_l.contains("錄音") || val_l.contains("录音") {
+        return ("engineer", "錄音 / 混音工程".to_string());
+    }
+    if col_l.contains("監製") || col_l.contains("监制") || col_l.contains("製作") || col_l.contains("制作") || col_l.contains("producer") {
+        return ("producer", clean_wiki_value(extra_col));
+    }
+    if col_l.contains("混音") || col_l.contains("錄音") || col_l.contains("录音") || col_l.contains("engineer") {
+        return ("engineer", clean_wiki_value(extra_col));
+    }
+    ("arranger", "編曲".to_string())
+}
+
+fn extract_year_from_str(s: &str) -> Option<u32> {
+    let chars: Vec<char> = s.chars().collect();
+    for w in chars.windows(4) {
+        if w.iter().all(|c| c.is_ascii_digit()) {
+            let y_str: String = w.iter().collect();
+            if let Ok(y) = y_str.parse::<u32>() {
+                if (1940..=2035).contains(&y) {
+                    return Some(y);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_zh_wiki_album_credits(wikitext: &str) -> ParsedWikiAlbumCredits {
+    let mut label = String::new();
+    let mut year: Option<u32> = None;
+    let mut album_producers: Vec<String> = Vec::new();
+    let mut tracks: Vec<WikiTrackStub> = Vec::new();
+    let mut credits: Vec<WikiCreditItem> = Vec::new();
+
+    #[derive(Default)]
+    struct DiscSection {
+        disc_num: usize,
+        all_lyrics: String,
+        all_music: String,
+        extra_column: String,
+        titles: std::collections::BTreeMap<usize, String>,
+        lyrics: std::collections::BTreeMap<usize, String>,
+        music: std::collections::BTreeMap<usize, String>,
+        extra: std::collections::BTreeMap<usize, String>,
+    }
+
+    let mut sections: Vec<DiscSection> = Vec::new();
+    let mut cur_sec = DiscSection {
+        disc_num: 1,
+        ..Default::default()
+    };
+
+    for raw_line in wikitext.lines() {
+        let line = raw_line.trim();
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("{{tracklist") || lower.contains("{{track listing") {
+            if !cur_sec.titles.is_empty() {
+                let next_disc = cur_sec.disc_num + 1;
+                sections.push(cur_sec);
+                cur_sec = DiscSection {
+                    disc_num: next_disc,
+                    ..Default::default()
+                };
+            }
+            continue;
+        }
+
+        if !line.starts_with('|') {
+            continue;
+        }
+        let body = line.trim_start_matches('|').trim();
+        let Some((k_raw, v_raw)) = body.split_once('=') else {
+            continue;
+        };
+        let key = k_raw.trim().to_ascii_lowercase();
+        let val = v_raw.trim();
+        if val.is_empty() {
+            continue;
+        }
+
+        if matches!(key.as_str(), "producer" | "製作人" | "制作人" | "監製" | "监制") {
+            for p in split_wiki_people(val) {
+                if !album_producers.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+                    album_producers.push(p);
+                }
+            }
+            continue;
+        }
+        if matches!(key.as_str(), "label" | "唱片公司") && label.is_empty() {
+            let cleaned = clean_wiki_value(val);
+            if !cleaned.is_empty() {
+                label = cleaned;
+            }
+            continue;
+        }
+        if matches!(key.as_str(), "released" | "發行日期" | "发行日期") && year.is_none() {
+            year = extract_year_from_str(&clean_wiki_value(val));
+            continue;
+        }
+
+        match key.as_str() {
+            "all_lyrics" => cur_sec.all_lyrics = val.to_string(),
+            "all_music" => cur_sec.all_music = val.to_string(),
+            "extra_column" => cur_sec.extra_column = val.to_string(),
+            _ => {
+                if let Some(num_str) = key.strip_prefix("title") {
+                    if let Ok(n) = num_str.parse::<usize>() {
+                        let cleaned = clean_wiki_value(val);
+                        if !cleaned.is_empty() {
+                            cur_sec.titles.insert(n, cleaned);
+                        }
+                    }
+                } else if let Some(num_str) = key.strip_prefix("lyrics") {
+                    if let Ok(n) = num_str.parse::<usize>() {
+                        cur_sec.lyrics.insert(n, val.to_string());
+                    }
+                } else if let Some(num_str) = key.strip_prefix("music") {
+                    if let Ok(n) = num_str.parse::<usize>() {
+                        cur_sec.music.insert(n, val.to_string());
+                    }
+                } else if let Some(num_str) = key.strip_prefix("extra") {
+                    if let Ok(n) = num_str.parse::<usize>() {
+                        cur_sec.extra.insert(n, val.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if !cur_sec.titles.is_empty() {
+        sections.push(cur_sec);
+    }
+
+    for p in album_producers {
+        credits.push(WikiCreditItem {
+            track_id: String::new(),
+            person_name: p,
+            role: "producer".to_string(),
+            role_raw: "製作人".to_string(),
+            source: "wikipedia".to_string(),
+        });
+    }
+
+    for sec in sections {
+        for (n, title) in &sec.titles {
+            let tid = format!("wiki_{}_{}", sec.disc_num, n);
+            tracks.push(WikiTrackStub {
+                id: tid.clone(),
+                title: title.clone(),
+                track_number: *n,
+                disc_number: sec.disc_num,
+            });
+
+            let lyric_src = sec.lyrics.get(n).map(|s| s.as_str()).unwrap_or(sec.all_lyrics.as_str());
+            for person in split_wiki_people(lyric_src) {
+                credits.push(WikiCreditItem {
+                    track_id: tid.clone(),
+                    person_name: person,
+                    role: "lyricist".to_string(),
+                    role_raw: "作詞".to_string(),
+                    source: "wikipedia".to_string(),
+                });
+            }
+
+            let music_src = sec.music.get(n).map(|s| s.as_str()).unwrap_or(sec.all_music.as_str());
+            for person in split_wiki_people(music_src) {
+                credits.push(WikiCreditItem {
+                    track_id: tid.clone(),
+                    person_name: person,
+                    role: "composer".to_string(),
+                    role_raw: "作曲".to_string(),
+                    source: "wikipedia".to_string(),
+                });
+            }
+
+            if let Some(ex_val) = sec.extra.get(n) {
+                let (role, role_raw) = map_wiki_extra_role(&sec.extra_column, ex_val);
+                for person in split_wiki_people(ex_val) {
+                    credits.push(WikiCreditItem {
+                        track_id: tid.clone(),
+                        person_name: person,
+                        role: role.to_string(),
+                        role_raw: role_raw.clone(),
+                        source: "wikipedia".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    ParsedWikiAlbumCredits {
+        label,
+        year,
+        tracks,
+        credits,
+    }
+}
+
+#[tauri::command]
+pub async fn metadata_fetch_wiki_album_credits(
+    title: String,
+    artist: String,
+) -> Result<WikiAlbumCreditsResponse, String> {
+    let empty_resp = |rate_limited: bool| WikiAlbumCreditsResponse {
+        found: false,
+        rate_limited,
+        wiki_title: String::new(),
+        label: String::new(),
+        year: None,
+        tracks: Vec::new(),
+        credits: Vec::new(),
+    };
+    let clean_title = clean_album_title_for_metadata(title.trim());
+    if clean_title.is_empty() {
+        return Ok(empty_resp(false));
+    }
+
+    let mut title_variants = extract_bilingual_title_variants(&clean_title);
+    let mut artist_variants = extract_artist_variants(&artist);
+    let cjk = has_cjk(&format!("{} {}", clean_title, artist));
+    let clean_title_cn = if cjk {
+        to_simplified_for_search(&clean_title).await
+    } else {
+        clean_title.clone()
+    };
+    if !clean_title_cn.is_empty() {
+        push_unique_variant(&mut title_variants, &clean_title_cn);
+    }
+    let primary_artist = artist_variants
+        .iter()
+        .find(|a| !a.contains('(') && !a.contains('（') && !a.contains('/'))
+        .cloned()
+        .unwrap_or_else(|| artist_variants.first().cloned().unwrap_or_default());
+    if cjk && !primary_artist.is_empty() {
+        let cn_art = to_simplified_for_search(&primary_artist).await;
+        push_unique_variant(&mut artist_variants, &cn_art);
+    }
+    let artist_joined = artist_variants.join(" / ");
+
+    let mut queries = Vec::new();
+    for tv in title_variants.iter().take(2) {
+        if !primary_artist.is_empty() {
+            push_unique_variant(&mut queries, &format!("{} {} 專輯", tv, primary_artist));
+        }
+        push_unique_variant(&mut queries, &format!("{} 專輯", tv));
+        push_unique_variant(&mut queries, tv);
+    }
+
+    let client = shared_http_client();
+    let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"));
+    let mut tried_titles = Vec::new();
+    let mut rev_fetches = 0usize;
+
+    for wq in queries.into_iter().take(3) {
+        if rev_fetches >= 4 {
+            break;
+        }
+        if !WIKI_LIMITER.acquire().await {
+            return Ok(empty_resp(true));
+        }
+        let search_url = format!(
+            "https://zh.wikipedia.org/w/api.php?action=query&list=search&srlimit=3&srsearch={}&format=json&origin=*",
+            urlencoding::encode(&wq)
+        );
+        let Ok(resp) = client
+            .get(&search_url)
+            .timeout(std::time::Duration::from_secs(7))
+            .header("User-Agent", ua)
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        {
+            WIKI_LIMITER.trigger_cooldown(60_000);
+            return Ok(empty_resp(true));
+        }
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        for h in json.pointer("/query/search").and_then(|v| v.as_array()).into_iter().flatten().take(2) {
+            if rev_fetches >= 4 {
+                break;
+            }
+            let hit_title = h.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if hit_title.is_empty() || tried_titles.iter().any(|t: &String| t == hit_title) {
+                continue;
+            }
+            tried_titles.push(hit_title.to_string());
+            if !primary_artist.is_empty()
+                && normalize_album_match(hit_title) == normalize_album_match(&primary_artist)
+                && normalize_album_match(&clean_title) != normalize_album_match(&primary_artist)
+            {
+                continue;
+            }
+
+            if !WIKI_LIMITER.acquire().await {
+                return Ok(empty_resp(true));
+            }
+            rev_fetches += 1;
+            let rev_url = format!(
+                "https://zh.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&redirects=1&titles={}&format=json&origin=*",
+                urlencoding::encode(hit_title)
+            );
+            let Ok(rev_resp) = client
+                .get(&rev_url)
+                .timeout(std::time::Duration::from_secs(8))
+                .header("User-Agent", ua)
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if rev_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || rev_resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            {
+                WIKI_LIMITER.trigger_cooldown(60_000);
+                return Ok(empty_resp(true));
+            }
+            let Ok(rev_json) = rev_resp.json::<serde_json::Value>().await else {
+                continue;
+            };
+            let Some(pages) = rev_json.pointer("/query/pages").and_then(|v| v.as_object()) else {
+                continue;
+            };
+            let Some(wikitext) = pages
+                .values()
+                .next()
+                .and_then(|p| p.get("revisions"))
+                .and_then(|r| r.as_array())
+                .and_then(|a| a.first())
+                .and_then(|r| r.pointer("/slots/main/*"))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+
+            let w_lower = wikitext.to_ascii_lowercase();
+            let looks_like_album = w_lower.contains("infobox album")
+                || wikitext.contains("音樂專輯")
+                || wikitext.contains("音乐专辑")
+                || wikitext.contains("錄音室專輯")
+                || wikitext.contains("录音室专辑")
+                || w_lower.contains("{{tracklist")
+                || w_lower.contains("{{track listing");
+            if !looks_like_album {
+                continue;
+            }
+            if !artist_joined.is_empty() && !artist_name_matches(wikitext, &artist_joined, "") {
+                continue;
+            }
+
+            let parsed = parse_zh_wiki_album_credits(wikitext);
+            if !parsed.credits.is_empty() {
+                return Ok(WikiAlbumCreditsResponse {
+                    found: true,
+                    rate_limited: false,
+                    wiki_title: hit_title.to_string(),
+                    label: parsed.label,
+                    year: parsed.year,
+                    tracks: parsed.tracks,
+                    credits: parsed.credits,
+                });
+            }
+        }
+    }
+
+    Ok(empty_resp(false))
+}
+
 static DG_RATING_COOLDOWN_UNTIL_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
@@ -2530,7 +3604,7 @@ pub async fn metadata_fetch_album_rating(
     let mut discogs_hint: Option<(bool, String)> = None;
 
     // 1. Primary: MusicBrainz release-group community rating
-    if rating_now_ms() >= MB_RATING_COOLDOWN_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed) {
+    if MB_LIMITER.acquire().await {
         let art_clause = if clean_artist.is_empty() {
             String::new()
         } else {
@@ -2551,10 +3625,7 @@ pub async fn metadata_fetch_album_rating(
             if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
                 || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
             {
-                MB_RATING_COOLDOWN_UNTIL_MS.store(
-                    rating_now_ms() + 30_000,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
+                MB_LIMITER.trigger_cooldown(45_000);
             } else if resp.status().is_success() {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     if let Some(rg_hit) = json
@@ -2587,42 +3658,48 @@ pub async fn metadata_fetch_album_rating(
                         })
                     {
                         if let Some(rg_id) = rg_hit.get("id").and_then(|v| v.as_str()) {
-                            let det_url = format!(
-                                "https://musicbrainz.org/ws/2/release-group/{}?inc=ratings+url-rels&fmt=json",
-                                rg_id
-                            );
-                            if let Ok(det_resp) = client
-                                .get(&det_url)
-                                .timeout(std::time::Duration::from_secs(8))
-                                .header("User-Agent", ua)
-                                .send()
-                                .await
-                            {
-                                if det_resp.status().is_success() {
-                                    if let Ok(det) = det_resp.json::<serde_json::Value>().await {
-                                        let val = det
-                                            .pointer("/rating/value")
-                                            .and_then(|v| v.as_f64())
-                                            .unwrap_or(0.0);
-                                        let votes = det
-                                            .pointer("/rating/votes-count")
-                                            .and_then(|v| v.as_u64())
-                                            .unwrap_or(0);
-                                        if val > 0.0 && val <= 5.0 && votes > 0 {
-                                            return Ok(serde_json::json!({
-                                                "found": true,
-                                                "rating": (val * 100.0).round() / 100.0,
-                                                "votes": votes,
-                                                "source": "MusicBrainz"
-                                            }));
-                                        }
-                                        // Grab Discogs master/release URL from url-rels if available
-                                        if let Some(rels) = det.get("relations").and_then(|v| v.as_array()) {
-                                            for rel in rels {
-                                                if let Some(u) = rel.pointer("/url/resource").and_then(|v| v.as_str()) {
-                                                    if let Some(parsed) = extract_discogs_api_url_from_web_url(u) {
-                                                        discogs_hint = Some(parsed);
-                                                        break;
+                            if MB_LIMITER.acquire().await {
+                                let det_url = format!(
+                                    "https://musicbrainz.org/ws/2/release-group/{}?inc=ratings+url-rels&fmt=json",
+                                    rg_id
+                                );
+                                if let Ok(det_resp) = client
+                                    .get(&det_url)
+                                    .timeout(std::time::Duration::from_secs(8))
+                                    .header("User-Agent", ua)
+                                    .send()
+                                    .await
+                                {
+                                    if det_resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                                        || det_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                                    {
+                                        MB_LIMITER.trigger_cooldown(45_000);
+                                    } else if det_resp.status().is_success() {
+                                        if let Ok(det) = det_resp.json::<serde_json::Value>().await {
+                                            let val = det
+                                                .pointer("/rating/value")
+                                                .and_then(|v| v.as_f64())
+                                                .unwrap_or(0.0);
+                                            let votes = det
+                                                .pointer("/rating/votes-count")
+                                                .and_then(|v| v.as_u64())
+                                                .unwrap_or(0);
+                                            if val > 0.0 && val <= 5.0 && votes > 0 {
+                                                return Ok(serde_json::json!({
+                                                    "found": true,
+                                                    "rating": (val * 100.0).round() / 100.0,
+                                                    "votes": votes,
+                                                    "source": "MusicBrainz"
+                                                }));
+                                            }
+                                            // Grab Discogs master/release URL from url-rels if available
+                                            if let Some(rels) = det.get("relations").and_then(|v| v.as_array()) {
+                                                for rel in rels {
+                                                    if let Some(u) = rel.pointer("/url/resource").and_then(|v| v.as_str()) {
+                                                        if let Some(parsed) = extract_discogs_api_url_from_web_url(u) {
+                                                            discogs_hint = Some(parsed);
+                                                            break;
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2760,5 +3837,86 @@ mod tests {
             223.0,
         );
         assert!(sc >= 100, "Expected high bilingual match score, got {}", sc);
+    }
+
+    #[test]
+    fn test_clean_audiophile_and_bilingual_titles() {
+        assert_eq!(
+            clean_album_title_for_metadata("005.Black Album音響二十要之聲音的密度與重量感"),
+            "Black Album"
+        );
+        assert_eq!(
+            clean_album_title_for_metadata("019. Jongen - Symphonie Concertante專測管風琴"),
+            "Jongen - Symphonie Concertante"
+        );
+        assert_eq!(
+            clean_album_title_for_metadata("絕對想念 【精裝台壓版】(SACD)"),
+            "絕對想念"
+        );
+        assert_eq!(clean_album_title_for_metadata("1989"), "1989");
+
+        let v1 = extract_bilingual_title_variants("Bach Mania「發燒巴哈」");
+        assert!(v1.contains(&"Bach Mania".to_string()));
+        assert!(v1.contains(&"發燒巴哈".to_string()));
+
+        let v2 = extract_bilingual_title_variants("紅 Rouge");
+        assert!(v2.contains(&"紅".to_string()));
+        assert!(v2.contains(&"Rouge".to_string()));
+    }
+
+    #[test]
+    fn test_extract_artist_variants() {
+        let v1 = extract_artist_variants("周杰倫 (Jay Chou)");
+        assert!(v1.contains(&"周杰倫".to_string()));
+        assert!(v1.contains(&"Jay Chou".to_string()));
+
+        let v2 = extract_artist_variants("張惠妹 aMEI");
+        assert!(v2.contains(&"張惠妹".to_string()));
+        assert!(v2.contains(&"aMEI".to_string()));
+
+        assert!(artist_name_matches("Jay Chou", "周杰倫 (Jay Chou)", ""));
+        assert!(artist_name_matches("周杰伦", "周杰倫 (Jay Chou)", "周杰伦"));
+    }
+
+    #[test]
+    fn test_parse_zh_wiki_album_credits() {
+        let sample = r#"
+{{Infobox album
+| name = 范特西
+| released = 2001年9月14日
+| label = [[博德曼音樂 (台灣)|BMG]]<ref name="test">ref</ref>
+| producer = [[周杰倫]]
+}}
+{{Tracklist
+| extra_column = 編曲
+| title1 = [[愛在西元前]]
+| lyrics1 = [[方文山]]
+| music1 = [[周杰倫]]
+| extra1 = [[林邁可]]
+| title2 = 安靜
+| lyrics2 = 周杰倫
+| music2 = 周杰倫
+| extra2 = 鍾興民<br>周杰倫
+}}
+"#;
+        let parsed = parse_zh_wiki_album_credits(sample);
+        assert_eq!(parsed.label, "BMG");
+        assert_eq!(parsed.year, Some(2001));
+        assert_eq!(parsed.tracks.len(), 2);
+        assert_eq!(parsed.tracks[0].title, "愛在西元前");
+        assert!(parsed.credits.iter().any(|c| c.role == "producer" && c.person_name == "周杰倫"));
+        assert!(parsed.credits.iter().any(|c| c.track_id == "wiki_1_1" && c.role == "lyricist" && c.person_name == "方文山"));
+        assert!(parsed.credits.iter().any(|c| c.track_id == "wiki_1_1" && c.role == "arranger" && c.person_name == "林邁可"));
+        assert!(parsed.credits.iter().any(|c| c.track_id == "wiki_1_2" && c.role == "arranger" && c.person_name == "鍾興民"));
+    }
+
+    #[tokio::test]
+    async fn test_host_rate_limiter_cooldown() {
+        let limiter = HostRateLimiter::new(10);
+        assert!(!limiter.is_cooling_down());
+        assert!(limiter.acquire().await);
+        limiter.trigger_cooldown(30_000);
+        assert!(limiter.is_cooling_down());
+        assert!(!limiter.acquire().await);
     }
 }

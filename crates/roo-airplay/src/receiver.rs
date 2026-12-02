@@ -428,7 +428,7 @@ impl Default for RaopSessionParams {
 #[derive(Clone)]
 pub struct AirPlayReceiverController {
     running: Arc<AtomicBool>,
-    stop_flag: Arc<AtomicBool>,
+    stop_flag: Arc<Mutex<Arc<AtomicBool>>>,
     bound_port: Arc<AtomicU16>,
     output_rate: Arc<AtomicU32>,
     dsd_rate: Arc<AtomicU32>,
@@ -453,7 +453,7 @@ impl AirPlayReceiverController {
         let (pcm_tx, _) = broadcast::channel::<Vec<u8>>(256);
         Self {
             running: Arc::new(AtomicBool::new(false)),
-            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_flag: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
             bound_port: Arc::new(AtomicU16::new(0)),
             output_rate: Arc::new(AtomicU32::new(44100)),
             dsd_rate: Arc::new(AtomicU32::new(0)),
@@ -574,7 +574,11 @@ impl AirPlayReceiverController {
         self.bound_port.store(actual_port, Ordering::SeqCst);
         self.output_rate.store(eff_rate, Ordering::SeqCst);
         self.dsd_rate.store(eff_dsd_rate, Ordering::SeqCst);
-        self.stop_flag.store(false, Ordering::SeqCst);
+        let session_stop = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.stop_flag.lock() {
+            let prev = std::mem::replace(&mut *guard, session_stop.clone());
+            prev.store(true, Ordering::SeqCst);
+        }
         self.running.store(true, Ordering::SeqCst);
 
         let rsa_loaded = load_raop_rsa_key().is_some();
@@ -604,14 +608,15 @@ impl AirPlayReceiverController {
             local_ip,
             rsa_enabled: rsa_loaded,
         };
-        let _mdns_handle = spawn_raop_mdns_responder(mdns_cfg, self.stop_flag.clone());
+        let _mdns_handle = spawn_raop_mdns_responder(mdns_cfg, session_stop.clone());
 
         // Spawn RTSP accept loop
         let ctrl = self.clone();
+        let loop_stop = session_stop.clone();
         tokio::spawn(async move {
             tracing::info!("AirPlay 1 (RAOP) Receiver listening on {}:{}", local_ip, actual_port);
             loop {
-                if ctrl.stop_flag.load(Ordering::Relaxed) {
+                if loop_stop.load(Ordering::Relaxed) {
                     break;
                 }
                 let accept_res = tokio::time::timeout(
@@ -622,8 +627,9 @@ impl AirPlayReceiverController {
                 match accept_res {
                     Ok(Ok((stream, peer))) => {
                         let c = ctrl.clone();
+                        let s_stop = loop_stop.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = handle_rtsp_connection(c, stream, peer).await {
+                            if let Err(e) = handle_rtsp_connection(c, stream, peer, s_stop).await {
                                 tracing::debug!("AirPlay RTSP session ended ({}): {}", peer, e);
                             }
                         });
@@ -635,7 +641,14 @@ impl AirPlayReceiverController {
                     Err(_) => {}
                 }
             }
-            ctrl.running.store(false, Ordering::SeqCst);
+            let is_current_session = ctrl
+                .stop_flag
+                .lock()
+                .map(|g| Arc::ptr_eq(&g, &loop_stop))
+                .unwrap_or(true);
+            if is_current_session {
+                ctrl.running.store(false, Ordering::SeqCst);
+            }
             tracing::info!("AirPlay 1 (RAOP) Receiver RTSP loop exited");
         });
 
@@ -644,7 +657,9 @@ impl AirPlayReceiverController {
     }
 
     pub fn stop(&self) -> AirPlayReceiverStatus {
-        self.stop_flag.store(true, Ordering::SeqCst);
+        if let Ok(guard) = self.stop_flag.lock() {
+            guard.store(true, Ordering::SeqCst);
+        }
         self.client_gen.fetch_add(1, Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
         let st = {
@@ -688,6 +703,7 @@ async fn handle_rtsp_connection(
     ctrl: AirPlayReceiverController,
     stream: TcpStream,
     peer: SocketAddr,
+    session_stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let local_ip = match stream.local_addr()?.ip() {
         IpAddr::V4(v4) => v4,
@@ -705,12 +721,12 @@ async fn handle_rtsp_connection(
     let my_gen = ctrl.client_gen.load(Ordering::SeqCst);
 
     loop {
-        if ctrl.stop_flag.load(Ordering::Relaxed) || ctrl.client_gen.load(Ordering::Relaxed) != my_gen {
+        if session_stop.load(Ordering::Relaxed) || ctrl.client_gen.load(Ordering::Relaxed) != my_gen {
             break;
         }
         let mut req_line = String::new();
         let n = loop {
-            if ctrl.stop_flag.load(Ordering::Relaxed) || ctrl.client_gen.load(Ordering::Relaxed) != my_gen {
+            if session_stop.load(Ordering::Relaxed) || ctrl.client_gen.load(Ordering::Relaxed) != my_gen {
                 break 0;
             }
             match tokio::time::timeout(
@@ -869,8 +885,9 @@ async fn handle_rtsp_connection(
 
                 let c_audio = ctrl.clone();
                 let sess_clone = session.clone();
+                let sess_stop_audio = session_stop.clone();
                 tokio::spawn(async move {
-                    run_rtp_audio_loop(c_audio, audio_sock, sess_clone, stop_tok, my_gen).await;
+                    run_rtp_audio_loop(c_audio, audio_sock, sess_clone, stop_tok, sess_stop_audio, my_gen).await;
                 });
 
                 // Keep timing/control sockets alive and answer NTP timing requests
@@ -1075,6 +1092,7 @@ async fn run_rtp_audio_loop(
     sock: UdpSocket,
     session: RaopSessionParams,
     stop: Arc<AtomicBool>,
+    session_stop: Arc<AtomicBool>,
     my_gen: u64,
 ) {
     let mut decoder: Option<Box<dyn Decoder>> = if session.is_alac {
@@ -1104,7 +1122,7 @@ async fn run_rtp_audio_loop(
     let mut right_f64: Vec<f64> = Vec::with_capacity(512);
 
     while !stop.load(Ordering::Relaxed)
-        && !ctrl.stop_flag.load(Ordering::Relaxed)
+        && !session_stop.load(Ordering::Relaxed)
         && ctrl.client_gen.load(Ordering::Relaxed) == my_gen
     {
         let recv = tokio::time::timeout(

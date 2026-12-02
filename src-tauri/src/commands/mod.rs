@@ -13,3 +13,4 @@ pub mod portrait_cache;
 pub mod airplay_rx;
 pub mod dlna_rx;
 pub mod capture_rx;
+pub mod subsonic;

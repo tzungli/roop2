@@ -5616,6 +5616,41 @@ body.table-col-resizing * {
   white-space: nowrap;
 }
 
+.external-source-info {
+  position: absolute;
+  left: 322px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  max-width: clamp(120px, calc(50% - 554px), 360px);
+  min-width: 0;
+  z-index: 2;
+  pointer-events: auto;
+}
+
+.external-source-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.15px;
+  line-height: 1.25;
+}
+
+.external-source-detail {
+  font-size: 12px;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
 .player-rg-badge {
   display: inline-flex;
   align-items: center;
@@ -16871,6 +16906,68 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   border-color: rgba(220, 38, 38, 0.65);
   background: rgba(239, 68, 68, 0.14);
   color: #b91c1c;
+}
+
+/* OpenSubsonic / Subsonic Server Settings Panel */
+.roo-subsonic-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.roo-subsonic-url-row,
+.roo-subsonic-cred-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.roo-subsonic-field-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.roo-subsonic-url-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main);
+  user-select: all;
+}
+
+.roo-subsonic-input-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.roo-subsonic-input {
+  width: 148px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+[data-theme="light"] .roo-subsonic-panel {
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .roo-subsonic-url-code,
+[data-theme="light"] .roo-subsonic-input {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
 }
 
 /* ============================================================
