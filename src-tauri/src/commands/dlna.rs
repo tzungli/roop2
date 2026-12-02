@@ -142,12 +142,14 @@ pub fn merged_devices_json(dlna: &DlnaManager, airplay: &AirPlayManager) -> Vec<
         }
     }
 
+    let local_ip_addrs = list_local_ipv4_interfaces();
     let mut out: Vec<serde_json::Value> = dlna_devs
         .into_iter()
+        .filter(|d| !roo_dlna::is_self_rooplayer_dlna_renderer(&d.id, &d.location, &local_ip_addrs))
         .filter_map(|d| dlna_device_to_unified_json(&d))
         .collect();
 
-    let local_ips: std::collections::HashSet<String> = list_local_ipv4_interfaces()
+    let local_ips: std::collections::HashSet<String> = local_ip_addrs
         .into_iter()
         .map(|ip| ip.to_string())
         .chain(std::iter::once("127.0.0.1".to_string()))
@@ -1328,6 +1330,7 @@ pub async fn dlna_play_live_url(
     album: Option<String>,
     sample_rate: Option<u32>,
     dsd_hz: Option<u32>,
+    cover_url: Option<String>,
 ) -> Result<serde_json::Value, String> {
     if device_id.starts_with("airplay:") {
         return Err("AirPlay 輸出目標不支援即時 HTTP WAV/DSF 串流轉送".to_string());
@@ -1354,6 +1357,16 @@ pub async fn dlna_play_live_url(
         Some(sample_rate.unwrap_or(44100).max(44100))
     };
 
+    let app_icon_url = if let Some(rest) = stream_url.strip_prefix("http://") {
+        let origin = rest.split('/').next().unwrap_or("127.0.0.1:39840");
+        format!("http://{}/app-icon.jpg", origin)
+    } else {
+        "http://127.0.0.1:39840/app-icon.jpg".to_string()
+    };
+    let final_cover = cover_url
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        .unwrap_or(app_icon_url);
+
     manager
         .play(
             &device_id,
@@ -1361,7 +1374,7 @@ pub async fn dlna_play_live_url(
             &t,
             &a,
             &al,
-            None,
+            Some(final_cover.as_str()),
             dsd_rate_opt,
             pcm_rate_opt,
             None,

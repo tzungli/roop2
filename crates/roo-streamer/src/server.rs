@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use tower_http::cors::CorsLayer;
@@ -53,6 +53,35 @@ pub fn register_airplay_receiver_source(
             output_rate,
             dsd_rate,
         });
+    }
+}
+
+static CAPTURE_RX_SOURCE: std::sync::LazyLock<RwLock<Option<AirPlayRxLiveSource>>> =
+    std::sync::LazyLock::new(|| RwLock::new(None));
+
+pub fn register_audio_capture_source(
+    pcm_tx: tokio::sync::broadcast::Sender<Vec<u8>>,
+    output_rate: Arc<std::sync::atomic::AtomicU32>,
+    dsd_rate: Arc<std::sync::atomic::AtomicU32>,
+) {
+    if let Ok(mut w) = CAPTURE_RX_SOURCE.write() {
+        *w = Some(AirPlayRxLiveSource {
+            pcm_tx,
+            output_rate,
+            dsd_rate,
+        });
+    }
+}
+
+pub type DlnaRxHttpHandler =
+    Arc<dyn Fn(&str, Option<&str>, &str) -> (u16, &'static str, String) + Send + Sync>;
+
+static DLNA_RX_HANDLER: std::sync::LazyLock<RwLock<Option<DlnaRxHttpHandler>>> =
+    std::sync::LazyLock::new(|| RwLock::new(None));
+
+pub fn register_dlna_receiver_handler(handler: DlnaRxHttpHandler) {
+    if let Ok(mut w) = DLNA_RX_HANDLER.write() {
+        *w = Some(handler);
     }
 }
 
@@ -139,7 +168,13 @@ impl StreamServer {
             .route("/dsd-stream", get(handle_dsd_stream))
             .route("/airplay-receiver/live.wav", get(handle_airplay_receiver_live_wav))
             .route("/airplay-receiver/live.dsf", get(handle_airplay_receiver_live_dsf))
+            .route("/capture-rx/live.wav", get(handle_capture_live_wav))
+            .route("/capture-rx/live.dsf", get(handle_capture_live_dsf))
+            .route("/dlna-rx/device.xml", get(handle_dlna_rx_device_xml))
+            .route("/dlna-rx/scpd/:name", get(handle_dlna_rx_scpd))
+            .route("/dlna-rx/control/:svc", post(handle_dlna_rx_control))
             .route("/cover", get(handle_cover))
+            .route("/app-icon.jpg", get(handle_app_icon))
             .layer(CorsLayer::permissive())
             .with_state(self.state.clone());
 
@@ -164,6 +199,42 @@ const FALLBACK_JPEG: &[u8] = &[
     0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f,
     0x00, 0xbf, 0x80, 0xff, 0xd9,
 ];
+
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../frontend/icon.png");
+
+static APP_ICON_JPEG: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    let Ok(img) = image::load_from_memory(APP_ICON_PNG) else {
+        return FALLBACK_JPEG.to_vec();
+    };
+    let resized = img
+        .resize_exact(360, 360, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let mut rgb = image::RgbImage::from_pixel(360, 360, image::Rgb([0x12, 0x12, 0x1a]));
+    for (x, y, px) in resized.enumerate_pixels() {
+        let a = px[3] as f32 / 255.0;
+        let inv = 1.0 - a;
+        let bg = rgb.get_pixel(x, y);
+        let r = (px[0] as f32 * a + bg[0] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+        let g = (px[1] as f32 * a + bg[1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+        let b = (px[2] as f32 * a + bg[2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+        rgb.put_pixel(x, y, image::Rgb([r, g, b]));
+    }
+    let dyn_rgb = image::DynamicImage::ImageRgb8(rgb);
+    let mut out = Vec::new();
+    if dyn_rgb
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)
+        .is_ok()
+        && !out.is_empty()
+    {
+        out
+    } else {
+        FALLBACK_JPEG.to_vec()
+    }
+});
+
+async fn handle_app_icon() -> Response {
+    dlna_image_response(StatusCode::OK, "image/jpeg", APP_ICON_JPEG.clone())
+}
 
 fn dlna_image_response(status: StatusCode, mime: &str, data: Vec<u8>) -> Response {
     let mut resp = (status, data).into_response();
@@ -234,10 +305,13 @@ async fn serve_cover_for_token(token: &str) -> Response {
 
 async fn resolve_cover_response(q: CoverQuery) -> Response {
     let target_size = q.size.unwrap_or(360);
+    let use_app_icon_fallback = q.path.as_deref() == Some("__rooplayer_app_icon__");
 
     // 1. Remote HTTP/HTTPS URL proxy for DLNA devices
     let remote_url = q.url.as_deref().or_else(|| {
-        q.path.as_deref().filter(|p| p.starts_with("http://") || p.starts_with("https://"))
+        q.path
+            .as_deref()
+            .filter(|p| !use_app_icon_fallback && (p.starts_with("http://") || p.starts_with("https://")))
     });
 
     if let Some(url) = remote_url {
@@ -257,7 +331,7 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
     // 2. Resolve local file path
     let mut resolved_image_path = None;
 
-    if let Some(raw_path) = q.path.as_deref() {
+    if let Some(raw_path) = q.path.as_deref().filter(|_| !use_app_icon_fallback) {
         let clean = raw_path
             .trim_start_matches("media://")
             .trim_start_matches("file:///")
@@ -312,6 +386,9 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
     }
 
     let Some(p) = resolved_image_path else {
+        if use_app_icon_fallback {
+            return dlna_image_response(StatusCode::OK, "image/jpeg", APP_ICON_JPEG.clone());
+        }
         return dlna_image_response(StatusCode::OK, "image/jpeg", FALLBACK_JPEG.to_vec());
     };
 
@@ -799,33 +876,34 @@ fn build_airplay_live_stream_response(
     resp
 }
 
-async fn handle_airplay_receiver_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
-    let src = {
-        let r = AIRPLAY_RX_SOURCE.read().unwrap();
-        r.clone()
-    };
+fn serve_live_wav(
+    src_lock: &RwLock<Option<AirPlayRxLiveSource>>,
+    q: AirPlayLiveQuery,
+    min_rate: u32,
+    uninit_msg: &'static str,
+) -> Response {
+    let src = src_lock.read().unwrap().clone();
     let Some(src) = src else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "AirPlay receiver not initialized").into_response();
+        return (StatusCode::SERVICE_UNAVAILABLE, uninit_msg).into_response();
     };
-
     let sample_rate = q
         .rate
-        .filter(|&r| r >= 44100 && r <= 768_000)
+        .filter(|&r| r >= min_rate && r <= 768_000)
         .unwrap_or_else(|| src.output_rate.load(std::sync::atomic::Ordering::Relaxed).max(44100));
     let header = bytes::Bytes::from(build_streaming_wav24_header(sample_rate));
     let rx = src.pcm_tx.subscribe();
     build_airplay_live_stream_response(header, rx, "audio/wav")
 }
 
-async fn handle_airplay_receiver_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
-    let src = {
-        let r = AIRPLAY_RX_SOURCE.read().unwrap();
-        r.clone()
-    };
+fn serve_live_dsf(
+    src_lock: &RwLock<Option<AirPlayRxLiveSource>>,
+    q: AirPlayLiveQuery,
+    uninit_msg: &'static str,
+) -> Response {
+    let src = src_lock.read().unwrap().clone();
     let Some(src) = src else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "AirPlay receiver not initialized").into_response();
+        return (StatusCode::SERVICE_UNAVAILABLE, uninit_msg).into_response();
     };
-
     let dsd_rate = q
         .rate
         .filter(|&r| r >= 2_822_400)
@@ -847,6 +925,61 @@ async fn handle_airplay_receiver_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> 
     build_airplay_live_stream_response(header, rx, "audio/x-dsf")
 }
 
+async fn handle_airplay_receiver_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
+    serve_live_wav(&AIRPLAY_RX_SOURCE, q, 44100, "AirPlay receiver not initialized")
+}
+
+async fn handle_airplay_receiver_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
+    serve_live_dsf(&AIRPLAY_RX_SOURCE, q, "AirPlay receiver not initialized")
+}
+
+async fn handle_capture_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
+    serve_live_wav(&CAPTURE_RX_SOURCE, q, 8000, "Audio capture not initialized")
+}
+
+async fn handle_capture_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
+    serve_live_dsf(&CAPTURE_RX_SOURCE, q, "Audio capture not initialized")
+}
+
+fn dispatch_dlna_rx_http(path: &str, soap_action: Option<&str>, body: &str) -> Response {
+    let handler = DLNA_RX_HANDLER.read().ok().and_then(|g| g.clone());
+    let Some(h) = handler else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "DLNA receiver not initialized").into_response();
+    };
+    let (code, ctype, resp_body) = h(path, soap_action, body);
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut resp = (status, resp_body).into_response();
+    let headers = resp.headers_mut();
+    if let Ok(hv) = ctype.parse() {
+        headers.insert(header::CONTENT_TYPE, hv);
+    }
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    resp
+}
+
+async fn handle_dlna_rx_device_xml() -> Response {
+    dispatch_dlna_rx_http("/dlna-rx/device.xml", None, "")
+}
+
+async fn handle_dlna_rx_scpd(Path(name): Path<String>) -> Response {
+    let path = format!("/dlna-rx/scpd/{}", name);
+    dispatch_dlna_rx_http(&path, None, "")
+}
+
+async fn handle_dlna_rx_control(
+    Path(svc): Path<String>,
+    req_headers: HeaderMap,
+    body: String,
+) -> Response {
+    let path = format!("/dlna-rx/control/{}", svc);
+    let soap_action = req_headers
+        .get("soapaction")
+        .or_else(|| req_headers.get("SOAPACTION"))
+        .and_then(|v| v.to_str().ok());
+    dispatch_dlna_rx_http(&path, soap_action, &body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,6 +988,13 @@ mod tests {
     fn test_dlna_image_response() {
         let resp = dlna_image_response(StatusCode::OK, "image/jpeg", vec![1, 2, 3]);
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn test_app_icon_jpeg_encoded() {
+        let bytes = &*APP_ICON_JPEG;
+        assert!(bytes.len() > 1024, "expected encoded JPEG > 1KB, got {}", bytes.len());
+        assert_eq!(&bytes[..2], &[0xff, 0xd8], "expected valid JPEG SOI header");
     }
 }
 

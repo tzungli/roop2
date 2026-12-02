@@ -5,7 +5,7 @@
 
 use crate::alac::RAOP_SAMPLE_RATE;
 use crate::mdns::{discover_airplay_devices, AirPlayDevice};
-use crate::raop::{start_raop_stream, RaopControlHandle};
+use crate::raop::{start_raop_live_stream, start_raop_stream, RaopControlHandle};
 use anyhow::{bail, Result};
 use rand::Rng;
 use roo_decoder::{read_pcm_samples, read_wav_pcm};
@@ -195,17 +195,13 @@ impl AirPlayManager {
             }
         }
 
-        // 2. Apply PEQ if active
+        // 2. Apply PEQ if active (zero-allocation in-place)
         if let Some(peq_str) = peq_json {
             if !peq_str.trim().is_empty() && peq_str.trim() != "null" {
                 if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
                     if peq_conf.enabled && !peq_conf.bands.is_empty() {
                         let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
-                        let mut out_l = vec![0.0; left.len()];
-                        let mut out_r = vec![0.0; right.len()];
-                        chain.apply_arrays(&left, &right, &mut out_l, &mut out_r);
-                        left = out_l;
-                        right = out_r;
+                        chain.apply_in_place(&mut left, &mut right);
                     }
                 }
             }
@@ -312,6 +308,48 @@ impl AirPlayManager {
             album.to_string(),
             on_progress,
             on_ended,
+        )?;
+
+        if handle.volume_verified.load(Ordering::Acquire) {
+            let sup = handle.volume_supported.load(Ordering::Acquire);
+            self.volume_caps
+                .write()
+                .unwrap()
+                .insert(device_id.to_string(), sup);
+        }
+
+        self.sessions
+            .write()
+            .unwrap()
+            .insert(device_id.to_string(), handle);
+
+        Ok(())
+    }
+
+    pub fn play_live_pcm(
+        &self,
+        device_id: &str,
+        rx: tokio::sync::broadcast::Receiver<Vec<i16>>,
+        title: &str,
+        artist: &str,
+        album: &str,
+    ) -> Result<()> {
+        let dev = match self.get_device(device_id) {
+            Some(d) => d,
+            None => bail!("AirPlay device not found: {}", device_id),
+        };
+
+        self.stop(device_id);
+
+        let init_vol = self.volumes.read().unwrap().get(device_id).copied().unwrap_or(100);
+        let handle = start_raop_live_stream(
+            dev.ip,
+            dev.port,
+            rx,
+            init_vol,
+            title.to_string(),
+            artist.to_string(),
+            album.to_string(),
         )?;
 
         if handle.volume_verified.load(Ordering::Acquire) {

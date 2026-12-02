@@ -375,27 +375,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         right = padded_r;
     }
 
-    // 3. Apply PEQ if configured (zero-allocation in-place)
-    if let Some(peq_str) = &opts.peq_json {
-        if !peq_str.trim().is_empty() && peq_str != "null" {
-            if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
-                if peq_conf.enabled && !peq_conf.bands.is_empty() {
-                    let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
-                    chain.apply_in_place(&mut left, &mut right);
-                }
-            }
-        }
-    }
-
-    // 3.5 Apply Convolution (IR) if configured
-    apply_convolution_if_configured(&opts.conv_json, src_rate, &mut left, &mut right);
-
-    // 4. Apply ultrasonic noise protection filter if configured (e.g. 20k, 30k, 40k, 50k)
-    if let Some(mode) = &opts.ultrasonic_filter {
-        if let Some(coeffs) = roo_dsp::build_ultrasonic_filter_coeffs(src_rate as f64, mode) {
-            roo_dsp::apply_ultrasonic_filter(&coeffs, &mut left, &mut right);
-        }
-    }
+    // 3-4. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
+    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right);
 
     let is_dsd = opts.dsd_mode.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     let left = Arc::new(left);
@@ -898,6 +879,32 @@ pub struct ConvConfig {
     pub ir_path: Option<String>,
 }
 
+fn apply_pre_upsample_dsp(
+    opts: &DspStreamOptions,
+    src_rate: u32,
+    left: &mut Vec<f64>,
+    right: &mut Vec<f64>,
+) {
+    if let Some(peq_str) = &opts.peq_json {
+        if !peq_str.trim().is_empty() && peq_str != "null" {
+            if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
+                if peq_conf.enabled && !peq_conf.bands.is_empty() {
+                    let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
+                    chain.apply_in_place(left, right);
+                }
+            }
+        }
+    }
+
+    apply_convolution_if_configured(&opts.conv_json, src_rate, left, right);
+
+    if let Some(mode) = &opts.ultrasonic_filter {
+        if let Some(coeffs) = roo_dsp::build_ultrasonic_filter_coeffs(src_rate as f64, mode) {
+            roo_dsp::apply_ultrasonic_filter(&coeffs, left, right);
+        }
+    }
+}
+
 fn apply_convolution_if_configured(
     conv_json: &Option<String>,
     src_rate: u32,
@@ -993,27 +1000,8 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     }
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
-    // 2. Apply PEQ if configured (zero-allocation in-place)
-    if let Some(peq_str) = &opts.peq_json {
-        if !peq_str.trim().is_empty() && peq_str != "null" {
-            if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
-                if peq_conf.enabled && !peq_conf.bands.is_empty() {
-                    let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
-                    chain.apply_in_place(&mut left, &mut right);
-                }
-            }
-        }
-    }
-
-    // 2.5 Apply Convolution (IR) if configured
-    apply_convolution_if_configured(&opts.conv_json, src_rate, &mut left, &mut right);
-
-    // Apply ultrasonic noise protection filter on input if configured (e.g. 20k, 30k, 40k, 50k)
-    if let Some(mode) = &opts.ultrasonic_filter {
-        if let Some(coeffs) = roo_dsp::build_ultrasonic_filter_coeffs(src_rate as f64, mode) {
-            roo_dsp::apply_ultrasonic_filter(&coeffs, &mut left, &mut right);
-        }
-    }
+    // 2. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
+    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right);
 
     // 3. Check if DSD modulation requested
     let is_dsd = opts.dsd_mode.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);

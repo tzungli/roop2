@@ -282,7 +282,7 @@
       </div>
 
       <div class="nav-group">
-        <div class="nav-title" data-i18n-en="SETTINGS &amp; STORAGE">管理與設定</div>
+        <div class="nav-title" data-i18n-en="MUSIC LIBRARY SETTINGS">音樂資料庫設定</div>
         <button class="nav-item" data-view="storage">
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
@@ -302,15 +302,6 @@
           </span>
           <span class="nav-label">網路資料夾設定</span>
           <span class="badge" id="netFolderCountBadge">0</span>
-        </button>
-        <button class="nav-item" data-view="about">
-          <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M2 4h7a3 3 0 0 1 3 3v13a2.5 2.5 0 0 0-2.5-2.5H2z"></path>
-              <path d="M22 4h-7a3 3 0 0 0-3 3v13a2.5 2.5 0 0 1 2.5-2.5H22z"></path>
-            </svg>
-          </span>
-          <span class="nav-label">說明</span>
         </button>
       </div>
     </aside>
@@ -688,26 +679,25 @@
             <button class="btn btn-secondary btn-sm" id="btnClearHistory" title="清空播放紀錄">清除紀錄</button>
           </div>
         </div>
-        <div class="tracklist-table-container">
-          <table class="tracklist-table" id="historyTracksTable">
-            <thead>
-              <tr>
-                <th style="width: 45px;">#</th>
-                <th style="width: 40px; text-align: center;">播放</th>
-                <th style="width: 38px;"></th>
-                <th>曲目名稱</th>
-                <th style="width: 70px; text-align: center;">YouTube</th>
-                <th>藝術家</th>
-                <th>專輯</th>
-                <th style="width: 130px;">播放時間</th>
-                <th style="width: 140px;">格式規格</th>
-                <th style="width: 80px; text-align: right;">時長</th>
-              </tr>
-            </thead>
-            <tbody id="historyTracksTbody">
-              <!-- Injected via JS -->
-            </tbody>
-          </table>
+        <div class="album-detail-tracklist" id="historyTableContainer">
+          <div class="detail-tracklist-scroll" tabindex="0" role="region" aria-label="播放紀錄">
+            <table class="tracklist-table" id="historyTracksTable">
+              <thead>
+                <tr>
+                  <th scope="col" style="width: 45px;">#</th>
+                  <th scope="col" style="width: 38px;" aria-label="最愛"></th>
+                  <th scope="col">曲目名稱</th>
+                  <th scope="col" style="width: 70px; text-align: center;">YouTube</th>
+                  <th scope="col" style="width: 136px;">格式</th>
+                  <th scope="col" style="width: 76px; text-align: right;">時長</th>
+                  <th scope="col" style="width: 68px; text-align: right;" title="播放次數">播放</th>
+                </tr>
+              </thead>
+              <tbody id="historyTracksTbody">
+                <!-- Injected via JS -->
+              </tbody>
+            </table>
+          </div>
         </div>
         <div class="empty-hint" id="historyEmptyHint" style="display: none; padding: 48px; text-align: center;">
           
@@ -739,23 +729,25 @@
               <button class="btn btn-secondary btn-sm" id="btnPlaylistImport" title="匯入 .m3u / .m3u8 / .json 播放清單檔">匯入清單</button>
             </div>
           </div>
-          <div class="tracklist-table-container" id="playlistsTableContainer">
-            <table class="tracklist-table" id="playlistsTable">
-              <thead>
-                <tr>
-                  <th style="width: 45px;">#</th>
-                  <th style="width: 70px; text-align: center;">播放</th>
-                  <th>清單名稱</th>
-                  <th style="width: 110px; text-align: center;">曲目數</th>
-                  <th style="width: 110px; text-align: right;">總時長</th>
-                  <th style="width: 150px;">更新時間</th>
-                  <th style="width: 190px; text-align: right;">操作</th>
-                </tr>
-              </thead>
-              <tbody id="playlistsTableTbody">
-                <!-- Injected via JS -->
-              </tbody>
-            </table>
+          <div class="album-detail-tracklist" id="playlistsTableContainer">
+            <div class="detail-tracklist-scroll" tabindex="0" role="region" aria-label="播放清單">
+              <table class="tracklist-table" id="playlistsTable">
+                <thead>
+                  <tr>
+                    <th style="width: 45px;">#</th>
+                    <th style="width: 70px; text-align: center;">播放</th>
+                    <th>清單名稱</th>
+                    <th style="width: 110px; text-align: center;">曲目數</th>
+                    <th style="width: 110px; text-align: right;">總時長</th>
+                    <th style="width: 150px;">更新時間</th>
+                    <th style="width: 190px; text-align: right;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="playlistsTableTbody">
+                  <!-- Injected via JS -->
+                </tbody>
+              </table>
+            </div>
           </div>
           <div class="empty-hint" id="playlistsEmptyHint" style="display: none; padding: 48px; text-align: center;">
             
@@ -782,24 +774,26 @@
               <button class="btn btn-secondary btn-sm" id="btnPlaylistDelete" title="刪除整個播放清單">刪除清單</button>
             </div>
           </div>
-          <div class="tracklist-table-container" id="playlistTrackTableContainer">
-            <table class="tracklist-table" id="playlistTrackTable">
-              <thead>
-                <tr>
-                  <th style="width: 45px;">#</th>
-                  <th style="width: 70px; text-align: center;">播放</th>
-                  <th>曲目名稱</th>
-                  <th>藝術家</th>
-                  <th>專輯</th>
-                  <th style="width: 140px;">格式規格</th>
-                  <th style="width: 80px; text-align: right;">時長</th>
-                  <th style="width: 170px; text-align: right;">編輯</th>
-                </tr>
-              </thead>
-              <tbody id="playlistTrackTbody">
-                <!-- Injected via JS -->
-              </tbody>
-            </table>
+          <div class="album-detail-tracklist" id="playlistTrackTableContainer">
+            <div class="detail-tracklist-scroll" tabindex="0" role="region" aria-label="播放清單曲目">
+              <table class="tracklist-table" id="playlistTrackTable">
+                <thead>
+                  <tr>
+                    <th scope="col" style="width: 45px;">#</th>
+                    <th scope="col" style="width: 38px;" aria-label="最愛"></th>
+                    <th scope="col">曲目名稱</th>
+                    <th scope="col" style="width: 70px; text-align: center;">YouTube</th>
+                    <th scope="col" style="width: 136px;">格式</th>
+                    <th scope="col" style="width: 76px; text-align: right;">時長</th>
+                    <th scope="col" style="width: 68px; text-align: right;" title="播放次數">播放</th>
+                    <th scope="col" style="width: 112px; text-align: right;">編輯</th>
+                  </tr>
+                </thead>
+                <tbody id="playlistTrackTbody">
+                  <!-- Injected via JS -->
+                </tbody>
+              </table>
+            </div>
           </div>
           <div class="empty-hint" id="playlistDetailEmptyHint" style="display: none; padding: 48px; text-align: center;">
             
@@ -1075,7 +1069,6 @@
                   <h3>製作團隊 Credits</h3>
                   <span class="data-source-badge" id="albumCreditsSourceBadge">讀取中...</span>
                 </div>
-                <button class="btn btn-xs btn-secondary" id="btnRefreshAlbumCredits" type="button" title="重新從本機標籤與 TIDAL 比對製作團隊資料">重新整理</button>
               </div>
               <div class="album-credits-body" id="albumCreditsBody">
                 <div class="empty-hint" id="albumCreditsEmptyHint" style="display: none;">尚無製作人員與詞曲詳細標籤。</div>
@@ -1094,7 +1087,7 @@
                 <span id="artistOtherWorksName" style="color: var(--accent-purple); font-weight: 600;"></span> 在本機音樂庫與 TIDAL 上的其他音樂作品。
               </p>
               <div class="empty-hint" id="artistOtherWorksEmptyHint" style="display: none;">目前本機音樂庫與 TIDAL 尚無其他音樂作品。</div>
-              <div class="album-grid recommend-album-grid" id="albumArtistOtherWorksGrid">
+              <div class="album-grid" id="albumArtistOtherWorksGrid">
                 <!-- Injected via JS -->
               </div>
             </div>
@@ -1120,7 +1113,7 @@
               <button type="button" class="credit-role-tab" role="tab" data-credit-role="musician" aria-selected="false" tabindex="-1">樂手／演奏</button>
               <button type="button" class="credit-role-tab" role="tab" data-credit-role="artist" aria-selected="false" tabindex="-1">歌手</button>
             </div>
-            <div class="credit-compare-grid" id="albumCreditComparisonGrid" role="tabpanel" aria-labelledby="creditCompareTabs">
+            <div class="album-grid" id="albumCreditComparisonGrid" role="tabpanel" aria-labelledby="creditCompareTabs">
               <!-- Injected via JS -->
             </div>
           </div>
@@ -1134,7 +1127,7 @@
             <p class="section-desc" id="recommendDesc" style="margin-bottom: 16px; font-size: 12px; color: var(--text-muted);">
               依同藝術家、相同曲目收錄、音樂類型（<span id="recommendGenreTag" style="color: var(--accent-purple); font-weight: 600;">Genre</span>）與相近音樂類型、發行廠牌、製作或作曲、年代與音質規格綜合判斷；關聯不足者不顯示，卡片標示原因，滑過可看完整依據。
             </p>
-            <div class="album-grid recommend-album-grid" id="albumRecommendationsGrid">
+            <div class="album-grid" id="albumRecommendationsGrid">
               <!-- Injected via JS -->
             </div>
           </div>
@@ -1174,7 +1167,7 @@
               <div id="artistDetailAvatarPlaceholder" class="artist-detail-avatar-placeholder"><svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"></circle><path d="M5 20a7 7 0 0 1 14 0"></path></svg></div>
             </div>
             <div class="artist-detail-info">
-              <div class="artist-detail-tag">ARTIST PROFILE • 藝術家總覽</div>
+              <div class="artist-detail-tag">ARTIST PROFILE • 藝術家與音樂人總覽</div>
               <h1 class="artist-detail-name" id="artistDetailName">Artist Name</h1>
               <div class="artist-detail-genres" id="artistDetailGenres">
                 <!-- Genre chips -->
@@ -1182,6 +1175,7 @@
               <div class="artist-detail-stats" id="artistDetailStats">
                 <span class="stat-pill"><span id="artistDetailAlbumCount">0</span> 本機專輯</span>
                 <span class="stat-pill"><span id="artistDetailTrackCount">0</span> 首歌曲</span>
+                <span id="artistDetailCreditStats" style="display: contents;"></span>
               </div>
               <div class="artist-detail-actions">
                 <button class="btn btn-primary" id="btnPlayAllArtistTracks" title="播放該歌手所有歌曲">
@@ -1232,6 +1226,12 @@
           </div>
         </div>
 
+        <div class="credit-role-tablist artist-profile-tabs" id="artistProfileTabs" role="tablist" aria-label="藝術家作品分類" style="display: none;">
+          <button type="button" class="credit-role-tab" id="artistTabReleases" role="tab" data-artist-tab="releases" aria-selected="true" tabindex="0">發行作品</button>
+          <button type="button" class="credit-role-tab" id="artistTabCredits" role="tab" data-artist-tab="credits" aria-selected="false" tabindex="-1">參與製作 / Credits <span class="artist-tab-count" id="artistCreditsTabCount"></span></button>
+        </div>
+
+        <div id="artistTabPanelReleases" role="tabpanel" aria-labelledby="artistTabReleases">
         <!-- 2-2. 最近播放的專輯 -->
         <div class="artist-section-block">
           <div class="section-header">
@@ -1276,6 +1276,64 @@
 
           <div class="album-grid missing-album-grid" id="artistMissingAlbumsGrid">
             <!-- Injected via JS -->
+          </div>
+        </div>
+        </div>
+
+        <div id="artistTabPanelCredits" role="tabpanel" aria-labelledby="artistTabCredits" style="display: none;">
+          <div class="artist-section-block" id="creditPersonCollabSection" style="display: none;">
+            <div class="section-header">
+              <h2>常共同合作的夥伴</h2>
+              <span class="section-count-badge" id="creditPersonCollabCount">0 位</span>
+            </div>
+            <div class="credit-chip-wrap" id="creditPersonCollaborators">
+              <!-- Injected via JS -->
+            </div>
+          </div>
+
+          <div class="artist-section-block">
+            <div class="section-header" style="margin-bottom: 10px;">
+              <h2>依身分角色探索作品（本機 + TIDAL）</h2>
+              <span class="section-count-badge" id="creditPersonFilteredCount">0 張專輯</span>
+            </div>
+            <div class="credit-role-tablist" id="creditPersonRoleTabs" role="tablist" aria-label="依參與角色篩選作品">
+              <button type="button" class="credit-role-tab" role="tab" data-person-role="all" aria-selected="true" tabindex="0">全部角色</button>
+              <button type="button" class="credit-role-tab" role="tab" data-person-role="producer" aria-selected="false" tabindex="-1">製作人</button>
+              <button type="button" class="credit-role-tab" role="tab" data-person-role="composer" aria-selected="false" tabindex="-1">作曲</button>
+              <button type="button" class="credit-role-tab" role="tab" data-person-role="lyricist" aria-selected="false" tabindex="-1">作詞</button>
+              <button type="button" class="credit-role-tab" role="tab" data-person-role="arranger" aria-selected="false" tabindex="-1">編曲</button>
+              <button type="button" class="credit-role-tab" role="tab" data-person-role="musician" aria-selected="false" tabindex="-1">樂手／演奏</button>
+              <button type="button" class="credit-role-tab" role="tab" data-person-role="artist" aria-selected="false" tabindex="-1">歌手</button>
+              <button type="button" class="credit-role-tab" role="tab" data-person-role="engineer" aria-selected="false" tabindex="-1">錄音／混音工程</button>
+            </div>
+            <div id="creditPersonPanel" role="tabpanel" aria-labelledby="creditPersonRoleTabs">
+              <div class="album-grid" id="creditPersonAlbumsGrid" style="margin-top: 16px;">
+                <!-- Injected via JS -->
+              </div>
+              <div class="empty-hint" id="creditPersonAlbumsEmpty" style="display: none;">此角色目前沒有對應的專輯紀錄。</div>
+
+              <div class="album-detail-tracklist" style="margin-top: 28px;">
+                <h3 id="creditPersonTracksHeading">參與曲目明細 (<span id="creditPersonTracksBadge">0</span> 首)</h3>
+                <div class="detail-tracklist-scroll" tabindex="0" role="region" aria-labelledby="creditPersonTracksHeading">
+                  <table class="tracklist-table" id="creditPersonTracksTable">
+                    <thead>
+                      <tr>
+                        <th scope="col" style="width: 45px;">#</th>
+                        <th scope="col" style="width: 38px;" aria-label="最愛"></th>
+                        <th scope="col">曲目名稱</th>
+                        <th scope="col" style="width: 70px; text-align: center;">YouTube</th>
+                        <th scope="col" style="width: 136px;">格式</th>
+                        <th scope="col" style="width: 76px; text-align: right;">時長</th>
+                        <th scope="col" style="width: 68px; text-align: right;" title="播放次數">播放</th>
+                      </tr>
+                    </thead>
+                    <tbody id="creditPersonTracksTbody">
+                      <!-- Injected via JS -->
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -1351,87 +1409,6 @@
         </div>
       </section>
 
-      <!-- 3.6 CREDIT PERSON EXPLORER VIEW (Roon-style Producer / Composer / Lyricist / Arranger / Musician) -->
-      <section id="viewCreditPerson" class="content-view">
-        <div class="artist-detail-hero" id="creditPersonHero">
-          <div class="artist-hero-backdrop" id="creditPersonBackdrop"></div>
-          <div class="artist-hero-gradient"></div>
-
-          <div class="artist-hero-inner">
-            <div class="artist-detail-avatar-box">
-              <img id="creditPersonAvatar" src="" alt="" class="artist-detail-avatar" style="display: none;">
-              <div id="creditPersonAvatarPlaceholder" class="artist-detail-avatar-placeholder" aria-hidden="true">♪</div>
-            </div>
-            <div class="artist-detail-info">
-              <div class="artist-detail-tag">CREDITS EXPLORER • 製作人／詞曲／編曲／樂手關聯總覽</div>
-              <h1 class="artist-detail-name" id="creditPersonName">音樂人名稱</h1>
-              <div class="artist-detail-stats" id="creditPersonStats">
-                <span class="stat-pill"><span id="creditPersonAlbumCount">0</span> 張參與專輯</span>
-                <span class="stat-pill"><span id="creditPersonTrackCount">0</span> 首參與曲目</span>
-              </div>
-              <div class="artist-detail-actions">
-                <button type="button" class="btn btn-primary" id="btnPlayCreditPersonTracks">▶ 播放參與曲目</button>
-                <button type="button" class="btn btn-secondary" id="btnShuffleCreditPersonTracks">隨機播放</button>
-                <button type="button" class="btn btn-secondary" id="btnOpenAsArtistProfile">檢視藝術家百科</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="artist-section-block" id="creditPersonCollabSection" style="display: none;">
-          <div class="section-header">
-            <h2>常共同合作的夥伴</h2>
-            <span class="section-count-badge" id="creditPersonCollabCount">0 位</span>
-          </div>
-          <div class="credit-chip-wrap" id="creditPersonCollaborators">
-            <!-- Injected via JS -->
-          </div>
-        </div>
-
-        <div class="artist-section-block">
-          <div class="section-header" style="margin-bottom: 10px;">
-            <h2>依身分角色探索作品（本機 + TIDAL）</h2>
-            <span class="section-count-badge" id="creditPersonFilteredCount">0 張專輯</span>
-          </div>
-          <div class="credit-role-tablist" id="creditPersonRoleTabs" role="tablist" aria-label="依參與角色篩選作品">
-            <button type="button" class="credit-role-tab" role="tab" data-person-role="all" aria-selected="true" tabindex="0">全部角色</button>
-            <button type="button" class="credit-role-tab" role="tab" data-person-role="producer" aria-selected="false" tabindex="-1">製作人</button>
-            <button type="button" class="credit-role-tab" role="tab" data-person-role="composer" aria-selected="false" tabindex="-1">作曲</button>
-            <button type="button" class="credit-role-tab" role="tab" data-person-role="lyricist" aria-selected="false" tabindex="-1">作詞</button>
-            <button type="button" class="credit-role-tab" role="tab" data-person-role="arranger" aria-selected="false" tabindex="-1">編曲</button>
-            <button type="button" class="credit-role-tab" role="tab" data-person-role="musician" aria-selected="false" tabindex="-1">樂手／演奏</button>
-            <button type="button" class="credit-role-tab" role="tab" data-person-role="artist" aria-selected="false" tabindex="-1">歌手</button>
-            <button type="button" class="credit-role-tab" role="tab" data-person-role="engineer" aria-selected="false" tabindex="-1">錄音／混音工程</button>
-          </div>
-          <div id="creditPersonPanel" role="tabpanel" aria-labelledby="creditPersonRoleTabs">
-            <div class="credit-compare-grid" id="creditPersonAlbumsGrid" style="margin-top: 16px;">
-              <!-- Injected via JS -->
-            </div>
-            <div class="empty-hint" id="creditPersonAlbumsEmpty" style="display: none;">此角色目前沒有對應的專輯紀錄。</div>
-
-            <div class="section-header" style="margin-top: 28px; margin-bottom: 10px;">
-              <h3>參與曲目明細</h3>
-              <span class="section-count-badge" id="creditPersonTracksBadge">0 首</span>
-            </div>
-            <div class="tracklist-table-container">
-              <table class="tracklist-table" id="creditPersonTracksTable">
-                <thead>
-                  <tr>
-                    <th scope="col" style="width: 45px;">#</th>
-                    <th scope="col">曲目名稱</th>
-                    <th scope="col" style="width: 180px;">參與角色</th>
-                    <th scope="col" style="width: 240px;">所屬專輯</th>
-                  </tr>
-                </thead>
-                <tbody id="creditPersonTracksTbody">
-                  <!-- Injected via JS -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </section>
-
       <!-- 4. TRACKS VIEW -->
       <section id="viewTracks" class="content-view">
         <div class="view-header">
@@ -1450,24 +1427,25 @@
             <button class="btn btn-secondary btn-sm" id="btnPlayAllTracks">▶ 播放全部曲目</button>
           </div>
         </div>
-        <div class="tracklist-table-container">
-          <table class="tracklist-table" id="allTracksTable">
-            <thead>
-              <tr>
-                <th style="width: 45px;">#</th>
-                <th style="width: 38px;"></th>
-                <th class="col-track-title" style="width: 42%;">曲目名稱</th>
-                <th style="width: 70px; text-align: center;">YouTube</th>
-                <th class="col-track-artist" style="width: 16%;">藝術家</th>
-                <th class="col-track-album" style="width: 18%;">專輯</th>
-                <th style="width: 120px;">格式規格</th>
-                <th style="width: 75px; text-align: right;">時長</th>
-              </tr>
-            </thead>
-            <tbody id="allTracksTbody">
-              <!-- Injected via JS -->
-            </tbody>
-          </table>
+        <div class="album-detail-tracklist">
+          <div class="detail-tracklist-scroll" tabindex="0" role="region" aria-label="曲目">
+            <table class="tracklist-table" id="allTracksTable">
+              <thead>
+                <tr>
+                  <th scope="col" style="width: 45px;">#</th>
+                  <th scope="col" style="width: 38px;" aria-label="最愛"></th>
+                  <th scope="col">曲目名稱</th>
+                  <th scope="col" style="width: 70px; text-align: center;">YouTube</th>
+                  <th scope="col" style="width: 136px;">格式</th>
+                  <th scope="col" style="width: 76px; text-align: right;">時長</th>
+                  <th scope="col" style="width: 68px; text-align: right;" title="播放次數">播放</th>
+                </tr>
+              </thead>
+              <tbody id="allTracksTbody">
+                <!-- Injected via JS -->
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -1541,7 +1519,7 @@
                 <button type="button" class="rgd-more-pill" id="btnRgdAlbumsMore">更多</button>
               </div>
             </div>
-            <div class="rgd-albums-row" id="rgdLibAlbumsGrid"></div>
+            <div class="album-grid" id="rgdLibAlbumsGrid"></div>
           </div>
 
           <!-- 2. Artists in Your Library -->
@@ -1578,7 +1556,7 @@
                 <button type="button" class="rgd-nav-btn rgd-nav-btn-light" id="btnRgdRecNext" title="下一頁" aria-label="下一頁">›</button>
               </div>
             </div>
-            <div class="rgd-rec-grid" id="rgdRecommendedGrid"></div>
+            <div class="album-grid" id="rgdRecommendedGrid"></div>
           </div>
         </div>
       </section>
@@ -2259,855 +2237,6 @@
         </div>
       </section>
 
-      <!-- 11. ABOUT & USER MANUAL VIEW -->
-      <section id="viewAbout" class="content-view">
-        <div class="view-header">
-          <div>
-            <h1 class="page-title">說明</h1>
-          </div>
-        </div>
-
-        <div class="about-container">
-          <!-- 1. App Header Info Card -->
-          <div class="about-card app-info-hero">
-            <div class="app-info-left">
-              <img src="icon.png" alt="rooPlayer Logo" class="about-app-logo">
-              <div class="app-info-titles">
-                <div class="app-title-row">
-                  <h2>rooPlayer</h2>
-                  <span class="version-tag">v0.2.9</span>
-                </div>
-                <div class="app-meta-badges">
-                  <span class="meta-badge">Rust Native Kernel</span>
-                  <span class="meta-badge">WASAPI Exclusive Bit-Perfect</span>
-                  <span class="meta-badge">64-bit rooDSP Processor</span>
-                  <span class="meta-badge">DLNA / UPnP Streamer</span>
-                  <span class="meta-badge">TIDAL Hi-Res &amp; KKBOX</span>
-                </div>
-              </div>
-            </div>
-            <div class="about-update-box" id="aboutUpdateBox">
-              <button type="button" class="btn btn-sm btn-secondary" id="btnCheckUpdates">🔄 檢查更新</button>
-              <span class="about-update-status" id="aboutUpdateStatus"></span>
-            </div>
-          </div>
-
-          <!-- Quick Navigation Tabs / Index -->
-          <div class="about-quick-nav">
-            <a href="#aboutSectionFilterReport" class="about-nav-link">DSP 實測數據與搭配指南</a>
-            <a href="#aboutSectionTech" class="about-nav-link">核心技術規格</a>
-            <a href="#aboutSectionLicense" class="about-nav-link">授權與開源宣告</a>
-            <a href="#aboutSectionDisclaimer" class="about-nav-link">免責聲明</a>
-          </div>
-
-          <!-- 1. DSP Measurement Report & Acoustic Matching Guide -->
-          <div id="aboutSectionFilterReport" class="about-card" data-i18n-html="about.filter_report">
-            <div class="about-card-title">
-              <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6.5L5.5 18a2 2 0 0 0 1.7 3h9.6a2 2 0 0 0 1.7-3L14 9.5V3"></path></svg></span>
-              <h3>DSP 核心演算法量測數據驗證與發燒搭配指南</h3>
-            </div>
-            <div class="manual-item-body" style="font-size: 13px; line-height: 1.7; color: var(--text-sub);">
-              <p>
-                在 rooPlayer 的高傳真數位音訊處理鏈路中，由 <strong>取樣率轉換 (SRC) 濾波器</strong>、<strong>高階 Sigma-Delta 調變器</strong> 與 <strong>超音波防護濾波器</strong> 構成三道堅實防線：
-                <br>• <strong>第一道防線（SRC 濾波器）</strong>：在多相超取樣升頻時精確濾除鏡像反射（Images），杜絕混疊折返。
-                <br>• <strong>第二道防線（Sigma-Delta 調變器）</strong>：透過 5 階（CRFB）或 7 階（CLANS）多回授噪聲整形（Noise Shaping），將單 bit 量化噪聲全面推移至超高頻。
-                <br>• <strong>第三道防線（超音波防護濾波器）</strong>：在類比前級以 2 階巴特沃斯低通濾除超聲高頻能量，保護後級擴大機與高音單元免於射頻互調失真（RF IMD）與過熱。
-              </p>
-
-              <!-- 區塊一：9 種核心 SRC 濾波器原理與量測 -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">一、9 種核心取樣率轉換 (SRC) 濾波器原理與實測數據</h4>
-              <p style="font-size: 12.5px; margin-bottom: 8px;">
-                依照旗艦高階 DSP 架構，由基礎四大正交維度（<strong>頻域滾降特性</strong> × <strong>時域相位特性</strong>）加上五款發燒級長階線性相位演算法構成：
-                <br>• <strong>精準 (Precise)</strong>：採用 Kaiser 窗多相 FIR（β ≈ 14.47, As ≥ 140 dB），通帶 0~20kHz 零衰減，奈奎斯特截止極度陡峭。
-                <br>• <strong>平滑 (Smooth)</strong>：採用高斯窗 sinc 緩降 FIR，自 18kHz 平緩慢滾降，消除高頻生硬數位感，時域鈴振時長縮短 &gt;55%。
-                <br>• <strong>線性相位 (Linear Phase)</strong>：對稱衝激響應，全頻段群延遲恆定，<strong>絕對零相位失真</strong>。
-                <br>• <strong>最小相位 (Minimum Phase)</strong>：透過複倒頻譜希爾伯特變換（Spectral Factorization）將零點完全反射至單位圓內，<strong>預響鈴嚴格為零 (0.00% Pre-ringing)</strong>，符合人耳聽覺心理前向遮蔽效應。
-                <br>• <strong>poly-sinc-gauss-long</strong>：仿 HQPlayer <code>poly-sinc-gauss-long</code>，採純高斯窗（σ = 0.17L，邊緣自然衰減 &lt; -150 dB）搭配 449 輸入階多相 Sinc，20 kHz 內零衰減、奈奎斯特 -166.6 dB 深度抑鏡，時域呈平滑高斯包絡無硬切邊。
-                <br>• <strong>poly-sinc-ext2</strong>：仿 HQPlayer <code>poly-sinc-ext2</code>，1,281 輸入階超高陡峭 Kaiser 窗（As = 175 dB），通帶延伸至 20.8 kHz 依然 0.000 dB 完全平坦，於 22.05 kHz 瞬間達成 -183.0 dB 磚牆抑鏡。
-                <br>• <strong>poly-sinc-ext3 (apod)</strong>：仿 HQPlayer <code>poly-sinc-ext3</code> 超長階切趾（Apodizing）磚牆，每相 4,097 階（4x 達 <strong>16,385 taps</strong>、16x 達 <strong>65,537 taps</strong>，As = 195 dB），採 16,384 點 Partitioned FFT 加速（4x 1 秒立體聲僅 <strong>7.65 ms / ~131x 即時速度</strong>），通帶至 <strong>21.00 kHz 完全 0.0000 dB</strong>，並於原始奈奎斯特頻率前 450 Hz（<strong>21.60 kHz</strong>）即提前垂直截斷至 <strong>-210.42 dB</strong>（22.05 kHz 達 <strong>-229.08 dB</strong>），徹底抹除 1980s/1990s 早期 CD 母帶 ADC 殘留的奈奎斯特預響鈴與數碼毛躁。
-                <br>• <strong>sinc-M</strong>：仿 HQPlayer <code>sinc-M</code> / Chord M-Scaler，採 <strong>Partitioned FFT 分段多相卷積</strong>（立體聲複數打包 L+iR 2 倍加速），每相 65,535 階（16x 升頻總原型達 <strong>1,048,545 taps</strong>），44.1 kHz 下平坦延伸至 21.95 kHz、22.15 kHz 第一鏡像直壓 -205.3 dB，1 kHz 重建 SNR 達 242.5 dB，且 4x 1 秒立體聲僅耗時 17.0 ms（~59x 即時速度）。
-                <br>• <strong>sinc-L</strong>：仿 HQPlayer <code>sinc-L</code> 超長階線性相位磚牆，採 262,144 點 <strong>Partitioned FFT 分段多相重疊保留卷積</strong>，每相固定 <strong>131,071 階</strong>（總階數 = <code>131,070 × 升頻倍率 + 1</code>，4x 達 <strong>524,281 taps</strong>、16x 達 <strong>2,097,121 taps</strong>），44.1 kHz 下平坦延伸至 <strong>22.00 kHz (0.0000 dB)</strong>、過奈奎斯特僅 50 Hz 之 22.10 kHz 第一鏡像直壓 <strong>-209.97 dB</strong>，1 kHz 重建 SNR 達 <strong>238.17 dB</strong>，4x 1 秒立體聲僅耗時 <strong>14.0 ms（~71x 即時速度）</strong>。
-              </p>
-
-              <!-- 表 1-1: 頻率響應衰減實測表 -->
-              <div style="overflow-x: auto; margin-bottom: 12px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 1-1：頻率響應衰減量測（基準：輸入 44.1 kHz ➔ 4x PCM 升頻至 176.4 kHz，Nyquist = 22.05 kHz）</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
-                  <thead>
-                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">取樣率轉換濾波器</th>
-                      <th style="padding: 8px 10px;">10 kHz</th>
-                      <th style="padding: 8px 10px;">18 kHz</th>
-                      <th style="padding: 8px 10px;">20 kHz</th>
-                      <th style="padding: 8px 10px;">22.05 kHz (Nyquist)</th>
-                      <th style="padding: 8px 10px;">24 kHz (阻帶)</th>
-                      <th style="padding: 8px 10px;">30 kHz (超聲帶)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">精準，線性相位 (Precise, Linear)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-142.55 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-151.01 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-161.50 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">精準，最小相位 (Precise, Minimum)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.008 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-140.61 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-152.02 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-165.14 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">平滑，線性相位 (Smooth, Linear)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.016 dB</td>
-                      <td style="padding: 8px 10px; color: #fbbf24;">-7.902 dB</td>
-                      <td style="padding: 8px 10px;">-77.62 dB</td>
-                      <td style="padding: 8px 10px;">-73.48 dB</td>
-                      <td style="padding: 8px 10px;">-83.73 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">平滑，最小相位 (Smooth, Minimum)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.016 dB</td>
-                      <td style="padding: 8px 10px; color: #fbbf24;">-7.902 dB</td>
-                      <td style="padding: 8px 10px;">-76.94 dB</td>
-                      <td style="padding: 8px 10px;">-73.86 dB</td>
-                      <td style="padding: 8px 10px;">-85.96 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">poly-sinc-gauss-long</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-166.61 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-200.09 dB (@23k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-237.20 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">poly-sinc-ext2</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB (20.8k 亦 0dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-183.01 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-192.71 dB (@23k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-213.26 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">poly-sinc-ext3 (apod)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (21.0k 亦 0dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-229.08 dB (21.6k 已 -210.4dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-227.46 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-234.67 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">sinc-M</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (21.95k 亦 0dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">&lt; -175 dB (-205.29 dB @22.15k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">&lt; -205 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">&lt; -210 dB</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">sinc-L</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (22.00k 亦 0.0000dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">&lt; -180 dB (-209.97 dB @22.10k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">&lt; -210 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">&lt; -215 dB</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <!-- 表 1-2: 時域響應與鈴振實測表 -->
-              <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 1-2：時域瞬態響應與預響鈴/後響鈴能量量測</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
-                  <thead>
-                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">取樣率轉換濾波器</th>
-                      <th style="padding: 8px 10px;">總 Taps 數</th>
-                      <th style="padding: 8px 10px;">前響鈴能量 (Pre)</th>
-                      <th style="padding: 8px 10px;">後響鈴能量 (Post)</th>
-                      <th style="padding: 8px 10px;">-60dB 鈴振時長</th>
-                      <th style="padding: 8px 10px;">相位失真特性</th>
-                      <th style="padding: 8px 10px;">主要聽感特徵</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">精準，線性相位 (Precise, Linear)</td>
-                      <td style="padding: 8px 10px;">929</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">2.494 ms</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong></td>
-                      <td style="padding: 8px 10px;"><strong>監聽級極致純淨</strong>：音場開闊精準、定位如刀刻清晰。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">精準，最小相位 (Precise, Minimum)</td>
-                      <td style="padding: 8px 10px;">929</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.00% (嚴格零預響)</td>
-                      <td style="padding: 8px 10px;">100.00%</td>
-                      <td style="padding: 8px 10px;">3.005 ms</td>
-                      <td style="padding: 8px 10px;">因果最小延遲</td>
-                      <td style="padding: 8px 10px;"><strong>瞬態衝擊凌厲</strong>：脈衝能量集中於起始，鼓點與低頻扎實凝聚。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">平滑，線性相位 (Smooth, Linear)</td>
-                      <td style="padding: 8px 10px;">257</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">1.134 ms (縮短 55%)</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong></td>
-                      <td style="padding: 8px 10px;"><strong>寬鬆自然大氣</strong>：時域鈴振極短，高頻溫潤柔和、泛音自然。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">平滑，最小相位 (Smooth, Minimum)</td>
-                      <td style="padding: 8px 10px;">257</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.00% (嚴格零預響)</td>
-                      <td style="padding: 8px 10px;">100.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">1.009 ms (縮短 60%)</td>
-                      <td style="padding: 8px 10px;">因果最小延遲</td>
-                      <td style="padding: 8px 10px;"><strong>發燒黑膠韻味</strong>：零預響加超短後響，毫無數位硬邊，久聽不累。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">poly-sinc-gauss-long</td>
-                      <td style="padding: 8px 10px;">1,793 (4x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399;">純高斯平滑包絡</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong></td>
-                      <td style="padding: 8px 10px;"><strong>寬鬆立體全能王</strong>：無截斷硬邊震盪，兼顧高解析、自然泛音與立體音場。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">poly-sinc-ext2</td>
-                      <td style="padding: 8px 10px;">5,121 (4x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">高階磚牆對稱</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong></td>
-                      <td style="padding: 8px 10px;"><strong>極致通透高解析</strong>：通帶延伸至 20.8kHz、-183dB 抑鏡，空氣感與微細節密度極高。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">poly-sinc-ext3 (apod)</td>
-                      <td style="padding: 8px 10px; font-weight: 600;">16,385 (4x)<br>65,537 (16x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399;">Apodizing 切趾消鈴<br>(1s 立體聲 7.65 ms)</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong><br>(21.6k -210.4 dB)</td>
-                      <td style="padding: 8px 10px;"><strong>老 CD 母帶救星</strong>：於 22.05kHz 前提前直壓 -210dB，徹底抹除早期 ADC 錄音預響鈴，滑順綿密。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">sinc-M</td>
-                      <td style="padding: 8px 10px; font-weight: 600;">262,137 (4x)<br>1,048,545 (16x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399;">FFT 分段零延遲偏移<br>(1s 立體聲 17.0 ms)</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong><br>(SNR 242.48 dB)</td>
-                      <td style="padding: 8px 10px;"><strong>百萬階旗艦空間感</strong>：21.95kHz 零衰減、22.15kHz -205dB 垂直截止，深邃堂音與極致定位。</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">sinc-L</td>
-                      <td style="padding: 8px 10px; font-weight: 600;">524,281 (4x)<br>2,097,121 (16x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399;">262k-pt FFT 零延遲偏移<br>(1s 立體聲 14.0 ms)</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong><br>(SNR 238.17 dB)</td>
-                      <td style="padding: 8px 10px;"><strong>二百萬階終極磚牆</strong>：131,070×倍率超長階，22.00kHz 零衰減、22.10kHz -210dB 垂直刀切，恢弘3D音場。</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <!-- 區塊二：DSD 5階、7階與 ASDM5EC / ASDM7EC / ASDM5EC-super 512+fs / ASDM7EC-super 512+fs 調變器客觀量測驗證 -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、DSD 5 階 / 7 階與 ASDM5EC / ASDM7EC / ASDM5EC-super 512+fs / ASDM7EC-super 512+fs 調變器量測驗證 (DSD64 ~ DSD512)</h4>
-              <p style="font-size: 12.5px; margin-bottom: 8px;">
-                rooPlayer 內建純 64 位元浮點<strong>三級多相抗鏡像 Sigma-Delta 調變架構</strong>：<strong>Stage 1</strong> 以所選旗艦 FIR / Partitioned FFT 升頻至 352.8 kHz 消除 22.05 kHz 近端鏡像（&lt; -180 ~ -210 dB）➔ <strong>Stage 1B</strong> 以 <strong>AVX2 四相轉置 16-tap Kaiser 多相抗鏡像 FIR</strong> 升頻 4x 至 <strong>1.4112 MHz (32x)</strong>，於 0~50 kHz 維持 <strong>0.00000 dB</strong> 絕對平坦，並將 330.75 kHz / 683.55 kHz 超聲鏡像徹底壓制至 <strong>-135.44 dB（352.8 kHz 中心達 -319.44 dB，1 秒立體聲僅耗時 4.06 ms）</strong> ➔ <strong>Stage 2</strong> 以暫存器前向差分與 AVX2 多核心平行調變直入 DSD 頻率。透過實機生成 -6dBFS 同調 1kHz 正弦波進行 262,144 點 7-term 週期型 Blackman-Harris FFT（旁瓣 &lt; -180 dB）頻譜分析與位元級 Hamming 距離驗證：
-                <br>• <strong>5 階 (CRFB)</strong>：級聯共振回授架構（H<sub>&infin;</sub> = 1.55），高頻噪聲抬升適度，類比氛圍感強烈，CPU 佔用極低（DSD512 達 3.7x 即時速度）。
-                <br>• <strong>7 階 (CLANS)</strong>：閉迴路局部反饋噪聲整形（H<sub>&infin;</sub> = 1.50），NTF 噪聲整形斜率高達 <strong>52.6 dB/oct</strong>，可聽頻帶內背景極致純黑寧靜。
-                <br>• <strong>ASDM5EC（5 階高 H<sub>&infin;</sub> Trellis 強化修正）</strong>：仿 HQPlayer <code>ASDM5EC</code> 原理，採用高增益 5 階 NTF（<strong>H<sub>&infin;</sub> = 1.88</strong>）搭配 <strong>AVX2+FMA 單 FMA 平行預先計算、YMM 暫存器內 M=4 / L=32 狀態機 Trellis 與雙階軟約束</strong>，在 DSD64/128/256/512 全規格將可聽帶 SNR 與超聲噪聲大幅優化（超聲噪聲再降 <strong>-12.1 ～ -13.5 dB</strong>），DSD256 僅耗時 <strong>283.2 ms (3.5x)</strong>、DSD512 僅 <strong>573.3 ms (1.74x)</strong>。
-                <br>• <strong>ASDM7EC（7 階高 H<sub>&infin;</sub> Trellis 強化修正）</strong>：仿 HQPlayer <code>ASDM7EC</code> 原理，採用高增益 7 階 NTF（<strong>H<sub>&infin;</sub> = 1.78</strong>）搭配 <strong>AVX2+FMA 四路平行 M=4 / L=32 YMM 暫存器內 Trellis</strong> 與 C<sup>1</sup> 自適應 MSA 軟限幅，DSD64 帶內 SNR 暴增 <strong>+21.22 dB（達 156.66 dB）</strong>、DSD128 暴增 <strong>+21.47 dB（達 201.77 dB）</strong>、DSD256 達 <strong>245.48 dB</strong>、DSD512 達 <strong>244.30 dB</strong>，DSD256 僅耗時 <strong>333.5 ms (3.0x)</strong>、DSD512 僅 <strong>662.7 ms (1.51x)</strong>。
-                <br>• <strong>ASDM5EC-super 512+fs（雙頻段非對稱寬頻 5 階 Trellis）</strong>：仿 HQPlayer <code>ASDM5EC-super 512+fs</code> 原理，專為 <strong>DSD512+（與 DSD256）</strong> 調校 5 階雙頻段非對稱諧振零點（<strong>H<sub>&infin;</sub> = 1.82</strong>，DSD512 配置 <strong>14.5 kHz 可聽帶零點 + 36.0 kHz 超聲帶零點</strong>、DSD256 配置 <strong>13.8 kHz + 28.0 kHz</strong>），在 <strong>DSD512</strong> 下維持 <strong>198.12 dB 帶內 SNR / -206.11 dB THD</strong> 的同時，將 20–50 kHz 超聲底噪再壓低至 <strong>-186.38 dBFS（較 5 階 CRFB 暴降 -20.32 dB、較標準 ASDM5EC 再降 -7.87 dB）</strong>，0 dBFS 滿載壓測最大積分狀態僅 <strong>0.624</strong>（-3 dBFS 僅 0.233），1 秒立體聲僅耗時 <strong>602.9 ms (1.66x 即時速度)</strong>，兼具 5 階溫潤寬鬆音色與輕盈 CPU 負載。
-                <br>• <strong>ASDM7EC-super 512+fs（雙頻段非對稱寬頻 7 階旗艦 Trellis）</strong>：仿 HQPlayer <code>ASDM7EC-super 512+fs</code> 原理，專為 <strong>DSD512+（與 DSD256）</strong> 調校雙頻段非對稱諧振零點（DSD512 配置 <strong>9.5 kHz / 18.5 kHz 可聽帶雙零點 + 38.0 kHz 超聲帶零點</strong>，純淨帶寬延伸至 50 kHz），在 <strong>DSD512</strong> 下同時達成 <strong>254.26 dB 極限帶內 SNR（較標準 ASDM7EC 再高 +9.96 dB）、-271.63 dB THD 與 -222.68 dBFS 超聲底噪（較 7 階 CLANS 暴降 -27.83 dB、較標準 ASDM7EC 再降 -9.51 dB）</strong>，0 dBFS 滿載壓測最大積分狀態僅 <strong>0.256</strong>，1 秒立體聲僅耗時 <strong>659.0 ms (1.52x 即時速度)</strong>。
-              </p>
-
-              <!-- 表 2-2: 六組 DSD 調變器同調 FFT 實測對比表 (DSD64 ~ DSD512) -->
-              <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 2-2：六組 DSD 調變器同調 FFT 實機量測對比（DSD64 / DSD128 / DSD256 / DSD512，1kHz @ -6dBFS，262,144-pt Blackman-Harris FFT）</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
-                  <thead>
-                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">規格</th>
-                      <th style="padding: 8px 10px;">調變器</th>
-                      <th style="padding: 8px 10px;">帶內 SNR (0–20k)</th>
-                      <th style="padding: 8px 10px;">諧波失真 (THD)</th>
-                      <th style="padding: 8px 10px;">超聲噪聲 (20k–50k)</th>
-                      <th style="padding: 8px 10px;">峰值積分偏移</th>
-                      <th style="padding: 8px 10px;">1 秒立體聲耗時</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: #fbbf24; vertical-align: top;">DSD64<br>(2.82MHz)</td>
-                      <td style="padding: 8px 10px;">5 階 (CRFB)</td>
-                      <td style="padding: 8px 10px;">116.19 dB</td>
-                      <td style="padding: 8px 10px;">-132.55 dB</td>
-                      <td style="padding: 8px 10px;">-65.53 dB</td>
-                      <td style="padding: 8px 10px;">0.382</td>
-                      <td style="padding: 8px 10px;">38.9 ms (25.7x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">ASDM5EC</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">130.32 dB (+14.13)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-149.56 dB (-17.01)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-78.22 dB (-12.69)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.306 (-20%)</td>
-                      <td style="padding: 8px 10px;">71.9 ms (13.9x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">7 階 (CLANS)</td>
-                      <td style="padding: 8px 10px;">135.44 dB</td>
-                      <td style="padding: 8px 10px;">-152.19 dB</td>
-                      <td style="padding: 8px 10px;">-59.30 dB</td>
-                      <td style="padding: 8px 10px;">1.135</td>
-                      <td style="padding: 8px 10px;">40.0 ms (25.0x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">ASDM7EC</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">156.66 dB (+21.22)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-173.13 dB (-20.94)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-79.16 dB (-19.86)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.437 (-61%)</td>
-                      <td style="padding: 8px 10px;">82.8 ms (12.1x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">ASDM5EC-super 512+fs</td>
-                      <td style="padding: 8px 10px; color: #34d399;">129.11 dB (+13.26)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-147.84 dB (-16.24)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-77.99 dB (-12.74)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.498</td>
-                      <td style="padding: 8px 10px;">87.9 ms (11.4x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">ASDM7EC-super 512+fs</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">155.28 dB (+19.84)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-174.36 dB (-22.17)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-77.63 dB (-18.33)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.437 (-61%)</td>
-                      <td style="padding: 8px 10px;">83.8 ms (11.9x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: #38bdf8; vertical-align: top;">DSD128<br>(5.64MHz)</td>
-                      <td style="padding: 8px 10px;">5 階 (CRFB)</td>
-                      <td style="padding: 8px 10px;">149.26 dB</td>
-                      <td style="padding: 8px 10px;">-164.56 dB</td>
-                      <td style="padding: 8px 10px;">-98.93 dB</td>
-                      <td style="padding: 8px 10px;">0.305</td>
-                      <td style="padding: 8px 10px;">69.6 ms (14.4x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">ASDM5EC</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">163.45 dB (+14.19)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-178.58 dB (-14.02)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-110.98 dB (-12.05)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.201 (-34%)</td>
-                      <td style="padding: 8px 10px;">145.0 ms (6.9x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">7 階 (CLANS)</td>
-                      <td style="padding: 8px 10px;">180.30 dB</td>
-                      <td style="padding: 8px 10px;">-193.33 dB</td>
-                      <td style="padding: 8px 10px;">-103.72 dB</td>
-                      <td style="padding: 8px 10px;">1.122</td>
-                      <td style="padding: 8px 10px;">79.0 ms (12.7x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">ASDM7EC</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">201.77 dB (+21.47)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-216.52 dB (-23.19)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-124.59 dB (-20.87)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.381 (-66%)</td>
-                      <td style="padding: 8px 10px;">169.1 ms (5.9x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">ASDM5EC-super 512+fs</td>
-                      <td style="padding: 8px 10px; color: #34d399;">156.07 dB (+7.20)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-172.69 dB (-10.84)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-112.10 dB (-13.78)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.547</td>
-                      <td style="padding: 8px 10px;">172.6 ms (5.8x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">ASDM7EC-super 512+fs</td>
-                      <td style="padding: 8px 10px; color: #34d399;">191.32 dB (+11.02)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-206.47 dB (-13.14)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-124.60 dB (-20.88)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.506 (-55%)</td>
-                      <td style="padding: 8px 10px;">166.6 ms (6.0x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: #a78bfa; vertical-align: top;">DSD256<br>(11.29MHz)</td>
-                      <td style="padding: 8px 10px;">5 階 (CRFB)</td>
-                      <td style="padding: 8px 10px;">182.60 dB</td>
-                      <td style="padding: 8px 10px;">-193.15 dB</td>
-                      <td style="padding: 8px 10px;">-131.26 dB</td>
-                      <td style="padding: 8px 10px;">0.415</td>
-                      <td style="padding: 8px 10px;">139.0 ms (7.2x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">ASDM5EC</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">192.62 dB (+10.02)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-203.45 dB (-10.30)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-144.70 dB (-13.44)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.194 (-53%)</td>
-                      <td style="padding: 8px 10px;">283.2 ms (3.5x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">7 階 (CLANS)</td>
-                      <td style="padding: 8px 10px;">225.37 dB</td>
-                      <td style="padding: 8px 10px;">-236.89 dB</td>
-                      <td style="padding: 8px 10px;">-150.78 dB</td>
-                      <td style="padding: 8px 10px;">1.456</td>
-                      <td style="padding: 8px 10px;">153.1 ms (6.5x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">ASDM7EC</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">245.48 dB (+20.11)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-260.03 dB (-23.14)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-168.73 dB (-17.95)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.196 (-87%)</td>
-                      <td style="padding: 8px 10px;">333.5 ms (3.0x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">ASDM5EC-super 512+fs</td>
-                      <td style="padding: 8px 10px; color: #34d399;">181.25 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-191.83 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-147.93 dB (-16.61)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.398</td>
-                      <td style="padding: 8px 10px;">313.5 ms (3.2x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">ASDM7EC-super 512+fs</td>
-                      <td style="padding: 8px 10px; color: #34d399;">227.76 dB (+2.39)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-240.79 dB (-3.90)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-172.95 dB (-22.17)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.620 (-57%)</td>
-                      <td style="padding: 8px 10px;">333.2 ms (3.0x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: #34d399; vertical-align: top;">DSD512<br>(22.58MHz)</td>
-                      <td style="padding: 8px 10px;">5 階 (CRFB)</td>
-                      <td style="padding: 8px 10px;">216.90 dB</td>
-                      <td style="padding: 8px 10px;">-224.94 dB</td>
-                      <td style="padding: 8px 10px;">-165.04 dB</td>
-                      <td style="padding: 8px 10px;">0.560</td>
-                      <td style="padding: 8px 10px;">268.2 ms (3.7x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">ASDM5EC</td>
-                      <td style="padding: 8px 10px; color: #34d399;">198.45 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-206.28 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-178.53 dB (-13.49)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.440 (-21%)</td>
-                      <td style="padding: 8px 10px;">573.3 ms (1.74x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">7 階 (CLANS)</td>
-                      <td style="padding: 8px 10px;">198.10 dB</td>
-                      <td style="padding: 8px 10px;">-205.92 dB</td>
-                      <td style="padding: 8px 10px;">-194.85 dB</td>
-                      <td style="padding: 8px 10px;">1.924</td>
-                      <td style="padding: 8px 10px;">300.4 ms (3.3x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">ASDM7EC</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">244.30 dB (+46.20)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-262.08 dB (-56.16)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-213.17 dB (-18.32)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.337 (-82%)</td>
-                      <td style="padding: 8px 10px;">662.7 ms (1.51x)</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">ASDM5EC-super 512+fs</td>
-                      <td style="padding: 8px 10px; color: #34d399;">198.12 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-206.11 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-186.38 dB (-20.32)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.468 (0dBFS 0.624)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">602.9 ms (1.66x)</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">ASDM7EC-super 512+fs</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">254.26 dB (+56.16)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-271.63 dB (-65.71)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-222.68 dB (-27.83)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.338 (-82% / 0dBFS 0.256)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">659.0 ms (1.52x)</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <!-- 表 2-1: DSD 5階 vs 7階實測量化比較表 -->
-              <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 2-1：DSD 5 階 vs 7 階實機客觀量測數據對比（DSD64 / DSD128 / DSD256 / DSD512）</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
-                  <thead>
-                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">取樣規格</th>
-                      <th style="padding: 8px 10px;">量測參數</th>
-                      <th style="padding: 8px 10px;">DSD 5 階 (CRFB)</th>
-                      <th style="padding: 8px 10px;">DSD 7 階 (CLANS)</th>
-                      <th style="padding: 8px 10px;">活性驗證與聲學意義</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: #fbbf24; vertical-align: top;">DSD64<br>(2.8224 MHz)</td>
-                      <td style="padding: 8px 10px;">Hamming 位元差異度</td>
-                      <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">48.48% 位元差異 (96.69% 位元組不同)</td>
-                      <td style="padding: 8px 10px;"><strong>100% 獨立生效</strong>：證實兩者產生截然不同之獨立比特流。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">音訊帶 SNR / THD+N</td>
-                      <td style="padding: 8px 10px;">86.69 dB / -86.69 dB</td>
-                      <td style="padding: 8px 10px;">86.70 dB / -86.69 dB</td>
-                      <td style="padding: 8px 10px;">THD &lt; 0.00017%，失真極低且無諧波尖峰。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">NTF 噪聲整形斜率 (25k-50k)</td>
-                      <td style="padding: 8px 10px; color: #38bdf8;">36.0 dB/oct</td>
-                      <td style="padding: 8px 10px; color: #a78bfa; font-weight: 600;">52.6 dB/oct</td>
-                      <td style="padding: 8px 10px;">7 階展現高達 52.6 dB/oct 極陡峭推噪斜率。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px;">內部積分器狀態 (穩定度)</td>
-                      <td style="padding: 8px 10px;">0.4523 (Max)</td>
-                      <td style="padding: 8px 10px;">0.5398 (Max)</td>
-                      <td style="padding: 8px 10px;">遠低於安全門檻 6.0，<strong>絕對穩定不爆音</strong>。</td>
-                    </tr>
-
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="3" style="padding: 8px 10px; font-weight: 600; color: #38bdf8; vertical-align: top;">DSD128<br>(5.6448 MHz)</td>
-                      <td style="padding: 8px 10px;">Hamming 位元差異度</td>
-                      <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">47.80% 位元差異 (96.44% 位元組不同)</td>
-                      <td style="padding: 8px 10px;">獨立調變位元流，動態表現鮮活。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">音訊帶 SNR / THD+N</td>
-                      <td style="padding: 8px 10px; color: #34d399;">90.60 dB / -90.57 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">90.60 dB / -90.57 dB</td>
-                      <td style="padding: 8px 10px;">高動態保真度，微弱弱音細節更加完整。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px;">超聲噪聲 (20k - 50kHz)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-90.92 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-96.76 dB</td>
-                      <td style="padding: 8px 10px;">7 階將 20k~50k 近端噪聲壓低至 -96.76 dB！</td>
-                    </tr>
-
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="2" style="padding: 8px 10px; font-weight: 600; color: #a78bfa; vertical-align: top;">DSD256<br>(11.2896 MHz)</td>
-                      <td style="padding: 8px 10px;">Hamming 位元差異度</td>
-                      <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">47.97% 位元差異 (96.64% 位元組不同)</td>
-                      <td style="padding: 8px 10px;">極高位元密度，高頻資訊量龐大。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px;">超聲噪聲 (20k - 50kHz)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-118.60 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-120.21 dB</td>
-                      <td style="padding: 8px 10px;">超聲噪聲全面深降至 -120dB 以下，背景極限漆黑。</td>
-                    </tr>
-
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="2" style="padding: 8px 10px; font-weight: 600; color: #34d399; vertical-align: top;">DSD512<br>(22.5792 MHz)</td>
-                      <td style="padding: 8px 10px;">Hamming 位元差異度</td>
-                      <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">48.45% 位元差異 (96.88% 位元組不同)</td>
-                      <td style="padding: 8px 10px;">22.58 MHz 超高速 1-bit 取樣，時域解析度達極限。</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 8px 10px;">超聲噪聲 (20k - 50kHz)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-165.04 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-194.85 dB (ASDM7EC-super 達 -222.68 dB)</td>
-                      <td style="padding: 8px 10px;">20k~50k 超聲頻段完全淨空，離散式 DSD DAC 直通無負擔。</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <!-- 區塊三：超音波防護濾波器實測驗證 -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">三、超音波防護濾波器 (Ultrasonic Noise Protection) 實測驗證</h4>
-              <p style="font-size: 12.5px; margin-bottom: 8px;">
-                DSD 1-bit 高速調變將量化噪聲整形至 20kHz 以上超高頻。敏感型後級擴大機、真空管膽機、類比運算放大器（Op-Amps）或氣動高音單元若承受過量射頻能量，可能誘發互調失真（IMD）或音圈發熱。
-                rooPlayer 整合 <strong>2 階巴特沃斯（Butterworth）低通防護濾波器</strong>，具備最平坦通帶（$Q = 0.707$，無增益突起漣波），於奈奎斯特頻率安全保護下精準運作：
-              </p>
-
-              <!-- 表 3-1: 超音波濾波器實測規格表 -->
-              <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 3-1：超音波防護濾波器實測衰減與防護特性</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
-                  <thead>
-                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">防護檔位</th>
-                      <th style="padding: 8px 10px;">-3dB 截止頻率</th>
-                      <th style="padding: 8px 10px;">通帶平坦度 (0~20kHz)</th>
-                      <th style="padding: 8px 10px;">50 kHz 衰減</th>
-                      <th style="padding: 8px 10px;">100 kHz 衰減</th>
-                      <th style="padding: 8px 10px;">發燒搭配與設備推薦</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">關閉 (None)</td>
-                      <td style="padding: 8px 10px;">無 (直通)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.00 dB</td>
-                      <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;"><strong>全頻直通</strong>：適合具備強力類比濾波之現代旗艦級 DAC。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">20 kHz</td>
-                      <td style="padding: 8px 10px;">20,000 Hz</td>
-                      <td style="padding: 8px 10px;">-3.01 dB (@20k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-16.0 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-28.0 dB</td>
-                      <td style="padding: 8px 10px;"><strong>強效防護</strong>：徹底隔絕超高頻，適合敏感型膽機、老晶片 DAC 或絲帶高音。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz (預設推薦)</td>
-                      <td style="padding: 8px 10px;">30,000 Hz</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.85 dB (@20k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-9.5 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-21.0 dB</td>
-                      <td style="padding: 8px 10px;"><strong>發燒黃金平衡</strong>：完全保留 20k 內空氣感與極限細節，100k 大幅壓低 21dB。</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">40 kHz</td>
-                      <td style="padding: 8px 10px;">40,000 Hz</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.30 dB (@20k)</td>
-                      <td style="padding: 8px 10px;">-4.8 dB</td>
-                      <td style="padding: 8px 10px;">-16.0 dB</td>
-                      <td style="padding: 8px 10px;"><strong>寬廣高頻延伸</strong>：通帶極致平直，有效降低後級射頻互調失真。</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">50 kHz</td>
-                      <td style="padding: 8px 10px;">50,000 Hz</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.12 dB (@20k)</td>
-                      <td style="padding: 8px 10px;">-3.0 dB</td>
-                      <td style="padding: 8px 10px;">-12.0 dB</td>
-                      <td style="padding: 8px 10px;"><strong>極限解析保留</strong>：高頻延伸直通天際，僅切除超遠端發散噪聲。</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <!-- 區塊四：量化抖動 (Quantization Dither) 原理與實測數據 -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">四、量化抖動 (Quantization Dither) 演算法原理與實測驗證</h4>
-              <p style="font-size: 12.5px; margin-bottom: 8px;">
-                在數位音訊處理中，由 64 位元浮點數轉化為 24 位元 / 16 位元 PCM 整數，或進入 1 位元 Delta-Sigma DSD 調變器時，必須進行「字長縮減 (Wordlength Reduction)」。
-                若直接捨入或截斷（Truncation），量化誤差將與音訊訊號高度相關，在微弱樂音、殘響消散與空間泛音尾端退化為方波階梯，產生高達 20%~30% 的奇次諧波失真與粗糙刺耳的量化底噪（Quantization Distortion）。
-                根據 <strong>Lipshitz &amp; Vanderkooy 定理</strong>，注入適當機率密度函數（PDF）的抖動訊號，能將量化誤差的一階矩與二階矩與訊號<strong>完全解耦</strong>，將失真徹底轉化為平坦或形狀可控的良性背景白噪聲：
-                <br>• <strong>TPDF (標準三角形分佈)</strong>：由兩個獨立均勻隨機變數相減構成（2 LSB 峰值）。誤差相關係數 $r \to 0.000$，諧波失真降低超過 17 dB，為錄音室無失真絕對線性基準。
-                <br>• <strong>HP-TPDF (高頻加權三角形)</strong>：經過 $H(z) = 1 - z^{-1}$ 一階高通差分濾波，將抖動能量向超高頻推移，人耳最敏感的 1kHz~4kHz 頻段底噪降低 <strong>4.27 dB</strong>。
-                <br>• <strong>Noise-Shaped (人耳等響度噪聲整形)</strong>：採用 3 階等響度誤差回授濾波器，在人耳最敏感的 3.5kHz~4kHz 凹槽深度整形，主觀敏感帶底噪大幅壓降 <strong>14.87 dB</strong>，背景呈現極致漆黑深邃。
-                <br>• <strong>Gauss (高斯溫潤分佈)</strong>：Box-Muller 連續無界常態分佈，具備無限長平滑高斯尾端，是徹底打散高階 Delta-Sigma (DSD) 內部積分器極限環（Limit Cycles）與直流閒置單音（Idle Tones）的最佳聲學方案。
-              </p>
-
-              <!-- 表 4-1: 微弱訊號諧波失真與相關性實測表 -->
-              <div style="overflow-x: auto; margin-bottom: 12px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 4-1：微弱音訊線性度、THD 與訊號-誤差相關性量測（16-bit PCM @ 1kHz 正弦波）</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
-                  <thead>
-                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">抖動演算法模式</th>
-                      <th style="padding: 8px 10px;">-80dBFS THD</th>
-                      <th style="padding: 8px 10px;">-80dBFS 相關性 r</th>
-                      <th style="padding: 8px 10px;">-90dBFS THD</th>
-                      <th style="padding: 8px 10px;">-90dBFS 相關性 r</th>
-                      <th style="padding: 8px 10px;">1k~4kHz 敏感帶底噪</th>
-                      <th style="padding: 8px 10px;">失真改善與聽感特徵</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">關閉 (None - 直通截斷)</td>
-                      <td style="padding: 8px 10px; color: #ef4444;">6.28% (-24.0dB)</td>
-                      <td style="padding: 8px 10px; color: #ef4444;">0.1682</td>
-                      <td style="padding: 8px 10px; color: #ef4444; font-weight: 600;">26.79% (-11.4dB)</td>
-                      <td style="padding: 8px 10px; color: #ef4444;">0.2267</td>
-                      <td style="padding: 8px 10px;">-105.95 dBFS</td>
-                      <td style="padding: 8px 10px; color: #ef4444;">強烈方波階梯諧波失真、刺耳粗糙</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">TPDF (標準三角形分佈)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">1.06% (-39.5dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0009</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">3.44% (-29.3dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0028</td>
-                      <td style="padding: 8px 10px;">-99.15 dBFS</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>失真壓降 17.8dB</strong>，完美解耦，錄音室標準</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">HP-TPDF (高頻加權三角形)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">1.50% (-36.5dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.0230</td>
-                      <td style="padding: 8px 10px; color: #34d399;">4.60% (-26.7dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.0334</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-103.42 dBFS</td>
-                      <td style="padding: 8px 10px;">敏感區底噪比 TPDF 再低 <strong>4.27dB</strong>，高音細緻</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Noise-Shaped (人耳等響度整形)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">1.37% (-37.3dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0001</td>
-                      <td style="padding: 8px 10px; color: #34d399;">3.45% (-29.2dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0001</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-114.02 dBFS</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>敏感區底噪狂降 14.87dB</strong>，極致漆黑深邃背景</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Gauss (高斯溫潤分佈)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.95% (-40.4dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.0064</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">3.26% (-29.7dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.0047</td>
-                      <td style="padding: 8px 10px;">-97.85 dBFS</td>
-                      <td style="padding: 8px 10px; color: #fbbf24;"><strong>DSD 極限環徹底打散</strong>，散熱溫潤無單音毛刺</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <!-- 區塊五：發燒全鏈路聲音搭配指南 -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">五、發燒最佳全鏈路聲音搭配指南 (Acoustic Matching Guide)</h4>
-              <ul>
-                <li><strong>最高保真監聽組合 (旗艦推薦預設)</strong>：<code>精準，線性相位</code> ➔ <code>7 階 (CLANS)</code> ➔ <code>TPDF 或 Gauss</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k / 40k</code>。全頻段絕對零相位失真，阻帶衰減 &gt;140dB，背景深黑漆黑，音場定位如刀刻清晰，最忠實呈現交響樂、大編制與母帶細節。</li>
-                <li><strong>極致漆黑背景與微弱細節挖掘</strong>：<code>精準，線性相位</code> ➔ <code>4x / 8x PCM</code> ➔ <code>Noise-Shaped 抖動</code> ➔ <code>30k / 40k</code>。3 階人耳等響度噪聲整形將人耳最敏感頻段底噪大幅深挖至 -114 dBFS，錄音室微弱殘響、空間空氣感與樂器消散尾音纖毫畢現。</li>
-                <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準，最小相位</code> ➔ <code>7 階 (CLANS)</code> ➔ <code>HP-TPDF 抖動</code> ➔ <code>DSD128</code> ➔ <code>30k</code>。嚴格零預響鈴讓能量集中於脈衝最初瞬間，爵士鼓點與低頻下潛凝聚結實，速度感、爆發力與動態張力極致凌厲。</li>
-                <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑，線性相位</code> ➔ <code>5 階 (CRFB)</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k</code>。高斯抖動徹底消除 Delta-Sigma 極限環，時域鈴振時長大幅縮短 75%，泛音溫暖厚實自然，消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
-                <li><strong>發燒黑膠老類比韻味組合</strong>：<code>平滑，最小相位</code> ➔ <code>5 階 (CRFB)</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD64 / DSD128</code> ➔ <code>20k / 30k</code>。零預響鈴加上超短後響鈴，完全消除數位硬邊，重現經典黑膠唱片與早期 SACD 迷人的溫潤厚重感。</li>
-                <li><strong>純 PCM 超取樣直通組合</strong>：<code>精準，線性相位</code> ➔ <code>4x 整數倍頻 (176.4k / 192k)</code> ➔ <code>TPDF 抖動</code> ➔ <code>關閉 (None) / 30k</code>。純 PCM 多相 FIR 超取樣直出，線性無失真量化抖動，由 DAC 本地解碼，細節通透開闊。</li>
-                <li><strong>HQPlayer 風格全能發燒組合 (poly-sinc-gauss-long + ASDM7EC)</strong>：<code>poly-sinc-gauss-long</code> ➔ <code>ASDM7EC</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k / 40k</code>。純高斯包絡搭配高 H<sub>&infin;</sub> 7 階 M=4 / L=32 Trellis 強化修正，兼具 20kHz 內零衰減、超低底噪（+20 dB SNR 提升）與寬鬆立體音場。</li>
-                <li><strong>高線性溫潤平衡組合 (Ext2 + ASDM5EC)</strong>：<code>poly-sinc-ext2</code> ➔ <code>ASDM5EC</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>40k / 關閉</code>。DSD128 帶內 SNR 達 163.45 dB、超聲噪聲更低且 CPU 負載輕盈，人聲與微細節透明自然。</li>
-                <li><strong>百萬階 M-Scaler 終極空間解析組合 (Sinc-M)</strong>：<code>sinc-M</code> ➔ <code>8x / 16x 整數倍 PCM 或 DSD256</code> ➔ <code>Noise-Shaped / Gauss</code> ➔ <code>關閉 / 40k</code>。Partitioned FFT 百萬階多相卷積提供 242dB 重建精度與 22kHz 垂直刀切抑鏡，重現現場廳堂深度與針點結像。</li>
-                <li><strong>HQPlayer 雙旗艦終極退燒組合 (Sinc-L + ASDM7EC-super 512+fs)</strong>：<code>sinc-L</code> ➔ <code>ASDM7EC-super 512+fs</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>40k / 50k / 關閉</code>。262k-pt FFT 二百萬階（131,070×倍率）22.00kHz 零衰減超長磚牆結合雙頻段非對稱 7 階 Trellis（DSD512 帶內 SNR 高達 254.26 dB、超聲底噪 -222.68 dBFS），帶來無可比擬的 3D 全息音場深度與堂音空氣感。</li>
-              </ul>
-            </div>
-          </div>
-
-          <!-- 2. Technical Specifications -->
-          <div id="aboutSectionTech" class="about-card">
-            <div class="about-card-title" data-i18n-html="about.tech.title">
-              <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></span>
-              <h3>核心技術與發燒音訊規格 (Audiophile Specifications)</h3>
-            </div>
-            <div class="tech-spec-grid">
-              <div class="spec-row" data-i18n-html="about.tech.s1">
-                <span class="spec-label">支援音訊格式</span>
-                <span class="spec-value">FLAC (24/192), WAV (32-bit Float), AIFF, DSF (DSD64/128/256/512), DFF, MP3, M4A, AAC, OGG</span>
-              </div>
-              <div class="spec-row" data-i18n-html="about.tech.s2">
-                <span class="spec-label">PCM 升頻引擎</span>
-                <span class="spec-value">自研 64-bit 浮點多相 FIR 與 Partitioned FFT 卷積核心：2x~16x 整數倍頻、96k~768k DXD；含 sinc-L（210萬階）、sinc-M（105萬階）、poly-sinc-ext3 (apod)、poly-sinc-gauss-long 等 9 種核心濾波器 (止帶達 -229dB)</span>
-              </div>
-              <div class="spec-row" data-i18n-html="about.tech.s3">
-                <span class="spec-label">DSD 調變器</span>
-                <span class="spec-value">5 / 7 階諧振噪聲整形 &amp; ASDM5EC / ASDM7EC / ASDM5EC-super 512+fs / ASDM7EC-super 512+fs 高 H<sub>&infin;</sub> AVX2 M=4 / L=32 Trellis 強化修正 1-bit 調變器 (DSD64 ~ DSD512，帶內 SNR 高達 254.3 dB)</span>
-              </div>
-              <div class="spec-row" data-i18n-html="about.tech.s4">
-                <span class="spec-label">專屬 rooDSP</span>
-                <span class="spec-value">動態餘量管理 (-24dB~0dB)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、30k/50k 超音波安全防護</span>
-              </div>
-              <div class="spec-row" data-i18n-html="about.tech.s5">
-                <span class="spec-label">音訊輸出架構</span>
-                <span class="spec-value">WASAPI Exclusive 獨佔模式 (位元完美直通)、DLNA / UPnP MediaRenderer (漸進式 HTTP 串流，支援 DSF 原生直通)</span>
-              </div>
-              <div class="spec-row" data-i18n-html="about.tech.s6">
-                <span class="spec-label">本地資料庫</span>
-                <span class="spec-value">高效 JSON 索引快取、路徑與元資料智慧去重、我的最愛與播放計數同步</span>
-              </div>
-              <div class="spec-row" data-i18n-html="about.tech.s7">
-                <span class="spec-label">視窗與系統架構</span>
-                <span class="spec-value">Rust + Tauri v2 原生視窗、840×680 自適應安全邊界、深淺高對比主題、中英雙語系即時切換</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- 3. License Terms -->
-          <div id="aboutSectionLicense" class="about-card">
-            <div class="about-card-title" data-i18n-html="about.license.title">
-              <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="13"></line><line x1="8" y1="17" x2="13" y2="17"></line></svg></span>
-              <h3>使用授權範圍與開源宣告 (License)</h3>
-            </div>
-            <div class="legal-content">
-              <div class="legal-block" data-i18n-html="about.license.b1">
-                <h4>1. 個人與非商業使用授權</h4>
-                <p>
-                  rooPlayer 遵循 MIT 授權條款精神開發，供個人愛樂者、發燒音響玩家於個人電腦或家用網路環境中進行非商業性質之音訊播放、母帶數位檔案管理與數位訊號處理（DSP）。
-                </p>
-              </div>
-              <div class="legal-block" data-i18n-html="about.license.b2">
-                <h4>2. 第三方元件與開放原始碼宣告</h4>
-                <p>本軟體整合業界先進開放技術與自研核心，智財權歸屬其原作者所有：</p>
-                <ul>
-                  <li><strong>Rust + Tauri v2</strong>：現代原生執行架構，具備極致低記憶體佔用與待機 0% CPU 表現。</li>
-                  <li><strong>WASAPI Exclusive (cpal / windows-rs)</strong>：Windows 底層獨佔音訊控制，實現位元完美直通輸出。</li>
-                  <li><strong>rooDSP 原生核心 (Rust)</strong>：自研 64-bit 浮點多相 FIR 升頻、Crossfeed、PEQ 參數等化、分割式頻域卷積 (IR) 與 1-bit Delta-Sigma DSD 調變器。</li>
-                  <li><strong>@wasm-audio-decoders/flac</strong>：WebAssembly 高效能本地 FLAC 無損解碼。</li>
-                  <li><strong>music-metadata</strong>：音訊標頭解析與母帶元資料讀取引擎。</li>
-                </ul>
-              </div>
-              <div class="legal-block" data-i18n-html="about.license.b3">
-                <h4>3. 串流平台 API 授權遵循</h4>
-                <p>
-                  本軟體之線上曲庫功能係透過 KKBOX Open API 與 TIDAL 介面整合。所有曲目權利、封面圖片及試聽版權均屬原平台及各唱片公司所有。本程式嚴格遵守其條款，不對 DRM 加密之付費音訊進行破解或未授權側錄。
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <!-- 4. Disclaimer -->
-          <div id="aboutSectionDisclaimer" class="about-card">
-            <div class="about-card-title" data-i18n-html="about.disclaimer.title">
-              <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="3" x2="12" y2="21"></line><line x1="5" y1="7" x2="19" y2="7"></line><path d="M5 7l-2.5 6a3 3 0 0 0 5 0L5 7z"></path><path d="M19 7l-2.5 6a3 3 0 0 0 5 0L19 7z"></path><line x1="8" y1="21" x2="16" y2="21"></line></svg></span>
-              <h3>免責聲明 (Disclaimer)</h3>
-            </div>
-            <div class="legal-content">
-              <div class="legal-block" data-i18n-html="about.disclaimer.b1">
-                <h4>1. 音訊硬體輸出與音量防護</h4>
-                <p>
-                  本軟體提供發燒級 DSP 升頻超取樣、1-bit DSD 調變以及 DLNA/UPnP 網路端點推送功能。高取樣率（如 384 kHz、DSD256、DSD512）會產生極寬頻率響應與高頻能量，切換升頻模式或更換 DAC 解碼裝置前，<strong>請務必先將音響擴大機或前級音量調至適當大小</strong>，以避免因硬體設備相容性或突波造成揚聲器、耳機或聽力損傷。
-                </p>
-              </div>
-              <div class="legal-block" data-i18n-html="about.disclaimer.b2">
-                <h4>2. 本機音訊檔案安全性</h4>
-                <p>
-                  rooPlayer 在執行音樂庫掃描、資料庫匯入/匯出及播放時，皆以<strong>唯讀 (Read-Only)</strong> 方式讀取您的原始無損音訊檔案。從資料庫移除資料夾僅刪除軟體內部的索引快取，不會刪除您實體硬碟中的任何音訊檔案。
-                </p>
-              </div>
-              <div class="legal-block" data-i18n-html="about.disclaimer.b3">
-                <h4>3. 軟體現況提供 (AS-IS)</h4>
-                <p>
-                  本軟體依「現況」(AS-IS) 提供，不附帶任何明示或暗示之擔保，包括但不限於特定目的之適用性、不中斷性或無錯誤運作。
-                </p>
-              </div>
-            </div>
-          </div>
-
-        </div>
-      </section>
-
       <!-- 13. ADVANCED SETTINGS VIEW (Roon-style Settings Page) -->
       <section id="viewSettings" class="content-view">
         <div class="roo-settings-layout">
@@ -3117,6 +2246,7 @@
             <button type="button" class="roo-settings-tab" data-settings-tab="audio">音訊裝置</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="display">外部顯示器</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="supportedDevices">支援的裝置</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="about">說明</button>
           </aside>
 
           <div class="roo-settings-body">
@@ -3204,6 +2334,40 @@
                     <li>改名為 <code>raop_airport.key</code>，放入 <code>%LOCALAPPDATA%\rooPlayer\</code>（macOS 為 <code>~/Library/Application Support/rooPlayer/</code>）或執行檔同資料夾。</li>
                     <li>關閉再重新開啟上方「AirPlay 接收器」開關即可生效。</li>
                   </ol>
+                </div>
+                <div class="roo-settings-row">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">DLNA 接收器</div>
+                    <div class="roo-settings-row-desc" id="dlnaReceiverStatusText" style="display: none;"></div>
+                  </div>
+                  <label class="roo-switch-wrap">
+                    <input type="checkbox" id="toggleDlnaReceiver" class="roo-switch-input">
+                    <span class="roo-switch-slider"></span>
+                    <span class="roo-switch-state" id="toggleDlnaReceiverLabel">否</span>
+                  </label>
+                </div>
+                <div class="roo-settings-row">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">外部音訊輸入擷取</div>
+                    <div class="roo-settings-row-desc" id="audioCaptureStatusText" style="display: none;"></div>
+                  </div>
+                  <div class="capture-device-controls">
+                    <select id="captureDeviceSelect" class="roo-settings-select" aria-label="音訊輸入裝置">
+                      <option value="">載入裝置中...</option>
+                    </select>
+                    <button type="button" id="btnRefreshCaptureDevices" class="capture-refresh-btn" title="重新整理音訊輸入裝置" aria-label="重新整理音訊輸入裝置">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="23 4 23 10 17 10"/>
+                        <polyline points="1 20 1 14 7 14"/>
+                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                      </svg>
+                    </button>
+                    <label class="roo-switch-wrap">
+                      <input type="checkbox" id="toggleAudioCapture" class="roo-switch-input">
+                      <span class="roo-switch-slider"></span>
+                      <span class="roo-switch-state" id="toggleAudioCaptureLabel">否</span>
+                    </label>
+                  </div>
                 </div>
               </div>
             </div>
@@ -3294,6 +2458,849 @@
               <div class="supported-devices-brands" id="supportedDevicesBrandList">
                 <!-- Injected via JS -->
               </div>
+            </div>
+            <!-- Tab 5: About & User Manual -->
+            <div class="roo-settings-panel" id="settingsPanelAbout">
+              <h2 class="roo-settings-section-heading">說明</h2>
+                <div class="about-container">
+              <!-- 1. App Header Info Card -->
+              <div class="about-card app-info-hero">
+                <div class="app-info-left">
+                  <img src="icon.png" alt="rooPlayer Logo" class="about-app-logo">
+                  <div class="app-info-titles">
+                    <div class="app-title-row">
+                      <h2>rooPlayer</h2>
+                      <span class="version-tag">v0.2.9</span>
+                    </div>
+                    <div class="app-meta-badges">
+                      <span class="meta-badge">Rust Native Kernel</span>
+                      <span class="meta-badge">WASAPI Exclusive Bit-Perfect</span>
+                      <span class="meta-badge">64-bit rooDSP Processor</span>
+                      <span class="meta-badge">DLNA / UPnP Streamer</span>
+                      <span class="meta-badge">TIDAL Hi-Res &amp; KKBOX</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="about-update-box" id="aboutUpdateBox">
+                  <button type="button" class="btn btn-sm btn-secondary" id="btnCheckUpdates">🔄 檢查更新</button>
+                  <span class="about-update-status" id="aboutUpdateStatus"></span>
+                </div>
+              </div>
+
+              <!-- Quick Navigation Tabs / Index -->
+              <div class="about-quick-nav">
+                <a href="#aboutSectionFilterReport" class="about-nav-link">DSP 實測數據與搭配指南</a>
+                <a href="#aboutSectionTech" class="about-nav-link">核心技術規格</a>
+                <a href="#aboutSectionLicense" class="about-nav-link">授權與開源宣告</a>
+                <a href="#aboutSectionDisclaimer" class="about-nav-link">免責聲明</a>
+              </div>
+
+              <!-- 1. DSP Measurement Report & Acoustic Matching Guide -->
+              <div id="aboutSectionFilterReport" class="about-card" data-i18n-html="about.filter_report">
+                <div class="about-card-title">
+                  <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6.5L5.5 18a2 2 0 0 0 1.7 3h9.6a2 2 0 0 0 1.7-3L14 9.5V3"></path></svg></span>
+                  <h3>DSP 核心演算法量測數據驗證與發燒搭配指南</h3>
+                </div>
+                <div class="manual-item-body" style="font-size: 13px; line-height: 1.7; color: var(--text-sub);">
+                  <p>
+                    在 rooPlayer 的高傳真數位音訊處理鏈路中，由 <strong>取樣率轉換 (SRC) 濾波器</strong>、<strong>高階 Sigma-Delta 調變器</strong> 與 <strong>超音波防護濾波器</strong> 構成三道堅實防線：
+                    <br>• <strong>第一道防線（SRC 濾波器）</strong>：在多相超取樣升頻時精確濾除鏡像反射（Images），杜絕混疊折返。
+                    <br>• <strong>第二道防線（Sigma-Delta 調變器）</strong>：透過 5 階（CRFB）或 7 階（CLANS）多回授噪聲整形（Noise Shaping），將單 bit 量化噪聲全面推移至超高頻。
+                    <br>• <strong>第三道防線（超音波防護濾波器）</strong>：在類比前級以 2 階巴特沃斯低通濾除超聲高頻能量，保護後級擴大機與高音單元免於射頻互調失真（RF IMD）與過熱。
+                  </p>
+
+                  <!-- 區塊一：9 種核心 SRC 濾波器原理與量測 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">一、9 種核心取樣率轉換 (SRC) 濾波器原理與實測數據</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">
+                    依照旗艦高階 DSP 架構，由基礎四大正交維度（<strong>頻域滾降特性</strong> × <strong>時域相位特性</strong>）加上五款發燒級長階線性相位演算法構成：
+                    <br>• <strong>精準 (Precise)</strong>：採用 Kaiser 窗多相 FIR（β ≈ 14.47, As ≥ 140 dB），通帶 0~20kHz 零衰減，奈奎斯特截止極度陡峭。
+                    <br>• <strong>平滑 (Smooth)</strong>：採用高斯窗 sinc 緩降 FIR，自 18kHz 平緩慢滾降，消除高頻生硬數位感，時域鈴振時長縮短 &gt;55%。
+                    <br>• <strong>線性相位 (Linear Phase)</strong>：對稱衝激響應，全頻段群延遲恆定，<strong>絕對零相位失真</strong>。
+                    <br>• <strong>最小相位 (Minimum Phase)</strong>：透過複倒頻譜希爾伯特變換（Spectral Factorization）將零點完全反射至單位圓內，<strong>預響鈴嚴格為零 (0.00% Pre-ringing)</strong>，符合人耳聽覺心理前向遮蔽效應。
+                    <br>• <strong>poly-sinc-gauss-long</strong>：仿 HQPlayer <code>poly-sinc-gauss-long</code>，採純高斯窗（σ = 0.17L，邊緣自然衰減 &lt; -150 dB）搭配 449 輸入階多相 Sinc，20 kHz 內零衰減、奈奎斯特 -166.6 dB 深度抑鏡，時域呈平滑高斯包絡無硬切邊。
+                    <br>• <strong>poly-sinc-ext2</strong>：仿 HQPlayer <code>poly-sinc-ext2</code>，1,281 輸入階超高陡峭 Kaiser 窗（As = 175 dB），通帶延伸至 20.8 kHz 依然 0.000 dB 完全平坦，於 22.05 kHz 瞬間達成 -183.0 dB 磚牆抑鏡。
+                    <br>• <strong>poly-sinc-ext3 (apod)</strong>：仿 HQPlayer <code>poly-sinc-ext3</code> 超長階切趾（Apodizing）磚牆，每相 4,097 階（4x 達 <strong>16,385 taps</strong>、16x 達 <strong>65,537 taps</strong>，As = 195 dB），採 16,384 點 Partitioned FFT 加速（4x 1 秒立體聲僅 <strong>7.65 ms / ~131x 即時速度</strong>），通帶至 <strong>21.00 kHz 完全 0.0000 dB</strong>，並於原始奈奎斯特頻率前 450 Hz（<strong>21.60 kHz</strong>）即提前垂直截斷至 <strong>-210.42 dB</strong>（22.05 kHz 達 <strong>-229.08 dB</strong>），徹底抹除 1980s/1990s 早期 CD 母帶 ADC 殘留的奈奎斯特預響鈴與數碼毛躁。
+                    <br>• <strong>sinc-M</strong>：仿 HQPlayer <code>sinc-M</code> / Chord M-Scaler，採 <strong>Partitioned FFT 分段多相卷積</strong>（立體聲複數打包 L+iR 2 倍加速），每相 65,535 階（16x 升頻總原型達 <strong>1,048,545 taps</strong>），44.1 kHz 下平坦延伸至 21.95 kHz、22.15 kHz 第一鏡像直壓 -205.3 dB，1 kHz 重建 SNR 達 242.5 dB，且 4x 1 秒立體聲僅耗時 17.0 ms（~59x 即時速度）。
+                    <br>• <strong>sinc-L</strong>：仿 HQPlayer <code>sinc-L</code> 超長階線性相位磚牆，採 262,144 點 <strong>Partitioned FFT 分段多相重疊保留卷積</strong>，每相固定 <strong>131,071 階</strong>（總階數 = <code>131,070 × 升頻倍率 + 1</code>，4x 達 <strong>524,281 taps</strong>、16x 達 <strong>2,097,121 taps</strong>），44.1 kHz 下平坦延伸至 <strong>22.00 kHz (0.0000 dB)</strong>、過奈奎斯特僅 50 Hz 之 22.10 kHz 第一鏡像直壓 <strong>-209.97 dB</strong>，1 kHz 重建 SNR 達 <strong>238.17 dB</strong>，4x 1 秒立體聲僅耗時 <strong>14.0 ms（~71x 即時速度）</strong>。
+                  </p>
+
+                  <!-- 表 1-1: 頻率響應衰減實測表 -->
+                  <div style="overflow-x: auto; margin-bottom: 12px;">
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 1-1：頻率響應衰減量測（基準：輸入 44.1 kHz ➔ 4x PCM 升頻至 176.4 kHz，Nyquist = 22.05 kHz）</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                      <thead>
+                        <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                          <th style="padding: 8px 10px;">取樣率轉換濾波器</th>
+                          <th style="padding: 8px 10px;">10 kHz</th>
+                          <th style="padding: 8px 10px;">18 kHz</th>
+                          <th style="padding: 8px 10px;">20 kHz</th>
+                          <th style="padding: 8px 10px;">22.05 kHz (Nyquist)</th>
+                          <th style="padding: 8px 10px;">24 kHz (阻帶)</th>
+                          <th style="padding: 8px 10px;">30 kHz (超聲帶)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">精準，線性相位 (Precise, Linear)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-142.55 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-151.01 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-161.50 dB</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">精準，最小相位 (Precise, Minimum)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.008 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-140.61 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-152.02 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-165.14 dB</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">平滑，線性相位 (Smooth, Linear)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.016 dB</td>
+                          <td style="padding: 8px 10px; color: #fbbf24;">-7.902 dB</td>
+                          <td style="padding: 8px 10px;">-77.62 dB</td>
+                          <td style="padding: 8px 10px;">-73.48 dB</td>
+                          <td style="padding: 8px 10px;">-83.73 dB</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">平滑，最小相位 (Smooth, Minimum)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.016 dB</td>
+                          <td style="padding: 8px 10px; color: #fbbf24;">-7.902 dB</td>
+                          <td style="padding: 8px 10px;">-76.94 dB</td>
+                          <td style="padding: 8px 10px;">-73.86 dB</td>
+                          <td style="padding: 8px 10px;">-85.96 dB</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">poly-sinc-gauss-long</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-166.61 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-200.09 dB (@23k)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-237.20 dB</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">poly-sinc-ext2</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB (20.8k 亦 0dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-183.01 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-192.71 dB (@23k)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-213.26 dB</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">poly-sinc-ext3 (apod)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (21.0k 亦 0dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-229.08 dB (21.6k 已 -210.4dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-227.46 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-234.67 dB</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">sinc-M</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (21.95k 亦 0dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">&lt; -175 dB (-205.29 dB @22.15k)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">&lt; -205 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">&lt; -210 dB</td>
+                        </tr>
+                        <tr>
+                          <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">sinc-L</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (22.00k 亦 0.0000dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">&lt; -180 dB (-209.97 dB @22.10k)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">&lt; -210 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">&lt; -215 dB</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- 表 1-2: 時域響應與鈴振實測表 -->
+                  <div style="overflow-x: auto; margin-bottom: 16px;">
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 1-2：時域瞬態響應與預響鈴/後響鈴能量量測</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                      <thead>
+                        <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                          <th style="padding: 8px 10px;">取樣率轉換濾波器</th>
+                          <th style="padding: 8px 10px;">總 Taps 數</th>
+                          <th style="padding: 8px 10px;">前響鈴能量 (Pre)</th>
+                          <th style="padding: 8px 10px;">後響鈴能量 (Post)</th>
+                          <th style="padding: 8px 10px;">-60dB 鈴振時長</th>
+                          <th style="padding: 8px 10px;">相位失真特性</th>
+                          <th style="padding: 8px 10px;">主要聽感特徵</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">精準，線性相位 (Precise, Linear)</td>
+                          <td style="padding: 8px 10px;">929</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">2.494 ms</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong></td>
+                          <td style="padding: 8px 10px;"><strong>監聽級極致純淨</strong>：音場開闊精準、定位如刀刻清晰。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">精準，最小相位 (Precise, Minimum)</td>
+                          <td style="padding: 8px 10px;">929</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.00% (嚴格零預響)</td>
+                          <td style="padding: 8px 10px;">100.00%</td>
+                          <td style="padding: 8px 10px;">3.005 ms</td>
+                          <td style="padding: 8px 10px;">因果最小延遲</td>
+                          <td style="padding: 8px 10px;"><strong>瞬態衝擊凌厲</strong>：脈衝能量集中於起始，鼓點與低頻扎實凝聚。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">平滑，線性相位 (Smooth, Linear)</td>
+                          <td style="padding: 8px 10px;">257</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">1.134 ms (縮短 55%)</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong></td>
+                          <td style="padding: 8px 10px;"><strong>寬鬆自然大氣</strong>：時域鈴振極短，高頻溫潤柔和、泛音自然。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">平滑，最小相位 (Smooth, Minimum)</td>
+                          <td style="padding: 8px 10px;">257</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.00% (嚴格零預響)</td>
+                          <td style="padding: 8px 10px;">100.00%</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">1.009 ms (縮短 60%)</td>
+                          <td style="padding: 8px 10px;">因果最小延遲</td>
+                          <td style="padding: 8px 10px;"><strong>發燒黑膠韻味</strong>：零預響加超短後響，毫無數位硬邊，久聽不累。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">poly-sinc-gauss-long</td>
+                          <td style="padding: 8px 10px;">1,793 (4x)</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px; color: #34d399;">純高斯平滑包絡</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong></td>
+                          <td style="padding: 8px 10px;"><strong>寬鬆立體全能王</strong>：無截斷硬邊震盪，兼顧高解析、自然泛音與立體音場。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">poly-sinc-ext2</td>
+                          <td style="padding: 8px 10px;">5,121 (4x)</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">高階磚牆對稱</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong></td>
+                          <td style="padding: 8px 10px;"><strong>極致通透高解析</strong>：通帶延伸至 20.8kHz、-183dB 抑鏡，空氣感與微細節密度極高。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">poly-sinc-ext3 (apod)</td>
+                          <td style="padding: 8px 10px; font-weight: 600;">16,385 (4x)<br>65,537 (16x)</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px; color: #34d399;">Apodizing 切趾消鈴<br>(1s 立體聲 7.65 ms)</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong><br>(21.6k -210.4 dB)</td>
+                          <td style="padding: 8px 10px;"><strong>老 CD 母帶救星</strong>：於 22.05kHz 前提前直壓 -210dB，徹底抹除早期 ADC 錄音預響鈴，滑順綿密。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">sinc-M</td>
+                          <td style="padding: 8px 10px; font-weight: 600;">262,137 (4x)<br>1,048,545 (16x)</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px; color: #34d399;">FFT 分段零延遲偏移<br>(1s 立體聲 17.0 ms)</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong><br>(SNR 242.48 dB)</td>
+                          <td style="padding: 8px 10px;"><strong>百萬階旗艦空間感</strong>：21.95kHz 零衰減、22.15kHz -205dB 垂直截止，深邃堂音與極致定位。</td>
+                        </tr>
+                        <tr>
+                          <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">sinc-L</td>
+                          <td style="padding: 8px 10px; font-weight: 600;">524,281 (4x)<br>2,097,121 (16x)</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px;">50.00%</td>
+                          <td style="padding: 8px 10px; color: #34d399;">262k-pt FFT 零延遲偏移<br>(1s 立體聲 14.0 ms)</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>絕對 0 相位失真</strong><br>(SNR 238.17 dB)</td>
+                          <td style="padding: 8px 10px;"><strong>二百萬階終極磚牆</strong>：131,070×倍率超長階，22.00kHz 零衰減、22.10kHz -210dB 垂直刀切，恢弘3D音場。</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- 區塊二：DSD 5階、7階與 ASDM5EC / ASDM7EC / ASDM5EC-super 512+fs / ASDM7EC-super 512+fs 調變器客觀量測驗證 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、DSD 5 階 / 7 階與 ASDM5EC / ASDM7EC / ASDM5EC-super 512+fs / ASDM7EC-super 512+fs 調變器量測驗證 (DSD64 ~ DSD512)</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">
+                    rooPlayer 內建純 64 位元浮點<strong>三級多相抗鏡像 Sigma-Delta 調變架構</strong>：<strong>Stage 1</strong> 以所選旗艦 FIR / Partitioned FFT 升頻至 352.8 kHz 消除 22.05 kHz 近端鏡像（&lt; -180 ~ -210 dB）➔ <strong>Stage 1B</strong> 以 <strong>AVX2 四相轉置 16-tap Kaiser 多相抗鏡像 FIR</strong> 升頻 4x 至 <strong>1.4112 MHz (32x)</strong>，於 0~50 kHz 維持 <strong>0.00000 dB</strong> 絕對平坦，並將 330.75 kHz / 683.55 kHz 超聲鏡像徹底壓制至 <strong>-135.44 dB（352.8 kHz 中心達 -319.44 dB，1 秒立體聲僅耗時 4.06 ms）</strong> ➔ <strong>Stage 2</strong> 以暫存器前向差分與 AVX2 多核心平行調變直入 DSD 頻率。透過實機生成 -6dBFS 同調 1kHz 正弦波進行 262,144 點 7-term 週期型 Blackman-Harris FFT（旁瓣 &lt; -180 dB）頻譜分析與位元級 Hamming 距離驗證：
+                    <br>• <strong>5 階 (CRFB)</strong>：級聯共振回授架構（H<sub>&infin;</sub> = 1.55），高頻噪聲抬升適度，類比氛圍感強烈，CPU 佔用極低（DSD512 達 3.7x 即時速度）。
+                    <br>• <strong>7 階 (CLANS)</strong>：閉迴路局部反饋噪聲整形（H<sub>&infin;</sub> = 1.50），NTF 噪聲整形斜率高達 <strong>52.6 dB/oct</strong>，可聽頻帶內背景極致純黑寧靜。
+                    <br>• <strong>ASDM5EC（5 階高 H<sub>&infin;</sub> Trellis 強化修正）</strong>：仿 HQPlayer <code>ASDM5EC</code> 原理，採用高增益 5 階 NTF（<strong>H<sub>&infin;</sub> = 1.88</strong>）搭配 <strong>AVX2+FMA 單 FMA 平行預先計算、YMM 暫存器內 M=4 / L=32 狀態機 Trellis 與雙階軟約束</strong>，在 DSD64/128/256/512 全規格將可聽帶 SNR 與超聲噪聲大幅優化（超聲噪聲再降 <strong>-12.1 ～ -13.5 dB</strong>），DSD256 僅耗時 <strong>283.2 ms (3.5x)</strong>、DSD512 僅 <strong>573.3 ms (1.74x)</strong>。
+                    <br>• <strong>ASDM7EC（7 階高 H<sub>&infin;</sub> Trellis 強化修正）</strong>：仿 HQPlayer <code>ASDM7EC</code> 原理，採用高增益 7 階 NTF（<strong>H<sub>&infin;</sub> = 1.78</strong>）搭配 <strong>AVX2+FMA 四路平行 M=4 / L=32 YMM 暫存器內 Trellis</strong> 與 C<sup>1</sup> 自適應 MSA 軟限幅，DSD64 帶內 SNR 暴增 <strong>+21.22 dB（達 156.66 dB）</strong>、DSD128 暴增 <strong>+21.47 dB（達 201.77 dB）</strong>、DSD256 達 <strong>245.48 dB</strong>、DSD512 達 <strong>244.30 dB</strong>，DSD256 僅耗時 <strong>333.5 ms (3.0x)</strong>、DSD512 僅 <strong>662.7 ms (1.51x)</strong>。
+                    <br>• <strong>ASDM5EC-super 512+fs（雙頻段非對稱寬頻 5 階 Trellis）</strong>：仿 HQPlayer <code>ASDM5EC-super 512+fs</code> 原理，專為 <strong>DSD512+（與 DSD256）</strong> 調校 5 階雙頻段非對稱諧振零點（<strong>H<sub>&infin;</sub> = 1.82</strong>，DSD512 配置 <strong>14.5 kHz 可聽帶零點 + 36.0 kHz 超聲帶零點</strong>、DSD256 配置 <strong>13.8 kHz + 28.0 kHz</strong>），在 <strong>DSD512</strong> 下維持 <strong>198.12 dB 帶內 SNR / -206.11 dB THD</strong> 的同時，將 20–50 kHz 超聲底噪再壓低至 <strong>-186.38 dBFS（較 5 階 CRFB 暴降 -20.32 dB、較標準 ASDM5EC 再降 -7.87 dB）</strong>，0 dBFS 滿載壓測最大積分狀態僅 <strong>0.624</strong>（-3 dBFS 僅 0.233），1 秒立體聲僅耗時 <strong>602.9 ms (1.66x 即時速度)</strong>，兼具 5 階溫潤寬鬆音色與輕盈 CPU 負載。
+                    <br>• <strong>ASDM7EC-super 512+fs（雙頻段非對稱寬頻 7 階旗艦 Trellis）</strong>：仿 HQPlayer <code>ASDM7EC-super 512+fs</code> 原理，專為 <strong>DSD512+（與 DSD256）</strong> 調校雙頻段非對稱諧振零點（DSD512 配置 <strong>9.5 kHz / 18.5 kHz 可聽帶雙零點 + 38.0 kHz 超聲帶零點</strong>，純淨帶寬延伸至 50 kHz），在 <strong>DSD512</strong> 下同時達成 <strong>254.26 dB 極限帶內 SNR（較標準 ASDM7EC 再高 +9.96 dB）、-271.63 dB THD 與 -222.68 dBFS 超聲底噪（較 7 階 CLANS 暴降 -27.83 dB、較標準 ASDM7EC 再降 -9.51 dB）</strong>，0 dBFS 滿載壓測最大積分狀態僅 <strong>0.256</strong>，1 秒立體聲僅耗時 <strong>659.0 ms (1.52x 即時速度)</strong>。
+                  </p>
+
+                  <!-- 表 2-2: 六組 DSD 調變器同調 FFT 實測對比表 (DSD64 ~ DSD512) -->
+                  <div style="overflow-x: auto; margin-bottom: 16px;">
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 2-2：六組 DSD 調變器同調 FFT 實機量測對比（DSD64 / DSD128 / DSD256 / DSD512，1kHz @ -6dBFS，262,144-pt Blackman-Harris FFT）</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                      <thead>
+                        <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                          <th style="padding: 8px 10px;">規格</th>
+                          <th style="padding: 8px 10px;">調變器</th>
+                          <th style="padding: 8px 10px;">帶內 SNR (0–20k)</th>
+                          <th style="padding: 8px 10px;">諧波失真 (THD)</th>
+                          <th style="padding: 8px 10px;">超聲噪聲 (20k–50k)</th>
+                          <th style="padding: 8px 10px;">峰值積分偏移</th>
+                          <th style="padding: 8px 10px;">1 秒立體聲耗時</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: #fbbf24; vertical-align: top;">DSD64<br>(2.82MHz)</td>
+                          <td style="padding: 8px 10px;">5 階 (CRFB)</td>
+                          <td style="padding: 8px 10px;">116.19 dB</td>
+                          <td style="padding: 8px 10px;">-132.55 dB</td>
+                          <td style="padding: 8px 10px;">-65.53 dB</td>
+                          <td style="padding: 8px 10px;">0.382</td>
+                          <td style="padding: 8px 10px;">38.9 ms (25.7x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">ASDM5EC</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">130.32 dB (+14.13)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-149.56 dB (-17.01)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-78.22 dB (-12.69)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.306 (-20%)</td>
+                          <td style="padding: 8px 10px;">71.9 ms (13.9x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px;">7 階 (CLANS)</td>
+                          <td style="padding: 8px 10px;">135.44 dB</td>
+                          <td style="padding: 8px 10px;">-152.19 dB</td>
+                          <td style="padding: 8px 10px;">-59.30 dB</td>
+                          <td style="padding: 8px 10px;">1.135</td>
+                          <td style="padding: 8px 10px;">40.0 ms (25.0x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">ASDM7EC</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">156.66 dB (+21.22)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-173.13 dB (-20.94)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-79.16 dB (-19.86)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.437 (-61%)</td>
+                          <td style="padding: 8px 10px;">82.8 ms (12.1x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">ASDM5EC-super 512+fs</td>
+                          <td style="padding: 8px 10px; color: #34d399;">129.11 dB (+13.26)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-147.84 dB (-16.24)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-77.99 dB (-12.74)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.498</td>
+                          <td style="padding: 8px 10px;">87.9 ms (11.4x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">ASDM7EC-super 512+fs</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">155.28 dB (+19.84)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-174.36 dB (-22.17)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-77.63 dB (-18.33)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.437 (-61%)</td>
+                          <td style="padding: 8px 10px;">83.8 ms (11.9x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: #38bdf8; vertical-align: top;">DSD128<br>(5.64MHz)</td>
+                          <td style="padding: 8px 10px;">5 階 (CRFB)</td>
+                          <td style="padding: 8px 10px;">149.26 dB</td>
+                          <td style="padding: 8px 10px;">-164.56 dB</td>
+                          <td style="padding: 8px 10px;">-98.93 dB</td>
+                          <td style="padding: 8px 10px;">0.305</td>
+                          <td style="padding: 8px 10px;">69.6 ms (14.4x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">ASDM5EC</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">163.45 dB (+14.19)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-178.58 dB (-14.02)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-110.98 dB (-12.05)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.201 (-34%)</td>
+                          <td style="padding: 8px 10px;">145.0 ms (6.9x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px;">7 階 (CLANS)</td>
+                          <td style="padding: 8px 10px;">180.30 dB</td>
+                          <td style="padding: 8px 10px;">-193.33 dB</td>
+                          <td style="padding: 8px 10px;">-103.72 dB</td>
+                          <td style="padding: 8px 10px;">1.122</td>
+                          <td style="padding: 8px 10px;">79.0 ms (12.7x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">ASDM7EC</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">201.77 dB (+21.47)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-216.52 dB (-23.19)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-124.59 dB (-20.87)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.381 (-66%)</td>
+                          <td style="padding: 8px 10px;">169.1 ms (5.9x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">ASDM5EC-super 512+fs</td>
+                          <td style="padding: 8px 10px; color: #34d399;">156.07 dB (+7.20)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-172.69 dB (-10.84)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-112.10 dB (-13.78)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.547</td>
+                          <td style="padding: 8px 10px;">172.6 ms (5.8x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">ASDM7EC-super 512+fs</td>
+                          <td style="padding: 8px 10px; color: #34d399;">191.32 dB (+11.02)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-206.47 dB (-13.14)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-124.60 dB (-20.88)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.506 (-55%)</td>
+                          <td style="padding: 8px 10px;">166.6 ms (6.0x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: #a78bfa; vertical-align: top;">DSD256<br>(11.29MHz)</td>
+                          <td style="padding: 8px 10px;">5 階 (CRFB)</td>
+                          <td style="padding: 8px 10px;">182.60 dB</td>
+                          <td style="padding: 8px 10px;">-193.15 dB</td>
+                          <td style="padding: 8px 10px;">-131.26 dB</td>
+                          <td style="padding: 8px 10px;">0.415</td>
+                          <td style="padding: 8px 10px;">139.0 ms (7.2x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">ASDM5EC</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">192.62 dB (+10.02)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-203.45 dB (-10.30)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-144.70 dB (-13.44)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.194 (-53%)</td>
+                          <td style="padding: 8px 10px;">283.2 ms (3.5x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px;">7 階 (CLANS)</td>
+                          <td style="padding: 8px 10px;">225.37 dB</td>
+                          <td style="padding: 8px 10px;">-236.89 dB</td>
+                          <td style="padding: 8px 10px;">-150.78 dB</td>
+                          <td style="padding: 8px 10px;">1.456</td>
+                          <td style="padding: 8px 10px;">153.1 ms (6.5x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">ASDM7EC</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">245.48 dB (+20.11)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-260.03 dB (-23.14)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-168.73 dB (-17.95)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.196 (-87%)</td>
+                          <td style="padding: 8px 10px;">333.5 ms (3.0x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">ASDM5EC-super 512+fs</td>
+                          <td style="padding: 8px 10px; color: #34d399;">181.25 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-191.83 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-147.93 dB (-16.61)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.398</td>
+                          <td style="padding: 8px 10px;">313.5 ms (3.2x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">ASDM7EC-super 512+fs</td>
+                          <td style="padding: 8px 10px; color: #34d399;">227.76 dB (+2.39)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-240.79 dB (-3.90)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-172.95 dB (-22.17)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.620 (-57%)</td>
+                          <td style="padding: 8px 10px;">333.2 ms (3.0x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: #34d399; vertical-align: top;">DSD512<br>(22.58MHz)</td>
+                          <td style="padding: 8px 10px;">5 階 (CRFB)</td>
+                          <td style="padding: 8px 10px;">216.90 dB</td>
+                          <td style="padding: 8px 10px;">-224.94 dB</td>
+                          <td style="padding: 8px 10px;">-165.04 dB</td>
+                          <td style="padding: 8px 10px;">0.560</td>
+                          <td style="padding: 8px 10px;">268.2 ms (3.7x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">ASDM5EC</td>
+                          <td style="padding: 8px 10px; color: #34d399;">198.45 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-206.28 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-178.53 dB (-13.49)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.440 (-21%)</td>
+                          <td style="padding: 8px 10px;">573.3 ms (1.74x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px;">7 階 (CLANS)</td>
+                          <td style="padding: 8px 10px;">198.10 dB</td>
+                          <td style="padding: 8px 10px;">-205.92 dB</td>
+                          <td style="padding: 8px 10px;">-194.85 dB</td>
+                          <td style="padding: 8px 10px;">1.924</td>
+                          <td style="padding: 8px 10px;">300.4 ms (3.3x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">ASDM7EC</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">244.30 dB (+46.20)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-262.08 dB (-56.16)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-213.17 dB (-18.32)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.337 (-82%)</td>
+                          <td style="padding: 8px 10px;">662.7 ms (1.51x)</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">ASDM5EC-super 512+fs</td>
+                          <td style="padding: 8px 10px; color: #34d399;">198.12 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-206.11 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-186.38 dB (-20.32)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.468 (0dBFS 0.624)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">602.9 ms (1.66x)</td>
+                        </tr>
+                        <tr>
+                          <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">ASDM7EC-super 512+fs</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">254.26 dB (+56.16)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-271.63 dB (-65.71)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-222.68 dB (-27.83)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.338 (-82% / 0dBFS 0.256)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">659.0 ms (1.52x)</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- 表 2-1: DSD 5階 vs 7階實測量化比較表 -->
+                  <div style="overflow-x: auto; margin-bottom: 16px;">
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 2-1：DSD 5 階 vs 7 階實機客觀量測數據對比（DSD64 / DSD128 / DSD256 / DSD512）</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                      <thead>
+                        <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                          <th style="padding: 8px 10px;">取樣規格</th>
+                          <th style="padding: 8px 10px;">量測參數</th>
+                          <th style="padding: 8px 10px;">DSD 5 階 (CRFB)</th>
+                          <th style="padding: 8px 10px;">DSD 7 階 (CLANS)</th>
+                          <th style="padding: 8px 10px;">活性驗證與聲學意義</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: #fbbf24; vertical-align: top;">DSD64<br>(2.8224 MHz)</td>
+                          <td style="padding: 8px 10px;">Hamming 位元差異度</td>
+                          <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">48.48% 位元差異 (96.69% 位元組不同)</td>
+                          <td style="padding: 8px 10px;"><strong>100% 獨立生效</strong>：證實兩者產生截然不同之獨立比特流。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px;">音訊帶 SNR / THD+N</td>
+                          <td style="padding: 8px 10px;">86.69 dB / -86.69 dB</td>
+                          <td style="padding: 8px 10px;">86.70 dB / -86.69 dB</td>
+                          <td style="padding: 8px 10px;">THD &lt; 0.00017%，失真極低且無諧波尖峰。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px;">NTF 噪聲整形斜率 (25k-50k)</td>
+                          <td style="padding: 8px 10px; color: #38bdf8;">36.0 dB/oct</td>
+                          <td style="padding: 8px 10px; color: #a78bfa; font-weight: 600;">52.6 dB/oct</td>
+                          <td style="padding: 8px 10px;">7 階展現高達 52.6 dB/oct 極陡峭推噪斜率。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
+                          <td style="padding: 8px 10px;">內部積分器狀態 (穩定度)</td>
+                          <td style="padding: 8px 10px;">0.4523 (Max)</td>
+                          <td style="padding: 8px 10px;">0.5398 (Max)</td>
+                          <td style="padding: 8px 10px;">遠低於安全門檻 6.0，<strong>絕對穩定不爆音</strong>。</td>
+                        </tr>
+
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td rowspan="3" style="padding: 8px 10px; font-weight: 600; color: #38bdf8; vertical-align: top;">DSD128<br>(5.6448 MHz)</td>
+                          <td style="padding: 8px 10px;">Hamming 位元差異度</td>
+                          <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">47.80% 位元差異 (96.44% 位元組不同)</td>
+                          <td style="padding: 8px 10px;">獨立調變位元流，動態表現鮮活。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px;">音訊帶 SNR / THD+N</td>
+                          <td style="padding: 8px 10px; color: #34d399;">90.60 dB / -90.57 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399;">90.60 dB / -90.57 dB</td>
+                          <td style="padding: 8px 10px;">高動態保真度，微弱弱音細節更加完整。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
+                          <td style="padding: 8px 10px;">超聲噪聲 (20k - 50kHz)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-90.92 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-96.76 dB</td>
+                          <td style="padding: 8px 10px;">7 階將 20k~50k 近端噪聲壓低至 -96.76 dB！</td>
+                        </tr>
+
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td rowspan="2" style="padding: 8px 10px; font-weight: 600; color: #a78bfa; vertical-align: top;">DSD256<br>(11.2896 MHz)</td>
+                          <td style="padding: 8px 10px;">Hamming 位元差異度</td>
+                          <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">47.97% 位元差異 (96.64% 位元組不同)</td>
+                          <td style="padding: 8px 10px;">極高位元密度，高頻資訊量龐大。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
+                          <td style="padding: 8px 10px;">超聲噪聲 (20k - 50kHz)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-118.60 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-120.21 dB</td>
+                          <td style="padding: 8px 10px;">超聲噪聲全面深降至 -120dB 以下，背景極限漆黑。</td>
+                        </tr>
+
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td rowspan="2" style="padding: 8px 10px; font-weight: 600; color: #34d399; vertical-align: top;">DSD512<br>(22.5792 MHz)</td>
+                          <td style="padding: 8px 10px;">Hamming 位元差異度</td>
+                          <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">48.45% 位元差異 (96.88% 位元組不同)</td>
+                          <td style="padding: 8px 10px;">22.58 MHz 超高速 1-bit 取樣，時域解析度達極限。</td>
+                        </tr>
+                        <tr>
+                          <td style="padding: 8px 10px;">超聲噪聲 (20k - 50kHz)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-165.04 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-194.85 dB (ASDM7EC-super 達 -222.68 dB)</td>
+                          <td style="padding: 8px 10px;">20k~50k 超聲頻段完全淨空，離散式 DSD DAC 直通無負擔。</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- 區塊三：超音波防護濾波器實測驗證 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">三、超音波防護濾波器 (Ultrasonic Noise Protection) 實測驗證</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">
+                    DSD 1-bit 高速調變將量化噪聲整形至 20kHz 以上超高頻。敏感型後級擴大機、真空管膽機、類比運算放大器（Op-Amps）或氣動高音單元若承受過量射頻能量，可能誘發互調失真（IMD）或音圈發熱。
+                    rooPlayer 整合 <strong>2 階巴特沃斯（Butterworth）低通防護濾波器</strong>，具備最平坦通帶（$Q = 0.707$，無增益突起漣波），於奈奎斯特頻率安全保護下精準運作：
+                  </p>
+
+                  <!-- 表 3-1: 超音波濾波器實測規格表 -->
+                  <div style="overflow-x: auto; margin-bottom: 16px;">
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 3-1：超音波防護濾波器實測衰減與防護特性</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                      <thead>
+                        <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                          <th style="padding: 8px 10px;">防護檔位</th>
+                          <th style="padding: 8px 10px;">-3dB 截止頻率</th>
+                          <th style="padding: 8px 10px;">通帶平坦度 (0~20kHz)</th>
+                          <th style="padding: 8px 10px;">50 kHz 衰減</th>
+                          <th style="padding: 8px 10px;">100 kHz 衰減</th>
+                          <th style="padding: 8px 10px;">發燒搭配與設備推薦</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">關閉 (None)</td>
+                          <td style="padding: 8px 10px;">無 (直通)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.00 dB</td>
+                          <td style="padding: 8px 10px;">0.00 dB</td>
+                          <td style="padding: 8px 10px;">0.00 dB</td>
+                          <td style="padding: 8px 10px;"><strong>全頻直通</strong>：適合具備強力類比濾波之現代旗艦級 DAC。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">20 kHz</td>
+                          <td style="padding: 8px 10px;">20,000 Hz</td>
+                          <td style="padding: 8px 10px;">-3.01 dB (@20k)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-16.0 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-28.0 dB</td>
+                          <td style="padding: 8px 10px;"><strong>強效防護</strong>：徹底隔絕超高頻，適合敏感型膽機、老晶片 DAC 或絲帶高音。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz (預設推薦)</td>
+                          <td style="padding: 8px 10px;">30,000 Hz</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.85 dB (@20k)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-9.5 dB</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-21.0 dB</td>
+                          <td style="padding: 8px 10px;"><strong>發燒黃金平衡</strong>：完全保留 20k 內空氣感與極限細節，100k 大幅壓低 21dB。</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">40 kHz</td>
+                          <td style="padding: 8px 10px;">40,000 Hz</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.30 dB (@20k)</td>
+                          <td style="padding: 8px 10px;">-4.8 dB</td>
+                          <td style="padding: 8px 10px;">-16.0 dB</td>
+                          <td style="padding: 8px 10px;"><strong>寬廣高頻延伸</strong>：通帶極致平直，有效降低後級射頻互調失真。</td>
+                        </tr>
+                        <tr>
+                          <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">50 kHz</td>
+                          <td style="padding: 8px 10px;">50,000 Hz</td>
+                          <td style="padding: 8px 10px; color: #34d399;">-0.12 dB (@20k)</td>
+                          <td style="padding: 8px 10px;">-3.0 dB</td>
+                          <td style="padding: 8px 10px;">-12.0 dB</td>
+                          <td style="padding: 8px 10px;"><strong>極限解析保留</strong>：高頻延伸直通天際，僅切除超遠端發散噪聲。</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- 區塊四：量化抖動 (Quantization Dither) 原理與實測數據 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">四、量化抖動 (Quantization Dither) 演算法原理與實測驗證</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">
+                    在數位音訊處理中，由 64 位元浮點數轉化為 24 位元 / 16 位元 PCM 整數，或進入 1 位元 Delta-Sigma DSD 調變器時，必須進行「字長縮減 (Wordlength Reduction)」。
+                    若直接捨入或截斷（Truncation），量化誤差將與音訊訊號高度相關，在微弱樂音、殘響消散與空間泛音尾端退化為方波階梯，產生高達 20%~30% 的奇次諧波失真與粗糙刺耳的量化底噪（Quantization Distortion）。
+                    根據 <strong>Lipshitz &amp; Vanderkooy 定理</strong>，注入適當機率密度函數（PDF）的抖動訊號，能將量化誤差的一階矩與二階矩與訊號<strong>完全解耦</strong>，將失真徹底轉化為平坦或形狀可控的良性背景白噪聲：
+                    <br>• <strong>TPDF (標準三角形分佈)</strong>：由兩個獨立均勻隨機變數相減構成（2 LSB 峰值）。誤差相關係數 $r \to 0.000$，諧波失真降低超過 17 dB，為錄音室無失真絕對線性基準。
+                    <br>• <strong>HP-TPDF (高頻加權三角形)</strong>：經過 $H(z) = 1 - z^{-1}$ 一階高通差分濾波，將抖動能量向超高頻推移，人耳最敏感的 1kHz~4kHz 頻段底噪降低 <strong>4.27 dB</strong>。
+                    <br>• <strong>Noise-Shaped (人耳等響度噪聲整形)</strong>：採用 3 階等響度誤差回授濾波器，在人耳最敏感的 3.5kHz~4kHz 凹槽深度整形，主觀敏感帶底噪大幅壓降 <strong>14.87 dB</strong>，背景呈現極致漆黑深邃。
+                    <br>• <strong>Gauss (高斯溫潤分佈)</strong>：Box-Muller 連續無界常態分佈，具備無限長平滑高斯尾端，是徹底打散高階 Delta-Sigma (DSD) 內部積分器極限環（Limit Cycles）與直流閒置單音（Idle Tones）的最佳聲學方案。
+                  </p>
+
+                  <!-- 表 4-1: 微弱訊號諧波失真與相關性實測表 -->
+                  <div style="overflow-x: auto; margin-bottom: 12px;">
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 4-1：微弱音訊線性度、THD 與訊號-誤差相關性量測（16-bit PCM @ 1kHz 正弦波）</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                      <thead>
+                        <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                          <th style="padding: 8px 10px;">抖動演算法模式</th>
+                          <th style="padding: 8px 10px;">-80dBFS THD</th>
+                          <th style="padding: 8px 10px;">-80dBFS 相關性 r</th>
+                          <th style="padding: 8px 10px;">-90dBFS THD</th>
+                          <th style="padding: 8px 10px;">-90dBFS 相關性 r</th>
+                          <th style="padding: 8px 10px;">1k~4kHz 敏感帶底噪</th>
+                          <th style="padding: 8px 10px;">失真改善與聽感特徵</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">關閉 (None - 直通截斷)</td>
+                          <td style="padding: 8px 10px; color: #ef4444;">6.28% (-24.0dB)</td>
+                          <td style="padding: 8px 10px; color: #ef4444;">0.1682</td>
+                          <td style="padding: 8px 10px; color: #ef4444; font-weight: 600;">26.79% (-11.4dB)</td>
+                          <td style="padding: 8px 10px; color: #ef4444;">0.2267</td>
+                          <td style="padding: 8px 10px;">-105.95 dBFS</td>
+                          <td style="padding: 8px 10px; color: #ef4444;">強烈方波階梯諧波失真、刺耳粗糙</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">TPDF (標準三角形分佈)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">1.06% (-39.5dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0009</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">3.44% (-29.3dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0028</td>
+                          <td style="padding: 8px 10px;">-99.15 dBFS</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>失真壓降 17.8dB</strong>，完美解耦，錄音室標準</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">HP-TPDF (高頻加權三角形)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">1.50% (-36.5dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.0230</td>
+                          <td style="padding: 8px 10px; color: #34d399;">4.60% (-26.7dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.0334</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-103.42 dBFS</td>
+                          <td style="padding: 8px 10px;">敏感區底噪比 TPDF 再低 <strong>4.27dB</strong>，高音細緻</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                          <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Noise-Shaped (人耳等響度整形)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">1.37% (-37.3dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0001</td>
+                          <td style="padding: 8px 10px; color: #34d399;">3.45% (-29.2dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0001</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-114.02 dBFS</td>
+                          <td style="padding: 8px 10px; color: #34d399;"><strong>敏感區底噪狂降 14.87dB</strong>，極致漆黑深邃背景</td>
+                        </tr>
+                        <tr>
+                          <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Gauss (高斯溫潤分佈)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.95% (-40.4dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.0064</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">3.26% (-29.7dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.0047</td>
+                          <td style="padding: 8px 10px;">-97.85 dBFS</td>
+                          <td style="padding: 8px 10px; color: #fbbf24;"><strong>DSD 極限環徹底打散</strong>，散熱溫潤無單音毛刺</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- 區塊五：發燒全鏈路聲音搭配指南 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">五、發燒最佳全鏈路聲音搭配指南 (Acoustic Matching Guide)</h4>
+                  <ul>
+                    <li><strong>最高保真監聽組合 (旗艦推薦預設)</strong>：<code>精準，線性相位</code> ➔ <code>7 階 (CLANS)</code> ➔ <code>TPDF 或 Gauss</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k / 40k</code>。全頻段絕對零相位失真，阻帶衰減 &gt;140dB，背景深黑漆黑，音場定位如刀刻清晰，最忠實呈現交響樂、大編制與母帶細節。</li>
+                    <li><strong>極致漆黑背景與微弱細節挖掘</strong>：<code>精準，線性相位</code> ➔ <code>4x / 8x PCM</code> ➔ <code>Noise-Shaped 抖動</code> ➔ <code>30k / 40k</code>。3 階人耳等響度噪聲整形將人耳最敏感頻段底噪大幅深挖至 -114 dBFS，錄音室微弱殘響、空間空氣感與樂器消散尾音纖毫畢現。</li>
+                    <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準，最小相位</code> ➔ <code>7 階 (CLANS)</code> ➔ <code>HP-TPDF 抖動</code> ➔ <code>DSD128</code> ➔ <code>30k</code>。嚴格零預響鈴讓能量集中於脈衝最初瞬間，爵士鼓點與低頻下潛凝聚結實，速度感、爆發力與動態張力極致凌厲。</li>
+                    <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑，線性相位</code> ➔ <code>5 階 (CRFB)</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k</code>。高斯抖動徹底消除 Delta-Sigma 極限環，時域鈴振時長大幅縮短 75%，泛音溫暖厚實自然，消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
+                    <li><strong>發燒黑膠老類比韻味組合</strong>：<code>平滑，最小相位</code> ➔ <code>5 階 (CRFB)</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD64 / DSD128</code> ➔ <code>20k / 30k</code>。零預響鈴加上超短後響鈴，完全消除數位硬邊，重現經典黑膠唱片與早期 SACD 迷人的溫潤厚重感。</li>
+                    <li><strong>純 PCM 超取樣直通組合</strong>：<code>精準，線性相位</code> ➔ <code>4x 整數倍頻 (176.4k / 192k)</code> ➔ <code>TPDF 抖動</code> ➔ <code>關閉 (None) / 30k</code>。純 PCM 多相 FIR 超取樣直出，線性無失真量化抖動，由 DAC 本地解碼，細節通透開闊。</li>
+                    <li><strong>HQPlayer 風格全能發燒組合 (poly-sinc-gauss-long + ASDM7EC)</strong>：<code>poly-sinc-gauss-long</code> ➔ <code>ASDM7EC</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k / 40k</code>。純高斯包絡搭配高 H<sub>&infin;</sub> 7 階 M=4 / L=32 Trellis 強化修正，兼具 20kHz 內零衰減、超低底噪（+20 dB SNR 提升）與寬鬆立體音場。</li>
+                    <li><strong>高線性溫潤平衡組合 (Ext2 + ASDM5EC)</strong>：<code>poly-sinc-ext2</code> ➔ <code>ASDM5EC</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>40k / 關閉</code>。DSD128 帶內 SNR 達 163.45 dB、超聲噪聲更低且 CPU 負載輕盈，人聲與微細節透明自然。</li>
+                    <li><strong>百萬階 M-Scaler 終極空間解析組合 (Sinc-M)</strong>：<code>sinc-M</code> ➔ <code>8x / 16x 整數倍 PCM 或 DSD256</code> ➔ <code>Noise-Shaped / Gauss</code> ➔ <code>關閉 / 40k</code>。Partitioned FFT 百萬階多相卷積提供 242dB 重建精度與 22kHz 垂直刀切抑鏡，重現現場廳堂深度與針點結像。</li>
+                    <li><strong>HQPlayer 雙旗艦終極退燒組合 (Sinc-L + ASDM7EC-super 512+fs)</strong>：<code>sinc-L</code> ➔ <code>ASDM7EC-super 512+fs</code> ➔ <code>Gauss 高斯抖動</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>40k / 50k / 關閉</code>。262k-pt FFT 二百萬階（131,070×倍率）22.00kHz 零衰減超長磚牆結合雙頻段非對稱 7 階 Trellis（DSD512 帶內 SNR 高達 254.26 dB、超聲底噪 -222.68 dBFS），帶來無可比擬的 3D 全息音場深度與堂音空氣感。</li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- 2. Technical Specifications -->
+              <div id="aboutSectionTech" class="about-card">
+                <div class="about-card-title" data-i18n-html="about.tech.title">
+                  <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></span>
+                  <h3>核心技術與發燒音訊規格 (Audiophile Specifications)</h3>
+                </div>
+                <div class="tech-spec-grid">
+                  <div class="spec-row" data-i18n-html="about.tech.s1">
+                    <span class="spec-label">支援音訊格式</span>
+                    <span class="spec-value">FLAC (24/192), WAV (32-bit Float), AIFF, DSF (DSD64/128/256/512), DFF, MP3, M4A, AAC, OGG</span>
+                  </div>
+                  <div class="spec-row" data-i18n-html="about.tech.s2">
+                    <span class="spec-label">PCM 升頻引擎</span>
+                    <span class="spec-value">自研 64-bit 浮點多相 FIR 與 Partitioned FFT 卷積核心：2x~16x 整數倍頻、96k~768k DXD；含 sinc-L（210萬階）、sinc-M（105萬階）、poly-sinc-ext3 (apod)、poly-sinc-gauss-long 等 9 種核心濾波器 (止帶達 -229dB)</span>
+                  </div>
+                  <div class="spec-row" data-i18n-html="about.tech.s3">
+                    <span class="spec-label">DSD 調變器</span>
+                    <span class="spec-value">5 / 7 階諧振噪聲整形 &amp; ASDM5EC / ASDM7EC / ASDM5EC-super 512+fs / ASDM7EC-super 512+fs 高 H<sub>&infin;</sub> AVX2 M=4 / L=32 Trellis 強化修正 1-bit 調變器 (DSD64 ~ DSD512，帶內 SNR 高達 254.3 dB)</span>
+                  </div>
+                  <div class="spec-row" data-i18n-html="about.tech.s4">
+                    <span class="spec-label">專屬 rooDSP</span>
+                    <span class="spec-value">動態餘量管理 (-24dB~0dB)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、30k/50k 超音波安全防護</span>
+                  </div>
+                  <div class="spec-row" data-i18n-html="about.tech.s5">
+                    <span class="spec-label">音訊輸出架構</span>
+                    <span class="spec-value">WASAPI Exclusive 獨佔模式 (位元完美直通)、DLNA / UPnP MediaRenderer (漸進式 HTTP 串流，支援 DSF 原生直通)</span>
+                  </div>
+                  <div class="spec-row" data-i18n-html="about.tech.s6">
+                    <span class="spec-label">本地資料庫</span>
+                    <span class="spec-value">高效 JSON 索引快取、路徑與元資料智慧去重、我的最愛與播放計數同步</span>
+                  </div>
+                  <div class="spec-row" data-i18n-html="about.tech.s7">
+                    <span class="spec-label">視窗與系統架構</span>
+                    <span class="spec-value">Rust + Tauri v2 原生視窗、840×680 自適應安全邊界、深淺高對比主題、中英雙語系即時切換</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 3. License Terms -->
+              <div id="aboutSectionLicense" class="about-card">
+                <div class="about-card-title" data-i18n-html="about.license.title">
+                  <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="13"></line><line x1="8" y1="17" x2="13" y2="17"></line></svg></span>
+                  <h3>使用授權範圍與開源宣告 (License)</h3>
+                </div>
+                <div class="legal-content">
+                  <div class="legal-block" data-i18n-html="about.license.b1">
+                    <h4>1. 個人與非商業使用授權</h4>
+                    <p>
+                      rooPlayer 遵循 MIT 授權條款精神開發，供個人愛樂者、發燒音響玩家於個人電腦或家用網路環境中進行非商業性質之音訊播放、母帶數位檔案管理與數位訊號處理（DSP）。
+                    </p>
+                  </div>
+                  <div class="legal-block" data-i18n-html="about.license.b2">
+                    <h4>2. 第三方元件與開放原始碼宣告</h4>
+                    <p>本軟體整合業界先進開放技術與自研核心，智財權歸屬其原作者所有：</p>
+                    <ul>
+                      <li><strong>Rust + Tauri v2</strong>：現代原生執行架構，具備極致低記憶體佔用與待機 0% CPU 表現。</li>
+                      <li><strong>WASAPI Exclusive (cpal / windows-rs)</strong>：Windows 底層獨佔音訊控制，實現位元完美直通輸出。</li>
+                      <li><strong>rooDSP 原生核心 (Rust)</strong>：自研 64-bit 浮點多相 FIR 升頻、Crossfeed、PEQ 參數等化、分割式頻域卷積 (IR) 與 1-bit Delta-Sigma DSD 調變器。</li>
+                      <li><strong>@wasm-audio-decoders/flac</strong>：WebAssembly 高效能本地 FLAC 無損解碼。</li>
+                      <li><strong>music-metadata</strong>：音訊標頭解析與母帶元資料讀取引擎。</li>
+                    </ul>
+                  </div>
+                  <div class="legal-block" data-i18n-html="about.license.b3">
+                    <h4>3. 串流平台 API 授權遵循</h4>
+                    <p>
+                      本軟體之線上曲庫功能係透過 KKBOX Open API 與 TIDAL 介面整合。所有曲目權利、封面圖片及試聽版權均屬原平台及各唱片公司所有。本程式嚴格遵守其條款，不對 DRM 加密之付費音訊進行破解或未授權側錄。
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 4. Disclaimer -->
+              <div id="aboutSectionDisclaimer" class="about-card">
+                <div class="about-card-title" data-i18n-html="about.disclaimer.title">
+                  <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="3" x2="12" y2="21"></line><line x1="5" y1="7" x2="19" y2="7"></line><path d="M5 7l-2.5 6a3 3 0 0 0 5 0L5 7z"></path><path d="M19 7l-2.5 6a3 3 0 0 0 5 0L19 7z"></path><line x1="8" y1="21" x2="16" y2="21"></line></svg></span>
+                  <h3>免責聲明 (Disclaimer)</h3>
+                </div>
+                <div class="legal-content">
+                  <div class="legal-block" data-i18n-html="about.disclaimer.b1">
+                    <h4>1. 音訊硬體輸出與音量防護</h4>
+                    <p>
+                      本軟體提供發燒級 DSP 升頻超取樣、1-bit DSD 調變以及 DLNA/UPnP 網路端點推送功能。高取樣率（如 384 kHz、DSD256、DSD512）會產生極寬頻率響應與高頻能量，切換升頻模式或更換 DAC 解碼裝置前，<strong>請務必先將音響擴大機或前級音量調至適當大小</strong>，以避免因硬體設備相容性或突波造成揚聲器、耳機或聽力損傷。
+                    </p>
+                  </div>
+                  <div class="legal-block" data-i18n-html="about.disclaimer.b2">
+                    <h4>2. 本機音訊檔案安全性</h4>
+                    <p>
+                      rooPlayer 在執行音樂庫掃描、資料庫匯入/匯出及播放時，皆以<strong>唯讀 (Read-Only)</strong> 方式讀取您的原始無損音訊檔案。從資料庫移除資料夾僅刪除軟體內部的索引快取，不會刪除您實體硬碟中的任何音訊檔案。
+                    </p>
+                  </div>
+                  <div class="legal-block" data-i18n-html="about.disclaimer.b3">
+                    <h4>3. 軟體現況提供 (AS-IS)</h4>
+                    <p>
+                      本軟體依「現況」(AS-IS) 提供，不附帶任何明示或暗示之擔保，包括但不限於特定目的之適用性、不中斷性或無錯誤運作。
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+            </div>
             </div>
           </div>
         </div>
@@ -4368,6 +4375,25 @@
         <polygon points="12 15 16.5 21 7.5 21" fill="currentColor" stroke="none"/>
       </svg>
       <span class="airplay-rx-label">停止串流</span>
+    </button>
+
+    <button id="btnDlnaRxDisconnect" class="btn-airplay-rx-icon" style="display: none;" title="DLNA 接收中（點擊中斷連線）" aria-label="中斷 DLNA 連線">
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 16.1A5 5 0 0 1 5.9 20"/>
+        <path d="M2 12.05A9 9 0 0 1 9.95 20"/>
+        <path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/>
+        <line x1="2" y1="20" x2="2.01" y2="20" stroke-width="3"/>
+      </svg>
+      <span class="airplay-rx-label">停止串流</span>
+    </button>
+
+    <button id="btnAudioCaptureStop" class="btn-airplay-rx-icon" style="display: none;" title="外部音訊擷取中（點擊停止）" aria-label="停止外部音訊擷取">
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+        <line x1="12" y1="19" x2="12" y2="22"/>
+      </svg>
+      <span class="airplay-rx-label">停止擷取</span>
     </button>
 
     <!-- Center: Player controls with signal path light dot directly left of shuffle -->

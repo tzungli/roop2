@@ -2395,17 +2395,35 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 #allTracksTbody tr.tracks-virtual-row {
-  height: 42px;
+  height: 56px;
 }
 
 #allTracksTbody tr.tracks-virtual-row td {
-  height: 42px;
+  height: 56px;
   box-sizing: border-box;
-  padding-top: 0;
-  padding-bottom: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+#allTracksTable .track-credits-subline {
+  flex-wrap: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#allTracksTable .track-credits-subline .track-credit-group {
+  flex-wrap: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+#allTracksTable .track-credits-subline .track-credit-inline-btn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
 }
 
 #allTracksTable .track-title-text {
@@ -2770,14 +2788,12 @@ body.table-col-resizing * {
   box-sizing: border-box;
 }
 
-#allTracksTable td:nth-child(5),
 #favTracksTable td:nth-child(5) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-#allTracksTable td:nth-child(6),
 #favTracksTable td:nth-child(6) {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3547,7 +3563,7 @@ body.table-col-resizing * {
   gap: 16px;
 }
 
-.recommend-card {
+.recommend-card:not(.album-card) {
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 3px;
@@ -3559,14 +3575,14 @@ body.table-col-resizing * {
   flex-direction: column;
 }
 
-.recommend-card:hover {
+.recommend-card:not(.album-card):hover {
   transform: none;
   border-color: var(--border-highlight);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 }
 
-.recommend-card:hover img,
-.recommend-card:hover .recommend-art-wrap {
+.recommend-card:not(.album-card):hover img,
+.recommend-card:not(.album-card):hover .recommend-art-wrap {
   transform: none !important;
 }
 
@@ -3659,11 +3675,11 @@ body.table-col-resizing * {
   border: none;
 }
 
-[data-theme="light"] .recommend-card {
+[data-theme="light"] .recommend-card:not(.album-card) {
   background-color: #ffffff;
 }
 
-[data-theme="light"] .recommend-card:hover {
+[data-theme="light"] .recommend-card:not(.album-card):hover {
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.08);
 }
 .signal-path-container {
@@ -11217,19 +11233,19 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   }
 }
 
-/* Light Theme Overrides for About View */
-[data-theme="light"] #viewAbout,
-[data-theme="light"] #viewAbout * {
+/* Light Theme Overrides for About Panel */
+[data-theme="light"] #settingsPanelAbout,
+[data-theme="light"] #settingsPanelAbout * {
   color: #000000 !important;
 }
 
-[data-theme="light"] #viewAbout code {
+[data-theme="light"] #settingsPanelAbout code {
   background: rgba(0, 0, 0, 0.06);
   padding: 1px 5px;
   border-radius: 3px;
 }
 
-[data-theme="light"] #viewAbout table tr {
+[data-theme="light"] #settingsPanelAbout table tr {
   border-bottom-color: rgba(0, 0, 0, 0.1) !important;
 }
 
@@ -14560,19 +14576,33 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   vertical-align: middle;
 }
 
-#detailTracklistTable thead th {
+#detailTracklistTable thead th,
+#creditPersonTracksTable thead th,
+#historyTracksTable thead th,
+#playlistsTable thead th,
+#playlistTrackTable thead th {
   padding: 7px 14px;
 }
 
-#detailTracklistTable td {
+#detailTracklistTable td,
+#creditPersonTracksTable td,
+#historyTracksTable td,
+#playlistsTable td,
+#playlistTrackTable td {
   padding: 5px 14px;
 }
 
-#detailTracklistTable .btn-track-fav {
+#detailTracklistTable .btn-track-fav,
+#creditPersonTracksTable .btn-track-fav,
+#historyTracksTable .btn-track-fav,
+#playlistTrackTable .btn-track-fav {
   padding: 2px 5px;
 }
 
-#detailTracklistTable .track-ext-link {
+#detailTracklistTable .track-ext-link,
+#creditPersonTracksTable .track-ext-link,
+#historyTracksTable .track-ext-link,
+#playlistTrackTable .track-ext-link {
   line-height: 1;
   vertical-align: middle;
 }
@@ -16282,6 +16312,57 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   margin-top: 2px;
 }
 
+.capture-device-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.roo-settings-select {
+  height: 30px;
+  max-width: 260px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+  font-size: 12.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.capture-refresh-btn {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-sub);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.capture-refresh-btn:hover {
+  background: rgba(124, 92, 255, 0.15);
+  color: var(--text-main);
+}
+
+[data-theme="light"] .roo-settings-select,
+[data-theme="light"] .capture-refresh-btn {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1e293b;
+}
+
+[data-theme="light"] .capture-refresh-btn:hover {
+  background: rgba(124, 92, 255, 0.08);
+  color: #5b21b6;
+}
+
 .roo-settings-action-btn {
   display: inline-flex;
   align-items: center;
@@ -17580,6 +17661,25 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 [data-theme="light"] .credit-role-tab[aria-selected="true"] {
   color: #5b21b6;
+}
+
+.artist-profile-tabs {
+  margin: 4px 0 22px;
+  gap: 10px;
+}
+
+.artist-profile-tabs .credit-role-tab {
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 8px 14px;
+}
+
+.artist-tab-count {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 11.5px;
+  opacity: 0.75;
+  font-weight: 500;
 }
 
 /* Responsive credit comparison cards grid */

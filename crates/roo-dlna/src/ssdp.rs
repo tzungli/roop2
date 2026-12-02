@@ -1006,7 +1006,34 @@ fn select_renderer_device_xml<'a>(xml: &'a str) -> &'a str {
     best_mr.or(best_av).unwrap_or(xml)
 }
 
+/// Exclude rooPlayer's own built-in DLNA MediaRenderer (`UDN` or `/dlna-rx/` on local/loopback IP).
+pub fn is_self_rooplayer_dlna_renderer(udn: &str, location: &str, local_ips: &[Ipv4Addr]) -> bool {
+    let udn_l = udn.trim().to_ascii_lowercase();
+    if udn_l.starts_with("uuid:rooplayer-dlna-rx-") {
+        return true;
+    }
+    if location.contains("/dlna-rx/") {
+        if let Ok(url) = reqwest::Url::parse(location) {
+            if let Some(host) = url.host_str() {
+                if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") {
+                    return true;
+                }
+                if let Ok(ip) = host.parse::<Ipv4Addr>() {
+                    if ip.is_loopback() || local_ips.contains(&ip) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 async fn fetch_device_desc(client: &reqwest::Client, location: &str) -> Result<DlnaDevice> {
+    let local_ips = list_local_ipv4_interfaces();
+    if is_self_rooplayer_dlna_renderer("", location, &local_ips) {
+        bail!("Skipping self rooPlayer DLNA receiver at {}", location);
+    }
     let resp = client
         .get(location)
         .header(reqwest::header::ACCEPT, "text/xml, application/xml, */*")
@@ -1052,6 +1079,9 @@ async fn fetch_device_desc(client: &reqwest::Client, location: &str) -> Result<D
     let udn = extract_xml_value(dev_xml, "UDN")
         .or_else(|| extract_xml_value(&xml, "UDN"))
         .unwrap_or_else(|| location.to_string());
+    if is_self_rooplayer_dlna_renderer(&udn, location, &local_ips) {
+        bail!("Skipping self rooPlayer DLNA receiver ({})", udn);
+    }
     let ip = loc_url.host_str().unwrap_or("").to_string();
 
     // Proactively exclude network equipment (routers, APs, WiFi nodes, gateways, printers)

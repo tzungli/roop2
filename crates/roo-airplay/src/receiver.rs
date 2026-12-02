@@ -11,11 +11,7 @@ use aes::cipher::{BlockDecryptMut, KeyIvInit};
 use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::{STANDARD as B64, STANDARD_NO_PAD as B64_NO_PAD};
 use base64::Engine;
-use roo_dsp::{
-    build_fir_phases, build_gauss_filter, build_poly_ext2_filter, build_precise_linear_filter,
-    build_smooth_min_filter, get_dsd_rate, polyphase_dot_product, DitherType, DsdModulator,
-    PolyphaseBank,
-};
+use roo_dsp::{get_dsd_rate, RealtimeDspConfig, RealtimeDspPipeline};
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::{Oaep, RsaPrivateKey};
@@ -263,236 +259,49 @@ pub enum AirPlayReceiverEvent {
     },
 }
 
-const DSD_LEAD_PAD: usize = 8;
-const DSD_TAIL_PAD: usize = 10;
+impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
+    fn from(cfg: &AirPlayReceiverDspConfig) -> Self {
+        Self {
+            enabled: cfg.enabled,
+            target_rate: cfg.target_rate,
+            filter_name: cfg.filter_name.clone(),
+            headroom_db: cfg.headroom_db,
+            dsd_mode: cfg.dsd_mode.clone(),
+            dsd_order: cfg.dsd_order,
+        }
+    }
+}
 
 /// Real-time polyphase FIR upsampler + optional Sigma-Delta DSD modulator driven by `roo-dsp`
 /// (AVX2 / ARM64 NEON FMA). Processes small 352-frame AirPlay RTP packets continuously.
-pub struct RealtimeAirPlayDsp {
-    factor: usize,
-    output_rate: u32,
-    dsd_rate: u32,
-    headroom_gain: f64,
-    bank: Option<PolyphaseBank>,
-    hist_l: Vec<f64>,
-    hist_r: Vec<f64>,
-    max_taps: usize,
-    dsd_mod: Option<DsdModulator>,
-    dsd_stage2_ratio: usize,
-    dsd_samples_per_block: usize,
-    s1_buf_l: Vec<f64>,
-    s1_buf_r: Vec<f64>,
-}
+pub struct RealtimeAirPlayDsp(RealtimeDspPipeline);
 
 impl RealtimeAirPlayDsp {
     pub fn new(cfg: &AirPlayReceiverDspConfig) -> Self {
-        let dsd_rate = cfg.effective_dsd_rate();
-        let output_rate = if dsd_rate > 0 { 352_800 } else { cfg.effective_output_rate() };
-        let factor = (output_rate / 44100).max(1) as usize;
-        let headroom_gain = if cfg.enabled {
-            10.0f64.powf(cfg.headroom_db.clamp(-12.0, 0.0) / 20.0)
-        } else {
-            1.0
-        };
-
-        let (dsd_mod, dsd_stage2_ratio, dsd_samples_per_block, s1_buf_l, s1_buf_r) = if dsd_rate > 0 {
-            let mut m = DsdModulator::new(cfg.dsd_order, &cfg.filter_name, DitherType::Tpdf, None);
-            m.set_dsd_rate(dsd_rate);
-            let s2_ratio = (dsd_rate / output_rate).max(1) as usize;
-            let spb = (32_768 / s2_ratio).max(1);
-            (
-                Some(m),
-                s2_ratio,
-                spb,
-                vec![0.0f64; DSD_LEAD_PAD],
-                vec![0.0f64; DSD_LEAD_PAD],
-            )
-        } else {
-            (None, 0, 0, Vec::new(), Vec::new())
-        };
-
-        if factor <= 1 {
-            return Self {
-                factor: 1,
-                output_rate: 44100,
-                dsd_rate: 0,
-                headroom_gain,
-                bank: None,
-                hist_l: Vec::new(),
-                hist_r: Vec::new(),
-                max_taps: 0,
-                dsd_mod: None,
-                dsd_stage2_ratio: 0,
-                dsd_samples_per_block: 0,
-                s1_buf_l: Vec::new(),
-                s1_buf_r: Vec::new(),
-            };
-        }
-
-        let fs_out = output_rate as f64;
-        let fir = match cfg.filter_name.to_ascii_lowercase().as_str() {
-            s if s.contains("ext2") || s.contains("ext3") => build_poly_ext2_filter(fs_out, 44100.0),
-            s if s.contains("precise") || s.contains("linear") => build_precise_linear_filter(fs_out, 44100.0),
-            s if s.contains("smooth") => build_smooth_min_filter(fs_out, 44100.0),
-            _ => build_gauss_filter(fs_out, 44100.0, true),
-        };
-        let bank = build_fir_phases(&fir);
-        let max_taps = bank
-            .as_ref()
-            .map(|b| b.entries.iter().map(|e| e.t).max().unwrap_or(0))
-            .unwrap_or(0);
-
-        Self {
-            factor,
-            output_rate,
-            dsd_rate,
-            headroom_gain,
-            bank,
-            hist_l: vec![0.0f64; max_taps],
-            hist_r: vec![0.0f64; max_taps],
-            max_taps,
-            dsd_mod,
-            dsd_stage2_ratio,
-            dsd_samples_per_block,
-            s1_buf_l,
-            s1_buf_r,
-        }
+        Self(RealtimeDspPipeline::new(44_100, &RealtimeDspConfig::from(cfg)))
     }
 
     pub fn output_rate(&self) -> u32 {
-        self.output_rate
+        self.0.output_rate()
     }
 
     pub fn dsd_rate(&self) -> u32 {
-        self.dsd_rate
+        self.0.dsd_rate()
     }
 
     pub fn reset(&mut self) {
-        self.hist_l.fill(0.0);
-        self.hist_r.fill(0.0);
-        if let Some(m) = self.dsd_mod.as_mut() {
-            m.reset_state();
-            self.s1_buf_l.clear();
-            self.s1_buf_l.resize(DSD_LEAD_PAD, 0.0);
-            self.s1_buf_r.clear();
-            self.s1_buf_r.resize(DSD_LEAD_PAD, 0.0);
-        }
-    }
-
-    fn upsample_stage1_f64(&mut self, in_l: &[f64], in_r: &[f64], total_gain: f64, out_l: &mut Vec<f64>, out_r: &mut Vec<f64>) {
-        let n = in_l.len().min(in_r.len());
-        if n == 0 {
-            return;
-        }
-        if self.factor <= 1 || self.bank.is_none() || self.max_taps == 0 {
-            for i in 0..n {
-                out_l.push(in_l[i] * total_gain);
-                out_r.push(in_r[i] * total_gain);
-            }
-            return;
-        }
-        let bank = self.bank.as_ref().unwrap();
-        let pad = self.max_taps;
-        let mut buf_l = Vec::with_capacity(pad + n);
-        let mut buf_r = Vec::with_capacity(pad + n);
-        buf_l.extend_from_slice(&self.hist_l);
-        buf_l.extend_from_slice(&in_l[..n]);
-        buf_r.extend_from_slice(&self.hist_r);
-        buf_r.extend_from_slice(&in_r[..n]);
-
-        for i in 0..n {
-            let base = pad + i;
-            for phi in 0..self.factor {
-                let entry = &bank.entries[phi];
-                let t = entry.t;
-                if t == 0 || base + 1 < t {
-                    out_l.push(0.0);
-                    out_r.push(0.0);
-                    continue;
-                }
-                let start = base + 1 - t;
-                let sl = polyphase_dot_product(&buf_l[start..start + t], &entry.g) * total_gain;
-                let sr = polyphase_dot_product(&buf_r[start..start + t], &entry.g) * total_gain;
-                out_l.push(sl);
-                out_r.push(sr);
-            }
-        }
-
-        let keep_start = buf_l.len() - pad;
-        self.hist_l.copy_from_slice(&buf_l[keep_start..]);
-        self.hist_r.copy_from_slice(&buf_r[keep_start..]);
+        self.0.reset();
     }
 
     /// Process input stereo `f64` frames into either 24-bit PCM or interleaved 4096-byte DSF blocks.
     pub fn process_to_output(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
-        if self.dsd_mod.is_none() || self.dsd_rate == 0 {
-            return self.process_to_pcm24(in_l, in_r, volume_gain);
-        }
-        let n = in_l.len().min(in_r.len());
-        if n == 0 {
-            return Vec::new();
-        }
-        let total_gain = self.headroom_gain * volume_gain;
-        let mut stage1_l = Vec::with_capacity(n * self.factor);
-        let mut stage1_r = Vec::with_capacity(n * self.factor);
-        self.upsample_stage1_f64(&in_l[..n], &in_r[..n], total_gain, &mut stage1_l, &mut stage1_r);
-        self.s1_buf_l.extend_from_slice(&stage1_l);
-        self.s1_buf_r.extend_from_slice(&stage1_r);
-
-        let avail = self.s1_buf_l.len().saturating_sub(DSD_LEAD_PAD + DSD_TAIL_PAD);
-        let n_blocks = avail / self.dsd_samples_per_block;
-        if n_blocks == 0 {
-            return Vec::new();
-        }
-
-        let mut out_bytes = vec![0u8; n_blocks * 8192];
-        let s2_ratio = self.dsd_stage2_ratio;
-        let inv_ratio = 1.0 / s2_ratio as f64;
-        if let Some(m) = self.dsd_mod.as_mut() {
-            m.run_blocks(
-                &self.s1_buf_l,
-                &self.s1_buf_r,
-                self.s1_buf_l.len(),
-                DSD_LEAD_PAD * s2_ratio,
-                n_blocks,
-                inv_ratio,
-                &mut out_bytes,
-            );
-        }
-        let consumed = n_blocks * self.dsd_samples_per_block;
-        self.s1_buf_l.drain(..consumed);
-        self.s1_buf_r.drain(..consumed);
-        out_bytes
+        self.0.process_to_output(in_l, in_r, volume_gain)
     }
 
     /// Upsample stereo `f64` input frames and pack as 24-bit signed little-endian stereo PCM.
     pub fn process_to_pcm24(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
-        let n = in_l.len().min(in_r.len());
-        if n == 0 {
-            return Vec::new();
-        }
-        let total_gain = self.headroom_gain * volume_gain;
-        let out_frames = n * self.factor;
-        let mut out_l = Vec::with_capacity(out_frames);
-        let mut out_r = Vec::with_capacity(out_frames);
-        self.upsample_stage1_f64(&in_l[..n], &in_r[..n], total_gain, &mut out_l, &mut out_r);
-        let mut out_bytes = Vec::with_capacity(out_l.len() * 6);
-        for i in 0..out_l.len() {
-            push_pcm24_sample(&mut out_bytes, out_l[i]);
-            push_pcm24_sample(&mut out_bytes, out_r[i]);
-        }
-        out_bytes
+        self.0.process_to_pcm24(in_l, in_r, volume_gain)
     }
-}
-
-#[inline(always)]
-fn push_pcm24_sample(out: &mut Vec<u8>, v: f64) {
-    let clamped = v.clamp(-1.0, 0.99999988);
-    let q = (clamped * 8_388_607.0).round() as i32;
-    let b = q.to_le_bytes();
-    out.push(b[0]);
-    out.push(b[1]);
-    out.push(b[2]);
 }
 
 /// Convert AirPlay volume in dB (`-144.0` = mute, `-30.0..=0.0` = attenuation) to linear amplitude.

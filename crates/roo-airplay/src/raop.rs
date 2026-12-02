@@ -9,7 +9,7 @@
 use crate::alac::{encode_alac_verbatim_stereo, RAOP_FRAMES_PER_PACKET, RAOP_SAMPLE_RATE};
 use anyhow::{bail, Context, Result};
 use rand::Rng;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -543,6 +543,291 @@ pub fn start_raop_stream(
             }
 
             // Monotonic drift-free pacing: 352 / 44100 s per packet
+            let target_ns = (packets_since_origin * RAOP_FRAMES_PER_PACKET as u64 * 1_000_000_000)
+                / RAOP_SAMPLE_RATE as u64;
+            let deadline = pace_origin + Duration::from_nanos(target_ns);
+            let now = Instant::now();
+            if deadline > now {
+                std::thread::sleep(deadline - now);
+            }
+        }
+
+        if let Ok(mut r) = rtsp_arc.lock() {
+            r.teardown();
+        }
+    });
+
+    Ok(handle)
+}
+
+/// Start an active live RAOP streaming session receiving 44.1kHz stereo interleaved `i16` chunks.
+pub fn start_raop_live_stream(
+    ip: String,
+    port: u16,
+    mut rx: tokio::sync::broadcast::Receiver<Vec<i16>>,
+    initial_volume_pct: u32,
+    title: String,
+    artist: String,
+    album: String,
+) -> Result<Arc<RaopControlHandle>> {
+    let (mut rtsp, local_ip) = RtspClient::connect(&ip, port)?;
+
+    let audio_sock = UdpSocket::bind(SocketAddr::new(IpAddr::V4(local_ip), 0))?;
+    let control_sock = UdpSocket::bind(SocketAddr::new(IpAddr::V4(local_ip), 0))?;
+    let timing_sock = UdpSocket::bind(SocketAddr::new(IpAddr::V4(local_ip), 0))?;
+    let _ = control_sock.set_read_timeout(Some(Duration::from_millis(80)));
+    let _ = timing_sock.set_read_timeout(Some(Duration::from_millis(80)));
+
+    let local_ctrl_port = control_sock.local_addr()?.port();
+    let local_timing_port = timing_sock.local_addr()?.port();
+
+    let (opt_code, _) = rtsp.request("OPTIONS", "*", &[], None)?;
+    if opt_code >= 400 {
+        bail!("AirPlay OPTIONS failed with RTSP {}", opt_code);
+    }
+
+    let sdp = format!(
+        "v=0\r\n\
+         o=iTunes {} 0 IN IP4 {}\r\n\
+         s=rooPlayer\r\n\
+         c=IN IP4 {}\r\n\
+         t=0 0\r\n\
+         m=audio 0 RTP/AVP 96\r\n\
+         a=rtpmap:96 AppleLossless\r\n\
+         a=fmtp:96 352 0 16 40 10 14 2 255 0 0 44100\r\n",
+        rtsp.rtsp_uri.rsplit('/').next().unwrap_or("1"),
+        local_ip,
+        ip
+    );
+    let uri = rtsp.rtsp_uri.clone();
+    let (ann_code, _) = rtsp.request("ANNOUNCE", &uri, &[], Some(("application/sdp", sdp.as_bytes())))?;
+    if ann_code == 401 || ann_code == 403 {
+        bail!("此 AirPlay 裝置要求配對密碼或 AirPlay 2 HomeKit 加密認證 (RTSP {})", ann_code);
+    }
+    if ann_code >= 400 {
+        bail!("AirPlay ANNOUNCE failed with RTSP {}", ann_code);
+    }
+
+    let transport_req = format!(
+        "RTP/AVP/UDP;unicast;interleaved=0-1;mode=record;control_port={};timing_port={}",
+        local_ctrl_port, local_timing_port
+    );
+    let (setup_code, setup_hdrs) = rtsp.request("SETUP", &uri, &[("Transport", &transport_req)], None)?;
+    if setup_code >= 400 {
+        bail!("AirPlay SETUP failed with RTSP {}", setup_code);
+    }
+    let resp_transport = setup_hdrs.get("transport").cloned().unwrap_or_default();
+    let server_audio_port = parse_transport_port(&resp_transport, "server_port")
+        .ok_or_else(|| anyhow::anyhow!("AirPlay SETUP missing server_port in '{}'", resp_transport))?;
+    let server_ctrl_port = parse_transport_port(&resp_transport, "control_port").unwrap_or(0);
+
+    let mut rng = rand::thread_rng();
+    let init_seq: u16 = rng.gen_range(1000..50000);
+    let init_rtptime: u32 = rng.gen_range(100_000..900_000_000);
+    let ssrc: u32 = rng.gen();
+
+    let rtp_info = format!("seq={};rtptime={}", init_seq, init_rtptime);
+    let (rec_code, _) = rtsp.request(
+        "RECORD",
+        &uri,
+        &[("Range", "npt=0-"), ("RTP-Info", &rtp_info)],
+        None,
+    )?;
+    if rec_code >= 400 {
+        bail!("AirPlay RECORD failed with RTSP {}", rec_code);
+    }
+
+    let (vol_verified, vol_supported) = match rtsp.set_volume(initial_volume_pct) {
+        Ok(ok) => (true, ok),
+        Err(_) => (false, false),
+    };
+    let _ = rtsp.set_metadata(init_rtptime, &title, &artist, &album);
+
+    let is_stopped = Arc::new(AtomicBool::new(false));
+    let is_paused = Arc::new(AtomicBool::new(false));
+    let seek_target_frame = Arc::new(AtomicU64::new(0));
+    let seek_requested = Arc::new(AtomicBool::new(false));
+    let current_seq = Arc::new(AtomicU32::new(init_seq as u32));
+    let current_rtptime = Arc::new(AtomicU32::new(init_rtptime));
+    let volume_verified = Arc::new(AtomicBool::new(vol_verified));
+    let volume_supported = Arc::new(AtomicBool::new(vol_supported));
+    let rtsp_arc = Arc::new(Mutex::new(rtsp));
+
+    let handle = Arc::new(RaopControlHandle {
+        rtsp: rtsp_arc.clone(),
+        is_stopped: is_stopped.clone(),
+        is_paused: is_paused.clone(),
+        seek_target_frame: seek_target_frame.clone(),
+        seek_requested: seek_requested.clone(),
+        current_seq: current_seq.clone(),
+        current_rtptime: current_rtptime.clone(),
+        volume_verified: volume_verified.clone(),
+        volume_supported: volume_supported.clone(),
+    });
+
+    let retransmit_ring: Arc<Mutex<Vec<Option<(u16, Vec<u8>)>>>> =
+        Arc::new(Mutex::new(vec![None; 256]));
+
+    {
+        let stop_flag = is_stopped.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            while !stop_flag.load(Ordering::Relaxed) {
+                if let Ok((n, src)) = timing_sock.recv_from(&mut buf) {
+                    if n >= 32 && (buf[1] & 0x7F) == 0x52 {
+                        let (recv_s, recv_f) = ntp_now();
+                        let mut reply = [0u8; 32];
+                        reply[0] = 0x80;
+                        reply[1] = 0xD3;
+                        reply[2] = 0x00;
+                        reply[3] = 0x07;
+                        reply[8..16].copy_from_slice(&buf[24..32]);
+                        reply[16..20].copy_from_slice(&recv_s.to_be_bytes());
+                        reply[20..24].copy_from_slice(&recv_f.to_be_bytes());
+                        let (tx_s, tx_f) = ntp_now();
+                        reply[24..28].copy_from_slice(&tx_s.to_be_bytes());
+                        reply[28..32].copy_from_slice(&tx_f.to_be_bytes());
+                        let _ = timing_sock.send_to(&reply, src);
+                    }
+                }
+            }
+        });
+    }
+
+    let ctrl_sock_for_sync = control_sock.try_clone()?;
+    {
+        let stop_flag = is_stopped.clone();
+        let ring = retransmit_ring.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            while !stop_flag.load(Ordering::Relaxed) {
+                if let Ok((n, src)) = control_sock.recv_from(&mut buf) {
+                    if n >= 8 && (buf[1] & 0x7F) == 0x55 {
+                        let first_seq = u16::from_be_bytes([buf[4], buf[5]]);
+                        let count = u16::from_be_bytes([buf[6], buf[7]]).min(64);
+                        let guard = ring.lock().unwrap();
+                        for i in 0..count {
+                            let req_seq = first_seq.wrapping_add(i);
+                            if let Some((stored_seq, ref orig_pkt)) = guard[(req_seq as usize) & 0xFF] {
+                                if stored_seq == req_seq {
+                                    let mut resend = Vec::with_capacity(orig_pkt.len() + 4);
+                                    resend.push(0x80);
+                                    resend.push(0xD6);
+                                    resend.extend_from_slice(&req_seq.to_be_bytes());
+                                    resend.extend_from_slice(orig_pkt);
+                                    let _ = control_sock.send_to(&resend, src);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let audio_dest: SocketAddr = format!("{}:{}", ip, server_audio_port).parse()?;
+    let ctrl_dest: Option<SocketAddr> = if server_ctrl_port > 0 {
+        format!("{}:{}", ip, server_ctrl_port).parse().ok()
+    } else {
+        None
+    };
+
+    std::thread::spawn(move || {
+        // ~160ms stereo i16 jitter buffer (kept stereo-pair aligned)
+        const MAX_JITTER_SAMPLES: usize = ((44100 * 2 * 160) / 1000) & !1;
+        let mut jitter: VecDeque<i16> = VecDeque::with_capacity(MAX_JITTER_SAMPLES + 2048);
+        let mut left_pkt = [0i16; RAOP_FRAMES_PER_PACKET];
+        let mut right_pkt = [0i16; RAOP_FRAMES_PER_PACKET];
+
+        let mut seq = init_seq;
+        let mut rtptime = init_rtptime;
+        let mut first_packet = true;
+        let mut packets_sent = 0u64;
+        let mut pace_origin = Instant::now();
+        let mut packets_since_origin = 0u64;
+
+        let send_sync = |is_first: bool, cur_rtp: u32| {
+            if let Some(cdest) = ctrl_dest {
+                let (ntp_s, ntp_f) = ntp_now();
+                let mut sync_pkt = [0u8; 20];
+                sync_pkt[0] = if is_first { 0x90 } else { 0x80 };
+                sync_pkt[1] = 0xD4;
+                sync_pkt[2] = 0x00;
+                sync_pkt[3] = 0x07;
+                let rtp_minus_lat = cur_rtp.wrapping_sub(RAOP_LATENCY_FRAMES);
+                sync_pkt[4..8].copy_from_slice(&rtp_minus_lat.to_be_bytes());
+                sync_pkt[8..12].copy_from_slice(&ntp_s.to_be_bytes());
+                sync_pkt[12..16].copy_from_slice(&ntp_f.to_be_bytes());
+                sync_pkt[16..20].copy_from_slice(&cur_rtp.to_be_bytes());
+                let _ = ctrl_sock_for_sync.send_to(&sync_pkt, cdest);
+            }
+        };
+
+        while !is_stopped.load(Ordering::Relaxed) {
+            loop {
+                match rx.try_recv() {
+                    Ok(chunk) => {
+                        let even_len = chunk.len() & !1;
+                        jitter.extend(&chunk[..even_len]);
+                    }
+                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                        is_stopped.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+            }
+            if is_stopped.load(Ordering::Relaxed) {
+                break;
+            }
+
+            if jitter.len() > MAX_JITTER_SAMPLES {
+                let drop_n = (jitter.len() - MAX_JITTER_SAMPLES) & !1;
+                jitter.drain(..drop_n);
+            }
+
+            if is_paused.load(Ordering::Relaxed) {
+                jitter.clear();
+                std::thread::sleep(Duration::from_millis(40));
+                pace_origin = Instant::now();
+                packets_since_origin = 0;
+                continue;
+            }
+
+            if first_packet || packets_sent % 125 == 0 {
+                send_sync(first_packet, rtptime);
+            }
+
+            for i in 0..RAOP_FRAMES_PER_PACKET {
+                left_pkt[i] = jitter.pop_front().unwrap_or(0);
+                right_pkt[i] = jitter.pop_front().unwrap_or(0);
+            }
+
+            let payload = encode_alac_verbatim_stereo(&left_pkt, &right_pkt);
+            let mut rtp = Vec::with_capacity(12 + payload.len());
+            rtp.push(0x80);
+            rtp.push(if first_packet { 0xE0 } else { 0x60 });
+            rtp.extend_from_slice(&seq.to_be_bytes());
+            rtp.extend_from_slice(&rtptime.to_be_bytes());
+            rtp.extend_from_slice(&ssrc.to_be_bytes());
+            rtp.extend_from_slice(&payload);
+
+            let _ = audio_sock.send_to(&rtp, audio_dest);
+
+            {
+                let mut ring = retransmit_ring.lock().unwrap();
+                ring[(seq as usize) & 0xFF] = Some((seq, rtp));
+            }
+
+            seq = seq.wrapping_add(1);
+            rtptime = rtptime.wrapping_add(RAOP_FRAMES_PER_PACKET as u32);
+            current_seq.store(seq as u32, Ordering::Relaxed);
+            current_rtptime.store(rtptime, Ordering::Relaxed);
+            first_packet = false;
+            packets_sent += 1;
+            packets_since_origin += 1;
+
             let target_ns = (packets_since_origin * RAOP_FRAMES_PER_PACKET as u64 * 1_000_000_000)
                 / RAOP_SAMPLE_RATE as u64;
             let deadline = pace_origin + Duration::from_nanos(target_ns);

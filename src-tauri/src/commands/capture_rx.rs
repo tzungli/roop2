@@ -1,0 +1,60 @@
+use roo_airplay::AirPlayManager;
+use roo_output::{
+    list_capture_devices, AudioCaptureController, AudioCaptureDspConfig, AudioCaptureStatus,
+    CaptureAudioDevice,
+};
+use tauri::State;
+
+#[tauri::command]
+pub fn audio_capture_list_devices() -> Result<Vec<CaptureAudioDevice>, String> {
+    Ok(list_capture_devices())
+}
+
+#[tauri::command]
+pub fn audio_capture_start(
+    ctrl: State<'_, AudioCaptureController>,
+    device_id: String,
+    is_loopback: bool,
+    dsp_config: Option<AudioCaptureDspConfig>,
+) -> Result<AudioCaptureStatus, String> {
+    ctrl.start(device_id, is_loopback, dsp_config)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn audio_capture_stop(
+    ctrl: State<'_, AudioCaptureController>,
+) -> Result<AudioCaptureStatus, String> {
+    Ok(ctrl.stop())
+}
+
+#[tauri::command]
+pub fn audio_capture_status(
+    ctrl: State<'_, AudioCaptureController>,
+) -> Result<AudioCaptureStatus, String> {
+    Ok(ctrl.status())
+}
+
+#[tauri::command]
+pub fn audio_capture_update_dsp(
+    ctrl: State<'_, AudioCaptureController>,
+    dsp_config: AudioCaptureDspConfig,
+) -> Result<AudioCaptureStatus, String> {
+    Ok(ctrl.update_dsp_config(dsp_config))
+}
+
+#[tauri::command]
+pub fn audio_capture_route_airplay(
+    ctrl: State<'_, AudioCaptureController>,
+    airplay_mgr: State<'_, AirPlayManager>,
+    device_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+) -> Result<(), String> {
+    let rx = ctrl.airplay_sender().subscribe();
+    let t = title.unwrap_or_else(|| "外部音訊輸入".to_string());
+    let a = artist.unwrap_or_else(|| "rooPlayer".to_string());
+    airplay_mgr
+        .play_live_pcm(&device_id, rx, &t, &a, "Live Capture")
+        .map_err(|e| e.to_string())
+}

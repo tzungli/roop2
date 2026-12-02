@@ -7,6 +7,7 @@ pub mod convolution;
 pub mod sinc_m;
 pub mod registry;
 pub mod replaygain;
+pub mod realtime;
 
 pub use fir::*;
 pub use phase::*;
@@ -17,6 +18,7 @@ pub use convolution::*;
 pub use sinc_m::*;
 pub use registry::*;
 pub use replaygain::*;
+pub use realtime::*;
 
 /// On macOS Apple Silicon, promotes the calling real-time DSP worker thread to
 /// `QOS_CLASS_USER_INITIATED` so the OS scheduler places it on Performance cores (P-cores)

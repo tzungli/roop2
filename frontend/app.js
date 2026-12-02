@@ -2293,7 +2293,7 @@ function syncTidalBackgroundPauseState() {
 }
 
 function isAnyZonePlaying() {
-  if (_airplayRxActiveStreamId !== 0) return true;
+  if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource()) return true;
   if (state.isPlaying) return true;
   if (state.zones && typeof state.zones === 'object') {
     for (const [zId, zState] of Object.entries(state.zones)) {
@@ -2648,6 +2648,9 @@ async function runBackgroundGenreEnrichment() {
   }
 }
 
+const METADATA_MISS_TTL_MS = 7 * 86400 * 1000;
+const _findArtistByAlbumPending = new Map();
+
 function getCachedResolvedArtist(albumTitle) {
   if (!albumTitle) return null;
   const key = cleanAlbumTitleForSearch(albumTitle).toLowerCase();
@@ -2680,22 +2683,40 @@ function setCachedResolvedArtist(albumTitle, artistName) {
 async function findArtistByAlbumTitleOnline(albumTitle) {
   if (!albumTitle) return null;
   const cached = getCachedResolvedArtist(albumTitle);
-  if (cached) return cached;
+  if (cached) {
+    if (typeof cached === 'string' && cached.startsWith('__MISS__:')) {
+      const ts = Number(cached.slice(9)) || 0;
+      if (Date.now() - ts < METADATA_MISS_TTL_MS) return null;
+    } else {
+      return cached;
+    }
+  }
 
   const cleanTitle = cleanAlbumTitleForSearch(albumTitle);
   if (!cleanTitle || cleanTitle.length < 2) return null;
+  const dedupKey = cleanTitle.toLowerCase();
+  if (_findArtistByAlbumPending.has(dedupKey)) return _findArtistByAlbumPending.get(dedupKey);
 
-  if (window.electronAPI && window.electronAPI.findArtistByAlbumNative) {
-    try {
-      const artistName = await window.electronAPI.findArtistByAlbumNative(cleanTitle);
-      if (artistName && !isUnknownArtist(artistName)) {
-        setCachedResolvedArtist(albumTitle, artistName);
-        return artistName;
-      }
-    } catch (_) {}
+  const task = (async () => {
+    if (window.electronAPI && window.electronAPI.findArtistByAlbumNative) {
+      try {
+        const artistName = await window.electronAPI.findArtistByAlbumNative(cleanTitle);
+        if (artistName && !isUnknownArtist(artistName)) {
+          setCachedResolvedArtist(albumTitle, artistName);
+          return artistName;
+        }
+      } catch (_) {}
+    }
+    setCachedResolvedArtist(albumTitle, `__MISS__:${Date.now()}`);
+    return null;
+  })();
+
+  _findArtistByAlbumPending.set(dedupKey, task);
+  try {
+    return await task;
+  } finally {
+    _findArtistByAlbumPending.delete(dedupKey);
   }
-
-  return null;
 }
 
 function applyResolvedArtistToAlbum(album, artistName) {
@@ -3279,12 +3300,19 @@ function getLocalTrackAlbumDir(t) {
   const slashIdx = norm.lastIndexOf('/');
   if (slashIdx <= 0) return '';
   let dir = norm.slice(0, slashIdx).replace(/\/+$/, '');
-  // Merge multi-disc subfolders (e.g. CD1 / Disc 2) into the parent album folder
+  // Merge multi-disc / multi-part subfolders (e.g. CD1 / Disc 2 / ...-Part-1) into a unified album folder key
   const leafIdx = dir.lastIndexOf('/');
   if (leafIdx > 0) {
     const leaf = dir.slice(leafIdx + 1).trim();
-    if (/^(?:cd|disc|disk)\s*\d+$/i.test(leaf)) {
+    if (/^(?:(?:cd|disc|disk|part|pt|lp|sacd)[\s._-]*\d+|side[\s._-]*[a-d\d])$/i.test(leaf)) {
       dir = dir.slice(0, leafIdx).replace(/\/+$/, '');
+    } else {
+      const strippedLeaf = leaf
+        .replace(/(?:[\s._\-(\[]+(?:cd|disc|disk|part|pt|lp|sacd)[\s._-]*\d+[\)\]]*)+$/i, '')
+        .replace(/[\s._\-]+$/, '');
+      if (strippedLeaf && strippedLeaf.length < leaf.length) {
+        dir = `${dir.slice(0, leafIdx)}/${strippedLeaf}`;
+      }
     }
   }
   return dir.toLowerCase();
@@ -4071,106 +4099,18 @@ async function renderArtistSpotlight(forceRefresh = false) {
     }
   }
 
-  // 3. Fetch Bio & Photo from Wikipedia / Online API
+  // 3. Fetch Bio & Photo via unified cached + deduplicated pipeline
   try {
     let bioText = '';
     let avatarUrl = '';
 
-    // Check cache first
-    if (artistBioTranslationCache.has(artistName)) {
-      const cached = artistBioTranslationCache.get(artistName);
-      bioText = cached.translatedText || cached.originalText;
-      avatarUrl = cached.originalImageUrl || cached.avatarUrl;
-      if (bioText && !cached.translatedText) {
-        bioText = await translateTextToZhTw(bioText);
-        cached.translatedText = bioText;
-      }
-    } else {
-      // 1. Try Chinese Wikipedia
-      try {
-        const zhUrl = `https://zh.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(artistName)}`;
-        const res = await fetch(zhUrl, {
-          headers: { 'User-Agent': 'rooPlayer/1.0', 'Accept-Language': 'zh-tw,zh-hant;q=0.9' }
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.extract && data.type !== 'disambiguation') {
-            bioText = data.extract;
-            if (data.originalimage?.source) avatarUrl = data.originalimage.source;
-            else if (data.thumbnail?.source) avatarUrl = data.thumbnail.source;
-          }
-        }
-      } catch (e) {}
-
-      // 1-b. If Chinese Wikipedia summary is under 450 characters, fetch query prop=extracts for fuller introduction
-      if (bioText.length < 450) {
-        try {
-          const zhQueryUrl = `https://zh.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&titles=${encodeURIComponent(artistName)}&format=json&origin=*`;
-          const qRes = await fetch(zhQueryUrl, {
-            headers: { 'User-Agent': 'rooPlayer/1.0', 'Accept-Language': 'zh-tw,zh-hant;q=0.9' }
-          });
-          if (qRes.ok) {
-            const qData = await qRes.json();
-            const pages = qData?.query?.pages;
-            if (pages) {
-              const firstPage = Object.values(pages)[0];
-              if (firstPage && firstPage.extract && firstPage.extract.length > bioText.length) {
-                bioText = firstPage.extract;
-              }
-            }
-          }
-        } catch (e) {}
-      }
-
-      // 2. Try English Wikipedia fallback
-      if (!bioText || !avatarUrl) {
-        try {
-          const enUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(artistName)}`;
-          const res = await fetch(enUrl, { headers: { 'User-Agent': 'rooPlayer/1.0' } });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.extract && data.type !== 'disambiguation') {
-              if (!bioText) bioText = data.extract;
-              if (!avatarUrl) {
-                if (data.originalimage?.source) avatarUrl = data.originalimage.source;
-                else if (data.thumbnail?.source) avatarUrl = data.thumbnail.source;
-              }
-            }
-          }
-        } catch (e) {}
-
-        if (bioText.length < 450) {
-          try {
-            const enQueryUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&titles=${encodeURIComponent(artistName)}&format=json&origin=*`;
-            const qRes = await fetch(enQueryUrl, { headers: { 'User-Agent': 'rooPlayer/1.0' } });
-            if (qRes.ok) {
-              const qData = await qRes.json();
-              const pages = qData?.query?.pages;
-              if (pages) {
-                const firstPage = Object.values(pages)[0];
-                if (firstPage && firstPage.extract && firstPage.extract.length > bioText.length) {
-                  bioText = firstPage.extract;
-                }
-              }
-            }
-          } catch (e) {}
-        }
-      }
-
-      // 自動翻譯為繁體中文 (Traditional Chinese)
-      if (bioText) {
-        bioText = await translateTextToZhTw(bioText);
-      }
-
-      // Cache results
-      if (bioText || avatarUrl) {
-        artistBioTranslationCache.set(artistName, {
-          originalText: bioText,
-          translatedText: bioText,
-          avatarUrl,
-          originalImageUrl: avatarUrl
-        });
-      }
+    const entry = await fetchArtistBioUnified(artistName);
+    if (entry && !entry._miss) {
+      bioText = entry.translatedText || entry.originalText || '';
+      avatarUrl = entry.originalImageUrl || entry.avatarUrl || '';
+    }
+    if (!avatarUrl && typeof fetchArtistPortraitOnline === 'function') {
+      avatarUrl = await fetchArtistPortraitOnline(artistName).catch(() => '');
     }
 
     // Only update if current spotlight artist hasn't changed
@@ -7687,10 +7627,13 @@ function renderAlbums() {
   }
 }
 
-function createAlbumCard(album) {
+function createAlbumCard(album, options = {}) {
   const card = document.createElement('div');
   card.className = 'album-card';
   card._album = album;
+  if (options && options.hoverTitle) {
+    card.title = options.hoverTitle;
+  }
 
   const formattedCover = formatCoverSrc(album.cover);
   const coverSrc = formattedCover || createSvgCover(album.title, album.artist, '#27272a', '#09090b');
@@ -7702,7 +7645,7 @@ function createAlbumCard(album) {
 
   let qualityTagHtml = '';
   if (album.isTidal) {
-    const isHiRes = album.audioQuality === 'HI_RES_LOSSLESS' || album.audioQuality === 'HIRES' || (album.bitsPerSample && album.bitsPerSample >= 24) || (album.sampleRate && album.sampleRate > 48000);
+    const isHiRes = album.audioQuality === 'HI_RES_LOSSLESS' || album.audioQuality === 'HIRES' || (album.bitsPerSample && album.bitsPerSample >= 24) || (album.sampleRate && album.sampleRate > 48000) || (album.mediaMetadata?.tags?.includes('HIRES_LOSSLESS'));
     qualityTagHtml = isHiRes
       ? `<span class="album-quality-tag tag-tidal-hires">TIDAL MAX</span>`
       : `<span class="album-quality-tag tag-tidal">TIDAL FLAC</span>`;
@@ -7722,7 +7665,15 @@ function createAlbumCard(album) {
 
   const isFav = isAlbumFavorite(album);
   const playCount = getAlbumPlayCount(album);
-  const playCountText = playCount > 0 ? ` • 播放 ${playCount} 次` : '';
+  const trackCountNum = (Array.isArray(album.tracks) && album.tracks.length > 0)
+    ? album.tracks.length
+    : (Number(album.numberOfTracks || album.trackCount) || 0);
+  const metaParts = [
+    album.year ? String(album.year) : '',
+    trackCountNum > 0 ? `${trackCountNum} 首` : '',
+    playCount > 0 ? `播放 ${playCount} 次` : '',
+    (options && options.extraMeta) ? String(options.extraMeta) : '',
+  ].filter(Boolean);
 
   card.innerHTML = `
     <div class="album-art-wrap" style="cursor:pointer;">
@@ -7734,7 +7685,7 @@ function createAlbumCard(album) {
     <div class="album-meta">
       <div class="album-title" title="${escapeXml(album.title)}">${escapeXml(album.title)}</div>
       <div class="album-artist clickable-artist" title="查看藝術家介紹">${escapeXml(album.artist)}</div>
-      <div class="album-year">${album.year ? album.year + ' • ' : ''}${album.tracks ? album.tracks.length + ' 首' : ''}${playCountText}</div>
+      <div class="album-year">${escapeXml(metaParts.join(' • '))}</div>
     </div>
   `;
 
@@ -7760,6 +7711,9 @@ function createAlbumCard(album) {
     } else if (e.target.closest('.clickable-artist')) {
       e.stopPropagation();
       openArtistDetail(album.artist);
+    } else if (options && typeof options.onOpen === 'function') {
+      e.stopPropagation();
+      options.onOpen();
     } else {
       openAlbumDetail(album);
     }
@@ -7953,6 +7907,49 @@ function renderArtists() {
 }
 
 // ----------------- Artist Detail View -----------------
+const artistDetailTabState = {
+  activeTab: 'releases', // 'releases' | 'credits'
+  userSwitched: false,
+  localTracks: [],
+  creditPlayableTracks: [],
+  artistName: '',
+};
+
+function setArtistDetailTab(tabKey, isUserAction = false) {
+  const nextTab = (tabKey === 'credits') ? 'credits' : 'releases';
+  artistDetailTabState.activeTab = nextTab;
+  if (isUserAction) artistDetailTabState.userSwitched = true;
+
+  const tabReleases = document.getElementById('artistTabReleases');
+  const tabCredits = document.getElementById('artistTabCredits');
+  const panelReleases = document.getElementById('artistTabPanelReleases');
+  const panelCredits = document.getElementById('artistTabPanelCredits');
+
+  if (tabReleases) {
+    const isRel = nextTab === 'releases';
+    tabReleases.setAttribute('aria-selected', isRel ? 'true' : 'false');
+    tabReleases.tabIndex = isRel ? 0 : -1;
+  }
+  if (tabCredits) {
+    const isCred = nextTab === 'credits';
+    tabCredits.setAttribute('aria-selected', isCred ? 'true' : 'false');
+    tabCredits.tabIndex = isCred ? 0 : -1;
+  }
+  if (panelReleases) panelReleases.style.display = (nextTab === 'releases') ? '' : 'none';
+  if (panelCredits) panelCredits.style.display = (nextTab === 'credits') ? '' : 'none';
+}
+
+function getArtistDetailPlayableTracks() {
+  if (artistDetailTabState.activeTab === 'credits') {
+    return artistDetailTabState.creditPlayableTracks.length
+      ? artistDetailTabState.creditPlayableTracks
+      : artistDetailTabState.localTracks;
+  }
+  return artistDetailTabState.localTracks.length
+    ? artistDetailTabState.localTracks
+    : artistDetailTabState.creditPlayableTracks;
+}
+
 function getArtistDetailLocalItems(artistName) {
   const targetLower = String(artistName || '').trim().toLowerCase();
   if (!targetLower) return { localAlbums: [], localTracks: [] };
@@ -7965,6 +7962,7 @@ function getArtistDetailLocalItems(artistName) {
 
 function refreshArtistDetailLocalCollection(artistName) {
   const { localAlbums, localTracks } = getArtistDetailLocalItems(artistName);
+  artistDetailTabState.localTracks = localTracks;
   const albumCountEl = document.getElementById('artistDetailAlbumCount');
   const trackCountEl = document.getElementById('artistDetailTrackCount');
   if (albumCountEl) albumCountEl.textContent = localAlbums.length;
@@ -7972,16 +7970,70 @@ function refreshArtistDetailLocalCollection(artistName) {
   renderArtistLocalAlbums(localAlbums);
 }
 
-async function openArtistDetail(artistInput) {
+async function openArtistDetail(artistInput, options = {}) {
   const artistName = typeof artistInput === 'string'
     ? artistInput.trim()
     : String((artistInput && artistInput.name) || '').trim();
   if (!artistName) return;
 
+  const { initialTab = 'auto', initialRole = 'all' } = options || {};
+
   state.currentArtistDetail = artistName;
+  state.currentCreditPerson = artistName;
   navigateTo('artistDetail');
+  const mainContentEl = document.getElementById('mainContent');
+  if (mainContentEl) mainContentEl.scrollTop = 0;
 
   const { localAlbums, localTracks } = getArtistDetailLocalItems(artistName);
+
+  artistDetailTabState.localTracks = localTracks;
+  artistDetailTabState.creditPlayableTracks = [];
+  artistDetailTabState.userSwitched = false;
+  artistDetailTabState.artistName = artistName;
+
+  const profileTabsEl = document.getElementById('artistProfileTabs');
+  const tabReleases = document.getElementById('artistTabReleases');
+  const tabCredits = document.getElementById('artistTabCredits');
+  if (tabReleases && tabCredits) {
+    tabReleases.onclick = () => setArtistDetailTab('releases', true);
+    tabCredits.onclick = () => setArtistDetailTab('credits', true);
+    const onTabKeyDown = (e, currentKey) => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        const targetKey = (e.key === 'Home')
+          ? 'releases'
+          : (e.key === 'End')
+            ? 'credits'
+            : (currentKey === 'releases' ? 'credits' : 'releases');
+        setArtistDetailTab(targetKey, true);
+        const targetBtn = (targetKey === 'credits') ? tabCredits : tabReleases;
+        if (targetBtn) targetBtn.focus();
+      }
+    };
+    tabReleases.onkeydown = (e) => onTabKeyDown(e, 'releases');
+    tabCredits.onkeydown = (e) => onTabKeyDown(e, 'credits');
+  }
+
+  if (initialTab === 'credits') {
+    if (profileTabsEl) profileTabsEl.style.display = 'flex';
+    setArtistDetailTab('credits', false);
+  } else {
+    if (profileTabsEl) profileTabsEl.style.display = 'none';
+    setArtistDetailTab('releases', false);
+  }
+
+  const creditStatsEl = document.getElementById('artistDetailCreditStats');
+  if (creditStatsEl) creditStatsEl.innerHTML = '';
+  const creditsTabCountEl = document.getElementById('artistCreditsTabCount');
+  if (creditsTabCountEl) creditsTabCountEl.textContent = '';
+  const collabSec = document.getElementById('creditPersonCollabSection');
+  if (collabSec) collabSec.style.display = 'none';
+  const collabBox = document.getElementById('creditPersonCollaborators');
+  if (collabBox) collabBox.innerHTML = '';
+  const credAlbGrid = document.getElementById('creditPersonAlbumsGrid');
+  if (credAlbGrid) credAlbGrid.innerHTML = '';
+  const credTracksTbody = document.getElementById('creditPersonTracksTbody');
+  if (credTracksTbody) credTracksTbody.innerHTML = '';
 
   // Reset Hero Banner Backdrop & Avatar (immediately preview cached portrait or local album cover)
   const heroBackdrop = document.getElementById('artistHeroBackdrop');
@@ -8035,17 +8087,19 @@ async function openArtistDetail(artistInput) {
     genresBox.appendChild(chip);
   });
 
-  // Play / Shuffle buttons
+  // Play / Shuffle buttons (active tab tracks with fallback)
   document.getElementById('btnPlayAllArtistTracks').onclick = () => {
-    if (localTracks.length) playTrackList(localTracks, 0);
+    const tracks = getArtistDetailPlayableTracks();
+    if (!tracks.length) { showToast('目前沒有可播放的曲目'); return; }
+    playTrackList(tracks, 0);
   };
   document.getElementById('btnShuffleArtistTracks').onclick = () => {
-    if (localTracks.length) {
-      setShuffleState(true);
-      const randIdx = Math.floor(Math.random() * localTracks.length);
-      playTrackList(localTracks, randIdx);
-      showToast(`🔀 隨機播放 ${artistName} 的所有曲目`);
-    }
+    const tracks = getArtistDetailPlayableTracks();
+    if (!tracks.length) { showToast('目前沒有可播放的曲目'); return; }
+    setShuffleState(true);
+    const randIdx = Math.floor(Math.random() * tracks.length);
+    playTrackList(tracks, randIdx);
+    showToast(`🔀 隨機播放 ${artistName} 的曲目`);
   };
 
   // Favorite button in Artist Detail Hero
@@ -8072,6 +8126,9 @@ async function openArtistDetail(artistInput) {
 
   // 2-4: Fetch Missing Online Albums (Tidal / Qobuz / KKBOX)
   fetchArtistMissingAlbums(artistName, localAlbums);
+
+  // 2-5: Load Credits & Collaborators (Producer / Composer / Lyricist / Arranger / Musician)
+  loadArtistDetailCredits(artistName, { localAlbums, initialTab, initialRole });
 }
 
 // ----------------- Persistent Metadata / Cover / Portrait Cache Engine -----------------
@@ -8118,6 +8175,110 @@ function createPersistentMap(storageKey, maxEntries = 500) {
 
 const artistBioTranslationCache = createPersistentMap('roo_cache_artist_bio_v1', 350);
 const tidalAlbumCoverCache = createPersistentMap('roo_cache_tidal_album_cover_v1', 800);
+const _artistBioPending = new Map();
+
+function getCachedArtistBioEntry(artistName) {
+  const raw = String(artistName || '').trim();
+  if (!raw) return null;
+  const norm = normArtistKey(raw);
+  const entry = (norm && artistBioTranslationCache.get(norm)) || artistBioTranslationCache.get(raw) || null;
+  if (!entry) return null;
+  if (entry._miss) {
+    if (Date.now() - (Number(entry.ts) || 0) < METADATA_MISS_TTL_MS) {
+      return entry;
+    }
+    return null;
+  }
+  return entry;
+}
+
+function setCachedArtistBioEntry(artistName, entry) {
+  const raw = String(artistName || '').trim();
+  const norm = normArtistKey(raw) || raw;
+  if (!norm || !entry) return;
+  if (raw && raw !== norm && artistBioTranslationCache.has(raw)) {
+    artistBioTranslationCache.delete(raw);
+  }
+  artistBioTranslationCache.set(norm, entry);
+}
+
+async function fetchArtistBioUnified(artistName, nameVariants = null) {
+  const raw = String(artistName || '').trim();
+  const key = normArtistKey(raw) || raw.toLowerCase();
+  if (!key || isUnknownArtist(raw)) return null;
+
+  const existing = getCachedArtistBioEntry(raw);
+  if (existing) {
+    if (existing._miss) return existing;
+    if (existing.originalText && !existing.translatedText && typeof translateTextToZhTw === 'function') {
+      existing.translatedText = await translateTextToZhTw(existing.originalText).catch(() => existing.originalText);
+      setCachedArtistBioEntry(raw, existing);
+    }
+    return existing;
+  }
+
+  if (_artistBioPending.has(key)) return _artistBioPending.get(key);
+
+  const task = (async () => {
+    try {
+      const variants = Array.isArray(nameVariants) && nameVariants.length > 0
+        ? nameVariants
+        : (typeof extractArtistNameVariants === 'function' ? extractArtistNameVariants(raw) : [raw]);
+      const nativeRes = (window.electronAPI && typeof window.electronAPI.fetchArtistBioNative === 'function')
+        ? await window.electronAPI.fetchArtistBioNative(raw, variants).catch(() => null)
+        : null;
+
+      if (!nativeRes) {
+        const miss = { _miss: true, ts: Date.now() };
+        setCachedArtistBioEntry(raw, miss);
+        return miss;
+      }
+
+      const rawText = String(nativeRes.originalText || nativeRes.bioText || '').trim();
+      let translated = String(nativeRes.translatedText || '').trim();
+      if (!translated && rawText && typeof translateTextToZhTw === 'function') {
+        translated = await translateTextToZhTw(rawText).catch(() => rawText);
+      }
+      const avatarUrl = String(nativeRes.avatarUrl || nativeRes.originalImageUrl || '').trim();
+      const originalImageUrl = String(nativeRes.originalImageUrl || nativeRes.avatarUrl || '').trim();
+      const wikiPageUrl = String(nativeRes.wikiPageUrl || '').trim();
+      const isFromEnWiki = !!nativeRes.isFromEnWiki;
+
+      if (avatarUrl) {
+        if (typeof storePortraitCacheEntry === 'function') storePortraitCacheEntry(raw, avatarUrl);
+        if (window.electronAPI && typeof window.electronAPI.savePortraitCacheNative === 'function' && /^https?:\/\//i.test(avatarUrl)) {
+          window.electronAPI.savePortraitCacheNative(raw, avatarUrl, false).catch(() => {});
+        }
+      }
+
+      if (!rawText && !translated && !avatarUrl) {
+        const miss = { _miss: true, ts: Date.now() };
+        setCachedArtistBioEntry(raw, miss);
+        return miss;
+      }
+
+      const entry = {
+        originalText: rawText || translated,
+        translatedText: translated || rawText,
+        wikiPageUrl,
+        avatarUrl,
+        originalImageUrl,
+        isFromEnWiki,
+      };
+      setCachedArtistBioEntry(raw, entry);
+      return entry;
+    } catch (_) {
+      return null;
+    }
+  })();
+
+  _artistBioPending.set(key, task);
+  try {
+    return await task;
+  } finally {
+    _artistBioPending.delete(key);
+  }
+}
 
 window.seedArtistPortraitCache = function(artistName, picUrl) {
   if (!artistName || !picUrl) return;
@@ -8336,45 +8497,23 @@ async function fetchArtistBio(artistName, localAlbums = []) {
     .map(v => artistPortraitCache.get(String(v || '').toLowerCase().trim()))
     .find(Boolean) || '';
 
-  // Check cache first for instant display
-  if (artistBioTranslationCache.has(artistName)) {
-    const cached = artistBioTranslationCache.get(artistName);
-    rawBioText = cached.originalText;
-    wikiPageUrl = cached.wikiPageUrl;
-    avatarUrl = cached.avatarUrl || cachedPortrait;
-    originalImageUrl = cached.originalImageUrl || cachedPortrait;
-    isFromEnWiki = cached.isFromEnWiki;
+  const existingBio = getCachedArtistBioEntry(artistName);
+  if (existingBio) {
+    if (!existingBio._miss) {
+      rawBioText = existingBio.originalText || '';
+      wikiPageUrl = existingBio.wikiPageUrl || '';
+      avatarUrl = existingBio.avatarUrl || cachedPortrait;
+      originalImageUrl = existingBio.originalImageUrl || cachedPortrait;
+      isFromEnWiki = !!existingBio.isFromEnWiki;
+    }
   } else {
-    // Delegate NetEase/Deezer portrait + zh/en Wikipedia + zh-TW translation to native Rust engine
-    try {
-      const nativeRes = (window.electronAPI && window.electronAPI.fetchArtistBioNative)
-        ? await window.electronAPI.fetchArtistBioNative(artistName, nameVariants).catch(() => null)
-        : null;
-      if (nativeRes) {
-        rawBioText = nativeRes.originalText || '';
-        wikiPageUrl = nativeRes.wikiPageUrl || '';
-        avatarUrl = cachedPortrait || nativeRes.avatarUrl || '';
-        originalImageUrl = nativeRes.originalImageUrl || cachedPortrait || '';
-        isFromEnWiki = !!nativeRes.isFromEnWiki;
-        if (avatarUrl) {
-          storePortraitCacheEntry(artistName, avatarUrl);
-          if (window.electronAPI && typeof window.electronAPI.savePortraitCacheNative === 'function' && /^https?:\/\//i.test(avatarUrl)) {
-            window.electronAPI.savePortraitCacheNative(artistName, avatarUrl, false).catch(() => {});
-          }
-        }
-        if (nativeRes.translatedText && rawBioText) {
-          artistBioTranslationCache.set(artistName, {
-            originalText: rawBioText,
-            translatedText: nativeRes.translatedText,
-            wikiPageUrl,
-            avatarUrl,
-            originalImageUrl,
-            isFromEnWiki,
-          });
-        }
-      }
-    } catch (err) {
-      console.warn('Native artist bio fetch error:', err);
+    const fetched = await fetchArtistBioUnified(artistName, nameVariants);
+    if (fetched && !fetched._miss) {
+      rawBioText = fetched.originalText || '';
+      wikiPageUrl = fetched.wikiPageUrl || '';
+      avatarUrl = cachedPortrait || fetched.avatarUrl || '';
+      originalImageUrl = fetched.originalImageUrl || cachedPortrait || '';
+      isFromEnWiki = !!fetched.isFromEnWiki;
     }
   }
 
@@ -8383,11 +8522,12 @@ async function fetchArtistBio(artistName, localAlbums = []) {
   // Auto-translate to Traditional Chinese if we got a bio
   let translatedBioText = rawBioText;
   if (rawBioText) {
-    if (artistBioTranslationCache.has(artistName) && artistBioTranslationCache.get(artistName).translatedText) {
-      translatedBioText = artistBioTranslationCache.get(artistName).translatedText;
+    const cachedAfter = getCachedArtistBioEntry(artistName);
+    if (cachedAfter && !cachedAfter._miss && cachedAfter.translatedText) {
+      translatedBioText = cachedAfter.translatedText;
     } else {
       translatedBioText = await translateTextToZhTw(rawBioText);
-      artistBioTranslationCache.set(artistName, {
+      setCachedArtistBioEntry(artistName, {
         originalText: rawBioText,
         translatedText: translatedBioText,
         wikiPageUrl,
@@ -8707,7 +8847,7 @@ function handleTrackExternalLinkClick(extLink) {
 }
 
 // Render Tracks Tab (Virtual Windowing + Single Event Delegation for 30k+ Tracks)
-const TRACKS_ROW_HEIGHT = 42;
+const TRACKS_ROW_HEIGHT = 56;
 const TRACKS_OVERSCAN_ROWS = 14;
 let currentDisplayTracks = [];
 let tracksScrollListenerAttached = false;
@@ -8724,26 +8864,38 @@ function createTrackVirtualRow(track, idx) {
   tr.className = 'tracks-virtual-row';
   tr.setAttribute('data-track-idx', String(idx));
   tr._track = track;
-  const isHires = (track.bitsPerSample >= 24) || (track.sampleRate > 48000);
-  const specLabel = `${track.formatName || 'PCM'} ${track.bitsPerSample ? track.bitsPerSample + 'b/' : ''}${Math.round((track.sampleRate || 44100) / 1000)}k`;
+  const trackChipText = formatTrackDetailChipText(track);
   const isFav = isTrackFavorite(track);
   const onlineLinksHtml = generateTrackOnlineLinks(track);
+  const trackKey = track.id || `${track.title}___${track.artist}`;
   const playCount = getTrackPlayCount(track);
-  const playBadge = playCount > 0 ? `<span class="track-play-badge" title="播放次數：${playCount} 次">${playCount}</span>` : '';
+  const artistLabel = escapeXml(track.artist || '未知藝術家');
+  const albumLabel = escapeXml(track.album || '未知專輯');
 
   tr.innerHTML = `
     <td>${idx + 1}</td>
-    <td style="text-align: center;"><button class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}">${getHeartSvg(isFav, 14)}</button></td>
+    <td style="text-align: center;"><button type="button" class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}">${getHeartSvg(isFav, 14)}</button></td>
     <td class="track-title-cell">
       <div class="track-title-text">
-        <span class="track-name-span" data-i18n-skip="1" title="${escapeXml(track.title)}">${escapeXml(track.title)}</span>${playBadge}
+        <span class="track-name-span" data-i18n-skip="1" title="${escapeXml(track.title)}">${escapeXml(track.title)}</span>
+      </div>
+      <div class="track-credits-subline">
+        <span class="track-credit-group">
+          <button type="button" class="track-credit-inline-btn track-artist-link" title="前往藝術家頁面">${artistLabel}</button>
+          <span class="track-credit-sep" aria-hidden="true"> • </span>
+          <button type="button" class="track-credit-inline-btn track-album-link" title="前往專輯頁面">${albumLabel}</button>
+        </span>
       </div>
     </td>
     <td class="track-yt-cell">${onlineLinksHtml}</td>
-    <td data-i18n-skip="1" title="${escapeXml(track.artist)}">${escapeXml(track.artist)}</td>
-    <td data-i18n-skip="1" title="${escapeXml(track.album)}">${escapeXml(track.album)}</td>
-    <td><span class="format-chip ${isHires ? 'hires' : ''}">${specLabel}</span></td>
+    <td><span class="format-chip">${escapeXml(trackChipText)}</span></td>
     <td style="text-align: right;">${formatDuration(track.duration)}</td>
+    <td class="track-playcount-cell" title="播放次數：${playCount} 次">
+      <span class="track-playcount-badge${playCount > 0 ? ' has-plays' : ''}">
+        <svg class="track-playcount-icon" width="7" height="9" viewBox="0 0 8 10" fill="currentColor" aria-hidden="true"><path d="M1 1.2v7.6L7.2 5 1 1.2z"/></svg>
+        <span class="track-playcount-num" data-playcount-key="${escapeXml(trackKey)}">${playCount}</span>
+      </span>
+    </td>
   `;
   return tr;
 }
@@ -8753,7 +8905,7 @@ function createTracksSpacerRow(heightPx) {
   tr.className = 'tracks-virtual-spacer';
   tr.setAttribute('aria-hidden', 'true');
   const td = document.createElement('td');
-  td.colSpan = 8;
+  td.colSpan = 7;
   td.style.height = `${heightPx}px`;
   tr.appendChild(td);
   return tr;
@@ -8845,6 +8997,36 @@ function setupTracksTableDelegation() {
       toggleTrackFavorite(track, favBtn);
       return;
     }
+    if (e.target.closest('.track-artist-link')) {
+      e.stopPropagation();
+      if (track.artist && !isUnknownArtist(track.artist)) {
+        openArtistDetail(track.artist);
+      } else {
+        showToast('未知的藝術家');
+      }
+      return;
+    }
+    if (e.target.closest('.track-album-link')) {
+      e.stopPropagation();
+      const foundAlbum = findAlbumForTrack(track);
+      if (foundAlbum) {
+        openAlbumDetail(foundAlbum);
+      } else {
+        openAlbumDetail({
+          title: track.album || track.title || '未知專輯',
+          artist: track.artist || '未知藝術家',
+          cover: track.cover || '',
+          year: track.year || '',
+          genre: track.genre || 'Various',
+          formatName: track.formatName || 'PCM',
+          sampleRate: track.sampleRate || 44100,
+          bitsPerSample: track.bitsPerSample || 16,
+          isLossless: track.isLossless || false,
+          tracks: [track]
+        });
+      }
+      return;
+    }
     playTrackList(currentDisplayTracks, idx);
   });
 }
@@ -8890,14 +9072,14 @@ function renderTracks() {
     currentDisplayTracks = [];
     allTracksTbody.innerHTML = `
       <tr>
-        <td colspan="8" style="text-align: center; padding: 60px 20px; color: var(--text-muted);">
+        <td colspan="7" style="text-align: center; padding: 60px 20px; color: var(--text-muted);">
           <div style="font-size: 16px; font-weight: 600; color: var(--text-main); margin-bottom: 8px;">音樂庫尚無曲目</div>
           <div style="font-size: 13px; margin-bottom: 20px;">點擊下方按鈕前往本機資料夾管理，選擇音樂資料夾進行掃描匯入。</div>
           <button class="btn btn-primary" onclick="navigateTo('storage')" style="cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">匯入音樂資料夾</button>
         </td>
       </tr>
     `;
-    setupResizableTable('allTracksTable', 'all_tracks_v2');
+    setupResizableTable('allTracksTable', 'all_tracks_v3');
     return;
   }
 
@@ -8905,7 +9087,7 @@ function renderTracks() {
   setupTracksTableDelegation();
   setupTracksScrollListener();
   renderTracksVirtualWindow(true);
-  setupResizableTable('allTracksTable', 'all_tracks_v2');
+  setupResizableTable('allTracksTable', 'all_tracks_v3');
 }
 
 // ----------------- Resizable Table Columns Engine -----------------
@@ -8997,10 +9179,21 @@ function setupResizableTable(tableId, storageKey) {
   });
 }
 
+function formatTrackDetailChipText(t) {
+  if (!t) return '—';
+  if (t.isTidal) {
+    const isHiRes = t.audioQuality === 'HI_RES_LOSSLESS' || t.audioQuality === 'HIRES' || (t.bitDepth && t.bitDepth >= 24) || (t.bitsPerSample && t.bitsPerSample >= 24);
+    return isHiRes ? 'TIDAL MAX 24b' : 'TIDAL FLAC 16b';
+  }
+  const trackFmt = getAudioFormatFromPath(t.filePath || t.fileName, t.formatName || 'PCM').toUpperCase();
+  const isTrackDsd = trackFmt === 'DSF' || trackFmt === 'DFF' || trackFmt === 'DSD';
+  return isTrackDsd ? 'DSD 1b' : `${trackFmt} ${t.bitsPerSample || 16}b`;
+}
+
 function setupResizableTables() {
-  setupResizableTable('allTracksTable', 'all_tracks_v2');
+  setupResizableTable('allTracksTable', 'all_tracks_v3');
   setupResizableTable('favTracksTable', 'fav_tracks_v2');
-  setupResizableTable('historyTracksTable', 'history_tracks_v2');
+  setupResizableTable('historyTracksTable', 'history_tracks_v3');
   setupResizableTable('detailTracklistTable', 'album_detail_tracks_v3');
 }
 
@@ -9501,6 +9694,7 @@ function renderRgdLibAlbums() {
   const prevBtn = document.getElementById('btnRgdAlbumsPrev');
   const nextBtn = document.getElementById('btnRgdAlbumsNext');
   if (!grid) return;
+  applyAlbumCoverSizeClass(grid);
 
   const pageSize = 8;
   const total = genreDetailState.albums.length;
@@ -9520,34 +9714,7 @@ function renderRgdLibAlbums() {
   const frag = document.createDocumentFragment();
 
   slice.forEach(alb => {
-    const card = document.createElement('div');
-    card.className = 'rgd-album-card';
-    const fallbackCov = createSvgCover(alb.title, alb.artist, '#1e293b', '#0f172a');
-    const coverSrc = alb.cover ? formatCoverSrc(alb.cover) : fallbackCov;
-    const specLine = formatRgdAlbumSpecLine(alb);
-
-    card.innerHTML = `
-      <div class="rgd-album-cover-wrap">
-        <img class="rgd-album-cover" src="${escapeXml(coverSrc)}" alt="${escapeXml(alb.title)}" loading="lazy">
-        <span class="rgd-lib-check" title="已收錄於資料庫">
-          <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-        </span>
-      </div>
-      <div class="rgd-album-title" title="${escapeXml(alb.title)}">${escapeXml(alb.title)}</div>
-      <div class="rgd-album-artist" title="${escapeXml(alb.artist)}">${escapeXml(alb.artist)}</div>
-      <div class="rgd-album-spec">${escapeXml(specLine)}</div>
-    `;
-
-    const img = card.querySelector('.rgd-album-cover');
-    if (img) {
-      img.onerror = () => {
-        img.onerror = null;
-        img.src = fallbackCov;
-      };
-    }
-
-    card.addEventListener('click', () => openAlbumDetail(alb));
-    frag.appendChild(card);
+    frag.appendChild(createAlbumCard(alb));
   });
 
   grid.innerHTML = '';
@@ -9708,36 +9875,18 @@ function renderRgdRecommended() {
   const start = genreDetailState.recPage * pageSize;
   const slice = list.slice(start, start + pageSize);
   const frag = document.createDocumentFragment();
-
-  const tidalBadgeSvg = `<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><polygon points="6 7 9 10 6 13 3 10"/><polygon points="12 7 15 10 12 13 9 10"/><polygon points="18 7 21 10 18 13 15 10"/><polygon points="12 13 15 16 12 19 9 16"/></svg>`;
-  const checkBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+  applyAlbumCoverSizeClass(grid);
 
   slice.forEach(item => {
-    const card = document.createElement('div');
-    card.className = 'rgd-rec-card';
-    card.title = `${item.title} — ${item.artist}`;
-    const fallbackCov = createSvgCover(item.title, item.artist, '#1e293b', '#0f172a');
-    const coverSrc = item.cover || fallbackCov;
-
-    card.innerHTML = `
-      <div class="rgd-rec-cover-wrap">
-        <img class="rgd-rec-cover" src="${escapeXml(coverSrc)}" alt="${escapeXml(item.title)}" loading="lazy">
-        <span class="rgd-rec-badge">${item.source === 'tidal' ? tidalBadgeSvg : checkBadgeSvg}</span>
-      </div>
-      <div class="rgd-rec-album-title">${escapeXml(item.title)}</div>
-      <div class="rgd-rec-album-artist">${escapeXml(item.artist)}</div>
-    `;
-
-    const img = card.querySelector('.rgd-rec-cover');
-    if (img) {
-      img.onerror = () => {
-        img.onerror = null;
-        img.src = fallbackCov;
-      };
-    }
-
-    card.addEventListener('click', () => openRgdExternalAlbum(item));
-    frag.appendChild(card);
+    const albObj = {
+      ...item,
+      isTidal: item.source === 'tidal' || !!item.tidalId,
+      tracks: Array.isArray(item.tracks) ? item.tracks : [],
+    };
+    frag.appendChild(createAlbumCard(albObj, {
+      hoverTitle: `${item.title || ''} — ${item.artist || ''}`.trim(),
+      onOpen: () => openRgdExternalAlbum(item),
+    }));
   });
 
   grid.innerHTML = '';
@@ -10282,7 +10431,8 @@ function renderNetworkFolders() {
 }
 
 // ----------------- Album Detail View & Web Bio / Recommendations -----------------
-const albumBioCache = new Map();
+const albumBioCache = createPersistentMap('roo_cache_album_bio_v1', 400);
+const _albumBioPending = new Map();
 let currentAlbumBioState = {
   originalText: '',
   translatedText: '',
@@ -10544,94 +10694,117 @@ function mergeOnlineMetaTags(onlineMeta, additions) {
 
 async function resolveAlbumReviewData(album) {
   if (!album || !album.title) return null;
-  const cacheKey = `${album.title}___${album.artist || ''}`;
-  if (albumBioCache.has(cacheKey)) {
-    return albumBioCache.get(cacheKey);
-  }
-
-  const cleanTitle = cleanAlbumTitleForSearch(album.title) || String(album.title).trim();
-  const rawArtist = String((album.albumArtist && !isUnknownArtist(album.albumArtist) ? album.albumArtist : album.artist) || '').trim();
-  const cleanArtist = isUnknownArtist(rawArtist) ? '' : rawArtist;
-  const hasCjk = /[\u4e00-\u9fff]/.test(`${cleanTitle} ${cleanArtist}`);
-  const cleanTitleCn = hasCjk ? await convertToSimplifiedForSearch(cleanTitle) : cleanTitle;
-  const cleanArtistCn = (hasCjk && cleanArtist) ? await convertToSimplifiedForSearch(cleanArtist) : cleanArtist;
-  const searchQuery = cleanArtist ? `${cleanTitle} ${cleanArtist}` : cleanTitle;
-
-  const onlineMeta = {
-    releaseDate: '',
-    label: '',
-    copyright: '',
-    tags: [],
-    primaryType: '',
-    secondaryTypes: [],
-    country: ''
-  };
-  let rawBioText = '';
-  let isFromEnWiki = false;
-  let sourceLabel = '';
-
-  // 1. TIDAL / TiVo Professional Album Review (only for TIDAL albums to avoid HTTP 429 on local browsing)
-  if (album.isTidal && window.tidalService && window.tidalService.isLoggedIn && typeof window.tidalService.getAlbumReview === 'function') {
-    try {
-      const tid = String(album.tidalId || album.id || '').replace(/^tidal_(?:album_)?/, '').trim();
-      if (tid) {
-        const rev = await window.tidalService.getAlbumReview(tid);
-        if (rev && rev.text && rev.text.length >= 45) {
-          rawBioText = rev.text;
-          isFromEnWiki = !/[\u4e00-\u9fff]/.test(rev.text);
-          sourceLabel = 'TIDAL / TiVo 專業樂評';
-        }
+  const rawKey = `${album.title}___${album.artist || ''}`;
+  const cacheKey = `${String(album.title || '').trim().toLowerCase()}___${String(album.artist || '').trim().toLowerCase()}`;
+  const cachedHit = albumBioCache.get(cacheKey) || albumBioCache.get(rawKey);
+  if (cachedHit) {
+    if (cachedHit._miss) {
+      if (Date.now() - (Number(cachedHit.ts) || 0) < METADATA_MISS_TTL_MS) return null;
+    } else {
+      if (cachedHit.onlineMeta && !albumOnlineMetaCache.has(rawKey)) {
+        albumOnlineMetaCache.set(rawKey, cachedHit.onlineMeta);
       }
-    } catch (_) {}
-  }
-
-  if (rawBioText) {
-    if (onlineMeta.releaseDate || onlineMeta.label || onlineMeta.copyright || onlineMeta.tags.length > 0) {
-      albumOnlineMetaCache.set(cacheKey, onlineMeta);
+      return cachedHit;
     }
-    let translatedBioText = rawBioText;
-    try { translatedBioText = await translateTextToZhTw(rawBioText, 'auto'); } catch (_) {}
-    const entry = { originalText: rawBioText, translatedText: translatedBioText, isFromEnWiki, sourceLabel };
-    albumBioCache.set(cacheKey, entry);
-    return entry;
   }
+  if (_albumBioPending.has(cacheKey)) return _albumBioPending.get(cacheKey);
 
-  // 2. Delegate 7-source album review + metadata + translation to native Rust engine
-  if (window.electronAPI && window.electronAPI.fetchAlbumBioNative) {
-    try {
-      const trackTitles = Array.isArray(album.tracks) ? album.tracks.slice(0, 8).map(t => t && t.title ? String(t.title) : '').filter(Boolean) : [];
-      const res = await window.electronAPI.fetchAlbumBioNative({
-        title: album.title,
-        artist: rawArtist,
-        year: album.year ? String(album.year) : null,
-        trackTitles,
-        trackCount: Array.isArray(album.tracks) ? album.tracks.length : 0,
-      });
-      if (res) {
-        if (res.releaseDate) onlineMeta.releaseDate = res.releaseDate;
-        if (res.label) onlineMeta.label = res.label;
-        if (res.copyright) onlineMeta.copyright = res.copyright;
-        if (Array.isArray(res.tags)) mergeOnlineMetaTags(onlineMeta, res.tags);
-        if (res.primaryType) onlineMeta.primaryType = res.primaryType;
-        if (Array.isArray(res.secondaryTypes)) onlineMeta.secondaryTypes = res.secondaryTypes;
-        if (onlineMeta.releaseDate || onlineMeta.label || onlineMeta.copyright || onlineMeta.tags.length > 0 || onlineMeta.primaryType) {
-          albumOnlineMetaCache.set(cacheKey, onlineMeta);
+  const task = (async () => {
+    const cleanTitle = cleanAlbumTitleForSearch(album.title) || String(album.title).trim();
+    const rawArtist = String((album.albumArtist && !isUnknownArtist(album.albumArtist) ? album.albumArtist : album.artist) || '').trim();
+    const cleanArtist = isUnknownArtist(rawArtist) ? '' : rawArtist;
+    const hasCjk = /[\u4e00-\u9fff]/.test(`${cleanTitle} ${cleanArtist}`);
+    const cleanTitleCn = hasCjk ? await convertToSimplifiedForSearch(cleanTitle) : cleanTitle;
+    const cleanArtistCn = (hasCjk && cleanArtist) ? await convertToSimplifiedForSearch(cleanArtist) : cleanArtist;
+    const searchQuery = cleanArtist ? `${cleanTitle} ${cleanArtist}` : cleanTitle;
+    const _unused = [cleanTitleCn, cleanArtistCn, searchQuery];
+    void _unused;
+
+    const onlineMeta = {
+      releaseDate: '',
+      label: '',
+      copyright: '',
+      tags: [],
+      primaryType: '',
+      secondaryTypes: [],
+      country: ''
+    };
+    let rawBioText = '';
+    let isFromEnWiki = false;
+    let sourceLabel = '';
+
+    // 1. TIDAL / TiVo Professional Album Review (only for TIDAL albums to avoid HTTP 429 on local browsing)
+    if (album.isTidal && window.tidalService && window.tidalService.isLoggedIn && typeof window.tidalService.getAlbumReview === 'function') {
+      try {
+        const tid = String(album.tidalId || album.id || '').replace(/^tidal_(?:album_)?/, '').trim();
+        if (tid) {
+          const rev = await window.tidalService.getAlbumReview(tid);
+          if (rev && rev.text && rev.text.length >= 45) {
+            rawBioText = rev.text;
+            isFromEnWiki = !/[\u4e00-\u9fff]/.test(rev.text);
+            sourceLabel = 'TIDAL / TiVo 專業樂評';
+          }
         }
-        if (res.originalText || res.translatedText) {
-          const entry = {
-            originalText: res.originalText || res.translatedText,
-            translatedText: res.translatedText || res.originalText,
-            isFromEnWiki: !!res.isFromEnWiki,
-            sourceLabel: res.sourceLabel || '線上專輯資料庫'
-          };
-          albumBioCache.set(cacheKey, entry);
-          return entry;
-        }
+      } catch (_) {}
+    }
+
+    if (rawBioText) {
+      if (onlineMeta.releaseDate || onlineMeta.label || onlineMeta.copyright || onlineMeta.tags.length > 0) {
+        albumOnlineMetaCache.set(rawKey, onlineMeta);
       }
-    } catch (_) {}
-  }
+      let translatedBioText = rawBioText;
+      try { translatedBioText = await translateTextToZhTw(rawBioText, 'auto'); } catch (_) {}
+      const entry = { originalText: rawBioText, translatedText: translatedBioText, isFromEnWiki, sourceLabel, onlineMeta };
+      albumBioCache.set(cacheKey, entry);
+      return entry;
+    }
 
-  return null;
+    // 2. Delegate 7-source album review + metadata + translation to native Rust engine
+    if (window.electronAPI && window.electronAPI.fetchAlbumBioNative) {
+      try {
+        const trackTitles = Array.isArray(album.tracks) ? album.tracks.slice(0, 8).map(t => t && t.title ? String(t.title) : '').filter(Boolean) : [];
+        const res = await window.electronAPI.fetchAlbumBioNative({
+          title: album.title,
+          artist: rawArtist,
+          year: album.year ? String(album.year) : null,
+          trackTitles,
+          trackCount: Array.isArray(album.tracks) ? album.tracks.length : 0,
+        });
+        if (res) {
+          if (res.releaseDate) onlineMeta.releaseDate = res.releaseDate;
+          if (res.label) onlineMeta.label = res.label;
+          if (res.copyright) onlineMeta.copyright = res.copyright;
+          if (Array.isArray(res.tags)) mergeOnlineMetaTags(onlineMeta, res.tags);
+          if (res.primaryType) onlineMeta.primaryType = res.primaryType;
+          if (Array.isArray(res.secondaryTypes)) onlineMeta.secondaryTypes = res.secondaryTypes;
+          if (onlineMeta.releaseDate || onlineMeta.label || onlineMeta.copyright || onlineMeta.tags.length > 0 || onlineMeta.primaryType) {
+            albumOnlineMetaCache.set(rawKey, onlineMeta);
+          }
+          if (res.originalText || res.translatedText) {
+            const entry = {
+              originalText: res.originalText || res.translatedText,
+              translatedText: res.translatedText || res.originalText,
+              isFromEnWiki: !!res.isFromEnWiki,
+              sourceLabel: res.sourceLabel || '線上專輯資料庫',
+              onlineMeta
+            };
+            albumBioCache.set(cacheKey, entry);
+            return entry;
+          }
+        }
+      } catch (_) {}
+    }
+
+    albumBioCache.set(cacheKey, { _miss: true, ts: Date.now() });
+    return null;
+  })();
+
+  _albumBioPending.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    _albumBioPending.delete(cacheKey);
+  }
 }
 
 async function fetchAlbumBio(album) {
@@ -10773,7 +10946,8 @@ async function fetchAlbumBio(album) {
 }
 
 // ----------------- Album Credits & Metadata Engine -----------------
-const albumCreditsCache = new Map();
+const albumCreditsCache = createPersistentMap('roo_cache_album_credits_v1', 500);
+const _albumCreditsPending = new Map();
 
 function formatTotalAlbumDuration(tracks) {
   if (!tracks || !tracks.length) return '0 秒';
@@ -10788,62 +10962,74 @@ function formatTotalAlbumDuration(tracks) {
 }
 
 async function fetchOnlineAlbumCredits(album) {
-  const cacheKey = `${album.title}___${album.artist}`;
-  if (albumCreditsCache.has(cacheKey)) {
-    return albumCreditsCache.get(cacheKey);
+  const rawKey = `${album.title}___${album.artist}`;
+  const cacheKey = `${String(album.title || '').trim().toLowerCase()}___${String(album.artist || '').trim().toLowerCase()}`;
+  const cached = albumCreditsCache.get(cacheKey) || albumCreditsCache.get(rawKey);
+  if (cached) {
+    return cached;
+  }
+  if (_albumCreditsPending.has(cacheKey)) {
+    return _albumCreditsPending.get(cacheKey);
   }
 
-  const result = {
-    producer: null,
-    label: null,
-    releaseDate: null,
-    copyright: null,
-    composer: null
-  };
+  const task = (async () => {
+    const result = {
+      producer: null,
+      label: null,
+      releaseDate: null,
+      copyright: null,
+      composer: null
+    };
 
-  if (window.electronAPI && window.electronAPI.fetchAlbumCreditsNative) {
-    try {
-      const res = await window.electronAPI.fetchAlbumCreditsNative(String(album.title || ''), String(album.artist || ''));
-      if (res) {
-        if (res.label) result.label = res.label;
-        if (res.releaseDate) result.releaseDate = res.releaseDate;
-        if (res.copyright) result.copyright = res.copyright;
-        if (res.producer) result.producer = res.producer;
-        if (res.composer) result.composer = res.composer;
-      }
-    } catch (_) {}
-  }
-
-  // Extract producer or label from cached review text if still missing
-  try {
-    if (!result.producer) {
-      let bioText = '';
-      if (albumBioCache.has(cacheKey)) {
-        bioText = albumBioCache.get(cacheKey).originalText || '';
-      }
-      if (bioText) {
-        const prodMatch = bioText.match(/(?:produced by|producers include|producer(?:\(s\))?\s*:)\s*([^.,\n]+)/i);
-        if (prodMatch && prodMatch[1]) {
-          const rawProd = prodMatch[1].trim();
-          if (rawProd.length > 2 && rawProd.length < 80) {
-            result.producer = rawProd;
-          }
+    if (window.electronAPI && window.electronAPI.fetchAlbumCreditsNative) {
+      try {
+        const res = await window.electronAPI.fetchAlbumCreditsNative(String(album.title || ''), String(album.artist || ''));
+        if (res) {
+          if (res.label) result.label = res.label;
+          if (res.releaseDate) result.releaseDate = res.releaseDate;
+          if (res.copyright) result.copyright = res.copyright;
+          if (res.producer) result.producer = res.producer;
+          if (res.composer) result.composer = res.composer;
         }
-        if (!result.label) {
-          const labelMatch = bioText.match(/(?:released(?: [a-zA-Z0-9 ,]+)? through|released by|released on)\s*([^.,\n]+)/i);
-          if (labelMatch && labelMatch[1]) {
-            const rawLabel = labelMatch[1].trim();
-            if (rawLabel.length > 2 && rawLabel.length < 60) {
-              result.label = rawLabel;
+      } catch (_) {}
+    }
+
+    // Extract producer or label from cached review text if still missing
+    try {
+      if (!result.producer) {
+        const cachedBio = albumBioCache.get(cacheKey) || albumBioCache.get(rawKey);
+        const bioText = (cachedBio && !cachedBio._miss && cachedBio.originalText) ? cachedBio.originalText : '';
+        if (bioText) {
+          const prodMatch = bioText.match(/(?:produced by|producers include|producer(?:\(s\))?\s*:)\s*([^.,\n]+)/i);
+          if (prodMatch && prodMatch[1]) {
+            const rawProd = prodMatch[1].trim();
+            if (rawProd.length > 2 && rawProd.length < 80) {
+              result.producer = rawProd;
+            }
+          }
+          if (!result.label) {
+            const labelMatch = bioText.match(/(?:released(?: [a-zA-Z0-9 ,]+)? through|released by|released on)\s*([^.,\n]+)/i);
+            if (labelMatch && labelMatch[1]) {
+              const rawLabel = labelMatch[1].trim();
+              if (rawLabel.length > 2 && rawLabel.length < 60) {
+                result.label = rawLabel;
+              }
             }
           }
         }
       }
-    }
-  } catch (e) {}
+    } catch (e) {}
 
-  albumCreditsCache.set(cacheKey, result);
-  return result;
+    albumCreditsCache.set(cacheKey, result);
+    return result;
+  })();
+
+  _albumCreditsPending.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    _albumCreditsPending.delete(cacheKey);
+  }
 }
 
 function getAudioFormatFromPath(filePath, fallback = 'PCM') {
@@ -11029,6 +11215,7 @@ function renderLabelAlbumGrid(gridId, countId, emptyId, albums, emptyText) {
   const countBadge = document.getElementById(countId);
   const emptyHint = document.getElementById(emptyId);
   if (!grid) return;
+  applyAlbumCoverSizeClass(grid);
   grid.innerHTML = '';
   if (countBadge) countBadge.textContent = `${albums.length} 張`;
   albums.forEach(alb => grid.appendChild(createAlbumCard(alb)));
@@ -11108,7 +11295,10 @@ async function fetchLabelTidalAlbums(labelName, localMatched) {
   const seq = ++labelDetailRenderSeq;
 
   if (loadingEl) loadingEl.style.display = 'flex';
-  if (grid) grid.innerHTML = '';
+  if (grid) {
+    applyAlbumCoverSizeClass(grid);
+    grid.innerHTML = '';
+  }
   if (emptyHint) emptyHint.style.display = 'none';
   if (countBadge) countBadge.textContent = '檢索中...';
 
@@ -11252,51 +11442,12 @@ async function openLabelDetail(labelName) {
 
 // ----------------- Album Recommendations Card Component -----------------
 function createRecommendAlbumCard(alb, reason, detail) {
-  const card = document.createElement('div');
-  card.className = 'recommend-card';
-  if (detail) card.title = detail; // 滑過可見完整關聯原因與各訊號權重
+  const card = createAlbumCard(alb, {
+    hoverTitle: detail || reason || (alb && alb.title) || '',
+  });
+  card.classList.add('recommend-card');
   card.dataset.recommendReason = reason || '';
   card.dataset.recommendDetail = detail || '';
-
-  const defaultCover = createSvgCover(alb.title, alb.artist, '#27272a', '#09090b');
-  const coverSrc = formatCoverSrc(alb.cover) || defaultCover;
-
-  let specLabel = '';
-  if (alb.isTidal) {
-    const isHiRes = alb.audioQuality === 'HI_RES_LOSSLESS' || alb.audioQuality === 'HIRES' || (alb.mediaMetadata?.tags?.includes('HIRES_LOSSLESS'));
-    specLabel = isHiRes ? 'TIDAL MAX 24b' : 'TIDAL FLAC 16b';
-  } else {
-    const firstTrk = (alb.tracks && alb.tracks[0]) || {};
-    const albFmt = getAudioFormatFromPath(firstTrk.filePath || firstTrk.fileName || alb.filePath, alb.formatName || 'PCM').toUpperCase();
-    const isAlbDsd = albFmt === 'DSF' || albFmt === 'DFF' || albFmt === 'DSD';
-    const sampleKhz = formatKhz(alb.sampleRate || firstTrk.sampleRate || 44100);
-    const bitDepth = alb.bitsPerSample || firstTrk.bitsPerSample || (isAlbDsd ? 1 : 16);
-    specLabel = isAlbDsd ? `DSD 1b/${sampleKhz}` : `${albFmt} ${bitDepth}b/${sampleKhz}`;
-  }
-
-  const tidalBadgeHtml = alb.isTidal 
-    ? '<span class="recommend-tidal-pill">TIDAL</span>'
-    : '';
-
-  card.innerHTML = `
-    <div class="recommend-art-wrap" style="position: relative;">
-      <img src="${coverSrc}" class="recommend-card-art" alt="${escapeXml(alb.title)}" loading="lazy" onerror="this.onerror=null;this.src='${defaultCover}';">
-      <span class="recommend-badge-pill">${escapeXml(reason)}</span>
-      ${tidalBadgeHtml}
-    </div>
-    <div class="recommend-title" title="${escapeXml(alb.title)}">${escapeXml(alb.title)}</div>
-    <div class="recommend-artist" title="${escapeXml(alb.artist)}">${escapeXml(alb.artist)}</div>
-    <div class="recommend-meta">
-      <span>${alb.year || alb.genre || ''}</span>
-      <span class="format-chip${alb.isTidal ? ' tidal' : ''}" style="font-size: 9px; padding: 1px 5px;">${specLabel}</span>
-    </div>
-  `;
-
-  card.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openAlbumDetail(alb);
-  });
-
   return card;
 }
 
@@ -11861,6 +12012,7 @@ async function renderAlbumCreditComparison(album, roleFilter = 'all', inlineCred
     if (seq !== albumCreditCompareSeq || state.activeAlbumDetail !== album) return;
 
     grid.innerHTML = '';
+    applyAlbumCoverSizeClass(grid);
     const list = Array.isArray(matches) ? matches : [];
     section.style.display = (list.length > 0 || roleFilter !== 'all') ? '' : 'none';
     if (countBadge) countBadge.textContent = `${list.length} 張關聯`;
@@ -11878,26 +12030,6 @@ async function renderAlbumCreditComparison(album, roleFilter = 'all', inlineCred
 
     list.forEach(m => {
       const targetAlb = resolveLibraryOrVirtualAlbum(m);
-      const card = document.createElement('article');
-      card.className = 'credit-compare-card';
-
-      const defaultCover = createSvgCover(m.albumTitle || 'Album', m.albumArtist || '', '#27272a', '#09090b');
-      const rawCover = (targetAlb && targetAlb.cover) || m.coverPath || '';
-      const coverSrc = formatCoverSrc(rawCover) || defaultCover;
-
-      const coverBtn = document.createElement('button');
-      coverBtn.type = 'button';
-      coverBtn.className = 'credit-compare-cover-btn';
-      coverBtn.setAttribute('aria-label', `開啟關聯專輯《${m.albumTitle || '未知專輯'}》`);
-      coverBtn.innerHTML = `
-        <img src="${coverSrc}" alt="${escapeXml(m.albumTitle || 'Album Cover')}" loading="lazy">
-        <span class="credit-compare-source-tag ${m.isTidal ? 'is-tidal' : ''}">${m.isTidal ? 'TIDAL' : '本機'}</span>
-      `;
-      const imgEl = coverBtn.querySelector('img');
-      if (imgEl) {
-        imgEl.onerror = () => { imgEl.onerror = null; imgEl.src = defaultCover; };
-      }
-
       const openTarget = () => {
         if (targetAlb) {
           openAlbumDetail(targetAlb);
@@ -11905,18 +12037,6 @@ async function renderAlbumCreditComparison(album, roleFilter = 'all', inlineCred
           openCreditPerson(m.sharedPeople[0].personName, 'all');
         }
       };
-      coverBtn.onclick = openTarget;
-
-      const titleBtn = document.createElement('button');
-      titleBtn.type = 'button';
-      titleBtn.className = 'credit-compare-title-btn';
-      titleBtn.textContent = m.albumTitle || '未知專輯';
-      titleBtn.title = m.albumTitle || '';
-      titleBtn.onclick = openTarget;
-
-      const artistDiv = document.createElement('div');
-      artistDiv.className = 'credit-compare-artist';
-      artistDiv.textContent = [m.albumArtist, m.year].filter(Boolean).join(' • ') || '未知藝術家';
 
       const sharedSummary = (m.sharedPeople || []).slice(0, 6).map(sp => {
         const srcR = (sp.srcRoles || []).map(getCreditRoleLabel).slice(0, 2).join('/');
@@ -11926,14 +12046,21 @@ async function renderAlbumCreditComparison(album, roleFilter = 'all', inlineCred
       const hoverHint = sharedSummary
         ? `${m.albumTitle || '未知專輯'}\n共同人員：${sharedSummary}`
         : (m.albumTitle || '未知專輯');
-      card.title = hoverHint;
-      coverBtn.title = hoverHint;
-      titleBtn.title = hoverHint;
 
-      card.appendChild(coverBtn);
-      card.appendChild(titleBtn);
-      card.appendChild(artistDiv);
-      grid.appendChild(card);
+      const cleanTid = m.tidalAlbumId ? String(m.tidalAlbumId).replace(/^tidal_(?:album_)?/, '') : undefined;
+      const albForCard = targetAlb || {
+        title: m.albumTitle || '未知專輯',
+        artist: m.albumArtist || '未知藝術家',
+        year: m.year,
+        cover: m.coverPath || '',
+        isTidal: !!m.isTidal,
+        tidalId: cleanTid,
+        tracks: [],
+      };
+      grid.appendChild(createAlbumCard(albForCard, {
+        hoverTitle: hoverHint,
+        onOpen: openTarget,
+      }));
     });
   } catch (err) {
     console.warn('[Credits] compareAlbumCredits failed:', err);
@@ -12120,21 +12247,10 @@ async function loadAndRenderAlbumCredits(album, options = {}) {
   if (!album || !window.electronAPI || !window.electronAPI.getAlbumCreditsNative) return;
   const seq = ++albumCreditsRenderSeq;
   const badgeEl = document.getElementById('albumCreditsSourceBadge');
-  const btnRefresh = document.getElementById('btnRefreshAlbumCredits');
 
   const albumKey = canonicalAlbumKeyForJs(album);
   const trackIds = Array.isArray(album.tracks) ? album.tracks.map(t => String(t.id || '')).filter(Boolean) : [];
   const forceRefresh = !!options.forceRefresh;
-
-  if (btnRefresh) {
-    btnRefresh.onclick = (e) => {
-      e.stopPropagation();
-      if (state.activeAlbumDetail) {
-        loadAndRenderAlbumCredits(state.activeAlbumDetail, { forceRefresh: true });
-      }
-    };
-    if (forceRefresh) btnRefresh.disabled = true;
-  }
 
   try {
     let dbRes = await window.electronAPI.getAlbumCreditsNative(albumKey, trackIds);
@@ -12216,10 +12332,6 @@ async function loadAndRenderAlbumCredits(album, options = {}) {
     }
   } catch (err) {
     console.warn('[Credits] loadAndRenderAlbumCredits error:', err);
-  } finally {
-    if (btnRefresh && seq === albumCreditsRenderSeq) {
-      btnRefresh.disabled = false;
-    }
   }
 }
 
@@ -12232,9 +12344,14 @@ function resolvePlayableTrackForCreditEntry(entry) {
     if (exact) return exact;
   }
   if (entry.tidalId) {
+    const cleanTid = String(entry.tidalId).replace(/^tidal_/, '');
+    if (Array.isArray(state.tracks)) {
+      const tidalInLib = state.tracks.find(t => t && (String(t.tidalId || '').replace(/^tidal_/, '') === cleanTid || String(t.id) === `tidal_${cleanTid}`));
+      if (tidalInLib) return tidalInLib;
+    }
     return {
-      id: `tidal_${String(entry.tidalId).replace(/^tidal_/, '')}`,
-      tidalId: String(entry.tidalId).replace(/^tidal_/, ''),
+      id: `tidal_${cleanTid}`,
+      tidalId: cleanTid,
       tidalAlbumId: entry.tidalAlbumId || undefined,
       isTidal: true,
       title: entry.trackTitle || 'Unknown Title',
@@ -12254,74 +12371,60 @@ function resolvePlayableTrackForCreditEntry(entry) {
 async function openCreditPerson(personName, initialRole = 'all') {
   const cleanName = String(personName || '').trim();
   if (!cleanName) return;
-  if (!window.electronAPI || !window.electronAPI.queryPersonCreditsNative) {
-    openArtistDetail(cleanName);
+  openArtistDetail(cleanName, {
+    initialTab: 'credits',
+    initialRole: initialRole || 'all',
+  });
+}
+
+async function loadArtistDetailCredits(artistName, { localAlbums = [], initialTab = 'auto', initialRole = 'all' } = {}) {
+  const cleanName = String(artistName || '').trim();
+  const profileTabsEl = document.getElementById('artistProfileTabs');
+  const creditTabCountEl = document.getElementById('artistCreditsTabCount');
+  if (!cleanName || !window.electronAPI || !window.electronAPI.queryPersonCreditsNative) {
+    if (profileTabsEl && initialTab !== 'credits') profileTabsEl.style.display = 'none';
     return;
   }
 
-  state.currentCreditPerson = cleanName;
-  navigateTo('creditPerson');
-
-  const mainContentEl = document.getElementById('mainContent');
-  if (mainContentEl) mainContentEl.scrollTop = 0;
-
   const seq = ++creditPersonSeq;
-  const nameEl = document.getElementById('creditPersonName');
-  const avatarImg = document.getElementById('creditPersonAvatar');
-  const avatarPh = document.getElementById('creditPersonAvatarPlaceholder');
-  const backdrop = document.getElementById('creditPersonBackdrop');
-
-  if (nameEl) nameEl.textContent = cleanName;
-  const cachedPortrait = (typeof getImmediateArtistAvatarSrc === 'function')
-    ? getImmediateArtistAvatarSrc(cleanName)
-    : '';
-  if (avatarImg && avatarPh) {
-    if (cachedPortrait) {
-      avatarImg.src = cachedPortrait;
-      avatarImg.alt = cleanName;
-      avatarImg.style.display = 'block';
-      avatarPh.style.display = 'none';
-    } else {
-      avatarImg.style.display = 'none';
-      avatarPh.style.display = 'flex';
-      avatarPh.textContent = cleanName.charAt(0).toUpperCase();
-    }
-  }
-  if (backdrop) {
-    backdrop.style.backgroundImage = cachedPortrait ? `url("${cachedPortrait}")` : 'none';
-    backdrop.style.opacity = cachedPortrait ? '0.5' : '0';
-  }
-
   try {
     const bundle = await window.electronAPI.queryPersonCreditsNative(cleanName, null);
-    if (seq !== creditPersonSeq) return;
-
-    const dispName = (bundle && bundle.personName) || cleanName;
-    if (nameEl) nameEl.textContent = dispName;
+    if (seq !== creditPersonSeq || state.currentArtistDetail !== cleanName) return;
 
     const allAlbums = (bundle && Array.isArray(bundle.albums)) ? bundle.albums : [];
     const allTracks = (bundle && Array.isArray(bundle.tracks)) ? bundle.tracks : [];
     const roleCounts = (bundle && bundle.roleCounts) || {};
     const collabs = (bundle && Array.isArray(bundle.collaborators)) ? bundle.collaborators : [];
+    const hasCredits = allAlbums.length > 0 || allTracks.length > 0;
 
-    // Hero role breakdown pills
-    const statsEl = document.getElementById('creditPersonStats');
-    if (statsEl) {
-      const summaryPills = [
-        `<span class="stat-pill"><span id="creditPersonAlbumCount">${allAlbums.length}</span> 張參與專輯</span>`,
-        `<span class="stat-pill"><span id="creditPersonTrackCount">${allTracks.length}</span> 首參與曲目</span>`,
-      ];
-      ['producer', 'composer', 'lyricist', 'arranger', 'musician', 'artist', 'engineer'].forEach(r => {
-        if (roleCounts[r] > 0) {
-          summaryPills.push(`<span class="stat-pill">${escapeXml(getCreditRoleLabel(r))} ${roleCounts[r]} 張</span>`);
-        }
-      });
-      statsEl.innerHTML = summaryPills.join('');
+    if (profileTabsEl) {
+      profileTabsEl.style.display = (hasCredits || initialTab === 'credits') ? 'flex' : 'none';
+    }
+    if (creditTabCountEl) {
+      creditTabCountEl.textContent = allAlbums.length > 0 ? `(${allAlbums.length})` : '';
     }
 
-    const btnArtist = document.getElementById('btnOpenAsArtistProfile');
-    if (btnArtist) {
-      btnArtist.onclick = () => openArtistDetail(dispName);
+    if (initialTab === 'auto' && !artistDetailTabState.userSwitched && localAlbums.length === 0 && hasCredits) {
+      setArtistDetailTab('credits', false);
+    }
+
+    // Hero credit & role breakdown pills
+    const creditStatsEl = document.getElementById('artistDetailCreditStats');
+    if (creditStatsEl) {
+      if (hasCredits) {
+        const summaryPills = [
+          `<span class="stat-pill">${allAlbums.length} 張參與專輯</span>`,
+          `<span class="stat-pill">${allTracks.length} 首參與曲目</span>`,
+        ];
+        ['producer', 'composer', 'lyricist', 'arranger', 'musician', 'artist', 'engineer'].forEach(r => {
+          if (roleCounts[r] > 0) {
+            summaryPills.push(`<span class="stat-pill">${escapeXml(getCreditRoleLabel(r))} ${roleCounts[r]} 張</span>`);
+          }
+        });
+        creditStatsEl.innerHTML = summaryPills.join('');
+      } else {
+        creditStatsEl.innerHTML = '';
+      }
     }
 
     // Frequent collaborators strip
@@ -12347,6 +12450,15 @@ async function openCreditPerson(personName, initialRole = 'all') {
       }
     }
 
+    const albumByKey = new Map();
+    const albumByTitle = new Map();
+    allAlbums.forEach(a => {
+      if (!a) return;
+      if (a.albumKey && !albumByKey.has(a.albumKey)) albumByKey.set(a.albumKey, a);
+      const tKey = normCreditSpaceLower(a.albumTitle);
+      if (tKey && !albumByTitle.has(tKey)) albumByTitle.set(tKey, a);
+    });
+
     const renderFilteredRole = (roleFilter) => {
       const rf = roleFilter || 'all';
       const filteredAlbums = (rf === 'all')
@@ -12359,103 +12471,156 @@ async function openCreditPerson(personName, initialRole = 'all') {
       const countBadge = document.getElementById('creditPersonFilteredCount');
       if (countBadge) countBadge.textContent = `${filteredAlbums.length} 張專輯`;
       const trBadge = document.getElementById('creditPersonTracksBadge');
-      if (trBadge) trBadge.textContent = `${filteredTracks.length} 首`;
+      if (trBadge) trBadge.textContent = String(filteredTracks.length);
 
       const albGrid = document.getElementById('creditPersonAlbumsGrid');
       const albEmpty = document.getElementById('creditPersonAlbumsEmpty');
       if (albGrid) {
+        applyAlbumCoverSizeClass(albGrid);
         albGrid.innerHTML = '';
         if (albEmpty) albEmpty.style.display = filteredAlbums.length ? 'none' : 'block';
         filteredAlbums.forEach(a => {
           const resolved = resolveLibraryOrVirtualAlbum(a);
-          const card = document.createElement('article');
-          card.className = 'credit-compare-card';
-          const defaultCover = createSvgCover(a.albumTitle || 'Album', a.albumArtist || '', '#27272a', '#09090b');
-          const rawCover = (resolved && resolved.cover) || a.coverPath || '';
-          const coverSrc = formatCoverSrc(rawCover) || defaultCover;
-
-          const coverBtn = document.createElement('button');
-          coverBtn.type = 'button';
-          coverBtn.className = 'credit-compare-cover-btn';
-          coverBtn.setAttribute('aria-label', `開啟專輯《${a.albumTitle || '未知專輯'}》`);
-          coverBtn.innerHTML = `
-            <img src="${coverSrc}" alt="${escapeXml(a.albumTitle || 'Album')}" loading="lazy">
-            <span class="credit-compare-source-tag ${a.isTidal ? 'is-tidal' : ''}">${a.isTidal ? 'TIDAL' : '本機'}</span>
-          `;
-          const imgEl = coverBtn.querySelector('img');
-          if (imgEl) imgEl.onerror = () => { imgEl.onerror = null; imgEl.src = defaultCover; };
-          const openAlb = () => { if (resolved) openAlbumDetail(resolved); };
-          coverBtn.onclick = openAlb;
-
-          const titleBtn = document.createElement('button');
-          titleBtn.type = 'button';
-          titleBtn.className = 'credit-compare-title-btn';
-          titleBtn.textContent = a.albumTitle || '未知專輯';
-          titleBtn.onclick = openAlb;
-
-          const artistDiv = document.createElement('div');
-          artistDiv.className = 'credit-compare-artist';
-          artistDiv.textContent = [a.albumArtist, a.year].filter(Boolean).join(' • ') || '未知藝術家';
-
-          const roleBadges = document.createElement('div');
-          roleBadges.className = 'credit-person-role-badges';
-          (a.roles || []).forEach(r => {
-            const b = document.createElement('span');
-            b.className = 'credit-role-pill-badge';
-            b.textContent = getCreditRoleLabel(r);
-            roleBadges.appendChild(b);
-          });
-
-          card.appendChild(coverBtn);
-          card.appendChild(titleBtn);
-          card.appendChild(artistDiv);
-          card.appendChild(roleBadges);
-          albGrid.appendChild(card);
+          const rolesSummary = (a.roles || []).map(getCreditRoleLabel).join(' / ');
+          const cleanTid = a.tidalAlbumId ? String(a.tidalAlbumId).replace(/^tidal_(?:album_)?/, '') : undefined;
+          const albForCard = resolved || {
+            title: a.albumTitle || '未知專輯',
+            artist: a.albumArtist || '未知藝術家',
+            year: a.year,
+            cover: a.coverPath || '',
+            isTidal: !!a.isTidal,
+            tidalId: cleanTid,
+            tracks: [],
+          };
+          albGrid.appendChild(createAlbumCard(albForCard, {
+            extraMeta: rolesSummary,
+            hoverTitle: [a.albumTitle || '未知專輯', rolesSummary].filter(Boolean).join('\n參與角色：'),
+            onOpen: () => { if (resolved) openAlbumDetail(resolved); },
+          }));
         });
       }
 
       const tbody = document.getElementById('creditPersonTracksTbody');
+      const playableList = [];
       if (tbody) {
         tbody.innerHTML = '';
-        const playableList = [];
         filteredTracks.slice(0, 200).forEach((t, idx) => {
           const playable = resolvePlayableTrackForCreditEntry(t);
           if (playable) playableList.push(playable);
-          const tr = document.createElement('tr');
+          const albumMatch = (t.albumKey && albumByKey.get(t.albumKey))
+            || albumByTitle.get(normCreditSpaceLower(t.albumTitle));
+          const resolvedAlbum = albumMatch ? resolveLibraryOrVirtualAlbum(albumMatch) : null;
+          const trackObj = playable || {
+            id: t.trackId || (t.tidalId ? `tidal_${String(t.tidalId).replace(/^tidal_/, '')}` : undefined),
+            title: t.trackTitle || 'Unknown Title',
+            artist: t.artist || (albumMatch && albumMatch.albumArtist) || cleanName,
+            album: t.albumTitle || '',
+          };
+          const isFav = playable ? isTrackFavorite(playable) : false;
+          const onlineLinksHtml = generateTrackOnlineLinks({
+            ...trackObj,
+            artist: trackObj.artist || (albumMatch && albumMatch.albumArtist) || cleanName,
+          });
+
+          let trackChipText = '—';
+          if (playable) {
+            if (playable.isTidal) {
+              const isHiRes = playable.audioQuality === 'HI_RES_LOSSLESS' || playable.audioQuality === 'HIRES' || (playable.bitDepth && playable.bitDepth >= 24) || (playable.bitsPerSample && playable.bitsPerSample >= 24);
+              trackChipText = isHiRes ? 'TIDAL MAX 24b' : 'TIDAL FLAC 16b';
+            } else {
+              const trackFmt = getAudioFormatFromPath(playable.filePath || playable.fileName, playable.formatName || 'PCM').toUpperCase();
+              const isTrackDsd = trackFmt === 'DSF' || trackFmt === 'DFF' || trackFmt === 'DSD';
+              trackChipText = isTrackDsd
+                ? 'DSD 1b'
+                : `${trackFmt} ${playable.bitsPerSample || 16}b`;
+            }
+          }
+
+          const durationStr = (playable && playable.duration > 0) ? formatDuration(playable.duration) : '—';
+          const trackKey = trackObj.id || `${trackObj.title}___${trackObj.artist}`;
+          const playCount = getTrackPlayCount(trackObj);
           const roleText = (t.roleRaw && t.roleRaw.toLowerCase() !== t.role)
             ? `${getCreditRoleLabel(t.role)} (${t.roleRaw})`
             : getCreditRoleLabel(t.role);
+
+          const tr = document.createElement('tr');
+          if (playable) tr._track = playable;
           tr.innerHTML = `
             <td>${idx + 1}</td>
-            <td class="track-title-cell"><span class="track-name-span">${escapeXml(t.trackTitle)}</span></td>
-            <td><span class="credit-role-pill-badge">${escapeXml(roleText)}</span></td>
-            <td style="color: var(--text-muted);">${escapeXml(t.albumTitle || '')}</td>
+            <td style="text-align: center;"><button type="button" class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}"${playable ? '' : ' disabled style="opacity:0.35;cursor:default;"'}>${getHeartSvg(isFav, 14)}</button></td>
+            <td class="track-title-cell">
+              <div class="track-title-text">
+                <span class="track-name-span">${escapeXml(t.trackTitle || trackObj.title)}</span>
+              </div>
+              <div class="track-credits-subline">
+                <span class="track-credit-group">
+                  <span class="track-credit-role-label">${escapeXml(roleText)}</span>
+                </span>
+              </div>
+            </td>
+            <td class="track-yt-cell">${onlineLinksHtml}</td>
+            <td><span class="format-chip">${escapeXml(trackChipText)}</span></td>
+            <td style="text-align: right;">${durationStr}</td>
+            <td class="track-playcount-cell" title="播放次數：${playCount} 次">
+              <span class="track-playcount-badge${playCount > 0 ? ' has-plays' : ''}">
+                <svg class="track-playcount-icon" width="7" height="9" viewBox="0 0 8 10" fill="currentColor" aria-hidden="true"><path d="M1 1.2v7.6L7.2 5 1 1.2z"/></svg>
+                <span class="track-playcount-num" data-playcount-key="${escapeXml(trackKey)}">${playCount}</span>
+              </span>
+            </td>
           `;
-          tr.onclick = () => {
+
+          if (t.albumTitle) {
+            const sublineEl = tr.querySelector('.track-credits-subline');
+            if (sublineEl) {
+              const sep = document.createElement('span');
+              sep.className = 'track-credit-sep';
+              sep.setAttribute('aria-hidden', 'true');
+              sep.textContent = ' • ';
+              sublineEl.appendChild(sep);
+
+              if (resolvedAlbum) {
+                const albBtn = document.createElement('button');
+                albBtn.type = 'button';
+                albBtn.className = 'track-credit-inline-btn';
+                albBtn.textContent = t.albumTitle;
+                albBtn.setAttribute('aria-label', `開啟專輯《${t.albumTitle}》`);
+                albBtn.addEventListener('click', (ev) => {
+                  ev.stopPropagation();
+                  openAlbumDetail(resolvedAlbum);
+                });
+                sublineEl.appendChild(albBtn);
+              } else {
+                const albSpan = document.createElement('span');
+                albSpan.textContent = t.albumTitle;
+                sublineEl.appendChild(albSpan);
+              }
+            }
+          }
+
+          tr.addEventListener('click', (e) => {
+            const extLink = e.target.closest('.track-ext-link');
+            if (extLink) {
+              e.preventDefault();
+              e.stopPropagation();
+              handleTrackExternalLinkClick(extLink);
+              return;
+            }
+            const favBtn = e.target.closest('.btn-track-fav');
+            if (favBtn) {
+              e.stopPropagation();
+              if (playable) toggleTrackFavorite(playable, favBtn);
+              return;
+            }
             if (playable) {
               const pIdx = playableList.indexOf(playable);
               playTrackList(playableList, pIdx >= 0 ? pIdx : 0);
             }
-          };
+          });
           tbody.appendChild(tr);
         });
-
-        const btnPlay = document.getElementById('btnPlayCreditPersonTracks');
-        if (btnPlay) {
-          btnPlay.onclick = () => {
-            if (!playableList.length) { showToast('目前沒有可播放的曲目'); return; }
-            playTrackList(playableList, 0);
-          };
-        }
-        const btnShuf = document.getElementById('btnShuffleCreditPersonTracks');
-        if (btnShuf) {
-          btnShuf.onclick = () => {
-            if (!playableList.length) { showToast('目前沒有可播放的曲目'); return; }
-            setShuffleState(true);
-            playTrackList(playableList, Math.floor(Math.random() * playableList.length));
-          };
-        }
+        setupResizableTable('creditPersonTracksTable', 'credit_person_tracks_v1');
       }
+      artistDetailTabState.creditPlayableTracks = playableList;
     };
 
     const roleTabsEl = document.getElementById('creditPersonRoleTabs');
@@ -12463,7 +12628,7 @@ async function openCreditPerson(personName, initialRole = 'all') {
     setupAccessibleTablist(roleTabsEl, validInitRole, renderFilteredRole);
     renderFilteredRole(validInitRole);
   } catch (err) {
-    console.warn('[Credits] openCreditPerson failed:', err);
+    console.warn('[Credits] loadArtistDetailCredits failed:', err);
   }
 }
 
@@ -12770,6 +12935,7 @@ function renderAlbumArtistOtherWorks(album) {
   const emptyHint = document.getElementById('artistOtherWorksEmptyHint');
 
   if (!section || !container) return;
+  applyAlbumCoverSizeClass(container);
   container.innerHTML = '';
   section.style.display = '';
 
@@ -12924,6 +13090,7 @@ function renderAlbumRecommendations(album) {
   const genreTag = document.getElementById('recommendGenreTag');
 
   if (!container) return;
+  applyAlbumCoverSizeClass(container);
   container.innerHTML = '';
 
   const currentGenre = (album.genre || '').trim();
@@ -14736,7 +14903,7 @@ function prefetchNextTidalTracks(count = 2) {
 
 async function playCurrentTrack() {
   if (state.currentTrackIndex < 0 || state.currentTrackIndex >= state.queue.length) return;
-  if (_airplayRxActiveStreamId !== 0 && typeof yieldAirplayForAppPlayback === 'function') {
+  if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
     await yieldAirplayForAppPlayback();
   }
   const track = state.queue[state.currentTrackIndex];
@@ -18881,7 +19048,7 @@ function initDspControls() {
       e.stopPropagation();
       const modal = document.getElementById('signalPathModal');
       if (modal) modal.style.display = 'none';
-      navigateTo('about');
+      openAdvancedSettings('about');
       setTimeout(() => {
         const target = document.getElementById('aboutSectionFilterReport');
         if (target) {
@@ -20201,7 +20368,7 @@ if (window.electronAPI && window.electronAPI.onDlnaPrepareStatus) {
 }
 
 function togglePlayPause() {
-  if (_airplayRxActiveStreamId !== 0 && typeof yieldAirplayForAppPlayback === 'function') {
+  if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
     yieldAirplayForAppPlayback().then(() => {
       if (state.currentTrackIndex >= 0 && state.currentTrackIndex < state.queue.length) {
         playCurrentTrack();
@@ -20811,10 +20978,10 @@ let lastVolume = 1; // 解除靜音時回復的音量（預設最大）
 let lineOutRestoreVolume = null; // 解除 Line Out 時回復的音量
 let lastUserVolumeWriteMs = 0;
 
-function applySyncedVolumeFromDevice(volPct) {
+function applySyncedVolumeFromDevice(volPct, force = false) {
   if (typeof volPct !== 'number' || !Number.isFinite(volPct)) return;
   if (state.lineOut) return;
-  if (Date.now() - lastUserVolumeWriteMs < 1500) return;
+  if (!force && Date.now() - lastUserVolumeWriteMs < 1500) return;
 
   const vol100 = Math.max(0, Math.min(100, Math.round(volPct)));
   const v = vol100 / 100;
@@ -21824,7 +21991,7 @@ function applyView(viewId, updateNav = true, options = {}) {
           if (viewId === 'tracks') renderTracksVirtualWindow(true);
         }
       });
-    } else if (viewId === 'albumDetail' || viewId === 'genreDetail') {
+    } else if (viewId === 'albumDetail' || viewId === 'genreDetail' || viewId === 'artistDetail') {
       mainContentEl.scrollTop = 0;
     } else if (viewId === 'tracks') {
       renderTracksVirtualWindow(true);
@@ -22212,35 +22379,92 @@ function renderPlaylistDetail(id) {
 
   items.forEach((track, idx) => {
     const tr = document.createElement('tr');
-    const isHires = (track.bitsPerSample >= 24) || (track.sampleRate > 48000);
-    const specLabel = track.isTidal ? 'TIDAL 串流' : `${track.formatName || 'PCM'} ${track.bitsPerSample ? track.bitsPerSample + 'b/' : ''}${Math.round((track.sampleRate || 44100) / 1000)}k`;
+    tr._track = track;
+    const isFav = isTrackFavorite(track);
+    const trackChipText = formatTrackDetailChipText(track);
+    const onlineLinksHtml = generateTrackOnlineLinks(track);
+    const trackKey = track.id || `${track.title}___${track.artist}`;
+    const playCount = getTrackPlayCount(track);
     const missingFile = !track.filePath && !track.isTidal && !track.isKkbox && !track.isDemo;
+    const artistLabel = escapeXml(track.artist || '未知藝術家');
+    const albumLabel = escapeXml(track.album || '未知專輯');
     tr.innerHTML = `
       <td>${idx + 1}</td>
-      <td style="text-align: center;"><button class="btn-history-play" title="從這首開始依序播放">▶</button></td>
+      <td style="text-align: center;"><button type="button" class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}">${getHeartSvg(isFav, 14)}</button></td>
       <td class="track-title-cell">
         <div class="track-title-text">
           <span class="track-name-span">${escapeXml(track.title || '未知曲目')}</span>
-          ${missingFile ? '<span class="format-chip">檔案已移除</span>' : ''}
+          ${missingFile ? '<span class="format-chip" style="margin-left:6px;">檔案已移除</span>' : ''}
+        </div>
+        <div class="track-credits-subline">
+          <span class="track-credit-group">
+            <button type="button" class="track-credit-inline-btn history-artist-link" title="前往藝術家頁面">${artistLabel}</button>
+            <span class="track-credit-sep" aria-hidden="true"> • </span>
+            <button type="button" class="track-credit-inline-btn history-album-link" title="前往專輯頁面">${albumLabel}</button>
+          </span>
         </div>
       </td>
-      <td>${escapeXml(track.artist || '未知藝術家')}</td>
-      <td>${escapeXml(track.album || '未知專輯')}</td>
-      <td><span class="format-chip ${isHires ? 'hires' : ''}">${escapeXml(specLabel)}</span></td>
+      <td class="track-yt-cell">${onlineLinksHtml}</td>
+      <td><span class="format-chip">${escapeXml(trackChipText)}</span></td>
       <td style="text-align: right;">${formatDuration(track.duration)}</td>
-      <td style="text-align: right;">
-        <button class="btn-playlist-row-edit" data-action="up" title="上移" ${idx === 0 ? 'disabled' : ''}>↑</button>
-        <button class="btn-playlist-row-edit" data-action="down" title="下移" ${idx === items.length - 1 ? 'disabled' : ''}>↓</button>
-        <button class="btn-playlist-row-edit" data-action="remove" title="從清單移除這首">✕</button>
+      <td class="track-playcount-cell" title="播放次數：${playCount} 次">
+        <span class="track-playcount-badge${playCount > 0 ? ' has-plays' : ''}">
+          <svg class="track-playcount-icon" width="7" height="9" viewBox="0 0 8 10" fill="currentColor" aria-hidden="true"><path d="M1 1.2v7.6L7.2 5 1 1.2z"/></svg>
+          <span class="track-playcount-num" data-playcount-key="${escapeXml(trackKey)}">${playCount}</span>
+        </span>
+      </td>
+      <td style="text-align: right; white-space: nowrap;">
+        <button type="button" class="btn-playlist-row-edit" data-action="up" title="上移" ${idx === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" class="btn-playlist-row-edit" data-action="down" title="下移" ${idx === items.length - 1 ? 'disabled' : ''}>↓</button>
+        <button type="button" class="btn-playlist-row-edit" data-action="remove" title="從清單移除這首">✕</button>
       </td>
     `;
     tr.addEventListener('click', (e) => {
-      const actionBtn = e.target.closest('[data-action]');
-      const action = actionBtn ? actionBtn.getAttribute('data-action') : '';
-      if (e.target.closest('.btn-history-play')) {
-        playPlaylist(pl.id, false, idx);
+      const extLink = e.target.closest('.track-ext-link');
+      if (extLink) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleTrackExternalLinkClick(extLink);
         return;
       }
+      const favBtn = e.target.closest('.btn-track-fav');
+      if (favBtn) {
+        e.stopPropagation();
+        toggleTrackFavorite(track, favBtn);
+        return;
+      }
+      if (e.target.closest('.history-artist-link')) {
+        e.stopPropagation();
+        if (track.artist && !isUnknownArtist(track.artist)) {
+          openArtistDetail(track.artist);
+        } else {
+          showToast('未知的藝術家');
+        }
+        return;
+      }
+      if (e.target.closest('.history-album-link')) {
+        e.stopPropagation();
+        const foundAlbum = findAlbumForTrack(track);
+        if (foundAlbum) {
+          openAlbumDetail(foundAlbum);
+        } else {
+          openAlbumDetail({
+            title: track.album || track.title || '未知專輯',
+            artist: track.artist || '未知藝術家',
+            cover: track.cover || '',
+            year: track.year || '',
+            genre: track.genre || 'Various',
+            formatName: track.formatName || 'PCM',
+            sampleRate: track.sampleRate || 44100,
+            bitsPerSample: track.bitsPerSample || 16,
+            isLossless: track.isLossless || false,
+            tracks: [track],
+          });
+        }
+        return;
+      }
+      const actionBtn = e.target.closest('[data-action]');
+      const action = actionBtn ? actionBtn.getAttribute('data-action') : '';
       if (action === 'up') { movePlaylistItem(pl.id, idx, -1); return; }
       if (action === 'down') { movePlaylistItem(pl.id, idx, 1); return; }
       if (action === 'remove') { removePlaylistItem(pl.id, idx); return; }
@@ -22248,6 +22472,7 @@ function renderPlaylistDetail(id) {
     });
     tbody.appendChild(tr);
   });
+  setupResizableTable('playlistTrackTable', 'playlist_tracks_v1');
 }
 
 function movePlaylistItem(id, index, direction) {
@@ -22555,7 +22780,7 @@ function setupPlaylistEvents() {
 function renderPlaybackHistory() {
   const tbody = document.getElementById('historyTracksTbody');
   const emptyHint = document.getElementById('historyEmptyHint');
-  const tableContainer = document.querySelector('#viewHistory .tracklist-table-container');
+  const tableContainer = document.getElementById('historyTableContainer') || document.querySelector('#viewHistory .album-detail-tracklist');
   const countBadge = document.getElementById('historyHeaderCount');
   if (!tbody) return;
 
@@ -22577,26 +22802,41 @@ function renderPlaybackHistory() {
     historyList.forEach((track, idx) => {
       const tr = document.createElement('tr');
       tr._track = track;
-      const isHires = (track.bitsPerSample >= 24) || (track.sampleRate > 48000);
       const isFav = isTrackFavorite(track);
-      const specLabel = `${track.formatName || 'PCM'} ${track.bitsPerSample ? track.bitsPerSample + 'b/' : ''}${Math.round((track.sampleRate || 44100)/1000)}k`;
+      const trackChipText = formatTrackDetailChipText(track);
       const onlineLinksHtml = generateTrackOnlineLinks(track);
+      const trackKey = track.id || `${track.title}___${track.artist}`;
+      const playCount = getTrackPlayCount(track);
+      const artistLabel = escapeXml(track.artist || '未知藝術家');
+      const albumLabel = escapeXml(track.album || '未知專輯');
+      const agoLabel = escapeXml(formatTimeAgo(track.playedAt));
 
       tr.innerHTML = `
         <td>${idx + 1}</td>
-        <td style="text-align: center;"><button class="btn-history-play" title="播放此曲目">▶</button></td>
-        <td style="text-align: center;"><button class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}">${getHeartSvg(isFav, 14)}</button></td>
+        <td style="text-align: center;"><button type="button" class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}">${getHeartSvg(isFav, 14)}</button></td>
         <td class="track-title-cell">
           <div class="track-title-text">
             <span class="track-name-span">${escapeXml(track.title)}</span>
           </div>
+          <div class="track-credits-subline">
+            <span class="track-credit-group">
+              <button type="button" class="track-credit-inline-btn history-artist-link" title="前往藝術家頁面">${artistLabel}</button>
+              <span class="track-credit-sep" aria-hidden="true"> • </span>
+              <button type="button" class="track-credit-inline-btn history-album-link" title="前往專輯頁面">${albumLabel}</button>
+              <span class="track-credit-sep" aria-hidden="true"> • </span>
+              <span class="track-credit-role-label">${agoLabel}</span>
+            </span>
+          </div>
         </td>
         <td class="track-yt-cell">${onlineLinksHtml}</td>
-        <td><span class="history-artist-link" title="前往藝術家頁面">${escapeXml(track.artist || '未知藝術家')}</span></td>
-        <td><span class="history-album-link" title="前往專輯頁面">${escapeXml(track.album || '未知專輯')}</span></td>
-        <td style="color: var(--text-muted); font-size: 12px;">${formatTimeAgo(track.playedAt)}</td>
-        <td><span class="format-chip ${isHires ? 'hires' : ''}">${specLabel}</span></td>
+        <td><span class="format-chip">${escapeXml(trackChipText)}</span></td>
         <td style="text-align: right;">${formatDuration(track.duration)}</td>
+        <td class="track-playcount-cell" title="播放次數：${playCount} 次">
+          <span class="track-playcount-badge${playCount > 0 ? ' has-plays' : ''}">
+            <svg class="track-playcount-icon" width="7" height="9" viewBox="0 0 8 10" fill="currentColor" aria-hidden="true"><path d="M1 1.2v7.6L7.2 5 1 1.2z"/></svg>
+            <span class="track-playcount-num" data-playcount-key="${escapeXml(trackKey)}">${playCount}</span>
+          </span>
+        </td>
       `;
 
       tr.addEventListener('click', (e) => {
@@ -23116,7 +23356,15 @@ function applyAlbumCoverSize(size) {
     'overviewGrid',
     'artistRecentAlbumsGrid',
     'artistLocalAlbumsGrid',
-    'artistMissingAlbumsGrid'
+    'artistMissingAlbumsGrid',
+    'albumCreditComparisonGrid',
+    'albumRecommendationsGrid',
+    'albumArtistOtherWorksGrid',
+    'creditPersonAlbumsGrid',
+    'labelLocalAlbumsGrid',
+    'labelTidalAlbumsGrid',
+    'rgdLibAlbumsGrid',
+    'rgdRecommendedGrid'
   ];
 
   gridIds.forEach(id => applyAlbumCoverSizeClass(document.getElementById(id), size));
@@ -25246,6 +25494,7 @@ function saveZoneDspProfile(zoneId, dspObj, deviceObj = null) {
     }
   } catch (_) {}
   if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
+  if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
 }
 
 function persistActiveZoneDsp() {
@@ -25785,8 +26034,90 @@ let _airplayRxMeta = { title: '', artist: '', album: '' };
 let _airplayRxUsingExclusive = false;
 let _airplayRxLastStatus = null;
 let _airplayRxActiveDlnaDeviceId = null;
-let _airplayRxSavedPlayerSnapshot = null;
 let _airplayRxDlnaVolTimer = null;
+let _externalSourcePlayerSnapshot = null;
+
+function hasActiveExternalSource() {
+  return _airplayRxActiveStreamId !== 0
+    || _dlnaRxActiveSessionId !== 0
+    || _audioCaptureActiveStreamId !== 0;
+}
+
+function captureExternalSourcePlayerSnapshot() {
+  if (!_externalSourcePlayerSnapshot) {
+    _externalSourcePlayerSnapshot = {
+      title: playerTitle ? playerTitle.textContent : '未播放曲目',
+      artist: playerArtist ? playerArtist.textContent : '點選任意曲目開始聆聽',
+      coverSrc: playerCoverImg ? playerCoverImg.getAttribute('src') : 'icon.png',
+      badgeText: signalPathBadge ? signalPathBadge.textContent : '',
+      badgeDisplay: signalPathBadge ? signalPathBadge.style.display : 'none',
+    };
+  }
+}
+
+function restoreExternalSourcePlayerSnapshot(restorePlayerUi = true, clearSnapshot = false) {
+  if (restorePlayerUi && _externalSourcePlayerSnapshot) {
+    const snap = _externalSourcePlayerSnapshot;
+    _externalSourcePlayerSnapshot = null;
+    if (playerTitle) playerTitle.textContent = snap.title;
+    if (playerArtist) playerArtist.textContent = snap.artist;
+    if (playerCoverImg && snap.coverSrc) playerCoverImg.src = snap.coverSrc;
+    if (signalPathBadge) {
+      signalPathBadge.textContent = snap.badgeText;
+      signalPathBadge.style.display = snap.badgeDisplay;
+    }
+  } else {
+    if (restorePlayerUi || clearSnapshot) _externalSourcePlayerSnapshot = null;
+    if (restorePlayerUi && signalPathBadge) signalPathBadge.style.display = 'none';
+  }
+}
+
+function pauseAppPlaybackForExternalSource(skipSrcFragment = '') {
+  try {
+    if (nativeAudio && !nativeAudio.paused && (!skipSrcFragment || !String(nativeAudio.src || '').includes(skipSrcFragment))) {
+      nativeAudio.pause();
+    }
+    if (typeof exclusiveActive !== 'undefined' && exclusiveActive && window.electronAPI && window.electronAPI.exclusivePause) {
+      window.electronAPI.exclusivePause().catch(() => {});
+    }
+    if (isActiveZoneDlnaTarget() && state.isPlaying && window.electronAPI && window.electronAPI.pauseDlna) {
+      window.electronAPI.pauseDlna(state.activeAudioZone).catch(() => {});
+    }
+    if (state.isPlaying) {
+      state.isPlaying = false;
+      if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+    }
+  } catch (_) {}
+
+  if (typeof syncReplayGainPlaybackPauseState === 'function') {
+    syncReplayGainPlaybackPauseState();
+  }
+}
+
+async function yieldExternalSources(except = null) {
+  let yielded = false;
+  if (except !== 'airplay' && _airplayRxActiveStreamId !== 0) {
+    yielded = true;
+    stopAirplayReceiverPlayback(false);
+    _airplayRxLastStatus = null;
+    if (window.electronAPI && typeof window.electronAPI.airplayReceiverDisconnectClient === 'function') {
+      await window.electronAPI.airplayReceiverDisconnectClient().catch(() => {});
+    }
+  }
+  if (except !== 'dlna' && _dlnaRxActiveSessionId !== 0) {
+    yielded = true;
+    stopDlnaReceiverPlayback(false);
+    _dlnaRxPendingLoad = null;
+    if (window.electronAPI && typeof window.electronAPI.dlnaReceiverDisconnectClient === 'function') {
+      await window.electronAPI.dlnaReceiverDisconnectClient().catch(() => {});
+    }
+  }
+  if (except !== 'capture' && _audioCaptureActiveStreamId !== 0) {
+    yielded = true;
+    await setAudioCaptureEnabled(false, false, false);
+  }
+  return yielded;
+}
 
 function getAirplayReceiverEnabledPref() {
   try {
@@ -25805,25 +26136,34 @@ function isActiveZoneDlnaTarget() {
   );
 }
 
-function buildAirplayReceiverDspConfig() {
+function isActiveZoneAirplayTarget() {
+  return !!(
+    state.activeAudioZone
+    && String(state.activeAudioZone).startsWith('airplay:')
+    && state.activeDlnaDevice
+  );
+}
+
+function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false } = {}) {
   const dsp = state.dsp || {};
   const enabled = !!dsp.enabled;
   const isDlna = isActiveZoneDlnaTarget();
-  const useExclusive = !isDlna && !!(state.exclusive && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
+  const isAirplay = respectAirplayZone && isActiveZoneAirplayTarget();
+  const useExclusive = !isDlna && !isAirplay && !!(state.exclusive && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
   const wantsDsd = enabled && isDlna && typeof isDsdRateMode === 'function' && isDsdRateMode(dsp.rateMode);
-  let targetRate = 44100;
+  const baseIn = Number(inputRate) || 44100;
+  let targetRate = baseIn;
   let dsdMode = '';
   const dsdOrder = Number(dsp.dsdOrder) || 5;
   if (wantsDsd) {
     dsdMode = String(dsp.rateMode || '').trim().toLowerCase();
     targetRate = 352800;
-  } else if (enabled) {
-    const rawTarget = typeof calculateTargetSampleRate === 'function'
-      ? calculateTargetSampleRate(44100, dsp.rateMode || '4x')
-      : 176400;
-    targetRate = rawTarget;
-    if (!isDlna && !useExclusive && targetRate > 88200) {
-      targetRate = 88200;
+  } else if (enabled && !isAirplay) {
+    targetRate = typeof calculateTargetSampleRate === 'function'
+      ? calculateTargetSampleRate(baseIn, dsp.rateMode || '4x')
+      : Math.min(384000, baseIn * 4);
+    if (!isDlna && !useExclusive && targetRate > sharedMaxRate) {
+      targetRate = sharedMaxRate;
     }
   }
   return {
@@ -25834,6 +26174,14 @@ function buildAirplayReceiverDspConfig() {
     dsdMode,
     dsdOrder,
   };
+}
+
+function buildAudioCaptureDspConfig(inputRate = 48000) {
+  return buildLiveReceiverDspConfig(inputRate, { sharedMaxRate: 96000, respectAirplayZone: true });
+}
+
+function buildAirplayReceiverDspConfig() {
+  return buildLiveReceiverDspConfig(44100, { sharedMaxRate: 88200, respectAirplayZone: false });
 }
 
 function updateAirplayReceiverStatusUI(status) {
@@ -25897,20 +26245,7 @@ function stopAirplayReceiverPlayback(restorePlayerUi = true) {
   const btnDisc = document.getElementById('btnAirplayRxDisconnect');
   if (btnDisc) btnDisc.style.display = 'none';
 
-  if (restorePlayerUi && _airplayRxSavedPlayerSnapshot) {
-    const snap = _airplayRxSavedPlayerSnapshot;
-    _airplayRxSavedPlayerSnapshot = null;
-    if (playerTitle) playerTitle.textContent = snap.title;
-    if (playerArtist) playerArtist.textContent = snap.artist;
-    if (playerCoverImg && snap.coverSrc) playerCoverImg.src = snap.coverSrc;
-    if (signalPathBadge) {
-      signalPathBadge.textContent = snap.badgeText;
-      signalPathBadge.style.display = snap.badgeDisplay;
-    }
-  } else if (restorePlayerUi) {
-    _airplayRxSavedPlayerSnapshot = null;
-    if (signalPathBadge) signalPathBadge.style.display = 'none';
-  }
+  restoreExternalSourcePlayerSnapshot(restorePlayerUi, false);
 
   if (typeof syncReplayGainPlaybackPauseState === 'function') {
     syncReplayGainPlaybackPauseState();
@@ -25918,55 +26253,26 @@ function stopAirplayReceiverPlayback(restorePlayerUi = true) {
 }
 
 async function yieldAirplayForAppPlayback() {
-  if (_airplayRxActiveStreamId === 0) return;
-  stopAirplayReceiverPlayback(false);
-  _airplayRxSavedPlayerSnapshot = null;
-  _airplayRxLastStatus = null;
-  if (window.electronAPI && typeof window.electronAPI.airplayReceiverDisconnectClient === 'function') {
-    await window.electronAPI.airplayReceiverDisconnectClient().catch(() => {});
+  const yielded = await yieldExternalSources(null);
+  _externalSourcePlayerSnapshot = null;
+  if (yielded) {
+    showToast('已切換至本機／曲庫播放');
   }
-  showToast('已切換至本機／曲庫播放');
 }
 
 async function startAirplayReceiverPlayback(status) {
+  await yieldExternalSources('airplay');
   const sid = Number(status.streamId) || 1;
   const outRate = Number(status.outputRate) || 44100;
   _airplayRxLastStatus = status;
 
-  if (!_airplayRxSavedPlayerSnapshot) {
-    _airplayRxSavedPlayerSnapshot = {
-      title: playerTitle ? playerTitle.textContent : '未播放曲目',
-      artist: playerArtist ? playerArtist.textContent : '點選任意曲目開始聆聽',
-      coverSrc: playerCoverImg ? playerCoverImg.getAttribute('src') : 'icon.png',
-      badgeText: signalPathBadge ? signalPathBadge.textContent : '',
-      badgeDisplay: signalPathBadge ? signalPathBadge.style.display : 'none',
-    };
-  }
+  captureExternalSourcePlayerSnapshot();
 
   // Stop any prior AirPlay output route cleanly before opening new output
   stopAirplayReceiverPlayback(false);
   _airplayRxActiveStreamId = sid;
 
-  // Pause active local/WASAPI/DLNA app playback without clearing the queue
-  try {
-    if (nativeAudio && !nativeAudio.paused && !String(nativeAudio.src || '').includes('/airplay-receiver/live.')) {
-      nativeAudio.pause();
-    }
-    if (typeof exclusiveActive !== 'undefined' && exclusiveActive && window.electronAPI && window.electronAPI.exclusivePause) {
-      window.electronAPI.exclusivePause().catch(() => {});
-    }
-    if (isActiveZoneDlnaTarget() && state.isPlaying && window.electronAPI && window.electronAPI.pauseDlna) {
-      window.electronAPI.pauseDlna(state.activeAudioZone).catch(() => {});
-    }
-    if (state.isPlaying) {
-      state.isPlaying = false;
-      if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
-    }
-  } catch (_) {}
-
-  if (typeof syncReplayGainPlaybackPauseState === 'function') {
-    syncReplayGainPlaybackPauseState();
-  }
+  pauseAppPlaybackForExternalSource('/airplay-receiver/live.');
 
   const isDlna = isActiveZoneDlnaTarget();
   const dsdRate = Number(status.dsdRate) || 0;
@@ -25979,6 +26285,10 @@ async function startAirplayReceiverPlayback(status) {
   if (btnDisc) btnDisc.style.display = 'inline-flex';
   if (playerTitle) playerTitle.textContent = _airplayRxMeta.title || `AirPlay · ${status.friendlyName || 'rooPlayer'}`;
   if (playerArtist) playerArtist.textContent = _airplayRxMeta.artist || _airplayRxMeta.album || status.clientName || 'AirPlay';
+
+  const hasInitialDb = !!(status && Number.isFinite(status.volumeDb));
+  const initDb = hasInitialDb ? Number(status.volumeDb) : 0;
+  const initLin = initDb <= -140 ? 0 : (initDb >= 0 ? 1 : Math.pow(10, initDb / 20));
 
   if (window.electronAPI && typeof window.electronAPI.airplayReceiverSetVolumeBypass === 'function') {
     window.electronAPI.airplayReceiverSetVolumeBypass(isDlna).catch(() => {});
@@ -26000,6 +26310,9 @@ async function startAirplayReceiverPlayback(status) {
         dsdHz: isDsdOut ? dsdRate : null,
       });
       _airplayRxActiveDlnaDeviceId = state.activeAudioZone;
+      if (hasInitialDb && typeof applySyncedVolumeFromDevice === 'function') {
+        applySyncedVolumeFromDevice(Math.round(initLin * 100), true);
+      }
       updateAirplayReceiverStatusUI(status);
       return;
     } catch (err) {
@@ -26030,17 +26343,32 @@ async function startAirplayReceiverPlayback(status) {
     );
     if (ok) {
       _airplayRxUsingExclusive = true;
+      if (window.electronAPI && typeof window.electronAPI.airplayReceiverSetVolumeBypass === 'function') {
+        window.electronAPI.airplayReceiverSetVolumeBypass(false).catch(() => {});
+      }
+      if (hasInitialDb && typeof applySyncedVolumeFromDevice === 'function') {
+        applySyncedVolumeFromDevice(Math.round(initLin * 100), true);
+      }
       updateAirplayReceiverStatusUI(status);
       return;
     }
   }
 
   _airplayRxUsingExclusive = false;
+  if (window.electronAPI && typeof window.electronAPI.airplayReceiverSetVolumeBypass === 'function') {
+    window.electronAPI.airplayReceiverSetVolumeBypass(true).catch(() => {});
+  }
   if (nativeAudio) {
+    if (hasInitialDb && !state.lineOut) {
+      nativeAudio.volume = initLin;
+    }
     nativeAudio.src = localUrl;
     nativeAudio.play().catch((err) => {
       console.warn('[AirPlayRx] nativeAudio.play failed:', err);
     });
+  }
+  if (hasInitialDb && typeof applySyncedVolumeFromDevice === 'function') {
+    applySyncedVolumeFromDevice(Math.round(initLin * 100), true);
   }
   updateAirplayReceiverStatusUI(status);
 }
@@ -26124,15 +26452,18 @@ function bindAirplayReceiverEvents() {
     window.electronAPI.onAirplayRxVolume((payload) => {
       if (_airplayRxActiveStreamId === 0 || !payload || !Number.isFinite(payload.linear)) return;
       const lin = Math.max(0, Math.min(1, Number(payload.linear)));
+      const pct = Math.max(0, Math.min(100, Math.round(lin * 100)));
+      if (typeof applySyncedVolumeFromDevice === 'function') {
+        applySyncedVolumeFromDevice(pct, true);
+      }
       if (_airplayRxActiveDlnaDeviceId && window.electronAPI && typeof window.electronAPI.setDlnaVolume === 'function') {
         const devId = _airplayRxActiveDlnaDeviceId;
-        const pct = Math.max(0, Math.min(100, Math.round(lin * 100)));
         if (_airplayRxDlnaVolTimer) clearTimeout(_airplayRxDlnaVolTimer);
         _airplayRxDlnaVolTimer = setTimeout(() => {
           _airplayRxDlnaVolTimer = null;
           window.electronAPI.setDlnaVolume(devId, pct).catch(() => {});
         }, 120);
-      } else if (!_airplayRxUsingExclusive && nativeAudio) {
+      } else if (!_airplayRxUsingExclusive && nativeAudio && !state.lineOut) {
         nativeAudio.volume = lin;
       }
     });
@@ -26179,6 +26510,677 @@ async function setAirplayReceiverEnabledPref(enabled, showFeedback = false) {
       updateAirplayReceiverStatusUI(null);
     }
     if (showFeedback) showToast('已關閉 AirPlay 接收器');
+  }
+}
+
+const DLNA_RECEIVER_STORAGE_KEY = 'rooplayer_dlna_receiver_enabled';
+let _dlnaRxEventsBound = false;
+let _dlnaRxActiveSessionId = 0;
+let _dlnaRxPendingLoad = null;
+let _dlnaRxCurrentTrack = null;
+let _dlnaRxActiveDlnaDeviceId = null;
+let _dlnaRxPosTimer = null;
+
+function getDlnaReceiverEnabledPref() {
+  try {
+    return localStorage.getItem(DLNA_RECEIVER_STORAGE_KEY) === '1';
+  } catch (_) {
+    return false;
+  }
+}
+
+function updateDlnaReceiverStatusUI(status) {
+  const statusEl = document.getElementById('dlnaReceiverStatusText');
+  if (!statusEl) return;
+  if (!status || !status.running) {
+    statusEl.style.display = 'none';
+    statusEl.textContent = '';
+    return;
+  }
+  if (status.streaming && _dlnaRxCurrentTrack) {
+    const dst = _dlnaRxActiveDlnaDeviceId && state.activeDlnaDevice ? ` → ${state.activeDlnaDevice.name}` : '';
+    const tr = _dlnaRxCurrentTrack.title || status.title || 'DLNA Stream';
+    statusEl.textContent = `接收中 · ${tr}${dst}`;
+  } else {
+    const addr = status.localIp && status.port ? ` (${status.localIp}:${status.port})` : '';
+    statusEl.textContent = `已待機 · ${status.friendlyName || 'rooPlayer'}${addr}`;
+  }
+  statusEl.style.display = 'block';
+}
+
+function stopDlnaReceiverPlayback(restorePlayerUi = true) {
+  _dlnaRxActiveSessionId = 0;
+  _dlnaRxCurrentTrack = null;
+  if (_dlnaRxPosTimer) {
+    clearInterval(_dlnaRxPosTimer);
+    _dlnaRxPosTimer = null;
+  }
+  if (_dlnaRxActiveDlnaDeviceId) {
+    const dlnaId = _dlnaRxActiveDlnaDeviceId;
+    _dlnaRxActiveDlnaDeviceId = null;
+    if (window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
+      window.electronAPI.stopDlna(dlnaId).catch(() => {});
+    }
+  } else {
+    try {
+      if (typeof exclusiveActive !== 'undefined' && exclusiveActive && window.electronAPI && window.electronAPI.exclusiveStop) {
+        window.electronAPI.exclusiveStop().catch(() => {});
+      }
+      if (nativeAudio && !nativeAudio.paused) {
+        nativeAudio.pause();
+      }
+    } catch (_) {}
+  }
+
+  state.isPlaying = false;
+  if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+
+  const btnDisc = document.getElementById('btnDlnaRxDisconnect');
+  if (btnDisc) btnDisc.style.display = 'none';
+
+  restoreExternalSourcePlayerSnapshot(restorePlayerUi, false);
+
+  if (typeof syncReplayGainPlaybackPauseState === 'function') {
+    syncReplayGainPlaybackPauseState();
+  }
+}
+
+async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
+  if (!track || !track.filePath) return;
+  const isDlna = isActiveZoneDlnaTarget();
+
+  if (_dlnaRxActiveDlnaDeviceId && _dlnaRxActiveDlnaDeviceId !== state.activeAudioZone) {
+    const oldId = _dlnaRxActiveDlnaDeviceId;
+    _dlnaRxActiveDlnaDeviceId = null;
+    if (window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
+      window.electronAPI.stopDlna(oldId).catch(() => {});
+    }
+  }
+
+  if (isDlna && window.electronAPI && typeof window.electronAPI.playDlnaTrack === 'function') {
+    _dlnaRxActiveDlnaDeviceId = state.activeAudioZone;
+    const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track) : null;
+    const enriched = typeof getEnrichedTrack === 'function' ? getEnrichedTrack(track) : track;
+    await window.electronAPI.playDlnaTrack(state.activeAudioZone, enriched, Math.floor(startSec), dspOpts);
+    state.isPlaying = true;
+  } else {
+    _dlnaRxActiveDlnaDeviceId = null;
+    const isNativeDsd = String(track.formatName || '').toUpperCase() === 'DSF'
+      || /\.(dsf|dff)$/i.test(track.filePath || '');
+    const dsdUpsample = !!(state.dsp && state.dsp.enabled && typeof isDsdRateMode === 'function' && isDsdRateMode(state.dsp.rateMode));
+    if (isNativeDsd && !dsdUpsample && typeof playDsdTrack === 'function') {
+      await playDsdTrack(track, startSec);
+    } else if (typeof playSoxTrack === 'function') {
+      await playSoxTrack(track, startSec);
+    }
+    state.isPlaying = true;
+  }
+
+  if (signalPathBadge) signalPathBadge.style.display = 'none';
+  if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+}
+
+async function startDlnaReceiverPlayback(loadInfo, startSec = 0) {
+  if (!loadInfo || !loadInfo.uri) return;
+  await yieldExternalSources('dlna');
+
+  captureExternalSourcePlayerSnapshot();
+  pauseAppPlaybackForExternalSource();
+
+  const sid = Number(loadInfo.sessionId) || 1;
+  _dlnaRxActiveSessionId = sid;
+
+  if (signalPathBadge) signalPathBadge.style.display = 'none';
+  const btnDisc = document.getElementById('btnDlnaRxDisconnect');
+  if (btnDisc) btnDisc.style.display = 'inline-flex';
+  if (playerTitle) playerTitle.textContent = loadInfo.title || 'DLNA Stream';
+  if (playerArtist) playerArtist.textContent = loadInfo.artist || loadInfo.album || 'DLNA';
+  if (playerCoverImg) playerCoverImg.src = loadInfo.coverUrl || 'icon.png';
+
+  try {
+    const cached = await window.electronAPI.dlnaReceiverCacheUri(loadInfo.uri);
+    if (_dlnaRxActiveSessionId !== sid) return;
+    const track = {
+      id: `dlna-rx-${sid}`,
+      title: loadInfo.title || 'DLNA Stream',
+      artist: loadInfo.artist || 'DLNA',
+      album: loadInfo.album || '',
+      cover: loadInfo.coverUrl || '__rooplayer_app_icon__',
+      filePath: cached.filePath,
+      formatName: cached.formatName || 'FLAC',
+      sampleRate: Number(cached.sampleRate) || 44100,
+      bitsPerSample: Number(cached.bitsPerSample) || 16,
+      duration: Number(cached.duration) || Number(loadInfo.durationSec) || 0,
+    };
+    _dlnaRxCurrentTrack = track;
+    await routeDlnaRxTrackToActiveZone(track, startSec);
+
+    if (window.electronAPI && typeof window.electronAPI.dlnaReceiverUpdatePlaybackState === 'function') {
+      window.electronAPI.dlnaReceiverUpdatePlaybackState(startSec, track.duration || 0, 'PLAYING', null).catch(() => {});
+      if (_dlnaRxPosTimer) clearInterval(_dlnaRxPosTimer);
+      _dlnaRxPosTimer = setInterval(() => {
+        if (_dlnaRxActiveSessionId === 0 || !_dlnaRxCurrentTrack) return;
+        const pos = typeof getCurrentPlaybackTime === 'function' ? Number(getCurrentPlaybackTime()) || 0 : 0;
+        const dur = Number(_dlnaRxCurrentTrack.duration) || 0;
+        const stStr = state.isPlaying ? 'PLAYING' : 'PAUSED_PLAYBACK';
+        window.electronAPI.dlnaReceiverUpdatePlaybackState(pos, dur, stStr, null).catch(() => {});
+      }, 1000);
+    }
+    updateDlnaReceiverStatusUI({ running: true, streaming: true, title: track.title });
+  } catch (err) {
+    console.warn('[DlnaRx] cache/play failed:', err);
+    showToast(`DLNA 接收播放失敗：${err?.message || err}`);
+    stopDlnaReceiverPlayback(true);
+    if (window.electronAPI && typeof window.electronAPI.dlnaReceiverDisconnectClient === 'function') {
+      window.electronAPI.dlnaReceiverDisconnectClient().catch(() => {});
+    }
+  }
+}
+
+function bindDlnaReceiverEvents() {
+  if (_dlnaRxEventsBound) return;
+  if (!window.electronAPI || typeof window.electronAPI.onDlnaRxState !== 'function') return;
+  _dlnaRxEventsBound = true;
+
+  const btnDisc = document.getElementById('btnDlnaRxDisconnect');
+  if (btnDisc) {
+    btnDisc.addEventListener('click', () => {
+      stopDlnaReceiverPlayback(true);
+      _dlnaRxPendingLoad = null;
+      if (window.electronAPI && typeof window.electronAPI.dlnaReceiverDisconnectClient === 'function') {
+        window.electronAPI.dlnaReceiverDisconnectClient().catch(() => {});
+      }
+      showToast('已中斷 DLNA 連線');
+    });
+  }
+
+  window.electronAPI.onDlnaRxState((st) => {
+    if (st) updateDlnaReceiverStatusUI(st);
+  });
+
+  if (typeof window.electronAPI.onDlnaRxLoad === 'function') {
+    window.electronAPI.onDlnaRxLoad((info) => {
+      if (!info || !info.uri) return;
+      _dlnaRxPendingLoad = info;
+    });
+  }
+
+  if (typeof window.electronAPI.onDlnaRxPlay === 'function') {
+    window.electronAPI.onDlnaRxPlay((payload) => {
+      if (_dlnaRxPendingLoad && (!payload || payload.sessionId === _dlnaRxPendingLoad.sessionId || _dlnaRxActiveSessionId !== _dlnaRxPendingLoad.sessionId)) {
+        const info = _dlnaRxPendingLoad;
+        _dlnaRxPendingLoad = null;
+        startDlnaReceiverPlayback(info, 0).catch(() => {});
+        return;
+      }
+      if (_dlnaRxActiveSessionId !== 0 && _dlnaRxCurrentTrack && !state.isPlaying) {
+        if (_dlnaRxActiveDlnaDeviceId && window.electronAPI && window.electronAPI.resumeDlna) {
+          window.electronAPI.resumeDlna(_dlnaRxActiveDlnaDeviceId).then(() => {
+            state.isPlaying = true;
+            if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+          }).catch(() => {});
+        } else if (typeof exclusiveActive !== 'undefined' && exclusiveActive && window.electronAPI && window.electronAPI.exclusiveResume) {
+          window.electronAPI.exclusiveResume().then(() => {
+            state.isPlaying = true;
+            if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+          }).catch(() => {});
+        } else if (nativeAudio) {
+          nativeAudio.play().then(() => {
+            state.isPlaying = true;
+            if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+          }).catch(() => {});
+        }
+      }
+    });
+  }
+
+  if (typeof window.electronAPI.onDlnaRxPause === 'function') {
+    window.electronAPI.onDlnaRxPause(() => {
+      if (_dlnaRxActiveSessionId === 0) return;
+      if (_dlnaRxActiveDlnaDeviceId && window.electronAPI && window.electronAPI.pauseDlna) {
+        window.electronAPI.pauseDlna(_dlnaRxActiveDlnaDeviceId).catch(() => {});
+      } else if (typeof exclusiveActive !== 'undefined' && exclusiveActive && window.electronAPI && window.electronAPI.exclusivePause) {
+        window.electronAPI.exclusivePause().catch(() => {});
+      } else if (nativeAudio) {
+        nativeAudio.pause();
+      }
+      state.isPlaying = false;
+      if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+    });
+  }
+
+  if (typeof window.electronAPI.onDlnaRxStop === 'function') {
+    window.electronAPI.onDlnaRxStop(() => {
+      _dlnaRxPendingLoad = null;
+      if (_dlnaRxActiveSessionId !== 0) {
+        stopDlnaReceiverPlayback(true);
+      }
+    });
+  }
+
+  if (typeof window.electronAPI.onDlnaRxSeek === 'function') {
+    window.electronAPI.onDlnaRxSeek((payload) => {
+      if (_dlnaRxActiveSessionId === 0 || !_dlnaRxCurrentTrack || !payload) return;
+      const secs = Math.max(0, Number(payload.seconds) || 0);
+      routeDlnaRxTrackToActiveZone(_dlnaRxCurrentTrack, secs).catch(() => {});
+    });
+  }
+
+  if (typeof window.electronAPI.onDlnaRxVolume === 'function') {
+    window.electronAPI.onDlnaRxVolume((payload) => {
+      if (_dlnaRxActiveSessionId === 0 || !payload || !Number.isFinite(payload.volume)) return;
+      const pct = Math.max(0, Math.min(100, Math.round(Number(payload.volume))));
+      if (_dlnaRxActiveDlnaDeviceId && window.electronAPI && window.electronAPI.setDlnaVolume) {
+        window.electronAPI.setDlnaVolume(_dlnaRxActiveDlnaDeviceId, pct).catch(() => {});
+      } else if (nativeAudio) {
+        nativeAudio.volume = pct / 100;
+      }
+    });
+  }
+}
+
+async function setDlnaReceiverEnabledPref(enabled, showFeedback = false) {
+  const val = !!enabled;
+  try {
+    localStorage.setItem(DLNA_RECEIVER_STORAGE_KEY, val ? '1' : '0');
+  } catch (_) {}
+  const cb = document.getElementById('toggleDlnaReceiver');
+  const lbl = document.getElementById('toggleDlnaReceiverLabel');
+  if (cb) cb.checked = val;
+  if (lbl) lbl.textContent = val ? '是' : '否';
+
+  bindDlnaReceiverEvents();
+
+  if (val) {
+    if (window.electronAPI && typeof window.electronAPI.dlnaReceiverStart === 'function') {
+      try {
+        const st = await window.electronAPI.dlnaReceiverStart('rooPlayer');
+        updateDlnaReceiverStatusUI(st);
+        if (showFeedback) showToast('已開啟 DLNA 接收器');
+      } catch (err) {
+        console.warn('[DlnaRx] start failed:', err);
+        if (cb) cb.checked = false;
+        if (lbl) lbl.textContent = '否';
+        try { localStorage.setItem(DLNA_RECEIVER_STORAGE_KEY, '0'); } catch (_) {}
+        updateDlnaReceiverStatusUI(null);
+        if (showFeedback) showToast(`DLNA 接收器啟動失敗：${err?.message || err}`);
+      }
+    }
+  } else {
+    _dlnaRxPendingLoad = null;
+    if (_dlnaRxActiveSessionId !== 0) stopDlnaReceiverPlayback(true);
+    if (window.electronAPI && typeof window.electronAPI.dlnaReceiverStop === 'function') {
+      try {
+        const st = await window.electronAPI.dlnaReceiverStop();
+        updateDlnaReceiverStatusUI(st);
+      } catch (_) {
+        updateDlnaReceiverStatusUI(null);
+      }
+    } else {
+      updateDlnaReceiverStatusUI(null);
+    }
+    if (showFeedback) showToast('已關閉 DLNA 接收器');
+  }
+}
+
+// ----------------- External Audio Input Capture (VB-Cable / WASAPI Capture & Loopback) -----------------
+const AUDIO_CAPTURE_DEVICE_KEY = 'rooplayer_audio_capture_device';
+let _audioCaptureDevices = [];
+let _audioCaptureActiveStreamId = 0;
+let _audioCaptureLastStatus = null;
+let _audioCaptureUsingExclusive = false;
+let _audioCaptureActiveDlnaDeviceId = null;
+let _audioCaptureActiveAirplayDeviceId = null;
+let _audioCaptureEventsBound = false;
+
+function encodeCaptureOptionValue(dev) {
+  if (!dev || !dev.id) return '';
+  return `${dev.isLoopback ? 'loopback' : 'capture'}::${dev.id}`;
+}
+
+function findCaptureDeviceByOptionValue(val) {
+  const s = String(val || '');
+  if (!s) return null;
+  return _audioCaptureDevices.find(d => encodeCaptureOptionValue(d) === s) || null;
+}
+
+async function refreshCaptureDevicesList(showFeedback = false) {
+  const sel = document.getElementById('captureDeviceSelect');
+  if (!sel || !window.electronAPI || typeof window.electronAPI.audioCaptureListDevices !== 'function') return;
+  try {
+    const list = await window.electronAPI.audioCaptureListDevices();
+    _audioCaptureDevices = Array.isArray(list) ? list : [];
+    const savedVal = (() => {
+      try { return localStorage.getItem(AUDIO_CAPTURE_DEVICE_KEY) || ''; } catch (_) { return ''; }
+    })();
+
+    sel.innerHTML = '';
+    if (!_audioCaptureDevices.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '找不到可用的音訊輸入裝置';
+      sel.appendChild(opt);
+      return;
+    }
+
+    const captureDevs = _audioCaptureDevices.filter(d => !d.isLoopback);
+    const loopbackDevs = _audioCaptureDevices.filter(d => d.isLoopback);
+
+    if (captureDevs.length > 0) {
+      const grpCap = document.createElement('optgroup');
+      grpCap.label = '音訊輸入裝置 (VB-Cable / Line-In)';
+      captureDevs.forEach(d => {
+        const opt = document.createElement('option');
+        opt.value = encodeCaptureOptionValue(d);
+        const rateKhz = ((Number(d.sampleRate) || 48000) / 1000).toFixed(d.sampleRate % 1000 === 0 ? 0 : 1);
+        opt.textContent = `${d.name} (${rateKhz}kHz)`;
+        grpCap.appendChild(opt);
+      });
+      sel.appendChild(grpCap);
+    }
+
+    if (loopbackDevs.length > 0) {
+      const grpLoop = document.createElement('optgroup');
+      grpLoop.label = '系統輸出內錄 (WASAPI Loopback)';
+      loopbackDevs.forEach(d => {
+        const opt = document.createElement('option');
+        opt.value = encodeCaptureOptionValue(d);
+        const rateKhz = ((Number(d.sampleRate) || 48000) / 1000).toFixed(d.sampleRate % 1000 === 0 ? 0 : 1);
+        opt.textContent = `[系統內錄] ${d.name} (${rateKhz}kHz)`;
+        grpLoop.appendChild(opt);
+      });
+      sel.appendChild(grpLoop);
+    }
+
+    if (savedVal && findCaptureDeviceByOptionValue(savedVal)) {
+      sel.value = savedVal;
+    } else {
+      const vbCable = captureDevs.find(d => /cable\s*output|vb-?audio/i.test(d.name || ''));
+      const defCap = vbCable || captureDevs.find(d => d.isDefault) || captureDevs[0] || loopbackDevs[0];
+      if (defCap) sel.value = encodeCaptureOptionValue(defCap);
+    }
+
+    if (showFeedback) {
+      showToast(`已更新音訊輸入裝置（共 ${_audioCaptureDevices.length} 個）`);
+    }
+  } catch (err) {
+    console.warn('[AudioCapture] list devices failed:', err);
+    if (showFeedback) showToast(`讀取音訊輸入裝置失敗：${err?.message || err}`);
+  }
+}
+
+function updateAudioCaptureStatusUI(status) {
+  const statusEl = document.getElementById('audioCaptureStatusText');
+  if (!statusEl) return;
+  if (!status || !status.running) {
+    statusEl.style.display = 'none';
+    statusEl.textContent = '';
+    return;
+  }
+  const inKhz = ((Number(status.inputRate) || 48000) / 1000).toFixed((Number(status.inputRate) || 48000) % 1000 === 0 ? 0 : 1);
+  const dsdRate = Number(status.dsdRate) || 0;
+  let fmtLabel = `${((Number(status.outputRate) || 48000) / 1000).toFixed((Number(status.outputRate) || 48000) % 1000 === 0 ? 0 : 1)}kHz PCM`;
+  if (_audioCaptureActiveAirplayDeviceId) {
+    fmtLabel = '44.1kHz ALAC (AirPlay)';
+  } else if (isActiveZoneDlnaTarget() && dsdRate >= 2822400 && status.dsdMode) {
+    fmtLabel = status.dsdMode.toUpperCase();
+  }
+  const dstLabel = _audioCaptureActiveAirplayDeviceId && state.activeDlnaDevice
+    ? ` → ${state.activeDlnaDevice.name}`
+    : (_audioCaptureActiveDlnaDeviceId && state.activeDlnaDevice ? ` → ${state.activeDlnaDevice.name}` : ' → System Output');
+  statusEl.textContent = `擷取中 · ${status.deviceName || 'Audio Input'} (${inKhz}kHz → ${fmtLabel})${dstLabel}`;
+  statusEl.style.display = 'block';
+}
+
+function stopAudioCapturePlayback(restorePlayerUi = true) {
+  _audioCaptureActiveStreamId = 0;
+  if (_audioCaptureUsingExclusive) {
+    _audioCaptureUsingExclusive = false;
+    if (typeof exclusiveStopStream === 'function') {
+      exclusiveStopStream();
+    }
+  }
+  if (_audioCaptureActiveDlnaDeviceId) {
+    const dlnaId = _audioCaptureActiveDlnaDeviceId;
+    _audioCaptureActiveDlnaDeviceId = null;
+    if (window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
+      window.electronAPI.stopDlna(dlnaId).catch(() => {});
+    }
+  }
+  if (_audioCaptureActiveAirplayDeviceId) {
+    const apId = _audioCaptureActiveAirplayDeviceId;
+    _audioCaptureActiveAirplayDeviceId = null;
+    if (window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
+      window.electronAPI.stopDlna(apId).catch(() => {});
+    }
+  }
+  if (nativeAudio && nativeAudio.src && nativeAudio.src.includes('/capture-rx/live.')) {
+    try {
+      nativeAudio.pause();
+      nativeAudio.removeAttribute('src');
+      nativeAudio.load();
+    } catch (_) {}
+  }
+
+  const btnStop = document.getElementById('btnAudioCaptureStop');
+  if (btnStop) btnStop.style.display = 'none';
+
+  restoreExternalSourcePlayerSnapshot(restorePlayerUi, false);
+
+  if (typeof syncReplayGainPlaybackPauseState === 'function') {
+    syncReplayGainPlaybackPauseState();
+  }
+}
+
+async function startAudioCapturePlayback(status) {
+  if (!status || !status.running) return;
+
+  await yieldExternalSources('capture');
+
+  const sid = Number(status.streamId) || 1;
+  const outRate = Number(status.outputRate) || 48000;
+  _audioCaptureLastStatus = status;
+
+  captureExternalSourcePlayerSnapshot();
+
+  stopAudioCapturePlayback(false);
+  _audioCaptureActiveStreamId = sid;
+
+  pauseAppPlaybackForExternalSource('/capture-rx/live.');
+
+  const isAirplay = isActiveZoneAirplayTarget();
+  const isDlna = isActiveZoneDlnaTarget();
+  const dsdRate = Number(status.dsdRate) || 0;
+  const isDsdOut = isDlna && dsdRate >= 2822400;
+  const srcName = status.deviceName || '音訊輸入';
+  const inKhz = ((Number(status.inputRate) || 48000) / 1000).toFixed((Number(status.inputRate) || 48000) % 1000 === 0 ? 0 : 1);
+  const outKhz = (outRate / 1000).toFixed(outRate % 1000 === 0 ? 0 : 1);
+
+  if (signalPathBadge) signalPathBadge.style.display = 'none';
+  const btnStop = document.getElementById('btnAudioCaptureStop');
+  if (btnStop) btnStop.style.display = 'inline-flex';
+  if (playerTitle) playerTitle.textContent = `外部輸入 · ${srcName}`;
+  if (playerArtist) {
+    const outDesc = isAirplay
+      ? `${inKhz}kHz → 44.1kHz ALAC (${state.activeDlnaDevice?.name || 'AirPlay'})`
+      : (isDsdOut
+        ? `${inKhz}kHz → ${String(status.dsdMode || 'DSD').toUpperCase()} (${state.activeDlnaDevice?.name || 'DLNA'})`
+        : `${inKhz}kHz → ${outKhz}kHz (${isDlna && state.activeDlnaDevice ? state.activeDlnaDevice.name : 'System Output'})`);
+    playerArtist.textContent = outDesc;
+  }
+
+  // 1. AirPlay target (44.1kHz / 16-bit ALAC live stream)
+  if (isAirplay && window.electronAPI && typeof window.electronAPI.audioCaptureRouteAirplay === 'function') {
+    try {
+      await window.electronAPI.audioCaptureRouteAirplay(
+        state.activeAudioZone,
+        `外部輸入 · ${srcName}`,
+        `${inKhz}kHz → 44.1kHz ALAC`
+      );
+      _audioCaptureActiveAirplayDeviceId = state.activeAudioZone;
+      updateAudioCaptureStatusUI(status);
+      showToast(`📶 已串流至 AirPlay：${state.activeDlnaDevice?.name || ''} (44.1kHz / 16-bit ALAC)`);
+      return;
+    } catch (err) {
+      console.warn('[AudioCapture] AirPlay route failed:', err);
+      showToast(`AirPlay 轉送失敗，改由本機播放：${err?.message || err}`);
+    }
+  }
+
+  // 2. DLNA target (24-bit WAV or DSF)
+  if (isDlna && window.electronAPI && typeof window.electronAPI.dlnaPlayLiveUrl === 'function') {
+    const lanHost = status.localIp || '127.0.0.1';
+    const liveUrl = isDsdOut
+      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}`
+      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}`;
+    try {
+      await window.electronAPI.dlnaPlayLiveUrl({
+        deviceId: state.activeAudioZone,
+        streamUrl: liveUrl,
+        title: `外部輸入 · ${srcName}`,
+        artist: `${inKhz}kHz → ${isDsdOut ? String(status.dsdMode || 'DSD').toUpperCase() : `${outKhz}kHz PCM`}`,
+        album: 'Live Capture',
+        sampleRate: isDsdOut ? 352800 : outRate,
+        dsdHz: isDsdOut ? dsdRate : null,
+      });
+      _audioCaptureActiveDlnaDeviceId = state.activeAudioZone;
+      updateAudioCaptureStatusUI(status);
+      return;
+    } catch (err) {
+      console.warn('[AudioCapture] dlnaPlayLiveUrl failed, falling back to local:', err);
+      showToast(`DLNA 轉送失敗，改由本機播放：${err?.message || err}`);
+    }
+  }
+
+  // 3. System Output (WASAPI Exclusive preferred, else Shared/WebAudio)
+  const localUrl = `http://127.0.0.1:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}`;
+  const useExclusive = !!(state.exclusive && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
+  if (useExclusive && typeof exclusiveStartStream === 'function') {
+    const ok = await exclusiveStartStream(
+      {
+        id: `capture-rx-${sid}`,
+        title: `外部輸入 · ${srcName}`,
+        artist: `${inKhz}kHz → ${outKhz}kHz PCM`,
+        album: 'Live Capture',
+        format: 'WAV',
+        sampleRate: outRate,
+        bitDepth: 24,
+      },
+      0,
+      localUrl,
+      outRate
+    );
+    if (ok) {
+      _audioCaptureUsingExclusive = true;
+      updateAudioCaptureStatusUI(status);
+      return;
+    }
+  }
+
+  _audioCaptureUsingExclusive = false;
+  if (nativeAudio) {
+    nativeAudio.src = localUrl;
+    nativeAudio.play().catch((err) => {
+      console.warn('[AudioCapture] nativeAudio.play failed:', err);
+    });
+  }
+  updateAudioCaptureStatusUI(status);
+}
+
+function syncAudioCaptureDsp() {
+  if (_audioCaptureActiveStreamId === 0 || !_audioCaptureLastStatus || !_audioCaptureLastStatus.running) return;
+  if (!window.electronAPI || typeof window.electronAPI.audioCaptureUpdateDsp !== 'function') return;
+  const inRate = Number(_audioCaptureLastStatus.inputRate) || 48000;
+  const prevDsdRate = Number(_audioCaptureLastStatus.dsdRate) || 0;
+  const prevOutRate = Number(_audioCaptureLastStatus.outputRate) || inRate;
+  window.electronAPI.audioCaptureUpdateDsp(buildAudioCaptureDspConfig(inRate))
+    .then((st) => {
+      if (st) {
+        _audioCaptureLastStatus = st;
+        updateAudioCaptureStatusUI(st);
+        const nextDsdRate = Number(st.dsdRate) || 0;
+        const nextOutRate = Number(st.outputRate) || inRate;
+        if (_audioCaptureActiveStreamId !== 0 && st.running && (prevDsdRate !== nextDsdRate || prevOutRate !== nextOutRate)) {
+          startAudioCapturePlayback(st).catch(() => {});
+        }
+      }
+    })
+    .catch(() => {});
+}
+
+async function setAudioCaptureEnabled(enabled, showFeedback = false, restorePlayerUi = true) {
+  const val = !!enabled;
+  const cb = document.getElementById('toggleAudioCapture');
+  const lbl = document.getElementById('toggleAudioCaptureLabel');
+  const sel = document.getElementById('captureDeviceSelect');
+
+  if (!val) {
+    if (cb) cb.checked = false;
+    if (lbl) lbl.textContent = '否';
+    stopAudioCapturePlayback(restorePlayerUi);
+    _audioCaptureLastStatus = null;
+    if (window.electronAPI && typeof window.electronAPI.audioCaptureStop === 'function') {
+      try {
+        const st = await window.electronAPI.audioCaptureStop();
+        updateAudioCaptureStatusUI(st);
+      } catch (_) {
+        updateAudioCaptureStatusUI(null);
+      }
+    } else {
+      updateAudioCaptureStatusUI(null);
+    }
+    if (showFeedback) showToast('已停止外部音訊擷取');
+    return;
+  }
+
+  const chosenDev = sel ? findCaptureDeviceByOptionValue(sel.value) : null;
+  if (!chosenDev) {
+    if (cb) cb.checked = false;
+    if (lbl) lbl.textContent = '否';
+    if (showFeedback) showToast('請先選擇音訊輸入裝置');
+    return;
+  }
+
+  // Feedback-loop guard: prevent capturing active local render output while outputting to System Output
+  if (chosenDev.isLoopback && !isActiveZoneDlnaTarget() && !isActiveZoneAirplayTarget()) {
+    const isActiveRender = chosenDev.isDefault || (state.exclusiveDeviceId && state.exclusiveDeviceId === chosenDev.id);
+    if (isActiveRender) {
+      if (cb) cb.checked = false;
+      if (lbl) lbl.textContent = '否';
+      showToast('⚠️ 避免音訊回授：系統內錄模式請選擇 DLNA / AirPlay 輸出，或改選 VB-Cable 等獨立輸入裝置');
+      return;
+    }
+  }
+
+  if (cb) cb.checked = true;
+  if (lbl) lbl.textContent = '是';
+
+  if (window.electronAPI && typeof window.electronAPI.audioCaptureStart === 'function') {
+    try {
+      const dspCfg = buildAudioCaptureDspConfig(chosenDev.sampleRate || 48000);
+      const st = await window.electronAPI.audioCaptureStart(chosenDev.id, !!chosenDev.isLoopback, dspCfg);
+      _audioCaptureLastStatus = st;
+      await startAudioCapturePlayback(st);
+      if (showFeedback) showToast(`已開始擷取：${st.deviceName || chosenDev.name}`);
+    } catch (err) {
+      console.warn('[AudioCapture] start failed:', err);
+      if (cb) cb.checked = false;
+      if (lbl) lbl.textContent = '否';
+      stopAudioCapturePlayback(true);
+      updateAudioCaptureStatusUI(null);
+      if (showFeedback) showToast(`外部音訊擷取啟動失敗：${err?.message || err}`);
+    }
+  }
+}
+
+function bindAudioCaptureEvents() {
+  if (_audioCaptureEventsBound) return;
+  _audioCaptureEventsBound = true;
+  const btnStop = document.getElementById('btnAudioCaptureStop');
+  if (btnStop) {
+    btnStop.addEventListener('click', () => {
+      setAudioCaptureEnabled(false, true).catch(() => {});
+    });
   }
 }
 
@@ -26819,6 +27821,9 @@ function initAdvancedSettingsUI() {
   setReplayGainAutoScanPref(getReplayGainAutoScanPref(), false);
   setCreditsAutoScanPref(getCreditsAutoScanPref(), false);
   setAirplayReceiverEnabledPref(getAirplayReceiverEnabledPref(), false);
+  setDlnaReceiverEnabledPref(getDlnaReceiverEnabledPref(), false);
+  bindAudioCaptureEvents();
+  refreshCaptureDevicesList(false);
   setWebDisplayEnabledPref(getWebDisplayEnabledPref());
   refreshWebDisplayInfo();
 
@@ -26864,6 +27869,37 @@ function initAdvancedSettingsUI() {
   if (cbAirplayRx) {
     cbAirplayRx.addEventListener('change', () => {
       setAirplayReceiverEnabledPref(cbAirplayRx.checked, true);
+    });
+  }
+
+  const cbDlnaRx = document.getElementById('toggleDlnaReceiver');
+  if (cbDlnaRx) {
+    cbDlnaRx.addEventListener('change', () => {
+      setDlnaReceiverEnabledPref(cbDlnaRx.checked, true);
+    });
+  }
+
+  const selCaptureDev = document.getElementById('captureDeviceSelect');
+  if (selCaptureDev) {
+    selCaptureDev.addEventListener('change', () => {
+      try { localStorage.setItem(AUDIO_CAPTURE_DEVICE_KEY, selCaptureDev.value || ''); } catch (_) {}
+      if (_audioCaptureActiveStreamId !== 0) {
+        setAudioCaptureEnabled(true, true).catch(() => {});
+      }
+    });
+  }
+
+  const btnRefreshCap = document.getElementById('btnRefreshCaptureDevices');
+  if (btnRefreshCap) {
+    btnRefreshCap.addEventListener('click', () => {
+      refreshCaptureDevicesList(true);
+    });
+  }
+
+  const cbAudioCap = document.getElementById('toggleAudioCapture');
+  if (cbAudioCap) {
+    cbAudioCap.addEventListener('change', () => {
+      setAudioCaptureEnabled(cbAudioCap.checked, true).catch(() => {});
     });
   }
 
@@ -27038,10 +28074,15 @@ function switchSettingsTab(tabName) {
   const pAud = document.getElementById('settingsPanelAudio');
   const pDis = document.getElementById('settingsPanelDisplay');
   const pSup = document.getElementById('settingsPanelSupportedDevices');
+  const pAbt = document.getElementById('settingsPanelAbout');
   if (pGen) pGen.classList.toggle('active', tabName === 'general');
   if (pAud) pAud.classList.toggle('active', tabName === 'audio');
   if (pDis) pDis.classList.toggle('active', tabName === 'display');
+  if (tabName === 'general' && _audioCaptureActiveStreamId === 0 && typeof refreshCaptureDevicesList === 'function') {
+    refreshCaptureDevicesList(false);
+  }
   if (pSup) pSup.classList.toggle('active', tabName === 'supportedDevices');
+  if (pAbt) pAbt.classList.toggle('active', tabName === 'about');
   if (tabName === 'audio') {
     renderSettingsDevicesList();
   } else if (tabName === 'display') {
@@ -27539,6 +28580,35 @@ async function switchAudioZone(target, options = {}) {
       } catch (_) {}
     }
     startAirplayReceiverPlayback(updatedStatus).catch(() => {});
+  }
+
+  // Seamlessly route active Audio Capture live stream to newly selected zone
+  if (!isAutoRestore && _audioCaptureActiveStreamId !== 0 && _audioCaptureLastStatus && _audioCaptureLastStatus.running) {
+    if (_audioCaptureLastStatus.isLoopback && !isActiveZoneDlnaTarget() && !isActiveZoneAirplayTarget()) {
+      const capDev = (_audioCaptureDevices || []).find(d => d.id === _audioCaptureLastStatus.deviceId);
+      if (capDev && (capDev.isDefault || (state.exclusiveDeviceId && state.exclusiveDeviceId === capDev.id))) {
+        showToast('⚠️ 避免音訊回授：切換回 System Output 已自動停止系統內錄擷取');
+        await setAudioCaptureEnabled(false, false);
+        return;
+      }
+    }
+    stopAudioCapturePlayback(false);
+    let updatedCapStatus = _audioCaptureLastStatus;
+    if (window.electronAPI && typeof window.electronAPI.audioCaptureUpdateDsp === 'function') {
+      try {
+        const inRate = Number(_audioCaptureLastStatus.inputRate) || 48000;
+        const res = await window.electronAPI.audioCaptureUpdateDsp(buildAudioCaptureDspConfig(inRate));
+        if (res) updatedCapStatus = res;
+      } catch (_) {}
+    }
+    startAudioCapturePlayback(updatedCapStatus).catch(() => {});
+  }
+
+  // Seamlessly route active DLNA RX track to newly selected zone using its DSP config
+  if (!isAutoRestore && _dlnaRxActiveSessionId !== 0 && _dlnaRxCurrentTrack) {
+    const pos = typeof getCurrentPlaybackTime === 'function' ? Number(getCurrentPlaybackTime()) || 0 : 0;
+    routeDlnaRxTrackToActiveZone(_dlnaRxCurrentTrack, pos).catch(() => {});
+    updateDlnaReceiverStatusUI({ running: true, streaming: true, title: _dlnaRxCurrentTrack.title });
   }
 
   // Close output popover after selection

@@ -420,7 +420,10 @@
     selectDlnaDevice: (deviceId) => invoke('dlna_select_device', { deviceId }),
     playDlnaTrack: (deviceId, track, startSec = 0, dspOptions = null) =>
       invoke('dlna_play_track', { deviceId, track, startSec, dspOptions }),
-    dlnaPlayLiveUrl: (payload) => invoke('dlna_play_live_url', payload),
+    dlnaPlayLiveUrl: (payload) => invoke('dlna_play_live_url', {
+      ...(payload || {}),
+      coverUrl: (payload && payload.coverUrl) ? payload.coverUrl : null,
+    }),
     queueNextDlnaTrack: (deviceId, track, dspOptions = null) =>
       invoke('dlna_queue_next_track', { deviceId, track, dspOptions }),
     pauseDlna: (deviceId) => invoke('dlna_pause', { deviceId }),
@@ -458,6 +461,47 @@
     onAirplayRxMetadata: (callback) => listen('airplay-rx:metadata', callback),
     onAirplayRxArtwork: (callback) => listen('airplay-rx:artwork', callback),
     onAirplayRxVolume: (callback) => listen('airplay-rx:volume', callback),
+
+    // DLNA MediaRenderer Receiver
+    dlnaReceiverStart: (friendlyName) =>
+      invoke('dlna_receiver_start', { friendlyName: friendlyName || null }),
+    dlnaReceiverStop: () => invoke('dlna_receiver_stop'),
+    dlnaReceiverStatus: () => invoke('dlna_receiver_status'),
+    dlnaReceiverDisconnectClient: () => invoke('dlna_receiver_disconnect_client'),
+    dlnaReceiverUpdatePlaybackState: (positionSec, durationSec, transportState, volume) =>
+      invoke('dlna_receiver_update_playback_state', {
+        positionSec: Number(positionSec) || 0,
+        durationSec: Number(durationSec) || 0,
+        transportState: transportState || null,
+        volume: volume !== undefined && volume !== null ? Number(volume) : null,
+      }),
+    dlnaReceiverCacheUri: (uri) => invoke('dlna_receiver_cache_uri', { uri }),
+    onDlnaRxState: (callback) => listen('dlna-rx:state', callback),
+    onDlnaRxLoad: (callback) => listen('dlna-rx:load', callback),
+    onDlnaRxPlay: (callback) => listen('dlna-rx:play', callback),
+    onDlnaRxPause: (callback) => listen('dlna-rx:pause', callback),
+    onDlnaRxStop: (callback) => listen('dlna-rx:stop', callback),
+    onDlnaRxSeek: (callback) => listen('dlna-rx:seek', callback),
+    onDlnaRxVolume: (callback) => listen('dlna-rx:volume', callback),
+
+    // External Audio Input Capture (VB-Cable / WASAPI Capture & Loopback)
+    audioCaptureListDevices: () => invoke('audio_capture_list_devices'),
+    audioCaptureStart: (deviceId, isLoopback, dspConfig) =>
+      invoke('audio_capture_start', {
+        deviceId: deviceId || '',
+        isLoopback: !!isLoopback,
+        dspConfig: dspConfig || null,
+      }),
+    audioCaptureStop: () => invoke('audio_capture_stop'),
+    audioCaptureStatus: () => invoke('audio_capture_status'),
+    audioCaptureUpdateDsp: (dspConfig) => invoke('audio_capture_update_dsp', { dspConfig }),
+    audioCaptureRouteAirplay: (deviceId, title, artist) =>
+      invoke('audio_capture_route_airplay', {
+        deviceId,
+        title: title || null,
+        artist: artist || null,
+      }),
+    onDlnaRxMute: (callback) => listen('dlna-rx:mute', callback),
 
     // App Metadata & Auto-Updater
     getAppVersion: () => '0.2.4',

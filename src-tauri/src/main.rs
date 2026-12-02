@@ -22,11 +22,13 @@ use commands::metadata::*;
 use commands::kkbox::*;
 use commands::portrait_cache::*;
 use commands::airplay_rx::*;
+use commands::dlna_rx::*;
+use commands::capture_rx::*;
 
-use roo_dlna::DlnaManager;
+use roo_dlna::{DlnaManager, DlnaReceiverController, DlnaReceiverEvent};
 use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
 use roo_library::LibraryDatabase;
-use roo_output::ExclusiveController;
+use roo_output::{AudioCaptureController, ExclusiveController};
 use roo_streamer::StreamServer;
 
 #[cfg(target_os = "windows")]
@@ -98,6 +100,18 @@ async fn main() {
         airplay_receiver.dsd_rate_atomic(),
     );
     let setup_airplay_rx = airplay_receiver.clone();
+    let dlna_receiver = DlnaReceiverController::new();
+    let http_dlna_rx = dlna_receiver.clone();
+    roo_streamer::register_dlna_receiver_handler(Arc::new(move |path, soap_action, body| {
+        http_dlna_rx.handle_http(path, soap_action, body)
+    }));
+    let setup_dlna_rx = dlna_receiver.clone();
+    let audio_capture = AudioCaptureController::new();
+    roo_streamer::register_audio_capture_source(
+        audio_capture.pcm_sender(),
+        audio_capture.output_rate_atomic(),
+        audio_capture.dsd_rate_atomic(),
+    );
     let window_state_path = app_data_dir.join("window_state.json");
     let portrait_cache_state = PortraitCacheState::new(app_data_dir.clone());
     let tidal_state = TidalState::new(app_data_dir);
@@ -155,6 +169,52 @@ async fn main() {
                 }
                 AirPlayReceiverEvent::Volume { linear, volume_db } => {
                     let _ = rx_handle.emit("airplay-rx:volume", serde_json::json!({ "linear": linear, "db": volume_db }));
+                }
+            });
+
+            // Wire DLNA MediaRenderer Receiver events to frontend
+            let dlna_rx_handle = app.handle().clone();
+            setup_dlna_rx.set_event_callback(move |ev| match ev {
+                DlnaReceiverEvent::State { status } => {
+                    let _ = dlna_rx_handle.emit("dlna-rx:state", &status);
+                }
+                DlnaReceiverEvent::LoadTrack { session_id, uri, title, artist, album, cover_url, duration_sec } => {
+                    let _ = dlna_rx_handle.emit(
+                        "dlna-rx:load",
+                        serde_json::json!({
+                            "sessionId": session_id,
+                            "uri": uri,
+                            "title": title,
+                            "artist": artist,
+                            "album": album,
+                            "coverUrl": cover_url,
+                            "durationSec": duration_sec
+                        }),
+                    );
+                }
+                DlnaReceiverEvent::QueueNext { uri, title, artist, album, cover_url } => {
+                    let _ = dlna_rx_handle.emit(
+                        "dlna-rx:queue-next",
+                        serde_json::json!({ "uri": uri, "title": title, "artist": artist, "album": album, "coverUrl": cover_url }),
+                    );
+                }
+                DlnaReceiverEvent::Play { session_id } => {
+                    let _ = dlna_rx_handle.emit("dlna-rx:play", serde_json::json!({ "sessionId": session_id }));
+                }
+                DlnaReceiverEvent::Pause => {
+                    let _ = dlna_rx_handle.emit("dlna-rx:pause", serde_json::json!({}));
+                }
+                DlnaReceiverEvent::Stop => {
+                    let _ = dlna_rx_handle.emit("dlna-rx:stop", serde_json::json!({}));
+                }
+                DlnaReceiverEvent::Seek { seconds } => {
+                    let _ = dlna_rx_handle.emit("dlna-rx:seek", serde_json::json!({ "seconds": seconds }));
+                }
+                DlnaReceiverEvent::Volume { volume } => {
+                    let _ = dlna_rx_handle.emit("dlna-rx:volume", serde_json::json!({ "volume": volume }));
+                }
+                DlnaReceiverEvent::Mute { muted } => {
+                    let _ = dlna_rx_handle.emit("dlna-rx:mute", serde_json::json!({ "muted": muted }));
                 }
             });
 
@@ -401,6 +461,8 @@ async fn main() {
         .manage(dlna_manager)
         .manage(airplay_manager)
         .manage(airplay_receiver)
+        .manage(dlna_receiver)
+        .manage(audio_capture)
         .manage(tidal_state)
         .manage(portrait_cache_state)
         .invoke_handler(tauri::generate_handler![
@@ -532,13 +594,33 @@ async fn main() {
             airplay_receiver_update_dsp,
             airplay_receiver_disconnect_client,
             airplay_receiver_set_volume_bypass,
+            // DLNA MediaRenderer Receiver commands
+            dlna_receiver_start,
+            dlna_receiver_stop,
+            dlna_receiver_status,
+            dlna_receiver_disconnect_client,
+            dlna_receiver_update_playback_state,
+            dlna_receiver_cache_uri,
+            // External Audio Input Capture commands
+            audio_capture_list_devices,
+            audio_capture_start,
+            audio_capture_stop,
+            audio_capture_status,
+            audio_capture_update_dsp,
+            audio_capture_route_airplay,
         ])
         .build(tauri::generate_context!())
         .expect("error while building rooPlayer application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(cap) = app.try_state::<AudioCaptureController>() {
+                    cap.stop();
+                }
                 if let Some(rx) = app.try_state::<AirPlayReceiverController>() {
                     rx.stop();
+                }
+                if let Some(drx) = app.try_state::<DlnaReceiverController>() {
+                    drx.stop();
                 }
                 if let Some(lib) = app.try_state::<LibraryState>() {
                     lib.folder_scan.cancel_current();
