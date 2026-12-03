@@ -28,7 +28,7 @@
   - 支援 SSDP / mDNS 區網探索與快取暖啟動（< 100 ms 迅速喚醒已知設備）、無縫預載（Gapless Queueing）、AirPlay 無損 ALAC 串流。
   - 各輸出區域支援獨立播放／暫停／上下曲控制與音量調節，並內建 **22 款 Hi-Fi 廠牌裝置 SVG 圖示**自動辨識（如 NAD、Nagra、MBL、ESOTERIC、TEAC、Yamaha、Dynaudio 等）。
 - **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、即時 PCM / DSD 升頻輸出，以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
-- **無線串流接收與外部音訊輸入擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器與 Windows WASAPI 外部音訊輸入／Loopback 擷取，可直接將外部音源匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
+- **無線串流接收與外部音訊輸入擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）與 Windows WASAPI 外部音訊輸入／Loopback 擷取，可直接將外部音源匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
 
 ### 3. 外部顯示器：Roon 風格網頁顯示器（Web Display）
 - 於 **設定 → 外部顯示器** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），支援複製連結與直接在瀏覽器開啟。
@@ -50,12 +50,12 @@
 
 ## 下載與安裝
 
-請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.2.10`**）：
+請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.0`**）：
 
-- **`rooPlayer_0.2.10_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
-- **`rooPlayer_0.2.10_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
-- **`rooplayer-0.2.10-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
-- **`rooPlayer_0.2.10_macos_arm64.dmg`** / **`rooPlayer_0.2.10_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
+- **`rooPlayer_0.3.0_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
+- **`rooPlayer_0.3.0_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
+- **`rooplayer-0.3.0-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
+- **`rooPlayer_0.3.0_macos_arm64.dmg`** / **`rooPlayer_0.3.0_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
 - **`SHA256SUMS.txt`** — 各檔案 SHA-256 校驗碼
 
 ---

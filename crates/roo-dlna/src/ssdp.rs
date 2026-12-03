@@ -93,6 +93,41 @@ fn default_rendering_control_service_type() -> String {
     "urn:schemas-upnp-org:service:RenderingControl:1".to_string()
 }
 
+/// Returns `true` if the IPv4 address lies inside RFC 6598 CGNAT (`100.64.0.0/10`),
+/// commonly used by Tailscale and carrier-grade NAT tunnels.
+pub fn is_cgnat_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (64..=127).contains(&o[1])
+}
+
+/// Returns `true` if the IPv4 address lies inside RFC 1918 private LAN space.
+pub fn is_rfc1918_private_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
+}
+
+/// Detect the OS default-route non-CGNAT IPv4 address via UDP route probing.
+pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
+    for target in ["192.168.1.1:80", "10.0.0.1:80", "8.8.8.8:80"] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(target).is_ok() {
+                if let Ok(SocketAddr::V4(v4)) = sock.local_addr() {
+                    let ip = *v4.ip();
+                    if !ip.is_unspecified()
+                        && !ip.is_loopback()
+                        && !ip.is_link_local()
+                        && !ip.is_multicast()
+                        && !is_cgnat_ipv4(ip)
+                    {
+                        return Some(ip);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn push_unique_ipv4(ips: &mut Vec<Ipv4Addr>, ip: Ipv4Addr) {
     if !ip.is_unspecified()
         && !ip.is_loopback()
@@ -180,6 +215,20 @@ pub fn list_local_ipv4_interfaces() -> Vec<Ipv4Addr> {
             }
         }
     }
+
+    // Prioritize default-route LAN and RFC1918 private subnets ahead of Tailscale/CGNAT (100.64.0.0/10)
+    let primary_lan = detect_primary_lan_ipv4();
+    ips.sort_by_key(|ip| {
+        if primary_lan == Some(*ip) {
+            0u8
+        } else if is_rfc1918_private_ipv4(*ip) {
+            1u8
+        } else if !is_cgnat_ipv4(*ip) {
+            2u8
+        } else {
+            3u8
+        }
+    });
 
     ips
 }

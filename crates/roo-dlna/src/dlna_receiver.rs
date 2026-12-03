@@ -5,7 +5,9 @@
 //! and forwards incoming tracks/control commands to rooPlayer's active audio zone
 //! with full `roo-dsp` upsampling / DSD modulation.
 
-use crate::ssdp::list_local_ipv4_interfaces;
+use crate::ssdp::{
+    detect_primary_lan_ipv4, is_cgnat_ipv4, list_local_ipv4_interfaces, push_dlna_diag,
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -18,6 +20,7 @@ pub const DLNA_RX_UDN: &str = "uuid:rooplayer-dlna-rx-524f4f504c59";
 pub const DLNA_RX_HTTP_PORT: u16 = 39840;
 const SSDP_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const SSDP_PORT: u16 = 1900;
+const SINK_PROTOCOL_INFO: &str = "http-get:*:audio/flac:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/L16:*,http-get:*:audio/x-dsf:*,http-get:*:audio/dsd:*,http-get:*:audio/mp4:*,http-get:*:audio/aac:*,http-get:*:audio/mpeg:*,http-get:*:audio/aiff:*,http-get:*:audio/ogg:*,http-get:*:*:*";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,11 +175,8 @@ impl DlnaReceiverController {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "rooPlayer".to_string());
 
-        let local_ips = list_local_ipv4_interfaces();
-        let primary_ip = local_ips
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| detect_primary_ipv4());
+        let advertise_ips = select_advertise_ipv4_interfaces();
+        let primary_ip = advertise_ips[0];
 
         let session_stop = Arc::new(AtomicBool::new(false));
         if let Ok(mut guard) = self.stop_flag.lock() {
@@ -198,13 +198,26 @@ impl DlnaReceiverController {
             w.clone()
         };
 
-        spawn_ssdp_responder(primary_ip, DLNA_RX_HTTP_PORT, session_stop);
+        spawn_ssdp_responder(advertise_ips.clone(), DLNA_RX_HTTP_PORT, session_stop);
         self.emit(DlnaReceiverEvent::State { status: st.clone() });
+        let iface_list = advertise_ips
+            .iter()
+            .map(|ip| ip.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        push_dlna_diag(
+            "INFO",
+            format!(
+                "DLNA MediaRenderer started as '{}' at http://{}:{}/dlna-rx/device.xml (advertise_ifaces=[{}])",
+                name, primary_ip, DLNA_RX_HTTP_PORT, iface_list
+            ),
+        );
         tracing::info!(
-            "DLNA MediaRenderer started as '{}' at http://{}:{}/dlna-rx/device.xml",
+            "DLNA MediaRenderer started as '{}' at http://{}:{}/dlna-rx/device.xml (advertise_ifaces=[{}])",
             name,
             primary_ip,
-            DLNA_RX_HTTP_PORT
+            DLNA_RX_HTTP_PORT,
+            iface_list
         );
         Ok(st)
     }
@@ -321,7 +334,81 @@ impl DlnaReceiverController {
             "/dlna-rx/control/avtransport" => self.handle_av_transport_soap(soap_action, body),
             "/dlna-rx/control/rendering" => self.handle_rendering_soap(soap_action, body),
             "/dlna-rx/control/connection" => self.handle_connection_soap(soap_action, body),
+            "/dlna-rx/event/avtransport"
+            | "/dlna-rx/event/rendering"
+            | "/dlna-rx/event/connection" => {
+                if soap_action
+                    .map(|m| m.eq_ignore_ascii_case("UNSUBSCRIBE"))
+                    .unwrap_or(false)
+                {
+                    (200, "text/plain; charset=utf-8", String::new())
+                } else {
+                    (
+                        200,
+                        "text/xml; charset=utf-8",
+                        self.build_gena_initial_notify_xml(path),
+                    )
+                }
+            }
             _ => (404, "text/plain; charset=utf-8", "Not Found".to_string()),
+        }
+    }
+
+    fn build_gena_initial_notify_xml(&self, path: &str) -> String {
+        match path {
+            "/dlna-rx/event/avtransport" => {
+                let state = self
+                    .status
+                    .read()
+                    .map(|s| s.transport_state.clone())
+                    .unwrap_or_else(|_| "STOPPED".to_string());
+                let event = format!(
+                    "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">\
+                     <InstanceID val=\"0\">\
+                     <TransportState val=\"{}\"/>\
+                     <TransportStatus val=\"OK\"/>\
+                     <CurrentPlayMode val=\"NORMAL\"/>\
+                     <CurrentTransportActions val=\"Play,Pause,Stop,Seek\"/>\
+                     </InstanceID></Event>",
+                    xml_escape(&state)
+                );
+                format!(
+                    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                     <e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">\
+                     <e:property><LastChange>{}</LastChange></e:property>\
+                     </e:propertyset>",
+                    xml_escape(&event)
+                )
+            }
+            "/dlna-rx/event/rendering" => {
+                let vol = self.status.read().map(|s| s.volume).unwrap_or(100);
+                let muted = self.media.read().map(|m| m.muted).unwrap_or(false);
+                let event = format!(
+                    "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\">\
+                     <InstanceID val=\"0\">\
+                     <Mute channel=\"Master\" val=\"{}\"/>\
+                     <Volume channel=\"Master\" val=\"{}\"/>\
+                     </InstanceID></Event>",
+                    if muted { 1 } else { 0 },
+                    vol
+                );
+                format!(
+                    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                     <e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">\
+                     <e:property><LastChange>{}</LastChange></e:property>\
+                     </e:propertyset>",
+                    xml_escape(&event)
+                )
+            }
+            _ => format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                 <e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">\
+                 <e:property><SourceProtocolInfo></SourceProtocolInfo></e:property>\
+                 <e:property><SinkProtocolInfo>{}</SinkProtocolInfo></e:property>\
+                 <e:property><CurrentConnectionIDs>0</CurrentConnectionIDs></e:property>\
+                 </e:propertyset>",
+                xml_escape(SINK_PROTOCOL_INFO)
+            ),
         }
     }
 
@@ -533,6 +620,11 @@ impl DlnaReceiverController {
                 "urn:schemas-upnp-org:service:AVTransport:1",
                 "<PlayMode>NORMAL</PlayMode><RecQualityMode>NOT_IMPLEMENTED</RecQualityMode>",
             ),
+            "GetCurrentTransportActions" => soap_ok(
+                "GetCurrentTransportActions",
+                "urn:schemas-upnp-org:service:AVTransport:1",
+                "<Actions>Play,Pause,Stop,Seek</Actions>",
+            ),
             _ => soap_ok(
                 &action,
                 "urn:schemas-upnp-org:service:AVTransport:1",
@@ -608,14 +700,14 @@ impl DlnaReceiverController {
     ) -> (u16, &'static str, String) {
         let action = extract_soap_action(soap_action, body);
         match action.as_str() {
-            "GetProtocolInfo" => {
-                let sink = "http-get:*:audio/flac:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/L16:*,http-get:*:audio/x-dsf:*,http-get:*:audio/dsd:*,http-get:*:audio/mp4:*,http-get:*:audio/aac:*,http-get:*:audio/mpeg:*,http-get:*:audio/aiff:*,http-get:*:audio/ogg:*,http-get:*:*:*";
-                soap_ok(
-                    "GetProtocolInfo",
-                    "urn:schemas-upnp-org:service:ConnectionManager:1",
-                    &format!("<Source></Source><Sink>{}</Sink>", xml_escape(sink)),
-                )
-            }
+            "GetProtocolInfo" => soap_ok(
+                "GetProtocolInfo",
+                "urn:schemas-upnp-org:service:ConnectionManager:1",
+                &format!(
+                    "<Source></Source><Sink>{}</Sink>",
+                    xml_escape(SINK_PROTOCOL_INFO)
+                ),
+            ),
             "GetCurrentConnectionIDs" => soap_ok(
                 "GetCurrentConnectionIDs",
                 "urn:schemas-upnp-org:service:ConnectionManager:1",
@@ -665,22 +757,55 @@ fn extract_soap_action(soap_action: Option<&str>, body: &str) -> String {
 }
 
 fn detect_primary_ipv4() -> Ipv4Addr {
-    for probe in ["192.168.1.1:80", "10.0.0.1:80", "8.8.8.8:80"] {
-        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-            if sock.connect(probe).is_ok() {
-                if let Ok(SocketAddr::V4(addr)) = sock.local_addr() {
-                    let ip = *addr.ip();
-                    if !ip.is_loopback() && !ip.is_unspecified() {
-                        return ip;
-                    }
-                }
+    detect_primary_lan_ipv4().unwrap_or(Ipv4Addr::LOCALHOST)
+}
+
+fn select_advertise_ipv4_interfaces() -> Vec<Ipv4Addr> {
+    let all = list_local_ipv4_interfaces();
+    let primary = detect_primary_lan_ipv4();
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    if let Some(p) = primary {
+        out.push(p);
+    }
+    for &ip in &all {
+        if !is_cgnat_ipv4(ip) && !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    if out.is_empty() {
+        for &ip in &all {
+            if !out.contains(&ip) {
+                out.push(ip);
             }
         }
     }
-    Ipv4Addr::LOCALHOST
+    if out.is_empty() {
+        out.push(detect_primary_ipv4());
+    }
+    out
 }
 
-fn ssdp_service_targets() -> [(&'static str, String); 5] {
+fn pick_matching_local_ip(advertise_ips: &[Ipv4Addr], remote_ip: IpAddr) -> Ipv4Addr {
+    if advertise_ips.is_empty() {
+        return detect_primary_ipv4();
+    }
+    if let IpAddr::V4(rem) = remote_ip {
+        let r = rem.octets();
+        // Prefer same /24 subnet, then /16, then /8
+        if let Some(&ip) = advertise_ips.iter().find(|ip| ip.octets()[..3] == r[..3]) {
+            return ip;
+        }
+        if let Some(&ip) = advertise_ips.iter().find(|ip| ip.octets()[..2] == r[..2]) {
+            return ip;
+        }
+        if let Some(&ip) = advertise_ips.iter().find(|ip| ip.octets()[0] == r[0]) {
+            return ip;
+        }
+    }
+    advertise_ips[0]
+}
+
+fn ssdp_service_targets() -> [(&'static str, String); 6] {
     [
         ("upnp:rootdevice", format!("{}::upnp:rootdevice", DLNA_RX_UDN)),
         (DLNA_RX_UDN, DLNA_RX_UDN.to_string()),
@@ -695,6 +820,10 @@ fn ssdp_service_targets() -> [(&'static str, String); 5] {
         (
             "urn:schemas-upnp-org:service:RenderingControl:1",
             format!("{}::urn:schemas-upnp-org:service:RenderingControl:1", DLNA_RX_UDN),
+        ),
+        (
+            "urn:schemas-upnp-org:service:ConnectionManager:1",
+            format!("{}::urn:schemas-upnp-org:service:ConnectionManager:1", DLNA_RX_UDN),
         ),
     ]
 }
@@ -726,7 +855,27 @@ fn build_ssdp_msearch_response(location: &str, st: &str, usn: &str) -> String {
     )
 }
 
-fn spawn_ssdp_responder(local_ip: Ipv4Addr, port: u16, stop_flag: Arc<AtomicBool>) {
+fn send_ssdp_announcements(
+    sock: &UdpSocket,
+    advertise_ips: &[Ipv4Addr],
+    port: u16,
+    nts: &str,
+) {
+    let ssdp_dest = SocketAddr::V4(SocketAddrV4::new(SSDP_ADDR, SSDP_PORT));
+    let targets = ssdp_service_targets();
+    for &iface_ip in advertise_ips {
+        if !iface_ip.is_loopback() && !iface_ip.is_unspecified() {
+            let _ = socket2::SockRef::from(sock).set_multicast_if_v4(&iface_ip);
+        }
+        let location = format!("http://{}:{}/dlna-rx/device.xml", iface_ip, port);
+        for (nt, usn) in &targets {
+            let pkt = build_ssdp_notify(&location, nt, usn, nts);
+            let _ = sock.send_to(pkt.as_bytes(), ssdp_dest);
+        }
+    }
+}
+
+fn spawn_ssdp_responder(advertise_ips: Vec<Ipv4Addr>, port: u16, stop_flag: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let Ok(sock2) = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)) else {
             return;
@@ -736,51 +885,60 @@ fn spawn_ssdp_responder(local_ip: Ipv4Addr, port: u16, stop_flag: Arc<AtomicBool
         let _ = sock2.set_reuse_port(true);
 
         let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, SSDP_PORT);
-        if sock2.bind(&bind_addr.into()).is_err() {
+        let bound_1900 = sock2.bind(&bind_addr.into()).is_ok();
+        if !bound_1900 {
+            push_dlna_diag(
+                "WARN",
+                "DLNA SSDP responder could not bind UDP :1900; using outbound announce fallback",
+            );
             tracing::warn!("DLNA SSDP responder could not bind port 1900; falling back to outbound announce only");
             let fallback = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
             if sock2.bind(&fallback.into()).is_err() {
                 return;
             }
         }
-        if !local_ip.is_loopback() {
-            let _ = sock2.set_multicast_if_v4(&local_ip);
-            let _ = sock2.set_multicast_ttl_v4(4);
+        let _ = sock2.set_multicast_ttl_v4(4);
+        let _ = sock2.set_multicast_loop_v4(true);
+        if let Some(&first_ip) = advertise_ips.first() {
+            if !first_ip.is_loopback() && !first_ip.is_unspecified() {
+                let _ = sock2.set_multicast_if_v4(&first_ip);
+            }
         }
         let sock: UdpSocket = sock2.into();
         let _ = sock.join_multicast_v4(&SSDP_ADDR, &Ipv4Addr::UNSPECIFIED);
-        for ip in list_local_ipv4_interfaces() {
+        for &ip in &advertise_ips {
             let _ = sock.join_multicast_v4(&SSDP_ADDR, &ip);
         }
         let _ = sock.set_read_timeout(Some(Duration::from_millis(400)));
 
-        let location = format!("http://{}:{}/dlna-rx/device.xml", local_ip, port);
-        let ssdp_dest = SocketAddr::V4(SocketAddrV4::new(SSDP_ADDR, SSDP_PORT));
         let targets = ssdp_service_targets();
 
-        let send_alive = |s: &UdpSocket| {
-            for (nt, usn) in &targets {
-                let pkt = build_ssdp_notify(&location, nt, usn, "ssdp:alive");
-                let _ = s.send_to(pkt.as_bytes(), ssdp_dest);
+        // Startup burst (3 announcements) improves reliability over lossy Wi-Fi multicast
+        for attempt in 0..3 {
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
             }
-        };
+            send_ssdp_announcements(&sock, &advertise_ips, port, "ssdp:alive");
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
 
-        send_alive(&sock);
         let mut last_alive = Instant::now();
         let mut buf = [0u8; 2048];
+        let mut seen_peers: std::collections::HashSet<IpAddr> = std::collections::HashSet::new();
 
         while !stop_flag.load(Ordering::Relaxed) {
-            if last_alive.elapsed() >= Duration::from_secs(45) {
-                send_alive(&sock);
+            if last_alive.elapsed() >= Duration::from_secs(30) {
+                send_ssdp_announcements(&sock, &advertise_ips, port, "ssdp:alive");
                 last_alive = Instant::now();
             }
             if let Ok((len, src)) = sock.recv_from(&mut buf) {
                 let text = String::from_utf8_lossy(&buf[..len]);
-                let first_line = text.lines().next().unwrap_or("");
+                let first_line = text.trim_start().lines().next().unwrap_or("");
                 if !first_line.to_ascii_uppercase().starts_with("M-SEARCH") {
                     continue;
                 }
-                // Avoid responding to loopback M-SEARCH when possible if matched, though self-exclusion handles it cleanly too
                 if let IpAddr::V4(v4) = src.ip() {
                     if v4.is_loopback() {
                         continue;
@@ -798,20 +956,30 @@ fn spawn_ssdp_responder(local_ip: Ipv4Addr, port: u16, stop_flag: Arc<AtomicBool
                     })
                     .unwrap_or_default();
                 let st_lower = st_req.to_ascii_lowercase();
+                let reply_ip = pick_matching_local_ip(&advertise_ips, src.ip());
+                let location = format!("http://{}:{}/dlna-rx/device.xml", reply_ip, port);
+                let mut matched = false;
                 for (nt, usn) in &targets {
                     if st_lower == "ssdp:all" || nt.eq_ignore_ascii_case(&st_req) {
                         let resp = build_ssdp_msearch_response(&location, nt, usn);
                         let _ = sock.send_to(resp.as_bytes(), src);
+                        matched = true;
                     }
+                }
+                if matched && seen_peers.len() < 64 && seen_peers.insert(src.ip()) {
+                    push_dlna_diag(
+                        "INFO",
+                        format!(
+                            "DLNA receiver answered M-SEARCH (ST={}) from {} with LOCATION={}",
+                            st_req, src, location
+                        ),
+                    );
                 }
             }
         }
 
         // Send ssdp:byebye on stop so control points immediately remove rooPlayer
-        for (nt, usn) in &targets {
-            let pkt = build_ssdp_notify(&location, nt, usn, "ssdp:byebye");
-            let _ = sock.send_to(pkt.as_bytes(), ssdp_dest);
-        }
+        send_ssdp_announcements(&sock, &advertise_ips, port, "ssdp:byebye");
         tracing::info!("DLNA SSDP responder stopped");
     });
 }
@@ -878,10 +1046,21 @@ fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {
         return None;
     }
     let open_end = after_open.find('>')?;
+    if open_end > 0 && after_open.as_bytes()[open_end - 1] == b'/' {
+        return Some(String::new());
+    }
     let content_start = start_idx + open_prefix.len() + open_end + 1;
     let close_tag = format!("</{}>", tag);
     let content_rel_end = xml[content_start..].find(&close_tag)?;
-    Some(xml[content_start..content_start + content_rel_end].to_string())
+    let raw = &xml[content_start..content_start + content_rel_end];
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+    {
+        return Some(inner.to_string());
+    }
+    Some(raw.to_string())
 }
 
 pub fn parse_hhmmss_seconds(s: &str) -> f64 {
@@ -938,7 +1117,7 @@ fn xml_escape(s: &str) -> String {
 pub fn build_device_xml(friendly_name: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-<root xmlns=\"urn:schemas-upnp-org:device-1-0\">\
+<root xmlns=\"urn:schemas-upnp-org:device-1-0\" xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\">\
   <specVersion><major>1</major><minor>0</minor></specVersion>\
   <device>\
     <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>\
@@ -947,6 +1126,16 @@ pub fn build_device_xml(friendly_name: &str) -> String {
     <modelName>rooPlayer DLNA Receiver</modelName>\
     <modelNumber>1.0</modelNumber>\
     <UDN>{udn}</UDN>\
+    <dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC>\
+    <iconList>\
+      <icon>\
+        <mimetype>image/jpeg</mimetype>\
+        <width>360</width>\
+        <height>360</height>\
+        <depth>24</depth>\
+        <url>/app-icon.jpg</url>\
+      </icon>\
+    </iconList>\
     <serviceList>\
       <service>\
         <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>\
@@ -981,20 +1170,143 @@ const SCPD_AV_TRANSPORT: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <scpd xmlns="urn:schemas-upnp-org:service-1-0">
   <specVersion><major>1</major><minor>0</minor></specVersion>
   <actionList>
-    <action><name>SetAVTransportURI</name></action>
-    <action><name>SetNextAVTransportURI</name></action>
-    <action><name>Play</name></action>
-    <action><name>Pause</name></action>
-    <action><name>Stop</name></action>
-    <action><name>Seek</name></action>
-    <action><name>GetTransportInfo</name></action>
-    <action><name>GetPositionInfo</name></action>
-    <action><name>GetMediaInfo</name></action>
-    <action><name>GetDeviceCapabilities</name></action>
-    <action><name>GetTransportSettings</name></action>
+    <action>
+      <name>SetAVTransportURI</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>CurrentURI</name><direction>in</direction><relatedStateVariable>AVTransportURI</relatedStateVariable></argument>
+        <argument><name>CurrentURIMetaData</name><direction>in</direction><relatedStateVariable>AVTransportURIMetaData</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>SetNextAVTransportURI</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>NextURI</name><direction>in</direction><relatedStateVariable>NextAVTransportURI</relatedStateVariable></argument>
+        <argument><name>NextURIMetaData</name><direction>in</direction><relatedStateVariable>NextAVTransportURIMetaData</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetMediaInfo</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>NrTracks</name><direction>out</direction><relatedStateVariable>NumberOfTracks</relatedStateVariable></argument>
+        <argument><name>MediaDuration</name><direction>out</direction><relatedStateVariable>CurrentMediaDuration</relatedStateVariable></argument>
+        <argument><name>CurrentURI</name><direction>out</direction><relatedStateVariable>AVTransportURI</relatedStateVariable></argument>
+        <argument><name>CurrentURIMetaData</name><direction>out</direction><relatedStateVariable>AVTransportURIMetaData</relatedStateVariable></argument>
+        <argument><name>NextURI</name><direction>out</direction><relatedStateVariable>NextAVTransportURI</relatedStateVariable></argument>
+        <argument><name>NextURIMetaData</name><direction>out</direction><relatedStateVariable>NextAVTransportURIMetaData</relatedStateVariable></argument>
+        <argument><name>PlayMedium</name><direction>out</direction><relatedStateVariable>PlaybackStorageMedium</relatedStateVariable></argument>
+        <argument><name>RecordMedium</name><direction>out</direction><relatedStateVariable>RecordStorageMedium</relatedStateVariable></argument>
+        <argument><name>WriteStatus</name><direction>out</direction><relatedStateVariable>RecordMediumWriteStatus</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetTransportInfo</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>CurrentTransportState</name><direction>out</direction><relatedStateVariable>TransportState</relatedStateVariable></argument>
+        <argument><name>CurrentTransportStatus</name><direction>out</direction><relatedStateVariable>TransportStatus</relatedStateVariable></argument>
+        <argument><name>CurrentSpeed</name><direction>out</direction><relatedStateVariable>TransportPlaySpeed</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetPositionInfo</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>Track</name><direction>out</direction><relatedStateVariable>CurrentTrack</relatedStateVariable></argument>
+        <argument><name>TrackDuration</name><direction>out</direction><relatedStateVariable>CurrentTrackDuration</relatedStateVariable></argument>
+        <argument><name>TrackMetaData</name><direction>out</direction><relatedStateVariable>CurrentTrackMetaData</relatedStateVariable></argument>
+        <argument><name>TrackURI</name><direction>out</direction><relatedStateVariable>CurrentTrackURI</relatedStateVariable></argument>
+        <argument><name>RelTime</name><direction>out</direction><relatedStateVariable>RelativeTimePosition</relatedStateVariable></argument>
+        <argument><name>AbsTime</name><direction>out</direction><relatedStateVariable>AbsoluteTimePosition</relatedStateVariable></argument>
+        <argument><name>RelCount</name><direction>out</direction><relatedStateVariable>RelativeCounterPosition</relatedStateVariable></argument>
+        <argument><name>AbsCount</name><direction>out</direction><relatedStateVariable>AbsoluteCounterPosition</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetDeviceCapabilities</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>PlayMedia</name><direction>out</direction><relatedStateVariable>PossiblePlaybackStorageMedia</relatedStateVariable></argument>
+        <argument><name>RecMedia</name><direction>out</direction><relatedStateVariable>PossibleRecordStorageMedia</relatedStateVariable></argument>
+        <argument><name>RecQualityModes</name><direction>out</direction><relatedStateVariable>PossibleRecordQualityModes</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetTransportSettings</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>PlayMode</name><direction>out</direction><relatedStateVariable>CurrentPlayMode</relatedStateVariable></argument>
+        <argument><name>RecQualityMode</name><direction>out</direction><relatedStateVariable>CurrentRecordQualityMode</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetCurrentTransportActions</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>Actions</name><direction>out</direction><relatedStateVariable>CurrentTransportActions</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>Stop</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>Play</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>Speed</name><direction>in</direction><relatedStateVariable>TransportPlaySpeed</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>Pause</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>Seek</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>Unit</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_SeekMode</relatedStateVariable></argument>
+        <argument><name>Target</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_SeekTarget</relatedStateVariable></argument>
+      </argumentList>
+    </action>
   </actionList>
   <serviceStateTable>
-    <stateVariable sendEvents="no"><name>TransportState</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>LastChange</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_SeekMode</name><dataType>string</dataType><allowedValueList><allowedValue>REL_TIME</allowedValue><allowedValue>ABS_TIME</allowedValue></allowedValueList></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_SeekTarget</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>TransportState</name><dataType>string</dataType><allowedValueList><allowedValue>STOPPED</allowedValue><allowedValue>PLAYING</allowedValue><allowedValue>PAUSED_PLAYBACK</allowedValue><allowedValue>TRANSITIONING</allowedValue><allowedValue>NO_MEDIA_PRESENT</allowedValue></allowedValueList></stateVariable>
+    <stateVariable sendEvents="no"><name>TransportStatus</name><dataType>string</dataType><allowedValueList><allowedValue>OK</allowedValue><allowedValue>ERROR_OCCURRED</allowedValue></allowedValueList></stateVariable>
+    <stateVariable sendEvents="no"><name>TransportPlaySpeed</name><dataType>string</dataType><allowedValueList><allowedValue>1</allowedValue></allowedValueList></stateVariable>
+    <stateVariable sendEvents="no"><name>CurrentPlayMode</name><dataType>string</dataType><defaultValue>NORMAL</defaultValue><allowedValueList><allowedValue>NORMAL</allowedValue></allowedValueList></stateVariable>
+    <stateVariable sendEvents="no"><name>CurrentRecordQualityMode</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>CurrentTransportActions</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>PlaybackStorageMedium</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>RecordStorageMedium</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>RecordMediumWriteStatus</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>PossiblePlaybackStorageMedia</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>PossibleRecordStorageMedia</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>PossibleRecordQualityModes</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>NumberOfTracks</name><dataType>ui4</dataType><allowedValueRange><minimum>0</minimum><maximum>1</maximum></allowedValueRange></stateVariable>
+    <stateVariable sendEvents="no"><name>CurrentTrack</name><dataType>ui4</dataType><allowedValueRange><minimum>0</minimum><maximum>1</maximum><step>1</step></allowedValueRange></stateVariable>
+    <stateVariable sendEvents="no"><name>CurrentTrackDuration</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>CurrentMediaDuration</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>CurrentTrackMetaData</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>CurrentTrackURI</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>AVTransportURI</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>AVTransportURIMetaData</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>NextAVTransportURI</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>NextAVTransportURIMetaData</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>RelativeTimePosition</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>AbsoluteTimePosition</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>RelativeCounterPosition</name><dataType>i4</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>AbsoluteCounterPosition</name><dataType>i4</dataType></stateVariable>
   </serviceStateTable>
 </scpd>"#;
 
@@ -1002,13 +1314,44 @@ const SCPD_RENDERING_CONTROL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <scpd xmlns="urn:schemas-upnp-org:service-1-0">
   <specVersion><major>1</major><minor>0</minor></specVersion>
   <actionList>
-    <action><name>GetVolume</name></action>
-    <action><name>SetVolume</name></action>
-    <action><name>GetMute</name></action>
-    <action><name>SetMute</name></action>
+    <action>
+      <name>GetVolume</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>Channel</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_Channel</relatedStateVariable></argument>
+        <argument><name>CurrentVolume</name><direction>out</direction><relatedStateVariable>Volume</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>SetVolume</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>Channel</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_Channel</relatedStateVariable></argument>
+        <argument><name>DesiredVolume</name><direction>in</direction><relatedStateVariable>Volume</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetMute</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>Channel</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_Channel</relatedStateVariable></argument>
+        <argument><name>CurrentMute</name><direction>out</direction><relatedStateVariable>Mute</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>SetMute</name>
+      <argumentList>
+        <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+        <argument><name>Channel</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_Channel</relatedStateVariable></argument>
+        <argument><name>DesiredMute</name><direction>in</direction><relatedStateVariable>Mute</relatedStateVariable></argument>
+      </argumentList>
+    </action>
   </actionList>
   <serviceStateTable>
-    <stateVariable sendEvents="no"><name>Volume</name><dataType>ui2</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>LastChange</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_Channel</name><dataType>string</dataType><allowedValueList><allowedValue>Master</allowedValue></allowedValueList></stateVariable>
+    <stateVariable sendEvents="no"><name>Volume</name><dataType>ui2</dataType><allowedValueRange><minimum>0</minimum><maximum>100</maximum><step>1</step></allowedValueRange></stateVariable>
     <stateVariable sendEvents="no"><name>Mute</name><dataType>boolean</dataType></stateVariable>
   </serviceStateTable>
 </scpd>"#;
@@ -1017,12 +1360,44 @@ const SCPD_CONNECTION_MANAGER: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <scpd xmlns="urn:schemas-upnp-org:service-1-0">
   <specVersion><major>1</major><minor>0</minor></specVersion>
   <actionList>
-    <action><name>GetProtocolInfo</name></action>
-    <action><name>GetCurrentConnectionIDs</name></action>
-    <action><name>GetCurrentConnectionInfo</name></action>
+    <action>
+      <name>GetProtocolInfo</name>
+      <argumentList>
+        <argument><name>Source</name><direction>out</direction><relatedStateVariable>SourceProtocolInfo</relatedStateVariable></argument>
+        <argument><name>Sink</name><direction>out</direction><relatedStateVariable>SinkProtocolInfo</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetCurrentConnectionIDs</name>
+      <argumentList>
+        <argument><name>ConnectionIDs</name><direction>out</direction><relatedStateVariable>CurrentConnectionIDs</relatedStateVariable></argument>
+      </argumentList>
+    </action>
+    <action>
+      <name>GetCurrentConnectionInfo</name>
+      <argumentList>
+        <argument><name>ConnectionID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_ConnectionID</relatedStateVariable></argument>
+        <argument><name>RcsID</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_RcsID</relatedStateVariable></argument>
+        <argument><name>AVTransportID</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_AVTransportID</relatedStateVariable></argument>
+        <argument><name>ProtocolInfo</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_ProtocolInfo</relatedStateVariable></argument>
+        <argument><name>PeerConnectionManager</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_ConnectionManager</relatedStateVariable></argument>
+        <argument><name>PeerConnectionID</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_ConnectionID</relatedStateVariable></argument>
+        <argument><name>Direction</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_Direction</relatedStateVariable></argument>
+        <argument><name>Status</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_ConnectionStatus</relatedStateVariable></argument>
+      </argumentList>
+    </action>
   </actionList>
   <serviceStateTable>
-    <stateVariable sendEvents="no"><name>SinkProtocolInfo</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>SourceProtocolInfo</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>SinkProtocolInfo</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>CurrentConnectionIDs</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_ConnectionStatus</name><dataType>string</dataType><allowedValueList><allowedValue>OK</allowedValue><allowedValue>ContentFormatMismatch</allowedValue><allowedValue>InsufficientBandwidth</allowedValue><allowedValue>UnreliableChannel</allowedValue><allowedValue>Unknown</allowedValue></allowedValueList></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_ConnectionManager</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_Direction</name><dataType>string</dataType><allowedValueList><allowedValue>Input</allowedValue><allowedValue>Output</allowedValue></allowedValueList></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_ProtocolInfo</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_ConnectionID</name><dataType>i4</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_AVTransportID</name><dataType>i4</dataType></stateVariable>
+    <stateVariable sendEvents="no"><name>A_ARG_TYPE_RcsID</name><dataType>i4</dataType></stateVariable>
   </serviceStateTable>
 </scpd>"#;
 
@@ -1035,7 +1410,12 @@ mod tests {
         let xml = build_device_xml("rooPlayer Living");
         assert!(xml.contains("MediaRenderer:1"));
         assert!(xml.contains("<friendlyName>rooPlayer Living</friendlyName>"));
+        assert!(xml.contains("<dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC>"));
+        assert!(xml.contains("<iconList>"));
+        assert!(xml.contains("/app-icon.jpg"));
         assert!(xml.contains(DLNA_RX_UDN));
+        let targets = ssdp_service_targets();
+        assert!(targets.iter().any(|(nt, _)| *nt == "urn:schemas-upnp-org:service:ConnectionManager:1"));
         assert!((parse_hhmmss_seconds("0:04:12") - 252.0).abs() < 1e-6);
         assert!((parse_hhmmss_seconds("01:02:03.5") - 3723.5).abs() < 1e-6);
     }
@@ -1080,5 +1460,87 @@ mod tests {
         assert_eq!(st3, 200);
         let _ = vol_xml;
         assert_eq!(ctrl.status().volume, 73);
+
+        let (st4, _, act_xml) = ctrl.handle_http(
+            "/dlna-rx/control/avtransport",
+            Some("\"urn:schemas-upnp-org:service:AVTransport:1#GetCurrentTransportActions\""),
+            "<s:Body><u:GetCurrentTransportActions><InstanceID>0</InstanceID></u:GetCurrentTransportActions></s:Body>",
+        );
+        assert_eq!(st4, 200);
+        assert!(act_xml.contains("<Actions>Play,Pause,Stop,Seek</Actions>"));
+
+        let (st5, _, gena_xml) =
+            ctrl.handle_http("/dlna-rx/event/avtransport", Some("SUBSCRIBE"), "");
+        assert_eq!(st5, 200);
+        assert!(gena_xml.contains("e:propertyset"));
+        assert!(gena_xml.contains("LastChange"));
+
+        let (st6, _, unsub_body) =
+            ctrl.handle_http("/dlna-rx/event/avtransport", Some("UNSUBSCRIBE"), "");
+        assert_eq!(st6, 200);
+        assert!(unsub_body.is_empty());
+    }
+
+    #[test]
+    fn test_scpd_xml_integrity_and_subnet_matching() {
+        for scpd in [
+            SCPD_AV_TRANSPORT,
+            SCPD_RENDERING_CONTROL,
+            SCPD_CONNECTION_MANAGER,
+        ] {
+            let mut declared_vars: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut pos = 0;
+            while let Some(idx) = scpd[pos..].find("<stateVariable ") {
+                let start = pos + idx;
+                if let Some(end_rel) = scpd[start..].find("</stateVariable>") {
+                    let block = &scpd[start..start + end_rel];
+                    if let Some(name) = extract_xml_tag_text(block, "name") {
+                        declared_vars.insert(name);
+                    }
+                    pos = start + end_rel + 16;
+                } else {
+                    break;
+                }
+            }
+            assert!(!declared_vars.is_empty());
+
+            let mut rpos = 0;
+            while let Some(idx) = scpd[rpos..].find("<relatedStateVariable>") {
+                let start = rpos + idx + "<relatedStateVariable>".len();
+                let end = scpd[start..].find("</relatedStateVariable>").unwrap();
+                let var_name = &scpd[start..start + end];
+                assert!(
+                    declared_vars.contains(var_name),
+                    "missing stateVariable '{}' in SCPD",
+                    var_name
+                );
+                rpos = start + end;
+            }
+        }
+
+        // Verify advertise_ips picks real LAN before Tailscale/CGNAT and subnet-matches remote M-SEARCH
+        let ips = select_advertise_ipv4_interfaces();
+        assert!(!ips.is_empty());
+        if ips.iter().any(|ip| !crate::ssdp::is_cgnat_ipv4(*ip)) {
+            assert!(!crate::ssdp::is_cgnat_ipv4(ips[0]));
+        }
+        let candidates = vec![
+            Ipv4Addr::new(192, 168, 50, 83),
+            Ipv4Addr::new(10, 0, 0, 5),
+        ];
+        assert_eq!(
+            pick_matching_local_ip(&candidates, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 42))),
+            Ipv4Addr::new(10, 0, 0, 5)
+        );
+        assert_eq!(
+            pick_matching_local_ip(&candidates, IpAddr::V4(Ipv4Addr::new(192, 168, 50, 226))),
+            Ipv4Addr::new(192, 168, 50, 83)
+        );
+
+        let cdata_xml = "<DIDL-Lite><item><dc:title><![CDATA[Night & Day]]></dc:title><dc:creator /></item></DIDL-Lite>";
+        let p2 = parse_didl_metadata(cdata_xml);
+        assert_eq!(p2.title, "Night & Day");
+        assert_eq!(p2.artist, "");
     }
 }

@@ -3,9 +3,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use axum::{
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{any, get, post},
     Router,
 };
 use tower_http::cors::CorsLayer;
@@ -173,6 +173,7 @@ impl StreamServer {
             .route("/dlna-rx/device.xml", get(handle_dlna_rx_device_xml))
             .route("/dlna-rx/scpd/:name", get(handle_dlna_rx_scpd))
             .route("/dlna-rx/control/:svc", post(handle_dlna_rx_control))
+            .route("/dlna-rx/event/:svc", any(handle_dlna_rx_event))
             .route("/cover", get(handle_cover))
             .route("/app-icon.jpg", get(handle_app_icon))
             .route(
@@ -1011,6 +1012,85 @@ async fn handle_dlna_rx_control(
     dispatch_dlna_rx_http(&path, soap_action, &body)
 }
 
+static GENA_SUB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn extract_gena_callback_url(hdr: &str) -> Option<String> {
+    let start = hdr.find('<')? + 1;
+    let end = hdr[start..].find('>')?;
+    let url = hdr[start..start + end].trim();
+    if url.starts_with("http://") || url.starts_with("https://") {
+        Some(url.to_string())
+    } else {
+        None
+    }
+}
+
+async fn handle_dlna_rx_event(
+    Path(svc): Path<String>,
+    method: Method,
+    req_headers: HeaderMap,
+) -> Response {
+    let handler = DLNA_RX_HANDLER.read().ok().and_then(|g| g.clone());
+    let Some(h) = handler else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "DLNA receiver not initialized").into_response();
+    };
+    let path = format!("/dlna-rx/event/{}", svc);
+    let method_str = method.as_str();
+    let (code, _, notify_xml) = h(&path, Some(method_str), "");
+    if code != 200 {
+        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+        return (status, notify_xml).into_response();
+    }
+
+    if method_str.eq_ignore_ascii_case("UNSUBSCRIBE") {
+        return (StatusCode::OK, "").into_response();
+    }
+
+    let sid = req_headers
+        .get("sid")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let n = GENA_SUB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            format!("uuid:rooplayer-sub-{:08x}", n)
+        });
+
+    if let Some(cb_url) = req_headers
+        .get("callback")
+        .and_then(|v| v.to_str().ok())
+        .and_then(extract_gena_callback_url)
+    {
+        if !notify_xml.is_empty() {
+            let sid_for_notify = sid.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                if let Ok(m) = reqwest::Method::from_bytes(b"NOTIFY") {
+                    let _ = COVER_HTTP_CLIENT
+                        .request(m, &cb_url)
+                        .header("NT", "upnp:event")
+                        .header("NTS", "upnp:propchange")
+                        .header("SID", &sid_for_notify)
+                        .header("SEQ", "0")
+                        .header(header::CONTENT_TYPE, "text/xml; charset=\"utf-8\"")
+                        .body(notify_xml)
+                        .send()
+                        .await;
+                }
+            });
+        }
+    }
+
+    let mut resp = (StatusCode::OK, "").into_response();
+    let headers = resp.headers_mut();
+    headers.insert(header::SERVER, "rooPlayer/1.0 UPnP/1.0 DLNA/1.5".parse().unwrap());
+    if let Ok(hv) = sid.parse() {
+        headers.insert("SID", hv);
+    }
+    headers.insert("TIMEOUT", "Second-1800".parse().unwrap());
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,6 +1106,63 @@ mod tests {
         let bytes = &*APP_ICON_JPEG;
         assert!(bytes.len() > 1024, "expected encoded JPEG > 1KB, got {}", bytes.len());
         assert_eq!(&bytes[..2], &[0xff, 0xd8], "expected valid JPEG SOI header");
+    }
+
+    #[tokio::test]
+    async fn test_dlna_rx_gena_subscribe_method() {
+        register_dlna_receiver_handler(Arc::new(|path, action, _| {
+            if path == "/dlna-rx/event/avtransport" && action == Some("SUBSCRIBE") {
+                (
+                    200,
+                    "text/xml; charset=utf-8",
+                    "<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\"></e:propertyset>"
+                        .to_string(),
+                )
+            } else if path == "/dlna-rx/event/avtransport" && action == Some("UNSUBSCRIBE") {
+                (200, "text/plain; charset=utf-8", String::new())
+            } else {
+                (404, "text/plain; charset=utf-8", "Not Found".to_string())
+            }
+        }));
+
+        let app = Router::new()
+            .route("/dlna-rx/event/:svc", any(handle_dlna_rx_event))
+            .with_state(Arc::new(StreamServerState));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{}/dlna-rx/event/avtransport", addr);
+        let sub_method = reqwest::Method::from_bytes(b"SUBSCRIBE").unwrap();
+        let resp = client
+            .request(sub_method, &url)
+            .header("NT", "upnp:event")
+            .header("TIMEOUT", "Second-1800")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let sid = resp
+            .headers()
+            .get("sid")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        assert!(sid.starts_with("uuid:rooplayer-sub-"), "got sid={}", sid);
+
+        let unsub_method = reqwest::Method::from_bytes(b"UNSUBSCRIBE").unwrap();
+        let resp2 = client
+            .request(unsub_method, &url)
+            .header("SID", &sid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), reqwest::StatusCode::OK);
+
+        srv.abort();
     }
 }
 

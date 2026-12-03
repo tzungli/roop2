@@ -1,6 +1,6 @@
 [package]
 name = "rooplayer"
-version = "0.2.10"
+version = "0.3.0"
 description = "rooPlayer - Audiophile Music Media Manager"
 edition = "2021"
 
