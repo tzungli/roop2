@@ -688,8 +688,8 @@ fn spawn_legacy_rg_source_backfill_once(app: AppHandle, db: Arc<LibraryDatabase>
             if pending.is_empty() {
                 return;
             }
-            let mut db_updates: Vec<(String, String)> = Vec::with_capacity(pending.len());
-            let mut ui_updates: Vec<serde_json::Value> = Vec::with_capacity(pending.len());
+            let mut db_updates: Vec<(String, String)> = Vec::with_capacity(100);
+            let mut ui_updates: Vec<serde_json::Value> = Vec::with_capacity(100);
             for (id, path) in pending {
                 if let Some(has_tag) = roo_library::file_has_replaygain_tag(Path::new(&path)) {
                     let src = if has_tag { "tag" } else { "scan" }.to_string();
@@ -698,6 +698,16 @@ fn spawn_legacy_rg_source_backfill_once(app: AppHandle, db: Arc<LibraryDatabase>
                         "id": id,
                         "rgSource": src,
                     }));
+                    if db_updates.len() >= 100 {
+                        if db.update_tracks_rg_source(&db_updates).is_ok() {
+                            let _ = app.emit(
+                                "library:replaygainUpdated",
+                                serde_json::json!({ "updates": ui_updates }),
+                            );
+                        }
+                        db_updates.clear();
+                        ui_updates.clear();
+                    }
                 }
             }
             if !db_updates.is_empty() && db.update_tracks_rg_source(&db_updates).is_ok() {
@@ -2551,8 +2561,10 @@ fn spawn_replaygain_worker(
                     };
 
                     enum TrackRgResult {
+                        AlreadyDone,
                         Scanned(ReplayGainAnalysis),
                         FromTag(roo_library::ReplayGainTags),
+                        PermanentSkip,
                         None,
                     }
 
@@ -2583,6 +2595,8 @@ fn spawn_replaygain_worker(
                                     };
 
                                     let is_single_track_album = tracks.len() == 1;
+                                    let existing_album_gain = tracks.iter().find_map(|t| t.rg_album_gain);
+                                    let existing_album_peak = tracks.iter().find_map(|t| t.rg_album_peak);
                                     let mut album_acc = AlbumLoudnessAccumulator::default();
                                     let mut analyzed_list: Vec<(TrackRecord, TrackRgResult)> =
                                         Vec::with_capacity(tracks.len());
@@ -2599,6 +2613,35 @@ fn spawn_replaygain_worker(
                                         }
 
                                         let trk = &tracks[idx];
+
+                                        // Skip re-decoding tracks that are already completely analyzed or marked skipped
+                                        if trk.rg_track_gain.is_some()
+                                            && (trk.rg_album_gain.is_some() || is_single_track_album)
+                                        {
+                                            let res = if trk.rg_album_gain.is_some() {
+                                                TrackRgResult::AlreadyDone
+                                            } else {
+                                                TrackRgResult::None
+                                            };
+                                            analyzed_list.push((trk.clone(), res));
+                                            idx += 1;
+                                            let done = local_done.fetch_add(1, Ordering::SeqCst) + 1;
+                                            ctrl_bg.processed.store(done, Ordering::SeqCst);
+                                            emit_throttled(None);
+                                            continue;
+                                        }
+                                        if trk.rg_track_gain.is_none()
+                                            && (trk.rg_source.as_deref() == Some("skip")
+                                                || trk.path.to_ascii_lowercase().ends_with(".dff"))
+                                        {
+                                            analyzed_list.push((trk.clone(), TrackRgResult::AlreadyDone));
+                                            idx += 1;
+                                            let done = local_done.fetch_add(1, Ordering::SeqCst) + 1;
+                                            ctrl_bg.processed.store(done, Ordering::SeqCst);
+                                            emit_throttled(None);
+                                            continue;
+                                        }
+
                                         emit_throttled(Some(&trk.title));
 
                                         // Fast header-only embedded ReplayGain tag short-circuit:
@@ -2642,7 +2685,14 @@ fn spawn_replaygain_worker(
                                                 emit_throttled(None);
                                             }
                                             TrackAnalyzeOutcome::FailedOrSkipped => {
-                                                analyzed_list.push((trk.clone(), TrackRgResult::None));
+                                                // Mark unsupported/corrupt files that exist on disk as 'skip' so they don't re-queue forever;
+                                                // leave offline/missing NAS paths unmarked so they retry once mounted.
+                                                let res = if Path::new(&trk.path).is_file() {
+                                                    TrackRgResult::PermanentSkip
+                                                } else {
+                                                    TrackRgResult::None
+                                                };
+                                                analyzed_list.push((trk.clone(), res));
                                                 idx += 1;
                                                 let done = local_done.fetch_add(1, Ordering::SeqCst) + 1;
                                                 ctrl_bg.processed.store(done, Ordering::SeqCst);
@@ -2658,24 +2708,48 @@ fn spawn_replaygain_worker(
                                     let album_res = album_acc.finish();
                                     let mut db_updates: Vec<(String, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<String>)> =
                                         Vec::with_capacity(analyzed_list.len());
+                                    let mut skip_updates: Vec<(String, String)> = Vec::new();
                                     let mut ui_updates: Vec<serde_json::Value> =
                                         Vec::with_capacity(analyzed_list.len());
 
                                     for (trk, res_kind) in analyzed_list {
                                         let (tg, tp, ag, ap, new_src) = match res_kind {
+                                            TrackRgResult::AlreadyDone => continue,
+                                            TrackRgResult::PermanentSkip => {
+                                                skip_updates.push((trk.id.clone(), "skip".to_string()));
+                                                continue;
+                                            }
                                             TrackRgResult::FromTag(tag_rg) => {
                                                 let tg = trk.rg_track_gain.or(tag_rg.track_gain);
                                                 let tp = trk.rg_track_peak.or(tag_rg.track_peak);
-                                                let ag = trk.rg_album_gain.or(tag_rg.album_gain).or_else(|| album_res.map(|a| a.gain_db)).or(tg);
-                                                let ap = trk.rg_album_peak.or(tag_rg.album_peak).or_else(|| album_res.map(|a| a.peak)).or(tp);
+                                                let ag = trk
+                                                    .rg_album_gain
+                                                    .or(tag_rg.album_gain)
+                                                    .or_else(|| album_res.map(|a| a.gain_db))
+                                                    .or(existing_album_gain)
+                                                    .or(tg);
+                                                let ap = trk
+                                                    .rg_album_peak
+                                                    .or(tag_rg.album_peak)
+                                                    .or_else(|| album_res.map(|a| a.peak))
+                                                    .or(existing_album_peak)
+                                                    .or(tp);
                                                 let src = trk.rg_source.clone().or_else(|| Some("tag".to_string()));
                                                 (tg, tp, ag, ap, src)
                                             }
                                             TrackRgResult::Scanned(r) => {
                                                 let tg = trk.rg_track_gain.or(Some(r.gain_db));
                                                 let tp = trk.rg_track_peak.or(Some(r.peak));
-                                                let ag = album_res.map(|a| a.gain_db).or(tg);
-                                                let ap = album_res.map(|a| a.peak).or(tp);
+                                                let ag = trk
+                                                    .rg_album_gain
+                                                    .or(existing_album_gain)
+                                                    .or_else(|| album_res.map(|a| a.gain_db))
+                                                    .or(tg);
+                                                let ap = trk
+                                                    .rg_album_peak
+                                                    .or(existing_album_peak)
+                                                    .or_else(|| album_res.map(|a| a.peak))
+                                                    .or(tp);
                                                 let src = if trk.rg_track_gain.is_none() {
                                                     Some("scan".to_string())
                                                 } else {
@@ -2686,8 +2760,16 @@ fn spawn_replaygain_worker(
                                             TrackRgResult::None => {
                                                 let tg = trk.rg_track_gain;
                                                 let tp = trk.rg_track_peak;
-                                                let ag = album_res.map(|a| a.gain_db).or(tg);
-                                                let ap = album_res.map(|a| a.peak).or(tp);
+                                                let ag = trk
+                                                    .rg_album_gain
+                                                    .or(existing_album_gain)
+                                                    .or_else(|| album_res.map(|a| a.gain_db))
+                                                    .or(tg);
+                                                let ap = trk
+                                                    .rg_album_peak
+                                                    .or(existing_album_peak)
+                                                    .or_else(|| album_res.map(|a| a.peak))
+                                                    .or(tp);
                                                 (tg, tp, ag, ap, trk.rg_source.clone())
                                             }
                                         };
@@ -2706,6 +2788,9 @@ fn spawn_replaygain_worker(
                                         }
                                     }
 
+                                    if !skip_updates.is_empty() {
+                                        let _ = db_bg.update_tracks_rg_source(&skip_updates);
+                                    }
                                     if !db_updates.is_empty() {
                                         if db_bg.update_tracks_replaygain(&db_updates).is_ok() {
                                             let _ = app_bg.emit(

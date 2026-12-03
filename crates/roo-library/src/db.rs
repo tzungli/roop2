@@ -295,6 +295,18 @@ impl TrackRecord {
             None
         };
 
+        let rg_track_gain = opt_f64_any(&["rgTrackGain", "rg_track_gain", "trackReplayGain", "replayGain"]);
+        let rg_track_peak = opt_f64_any(&["rgTrackPeak", "rg_track_peak", "trackPeakAmplitude", "peak"]).filter(|p| *p > 0.0);
+        let rg_album_gain = opt_f64_any(&["rgAlbumGain", "rg_album_gain", "albumReplayGain"]);
+        let rg_album_peak = opt_f64_any(&["rgAlbumPeak", "rg_album_peak", "albumPeakAmplitude"]).filter(|p| *p > 0.0);
+        let rg_source = str_any(&["rgSource", "rg_source"]).or_else(|| {
+            if is_tidal && (rg_track_gain.is_some() || rg_album_gain.is_some()) {
+                Some("tag".to_string())
+            } else {
+                None
+            }
+        });
+
         TrackRecord {
             id,
             path,
@@ -316,11 +328,11 @@ impl TrackRecord {
             tidal_id,
             tidal_album_id,
             audio_quality: str_any(&["audioQuality", "audio_quality"]),
-            rg_track_gain: opt_f64_any(&["rgTrackGain", "rg_track_gain", "trackReplayGain", "replayGain"]),
-            rg_track_peak: opt_f64_any(&["rgTrackPeak", "rg_track_peak", "trackPeakAmplitude", "peak"]).filter(|p| *p > 0.0),
-            rg_album_gain: opt_f64_any(&["rgAlbumGain", "rg_album_gain", "albumReplayGain"]),
-            rg_album_peak: opt_f64_any(&["rgAlbumPeak", "rg_album_peak", "albumPeakAmplitude"]).filter(|p| *p > 0.0),
-            rg_source: str_any(&["rgSource", "rg_source"]),
+            rg_track_gain,
+            rg_track_peak,
+            rg_album_gain,
+            rg_album_peak,
+            rg_source,
         }
     }
 
@@ -545,6 +557,15 @@ impl LibraryDatabase {
         if prev_version < CURRENT_SCHEMA_VERSION {
             let _ = conn.execute(&format!("PRAGMA user_version = {};", CURRENT_SCHEMA_VERSION), []);
         }
+        // Idempotently backfill missing `rg_source` on TIDAL tracks that already hold ReplayGain tags
+        let _ = conn.execute(
+            "UPDATE tracks
+             SET rg_source = 'tag'
+             WHERE (rg_source IS NULL OR rg_source = '')
+               AND rg_track_gain IS NOT NULL
+               AND (COALESCE(is_tidal, 0) = 1 OR path LIKE 'tidal://%')",
+            [],
+        );
         Ok(())
     }
 
@@ -613,31 +634,56 @@ impl LibraryDatabase {
         let is_tidal_int: i64 = if t.is_tidal || t.tidal_id.is_some() || eff_path.starts_with("tidal://") { 1 } else { 0 };
         let (mut rg_tg, mut rg_tp, mut rg_ag, mut rg_ap, mut rg_src) =
             (t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, t.rg_source.clone());
-        if rg_tg.is_none() || rg_tp.is_none() || rg_ag.is_none() || rg_ap.is_none() || rg_src.is_none() {
-            if let Ok(existing) = conn.query_row(
-                "SELECT rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source
-                 FROM tracks WHERE id = ?1 OR path = ?2 LIMIT 1",
-                params![t.id, eff_path],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<f64>>(0)?,
-                        row.get::<_, Option<f64>>(1)?,
-                        row.get::<_, Option<f64>>(2)?,
-                        row.get::<_, Option<f64>>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                    ))
-                },
-            ) {
-                rg_tg = rg_tg.or(existing.0);
-                rg_tp = rg_tp.or(existing.1);
-                rg_ag = rg_ag.or(existing.2);
-                rg_ap = rg_ap.or(existing.3);
-                rg_src = rg_src.or(existing.4);
-            }
+        if let Ok((old_id, ex_tg, ex_tp, ex_ag, ex_ap, ex_src)) = conn.query_row(
+            "SELECT id, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source
+             FROM tracks WHERE path = ?1 AND id != ?2 LIMIT 1",
+            params![eff_path, t.id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<f64>>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                    row.get::<_, Option<f64>>(3)?,
+                    row.get::<_, Option<f64>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            },
+        ) {
+            rg_tg = rg_tg.or(ex_tg);
+            rg_tp = rg_tp.or(ex_tp);
+            rg_ag = rg_ag.or(ex_ag);
+            rg_ap = rg_ap.or(ex_ap);
+            rg_src = rg_src.or(ex_src);
+            let _ = conn.execute("DELETE FROM tracks WHERE id = ?1", params![old_id]);
         }
         let mut stmt = conn.prepare_cached(
-            "INSERT OR REPLACE INTO tracks (id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, is_tidal, tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25);",
+            "INSERT INTO tracks (id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, is_tidal, tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+             ON CONFLICT(id) DO UPDATE SET
+               path = excluded.path,
+               title = excluded.title,
+               artist = excluded.artist,
+               album_artist = excluded.album_artist,
+               album = excluded.album,
+               year = excluded.year,
+               genre = excluded.genre,
+               track_number = excluded.track_number,
+               disk_number = excluded.disk_number,
+               duration = excluded.duration,
+               sample_rate = excluded.sample_rate,
+               bits_per_sample = excluded.bits_per_sample,
+               format = excluded.format,
+               cover_path = excluded.cover_path,
+               date_added = excluded.date_added,
+               is_tidal = excluded.is_tidal,
+               tidal_id = excluded.tidal_id,
+               tidal_album_id = excluded.tidal_album_id,
+               audio_quality = excluded.audio_quality,
+               rg_track_gain = COALESCE(excluded.rg_track_gain, tracks.rg_track_gain),
+               rg_track_peak = COALESCE(excluded.rg_track_peak, tracks.rg_track_peak),
+               rg_album_gain = COALESCE(excluded.rg_album_gain, tracks.rg_album_gain),
+               rg_album_peak = COALESCE(excluded.rg_album_peak, tracks.rg_album_peak),
+               rg_source = COALESCE(NULLIF(excluded.rg_source, ''), NULLIF(tracks.rg_source, ''));",
         )?;
         stmt.execute(params![
             t.id, eff_path, t.title, t.artist, t.album_artist, t.album, t.year, t.genre,
@@ -949,7 +995,8 @@ impl LibraryDatabase {
         Ok(rows_out)
     }
 
-    /// Return local tracks grouped by album for any local album having at least one track missing `rg_track_gain`.
+    /// Return local tracks grouped by album for any local album having at least one analyzable track
+    /// missing `rg_track_gain` (ignoring unsupported `.dff` and previously marked `rg_source = 'skip'`).
     pub fn get_local_tracks_missing_replaygain(&self, include_unc: bool) -> Result<Vec<TrackRecord>> {
         let all = self.get_all_tracks()?;
         let mut needs_album: HashSet<String> = HashSet::new();
@@ -961,7 +1008,10 @@ impl LibraryDatabase {
             if !include_unc && (t.path.starts_with("\\\\") || t.path.starts_with("//")) {
                 continue;
             }
-            if t.rg_track_gain.is_none() {
+            let lower_path = t.path.to_ascii_lowercase();
+            let is_unsupported = lower_path.ends_with(".dff");
+            let is_skipped = t.rg_source.as_deref() == Some("skip");
+            if t.rg_track_gain.is_none() && !is_unsupported && !is_skipped {
                 needs_album.insert(canonical_album_key_for_track(&t));
             }
             candidates.push(t);
@@ -2386,5 +2436,68 @@ mod tests {
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().any(|t| t.id == "loc_1"));
         assert!(remaining.iter().any(|t| t.id == "tidal_201"));
+    }
+
+    #[test]
+    fn test_skip_dff_and_preserve_rg_on_partial_upsert() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let analyzed = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "loc_done",
+            "filePath": "D:\\Music\\Alb\\01.flac",
+            "title": "Done",
+            "artist": "Art",
+            "album": "Mixed DFF Album",
+            "rgTrackGain": -6.2,
+            "rgTrackPeak": 0.91,
+            "rgAlbumGain": -6.5,
+            "rgAlbumPeak": 0.95,
+            "rgSource": "scan"
+        }));
+        let dff_trk = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "loc_dff",
+            "filePath": "D:\\Music\\Alb\\02.dff",
+            "title": "DSD Raw",
+            "artist": "Art",
+            "album": "Mixed DFF Album"
+        }));
+        let skip_trk = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "loc_skip",
+            "filePath": "D:\\Music\\Alb\\03.flac",
+            "title": "Corrupt",
+            "artist": "Art",
+            "album": "Mixed DFF Album",
+            "rgSource": "skip"
+        }));
+        let tidal_auto_src = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "tidal_777",
+            "isTidal": true,
+            "tidalId": "777",
+            "tidalAlbumId": "999",
+            "title": "Tidal Auto",
+            "artist": "Art",
+            "album": "Tidal Auto Alb",
+            "rgTrackGain": -7.5
+        }));
+        assert_eq!(tidal_auto_src.rg_source.as_deref(), Some("tag"));
+
+        db.bulk_upsert_tracks(&[analyzed, dff_trk, skip_trk, tidal_auto_src]).unwrap();
+        // Unsupported .dff and 'skip' tracks must NOT force completed albums back into RG queue
+        assert!(db.get_local_tracks_missing_replaygain(false).unwrap().is_empty());
+
+        // sync_library_tracks with blank RG fields must preserve existing ReplayGain values & rgSource
+        let mut reloaded = db.get_all_tracks().unwrap();
+        for t in &mut reloaded {
+            t.genre = "Jazz".to_string();
+            t.rg_track_gain = None;
+            t.rg_album_gain = None;
+            t.rg_source = None;
+        }
+        db.sync_library_tracks(&reloaded).unwrap();
+        let after = db.get_all_tracks().unwrap();
+        let done_after = after.iter().find(|t| t.id == "loc_done").unwrap();
+        assert_eq!(done_after.genre, "Jazz");
+        assert_eq!(done_after.rg_track_gain, Some(-6.2));
+        assert_eq!(done_after.rg_album_gain, Some(-6.5));
+        assert_eq!(done_after.rg_source.as_deref(), Some("scan"));
     }
 }

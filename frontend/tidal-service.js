@@ -1075,6 +1075,7 @@ class TidalService {
     if (tp !== null && tp > 0) out.rgTrackPeak = tp;
     if (ag !== null) out.rgAlbumGain = ag;
     if (ap !== null && ap > 0) out.rgAlbumPeak = ap;
+    if (tg !== null || ag !== null) out.rgSource = 'tag';
     return out;
   }
 
