@@ -128,6 +128,16 @@
     );
   }
 
+  function stripTrailingDiscSuffix(title) {
+    const trimmed = String(title || '').trim();
+    if (!trimmed) return '';
+    const noDisc = trimmed
+      .replace(/(?:[-–—·:,]\s*|\s+)(?:cd|disc|disk|vol\.?|part|pt\.?)\s*0?\d{1,2}\s*$/i, '')
+      .replace(/([\u4e00-\u9fff])\s*(?:cd|disc|disk)\s*0?\d{1,2}\s*$/i, '$1')
+      .trim();
+    return noDisc.length >= 2 ? noDisc : trimmed;
+  }
+
   function cleanAlbumTitleForSearch(title) {
     const raw = String(title || '').trim();
     if (!raw) return '';
@@ -147,7 +157,38 @@
       .replace(/\(\s*\)|\[\s*\]|【\s*】|（\s*）/g, '')
       .replace(/\s+/g, ' ')
       .trim();
+    cleaned = stripTrailingDiscSuffix(cleaned);
     return cleaned || raw;
+  }
+
+  function stripLeadingArtistPrefixFromTitle(title, artist) {
+    const t = String(title || '').trim();
+    const a = String(artist || '').trim();
+    if (!t || !a || t.length < 4 || a.length < 2) return '';
+    if (!t.toLowerCase().startsWith(a.toLowerCase()) || t.length <= a.length) return '';
+    let rem = t.slice(a.length).replace(/^[\s\-–—:：·/]+/, '').trim();
+    if (rem.startsWith('的') && rem.slice(1).trim().length >= 3) {
+      rem = rem.slice(1).trim();
+    }
+    const isGeneric = /^(專輯|专辑|精選|精选|合輯|合集|精選集|精选集|精選輯|精选辑|歌集)$/.test(rem);
+    return (rem.length >= 2 && !isGeneric) ? rem : '';
+  }
+
+  function normalizeCjkNumeralsForMatch(str) {
+    return String(str || '')
+      .replace(/二十[週周]年/g, '20周年')
+      .replace(/二十年/g, '20年')
+      .replace(/廿[週周]年/g, '20周年')
+      .replace(/廿年/g, '20年')
+      .replace(/十五[週周]年/g, '15周年')
+      .replace(/十五年/g, '15年')
+      .replace(/十[週周]年/g, '10周年')
+      .replace(/十年/g, '10年')
+      .replace(/五[週周]年/g, '5周年')
+      .replace(/五年/g, '5年')
+      .replace(/([精選精选])\s*(?:iii|三)\b/gi, '$13')
+      .replace(/([精選精选])\s*(?:ii|二)\b/gi, '$12')
+      .replace(/([精選精选])\s*(?:i|一)\b/gi, '$11');
   }
 
   function extractCoreWorkTitle(cleanTitle) {
@@ -173,13 +214,14 @@
           /\s*[-–—]\s*(?:(?:\d{4}\s*)?(?:deluxe|remaster(?:ed)?|anniversary|expanded|special\s+edition|ep|single))\b.*$/i,
           ''
         );
+      s = stripTrailingDiscSuffix(s);
     }
     s = s
       .normalize('NFKD')
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase();
     if (foldCjk) {
-      s = foldTraditionalToSimplified(s);
+      s = foldTraditionalToSimplified(normalizeCjkNumeralsForMatch(s));
     }
     return s
       .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
@@ -537,7 +579,11 @@
   }
 
   function hasExternalDeepCredit(list) {
-    return (list || []).some(c => c && (c.source === 'tidal' || c.source === 'wikipedia' || c.source === 'musicbrainz') && DEEP_CREDIT_ROLES.has(c.role));
+    return (list || []).some(c =>
+      c
+      && (c.source === 'tidal' || c.source === 'wikipedia' || c.source === 'musicbrainz' || c.source === 'baidu' || c.source === 'netease')
+      && DEEP_CREDIT_ROLES.has(c.role)
+    );
   }
 
   function isFatalRateLimitError(err) {
@@ -566,6 +612,15 @@
     }
     if (cleanTitle) {
       pushQ(cleanTitle);
+    }
+
+    const strippedArtistTitle = stripLeadingArtistPrefixFromTitle(cleanTitle, primaryArtist);
+    if (strippedArtistTitle) {
+      if (primaryArtist) pushQ(`${strippedArtistTitle} ${primaryArtist}`);
+      pushQ(strippedArtistTitle);
+      const simpStripped = foldTraditionalToSimplified(strippedArtistTitle);
+      if (simpStripped && primaryArtist) pushQ(`${simpStripped} ${foldTraditionalToSimplified(primaryArtist)}`);
+      if (simpStripped) pushQ(simpStripped);
     }
 
     // Bilingual split title variants (e.g. "Bach Mania「發燒巴哈」", "紅 Rouge")
@@ -957,6 +1012,59 @@
     const triedReleaseIds = new Set();
     let hitRateLimit = false;
 
+    let bestMetadataHit = null;
+    const inspectCandidateReleases = async (scoredList) => {
+      for (const item of scoredList.slice(0, 2)) {
+        const mbid = String(item.mbRelease.id);
+        if (triedReleaseIds.has(mbid)) continue;
+        triedReleaseIds.add(mbid);
+
+        const detailUrl = `https://musicbrainz.org/ws/2/release/${encodeURIComponent(mbid)}?inc=recordings+artist-rels+work-rels+recording-level-rels+work-level-rels+labels&fmt=json`;
+        const dRes = await politeMbRequest(detailUrl);
+        if (dRes.busy) {
+          hitRateLimit = true;
+          return 'rate_limited';
+        }
+        if (!dRes.data) continue;
+
+        const extracted = extractMusicBrainzReleaseCredits(dRes.data, albumKey, localTracks);
+        if (!extracted || !extracted.remoteTracks.length) continue;
+
+        if (item.needsTrackVerification && localTracks.length > 0) {
+          const overlap = computeTracklistOverlapCount(extracted.remoteTracks, localTracks);
+          const minNeeded = (!item.artistMatched)
+            ? (localTracks.length <= 2 ? 1 : Math.min(2, localTracks.length))
+            : (localTracks.length >= 3 && item.forceTrackMinTwo ? 2 : 1);
+          if (overlap < minNeeded) continue;
+          if (!item.artistMatched && localTracks.length <= 2 && item.titleScore < 85) continue;
+        }
+
+        const labelInfos = Array.isArray(dRes.data['label-info']) ? dRes.data['label-info'] : [];
+        const labelName = labelInfos.map(li => li && li.label && li.label.name).filter(Boolean).slice(0, 2).join(', ');
+        const rawDate = String(dRes.data.date || item.mbRelease.date || '').trim();
+        const yearMatch = /^(\d{4})/.exec(rawDate);
+        const hitMeta = {
+          mbid,
+          title: dRes.data.title || item.cand.title,
+          artist: item.relArtist,
+          label: labelName || '',
+          year: yearMatch ? Number(yearMatch[1]) : '',
+        };
+        if (!bestMetadataHit && (hitMeta.label || hitMeta.year)) {
+          bestMetadataHit = hitMeta;
+        }
+
+        if (hasDeepCreditRole(extracted.credits)) {
+          if (saveCreditsNative && albumKey) {
+            const status = buildStatus ? buildStatus(album, albumKey, 'musicbrainz', extracted.credits.length) : null;
+            await saveCreditsNative(extracted.credits, status ? [status] : []).catch(() => {});
+          }
+          return hitMeta ? { found: extracted.credits, hit: hitMeta } : null;
+        }
+      }
+      return null;
+    };
+
     for (const lq of luceneQueries) {
       const searchUrl = `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(lq)}&fmt=json&limit=8`;
       const sRes = await politeMbRequest(searchUrl);
@@ -991,56 +1099,70 @@
         .filter(Boolean)
         .sort((a, b) => b.score - a.score);
 
-      for (const item of scored.slice(0, 2)) {
-        const mbid = String(item.mbRelease.id);
-        if (triedReleaseIds.has(mbid)) continue;
-        triedReleaseIds.add(mbid);
+      const inspected = await inspectCandidateReleases(scored);
+      if (inspected === 'rate_limited') break;
+      if (inspected && inspected.found) {
+        return { credits: inspected.found, hit: inspected.hit, transientError: false, rateLimited: false };
+      }
+    }
 
-        const detailUrl = `https://musicbrainz.org/ws/2/release/${encodeURIComponent(mbid)}?inc=recordings+artist-rels+work-rels+recording-level-rels+work-level-rels+labels&fmt=json`;
-        const dRes = await politeMbRequest(detailUrl);
-        if (dRes.busy) {
-          hitRateLimit = true;
-          break;
-        }
-        if (!dRes.data) continue;
-
-        const extracted = extractMusicBrainzReleaseCredits(dRes.data, albumKey, localTracks);
-        if (!extracted || !extracted.remoteTracks.length) continue;
-
-        if (item.needsTrackVerification && localTracks.length > 0) {
-          const overlap = computeTracklistOverlapCount(extracted.remoteTracks, localTracks);
-          const minNeeded = (!item.artistMatched)
-            ? (localTracks.length <= 2 ? 1 : Math.min(2, localTracks.length))
-            : 1;
-          if (overlap < minNeeded) continue;
-          if (!item.artistMatched && localTracks.length <= 2 && item.titleScore < 85) continue;
-        }
-
-        if (hasDeepCreditRole(extracted.credits)) {
-          const labelInfos = Array.isArray(dRes.data['label-info']) ? dRes.data['label-info'] : [];
-          const labelName = labelInfos.map(li => li && li.label && li.label.name).filter(Boolean).slice(0, 2).join(', ');
-          const rawDate = String(dRes.data.date || item.mbRelease.date || '').trim();
-          const yearMatch = /^(\d{4})/.exec(rawDate);
-          const hitMeta = {
-            mbid,
-            title: dRes.data.title || item.cand.title,
-            artist: item.relArtist,
-            label: labelName || '',
-            year: yearMatch ? Number(yearMatch[1]) : '',
-          };
-          if (saveCreditsNative && albumKey) {
-            const status = buildStatus ? buildStatus(album, albumKey, 'musicbrainz', extracted.credits.length) : null;
-            await saveCreditsNative(extracted.credits, status ? [status] : []).catch(() => {});
+    // Track-based recording reverse lookup when release title queries miss (e.g. CJK compilation shorthand)
+    if (!hitRateLimit && localTracks.length > 0 && !triedReleaseIds.size) {
+      const cleanTr0 = normalizeTrackMatchKey(localTracks[0] && localTracks[0].title);
+      const rawTr0 = String((localTracks[0] && localTracks[0].title) || '').trim();
+      const recTerm = escapeLuceneTerm(rawTr0 || cleanTr0);
+      if (recTerm && recTerm.length >= 2) {
+        const recQueries = safeArtist
+          ? [`recording:"${recTerm}" AND artist:"${safeArtist}"`]
+          : [`recording:"${recTerm}"`];
+        for (const rq of recQueries) {
+          const recUrl = `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(rq)}&fmt=json&limit=6`;
+          const rRes = await politeMbRequest(recUrl);
+          if (rRes.busy) {
+            hitRateLimit = true;
+            break;
           }
-          return { credits: extracted.credits, hit: hitMeta, transientError: false, rateLimited: false };
+          const recs = (rRes.data && Array.isArray(rRes.data.recordings)) ? rRes.data.recordings : [];
+          const candMap = new Map();
+          for (const rec of recs) {
+            const rels = Array.isArray(rec.releases) ? rec.releases : [];
+            for (const rel of rels) {
+              if (!rel || !rel.id || !rel.title) continue;
+              if (/bootleg|pseudo-release/i.test(String(rel.status || ''))) continue;
+              const prev = candMap.get(rel.id);
+              if (prev) {
+                prev.score += 15;
+              } else {
+                const relArtist = Array.isArray(rel['artist-credit'])
+                  ? rel['artist-credit'].map(ac => ac && (ac.name || (ac.artist && ac.artist.name))).filter(Boolean).join(', ')
+                  : safeArtist;
+                candMap.set(rel.id, {
+                  cand: { tidalId: rel.id, title: rel.title, artist: relArtist, numberOfTracks: Number(rel['track-count']) || 0 },
+                  mbRelease: rel,
+                  relArtist,
+                  score: 50,
+                  titleScore: 60,
+                  artistMatched: true,
+                  hasLocalArtist: Boolean(safeArtist),
+                  needsTrackVerification: true,
+                  forceTrackMinTwo: localTracks.length >= 3,
+                });
+              }
+            }
+          }
+          const revScored = Array.from(candMap.values()).sort((a, b) => b.score - a.score);
+          const revOut = await inspectCandidateReleases(revScored);
+          if (revOut === 'rate_limited') break;
+          if (revOut && revOut.found) {
+            return { credits: revOut.found, hit: revOut.hit, transientError: false, rateLimited: false };
+          }
         }
       }
-      if (hitRateLimit) break;
     }
 
     return {
       credits: [],
-      hit: null,
+      hit: bestMetadataHit,
       transientError: hitRateLimit,
       rateLimited: hitRateLimit,
     };
@@ -1103,10 +1225,80 @@
     return { credits: remapped, hit: hitMeta, transientError: false, rateLimited: false };
   }
 
+  async function enrichLocalAlbumFromTrackCreditsFallback(album, deps = {}) {
+    if (!album || !album.title || !Array.isArray(album.tracks) || !album.tracks.length) {
+      return { credits: [], hit: null, transientError: false, rateLimited: false, source: null };
+    }
+    const fetchFn = deps.fetchCompilationTrackCreditsNative
+      || (typeof window !== 'undefined' && window.electronAPI && typeof window.electronAPI.fetchCompilationTrackCreditsNative === 'function'
+        ? window.electronAPI.fetchCompilationTrackCreditsNative.bind(window.electronAPI)
+        : null);
+    if (!fetchFn) {
+      return { credits: [], hit: null, transientError: false, rateLimited: false, source: null };
+    }
+
+    const albumKey = deps.albumKey || '';
+    const saveCreditsNative = deps.saveCreditsNative
+      || (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.saveCreditsNative);
+    const buildStatus = deps.buildAlbumStatusPayload
+      || (typeof window !== 'undefined' && typeof window.buildAlbumStatusPayload === 'function' ? window.buildAlbumStatusPayload : null);
+
+    const reqTracks = album.tracks
+      .filter(t => t && t.id && t.title)
+      .slice(0, deps.maxTracks || 14)
+      .map(t => ({
+        id: String(t.id),
+        title: String(t.title),
+        artist: String(t.artist || album.artist || ''),
+      }));
+    if (!reqTracks.length) {
+      return { credits: [], hit: null, transientError: false, rateLimited: false, source: null };
+    }
+
+    let res;
+    try {
+      res = await fetchFn({
+        albumTitle: String(album.title || ''),
+        albumArtist: String(album.artist || ''),
+        tracks: reqTracks,
+        maxTracks: deps.maxTracks || 14,
+      });
+    } catch (_) {
+      return { credits: [], hit: null, transientError: true, rateLimited: false, source: null };
+    }
+
+    const rateLimited = Boolean(res && res.rateLimited);
+    const rawList = (res && Array.isArray(res.credits)) ? res.credits : [];
+    const mapped = rawList
+      .filter(c => c && c.trackId && c.personName && c.role)
+      .map(c => ({
+        trackId: String(c.trackId),
+        albumKey,
+        personName: String(c.personName),
+        role: String(c.role),
+        roleRaw: String(c.roleRaw || ''),
+        source: String(c.source || 'baidu'),
+      }));
+
+    if (!hasDeepCreditRole(mapped)) {
+      return { credits: [], hit: null, transientError: rateLimited, rateLimited, source: null };
+    }
+
+    const domSource = mapped.find(c => DEEP_CREDIT_ROLES.has(c.role))?.source || 'baidu';
+    if (saveCreditsNative && albumKey) {
+      const status = buildStatus ? buildStatus(album, albumKey, domSource, mapped.length) : null;
+      await saveCreditsNative(mapped, status ? [status] : []).catch(() => {});
+    }
+    return { credits: mapped, hit: null, transientError: false, rateLimited, source: domSource };
+  }
+
   return {
     DEEP_CREDIT_ROLES,
     foldTraditionalToSimplified,
     isGenericOrUnknownArtist,
+    stripTrailingDiscSuffix,
+    stripLeadingArtistPrefixFromTitle,
+    normalizeCjkNumeralsForMatch,
     cleanAlbumTitleForSearch,
     extractCoreWorkTitle,
     normalizeCreditMatchKey,
@@ -1128,5 +1320,6 @@
     extractMusicBrainzReleaseCredits,
     enrichLocalAlbumFromMusicBrainzCredits,
     enrichLocalAlbumFromWikiCredits,
+    enrichLocalAlbumFromTrackCreditsFallback,
   };
 });

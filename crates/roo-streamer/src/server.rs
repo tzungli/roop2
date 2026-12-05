@@ -546,6 +546,7 @@ pub(crate) async fn serve_progressive_stream(
     let content_len = if end >= start { end - start + 1 } else { 0 };
 
     struct ReaderState {
+        session: Arc<ProgressiveSession>,
         file_path: std::path::PathBuf,
         file: Option<Arc<std::sync::Mutex<std::fs::File>>>,
         current_pos: u64,
@@ -558,6 +559,7 @@ pub(crate) async fn serve_progressive_stream(
     }
 
     let initial_state = ReaderState {
+        session: Arc::clone(session),
         file_path: session.temp_file_path.clone(),
         file: None,
         current_pos: start,
@@ -613,6 +615,14 @@ pub(crate) async fn serve_progressive_stream(
         }
 
         let curr_pos = state.current_pos;
+        if !is_tail_probe {
+            if let Some(bytes) = state.session.try_read_ram_vec(curr_pos, to_read) {
+                let bytes_len = bytes.len() as u64;
+                state.current_pos += bytes_len;
+                return Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(bytes)), state));
+            }
+        }
+
         let p = state.file_path.clone();
         let existing_file = state.file.clone();
 
@@ -869,7 +879,7 @@ fn build_airplay_live_stream_response(
                         if chunk.is_empty() {
                             continue;
                         }
-                        while chunk.len() < 32_768 {
+                        while chunk.len() < 65_536 {
                             match rx.try_recv() {
                                 Ok(next) => {
                                     if !next.is_empty() {

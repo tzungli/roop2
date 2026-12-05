@@ -215,9 +215,31 @@ unsafe fn dot_product_avx2_fma(x: &[f64], g: &[f64]) -> f64 {
 
     let mut acc0 = _mm256_setzero_pd();
     let mut acc1 = _mm256_setzero_pd();
+    let mut acc2 = _mm256_setzero_pd();
+    let mut acc3 = _mm256_setzero_pd();
     let mut j = 0usize;
 
-    while j + 8 <= len {
+    while j + 16 <= len {
+        let vx0 = _mm256_loadu_pd(px.add(j));
+        let vg0 = _mm256_loadu_pd(pg.add(j));
+        acc0 = _mm256_fmadd_pd(vx0, vg0, acc0);
+
+        let vx1 = _mm256_loadu_pd(px.add(j + 4));
+        let vg1 = _mm256_loadu_pd(pg.add(j + 4));
+        acc1 = _mm256_fmadd_pd(vx1, vg1, acc1);
+
+        let vx2 = _mm256_loadu_pd(px.add(j + 8));
+        let vg2 = _mm256_loadu_pd(pg.add(j + 8));
+        acc2 = _mm256_fmadd_pd(vx2, vg2, acc2);
+
+        let vx3 = _mm256_loadu_pd(px.add(j + 12));
+        let vg3 = _mm256_loadu_pd(pg.add(j + 12));
+        acc3 = _mm256_fmadd_pd(vx3, vg3, acc3);
+
+        j += 16;
+    }
+
+    if j + 8 <= len {
         let vx0 = _mm256_loadu_pd(px.add(j));
         let vg0 = _mm256_loadu_pd(pg.add(j));
         acc0 = _mm256_fmadd_pd(vx0, vg0, acc0);
@@ -228,7 +250,7 @@ unsafe fn dot_product_avx2_fma(x: &[f64], g: &[f64]) -> f64 {
         j += 8;
     }
 
-    let mut sum256 = _mm256_add_pd(acc0, acc1);
+    let mut sum256 = _mm256_add_pd(_mm256_add_pd(acc0, acc1), _mm256_add_pd(acc2, acc3));
     if j + 4 <= len {
         let vx = _mm256_loadu_pd(px.add(j));
         let vg = _mm256_loadu_pd(pg.add(j));

@@ -12,6 +12,114 @@ pub struct ParsedM3uEntry {
     pub duration: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedM3uEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub file_path: String,
+    pub file_name: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_artist: Option<String>,
+    pub duration: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<u32>,
+    pub sample_rate: u32,
+    pub bits_per_sample: u32,
+    pub format_name: String,
+    pub is_lossless: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    pub is_tidal: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tidal_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_quality: Option<String>,
+    pub matched_library: bool,
+}
+
+pub fn normalize_track_path_key(raw: &str) -> String {
+    raw.trim().replace('\\', "/").to_lowercase()
+}
+
+pub fn is_supported_audio_ext(ext_upper: &str) -> bool {
+    matches!(
+        ext_upper,
+        "FLAC" | "WAV" | "AIFF" | "AIF" | "DSF" | "DFF" | "MP3" | "M4A" | "AAC" | "OGG" | "OPUS" | "WV" | "DSD"
+    )
+}
+
+pub fn build_unmatched_m3u_entry(entry: &ParsedM3uEntry) -> Option<ResolvedM3uEntry> {
+    let raw_clean = entry.file_path.trim();
+    let clean = raw_clean
+        .strip_prefix("file:///")
+        .or_else(|| raw_clean.strip_prefix("file://"))
+        .unwrap_or(raw_clean)
+        .trim();
+    if clean.is_empty()
+        || clean.to_ascii_lowercase().starts_with("http://")
+        || clean.to_ascii_lowercase().starts_with("https://")
+    {
+        return None;
+    }
+    let file_name = clean
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(clean)
+        .to_string();
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_uppercase())
+        .unwrap_or_default();
+    if !is_supported_audio_ext(&ext) {
+        return None;
+    }
+    let fallback_stem = file_name
+        .rsplit_once('.')
+        .map(|(stem, _)| stem.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("未知曲目");
+    let title = if !entry.title.trim().is_empty() {
+        entry.title.trim().to_string()
+    } else {
+        fallback_stem.to_string()
+    };
+    let artist = if !entry.artist.trim().is_empty() {
+        entry.artist.trim().to_string()
+    } else {
+        "未知藝術家".to_string()
+    };
+    Some(ResolvedM3uEntry {
+        id: None,
+        file_path: clean.to_string(),
+        file_name,
+        title,
+        artist,
+        album: "未知專輯".to_string(),
+        album_artist: None,
+        duration: if entry.duration > 0.0 { entry.duration } else { 0.0 },
+        track_number: None,
+        sample_rate: 0,
+        bits_per_sample: 0,
+        format_name: ext,
+        is_lossless: false,
+        year: None,
+        genre: None,
+        cover: None,
+        is_tidal: false,
+        tidal_id: None,
+        audio_quality: None,
+        matched_library: false,
+    })
+}
+
 pub fn parse_m3u_text(text: &str) -> Vec<ParsedM3uEntry> {
     let mut items = Vec::new();
     let mut pending_title = String::new();

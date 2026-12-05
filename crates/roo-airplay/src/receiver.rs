@@ -11,16 +11,20 @@ use aes::cipher::{BlockDecryptMut, KeyIvInit};
 use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::{STANDARD as B64, STANDARD_NO_PAD as B64_NO_PAD};
 use base64::Engine;
+use roo_dsp::live_bridge::{
+    parse_query_rate, register_live_reader_factory, unregister_live_reader_factory, LiveAudioRingFeed,
+};
 use roo_dsp::{get_dsd_rate, RealtimeDspConfig, RealtimeDspPipeline};
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::{Oaep, RsaPrivateKey};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use symphonia::core::audio::{AudioBufferRef, Signal};
 use symphonia::core::codecs::{CodecParameters, Decoder, DecoderOptions, CODEC_TYPE_ALAC};
 use symphonia::core::formats::Packet;
@@ -293,6 +297,21 @@ impl RealtimeAirPlayDsp {
         self.0.reset();
     }
 
+    pub fn set_clock_drift_ppm(&mut self, ppm: f64) {
+        self.0.set_clock_drift_ppm(ppm);
+    }
+
+    /// Process input stereo `f64` frames into `out_bytes` (`out_bytes` is cleared first).
+    pub fn process_to_output_into(
+        &mut self,
+        in_l: &[f64],
+        in_r: &[f64],
+        volume_gain: f64,
+        out_bytes: &mut Vec<u8>,
+    ) {
+        self.0.process_to_output_into(in_l, in_r, volume_gain, out_bytes);
+    }
+
     /// Process input stereo `f64` frames into either 24-bit PCM or interleaved 4096-byte DSF blocks.
     pub fn process_to_output(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
         self.0.process_to_output(in_l, in_r, volume_gain)
@@ -434,11 +453,13 @@ pub struct AirPlayReceiverController {
     dsd_rate: Arc<AtomicU32>,
     stream_seq: Arc<AtomicU64>,
     client_gen: Arc<AtomicU64>,
+    flush_epoch: Arc<AtomicU64>,
     volume_bypass: Arc<AtomicBool>,
     dsp_config: Arc<RwLock<AirPlayReceiverDspConfig>>,
     status: Arc<RwLock<AirPlayReceiverStatus>>,
     volume_linear: Arc<RwLock<f64>>,
     pcm_tx: broadcast::Sender<Vec<u8>>,
+    live_feed: Arc<LiveAudioRingFeed>,
     event_cb: Arc<Mutex<Option<Arc<dyn Fn(AirPlayReceiverEvent) + Send + Sync>>>>,
 }
 
@@ -450,7 +471,8 @@ impl Default for AirPlayReceiverController {
 
 impl AirPlayReceiverController {
     pub fn new() -> Self {
-        let (pcm_tx, _) = broadcast::channel::<Vec<u8>>(256);
+        let (pcm_tx, _) = broadcast::channel::<Vec<u8>>(1024);
+        let live_feed = LiveAudioRingFeed::new(44_100, 44_100 * 6 * 3);
         Self {
             running: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
@@ -459,13 +481,19 @@ impl AirPlayReceiverController {
             dsd_rate: Arc::new(AtomicU32::new(0)),
             stream_seq: Arc::new(AtomicU64::new(0)),
             client_gen: Arc::new(AtomicU64::new(0)),
+            flush_epoch: Arc::new(AtomicU64::new(0)),
             volume_bypass: Arc::new(AtomicBool::new(false)),
             dsp_config: Arc::new(RwLock::new(AirPlayReceiverDspConfig::default())),
             status: Arc::new(RwLock::new(AirPlayReceiverStatus::default())),
             volume_linear: Arc::new(RwLock::new(1.0)),
             pcm_tx,
+            live_feed,
             event_cb: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn live_feed(&self) -> Arc<LiveAudioRingFeed> {
+        Arc::clone(&self.live_feed)
     }
 
     pub fn set_event_callback<F>(&self, cb: F)
@@ -506,6 +534,19 @@ impl AirPlayReceiverController {
         self.status.read().map(|s| s.clone()).unwrap_or_default()
     }
 
+    fn sync_live_feed_for_rate(&self, eff_rate: u32, eff_dsd_rate: u32, reset_generation: bool) {
+        if eff_dsd_rate > 0 {
+            self.live_feed.close_stream();
+        } else {
+            let max_bytes = (eff_rate as usize).saturating_mul(6).saturating_mul(3);
+            if reset_generation {
+                self.live_feed.reset_stream(eff_rate, max_bytes);
+            } else {
+                self.live_feed.clear_for_rate_change(eff_rate, max_bytes);
+            }
+        }
+    }
+
     pub fn update_dsp_config(&self, cfg: AirPlayReceiverDspConfig) -> AirPlayReceiverStatus {
         let eff_rate = cfg.effective_output_rate();
         let eff_dsd_rate = cfg.effective_dsd_rate();
@@ -517,8 +558,9 @@ impl AirPlayReceiverController {
         if let Ok(mut w) = self.dsp_config.write() {
             *w = cfg;
         }
-        self.output_rate.store(eff_rate, Ordering::Relaxed);
-        self.dsd_rate.store(eff_dsd_rate, Ordering::Relaxed);
+        let old_rate = self.output_rate.swap(eff_rate, Ordering::Relaxed);
+        let old_dsd = self.dsd_rate.swap(eff_dsd_rate, Ordering::Relaxed);
+        self.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, old_rate != eff_rate || old_dsd != eff_dsd_rate);
         let st = {
             let mut w = self.status.write().unwrap();
             w.output_rate = eff_rate;
@@ -574,6 +616,12 @@ impl AirPlayReceiverController {
         self.bound_port.store(actual_port, Ordering::SeqCst);
         self.output_rate.store(eff_rate, Ordering::SeqCst);
         self.dsd_rate.store(eff_dsd_rate, Ordering::SeqCst);
+        self.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, true);
+        let feed_ref = Arc::clone(&self.live_feed);
+        register_live_reader_factory(
+            "/airplay-receiver/live.wav",
+            Arc::new(move |pq| Some(Box::new(feed_ref.open_reader(parse_query_rate(pq))))),
+        );
         let session_stop = Arc::new(AtomicBool::new(false));
         if let Ok(mut guard) = self.stop_flag.lock() {
             let prev = std::mem::replace(&mut *guard, session_stop.clone());
@@ -661,6 +709,9 @@ impl AirPlayReceiverController {
             guard.store(true, Ordering::SeqCst);
         }
         self.client_gen.fetch_add(1, Ordering::SeqCst);
+        self.flush_epoch.fetch_add(1, Ordering::SeqCst);
+        unregister_live_reader_factory("/airplay-receiver/live.wav");
+        self.live_feed.close_stream();
         self.running.store(false, Ordering::SeqCst);
         let st = {
             let mut w = self.status.write().unwrap();
@@ -680,6 +731,8 @@ impl AirPlayReceiverController {
     /// Disconnect the active AirPlay sender while keeping the RTSP server and mDNS responder alive.
     pub fn disconnect_client(&self) -> AirPlayReceiverStatus {
         self.client_gen.fetch_add(1, Ordering::SeqCst);
+        self.flush_epoch.fetch_add(1, Ordering::SeqCst);
+        self.live_feed.close_stream();
         let st = {
             let mut w = self.status.write().unwrap();
             w.streaming = false;
@@ -874,6 +927,7 @@ async fn handle_rtsp_connection(
                     prev.store(true, Ordering::SeqCst);
                 }
                 let audio_sock = UdpSocket::bind("0.0.0.0:0").await?;
+                let _ = socket2::SockRef::from(&audio_sock).set_recv_buffer_size(512 * 1024);
                 let ctrl_sock = UdpSocket::bind("0.0.0.0:0").await?;
                 let time_sock = UdpSocket::bind("0.0.0.0:0").await?;
                 audio_port = audio_sock.local_addr()?.port();
@@ -927,6 +981,8 @@ async fn handle_rtsp_connection(
                     .unwrap_or((44100, 0, String::new()));
                 ctrl.output_rate.store(eff_rate, Ordering::Relaxed);
                 ctrl.dsd_rate.store(eff_dsd_rate, Ordering::Relaxed);
+                ctrl.flush_epoch.fetch_add(1, Ordering::SeqCst);
+                ctrl.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, true);
                 let st = {
                     let mut w = ctrl.status.write().unwrap();
                     w.streaming = true;
@@ -1002,7 +1058,11 @@ async fn handle_rtsp_connection(
                 extra_headers.push_str("Content-Type: text/parameters\r\n");
             }
             "FLUSH" => {
-                // Client seeks or skips track; keep session alive
+                // Client seeks or skips track; discard queued packets and stale buffered audio
+                ctrl.flush_epoch.fetch_add(1, Ordering::SeqCst);
+                let eff_rate = ctrl.output_rate.load(Ordering::Relaxed).max(44100);
+                let eff_dsd_rate = ctrl.dsd_rate.load(Ordering::Relaxed);
+                ctrl.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, false);
             }
             "TEARDOWN" => {
                 if let Some(prev) = rtp_stop.take() {
@@ -1087,6 +1147,162 @@ async fn run_timing_loop(sock: UdpSocket, stop: Arc<AtomicBool>) {
     }
 }
 
+const JITTER_PREBUFFER_PKTS: usize = 28; // ~224ms at 352 frames / 44.1kHz
+const JITTER_PREBUFFER_MAX_WAIT: Duration = Duration::from_millis(320);
+const JITTER_GAP_WAIT: Duration = Duration::from_millis(35);
+const JITTER_MAX_AHEAD_PKTS: usize = 6;
+const JITTER_MAX_QUEUE_PKTS: usize = 160;
+
+/// Sequence-ordered RTP jitter buffer with wrap-around safe `u16` ordering and bounded gap skipping.
+struct RtpJitterBuffer {
+    packets: BTreeMap<i64, Vec<u8>>,
+    ref_seq: Option<u16>,
+    ref_ext: i64,
+    next_play_ext: Option<i64>,
+    prebuffer_pkts: usize,
+    prebuffering: bool,
+    prebuffer_started: Option<Instant>,
+    gap_wait_since: Option<Instant>,
+}
+
+impl RtpJitterBuffer {
+    fn new(prebuffer_pkts: usize) -> Self {
+        Self {
+            packets: BTreeMap::new(),
+            ref_seq: None,
+            ref_ext: 0,
+            next_play_ext: None,
+            prebuffer_pkts: prebuffer_pkts.max(1),
+            prebuffering: true,
+            prebuffer_started: None,
+            gap_wait_since: None,
+        }
+    }
+
+    fn unwrap_seq(&mut self, seq: u16) -> i64 {
+        match self.ref_seq {
+            None => {
+                self.ref_seq = Some(seq);
+                self.ref_ext = seq as i64;
+                self.ref_ext
+            }
+            Some(prev) => {
+                let delta = seq.wrapping_sub(prev) as i16 as i64;
+                let ext = self.ref_ext + delta;
+                if delta > 0 {
+                    self.ref_seq = Some(seq);
+                    self.ref_ext = ext;
+                }
+                ext
+            }
+        }
+    }
+
+    fn clear_into(&mut self, free_bufs: &mut Vec<Vec<u8>>) {
+        while let Some((_, buf)) = self.packets.pop_first() {
+            if free_bufs.len() < 64 {
+                free_bufs.push(buf);
+            }
+        }
+        self.ref_seq = None;
+        self.ref_ext = 0;
+        self.next_play_ext = None;
+        self.prebuffering = true;
+        self.prebuffer_started = None;
+        self.gap_wait_since = None;
+    }
+
+    fn push_at(&mut self, seq: u16, payload: Vec<u8>, now: Instant, free_bufs: &mut Vec<Vec<u8>>) {
+        let ext = self.unwrap_seq(seq);
+        if let Some(next) = self.next_play_ext {
+            if ext < next {
+                if free_bufs.len() < 64 {
+                    free_bufs.push(payload);
+                }
+                return;
+            }
+        }
+        if self.packets.is_empty() && self.prebuffering && self.prebuffer_started.is_none() {
+            self.prebuffer_started = Some(now);
+        }
+        if let Some(old) = self.packets.insert(ext, payload) {
+            if free_bufs.len() < 64 {
+                free_bufs.push(old);
+            }
+        }
+        while self.packets.len() > JITTER_MAX_QUEUE_PKTS {
+            if let Some((evicted_ext, buf)) = self.packets.pop_first() {
+                if self.next_play_ext.map(|n| n <= evicted_ext).unwrap_or(false) {
+                    self.next_play_ext = Some(evicted_ext + 1);
+                }
+                if free_bufs.len() < 64 {
+                    free_bufs.push(buf);
+                }
+            }
+        }
+    }
+
+    fn pop_ready_batch_at(
+        &mut self,
+        max_batch: usize,
+        now: Instant,
+        out: &mut Vec<Vec<u8>>,
+    ) {
+        if self.packets.is_empty() {
+            self.gap_wait_since = None;
+            return;
+        }
+
+        if self.prebuffering {
+            let started = *self.prebuffer_started.get_or_insert(now);
+            let wait_elapsed = now.saturating_duration_since(started);
+            if self.packets.len() < self.prebuffer_pkts && wait_elapsed < JITTER_PREBUFFER_MAX_WAIT {
+                return;
+            }
+            self.prebuffering = false;
+            self.next_play_ext = self.packets.keys().next().copied();
+        }
+
+        while out.len() < max_batch {
+            let Some(expect) = self.next_play_ext else {
+                break;
+            };
+            if let Some(pkt) = self.packets.remove(&expect) {
+                self.next_play_ext = Some(expect + 1);
+                self.gap_wait_since = None;
+                out.push(pkt);
+                continue;
+            }
+            let Some(&first_avail) = self.packets.keys().next() else {
+                self.gap_wait_since = None;
+                break;
+            };
+            if first_avail < expect {
+                let _ = self.packets.remove(&first_avail);
+                continue;
+            }
+            let gap_started = *self.gap_wait_since.get_or_insert(now);
+            let ahead = self.packets.len();
+            if ahead >= JITTER_MAX_AHEAD_PKTS
+                || now.saturating_duration_since(gap_started) >= JITTER_GAP_WAIT
+                || (first_avail - expect) > 40
+            {
+                self.next_play_ext = Some(first_avail);
+                self.gap_wait_since = None;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+struct SharedJitterState {
+    queue: RtpJitterBuffer,
+    seen_flush_epoch: u64,
+    free_bufs: Vec<Vec<u8>>,
+    closed: bool,
+}
+
 async fn run_rtp_audio_loop(
     ctrl: AirPlayReceiverController,
     sock: UdpSocket,
@@ -1095,6 +1311,152 @@ async fn run_rtp_audio_loop(
     session_stop: Arc<AtomicBool>,
     my_gen: u64,
 ) {
+    let init_epoch = ctrl.flush_epoch.load(Ordering::Acquire);
+    let shared_jitter = Arc::new((
+        Mutex::new(SharedJitterState {
+            queue: RtpJitterBuffer::new(JITTER_PREBUFFER_PKTS),
+            seen_flush_epoch: init_epoch,
+            free_bufs: Vec::with_capacity(32),
+            closed: false,
+        }),
+        Condvar::new(),
+    ));
+
+    let worker_handle = std::thread::Builder::new()
+        .name("airplay-dsp".to_string())
+        .spawn({
+            let ctrl_w = ctrl.clone();
+            let sess_w = session.clone();
+            let stop_w = stop.clone();
+            let sess_stop_w = session_stop.clone();
+            let jitter_w = Arc::clone(&shared_jitter);
+            move || {
+                run_rtp_dsp_worker(ctrl_w, sess_w, stop_w, sess_stop_w, my_gen, jitter_w);
+            }
+        })
+        .ok();
+
+    let mut pkt_buf = vec![0u8; 4096];
+    let (lock, cvar) = &*shared_jitter;
+
+    while !stop.load(Ordering::Relaxed)
+        && !session_stop.load(Ordering::Relaxed)
+        && ctrl.client_gen.load(Ordering::Relaxed) == my_gen
+    {
+        let recv = tokio::time::timeout(
+            Duration::from_millis(120),
+            sock.recv_from(&mut pkt_buf),
+        )
+        .await;
+
+        let cur_epoch = ctrl.flush_epoch.load(Ordering::Acquire);
+        match recv {
+            Ok(Ok((len, _))) => {
+                if len <= 12 {
+                    continue;
+                }
+                let payload_type = pkt_buf[1] & 0x7F;
+                if payload_type != 0x60 && payload_type != 0x56 {
+                    continue;
+                }
+                let payload_offset = if payload_type == 0x56 { 16 } else { 12 };
+                if len <= payload_offset {
+                    continue;
+                }
+                let seq = u16::from_be_bytes([pkt_buf[2], pkt_buf[3]]);
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if cur_epoch != state.seen_flush_epoch {
+                    let mut recycled = std::mem::take(&mut state.free_bufs);
+                    state.queue.clear_into(&mut recycled);
+                    state.free_bufs = recycled;
+                    state.seen_flush_epoch = cur_epoch;
+                }
+                let mut buf = state
+                    .free_bufs
+                    .pop()
+                    .unwrap_or_else(|| Vec::with_capacity(1600));
+                buf.clear();
+                buf.extend_from_slice(&pkt_buf[payload_offset..len]);
+                let mut recycled = std::mem::take(&mut state.free_bufs);
+                state
+                    .queue
+                    .push_at(seq, buf, Instant::now(), &mut recycled);
+                state.free_bufs = recycled;
+                cvar.notify_one();
+            }
+            Ok(Err(_)) => continue,
+            Err(_) => {
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if cur_epoch != state.seen_flush_epoch {
+                    let mut recycled = std::mem::take(&mut state.free_bufs);
+                    state.queue.clear_into(&mut recycled);
+                    state.free_bufs = recycled;
+                    state.seen_flush_epoch = cur_epoch;
+                    cvar.notify_one();
+                } else if !state.queue.packets.is_empty() {
+                    // Poke DSP worker if prebuffer max-wait elapsed during tail packets
+                    cvar.notify_one();
+                }
+            }
+        }
+    }
+
+    {
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        cvar.notify_all();
+    }
+    if let Some(h) = worker_handle {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = h.join();
+        })
+        .await;
+    }
+}
+
+fn decrypt_and_decode_packet(
+    payload: &mut [u8],
+    session: &RaopSessionParams,
+    decoder: &mut Option<Box<dyn Decoder>>,
+    left_f64: &mut Vec<f64>,
+    right_f64: &mut Vec<f64>,
+) {
+    // AES-128-CBC decrypt full 16-byte blocks; trailing < 16 bytes stay plaintext per RAOP spec
+    if let (Some(key), Some(iv)) = (session.aes_key, session.aes_iv) {
+        let full_len = payload.len() & !15;
+        if full_len > 0 {
+            let mut decryptor = Aes128CbcDec::new(&key.into(), &iv.into());
+            for chunk in payload[..full_len].chunks_exact_mut(16) {
+                decryptor.decrypt_block_mut(chunk.into());
+            }
+        }
+    }
+
+    if let Some(dec) = decoder.as_mut() {
+        let packet = Packet::new_from_slice(0, 0, 0, payload);
+        if let Ok(decoded) = dec.decode(&packet) {
+            extract_stereo_f64(&decoded, left_f64, right_f64);
+        }
+    } else {
+        for frame in payload.chunks_exact(4) {
+            let l = i16::from_be_bytes([frame[0], frame[1]]) as f64 / 32768.0;
+            let r = i16::from_be_bytes([frame[2], frame[3]]) as f64 / 32768.0;
+            left_f64.push(l);
+            right_f64.push(r);
+        }
+    }
+}
+
+fn run_rtp_dsp_worker(
+    ctrl: AirPlayReceiverController,
+    session: RaopSessionParams,
+    stop: Arc<AtomicBool>,
+    session_stop: Arc<AtomicBool>,
+    my_gen: u64,
+    shared_jitter: Arc<(Mutex<SharedJitterState>, Condvar)>,
+) {
+    roo_dsp::set_macos_dsp_thread_qos();
+
     let mut decoder: Option<Box<dyn Decoder>> = if session.is_alac {
         if let Some(cookie) = session.alac_cookie.as_ref() {
             let mut params = CodecParameters::new();
@@ -1117,90 +1479,69 @@ async fn run_rtp_audio_loop(
     let mut active_out_rate = dsp.output_rate();
     let mut active_dsd_rate = dsp.dsd_rate();
 
-    let mut pkt_buf = vec![0u8; 4096];
-    let mut left_f64: Vec<f64> = Vec::with_capacity(512);
-    let mut right_f64: Vec<f64> = Vec::with_capacity(512);
+    let mut batch: Vec<Vec<u8>> = Vec::with_capacity(4);
+    let mut left_f64: Vec<f64> = Vec::with_capacity(2048);
+    let mut right_f64: Vec<f64> = Vec::with_capacity(2048);
+    let mut out_buf: Vec<u8> = Vec::with_capacity(65_536);
 
-    while !stop.load(Ordering::Relaxed)
-        && !session_stop.load(Ordering::Relaxed)
-        && ctrl.client_gen.load(Ordering::Relaxed) == my_gen
-    {
-        let recv = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            sock.recv_from(&mut pkt_buf),
-        )
-        .await;
-        let len = match recv {
-            Ok(Ok((len, _))) => len,
-            Ok(Err(_)) => continue,
-            Err(_) => {
-                // Keep DLNA renderers alive with silence frames when sender pauses (`FLUSH`)
-                let is_streaming = ctrl.status.read().map(|s| s.streaming).unwrap_or(false);
-                if is_streaming && ctrl.client_gen.load(Ordering::Relaxed) == my_gen {
-                    let desired_rate = ctrl.output_rate.load(Ordering::Relaxed).max(44100);
-                    let desired_dsd = ctrl.dsd_rate.load(Ordering::Relaxed);
-                    if desired_rate != active_out_rate || desired_dsd != active_dsd_rate {
-                        if let Ok(cfg) = ctrl.dsp_config.read() {
-                            dsp = RealtimeAirPlayDsp::new(&cfg);
-                            active_out_rate = dsp.output_rate();
-                            active_dsd_rate = dsp.dsd_rate();
-                        }
-                    }
-                    if active_dsd_rate > 0 {
-                        let _ = ctrl.pcm_tx.send(vec![0x69u8; 8192]);
+    let mut last_packet_at = Instant::now();
+    let mut last_keepalive_at = Instant::now();
+    let mut last_drift_update = Instant::now();
+    let mut drift_integral_ppm = 0.0f64;
+    let mut last_applied_ppm = 0.0f64;
+    let mut seen_flush_epoch = ctrl.flush_epoch.load(Ordering::Acquire);
+
+    let (lock, cvar) = &*shared_jitter;
+
+    loop {
+        if stop.load(Ordering::Relaxed)
+            || session_stop.load(Ordering::Relaxed)
+            || ctrl.client_gen.load(Ordering::Relaxed) != my_gen
+        {
+            break;
+        }
+
+        let cur_flush_epoch = ctrl.flush_epoch.load(Ordering::Acquire);
+        batch.clear();
+        {
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if cur_flush_epoch != seen_flush_epoch {
+                seen_flush_epoch = cur_flush_epoch;
+                if state.seen_flush_epoch != cur_flush_epoch {
+                    let mut recycled = std::mem::take(&mut state.free_bufs);
+                    state.queue.clear_into(&mut recycled);
+                    state.free_bufs = recycled;
+                    state.seen_flush_epoch = cur_flush_epoch;
+                }
+                dsp.reset();
+                drift_integral_ppm = 0.0;
+                last_applied_ppm = 0.0;
+            }
+
+            if !state.closed {
+                state
+                    .queue
+                    .pop_ready_batch_at(4, Instant::now(), &mut batch);
+                if batch.is_empty() {
+                    let wait_ms = if state.queue.gap_wait_since.is_some() {
+                        10
                     } else {
-                        let silence_bytes = ((active_out_rate as usize) / 10).max(441) * 6;
-                        let _ = ctrl.pcm_tx.send(vec![0u8; silence_bytes]);
+                        25
+                    };
+                    let (next_state, _) = cvar
+                        .wait_timeout(state, Duration::from_millis(wait_ms))
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = next_state;
+                    if state.closed {
+                        break;
                     }
+                    state
+                        .queue
+                        .pop_ready_batch_at(4, Instant::now(), &mut batch);
                 }
-                continue;
+            } else {
+                break;
             }
-        };
-        if len <= 12 {
-            continue;
-        }
-        let payload_type = pkt_buf[1] & 0x7F;
-        if payload_type != 0x60 && payload_type != 0x56 {
-            continue;
-        }
-        let payload_offset = if payload_type == 0x56 { 16 } else { 12 };
-        if len <= payload_offset {
-            continue;
-        }
-
-        let mut payload = pkt_buf[payload_offset..len].to_vec();
-
-        // AES-128-CBC decrypt full 16-byte blocks; trailing < 16 bytes stay plaintext per RAOP spec
-        if let (Some(key), Some(iv)) = (session.aes_key, session.aes_iv) {
-            let full_len = payload.len() & !15;
-            if full_len > 0 {
-                let mut decryptor = Aes128CbcDec::new(&key.into(), &iv.into());
-                for chunk in payload[..full_len].chunks_exact_mut(16) {
-                    decryptor.decrypt_block_mut(chunk.into());
-                }
-            }
-        }
-
-        left_f64.clear();
-        right_f64.clear();
-
-        if let Some(dec) = decoder.as_mut() {
-            let packet = Packet::new_from_slice(0, 0, 0, &payload);
-            if let Ok(decoded) = dec.decode(&packet) {
-                extract_stereo_f64(&decoded, &mut left_f64, &mut right_f64);
-            }
-        } else {
-            // Raw 16-bit big-endian stereo LPCM fallback
-            for frame in payload.chunks_exact(4) {
-                let l = i16::from_be_bytes([frame[0], frame[1]]) as f64 / 32768.0;
-                let r = i16::from_be_bytes([frame[2], frame[3]]) as f64 / 32768.0;
-                left_f64.push(l);
-                right_f64.push(r);
-            }
-        }
-
-        if left_f64.is_empty() {
-            continue;
         }
 
         // Rebuild upsampler/modulator live if user changes target rate or DSD mode in settings
@@ -1211,6 +1552,74 @@ async fn run_rtp_audio_loop(
                 dsp = RealtimeAirPlayDsp::new(&cfg);
                 active_out_rate = dsp.output_rate();
                 active_dsd_rate = dsp.dsd_rate();
+                drift_integral_ppm = 0.0;
+                last_applied_ppm = 0.0;
+            }
+        }
+
+        if batch.is_empty() {
+            // Keep external HTTP/DLNA renderers alive with silence frames when sender pauses (`FLUSH`)
+            if last_packet_at.elapsed() >= Duration::from_millis(240)
+                && last_keepalive_at.elapsed() >= Duration::from_millis(200)
+                && ctrl.pcm_tx.receiver_count() > 0
+            {
+                let is_streaming = ctrl.status.read().map(|s| s.streaming).unwrap_or(false);
+                if is_streaming && ctrl.client_gen.load(Ordering::Relaxed) == my_gen {
+                    last_keepalive_at = Instant::now();
+                    if active_dsd_rate > 0 {
+                        let _ = ctrl.pcm_tx.send(vec![0x69u8; 8192]);
+                    } else {
+                        let silence_bytes = ((active_out_rate as usize) / 10).max(441) * 6;
+                        let _ = ctrl.pcm_tx.send(vec![0u8; silence_bytes]);
+                    }
+                }
+            }
+            continue;
+        }
+
+        last_packet_at = Instant::now();
+        left_f64.clear();
+        right_f64.clear();
+        for pkt in batch.iter_mut() {
+            decrypt_and_decode_packet(pkt, &session, &mut decoder, &mut left_f64, &mut right_f64);
+        }
+
+        // Return consumed packet buffers to recycle pool
+        {
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            for mut pkt in batch.drain(..) {
+                pkt.clear();
+                if state.free_bufs.len() < 64 {
+                    state.free_bufs.push(pkt);
+                }
+            }
+        }
+
+        if left_f64.is_empty() {
+            continue;
+        }
+
+        // Closed-loop ASRC clock-drift compensation using direct WASAPI consumer buffer telemetry
+        if active_dsd_rate == 0 && last_drift_update.elapsed() >= Duration::from_millis(120) {
+            last_drift_update = Instant::now();
+            let next_ppm = if let Some(buf_ms) = ctrl.live_feed.consumer_buffer_ms() {
+                const TARGET_MS: f64 = 400.0;
+                let err_ms = buf_ms as f64 - TARGET_MS;
+                if err_ms.abs() <= 120.0 {
+                    drift_integral_ppm
+                } else {
+                    drift_integral_ppm =
+                        (drift_integral_ppm + err_ms * 0.08).clamp(-600.0, 600.0);
+                    let p_ppm = (err_ms * 0.6).clamp(-400.0, 400.0);
+                    (drift_integral_ppm + p_ppm).clamp(-800.0, 800.0)
+                }
+            } else {
+                drift_integral_ppm = 0.0;
+                0.0
+            };
+            if (next_ppm - last_applied_ppm).abs() >= 10.0 {
+                dsp.set_clock_drift_ppm(next_ppm);
+                last_applied_ppm = next_ppm;
             }
         }
 
@@ -1219,9 +1628,15 @@ async fn run_rtp_audio_loop(
         } else {
             ctrl.volume_linear.read().map(|v| *v).unwrap_or(1.0)
         };
-        let out_chunk = dsp.process_to_output(&left_f64, &right_f64, vol);
-        if !out_chunk.is_empty() {
-            let _ = ctrl.pcm_tx.send(out_chunk);
+        dsp.process_to_output_into(&left_f64, &right_f64, vol, &mut out_buf);
+        if !out_buf.is_empty() {
+            if active_dsd_rate == 0 {
+                let feed_gen = ctrl.live_feed.current_generation();
+                ctrl.live_feed.push_bytes(feed_gen, &out_buf);
+            }
+            if ctrl.pcm_tx.receiver_count() > 0 {
+                let _ = ctrl.pcm_tx.send(out_buf.clone());
+            }
         }
     }
 }
@@ -1384,5 +1799,39 @@ mod tests {
         );
         let parsed_single = parse_pkcs1_key_flexible(&single_line).expect("parse single-line PKCS#1 PEM");
         assert_eq!(parsed_single.to_pkcs1_der().unwrap().as_bytes(), der.as_bytes());
+    }
+
+    #[test]
+    fn test_rtp_jitter_buffer_reordering_wrap_gap_and_flush() {
+        let mut free = Vec::new();
+        let mut jb = RtpJitterBuffer::new(4);
+        let t0 = Instant::now();
+
+        // Out-of-order across u16::MAX -> 0 wrap boundary: 65534, 0, 1, 65535
+        jb.push_at(65534, vec![1], t0, &mut free);
+        jb.push_at(0, vec![3], t0, &mut free);
+        let mut out = Vec::new();
+        jb.pop_ready_batch_at(4, t0, &mut out);
+        assert!(out.is_empty(), "must hold until prebuffer count or deadline");
+
+        jb.push_at(1, vec![4], t0, &mut free);
+        jb.push_at(65535, vec![2], t0, &mut free);
+        jb.pop_ready_batch_at(4, t0, &mut out);
+        let seqs: Vec<u8> = out.into_iter().map(|v| v[0]).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4]);
+
+        // Gap wait and timeout skip on lost packet seq=2
+        jb.push_at(3, vec![30], t0, &mut free);
+        let mut out_gap = Vec::new();
+        jb.pop_ready_batch_at(4, t0 + Duration::from_millis(10), &mut out_gap);
+        assert!(out_gap.is_empty(), "should wait briefly for late seq=2");
+        jb.pop_ready_batch_at(4, t0 + Duration::from_millis(60), &mut out_gap);
+        assert_eq!(out_gap, vec![vec![30]]);
+
+        // Flush clears queued packets and resets prebuffering
+        jb.push_at(4, vec![40], t0, &mut free);
+        jb.clear_into(&mut free);
+        assert!(jb.packets.is_empty());
+        assert!(jb.prebuffering);
     }
 }

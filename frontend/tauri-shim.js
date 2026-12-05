@@ -314,6 +314,76 @@
       }
       return invoke('library_add_tracks', { tracks });
     },
+    updateLibraryTracksPartial: (patches) =>
+      invoke('library_update_tracks_partial', { patches: Array.isArray(patches) ? patches : [] }),
+    getLibraryCatalog: async () => {
+      const res = await invoke('library_get_catalog');
+      if (res && Array.isArray(res.tracks)) {
+        res.tracks.forEach(normalizeShimTrack);
+      }
+      return res;
+    },
+    queryLibraryAlbumsNative: (genreFilter = null, activeFilter = 'all', sortBy = 'added') =>
+      invoke('library_query_albums', { genreFilter, activeFilter, sortBy }),
+    queryLibraryTracksNative: (sortBy = 'default') =>
+      invoke('library_query_tracks', { sortBy }),
+    searchLibraryAlbumsNative: (query = '') =>
+      invoke('library_search_albums', { query: String(query || '') }),
+    recommendSimilarAlbumsNative: (albumId = '', title = null, artist = null, limit = 8) =>
+      invoke('library_recommend_similar_albums', { albumId: String(albumId || ''), title, artist, limit }),
+    getUnderExploredPoolsNative: (signals) =>
+      invoke('library_get_under_explored_pools', { signals }),
+    generateDailyMixesNative: (signals) =>
+      invoke('library_generate_daily_mixes', { signals }),
+    generateRoopMixesNative: (signals) =>
+      invoke('library_generate_roop_mixes', { signals }),
+    generateDailyRecommendationsNative: (signals, limit = 5) =>
+      invoke('library_generate_daily_recommendations', { signals, limit }),
+    discoverArtistsNative: (signals, limit = 10) =>
+      invoke('library_discover_artists', { signals, limit }),
+    computeListeningAnalyticsNative: (ledger) =>
+      invoke('library_compute_listening_analytics', { ledger }),
+    recordListeningDeltasNative: (deltas) =>
+      invoke('library_record_listening_deltas', { deltas: Array.isArray(deltas) ? deltas : [] }),
+    getListeningLedgerNative: () =>
+      invoke('library_get_listening_ledger'),
+    computeAnalyticsFromDbNative: (todayYmd = null) =>
+      invoke('library_compute_analytics_from_db', { todayYmd }),
+    recordPlayCountNative: (trackKey, albumKey, tsSecs = null) =>
+      invoke('library_record_play_count', { trackKey: String(trackKey || ''), albumKey: String(albumKey || ''), tsSecs }),
+    getPlayStatsNative: () =>
+      invoke('library_get_play_stats'),
+    setPersonalAlbumRatingNative: (albumKey, rating, tsMs = null) =>
+      invoke('library_set_personal_album_rating', { albumKey: String(albumKey || ''), rating: Number(rating) || 0, tsMs }),
+    setExternalAlbumRatingNative: (albumKey, found, rating, votes = 0, source = '', tsMs = null) =>
+      invoke('library_set_external_album_rating', {
+        albumKey: String(albumKey || ''),
+        found: !!found,
+        rating: Number(rating) || 0,
+        votes: Number(votes) || 0,
+        source: String(source || ''),
+        tsMs,
+      }),
+    getAlbumRatingsNative: () =>
+      invoke('library_get_album_ratings'),
+    purgeExternalRatingMissesNative: () =>
+      invoke('library_purge_external_rating_misses'),
+    kvCacheGetNative: (namespace, entryKey) =>
+      invoke('library_kv_cache_get', { namespace: String(namespace || ''), entryKey: String(entryKey || '') }),
+    kvCacheGetAllNative: (namespace) =>
+      invoke('library_kv_cache_get_all', { namespace: String(namespace || '') }),
+    kvCacheSetNative: (namespace, entryKey, valueJson, updatedAt = null) =>
+      invoke('library_kv_cache_set', { namespace: String(namespace || ''), entryKey: String(entryKey || ''), valueJson: String(valueJson ?? ''), updatedAt }),
+    kvCacheSetBatchNative: (namespace, entries) =>
+      invoke('library_kv_cache_set_batch', { namespace: String(namespace || ''), entries: Array.isArray(entries) ? entries : [] }),
+    migrateLegacyFrontendStateNative: (payload) =>
+      invoke('library_migrate_legacy_frontend_state', { payload: payload || {} }),
+    loadAppCachesNative: (keys = null) =>
+      invoke('library_load_app_caches', { keys: Array.isArray(keys) ? keys : null }),
+    setAppCacheNative: (key, payload) =>
+      invoke('library_set_app_cache', { key: String(key || ''), payload: String(payload ?? '') }),
+    setAppCachesBatchNative: (entries) =>
+      invoke('library_set_app_caches_batch', { entries: Array.isArray(entries) ? entries : [] }),
     removeTidalAlbumFromDb: (tidalAlbumId) =>
       invoke('library_remove_tidal_album', { tidalAlbumId: String(tidalAlbumId || '') }),
     exportLibrary: (defaultFilename, extraData) => invoke('library_export', { defaultFilename, extraData }),
@@ -339,15 +409,20 @@
     fetchAlbumBioNative: (req) => invoke('metadata_fetch_album_bio', { req }),
     fetchArtistPortraitNative: (artistName) => invoke('metadata_fetch_artist_portrait', { artistName }),
     fetchArtistBioNative: (artistName, nameVariants) => invoke('metadata_fetch_artist_bio', { artistName, nameVariants }),
-    fetchAlbumCreditsNative: (title, artist) => invoke('metadata_fetch_album_credits', { title, artist }),
+    fetchAlbumCreditsNative: (title, artist, trackTitles = null) => invoke('metadata_fetch_album_credits', { title, artist, trackTitles }),
     fetchWikiAlbumCreditsNative: (title, artist) => invoke('metadata_fetch_wiki_album_credits', { title, artist }),
-    fetchAlbumRatingNative: (albumTitle, artistName) => invoke('metadata_fetch_album_rating', { albumTitle, artistName }),
+    fetchCompilationTrackCreditsNative: (req) => invoke('metadata_fetch_compilation_track_credits', { req }),
+    fetchAlbumRatingNative: (albumTitle, artistName, preferDiscogs = false, background = false) =>
+      invoke('metadata_fetch_album_rating', { albumTitle, artistName, preferDiscogs: !!preferDiscogs, background: !!background }),
     fetchOnlineGenreNative: (albumTitle, artistName) => invoke('metadata_fetch_online_genre', { albumTitle, artistName }),
     findArtistByAlbumNative: (albumTitle) => invoke('metadata_find_artist_by_album', { albumTitle }),
     parseM3uNative: (text) => invoke('library_parse_m3u', { text }),
+    resolveM3uNative: (text) => invoke('library_resolve_m3u', { text }),
     matchSongsNative: (queries) => invoke('library_match_songs', { queries }),
     getAlbumCreditsNative: (albumKey, trackIds = []) =>
       invoke('library_get_album_credits', { albumKey, trackIds }),
+    getBatchAlbumCreditFlagsNative: (queries = []) =>
+      invoke('library_get_batch_album_credit_flags', { queries: Array.isArray(queries) ? queries : [] }),
     saveCreditsNative: (credits, statuses = []) =>
       invoke('library_save_credits', { credits, statuses }),
     compareAlbumCreditsNative: (albumKey, trackIds = [], inlineCredits = null, roleFilter = null, limit = 24) =>
@@ -362,7 +437,38 @@
     cancelCreditsBackfillNative: () => invoke('library_credits_cancel_scan'),
     backfillLocalCreditsNative: (maxTracks = 400, includeUnc = false, specificTrackIds = null, scanGen = null) =>
       invoke('library_backfill_local_credits', { maxTracks, includeUnc, specificTrackIds, scanGen }),
+    enrichAlbumCreditsNative: (req) =>
+      invoke('library_enrich_album_credits', { req }),
+    fetchAndSaveTidalCreditsNative: (opts) =>
+      invoke('library_fetch_and_save_tidal_credits', {
+        tidalAlbumId: String(opts?.tidalAlbumId || ''),
+        albumKey: opts?.albumKey ?? null,
+        title: opts?.title ?? null,
+        artist: opts?.artist ?? null,
+        year: opts?.year ?? null,
+        coverPath: opts?.coverPath ?? null,
+        skipAlbumLevel: !!opts?.skipAlbumLevel,
+      }),
+    startCreditsBackfillNative: (silent = false) =>
+      invoke('library_start_credits_backfill', { silent: !!silent }),
+    stopCreditsBackfillNative: () =>
+      invoke('library_stop_credits_backfill'),
+    startGenreBackfillNative: () =>
+      invoke('library_start_genre_backfill'),
+    stopGenreBackfillNative: () =>
+      invoke('library_stop_genre_backfill'),
+    startArtistResolveBackfillNative: () =>
+      invoke('library_start_artist_resolve_backfill'),
+    startRatingsBackfillNative: () =>
+      invoke('library_start_ratings_backfill'),
+    stopRatingsBackfillNative: () =>
+      invoke('library_stop_ratings_backfill'),
     onCreditsUpdated: (callback) => listen('library:creditsUpdated', callback),
+    onCreditsScanProgress: (callback) => listen('library:creditsScanProgress', callback),
+    onAlbumEnrichStage: (callback) => listen('library:albumEnrichStage', callback),
+    onGenresUpdated: (callback) => listen('library:genresUpdated', callback),
+    onArtistsResolved: (callback) => listen('library:artistsResolved', callback),
+    onRatingsUpdated: (callback) => listen('library:ratingsUpdated', callback),
     setReplayGainAutoScanNative: (enabled, startIfEnabled = true) =>
       invoke('library_replaygain_set_scan_enabled', { enabled, startIfEnabled }),
     setReplayGainPlaybackPausedNative: (paused) =>
@@ -408,6 +514,16 @@
     tidalSaveAuth: (data) => invoke('tidal_save_auth', { data }),
     tidalLogout: () => invoke('tidal_logout'),
     tidalApi: (options) => invoke('tidal_api', { options }),
+    tidalGetAllFavoriteAlbumsNormalized: (maxCount = 500) =>
+      invoke('tidal_get_all_favorite_albums_normalized', { maxCount }),
+    tidalGetAllFavoriteTracksNormalized: (maxCount = 1000) =>
+      invoke('tidal_get_all_favorite_tracks_normalized', { maxCount }),
+    tidalGetAlbumNormalized: (albumId, preloadedAlbum = null, priority = false) =>
+      invoke('tidal_get_album_normalized', { albumId: String(albumId || ''), preloadedAlbum, priority: !!priority }),
+    tidalSearchNormalized: (query, limit = 20, types = null) =>
+      invoke('tidal_search_normalized', { query: String(query || ''), limit, types }),
+    onTidalFavAlbumsProgress: (callback) => listen('tidal:favAlbumsProgress', callback),
+    onTidalFavTracksProgress: (callback) => listen('tidal:favTracksProgress', callback),
     tidalGetStreamUrl: (trackId, playbackInfo) => invoke('tidal_get_stream_url', { trackId, playbackInfo }),
     tidalCacheTrack: (trackId, streamUrlOrInfo, optionalInfo) => invoke('tidal_cache_track', { trackId, streamUrlOrInfo, optionalInfo }),
     onTidalQueryState: (callback) => listen('tidal:queryState', callback),

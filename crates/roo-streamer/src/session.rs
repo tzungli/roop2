@@ -1,10 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::collections::HashMap;
-use std::sync::RwLock;
-use std::sync::LazyLock;
+use std::sync::{Arc, Condvar, LazyLock, Mutex, Once, RwLock};
+use roo_dsp::live_bridge::{register_live_reader_factory, LiveByteReader};
 use roo_dsp::{
     build_dsf_header, ConvolutionEngine, DsdModulator, DitherType,
     PeqBand, PeqChain, REGISTRY, ir_response_peak, resample_ir_to_rate,
@@ -13,6 +12,111 @@ use roo_decoder::{
     build_native_dsf_dop64_wav, pack_dsd_pair_to_dop_frames, read_pcm_samples, read_wav_pcm,
 };
 use anyhow::{bail, Result};
+
+const PROGRESSIVE_RAM_WINDOW_BYTES: usize = 24 * 1024 * 1024;
+const PROGRESSIVE_RAM_KEEP_BEHIND_BYTES: u64 = 2 * 1024 * 1024;
+const PROGRESSIVE_WRITER_AHEAD_CAP_BYTES: u64 = 18 * 1024 * 1024;
+
+/// Bounded sliding RAM window for `ProgressiveSession` so sequential HTTP/WASAPI playback
+/// reads directly from memory (zero disk read stalls) while capping RAM at 24 MB.
+pub struct ProgressiveRamWindow {
+    header: Vec<u8>,
+    window_start: u64,
+    data: VecDeque<u8>,
+    max_bytes: usize,
+    reader_pos: u64,
+}
+
+impl ProgressiveRamWindow {
+    pub fn new(header: Vec<u8>, max_bytes: usize) -> Self {
+        let hdr_len = header.len() as u64;
+        Self {
+            header,
+            window_start: hdr_len,
+            data: VecDeque::with_capacity(max_bytes.min(4 * 1024 * 1024)),
+            max_bytes: max_bytes.max(512),
+            reader_pos: hdr_len,
+        }
+    }
+
+    pub fn window_range(&self) -> (u64, u64) {
+        (self.window_start, self.window_start + self.data.len() as u64)
+    }
+
+    pub fn push_sequential(&mut self, offset: u64, bytes: &[u8], reader_pos: u64) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.reader_pos = self.reader_pos.max(reader_pos);
+        let keep_from = self.reader_pos.saturating_sub(PROGRESSIVE_RAM_KEEP_BEHIND_BYTES);
+        if keep_from > self.window_start && !self.data.is_empty() {
+            let evict = ((keep_from - self.window_start) as usize).min(self.data.len());
+            self.data.drain(..evict);
+            self.window_start += evict as u64;
+        }
+
+        let window_end = self.window_start + self.data.len() as u64;
+        if offset != window_end {
+            return;
+        }
+        let room = self.max_bytes.saturating_sub(self.data.len());
+        if room == 0 {
+            return;
+        }
+        let take = bytes.len().min(room);
+        self.data.extend(&bytes[..take]);
+    }
+
+    fn available_at(&self, pos: u64) -> usize {
+        let hdr_len = self.header.len() as u64;
+        if pos < hdr_len {
+            return self.header.len() - pos as usize;
+        }
+        if pos < self.window_start {
+            return 0;
+        }
+        let rel = (pos - self.window_start) as usize;
+        self.data.len().saturating_sub(rel)
+    }
+
+    pub fn read_into(&mut self, pos: u64, dst: &mut [u8]) -> Option<usize> {
+        let avail = self.available_at(pos).min(dst.len());
+        if avail == 0 {
+            return None;
+        }
+        let hdr_len = self.header.len() as u64;
+        if pos < hdr_len {
+            let rel = pos as usize;
+            dst[..avail].copy_from_slice(&self.header[rel..rel + avail]);
+        } else {
+            let rel = (pos - self.window_start) as usize;
+            let (s1, s2) = self.data.as_slices();
+            if rel < s1.len() {
+                let first = avail.min(s1.len() - rel);
+                dst[..first].copy_from_slice(&s1[rel..rel + first]);
+                if avail > first {
+                    let second = avail - first;
+                    dst[first..avail].copy_from_slice(&s2[..second]);
+                }
+            } else {
+                let s2_off = rel - s1.len();
+                dst[..avail].copy_from_slice(&s2[s2_off..s2_off + avail]);
+            }
+        }
+        self.reader_pos = self.reader_pos.max(pos + avail as u64);
+        Some(avail)
+    }
+
+    pub fn read_vec(&mut self, pos: u64, max_len: usize) -> Option<Vec<u8>> {
+        let avail = self.available_at(pos).min(max_len);
+        if avail == 0 {
+            return None;
+        }
+        let mut out = vec![0u8; avail];
+        self.read_into(pos, &mut out);
+        Some(out)
+    }
+}
 
 pub struct ProgressiveSession {
     pub token: String,
@@ -23,20 +127,186 @@ pub struct ProgressiveSession {
     pub is_completed: Arc<AtomicBool>,
     pub is_cancelled: Arc<AtomicBool>,
     pub notify: Arc<tokio::sync::Notify>,
+    pub std_notify: Arc<(Mutex<()>, Condvar)>,
+    pub ram_window: Arc<Mutex<ProgressiveRamWindow>>,
+    pub reader_pos: Arc<AtomicU64>,
+    pub reader_active: Arc<AtomicBool>,
     pub is_temp_file: bool,
+}
+
+impl ProgressiveSession {
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        token: &str,
+        temp_file_path: PathBuf,
+        mime_type: &'static str,
+        total_bytes: u64,
+        bytes_written: Arc<AtomicU64>,
+        is_completed: Arc<AtomicBool>,
+        is_cancelled: Arc<AtomicBool>,
+        notify: Arc<tokio::sync::Notify>,
+        header: Vec<u8>,
+        initial_offset: u64,
+        initial_payload: &[u8],
+        is_temp_file: bool,
+    ) -> Arc<Self> {
+        let hdr_len = header.len() as u64;
+        let mut win = ProgressiveRamWindow::new(header, PROGRESSIVE_RAM_WINDOW_BYTES);
+        if !initial_payload.is_empty() {
+            win.push_sequential(initial_offset, initial_payload, hdr_len);
+        }
+        Arc::new(Self {
+            token: token.to_string(),
+            temp_file_path,
+            mime_type,
+            total_bytes,
+            bytes_written,
+            is_completed,
+            is_cancelled,
+            notify,
+            std_notify: Arc::new((Mutex::new(()), Condvar::new())),
+            ram_window: Arc::new(Mutex::new(win)),
+            reader_pos: Arc::new(AtomicU64::new(hdr_len)),
+            reader_active: Arc::new(AtomicBool::new(false)),
+            is_temp_file,
+        })
+    }
+
+    pub fn notify_all_waiters(&self) {
+        self.notify.notify_waiters();
+        self.std_notify.1.notify_all();
+    }
+
+    pub fn record_external_read(&self, end_pos: u64) {
+        self.reader_active.store(true, Ordering::Relaxed);
+        self.reader_pos.fetch_max(end_pos, Ordering::Relaxed);
+    }
+
+    pub fn try_read_ram_into(&self, pos: u64, dst: &mut [u8]) -> Option<usize> {
+        self.reader_active.store(true, Ordering::Relaxed);
+        let mut guard = self.ram_window.lock().ok()?;
+        let n = guard.read_into(pos, dst)?;
+        self.reader_pos.fetch_max(guard.reader_pos, Ordering::Relaxed);
+        Some(n)
+    }
+
+    pub fn try_read_ram_vec(&self, pos: u64, max_len: usize) -> Option<Vec<u8>> {
+        self.reader_active.store(true, Ordering::Relaxed);
+        let mut guard = self.ram_window.lock().ok()?;
+        let v = guard.read_vec(pos, max_len)?;
+        self.reader_pos.fetch_max(guard.reader_pos, Ordering::Relaxed);
+        Some(v)
+    }
 }
 
 impl Drop for ProgressiveSession {
     fn drop(&mut self) {
         self.is_cancelled.store(true, Ordering::Relaxed);
+        self.std_notify.1.notify_all();
         if self.is_temp_file {
             let _ = std::fs::remove_file(&self.temp_file_path);
         }
     }
 }
 
+struct ProgressiveSessionReader {
+    session: Arc<ProgressiveSession>,
+    disk_file: Option<std::fs::File>,
+}
+
+impl LiveByteReader for ProgressiveSessionReader {
+    fn read_at(&mut self, offset: u64, dst: &mut [u8], stop: &AtomicBool) -> std::io::Result<usize> {
+        if dst.is_empty()
+            || offset >= self.session.total_bytes
+            || stop.load(Ordering::Relaxed)
+            || self.session.is_cancelled.load(Ordering::Acquire)
+        {
+            return Ok(0);
+        }
+        self.session.reader_active.store(true, Ordering::Relaxed);
+
+        let max_want = dst.len().min((self.session.total_bytes - offset) as usize);
+        loop {
+            if stop.load(Ordering::Relaxed) || self.session.is_cancelled.load(Ordering::Acquire) {
+                return Ok(0);
+            }
+            let written = self.session.bytes_written.load(Ordering::Acquire);
+            if offset < written {
+                break;
+            }
+            if self.session.is_completed.load(Ordering::Acquire) {
+                if offset >= written {
+                    return Ok(0);
+                }
+                break;
+            }
+            let (lock, cvar) = &*self.session.std_notify;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.session.bytes_written.load(Ordering::Acquire) > offset
+                || self.session.is_completed.load(Ordering::Acquire)
+                || self.session.is_cancelled.load(Ordering::Acquire)
+                || stop.load(Ordering::Relaxed)
+            {
+                break;
+            }
+            let _ = cvar.wait_timeout(guard, std::time::Duration::from_millis(50));
+        }
+
+        let written = self.session.bytes_written.load(Ordering::Acquire);
+        let avail = written.saturating_sub(offset).min(max_want as u64) as usize;
+        if avail == 0 {
+            return Ok(0);
+        }
+
+        if let Some(n) = self.session.try_read_ram_into(offset, &mut dst[..avail]) {
+            return Ok(n);
+        }
+
+        use std::io::{Read, Seek, SeekFrom};
+        if self.disk_file.is_none() {
+            self.disk_file = Some(std::fs::File::open(&self.session.temp_file_path)?);
+        }
+        let file = self.disk_file.as_mut().unwrap();
+        file.seek(SeekFrom::Start(offset))?;
+        let n = file.read(&mut dst[..avail])?;
+        self.session.record_external_read(offset + n as u64);
+        Ok(n)
+    }
+}
+
 static PROGRESSIVE_SESSIONS: LazyLock<RwLock<HashMap<String, Arc<ProgressiveSession>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+
+static REGISTER_STREAM_BRIDGE: Once = Once::new();
+
+fn ensure_stream_bridge_registered() {
+    REGISTER_STREAM_BRIDGE.call_once(|| {
+        register_live_reader_factory(
+            "/stream/",
+            Arc::new(|path_and_query| {
+                let path = path_and_query.split('?').next()?;
+                let rest = path.strip_prefix("/stream/")?;
+                let token = rest.split('/').next().filter(|t| !t.is_empty())?;
+                let session = get_progressive_session(token)?;
+                if session.mime_type != "audio/wav" {
+                    return None;
+                }
+                Some(Box::new(ProgressiveSessionReader {
+                    session,
+                    disk_file: None,
+                }))
+            }),
+        );
+    });
+}
+
+fn insert_progressive_session(token: &str, session: Arc<ProgressiveSession>) {
+    ensure_stream_bridge_registered();
+    PROGRESSIVE_SESSIONS
+        .write()
+        .unwrap()
+        .insert(token.to_string(), session);
+}
 
 pub fn get_progressive_session(token: &str) -> Option<Arc<ProgressiveSession>> {
     PROGRESSIVE_SESSIONS.read().unwrap().get(token).cloned()
@@ -46,7 +316,7 @@ pub fn cancel_all_progressive_streams() {
     let mut write = PROGRESSIVE_SESSIONS.write().unwrap();
     for session in write.values() {
         session.is_cancelled.store(true, Ordering::Relaxed);
-        session.notify.notify_waiters();
+        session.notify_all_waiters();
     }
     write.clear();
 }
@@ -55,7 +325,7 @@ pub fn cancel_progressive_stream(token: &str) {
     let mut write = PROGRESSIVE_SESSIONS.write().unwrap();
     if let Some(session) = write.remove(token) {
         session.is_cancelled.store(true, Ordering::Relaxed);
-        session.notify.notify_waiters();
+        session.notify_all_waiters();
     }
 }
 
@@ -67,19 +337,54 @@ pub fn register_direct_file_stream(
     cancel_progressive_stream(token);
     let meta = std::fs::metadata(file_path)?;
     let total_bytes = meta.len();
-    let session = Arc::new(ProgressiveSession {
-        token: token.to_string(),
-        temp_file_path: file_path.to_path_buf(),
+    let session = ProgressiveSession::build(
+        token,
+        file_path.to_path_buf(),
         mime_type,
         total_bytes,
-        bytes_written: Arc::new(AtomicU64::new(total_bytes)),
-        is_completed: Arc::new(AtomicBool::new(true)),
-        is_cancelled: Arc::new(AtomicBool::new(false)),
-        notify: Arc::new(tokio::sync::Notify::new()),
-        is_temp_file: false,
-    });
-    PROGRESSIVE_SESSIONS.write().unwrap().insert(token.to_string(), session.clone());
+        Arc::new(AtomicU64::new(total_bytes)),
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(tokio::sync::Notify::new()),
+        Vec::new(),
+        0,
+        &[],
+        false,
+    );
+    insert_progressive_session(token, session.clone());
     Ok(session)
+}
+
+fn publish_progressive_chunk(session: &ProgressiveSession, offset: u64, bytes: &[u8]) {
+    if let Ok(mut win) = session.ram_window.lock() {
+        let rpos = session.reader_pos.load(Ordering::Relaxed);
+        win.push_sequential(offset, bytes, rpos);
+    }
+    session
+        .bytes_written
+        .store(offset + bytes.len() as u64, Ordering::Release);
+    session.notify_all_waiters();
+}
+
+fn pace_background_writer(
+    session: &ProgressiveSession,
+    written_bytes: u64,
+    ahead_secs: f64,
+    limit_secs: f64,
+    sleep_ticks: usize,
+) -> bool {
+    let ahead_bytes_exceeded = session.reader_active.load(Ordering::Relaxed)
+        && written_bytes.saturating_sub(session.reader_pos.load(Ordering::Relaxed))
+            > PROGRESSIVE_WRITER_AHEAD_CAP_BYTES;
+    if ahead_secs > limit_secs || ahead_bytes_exceeded {
+        for _ in 0..sleep_ticks {
+            if session.is_cancelled.load(Ordering::Relaxed) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    false
 }
 
 /// Stage-1 Polyphase FIR upsampler for Two-Stage DSD architecture (src_rate -> 352.8 kHz).
@@ -339,18 +644,23 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
             ));
             std::fs::write(&temp_file_path, &dop_wav)?;
-            let session = Arc::new(ProgressiveSession {
-                token: token.to_string(),
+            let dop_hdr = dop_wav[..44.min(dop_wav.len())].to_vec();
+            let dop_body = if dop_wav.len() > 44 { &dop_wav[44..] } else { &[] };
+            let session = ProgressiveSession::build(
+                token,
                 temp_file_path,
-                mime_type: "audio/wav",
+                "audio/wav",
                 total_bytes,
-                bytes_written: Arc::new(AtomicU64::new(total_bytes)),
-                is_completed: Arc::new(AtomicBool::new(true)),
-                is_cancelled: Arc::new(AtomicBool::new(false)),
-                notify: Arc::new(tokio::sync::Notify::new()),
-                is_temp_file: true,
-            });
-            PROGRESSIVE_SESSIONS.write().unwrap().insert(token.to_string(), session.clone());
+                Arc::new(AtomicU64::new(total_bytes)),
+                Arc::new(AtomicBool::new(true)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(tokio::sync::Notify::new()),
+                dop_hdr,
+                44,
+                dop_body,
+                true,
+            );
+            insert_progressive_session(token, session.clone());
             return Ok(session);
         }
     }
@@ -482,6 +792,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let initial_blocks = num_blocks.min(target_initial_blocks.max(32));
         let mut initial_data = vec![0u8; initial_blocks * 8192];
         let mut initial_dop_frames = 0usize;
+        let mut initial_payload_ram = Vec::new();
         let initial_bytes_written: u64 = if initial_blocks > 0 {
             run_dsd_batch(&mut modulator, &left, &right, stage1_gf.as_deref(), 0, initial_blocks, &mut initial_data);
             use std::io::{Seek, SeekFrom, Write};
@@ -497,11 +808,12 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     &mut dop_buf,
                 );
                 file.write_all(&dop_buf)?;
-                file.flush()?;
-                header_len + (initial_dop_frames as u64) * 6
+                let written = header_len + (initial_dop_frames as u64) * 6;
+                initial_payload_ram = dop_buf;
+                written
             } else {
                 file.write_all(&initial_data)?;
-                file.flush()?;
+                initial_payload_ram = initial_data;
                 header_len + (initial_blocks * 8192) as u64
             }
         } else {
@@ -513,26 +825,26 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let is_cancelled = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(tokio::sync::Notify::new());
 
-        let session = Arc::new(ProgressiveSession {
-            token: token.to_string(),
-            temp_file_path: temp_file_path.clone(),
+        let session = ProgressiveSession::build(
+            token,
+            temp_file_path.clone(),
             mime_type,
-            total_bytes: total_file_bytes,
-            bytes_written: bytes_written.clone(),
-            is_completed: is_completed.clone(),
-            is_cancelled: is_cancelled.clone(),
-            notify: notify.clone(),
-            is_temp_file: true,
-        });
+            total_file_bytes,
+            bytes_written,
+            is_completed,
+            is_cancelled,
+            notify,
+            header,
+            header_len,
+            &initial_payload_ram,
+            true,
+        );
 
-        PROGRESSIVE_SESSIONS.write().unwrap().insert(token.to_string(), session.clone());
+        insert_progressive_session(token, session.clone());
 
         if initial_blocks < num_blocks {
+            let bg_session = session.clone();
             let bg_file_path = temp_file_path.clone();
-            let bg_bytes_written = bytes_written;
-            let bg_is_completed = is_completed;
-            let bg_is_cancelled = is_cancelled;
-            let bg_notify = notify;
             let bg_left = left.clone();
             let bg_right = right.clone();
             let bg_stage1_gf = stage1_gf.clone();
@@ -561,7 +873,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 let bg_start = std::time::Instant::now();
 
                 while curr_block < num_blocks {
-                    if bg_is_cancelled.load(Ordering::Relaxed) {
+                    if bg_session.is_cancelled.load(Ordering::Relaxed) {
                         return;
                     }
                     let blocks_to_run = (num_blocks - curr_block).min(batch_blocks);
@@ -579,8 +891,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     } else {
                         bg_modulator.run_blocks(&bg_left, &bg_right, bg_left.len(), curr_block * samples_per_block, blocks_to_run, inv_ratio, slice);
                     }
-                    curr_block += blocks_to_run;
-                    if use_dop {
+                    let written_total = if use_dop {
+                        let chunk_offset = header_len + (frames_written as u64) * 6;
                         dop_buf.clear();
                         let remaining = total_dop_frames.saturating_sub(frames_written);
                         let added = pack_dsd_blocks_to_dop_pcm(
@@ -593,34 +905,33 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         if !dop_buf.is_empty() && file.write_all(&dop_buf).is_err() {
                             return;
                         }
-                        let _ = file.flush();
                         frames_written += added;
-                        bg_bytes_written.store(header_len + (frames_written as u64) * 6, Ordering::Release);
+                        curr_block += blocks_to_run;
+                        publish_progressive_chunk(&bg_session, chunk_offset, &dop_buf);
+                        header_len + (frames_written as u64) * 6
                     } else {
+                        let chunk_offset = header_len + (curr_block * 8192) as u64;
                         if file.write_all(slice).is_err() {
                             return;
                         }
-                        let _ = file.flush();
-                        bg_bytes_written.store(header_len + (curr_block * 8192) as u64, Ordering::Release);
-                    }
-                    bg_notify.notify_waiters();
+                        curr_block += blocks_to_run;
+                        publish_progressive_chunk(&bg_session, chunk_offset, slice);
+                        header_len + (curr_block * 8192) as u64
+                    };
 
-                    // Gentle CPU pacing once we have a >20s safety cushion ahead of playback time.
-                    // Keeps steady-state CPU usage ultra-low (DSD64 <1%, DSD128 ~1-2%, DSD256 ~2-3%, DSD512 ~4-6%).
+                    // Keep steady-state CPU low and memory window synced with active reader
                     let written_secs = (curr_block * samples_per_block) as f64 / dsd_rate as f64;
                     let ahead_secs = written_secs - bg_start.elapsed().as_secs_f64();
-                    if ahead_secs > 20.0 && curr_block < num_blocks {
-                        let sleep_ticks = if dsd_multiplier >= 512 { 8 } else { 11 };
-                        for _ in 0..sleep_ticks {
-                            if bg_is_cancelled.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(20));
-                        }
+                    let sleep_ticks = if dsd_multiplier >= 512 { 8 } else { 11 };
+                    if curr_block < num_blocks
+                        && pace_background_writer(&bg_session, written_total, ahead_secs, 20.0, sleep_ticks)
+                    {
+                        return;
                     }
                 }
-                bg_is_completed.store(true, Ordering::Release);
-                bg_notify.notify_waiters();
+                let _ = file.flush();
+                bg_session.is_completed.store(true, Ordering::Release);
+                bg_session.notify_all_waiters();
             });
         }
 
@@ -684,7 +995,6 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&temp_file_path)?;
             file.seek(SeekFrom::Start(44))?;
             file.write_all(&initial_bytes)?;
-            file.flush()?;
         }
 
         let bytes_written = Arc::new(AtomicU64::new(44 + initial_bytes.len() as u64));
@@ -692,26 +1002,26 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let is_cancelled = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(tokio::sync::Notify::new());
 
-        let session = Arc::new(ProgressiveSession {
-            token: token.to_string(),
-            temp_file_path: temp_file_path.clone(),
-            mime_type: "audio/wav",
-            total_bytes: total_file_bytes,
-            bytes_written: bytes_written.clone(),
-            is_completed: is_completed.clone(),
-            is_cancelled: is_cancelled.clone(),
-            notify: notify.clone(),
-            is_temp_file: true,
-        });
+        let session = ProgressiveSession::build(
+            token,
+            temp_file_path.clone(),
+            "audio/wav",
+            total_file_bytes,
+            bytes_written,
+            is_completed,
+            is_cancelled,
+            notify,
+            header,
+            44,
+            &initial_bytes,
+            true,
+        );
 
-        PROGRESSIVE_SESSIONS.write().unwrap().insert(token.to_string(), session.clone());
+        insert_progressive_session(token, session.clone());
 
         if initial_frames < out_frames {
+            let bg_session = session.clone();
             let bg_file_path = temp_file_path.clone();
-            let bg_bytes_written = bytes_written;
-            let bg_is_completed = is_completed;
-            let bg_is_cancelled = is_cancelled;
-            let bg_notify = notify;
             let bg_left = left.clone();
             let bg_right = right.clone();
             let bg_gf = gf.clone();
@@ -727,41 +1037,39 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     return;
                 }
 
-                // Scale batch size with target sample rate (~0.5s per batch) to reduce write/flush syscalls by >90%
+                // Scale batch size with target sample rate (~0.5s per batch) to reduce write syscalls
                 let batch_frames = ((target_rate as usize) / 2).max(32768);
                 let mut curr_frame = initial_frames;
                 let mut batch_buf = vec![0u8; batch_frames * 6];
                 let bg_start = std::time::Instant::now();
 
                 while curr_frame < out_frames {
-                    if bg_is_cancelled.load(Ordering::Relaxed) {
+                    if bg_session.is_cancelled.load(Ordering::Relaxed) {
                         return;
                     }
                     let frames_to_run = (out_frames - curr_frame).min(batch_frames);
                     let slice = &mut batch_buf[..frames_to_run * 6];
                     render_pcm_range_helper(&bg_left, &bg_right, bg_gf.as_ref().as_ref(), target_rate, src_rate, ratio, curr_frame, curr_frame + frames_to_run, dither_type, &mut ditherer, slice);
+                    let chunk_offset = 44 + (curr_frame * 6) as u64;
                     if file.write_all(slice).is_err() {
                         return;
                     }
-                    let _ = file.flush();
                     curr_frame += frames_to_run;
-                    bg_bytes_written.store(44 + (curr_frame * 6) as u64, Ordering::Release);
-                    bg_notify.notify_waiters();
+                    let written_total = 44 + (curr_frame * 6) as u64;
+                    publish_progressive_chunk(&bg_session, chunk_offset, slice);
 
-                    // Gentle CPU pacing once we have >25s buffered ahead of real-time playback
+                    // Gentle CPU pacing once we have >25s buffered ahead or RAM window approaches cap
                     let written_secs = curr_frame as f64 / target_rate as f64;
                     let ahead_secs = written_secs - bg_start.elapsed().as_secs_f64();
-                    if ahead_secs > 25.0 && curr_frame < out_frames {
-                        for _ in 0..8 {
-                            if bg_is_cancelled.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(20));
-                        }
+                    if curr_frame < out_frames
+                        && pace_background_writer(&bg_session, written_total, ahead_secs, 25.0, 8)
+                    {
+                        return;
                     }
                 }
-                bg_is_completed.store(true, Ordering::Release);
-                bg_notify.notify_waiters();
+                let _ = file.flush();
+                bg_session.is_completed.store(true, Ordering::Release);
+                bg_session.notify_all_waiters();
             });
         }
 
@@ -1472,6 +1780,98 @@ mod tests {
         let key_zero = opts_a.cache_key();
         opts_a.gain_db = Some(-6.5);
         assert_ne!(key_zero, opts_a.cache_key(), "gain_db must differentiate stream cache key");
+    }
+
+    #[test]
+    fn test_progressive_ram_window_sliding_and_header_read() {
+        let mut win = ProgressiveRamWindow::new(vec![0xAAu8; 44], 1024);
+        let mut hdr = [0u8; 44];
+        assert_eq!(win.read_into(0, &mut hdr), Some(44));
+        assert!(hdr.iter().all(|&b| b == 0xAA));
+
+        // Append up to window capacity (1024)
+        let part1: Vec<u8> = (0..1024).map(|i| (i & 0xFF) as u8).collect();
+        win.push_sequential(44, &part1, 44);
+        assert_eq!(win.window_range(), (44, 44 + 1024));
+
+        // Unread head must not be evicted if pushed again past capacity
+        let extra = [0xBBu8; 64];
+        win.push_sequential(44 + 1024, &extra, 44);
+        assert_eq!(win.window_range(), (44, 44 + 1024));
+
+        // Reading first 512 bytes advances reader_pos -> stays in keep-behind window
+        let mut dst = vec![0u8; 512];
+        assert_eq!(win.read_into(44, &mut dst), Some(512));
+        assert_eq!(&dst[..16], &part1[..16]);
+        assert!(win.read_vec(44 + 512, 256).is_some());
+    }
+
+    #[tokio::test]
+    async fn test_progressive_session_live_bridge_direct_read() {
+        let temp_wav = std::env::temp_dir().join("test_prog_bridge_pcm.wav");
+        let num_samples = 4410usize;
+        let mut wav_data = Vec::new();
+        wav_data.extend_from_slice(b"RIFF");
+        let data_size = (num_samples * 4) as u32;
+        wav_data.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+        wav_data.extend_from_slice(b"WAVEfmt ");
+        wav_data.extend_from_slice(&16u32.to_le_bytes());
+        wav_data.extend_from_slice(&1u16.to_le_bytes());
+        wav_data.extend_from_slice(&2u16.to_le_bytes());
+        wav_data.extend_from_slice(&44100u32.to_le_bytes());
+        wav_data.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+        wav_data.extend_from_slice(&4u16.to_le_bytes());
+        wav_data.extend_from_slice(&16u16.to_le_bytes());
+        wav_data.extend_from_slice(b"data");
+        wav_data.extend_from_slice(&data_size.to_le_bytes());
+        for i in 0..num_samples {
+            let val = ((i as f64 * 880.0 * 2.0 * std::f64::consts::PI / 44100.0).sin() * 6000.0) as i16;
+            wav_data.extend_from_slice(&val.to_le_bytes());
+            wav_data.extend_from_slice(&val.to_le_bytes());
+        }
+        std::fs::write(&temp_wav, &wav_data).unwrap();
+
+        let opts = DspStreamOptions {
+            file_path: temp_wav.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 88200,
+            dsd_mode: None,
+            dsd_order: 5,
+            filter_phase: "gauss".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: None,
+            dop: Some(false),
+            dither: Some("none".to_string()),
+            gain_db: None,
+        };
+
+        let token = "test_token_bridge_pcm";
+        let session = start_progressive_stream(&opts, token).expect("start progressive PCM stream");
+        let mut reader = roo_dsp::live_bridge::try_open_local_url(&format!(
+            "http://127.0.0.1:44444/stream/{}/upsampled.wav",
+            token
+        ))
+        .expect("direct bridge must resolve /stream/<token>/<filename>");
+
+        let stop = AtomicBool::new(false);
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 4096];
+        let mut pos = 0u64;
+        loop {
+            let n = reader.read_at(pos, &mut buf, &stop).unwrap();
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+            pos += n as u64;
+        }
+        assert_eq!(got.len() as u64, session.total_bytes);
+        let disk_bytes = std::fs::read(&session.temp_file_path).unwrap();
+        assert_eq!(got, disk_bytes);
+
+        cancel_progressive_stream(token);
+        let _ = std::fs::remove_file(temp_wav);
     }
 }
 

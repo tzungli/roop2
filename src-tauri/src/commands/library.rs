@@ -4,9 +4,11 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use roo_dsp::{AlbumLoudnessAccumulator, Bs1770Analyzer, ReplayGainAnalysis};
 use roo_library::{
-    canonical_album_key_for_track, extract_artist_credits_from_track,
+    canonical_album_key_for_track, compute_listening_analytics, extract_artist_credits_from_track,
     extract_credits_from_audio_file, parse_credit_inputs, scan_directory_with_credits_cancelable,
-    test_samba_share, AlbumStatusInput, CreditRecord, LibraryDatabase, TrackRecord,
+    test_samba_share, AlbumCreditFlags, AlbumCreditsLookupInput, AlbumStatusInput,
+    AnalyticsLedgerInput, CatalogPayload, CreditRecord, LibraryCatalog, LibraryDatabase,
+    ListeningAnalyticsOutput, RecommendedAlbumHit, TrackPatch, TrackRecord,
 };
 use crate::commands::tidal::{TidalBgApiError, TidalReplayGainMeta, TidalState};
 
@@ -155,6 +157,41 @@ pub struct LibraryState {
     pub rg_scan: Arc<ReplayGainScanControl>,
     pub credits_scan_generation: Arc<AtomicU64>,
     pub folder_scan: Arc<FolderScanControl>,
+    pub catalog_cache: Arc<std::sync::RwLock<Option<Arc<LibraryCatalog>>>>,
+}
+
+impl LibraryState {
+    pub fn invalidate_catalog(&self) {
+        if let Ok(mut guard) = self.catalog_cache.write() {
+            *guard = None;
+        }
+    }
+
+    pub fn cache_catalog(&self, catalog: Arc<LibraryCatalog>) {
+        if let Ok(mut guard) = self.catalog_cache.write() {
+            *guard = Some(catalog);
+        }
+    }
+
+    pub async fn get_or_build_catalog(&self) -> Result<Arc<LibraryCatalog>, String> {
+        if let Ok(guard) = self.catalog_cache.read() {
+            if let Some(ref cached) = *guard {
+                return Ok(cached.clone());
+            }
+        }
+        let db = self.db.clone();
+        let cache = self.catalog_cache.clone();
+        tokio::task::spawn_blocking(move || -> Result<Arc<LibraryCatalog>, String> {
+            let mut tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+            let built = Arc::new(LibraryCatalog::build_from_tracks(&mut tracks));
+            if let Ok(mut guard) = cache.write() {
+                *guard = Some(built.clone());
+            }
+            Ok(built)
+        })
+        .await
+        .map_err(|e| format!("catalog build join error: {}", e))?
+    }
 }
 
 #[tauri::command]
@@ -659,13 +696,28 @@ pub async fn library_scan_folder(
     }
     let _ = state.db.add_folder(&folder_path);
 
-    let all_tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
+    let all_tracks = {
+        let db = state.db.clone();
+        let cache = state.catalog_cache.clone();
+        tokio::task::spawn_blocking(move || -> Result<(Vec<TrackRecord>, CatalogPayload), String> {
+            let mut all_tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+            let built = Arc::new(LibraryCatalog::build_from_tracks(&mut all_tracks));
+            let payload = built.payload.clone();
+            if let Ok(mut guard) = cache.write() {
+                *guard = Some(built);
+            }
+            Ok((all_tracks, payload))
+        })
+        .await
+        .map_err(|e| format!("scan catalog join error: {}", e))??
+    };
     let all_folders = state.db.get_folders().map_err(|e| e.to_string())?;
 
     Ok(serde_json::json!({
         "ok": true,
-        "tracks": all_tracks,
+        "tracks": all_tracks.0,
         "folders": all_folders,
+        "catalog": all_tracks.1,
         "scannedTracks": scanned_tracks,
         "newCount": scanned_tracks.len(),
         "folderPath": folder_path
@@ -726,24 +778,40 @@ pub async fn library_load_saved(
     app: AppHandle,
     state: State<'_, LibraryState>,
 ) -> Result<serde_json::Value, String> {
-    let mut tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
-    for t in &mut tracks {
-        t.genre = roo_library::genre::canonicalize_genre(
-            &t.genre,
-            "",
-            "",
-            &t.title,
-            &t.album,
-            &t.artist,
-            &t.album_artist,
-        )
-        .to_string();
-    }
+    let db = state.db.clone();
+    let cache = state.catalog_cache.clone();
+    let (tracks, folders, catalog) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let mut tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+        let orig_genres: Vec<String> = tracks.iter().map(|t| t.genre.clone()).collect();
+        let built = Arc::new(LibraryCatalog::build_from_tracks(&mut tracks));
+        // Persist canonicalized genres back to SQLite incrementally only for rows that changed
+        let genre_patches: Vec<roo_library::TrackPatch> = tracks
+            .iter()
+            .zip(orig_genres.iter())
+            .filter(|(t, orig)| !t.id.is_empty() && t.genre != **orig)
+            .map(|(t, _)| roo_library::TrackPatch {
+                id: t.id.clone(),
+                genre: Some(t.genre.clone()),
+                ..Default::default()
+            })
+            .collect();
+        if !genre_patches.is_empty() {
+            let _ = db.update_tracks_partial(&genre_patches);
+        }
+        let catalog_payload = built.payload.clone();
+        if let Ok(mut guard) = cache.write() {
+            *guard = Some(built);
+        }
+        let folders = db.get_folders().map_err(|e| e.to_string())?;
+        Ok((tracks, folders, catalog_payload))
+    })
+    .await
+    .map_err(|e| format!("load saved join error: {}", e))??;
     spawn_legacy_rg_source_backfill_once(app, state.db.clone());
-    let folders = state.db.get_folders().map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
         "tracks": tracks,
-        "folders": folders
+        "folders": folders,
+        "catalog": catalog
     }))
 }
 
@@ -753,17 +821,19 @@ pub async fn library_save_tracks(
     tracks: Vec<serde_json::Value>,
 ) -> Result<usize, String> {
     let db = state.db.clone();
-    tokio::task::spawn_blocking(move || {
+    let count = tokio::task::spawn_blocking(move || {
         let parsed: Vec<TrackRecord> = tracks
             .iter()
             .map(TrackRecord::from_json_value)
             .collect();
         let count = parsed.len();
         db.sync_library_tracks(&parsed).map_err(|e| e.to_string())?;
-        Ok(count)
+        Ok::<usize, String>(count)
     })
     .await
-    .map_err(|e| format!("save tracks join error: {}", e))?
+    .map_err(|e| format!("save tracks join error: {}", e))??;
+    state.invalidate_catalog();
+    Ok(count)
 }
 
 #[tauri::command]
@@ -772,7 +842,7 @@ pub async fn library_add_tracks(
     tracks: Vec<serde_json::Value>,
 ) -> Result<usize, String> {
     let db = state.db.clone();
-    tokio::task::spawn_blocking(move || {
+    let inserted = tokio::task::spawn_blocking(move || {
         let parsed: Vec<TrackRecord> = tracks
             .iter()
             .map(TrackRecord::from_json_value)
@@ -780,7 +850,9 @@ pub async fn library_add_tracks(
         db.bulk_upsert_tracks(&parsed).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("add tracks join error: {}", e))?
+    .map_err(|e| format!("add tracks join error: {}", e))??;
+    state.invalidate_catalog();
+    Ok(inserted)
 }
 
 #[tauri::command]
@@ -789,11 +861,13 @@ pub async fn library_remove_tidal_album(
     tidal_album_id: String,
 ) -> Result<usize, String> {
     let db = state.db.clone();
-    tokio::task::spawn_blocking(move || {
+    let removed = tokio::task::spawn_blocking(move || {
         db.remove_tidal_album(&tidal_album_id).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("remove tidal album join error: {}", e))?
+    .map_err(|e| format!("remove tidal album join error: {}", e))??;
+    state.invalidate_catalog();
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -801,23 +875,622 @@ pub async fn library_remove_folder(
     state: State<'_, LibraryState>,
     folder_path: String,
 ) -> Result<serde_json::Value, String> {
-    state.db.remove_folder(&folder_path).map_err(|e| e.to_string())?;
-    let all_tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
-    let all_folders = state.db.get_folders().map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    let cache = state.catalog_cache.clone();
+    let (all_tracks, all_folders, catalog) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        db.remove_folder(&folder_path).map_err(|e| e.to_string())?;
+        let mut all_tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+        let built = Arc::new(LibraryCatalog::build_from_tracks(&mut all_tracks));
+        let catalog_payload = built.payload.clone();
+        if let Ok(mut guard) = cache.write() {
+            *guard = Some(built);
+        }
+        let all_folders = db.get_folders().map_err(|e| e.to_string())?;
+        Ok((all_tracks, all_folders, catalog_payload))
+    })
+    .await
+    .map_err(|e| format!("remove folder join error: {}", e))??;
     Ok(serde_json::json!({
         "ok": true,
         "tracks": all_tracks,
-        "folders": all_folders
+        "folders": all_folders,
+        "catalog": catalog
     }))
 }
 
 #[tauri::command]
+pub async fn library_update_tracks_partial(
+    state: State<'_, LibraryState>,
+    patches: Vec<TrackPatch>,
+) -> Result<usize, String> {
+    if patches.is_empty() {
+        return Ok(0);
+    }
+    let db = state.db.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        db.update_tracks_partial(&patches).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("update tracks partial join error: {}", e))??;
+    state.invalidate_catalog();
+    Ok(updated)
+}
+
+#[tauri::command]
 pub async fn library_update_album_artist(
-    _state: State<'_, LibraryState>,
-    _album_title: String,
-    _artist_name: String,
+    state: State<'_, LibraryState>,
+    album_title: String,
+    artist_name: String,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        db.update_album_artist(&album_title, &artist_name)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("update album artist join error: {}", e))??;
+    state.invalidate_catalog();
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn library_get_catalog(
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
+    let db = state.db.clone();
+    let cache = state.catalog_cache.clone();
+    let (tracks, catalog) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let mut tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+        let built = Arc::new(LibraryCatalog::build_from_tracks(&mut tracks));
+        let catalog_payload = built.payload.clone();
+        if let Ok(mut guard) = cache.write() {
+            *guard = Some(built);
+        }
+        Ok((tracks, catalog_payload))
+    })
+    .await
+    .map_err(|e| format!("get catalog join error: {}", e))??;
+    Ok(serde_json::json!({
+        "tracks": tracks,
+        "catalog": catalog
+    }))
+}
+
+#[tauri::command]
+pub async fn library_query_albums(
+    genre_filter: Option<String>,
+    active_filter: Option<String>,
+    sort_by: Option<String>,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<u32>, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    let sort_str = sort_by.as_deref().unwrap_or("added");
+    if sort_str == "playCount" {
+        let indices = catalog.query_albums(genre_filter.as_deref(), active_filter.as_deref(), "title");
+        let stats = state.db.get_play_stats_maps().unwrap_or_default();
+        let mut scored: Vec<(u32, u64)> = indices
+            .into_iter()
+            .map(|idx| {
+                let score = if let Some(alb) = catalog.payload.albums.get(idx as usize) {
+                    let alt_key = format!("{}___{}", alb.title, alb.artist);
+                    let direct = stats
+                        .albums
+                        .get(&alb.id)
+                        .copied()
+                        .unwrap_or(0)
+                        .max(stats.albums.get(&alt_key).copied().unwrap_or(0));
+                    let mut tr_sum = 0u64;
+                    for &ti in &alb.track_indices {
+                        if let Some(tr) = catalog.track_records.get(ti as usize) {
+                            let tr_count = if !tr.id.is_empty() {
+                                stats.tracks.get(tr.id.as_str()).copied().unwrap_or(0)
+                            } else {
+                                let fallback_key = format!("{}___{}", tr.title, tr.artist);
+                                stats.tracks.get(&fallback_key).copied().unwrap_or(0)
+                            };
+                            tr_sum += tr_count;
+                        }
+                    }
+                    direct.max(tr_sum)
+                } else {
+                    0
+                };
+                (idx, score)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.cmp(&a.1));
+        return Ok(scored.into_iter().map(|(idx, _)| idx).collect());
+    }
+    if sort_str == "rating" {
+        let indices = catalog.query_albums(genre_filter.as_deref(), active_filter.as_deref(), "title");
+        let ratings = state.db.get_all_album_ratings().unwrap_or_default();
+        let mut scored: Vec<(u32, f64)> = indices
+            .into_iter()
+            .map(|idx| {
+                let eff = (|| -> f64 {
+                    let Some(alb) = catalog.payload.albums.get(idx as usize) else {
+                        return 0.0;
+                    };
+                    let key = if alb.is_tidal {
+                        let tid = alb
+                            .tidal_id
+                            .as_deref()
+                            .unwrap_or(alb.id.as_str())
+                            .trim_start_matches("tidal_album_")
+                            .trim_start_matches("tidal_");
+                        format!("tidal:{}", tid)
+                    } else {
+                        format!(
+                            "local:{}||{}",
+                            alb.title.trim().to_lowercase(),
+                            alb.artist.trim().to_lowercase()
+                        )
+                    };
+                    if let Some(&p) = ratings.personal.get(&key) {
+                        if p > 0.0 {
+                            return p;
+                        }
+                    }
+                    if let Some(ext) = ratings.external.get(&key) {
+                        if ext.found && ext.rating > 0.0 {
+                            return ext.rating;
+                        }
+                    }
+                    0.0
+                })();
+                (idx, eff)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        return Ok(scored.into_iter().map(|(idx, _)| idx).collect());
+    }
+    Ok(catalog.query_albums(
+        genre_filter.as_deref(),
+        active_filter.as_deref(),
+        sort_str,
+    ))
+}
+
+#[tauri::command]
+pub async fn library_query_tracks(
+    sort_by: Option<String>,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<u32>, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(catalog.query_tracks(sort_by.as_deref().unwrap_or("default")))
+}
+
+#[tauri::command]
+pub async fn library_search_albums(
+    query: String,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<u32>, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(catalog.search_albums(&query))
+}
+
+#[tauri::command]
+pub async fn library_recommend_similar_albums(
+    album_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<RecommendedAlbumHit>, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    let Some(idx) = catalog.find_album_index(&album_id, title.as_deref(), artist.as_deref()) else {
+        return Ok(Vec::new());
+    };
+    Ok(catalog.recommend_similar_albums(idx, limit.unwrap_or(8)))
+}
+
+#[tauri::command]
+pub async fn library_get_under_explored_pools(
+    signals: roo_library::DiscoveryUserSignals,
+    state: State<'_, LibraryState>,
+) -> Result<roo_library::UnderExploredPoolsOutput, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(roo_library::compute_under_explored_pools(&catalog, &signals))
+}
+
+#[tauri::command]
+pub async fn library_generate_daily_mixes(
+    signals: roo_library::DiscoveryUserSignals,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<roo_library::GeneratedMixOutput>, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(roo_library::generate_daily_artist_mixes(&catalog, &signals))
+}
+
+#[tauri::command]
+pub async fn library_generate_roop_mixes(
+    signals: roo_library::DiscoveryUserSignals,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<roo_library::GeneratedMixOutput>, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(roo_library::generate_monthly_roop_mixes(&catalog, &signals))
+}
+
+#[tauri::command]
+pub async fn library_generate_daily_recommendations(
+    signals: roo_library::DiscoveryUserSignals,
+    limit: Option<usize>,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<u32>, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(roo_library::generate_daily_recommended_albums(&catalog, &signals, limit.unwrap_or(5)))
+}
+
+#[tauri::command]
+pub async fn library_discover_artists(
+    signals: roo_library::DiscoveryUserSignals,
+    limit: Option<usize>,
+    state: State<'_, LibraryState>,
+) -> Result<roo_library::DiscoverArtistsOutput, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(roo_library::compute_discover_artists(&catalog, &signals, limit.unwrap_or(10)))
+}
+
+#[tauri::command]
+pub async fn library_compute_listening_analytics(
+    ledger: AnalyticsLedgerInput,
+    state: State<'_, LibraryState>,
+) -> Result<ListeningAnalyticsOutput, String> {
+    let needs_tracks = ledger.genres.is_empty()
+        && ledger.artists.is_empty()
+        && ledger.albums.is_empty()
+        && !ledger.stats_tracks.is_empty();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || -> Result<ListeningAnalyticsOutput, String> {
+        if needs_tracks {
+            let tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+            Ok(compute_listening_analytics(&ledger, &tracks))
+        } else {
+            Ok(compute_listening_analytics(&ledger, &[]))
+        }
+    })
+    .await
+    .map_err(|e| format!("analytics compute join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_record_listening_deltas(
+    deltas: Vec<roo_library::ListeningDeltaInput>,
+    state: State<'_, LibraryState>,
 ) -> Result<(), String> {
-    Ok(())
+    if deltas.is_empty() {
+        return Ok(());
+    }
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        for d in deltas {
+            db.record_listening_delta(&d).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("record listening deltas join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_get_listening_ledger(
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_listening_ledger().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("get listening ledger join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_compute_analytics_from_db(
+    today_ymd: Option<String>,
+    state: State<'_, LibraryState>,
+) -> Result<ListeningAnalyticsOutput, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.compute_listening_analytics_from_db(today_ymd.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("compute analytics db join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_record_play_count(
+    track_key: String,
+    album_key: String,
+    ts_secs: Option<i64>,
+    state: State<'_, LibraryState>,
+) -> Result<(u64, u64), String> {
+    let db = state.db.clone();
+    let ts = ts_secs.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64
+    });
+    tokio::task::spawn_blocking(move || {
+        db.record_play_count(&track_key, &album_key, ts)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("record play count join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_get_play_stats(
+    state: State<'_, LibraryState>,
+) -> Result<roo_library::PlayStatsPayload, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_play_stats_maps().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("get play stats join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_set_personal_album_rating(
+    album_key: String,
+    rating: f64,
+    ts_ms: Option<i64>,
+    state: State<'_, LibraryState>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    let ts = ts_ms.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64
+    });
+    tokio::task::spawn_blocking(move || {
+        db.set_personal_album_rating(&album_key, rating, ts)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("set personal album rating join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_set_external_album_rating(
+    album_key: String,
+    found: bool,
+    rating: f64,
+    votes: Option<u64>,
+    source: Option<String>,
+    ts_ms: Option<i64>,
+    state: State<'_, LibraryState>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    let ts = ts_ms.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64
+    });
+    tokio::task::spawn_blocking(move || {
+        db.set_external_album_rating(
+            &album_key,
+            found,
+            rating,
+            votes.unwrap_or(0),
+            &source.unwrap_or_default(),
+            ts,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("set external album rating join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_get_album_ratings(
+    state: State<'_, LibraryState>,
+) -> Result<roo_library::AlbumRatingsSnapshot, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_all_album_ratings().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("get album ratings join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_purge_external_rating_misses(
+    state: State<'_, LibraryState>,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.purge_external_rating_misses().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("purge rating misses join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_kv_cache_get(
+    namespace: String,
+    entry_key: String,
+    state: State<'_, LibraryState>,
+) -> Result<Option<String>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.kv_cache_get(&namespace, &entry_key).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("kv cache get join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_kv_cache_get_all(
+    namespace: String,
+    state: State<'_, LibraryState>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.kv_cache_get_all(&namespace).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("kv cache get all join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_kv_cache_set(
+    namespace: String,
+    entry_key: String,
+    value_json: String,
+    updated_at: Option<i64>,
+    state: State<'_, LibraryState>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    let ts = updated_at.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64
+    });
+    tokio::task::spawn_blocking(move || {
+        db.kv_cache_set(&namespace, &entry_key, &value_json, ts)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("kv cache set join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_kv_cache_set_batch(
+    namespace: String,
+    entries: Vec<(String, String, i64)>,
+    state: State<'_, LibraryState>,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.kv_cache_set_batch(&namespace, &entries).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("kv cache set batch join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_migrate_legacy_frontend_state(
+    payload: serde_json::Value,
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let already = db
+            .kv_cache_get("app", "legacy_v6_migrated")
+            .ok()
+            .flatten()
+            .is_some();
+        if !already {
+            if let Some(ledger) = payload.get("listeningLedger").filter(|v| v.is_object()) {
+                let _ = db.merge_legacy_listening_ledger(ledger);
+            }
+            if let Some(ps) = payload.get("playStats").filter(|v| v.is_object()) {
+                let mut tracks_map = std::collections::HashMap::new();
+                if let Some(obj) = ps.get("tracks").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        if let Some(cnt) = v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0).round() as u64)) {
+                            tracks_map.insert(k.clone(), cnt);
+                        }
+                    }
+                }
+                let mut albums_map = std::collections::HashMap::new();
+                if let Some(obj) = ps.get("albums").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        if let Some(cnt) = v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0).round() as u64)) {
+                            albums_map.insert(k.clone(), cnt);
+                        }
+                    }
+                }
+                let _ = db.merge_legacy_play_stats(&tracks_map, &albums_map);
+            }
+            if let Some(pr) = payload.get("personalRatings").and_then(|v| v.as_object()) {
+                let mut rmap = std::collections::HashMap::new();
+                for (k, v) in pr {
+                    if let Some(r) = v.as_f64() {
+                        if r > 0.0 {
+                            rmap.insert(k.clone(), r);
+                        }
+                    }
+                }
+                let _ = db.merge_legacy_personal_ratings(&rmap);
+            }
+            if let Some(er) = payload.get("externalRatings") {
+                if !er.is_null() {
+                    let _ = db.merge_legacy_external_ratings(er);
+                }
+            }
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            for (field, ns) in [
+                ("onlineGenres", "online_genre"),
+                ("resolvedArtists", "resolved_artist"),
+                ("creditMisses", "credit_miss"),
+            ] {
+                if let Some(obj) = payload.get(field).and_then(|v| v.as_object()) {
+                    let mut batch = Vec::with_capacity(obj.len());
+                    for (k, v) in obj {
+                        if let Ok(s) = serde_json::to_string(v) {
+                            let ts = v.get("ts").and_then(|t| t.as_i64()).unwrap_or(now_ms);
+                            batch.push((k.clone(), s, ts));
+                        }
+                    }
+                    if !batch.is_empty() {
+                        let _ = db.kv_cache_set_batch(ns, &batch);
+                    }
+                }
+            }
+            let _ = db.kv_cache_set("app", "legacy_v6_migrated", "true", now_ms);
+        }
+
+        let ledger = db.get_listening_ledger().map_err(|e| e.to_string())?;
+        let play_stats = db.get_play_stats_maps().map_err(|e| e.to_string())?;
+        let ratings = db.get_all_album_ratings().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "migrated": !already,
+            "ledger": ledger,
+            "playStats": play_stats,
+            "ratings": ratings,
+        }))
+    })
+    .await
+    .map_err(|e| format!("migrate legacy frontend state join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_load_app_caches(
+    keys: Option<Vec<String>>,
+    state: State<'_, LibraryState>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.get_app_caches(keys.as_deref()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("load app caches join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_set_app_cache(
+    key: String,
+    payload: String,
+    state: State<'_, LibraryState>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.set_app_cache(&key, &payload).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("set app cache join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn library_set_app_caches_batch(
+    entries: Vec<(String, String)>,
+    state: State<'_, LibraryState>,
+) -> Result<usize, String> {
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.set_app_caches_batch(&entries).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("set app caches batch join error: {}", e))?
 }
 
 #[tauri::command]
@@ -848,6 +1521,12 @@ pub async fn library_export(
     let tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
     let folders = state.db.get_folders().map_err(|e| e.to_string())?;
     let credits = state.db.get_all_credits().unwrap_or_default();
+    let db_ledger = state.db.get_listening_ledger().unwrap_or_else(|_| serde_json::json!({}));
+    let db_play_stats = state.db.get_play_stats_maps().unwrap_or_default();
+    let db_ratings = state.db.get_all_album_ratings().unwrap_or_default();
+    let kv_genres = state.db.kv_cache_get_all("online_genre").unwrap_or_default();
+    let kv_artists = state.db.kv_cache_get_all("resolved_artist").unwrap_or_default();
+    let kv_misses = state.db.kv_cache_get_all("credit_miss").unwrap_or_default();
     let extra = extra_data.unwrap_or_else(|| serde_json::json!({}));
 
     let fav_albums = extra
@@ -887,7 +1566,8 @@ pub async fn library_export(
         .get("albumRatings")
         .and_then(|r| r.as_object())
         .map(|m| m.len())
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(db_ratings.personal.len());
     let listen_later_count = extra
         .get("listenLater")
         .and_then(|l| l.as_array())
@@ -901,6 +1581,14 @@ pub async fn library_export(
         "folders": folders,
         "tracks": tracks,
         "credits": credits,
+        "listeningLedger": db_ledger,
+        "playStats": db_play_stats,
+        "albumRatings": db_ratings,
+        "metadataKv": {
+            "online_genre": kv_genres,
+            "resolved_artist": kv_artists,
+            "credit_miss": kv_misses,
+        },
         "extra": extra
     });
 
@@ -1063,6 +1751,76 @@ pub async fn library_import(
         }
     }
 
+    if let Some(ledger) = json.get("listeningLedger").filter(|v| v.is_object()) {
+        let _ = state.db.merge_legacy_listening_ledger(ledger);
+    }
+    if let Some(ps) = json.get("playStats").or_else(|| extra.get("playStats")).filter(|v| v.is_object()) {
+        let mut t_map = std::collections::HashMap::new();
+        let mut a_map = std::collections::HashMap::new();
+        if let Some(obj) = ps.get("tracks").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                if let Some(cnt) = v.as_u64() {
+                    t_map.insert(k.clone(), cnt);
+                }
+            }
+        }
+        if let Some(obj) = ps.get("albums").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                if let Some(cnt) = v.as_u64() {
+                    a_map.insert(k.clone(), cnt);
+                }
+            }
+        }
+        let _ = state.db.merge_legacy_play_stats(&t_map, &a_map);
+    }
+    if let Some(ar) = json.get("albumRatings").filter(|v| v.is_object()) {
+        if let Some(personal) = ar.get("personal").and_then(|v| v.as_object()) {
+            let mut p_map = std::collections::HashMap::new();
+            for (k, v) in personal {
+                if let Some(r) = v.as_f64() {
+                    if r > 0.0 {
+                        p_map.insert(k.clone(), r);
+                    }
+                }
+            }
+            let _ = state.db.merge_legacy_personal_ratings(&p_map);
+        }
+        if let Some(ext) = ar.get("external") {
+            let _ = state.db.merge_legacy_external_ratings(ext);
+        }
+    } else if let Some(extra_ratings) = extra.get("albumRatings").and_then(|v| v.as_object()) {
+        let mut p_map = std::collections::HashMap::new();
+        for (k, v) in extra_ratings {
+            if let Some(r) = v.as_f64() {
+                if r > 0.0 {
+                    p_map.insert(k.clone(), r);
+                }
+            }
+        }
+        let _ = state.db.merge_legacy_personal_ratings(&p_map);
+    }
+    if let Some(kv_obj) = json.get("metadataKv").and_then(|v| v.as_object()) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        for (ns, val) in kv_obj {
+            if let Some(entries_obj) = val.as_object() {
+                let mut batch = Vec::with_capacity(entries_obj.len());
+                for (ek, ev) in entries_obj {
+                    if let Some(s) = ev.as_str() {
+                        batch.push((ek.clone(), s.to_string(), now_ms));
+                    } else if let Ok(s) = serde_json::to_string(ev) {
+                        batch.push((ek.clone(), s, now_ms));
+                    }
+                }
+                if !batch.is_empty() {
+                    let _ = state.db.kv_cache_set_batch(ns, &batch);
+                }
+            }
+        }
+    }
+
     let imported_favorites = extra.get("favorites").cloned();
     let imported_favorite_snapshots = extra.get("favoriteSnapshots").cloned();
     let imported_playlists = extra.get("playlists").cloned();
@@ -1074,8 +1832,22 @@ pub async fn library_import(
     let imported_album_ratings = extra.get("albumRatings").cloned();
     let imported_listen_later = extra.get("listenLater").cloned();
 
-    let all_tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
-    let all_folders = state.db.get_folders().map_err(|e| e.to_string())?;
+    let (all_tracks, all_folders, catalog) = {
+        let db = state.db.clone();
+        let cache = state.catalog_cache.clone();
+        tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let mut all_tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+            let built = Arc::new(LibraryCatalog::build_from_tracks(&mut all_tracks));
+            let catalog_payload = built.payload.clone();
+            if let Ok(mut guard) = cache.write() {
+                *guard = Some(built);
+            }
+            let all_folders = db.get_folders().map_err(|e| e.to_string())?;
+            Ok((all_tracks, all_folders, catalog_payload))
+        })
+        .await
+        .map_err(|e| format!("import catalog join error: {}", e))??
+    };
     let file_path_str = file.path().to_string_lossy().to_string();
 
     Ok(serde_json::json!({
@@ -1083,7 +1855,8 @@ pub async fn library_import(
         "filePath": file_path_str,
         "data": {
             "tracks": all_tracks,
-            "folders": all_folders
+            "folders": all_folders,
+            "catalog": catalog
         },
         "importedFavorites": imported_favorites,
         "importedFavoriteSnapshots": imported_favorite_snapshots,
@@ -1110,17 +1883,50 @@ pub async fn library_import(
 }
 
 #[tauri::command]
-pub async fn playlist_read_file() -> Result<Option<Vec<String>>, String> {
+pub async fn playlist_read_file(
+    state: State<'_, LibraryState>,
+) -> Result<serde_json::Value, String> {
     let file = rfd::AsyncFileDialog::new()
-        .add_filter("Playlist", &["m3u", "m3u8"])
+        .add_filter("播放清單 (*.m3u, *.m3u8, *.json)", &["m3u", "m3u8", "json"])
         .pick_file()
         .await;
-    if let Some(f) = file {
-        let list = roo_library::read_playlist_file(f.path()).map_err(|e| e.to_string())?;
-        Ok(Some(list))
-    } else {
-        Ok(None)
+    let Some(f) = file else {
+        return Ok(serde_json::json!({ "canceled": true }));
+    };
+    let path = f.path().to_path_buf();
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("playlist")
+        .to_string();
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("讀取播放清單失敗: {}", e))?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
     }
+
+    let is_json = file_name.to_ascii_lowercase().ends_with(".json")
+        || text.trim_start().starts_with('{')
+        || text.trim_start().starts_with('[');
+    let resolved_items = if !is_json {
+        if let Ok(catalog) = state.get_or_build_catalog().await {
+            Some(catalog.resolve_m3u_entries(&text))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(serde_json::json!({
+        "canceled": false,
+        "success": true,
+        "fileName": file_name,
+        "text": text,
+        "resolvedItems": resolved_items,
+    }))
 }
 
 #[tauri::command]
@@ -1128,18 +1934,22 @@ pub async fn playlist_write_file(
     suggested_name: Option<String>,
     text: String,
     ext: Option<String>,
-) -> Result<bool, String> {
-    let extension = ext.unwrap_or_else(|| "m3u".to_string());
+) -> Result<serde_json::Value, String> {
+    let extension = ext.unwrap_or_else(|| "m3u8".to_string());
     let mut dialog = rfd::AsyncFileDialog::new().add_filter("Playlist", &[&extension]);
     if let Some(name) = suggested_name {
         dialog = dialog.set_file_name(&name);
     }
-    if let Some(file) = dialog.save_file().await {
-        std::fs::write(file.path(), text).map_err(|e| e.to_string())?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    let Some(file) = dialog.save_file().await else {
+        return Ok(serde_json::json!({ "canceled": true }));
+    };
+    let path_str = file.path().to_string_lossy().to_string();
+    std::fs::write(file.path(), text).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "canceled": false,
+        "success": true,
+        "path": path_str,
+    }))
 }
 
 #[tauri::command]
@@ -1442,12 +2252,21 @@ pub async fn library_parse_m3u(text: String) -> Result<Vec<roo_library::ParsedM3
 }
 
 #[tauri::command]
+pub async fn library_resolve_m3u(
+    text: String,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<roo_library::ResolvedM3uEntry>, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(catalog.resolve_m3u_entries(&text))
+}
+
+#[tauri::command]
 pub async fn library_match_songs(
     queries: Vec<roo_library::SongMatchQuery>,
     state: State<'_, LibraryState>,
 ) -> Result<Vec<roo_library::SongMatchHit>, String> {
-    let tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
-    Ok(roo_library::match_songs_against_library(&queries, &tracks))
+    let catalog = state.get_or_build_catalog().await?;
+    Ok(catalog.match_songs(&queries))
 }
 
 #[tauri::command]
@@ -1465,6 +2284,23 @@ pub async fn library_get_album_credits(
         "checked": checked,
         "credits": credits,
     }))
+}
+
+#[tauri::command]
+pub async fn library_get_batch_album_credit_flags(
+    queries: Vec<AlbumCreditsLookupInput>,
+    state: State<'_, LibraryState>,
+) -> Result<Vec<AlbumCreditFlags>, String> {
+    if queries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.get_batch_album_credit_flags(&queries)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("batch album credit flags join error: {}", e))?
 }
 
 #[tauri::command]
@@ -1631,7 +2467,7 @@ pub async fn library_credits_cancel_scan(state: State<'_, LibraryState>) -> Resu
     Ok(())
 }
 
-fn run_local_credits_backfill_batch(
+pub(crate) fn run_local_credits_backfill_batch(
     db: &LibraryDatabase,
     targets: Vec<TrackRecord>,
     allow_unc: bool,

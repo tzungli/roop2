@@ -6,6 +6,9 @@ pub mod smb;
 pub mod genre;
 pub mod analytics;
 pub mod credits;
+pub mod catalog;
+pub mod matching;
+pub mod discovery;
 
 pub use scanner::*;
 pub use db::*;
@@ -14,3 +17,6 @@ pub use smb::*;
 pub use genre::*;
 pub use analytics::*;
 pub use credits::*;
+pub use catalog::*;
+pub use matching::*;
+pub use discovery::*;

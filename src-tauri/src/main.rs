@@ -25,6 +25,7 @@ use commands::airplay_rx::*;
 use commands::dlna_rx::*;
 use commands::capture_rx::*;
 use commands::subsonic::*;
+use commands::enrich::*;
 
 use roo_dlna::{DlnaManager, DlnaReceiverController, DlnaReceiverEvent};
 use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
@@ -89,6 +90,7 @@ async fn main() {
         rg_scan: rg_scan.clone(),
         credits_scan_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         folder_scan: commands::library::FolderScanControl::new(),
+        catalog_cache: Arc::new(std::sync::RwLock::new(None)),
     };
 
     let exclusive_controller = ExclusiveController::new();
@@ -477,6 +479,7 @@ async fn main() {
         .manage(subsonic_state)
         .manage(tidal_state)
         .manage(portrait_cache_state)
+        .manage(EnrichControlState::new())
         .invoke_handler(tauri::generate_handler![
             // Native HTTP request command
             native_http_request,
@@ -542,6 +545,35 @@ async fn main() {
             library_load_saved,
             library_save_tracks,
             library_add_tracks,
+            library_update_tracks_partial,
+            library_get_catalog,
+            library_query_albums,
+            library_query_tracks,
+            library_search_albums,
+            library_recommend_similar_albums,
+            library_get_under_explored_pools,
+            library_generate_daily_mixes,
+            library_generate_roop_mixes,
+            library_generate_daily_recommendations,
+            library_discover_artists,
+            library_compute_listening_analytics,
+            library_record_listening_deltas,
+            library_get_listening_ledger,
+            library_compute_analytics_from_db,
+            library_record_play_count,
+            library_get_play_stats,
+            library_set_personal_album_rating,
+            library_set_external_album_rating,
+            library_get_album_ratings,
+            library_purge_external_rating_misses,
+            library_kv_cache_get,
+            library_kv_cache_get_all,
+            library_kv_cache_set,
+            library_kv_cache_set_batch,
+            library_migrate_legacy_frontend_state,
+            library_load_app_caches,
+            library_set_app_cache,
+            library_set_app_caches_batch,
             library_remove_tidal_album,
             library_remove_folder,
             library_update_album_artist,
@@ -559,12 +591,15 @@ async fn main() {
             metadata_fetch_artist_bio,
             metadata_fetch_album_credits,
             metadata_fetch_wiki_album_credits,
+            metadata_fetch_compilation_track_credits,
             metadata_fetch_album_rating,
             metadata_fetch_online_genre,
             metadata_find_artist_by_album,
             library_parse_m3u,
+            library_resolve_m3u,
             library_match_songs,
             library_get_album_credits,
+            library_get_batch_album_credit_flags,
             library_save_credits,
             library_compare_album_credits,
             library_query_person_credits,
@@ -574,6 +609,15 @@ async fn main() {
             library_credits_begin_scan,
             library_credits_cancel_scan,
             library_backfill_local_credits,
+            library_enrich_album_credits,
+            library_fetch_and_save_tidal_credits,
+            library_start_credits_backfill,
+            library_stop_credits_backfill,
+            library_start_genre_backfill,
+            library_stop_genre_backfill,
+            library_start_artist_resolve_backfill,
+            library_start_ratings_backfill,
+            library_stop_ratings_backfill,
             library_replaygain_set_scan_enabled,
             library_replaygain_set_playback_paused,
             library_replaygain_start_scan,
@@ -589,6 +633,10 @@ async fn main() {
             tidal_login_with_window,
             tidal_silent_refresh,
             tidal_api,
+            tidal_get_all_favorite_albums_normalized,
+            tidal_get_all_favorite_tracks_normalized,
+            tidal_get_album_normalized,
+            tidal_search_normalized,
             tidal_get_stream_url,
             tidal_cache_track,
             // Auto-updater commands (GitHub Releases + SHA-256 verification)
@@ -646,6 +694,9 @@ async fn main() {
                     lib.folder_scan.cancel_current();
                     lib.rg_scan.cancel_current();
                     lib.credits_scan_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                if let Some(en) = app.try_state::<std::sync::Arc<EnrichControlState>>() {
+                    en.cancel_all();
                 }
                 if let Some(pc) = app.try_state::<Arc<PortraitCacheState>>() {
                     pc.flush_if_dirty();

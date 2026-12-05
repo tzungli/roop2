@@ -137,12 +137,10 @@ pub async fn dlna_receiver_cache_uri(uri: String) -> Result<serde_json::Value, S
         .join("dlna_rx_cache");
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::commands::http::shared_http_client();
     let mut resp = client
         .get(trimmed)
+        .timeout(std::time::Duration::from_secs(180))
         .send()
         .await
         .map_err(|e| format!("下載 DLNA 串流失敗: {}", e))?;
@@ -165,9 +163,10 @@ pub async fn dlna_receiver_cache_uri(uri: String) -> Result<serde_json::Value, S
     let tmp_path = cache_dir.join(format!("dlna_{:016x}.{}.part", url_hash, ext));
 
     if !dest_path.exists() {
-        let mut f = tokio::fs::File::create(&tmp_path)
+        let f = tokio::fs::File::create(&tmp_path)
             .await
             .map_err(|e| format!("建立暫存檔失敗: {}", e))?;
+        let mut writer = tokio::io::BufWriter::with_capacity(128 * 1024, f);
         let mut total_written: usize = 0;
         const MAX_CACHE_BYTES: usize = 768 * 1024 * 1024;
         while let Some(chunk) = resp
@@ -177,15 +176,17 @@ pub async fn dlna_receiver_cache_uri(uri: String) -> Result<serde_json::Value, S
         {
             total_written = total_written.saturating_add(chunk.len());
             if total_written > MAX_CACHE_BYTES {
+                drop(writer);
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return Err("DLNA 串流檔案超過 768 MB 暫存上限".to_string());
             }
-            f.write_all(&chunk)
+            writer
+                .write_all(&chunk)
                 .await
                 .map_err(|e| format!("寫入暫存檔失敗: {}", e))?;
         }
-        f.flush().await.map_err(|e| e.to_string())?;
-        drop(f);
+        writer.flush().await.map_err(|e| e.to_string())?;
+        drop(writer);
         let _ = std::fs::rename(&tmp_path, &dest_path);
         prune_dlna_rx_cache(&cache_dir, 6);
     }

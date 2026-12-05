@@ -11,7 +11,55 @@ use crate::credits::{
     PersonCreditsBundle, SharedCreditPerson,
 };
 
-const CURRENT_SCHEMA_VERSION: i64 = 4;
+const CURRENT_SCHEMA_VERSION: i64 = 6;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningDeltaInput {
+    pub date_key: String,
+    #[serde(default)]
+    pub delta_sec: f64,
+    #[serde(default)]
+    pub genre: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub album_artist: String,
+    #[serde(default)]
+    pub cover: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayStatsPayload {
+    pub tracks: HashMap<String, u64>,
+    pub albums: HashMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalAlbumRatingEntry {
+    pub found: bool,
+    #[serde(default)]
+    pub rating: f64,
+    #[serde(default)]
+    pub votes: u64,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub ts: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumRatingsSnapshot {
+    pub personal: HashMap<String, f64>,
+    pub external: HashMap<String, ExternalAlbumRatingEntry>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct AlbumStatusInput {
@@ -24,6 +72,60 @@ pub struct AlbumStatusInput {
     pub tidal_album_id: Option<String>,
     pub year: Option<u32>,
     pub cover_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TrackPatch {
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub genre: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub artist: Option<String>,
+    #[serde(rename = "albumArtist", alias = "album_artist", default, deserialize_with = "de_opt_string_or_num")]
+    pub album_artist: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub album: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_u32_flexible")]
+    pub year: Option<u32>,
+    #[serde(rename = "sampleRate", alias = "sample_rate", default, deserialize_with = "de_opt_u32_flexible")]
+    pub sample_rate: Option<u32>,
+    #[serde(rename = "bitsPerSample", alias = "bits_per_sample", alias = "bitDepth", default, deserialize_with = "de_opt_u32_flexible")]
+    pub bits_per_sample: Option<u32>,
+    #[serde(rename = "formatName", alias = "format", default, deserialize_with = "de_opt_string_or_num")]
+    pub format: Option<String>,
+    #[serde(rename = "cover", alias = "coverPath", alias = "cover_path", default, deserialize_with = "de_opt_string_or_num")]
+    pub cover_path: Option<String>,
+    #[serde(rename = "audioQuality", alias = "audio_quality", default, deserialize_with = "de_opt_string_or_num")]
+    pub audio_quality: Option<String>,
+    #[serde(rename = "rgTrackGain", alias = "rg_track_gain", default, deserialize_with = "de_opt_f64_flexible")]
+    pub rg_track_gain: Option<f64>,
+    #[serde(rename = "rgTrackPeak", alias = "rg_track_peak", default, deserialize_with = "de_opt_f64_flexible")]
+    pub rg_track_peak: Option<f64>,
+    #[serde(rename = "rgAlbumGain", alias = "rg_album_gain", default, deserialize_with = "de_opt_f64_flexible")]
+    pub rg_album_gain: Option<f64>,
+    #[serde(rename = "rgAlbumPeak", alias = "rg_album_peak", default, deserialize_with = "de_opt_f64_flexible")]
+    pub rg_album_peak: Option<f64>,
+    #[serde(rename = "rgSource", alias = "rg_source", default, deserialize_with = "de_opt_string_or_num")]
+    pub rg_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AlbumCreditsLookupInput {
+    #[serde(rename = "albumKey", alias = "album_key", default)]
+    pub album_key: String,
+    #[serde(rename = "trackIds", alias = "track_ids", default)]
+    pub track_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AlbumCreditFlags {
+    #[serde(rename = "hasExternalDeep")]
+    pub has_external_deep: bool,
+    #[serde(rename = "hasTidalDeep")]
+    pub has_tidal_deep: bool,
 }
 
 fn default_id() -> String {
@@ -46,6 +148,18 @@ where
         serde_json::Value::String(s) => Ok(s),
         serde_json::Value::Number(n) => Ok(n.to_string()),
         _ => Ok(default_id()),
+    }
+}
+
+fn de_string_or_empty<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::String(s) => Ok(s.trim().to_string()),
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        _ => Ok(String::new()),
     }
 }
 
@@ -111,6 +225,27 @@ where
         serde_json::Value::String(s) => Ok(s.trim().parse::<f64>().unwrap_or(0.0)),
         _ => Ok(0.0),
     }
+}
+
+fn de_opt_f64_flexible<'de, D>(deserializer: D) -> std::result::Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    let parsed = match v {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s
+            .trim()
+            .trim_end_matches("dB")
+            .trim_end_matches("DB")
+            .trim_end_matches("db")
+            .trim()
+            .parse::<f64>()
+            .ok(),
+        _ => None,
+    };
+    Ok(parsed.filter(|x| x.is_finite()))
 }
 
 fn de_u64_flexible<'de, D>(deserializer: D) -> std::result::Result<u64, D::Error>
@@ -413,7 +548,8 @@ impl LibraryDatabase {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = -16000;",
+             PRAGMA cache_size = -64000;
+             PRAGMA mmap_size = 268435456;",
         );
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS tracks (
@@ -476,6 +612,49 @@ impl LibraryDatabase {
                 tidal_album_id TEXT,
                 year INTEGER,
                 cover_path TEXT
+            );
+            CREATE TABLE IF NOT EXISTS app_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS listening_days (
+                date_key TEXT PRIMARY KEY,
+                total_sec REAL NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS listening_breakdowns (
+                bucket_type TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                artist TEXT NOT NULL DEFAULT '',
+                cover TEXT NOT NULL DEFAULT '',
+                total_sec REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (bucket_type, item_key)
+            );
+            CREATE TABLE IF NOT EXISTS play_stats (
+                stat_type TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                last_played_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (stat_type, item_key)
+            );
+            CREATE TABLE IF NOT EXISTS album_ratings (
+                album_key TEXT PRIMARY KEY,
+                personal_rating REAL NOT NULL DEFAULT 0,
+                personal_updated_at INTEGER NOT NULL DEFAULT 0,
+                ext_found INTEGER NOT NULL DEFAULT 0,
+                ext_rating REAL NOT NULL DEFAULT 0,
+                ext_votes INTEGER NOT NULL DEFAULT 0,
+                ext_source TEXT NOT NULL DEFAULT '',
+                ext_updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS metadata_kv_cache (
+                namespace TEXT NOT NULL,
+                entry_key TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (namespace, entry_key)
             );",
         )?;
         // Safe schema migration for existing SQLite databases created before TIDAL columns existed
@@ -488,10 +667,13 @@ impl LibraryDatabase {
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_album_gain REAL", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_album_peak REAL", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_source TEXT", []);
-        // Additive performance indexes (safe for all existing v0..v4 databases)
+        // Additive performance indexes (safe for all existing v0..v5 databases)
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_is_tidal ON tracks(is_tidal)", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_tidal_album_id ON tracks(tidal_album_id)", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_rg_track_gain ON tracks(rg_track_gain)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_listening_breakdowns_type ON listening_breakdowns(bucket_type, total_sec DESC)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_play_stats_type ON play_stats(stat_type, count DESC)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_metadata_kv_ns ON metadata_kv_cache(namespace, updated_at DESC)", []);
 
         // Seed artist credits from pre-existing tracks rows for seamless v1/v2->v3 upgrade
         if prev_version < 3 {
@@ -554,9 +736,16 @@ impl LibraryDatabase {
                 [],
             );
         }
+        if prev_version < 6 {
+            Self::backfill_v5_caches_to_v6(&conn);
+        }
         if prev_version < CURRENT_SCHEMA_VERSION {
             let _ = conn.execute(&format!("PRAGMA user_version = {};", CURRENT_SCHEMA_VERSION), []);
         }
+        let _ = conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_tracks_album_track ON tracks(album, disk_number, track_number);
+             CREATE INDEX IF NOT EXISTS idx_tracks_rg_source ON tracks(is_tidal, rg_track_gain, rg_source);",
+        );
         // Idempotently backfill missing `rg_source` on TIDAL tracks that already hold ReplayGain tags
         let _ = conn.execute(
             "UPDATE tracks
@@ -998,6 +1187,39 @@ impl LibraryDatabase {
     /// Return local tracks grouped by album for any local album having at least one analyzable track
     /// missing `rg_track_gain` (ignoring unsupported `.dff` and previously marked `rg_source = 'skip'`).
     pub fn get_local_tracks_missing_replaygain(&self, include_unc: bool) -> Result<Vec<TrackRecord>> {
+        {
+            let conn = self.conn.lock().unwrap();
+            let probe_sql = if include_unc {
+                "SELECT EXISTS(
+                    SELECT 1 FROM tracks
+                    WHERE COALESCE(is_tidal, 0) = 0
+                      AND path NOT LIKE 'tidal://%'
+                      AND TRIM(path) != ''
+                      AND LOWER(path) NOT LIKE '%.dff'
+                      AND rg_track_gain IS NULL
+                      AND COALESCE(rg_source, '') != 'skip'
+                )"
+            } else {
+                "SELECT EXISTS(
+                    SELECT 1 FROM tracks
+                    WHERE COALESCE(is_tidal, 0) = 0
+                      AND path NOT LIKE 'tidal://%'
+                      AND TRIM(path) != ''
+                      AND substr(path, 1, 2) != '\\\\'
+                      AND substr(path, 1, 2) != '//'
+                      AND LOWER(path) NOT LIKE '%.dff'
+                      AND rg_track_gain IS NULL
+                      AND COALESCE(rg_source, '') != 'skip'
+                )"
+            };
+            let has_missing: bool = conn
+                .query_row(probe_sql, [], |r| r.get::<_, i64>(0))
+                .unwrap_or(1)
+                != 0;
+            if !has_missing {
+                return Ok(Vec::new());
+            }
+        }
         let all = self.get_all_tracks()?;
         let mut needs_album: HashSet<String> = HashSet::new();
         let mut candidates: Vec<TrackRecord> = Vec::new();
@@ -1026,6 +1248,24 @@ impl LibraryDatabase {
     /// Return saved TIDAL library tracks grouped by album for any TIDAL album having at least one
     /// track missing `rg_track_gain` or `rg_album_gain`.
     pub fn get_tidal_tracks_missing_replaygain(&self) -> Result<Vec<TrackRecord>> {
+        {
+            let conn = self.conn.lock().unwrap();
+            let has_missing: bool = conn
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM tracks
+                        WHERE (COALESCE(is_tidal, 0) = 1 OR path LIKE 'tidal://%')
+                          AND (rg_track_gain IS NULL OR rg_album_gain IS NULL)
+                    )",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(1)
+                != 0;
+            if !has_missing {
+                return Ok(Vec::new());
+            }
+        }
         let all = self.get_all_tracks()?;
         let mut needs_album: HashSet<String> = HashSet::new();
         let mut candidates: Vec<TrackRecord> = Vec::new();
@@ -1125,51 +1365,326 @@ impl LibraryDatabase {
         Ok(updated)
     }
 
-    pub fn get_unchecked_local_tracks(&self, limit: usize, include_unc: bool) -> Result<Vec<TrackRecord>> {
-        let conn = self.conn.lock().unwrap();
-        let all_tracks = {
-            let mut stmt = conn.prepare(
-                "SELECT t.id, t.path, t.title, t.artist, t.album_artist, t.album, t.year, t.genre,
-                        t.track_number, t.disk_number, t.duration, t.sample_rate, t.bits_per_sample,
-                        t.format, t.cover_path, t.date_added, COALESCE(t.is_tidal, 0), t.tidal_id,
-                        t.tidal_album_id, t.audio_quality,
-                        t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, t.rg_source
-                 FROM tracks t
-                 WHERE COALESCE(t.is_tidal, 0) = 0 AND t.path NOT LIKE 'tidal://%'",
+    fn row_to_track_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {
+        let is_tidal_int: i64 = row.get(16)?;
+        let path: String = row.get(1)?;
+        Ok(TrackRecord {
+            id: row.get(0)?,
+            is_tidal: is_tidal_int != 0 || path.starts_with("tidal://"),
+            path,
+            title: row.get(2)?,
+            artist: row.get(3)?,
+            album_artist: row.get(4)?,
+            album: row.get(5)?,
+            year: row.get(6)?,
+            genre: row.get(7)?,
+            track_number: row.get(8)?,
+            disk_number: row.get(9)?,
+            duration: row.get(10)?,
+            sample_rate: row.get(11)?,
+            bits_per_sample: row.get(12)?,
+            format: row.get(13)?,
+            cover_path: row.get(14)?,
+            date_added: row.get(15)?,
+            tidal_id: row.get(17)?,
+            tidal_album_id: row.get(18)?,
+            audio_quality: row.get(19)?,
+            rg_track_gain: row.get(20)?,
+            rg_track_peak: row.get(21)?,
+            rg_album_gain: row.get(22)?,
+            rg_album_peak: row.get(23)?,
+            rg_source: row.get(24)?,
+        })
+    }
+
+    fn refresh_track_meta_credits_conn(conn: &Connection, track_id: &str) -> Result<()> {
+        let _ = conn.execute(
+            "DELETE FROM track_credits WHERE track_id = ?1 AND source = 'track_meta'",
+            params![track_id],
+        );
+        if let Ok(track) = conn.query_row(
+            "SELECT id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, COALESCE(is_tidal, 0), tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source
+             FROM tracks WHERE id = ?1",
+            params![track_id],
+            Self::row_to_track_record,
+        ) {
+            for c in extract_artist_credits_from_track(&track) {
+                let _ = Self::upsert_credit_with_conn(conn, &c);
+            }
+        }
+        Ok(())
+    }
+
+    /// Partially update specific columns for targeted track IDs inside one SQLite transaction,
+    /// avoiding full-library IPC serialization and re-sync overhead.
+    pub fn update_tracks_partial(&self, patches: &[TrackPatch]) -> Result<usize> {
+        if patches.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut updated = 0usize;
+        let mut credit_refresh_ids: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE tracks
+                 SET genre           = COALESCE(NULLIF(?2, ''), genre),
+                     artist          = COALESCE(NULLIF(?3, ''), artist),
+                     album_artist    = COALESCE(NULLIF(?4, ''), album_artist),
+                     album           = COALESCE(NULLIF(?5, ''), album),
+                     title           = COALESCE(NULLIF(?6, ''), title),
+                     year            = COALESCE(?7, year),
+                     sample_rate     = COALESCE(?8, sample_rate),
+                     bits_per_sample = COALESCE(?9, bits_per_sample),
+                     format          = COALESCE(NULLIF(?10, ''), format),
+                     cover_path      = COALESCE(NULLIF(?11, ''), cover_path),
+                     audio_quality   = COALESCE(NULLIF(?12, ''), audio_quality),
+                     rg_track_gain   = COALESCE(?13, rg_track_gain),
+                     rg_track_peak   = COALESCE(?14, rg_track_peak),
+                     rg_album_gain   = COALESCE(?15, rg_album_gain),
+                     rg_album_peak   = COALESCE(?16, rg_album_peak),
+                     rg_source       = COALESCE(NULLIF(rg_source, ''), NULLIF(?17, ''))
+                 WHERE id = ?1",
             )?;
-            let rows = stmt.query_map([], |row| {
-                let is_tidal_int: i64 = row.get(16)?;
-                let path: String = row.get(1)?;
-                Ok(TrackRecord {
-                    id: row.get(0)?,
-                    is_tidal: is_tidal_int != 0 || path.starts_with("tidal://"),
-                    path,
-                    title: row.get(2)?,
-                    artist: row.get(3)?,
-                    album_artist: row.get(4)?,
-                    album: row.get(5)?,
-                    year: row.get(6)?,
-                    genre: row.get(7)?,
-                    track_number: row.get(8)?,
-                    disk_number: row.get(9)?,
-                    duration: row.get(10)?,
-                    sample_rate: row.get(11)?,
-                    bits_per_sample: row.get(12)?,
-                    format: row.get(13)?,
-                    cover_path: row.get(14)?,
-                    date_added: row.get(15)?,
-                    tidal_id: row.get(17)?,
-                    tidal_album_id: row.get(18)?,
-                    audio_quality: row.get(19)?,
-                    rg_track_gain: row.get(20)?,
-                    rg_track_peak: row.get(21)?,
-                    rg_album_gain: row.get(22)?,
-                    rg_album_peak: row.get(23)?,
-                    rg_source: row.get(24)?,
-                })
-            })?;
-            rows.filter_map(|r| r.ok()).collect::<Vec<_>>()
+            for p in patches {
+                let id = p.id.trim();
+                if id.is_empty() {
+                    continue;
+                }
+                let changed = stmt.execute(params![
+                    id,
+                    p.genre.as_deref(),
+                    p.artist.as_deref(),
+                    p.album_artist.as_deref(),
+                    p.album.as_deref(),
+                    p.title.as_deref(),
+                    p.year.filter(|&y| y > 0),
+                    p.sample_rate.filter(|&sr| sr > 0),
+                    p.bits_per_sample.filter(|&bps| bps > 0),
+                    p.format.as_deref(),
+                    p.cover_path.as_deref(),
+                    p.audio_quality.as_deref(),
+                    p.rg_track_gain.filter(|v| v.is_finite()),
+                    p.rg_track_peak.filter(|v| v.is_finite() && *v > 0.0),
+                    p.rg_album_gain.filter(|v| v.is_finite()),
+                    p.rg_album_peak.filter(|v| v.is_finite() && *v > 0.0),
+                    p.rg_source.as_deref(),
+                ])?;
+                if changed > 0 {
+                    updated += changed;
+                    if p.artist.is_some() || p.album_artist.is_some() || p.album.is_some() {
+                        credit_refresh_ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+        for tid in credit_refresh_ids {
+            Self::refresh_track_meta_credits_conn(&tx, &tid)?;
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Persist a resolved artist name onto local tracks belonging to `album_title`
+    /// where `album_artist` or `artist` is missing/unknown, without rewriting the full library.
+    pub fn update_album_artist(&self, album_title: &str, artist_name: &str) -> Result<usize> {
+        let alb = album_title.trim();
+        let art = artist_name.trim();
+        if alb.is_empty() || art.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let affected_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id
+                 FROM tracks
+                 WHERE LOWER(TRIM(album)) = LOWER(TRIM(?1))
+                   AND (
+                     TRIM(COALESCE(album_artist, '')) = ''
+                     OR LOWER(TRIM(album_artist)) IN ('unknown', 'unknown artist', 'various', 'various artists', '未知藝術家')
+                     OR TRIM(COALESCE(artist, '')) = ''
+                     OR LOWER(TRIM(artist)) IN ('unknown', 'unknown artist', '未知藝術家')
+                   )",
+            )?;
+            let rows = stmt.query_map(params![alb], |row| row.get::<_, String>(0))?;
+            rows.filter_map(|r| r.ok()).collect()
         };
+        if affected_ids.is_empty() {
+            return Ok(0);
+        }
+        let updated = tx.execute(
+            "UPDATE tracks
+             SET album_artist = CASE
+                     WHEN TRIM(COALESCE(album_artist, '')) = ''
+                       OR LOWER(TRIM(album_artist)) IN ('unknown', 'unknown artist', 'various', 'various artists', '未知藝術家')
+                     THEN ?2 ELSE album_artist END,
+                 artist = CASE
+                     WHEN TRIM(COALESCE(artist, '')) = ''
+                       OR LOWER(TRIM(artist)) IN ('unknown', 'unknown artist', '未知藝術家')
+                     THEN ?2 ELSE artist END
+             WHERE LOWER(TRIM(album)) = LOWER(TRIM(?1))",
+            params![alb, art],
+        )?;
+        for tid in affected_ids {
+            Self::refresh_track_meta_credits_conn(&tx, &tid)?;
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Batch-check which candidate albums already possess deep external credits
+    /// (`tidal | wikipedia | musicbrainz | baidu | netease` with role `producer | composer | lyricist | arranger | musician | engineer`)
+    /// in a single SQLite pass, eliminating N+1 per-album IPC calls during background enrichment.
+    pub fn get_batch_album_credit_flags(&self, queries: &[AlbumCreditsLookupInput]) -> Result<Vec<AlbumCreditFlags>> {
+        if queries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut flags = vec![AlbumCreditFlags::default(); queries.len()];
+        let mut by_album_key: HashMap<String, Vec<usize>> = HashMap::with_capacity(queries.len());
+        let mut by_track_id: HashMap<String, Vec<usize>> = HashMap::new();
+
+        for (idx, q) in queries.iter().enumerate() {
+            let ak = q.album_key.trim();
+            if !ak.is_empty() {
+                by_album_key.entry(ak.to_string()).or_default().push(idx);
+            }
+            for tid in &q.track_ids {
+                let t = tid.trim();
+                if !t.is_empty() {
+                    by_track_id.entry(t.to_string()).or_default().push(idx);
+                }
+            }
+        }
+
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT track_id, album_key, source
+             FROM track_credits
+             WHERE LOWER(TRIM(source)) IN ('tidal', 'wikipedia', 'musicbrainz', 'baidu', 'netease')
+               AND LOWER(TRIM(role)) IN ('producer', 'composer', 'lyricist', 'arranger', 'musician', 'engineer')",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+
+        for row in rows.flatten() {
+            let (track_id, album_key, source) = row;
+            let is_tidal = source.trim().eq_ignore_ascii_case("tidal");
+            if let Some(indices) = by_album_key.get(album_key.trim()) {
+                for &idx in indices {
+                    flags[idx].has_external_deep = true;
+                    if is_tidal {
+                        flags[idx].has_tidal_deep = true;
+                    }
+                }
+            }
+            let tid = track_id.trim();
+            if !tid.is_empty() {
+                if let Some(indices) = by_track_id.get(tid) {
+                    for &idx in indices {
+                        flags[idx].has_external_deep = true;
+                        if is_tidal {
+                            flags[idx].has_tidal_deep = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(flags)
+    }
+
+    pub fn get_app_caches(&self, keys: Option<&[String]>) -> Result<HashMap<String, String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = HashMap::new();
+        match keys {
+            Some(list) if !list.is_empty() => {
+                for chunk in list.chunks(400) {
+                    let placeholders = vec!["?"; chunk.len()].join(",");
+                    let sql = format!(
+                        "SELECT cache_key, payload FROM app_cache WHERE cache_key IN ({})",
+                        placeholders
+                    );
+                    let mut stmt = conn.prepare(&sql)?;
+                    let params_ref: Vec<&dyn rusqlite::ToSql> =
+                        chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                    let rows = stmt.query_map(params_ref.as_slice(), |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?;
+                    for r in rows.flatten() {
+                        out.insert(r.0, r.1);
+                    }
+                }
+            }
+            _ => {
+                let mut stmt = conn.prepare("SELECT cache_key, payload FROM app_cache")?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for r in rows.flatten() {
+                    out.insert(r.0, r.1);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn set_app_cache(&self, cache_key: &str, payload: &str) -> Result<()> {
+        let key = cache_key.trim();
+        if key.is_empty() {
+            return Ok(());
+        }
+        let now = now_unix_secs();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "INSERT INTO app_cache (cache_key, payload, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(cache_key) DO UPDATE SET
+               payload = excluded.payload,
+               updated_at = excluded.updated_at",
+        )?;
+        stmt.execute(params![key, payload, now])?;
+        Ok(())
+    }
+
+    pub fn set_app_caches_batch(&self, entries: &[(String, String)]) -> Result<usize> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let now = now_unix_secs();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut count = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO app_cache (cache_key, payload, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(cache_key) DO UPDATE SET
+                   payload = excluded.payload,
+                   updated_at = excluded.updated_at",
+            )?;
+            for (k, v) in entries {
+                let key = k.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                count += stmt.execute(params![key, v, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn get_unchecked_local_tracks(&self, limit: usize, include_unc: bool) -> Result<Vec<TrackRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
 
         let mut checked_albums: HashSet<String> = HashSet::new();
         {
@@ -1180,8 +1695,49 @@ impl LibraryDatabase {
             }
         }
 
-        let mut out = Vec::new();
-        for t in all_tracks {
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.path, t.title, t.artist, t.album_artist, t.album, t.year, t.genre,
+                    t.track_number, t.disk_number, t.duration, t.sample_rate, t.bits_per_sample,
+                    t.format, t.cover_path, t.date_added, COALESCE(t.is_tidal, 0), t.tidal_id,
+                    t.tidal_album_id, t.audio_quality,
+                    t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, t.rg_source
+             FROM tracks t
+             WHERE COALESCE(t.is_tidal, 0) = 0 AND t.path NOT LIKE 'tidal://%'",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let is_tidal_int: i64 = row.get(16)?;
+            let path: String = row.get(1)?;
+            Ok(TrackRecord {
+                id: row.get(0)?,
+                is_tidal: is_tidal_int != 0 || path.starts_with("tidal://"),
+                path,
+                title: row.get(2)?,
+                artist: row.get(3)?,
+                album_artist: row.get(4)?,
+                album: row.get(5)?,
+                year: row.get(6)?,
+                genre: row.get(7)?,
+                track_number: row.get(8)?,
+                disk_number: row.get(9)?,
+                duration: row.get(10)?,
+                sample_rate: row.get(11)?,
+                bits_per_sample: row.get(12)?,
+                format: row.get(13)?,
+                cover_path: row.get(14)?,
+                date_added: row.get(15)?,
+                tidal_id: row.get(17)?,
+                tidal_album_id: row.get(18)?,
+                audio_quality: row.get(19)?,
+                rg_track_gain: row.get(20)?,
+                rg_track_peak: row.get(21)?,
+                rg_album_gain: row.get(22)?,
+                rg_album_peak: row.get(23)?,
+                rg_source: row.get(24)?,
+            })
+        })?;
+
+        let mut out = Vec::with_capacity(limit.min(128));
+        for t in rows.flatten() {
             if !include_unc && (t.path.starts_with("\\\\") || t.path.starts_with("//")) {
                 continue;
             }
@@ -1841,6 +2397,761 @@ impl LibraryDatabase {
             collaborators,
         })
     }
+
+    fn backfill_v5_caches_to_v6(conn: &Connection) {
+        let get_cache = |key: &str| -> Option<serde_json::Value> {
+            let raw: String = conn
+                .query_row(
+                    "SELECT payload FROM app_cache WHERE cache_key = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .ok()?;
+            serde_json::from_str(&raw).ok()
+        };
+
+        let now = now_unix_secs() as i64;
+
+        if let Some(ledger) = get_cache("rooplayer_listening_ledger_v1") {
+            let _ = Self::merge_listening_ledger_on_conn(conn, &ledger, now);
+        }
+
+        let backfill_kv = |ns: &str, cache_key: &str| {
+            let Some(val) = get_cache(cache_key) else {
+                return;
+            };
+            if let Some(obj) = val.as_object() {
+                if let Ok(mut stmt) = conn.prepare_cached(
+                    "INSERT INTO metadata_kv_cache (namespace, entry_key, value_json, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(namespace, entry_key) DO NOTHING",
+                ) {
+                    for (k, v) in obj {
+                        let k_trimmed = k.trim();
+                        if k_trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(js) = serde_json::to_string(v) {
+                            let ts = v
+                                .get("ts")
+                                .and_then(|t| t.as_i64())
+                                .unwrap_or(now);
+                            let _ = stmt.execute(params![ns, k_trimmed, js, ts]);
+                        }
+                    }
+                }
+            }
+        };
+
+        backfill_kv("online_genre", "rooplayer_online_album_genres_v2");
+        backfill_kv("resolved_artist", "rooplayer_resolved_artists");
+        backfill_kv("credit_miss", "roo_local_credit_misses_v1");
+
+        if let Some(ratings_val) = get_cache("roo_cache_ext_album_ratings_v1") {
+            let _ = Self::merge_external_ratings_on_conn(conn, &ratings_val);
+        }
+    }
+
+    fn merge_listening_ledger_on_conn(
+        conn: &Connection,
+        ledger: &serde_json::Value,
+        now_secs: i64,
+    ) -> Result<usize> {
+        let mut count = 0usize;
+        if let Some(days) = ledger.get("days").and_then(|v| v.as_object()) {
+            let mut stmt = conn.prepare_cached(
+                "INSERT INTO listening_days (date_key, total_sec, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(date_key) DO UPDATE SET
+                   total_sec = MAX(listening_days.total_sec, excluded.total_sec),
+                   updated_at = MAX(listening_days.updated_at, excluded.updated_at)",
+            )?;
+            for (k, v) in days {
+                let sec = v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)).unwrap_or(0.0);
+                if !k.trim().is_empty() && sec > 0.0 {
+                    count += stmt.execute(params![k.trim(), sec, now_secs])?;
+                }
+            }
+        }
+        let mut b_stmt = conn.prepare_cached(
+            "INSERT INTO listening_breakdowns (bucket_type, item_key, label, artist, cover, total_sec)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(bucket_type, item_key) DO UPDATE SET
+               label = CASE WHEN excluded.label != '' THEN excluded.label ELSE listening_breakdowns.label END,
+               artist = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE listening_breakdowns.artist END,
+               cover = CASE WHEN excluded.cover != '' THEN excluded.cover ELSE listening_breakdowns.cover END,
+               total_sec = MAX(listening_breakdowns.total_sec, excluded.total_sec)",
+        )?;
+        for (bucket_name, json_key) in [("genre", "genres"), ("artist", "artists"), ("album", "albums")] {
+            if let Some(obj) = ledger.get(json_key).and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    let sec = v
+                        .as_f64()
+                        .or_else(|| v.as_i64().map(|n| n as f64))
+                        .or_else(|| {
+                            v.get("secs")
+                                .or_else(|| v.get("sec"))
+                                .and_then(|n| n.as_f64().or_else(|| n.as_i64().map(|i| i as f64)))
+                        })
+                        .unwrap_or(0.0);
+                    if k.trim().is_empty() || sec <= 0.0 {
+                        continue;
+                    }
+                    let label = v
+                        .get("name")
+                        .or_else(|| v.get("title"))
+                        .or_else(|| v.get("label"))
+                        .and_then(|s| s.as_str())
+                        .unwrap_or(if bucket_name == "genre" { k.as_str() } else { "" })
+                        .trim();
+                    let artist = v.get("artist").and_then(|s| s.as_str()).unwrap_or("").trim();
+                    let cover = v.get("cover").and_then(|s| s.as_str()).unwrap_or("").trim();
+                    count += b_stmt.execute(params![bucket_name, k.trim(), label, artist, cover, sec])?;
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    fn merge_external_ratings_on_conn(
+        conn: &Connection,
+        map_or_val: &serde_json::Value,
+    ) -> Result<usize> {
+        let mut count = 0usize;
+        let mut stmt = conn.prepare_cached(
+            "INSERT INTO album_ratings (album_key, ext_found, ext_rating, ext_votes, ext_source, ext_updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(album_key) DO UPDATE SET
+               ext_found = CASE WHEN excluded.ext_updated_at >= album_ratings.ext_updated_at THEN excluded.ext_found ELSE album_ratings.ext_found END,
+               ext_rating = CASE WHEN excluded.ext_updated_at >= album_ratings.ext_updated_at THEN excluded.ext_rating ELSE album_ratings.ext_rating END,
+               ext_votes = CASE WHEN excluded.ext_updated_at >= album_ratings.ext_updated_at THEN excluded.ext_votes ELSE album_ratings.ext_votes END,
+               ext_source = CASE WHEN excluded.ext_updated_at >= album_ratings.ext_updated_at THEN excluded.ext_source ELSE album_ratings.ext_source END,
+               ext_updated_at = MAX(album_ratings.ext_updated_at, excluded.ext_updated_at)",
+        )?;
+        let mut insert_pair = |k: &str, v: &serde_json::Value| -> Option<usize> {
+            let key = k.trim();
+            if key.is_empty() {
+                return None;
+            }
+            let found = v.get("found").and_then(|b| b.as_bool()).unwrap_or_else(|| {
+                v.get("rating").and_then(|r| r.as_f64()).unwrap_or(0.0) > 0.0
+            });
+            let rating = v.get("rating").and_then(|r| r.as_f64()).unwrap_or(0.0);
+            let votes = v.get("votes").and_then(|n| n.as_u64()).unwrap_or(0) as i64;
+            let source = v.get("source").and_then(|s| s.as_str()).unwrap_or("");
+            let ts = v.get("ts").and_then(|n| n.as_i64()).unwrap_or(0);
+            stmt.execute(params![
+                key,
+                if found { 1i64 } else { 0i64 },
+                rating,
+                votes,
+                source,
+                ts,
+            ])
+            .ok()
+        };
+        if let Some(obj) = map_or_val.as_object() {
+            for (k, v) in obj {
+                if let Some(c) = insert_pair(k, v) {
+                    count += c;
+                }
+            }
+        } else if let Some(arr) = map_or_val.as_array() {
+            for item in arr {
+                if let Some(pair) = item.as_array() {
+                    if pair.len() == 2 {
+                        if let Some(k) = pair[0].as_str() {
+                            if let Some(c) = insert_pair(k, &pair[1]) {
+                                count += c;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn record_listening_delta(&self, delta: &ListeningDeltaInput) -> Result<()> {
+        let dk = delta.date_key.trim();
+        if dk.is_empty() || delta.delta_sec <= 0.0 || !delta.delta_sec.is_finite() {
+            return Ok(());
+        }
+        let sec = delta.delta_sec;
+        let now = now_unix_secs() as i64;
+        let canon_genre = crate::genre::canonicalize_genre(
+            &delta.genre,
+            "",
+            "",
+            &delta.title,
+            &delta.album,
+            &delta.artist,
+            &delta.album_artist,
+        );
+        let art_clean = delta.artist.trim();
+        let alb_clean = delta.album.trim();
+        let aa_clean = if delta.album_artist.trim().is_empty() {
+            art_clean
+        } else {
+            delta.album_artist.trim()
+        };
+        let cover_clean = delta.cover.trim();
+
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO listening_days (date_key, total_sec, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(date_key) DO UPDATE SET
+               total_sec = listening_days.total_sec + excluded.total_sec,
+               updated_at = excluded.updated_at",
+            params![dk, sec, now],
+        )?;
+        if !canon_genre.is_empty() {
+            tx.execute(
+                "INSERT INTO listening_breakdowns (bucket_type, item_key, label, artist, cover, total_sec)
+                 VALUES ('genre', ?1, ?1, '', '', ?2)
+                 ON CONFLICT(bucket_type, item_key) DO UPDATE SET
+                   label = excluded.label,
+                   total_sec = listening_breakdowns.total_sec + excluded.total_sec",
+                params![canon_genre, sec],
+            )?;
+        }
+        if !art_clean.is_empty() && !crate::catalog::is_unknown_artist_label(art_clean) {
+            let art_key = art_clean.to_lowercase();
+            tx.execute(
+                "INSERT INTO listening_breakdowns (bucket_type, item_key, label, artist, cover, total_sec)
+                 VALUES ('artist', ?1, ?2, '', '', ?3)
+                 ON CONFLICT(bucket_type, item_key) DO UPDATE SET
+                   label = excluded.label,
+                   total_sec = listening_breakdowns.total_sec + excluded.total_sec",
+                params![art_key, art_clean, sec],
+            )?;
+        }
+        if !alb_clean.is_empty() && !alb_clean.eq_ignore_ascii_case("unknown album") {
+            let alb_key = format!("{}___{}", alb_clean.to_lowercase(), aa_clean.to_lowercase());
+            tx.execute(
+                "INSERT INTO listening_breakdowns (bucket_type, item_key, label, artist, cover, total_sec)
+                 VALUES ('album', ?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(bucket_type, item_key) DO UPDATE SET
+                   label = excluded.label,
+                   artist = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE listening_breakdowns.artist END,
+                   cover = CASE WHEN excluded.cover != '' THEN excluded.cover ELSE listening_breakdowns.cover END,
+                   total_sec = listening_breakdowns.total_sec + excluded.total_sec",
+                params![alb_key, alb_clean, aa_clean, cover_clean, sec],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_listening_ledger(&self) -> Result<serde_json::Value> {
+        let conn = self.conn.lock().unwrap();
+        let mut days = serde_json::Map::new();
+        {
+            let mut stmt = conn.prepare("SELECT date_key, total_sec FROM listening_days")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
+            for (k, sec) in rows.flatten() {
+                days.insert(k, serde_json::json!((sec * 10.0).round() / 10.0));
+            }
+        }
+        let mut genres = serde_json::Map::new();
+        let mut artists = serde_json::Map::new();
+        let mut albums = serde_json::Map::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT bucket_type, item_key, label, artist, cover, total_sec FROM listening_breakdowns",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, f64>(5)?,
+                ))
+            })?;
+            for (btype, key, label, artist, cover, sec) in rows.flatten() {
+                let rounded = (sec * 10.0).round() / 10.0;
+                match btype.as_str() {
+                    "genre" => {
+                        let g_key = if label.is_empty() { key } else { label };
+                        genres.insert(g_key, serde_json::json!(rounded));
+                    }
+                    "artist" => {
+                        let disp = if label.is_empty() { key.clone() } else { label };
+                        artists.insert(key, serde_json::json!({ "name": disp, "secs": rounded }));
+                    }
+                    "album" => {
+                        albums.insert(
+                            key,
+                            serde_json::json!({ "title": label, "artist": artist, "cover": cover, "secs": rounded }),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(serde_json::json!({
+            "days": days,
+            "genres": genres,
+            "artists": artists,
+            "albums": albums,
+        }))
+    }
+
+    pub fn merge_legacy_listening_ledger(&self, ledger: &serde_json::Value) -> Result<usize> {
+        let now = now_unix_secs() as i64;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let n = Self::merge_listening_ledger_on_conn(&tx, ledger, now)?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    pub fn record_play_count(
+        &self,
+        track_key: &str,
+        album_key: &str,
+        ts_secs: i64,
+    ) -> Result<(u64, u64)> {
+        let tk = track_key.trim();
+        let ak = album_key.trim();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut track_cnt = 0u64;
+        let mut album_cnt = 0u64;
+        if !tk.is_empty() {
+            tx.execute(
+                "INSERT INTO play_stats (stat_type, item_key, count, last_played_at)
+                 VALUES ('track', ?1, 1, ?2)
+                 ON CONFLICT(stat_type, item_key) DO UPDATE SET
+                   count = play_stats.count + 1,
+                   last_played_at = MAX(play_stats.last_played_at, excluded.last_played_at)",
+                params![tk, ts_secs],
+            )?;
+            track_cnt = tx
+                .query_row(
+                    "SELECT count FROM play_stats WHERE stat_type = 'track' AND item_key = ?1",
+                    params![tk],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(1)
+                .max(0) as u64;
+        }
+        if !ak.is_empty() {
+            tx.execute(
+                "INSERT INTO play_stats (stat_type, item_key, count, last_played_at)
+                 VALUES ('album', ?1, 1, ?2)
+                 ON CONFLICT(stat_type, item_key) DO UPDATE SET
+                   count = play_stats.count + 1,
+                   last_played_at = MAX(play_stats.last_played_at, excluded.last_played_at)",
+                params![ak, ts_secs],
+            )?;
+            album_cnt = tx
+                .query_row(
+                    "SELECT count FROM play_stats WHERE stat_type = 'album' AND item_key = ?1",
+                    params![ak],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(1)
+                .max(0) as u64;
+        }
+        tx.commit()?;
+        Ok((track_cnt, album_cnt))
+    }
+
+    pub fn get_play_stats_maps(&self) -> Result<PlayStatsPayload> {
+        let conn = self.conn.lock().unwrap();
+        let mut payload = PlayStatsPayload::default();
+        let mut stmt = conn.prepare("SELECT stat_type, item_key, count FROM play_stats")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for (stype, key, cnt) in rows.flatten() {
+            if cnt <= 0 {
+                continue;
+            }
+            if stype == "track" {
+                payload.tracks.insert(key, cnt as u64);
+            } else if stype == "album" {
+                payload.albums.insert(key, cnt as u64);
+            }
+        }
+        Ok(payload)
+    }
+
+    pub fn merge_legacy_play_stats(
+        &self,
+        tracks: &HashMap<String, u64>,
+        albums: &HashMap<String, u64>,
+    ) -> Result<usize> {
+        let now = now_unix_secs() as i64;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut count = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO play_stats (stat_type, item_key, count, last_played_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(stat_type, item_key) DO UPDATE SET
+                   count = MAX(play_stats.count, excluded.count)",
+            )?;
+            for (k, &v) in tracks {
+                let kt = k.trim();
+                if !kt.is_empty() && v > 0 {
+                    count += stmt.execute(params!["track", kt, v as i64, now])?;
+                }
+            }
+            for (k, &v) in albums {
+                let ka = k.trim();
+                if !ka.is_empty() && v > 0 {
+                    count += stmt.execute(params!["album", ka, v as i64, now])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn set_personal_album_rating(&self, album_key: &str, rating: f64, ts_ms: i64) -> Result<()> {
+        let key = album_key.trim();
+        if key.is_empty() {
+            return Ok(());
+        }
+        let clean_rating = if rating > 0.0 {
+            rating.clamp(0.5, 5.0)
+        } else {
+            0.0
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO album_ratings (album_key, personal_rating, personal_updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(album_key) DO UPDATE SET
+               personal_rating = excluded.personal_rating,
+               personal_updated_at = excluded.personal_updated_at",
+            params![key, clean_rating, ts_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_external_album_rating(
+        &self,
+        album_key: &str,
+        found: bool,
+        rating: f64,
+        votes: u64,
+        source: &str,
+        ts_ms: i64,
+    ) -> Result<()> {
+        let key = album_key.trim();
+        if key.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO album_ratings (album_key, ext_found, ext_rating, ext_votes, ext_source, ext_updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(album_key) DO UPDATE SET
+               ext_found = excluded.ext_found,
+               ext_rating = excluded.ext_rating,
+               ext_votes = excluded.ext_votes,
+               ext_source = excluded.ext_source,
+               ext_updated_at = excluded.ext_updated_at",
+            params![
+                key,
+                if found { 1i64 } else { 0i64 },
+                rating,
+                votes as i64,
+                source,
+                ts_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_all_album_ratings(&self) -> Result<AlbumRatingsSnapshot> {
+        let conn = self.conn.lock().unwrap();
+        let mut snap = AlbumRatingsSnapshot::default();
+        let mut stmt = conn.prepare(
+            "SELECT album_key, personal_rating, ext_found, ext_rating, ext_votes, ext_source, ext_updated_at
+             FROM album_ratings",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        })?;
+        for (key, personal, ext_found, ext_rating, ext_votes, ext_source, ext_ts) in rows.flatten() {
+            if personal > 0.0 {
+                snap.personal.insert(key.clone(), personal);
+            }
+            if ext_ts > 0 || ext_found != 0 || ext_rating > 0.0 {
+                snap.external.insert(
+                    key,
+                    ExternalAlbumRatingEntry {
+                        found: ext_found != 0,
+                        rating: ext_rating,
+                        votes: ext_votes.max(0) as u64,
+                        source: ext_source,
+                        ts: ext_ts,
+                    },
+                );
+            }
+        }
+        Ok(snap)
+    }
+
+    pub fn purge_external_rating_misses(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE album_ratings
+             SET ext_found = 0, ext_rating = 0, ext_votes = 0, ext_source = '', ext_updated_at = 0
+             WHERE ext_found = 0 AND ext_updated_at > 0",
+            [],
+        )?;
+        Ok(changed)
+    }
+
+    pub fn merge_legacy_personal_ratings(&self, ratings: &HashMap<String, f64>) -> Result<usize> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut count = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO album_ratings (album_key, personal_rating, personal_updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(album_key) DO UPDATE SET
+                   personal_rating = CASE
+                     WHEN album_ratings.personal_rating > 0 THEN album_ratings.personal_rating
+                     ELSE excluded.personal_rating
+                   END,
+                   personal_updated_at = MAX(album_ratings.personal_updated_at, excluded.personal_updated_at)",
+            )?;
+            for (k, &r) in ratings {
+                let kt = k.trim();
+                if !kt.is_empty() && r > 0.0 {
+                    count += stmt.execute(params![kt, r.clamp(0.5, 5.0), now_ms])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn merge_legacy_external_ratings(&self, val: &serde_json::Value) -> Result<usize> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let n = Self::merge_external_ratings_on_conn(&tx, val)?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    pub fn kv_cache_get(&self, namespace: &str, entry_key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let res = conn.query_row(
+            "SELECT value_json FROM metadata_kv_cache WHERE namespace = ?1 AND entry_key = ?2",
+            params![namespace.trim(), entry_key.trim()],
+            |r| r.get::<_, String>(0),
+        );
+        match res {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn kv_cache_get_all(&self, namespace: &str) -> Result<HashMap<String, String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = HashMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT entry_key, value_json FROM metadata_kv_cache WHERE namespace = ?1",
+        )?;
+        let rows = stmt.query_map(params![namespace.trim()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for (k, v) in rows.flatten() {
+            out.insert(k, v);
+        }
+        Ok(out)
+    }
+
+    pub fn kv_cache_set(
+        &self,
+        namespace: &str,
+        entry_key: &str,
+        value_json: &str,
+        updated_at: i64,
+    ) -> Result<()> {
+        let ns = namespace.trim();
+        let k = entry_key.trim();
+        if ns.is_empty() || k.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO metadata_kv_cache (namespace, entry_key, value_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(namespace, entry_key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at = excluded.updated_at",
+            params![ns, k, value_json, updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn kv_cache_set_batch(
+        &self,
+        namespace: &str,
+        entries: &[(String, String, i64)],
+    ) -> Result<usize> {
+        let ns = namespace.trim();
+        if ns.is_empty() || entries.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut count = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO metadata_kv_cache (namespace, entry_key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(namespace, entry_key) DO UPDATE SET
+                   value_json = excluded.value_json,
+                   updated_at = excluded.updated_at",
+            )?;
+            for (k, val, ts) in entries {
+                let kt = k.trim();
+                if !kt.is_empty() {
+                    count += stmt.execute(params![ns, kt, val, ts])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn kv_cache_delete(&self, namespace: &str, entry_key: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM metadata_kv_cache WHERE namespace = ?1 AND entry_key = ?2",
+            params![namespace.trim(), entry_key.trim()],
+        )?;
+        Ok(())
+    }
+
+    pub fn compute_listening_analytics_from_db(
+        &self,
+        today_ymd: Option<&str>,
+    ) -> Result<crate::analytics::ListeningAnalyticsOutput> {
+        let ledger_val = self.get_listening_ledger()?;
+        let stats = self.get_play_stats_maps()?;
+
+        let mut days = HashMap::new();
+        if let Some(obj) = ledger_val.get("days").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                days.insert(k.clone(), v.as_f64().unwrap_or(0.0));
+            }
+        }
+        let mut genres = HashMap::new();
+        if let Some(obj) = ledger_val.get("genres").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                let sec = v
+                    .as_f64()
+                    .or_else(|| v.get("sec").and_then(|n| n.as_f64()))
+                    .unwrap_or(0.0);
+                let label = v
+                    .get("label")
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(k.as_str())
+                    .to_string();
+                if sec > 0.0 {
+                    *genres.entry(label).or_insert(0.0) += sec;
+                }
+            }
+        }
+        let mut artists = HashMap::new();
+        if let Some(obj) = ledger_val.get("artists").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                artists.insert(
+                    k.clone(),
+                    crate::analytics::AnalyticsArtistEntryInput {
+                        name: v
+                            .get("name")
+                            .or_else(|| v.get("label"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or(k.as_str())
+                            .to_string(),
+                        secs: v
+                            .get("secs")
+                            .or_else(|| v.get("sec"))
+                            .and_then(|n| n.as_f64())
+                            .unwrap_or(0.0),
+                    },
+                );
+            }
+        }
+        let mut albums = HashMap::new();
+        if let Some(obj) = ledger_val.get("albums").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                albums.insert(
+                    k.clone(),
+                    crate::analytics::AnalyticsAlbumEntryInput {
+                        title: v
+                            .get("title")
+                            .or_else(|| v.get("label"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        artist: v.get("artist").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                        cover: v.get("cover").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                        secs: v
+                            .get("secs")
+                            .or_else(|| v.get("sec"))
+                            .and_then(|n| n.as_f64())
+                            .unwrap_or(0.0),
+                    },
+                );
+            }
+        }
+
+        let stats_tracks: HashMap<String, f64> =
+            stats.tracks.into_iter().map(|(k, v)| (k, v as f64)).collect();
+        let needs_tracks =
+            genres.is_empty() && artists.is_empty() && albums.is_empty() && !stats_tracks.is_empty();
+        let tracks = if needs_tracks {
+            self.get_all_tracks()?
+        } else {
+            Vec::new()
+        };
+
+        let input = crate::analytics::AnalyticsLedgerInput {
+            days,
+            genres,
+            artists,
+            albums,
+            stats_tracks,
+            today_ymd: today_ymd.unwrap_or_default().to_string(),
+        };
+        Ok(crate::analytics::compute_listening_analytics(&input, &tracks))
+    }
 }
 
 #[cfg(test)]
@@ -2499,5 +3810,393 @@ mod tests {
         assert_eq!(done_after.rg_track_gain, Some(-6.2));
         assert_eq!(done_after.rg_album_gain, Some(-6.5));
         assert_eq!(done_after.rg_source.as_deref(), Some("scan"));
+    }
+
+    #[test]
+    fn test_update_tracks_partial_and_album_artist() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let tr1 = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "p1",
+            "filePath": "D:\\Music\\Unk\\01.flac",
+            "title": "Song 1",
+            "artist": "Unknown Artist",
+            "albumArtist": "",
+            "album": "Mystery Album",
+            "genre": "Rock",
+            "rgTrackGain": -5.0,
+            "rgSource": "scan"
+        }));
+        let tr2 = TrackRecord::from_json_value(&serde_json::json!({
+            "id": "p2",
+            "filePath": "D:\\Music\\Unk\\02.flac",
+            "title": "Song 2",
+            "artist": "Guest Vocal",
+            "albumArtist": "",
+            "album": "Mystery Album",
+            "genre": "Electronic"
+        }));
+        db.bulk_upsert_tracks(&[tr1, tr2]).unwrap();
+
+        // Genre-only patch preserves ReplayGain & 'scan' rgSource, and allows ReplayGain patch on p2
+        let patches: Vec<TrackPatch> = serde_json::from_value(serde_json::json!([
+            { "id": "p1", "genre": "Pop/Rock", "rgSource": "tag", "sampleRate": 0 },
+            { "id": "p2", "rgTrackGain": -7.25, "rgSource": "tag", "audioQuality": "HI_RES_LOSSLESS", "bitDepth": 24, "sampleRate": 96000 }
+        ]))
+        .unwrap();
+        let updated = db.update_tracks_partial(&patches).unwrap();
+        assert_eq!(updated, 2);
+
+        let all = db.get_all_tracks().unwrap();
+        let p1 = all.iter().find(|t| t.id == "p1").unwrap();
+        let p2 = all.iter().find(|t| t.id == "p2").unwrap();
+        assert_eq!(p1.genre, "Pop/Rock");
+        assert_eq!(p1.rg_track_gain, Some(-5.0));
+        assert_eq!(p1.rg_source.as_deref(), Some("scan"));
+        assert_eq!(p1.sample_rate, 44100);
+        assert_eq!(p2.genre, "Electronic");
+        assert_eq!(p2.rg_track_gain, Some(-7.25));
+        assert_eq!(p2.rg_source.as_deref(), Some("tag"));
+        assert_eq!(p2.audio_quality.as_deref(), Some("HI_RES_LOSSLESS"));
+        assert_eq!(p2.bits_per_sample, 24);
+        assert_eq!(p2.sample_rate, 96000);
+
+        // update_album_artist updates empty/unknown artist & album_artist without clobbering "Guest Vocal"
+        let art_updated = db.update_album_artist("mystery album", "A-Mei").unwrap();
+        assert_eq!(art_updated, 2);
+        let all_after = db.get_all_tracks().unwrap();
+        let p1_after = all_after.iter().find(|t| t.id == "p1").unwrap();
+        let p2_after = all_after.iter().find(|t| t.id == "p2").unwrap();
+        assert_eq!(p1_after.artist, "A-Mei");
+        assert_eq!(p1_after.album_artist, "A-Mei");
+        assert_eq!(p2_after.artist, "Guest Vocal");
+        assert_eq!(p2_after.album_artist, "A-Mei");
+    }
+
+    #[test]
+    fn test_get_batch_album_credit_flags() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let credits = vec![
+            CreditRecord {
+                track_id: "t_loc".into(),
+                album_key: "local:a||art".into(),
+                person_name: "Someone".into(),
+                person_norm: "someone".into(),
+                role: "producer".into(),
+                role_raw: "Producer".into(),
+                source: "local_tag".into(),
+                updated_at: 1,
+            },
+            CreditRecord {
+                track_id: "t_wiki".into(),
+                album_key: "local:b||art".into(),
+                person_name: "Wiki Producer".into(),
+                person_norm: "wikiproducer".into(),
+                role: "producer".into(),
+                role_raw: "Producer".into(),
+                source: "wikipedia".into(),
+                updated_at: 1,
+            },
+            CreditRecord {
+                track_id: "t_tidal_by_track".into(),
+                album_key: "local:other_key||art".into(),
+                person_name: "Tidal Composer".into(),
+                person_norm: "tidalcomposer".into(),
+                role: "composer".into(),
+                role_raw: "Composer".into(),
+                source: "tidal".into(),
+                updated_at: 1,
+            },
+        ];
+        db.upsert_credits(&credits, &[]).unwrap();
+
+        let queries = vec![
+            AlbumCreditsLookupInput {
+                album_key: "local:a||art".into(),
+                track_ids: vec!["t_loc".into()],
+            },
+            AlbumCreditsLookupInput {
+                album_key: "local:b||art".into(),
+                track_ids: vec![],
+            },
+            AlbumCreditsLookupInput {
+                album_key: "local:c||art".into(),
+                track_ids: vec!["t_tidal_by_track".into()],
+            },
+        ];
+        let flags = db.get_batch_album_credit_flags(&queries).unwrap();
+        assert_eq!(flags.len(), 3);
+        assert_eq!(flags[0], AlbumCreditFlags { has_external_deep: false, has_tidal_deep: false });
+        assert_eq!(flags[1], AlbumCreditFlags { has_external_deep: true, has_tidal_deep: false });
+        assert_eq!(flags[2], AlbumCreditFlags { has_external_deep: true, has_tidal_deep: true });
+    }
+
+    #[test]
+    fn test_seamless_v4_to_v5_upgrade_and_app_cache() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "roo_v4_to_v5_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db_path = tmp_dir.join("library.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 4;
+                CREATE TABLE tracks (
+                    id TEXT PRIMARY KEY,
+                    path TEXT UNIQUE,
+                    title TEXT,
+                    artist TEXT,
+                    album_artist TEXT,
+                    album TEXT,
+                    year INTEGER,
+                    genre TEXT,
+                    track_number INTEGER,
+                    disk_number INTEGER,
+                    duration REAL,
+                    sample_rate INTEGER,
+                    bits_per_sample INTEGER,
+                    format TEXT,
+                    cover_path TEXT,
+                    date_added INTEGER,
+                    is_tidal INTEGER DEFAULT 0,
+                    tidal_id TEXT,
+                    tidal_album_id TEXT,
+                    audio_quality TEXT,
+                    rg_track_gain REAL,
+                    rg_track_peak REAL,
+                    rg_album_gain REAL,
+                    rg_album_peak REAL,
+                    rg_source TEXT
+                );
+                CREATE TABLE folders (
+                    path TEXT PRIMARY KEY,
+                    added_at INTEGER
+                );
+                CREATE TABLE track_credits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_id TEXT NOT NULL,
+                    album_key TEXT NOT NULL,
+                    person_name TEXT NOT NULL,
+                    person_norm TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    role_raw TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'local_tag',
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(track_id, album_key, person_norm, role, source)
+                );
+                CREATE TABLE album_credit_status (
+                    album_key TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    credit_count INTEGER NOT NULL DEFAULT 0,
+                    checked_at INTEGER NOT NULL DEFAULT 0,
+                    album_title TEXT DEFAULT '',
+                    album_artist TEXT DEFAULT '',
+                    is_tidal INTEGER DEFAULT 0,
+                    tidal_album_id TEXT,
+                    year INTEGER,
+                    cover_path TEXT
+                );
+                INSERT INTO folders VALUES ('D:\\Music', 1700000000);
+                INSERT INTO tracks VALUES (
+                    'v4_t1', 'D:\\Music\\Alb\\01.flac', 'Keep Track', 'Keep Artist', 'Keep Artist',
+                    'Keep Album', 2022, 'Jazz', 1, 1, 210.0, 96000, 24, 'FLAC', NULL, 1700000000,
+                    0, NULL, NULL, NULL, -6.5, 0.92, -6.5, 0.92, 'scan'
+                );
+                INSERT INTO track_credits (track_id, album_key, person_name, person_norm, role, role_raw, source, updated_at)
+                VALUES ('v4_t1', 'local:keep album||keep artist', 'Bob', 'bob', 'producer', 'Producer', 'tidal', 1700000000);",
+            )
+            .unwrap();
+        }
+
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert!(
+            db_path.with_extension("db.bak-v4").exists(),
+            "Pre-v5 upgrade backup library.db.bak-v4 must be created automatically"
+        );
+        {
+            let conn = db.conn.lock().unwrap();
+            let ver: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+        }
+
+        // Existing v4 data must remain 100% intact
+        let tracks = db.get_all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Keep Track");
+        assert_eq!(tracks[0].rg_source.as_deref(), Some("scan"));
+        assert_eq!(db.get_folders().unwrap(), vec!["D:\\Music".to_string()]);
+        let creds = db
+            .get_credits_for_album("local:keep album||keep artist", &["v4_t1".to_string()])
+            .unwrap();
+        assert_eq!(creds.len(), 1);
+        assert_eq!(creds[0].person_name, "Bob");
+
+        // app_cache CRUD round-trip
+        db.set_app_cache("roo_cache_test_1", "{\"a\":1}").unwrap();
+        db.set_app_caches_batch(&[
+            ("roo_cache_test_2".to_string(), "[[\"k\",2]]".to_string()),
+            ("roo_cache_test_1".to_string(), "{\"a\":2}".to_string()),
+        ])
+        .unwrap();
+        let all = db.get_app_caches(None).unwrap();
+        assert_eq!(all.get("roo_cache_test_1").map(String::as_str), Some("{\"a\":2}"));
+        assert_eq!(all.get("roo_cache_test_2").map(String::as_str), Some("[[\"k\",2]]"));
+
+        let subset = db
+            .get_app_caches(Some(&["roo_cache_test_2".to_string()]))
+            .unwrap();
+        assert_eq!(subset.len(), 1);
+        assert_eq!(subset.get("roo_cache_test_2").map(String::as_str), Some("[[\"k\",2]]"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_seamless_v5_to_v6_upgrade_preserves_all_data_and_creates_backup() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "rooplayer_v5_to_v6_upgrade_{}_{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("library.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tracks (
+                    id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, title TEXT, artist TEXT,
+                    album_artist TEXT DEFAULT '', album TEXT, year INTEGER, genre TEXT,
+                    track_number INTEGER, disk_number INTEGER, duration REAL, sample_rate INTEGER,
+                    bits_per_sample INTEGER, format TEXT, cover_path TEXT, date_added INTEGER,
+                    is_tidal INTEGER DEFAULT 0, tidal_id TEXT, tidal_album_id TEXT, audio_quality TEXT,
+                    rg_track_gain REAL, rg_track_peak REAL, rg_album_gain REAL, rg_album_peak REAL, rg_source TEXT
+                );
+                CREATE TABLE folders (path TEXT PRIMARY KEY);
+                CREATE TABLE track_credits (
+                    track_id TEXT NOT NULL, album_key TEXT NOT NULL, person_name TEXT NOT NULL,
+                    person_norm TEXT NOT NULL, role TEXT NOT NULL, role_raw TEXT, source TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (album_key, track_id, person_norm, role, source)
+                );
+                CREATE TABLE album_credit_status (
+                    album_key TEXT PRIMARY KEY, last_checked_at INTEGER NOT NULL DEFAULT 0,
+                    source TEXT, credit_count INTEGER NOT NULL DEFAULT 0,
+                    album_title TEXT, album_artist TEXT, is_tidal INTEGER DEFAULT 0,
+                    tidal_album_id TEXT, year INTEGER, cover_path TEXT
+                );
+                CREATE TABLE app_cache (
+                    cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0
+                );
+                PRAGMA user_version = 5;",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tracks (id, path, title, artist, album_artist, album, year, genre, duration, sample_rate, bits_per_sample, format, date_added)
+                 VALUES ('v5_t1', 'D:\\Music\\Jay\\01.flac', '晴天', '周杰倫', '周杰倫', '葉惠美', 2003, '國語流行', 269.0, 44100, 16, 'FLAC', 100)",
+                [],
+            ).unwrap();
+            conn.execute("INSERT INTO folders (path) VALUES ('D:\\Music\\Jay')", []).unwrap();
+            conn.execute(
+                "INSERT INTO app_cache (cache_key, payload, updated_at) VALUES (?1, ?2, 100)",
+                params![
+                    "rooplayer_listening_ledger_v1",
+                    r#"{"days":{"2026-12-01":420},"genres":{"mandopop":{"sec":420}},"artists":{"周杰倫":{"label":"周杰倫","sec":420}},"albums":{"葉惠美|||周杰倫":{"label":"葉惠美","artist":"周杰倫","sec":420}}}"#,
+                ],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO app_cache (cache_key, payload, updated_at) VALUES (?1, ?2, 100)",
+                params![
+                    "rooplayer_online_album_genres_v2",
+                    r#"{"葉惠美___周杰倫":{"genre":"Mandopop","raw":"Pop","source":"itunes","ts":1700000000000}}"#,
+                ],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO app_cache (cache_key, payload, updated_at) VALUES (?1, ?2, 100)",
+                params![
+                    "roo_cache_ext_album_ratings_v1",
+                    r#"{"local:葉惠美||周杰倫":{"found":true,"rating":4.6,"votes":128,"source":"MusicBrainz","ts":1700000000000}}"#,
+                ],
+            ).unwrap();
+        }
+
+        // Open triggers automatic .db.bak-v5 backup and seamless migration to v6
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        let bak_path = tmp_dir.join("library.db.bak-v5");
+        assert!(bak_path.exists(), "Expected automatic .db.bak-v5 backup file before upgrading to v6");
+
+        {
+            let conn = db.conn.lock().unwrap();
+            let ver: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 6);
+        }
+
+        // All legacy tracks, folders & app_cache remain 100% intact
+        let tracks = db.get_all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "晴天");
+        assert_eq!(db.get_folders().unwrap(), vec!["D:\\Music\\Jay".to_string()]);
+        assert!(db.get_app_caches(None).unwrap().contains_key("rooplayer_listening_ledger_v1"));
+
+        // Backfilled v6 structured tables contain exact legacy data
+        let ledger = db.get_listening_ledger().unwrap();
+        assert!((ledger["days"]["2026-12-01"].as_f64().unwrap() - 420.0).abs() < 1e-3);
+        assert!((ledger["artists"]["周杰倫"]["secs"].as_f64().unwrap() - 420.0).abs() < 1e-3);
+        assert!((ledger["albums"]["葉惠美|||周杰倫"]["secs"].as_f64().unwrap() - 420.0).abs() < 1e-3);
+
+        let ratings = db.get_all_album_ratings().unwrap();
+        let ext = ratings.external.get("local:葉惠美||周杰倫").expect("migrated ext rating");
+        assert!(ext.found);
+        assert!((ext.rating - 4.6).abs() < 1e-6);
+        assert_eq!(ext.votes, 128);
+
+        let online_genre_kv = db.kv_cache_get("online_genre", "葉惠美___周杰倫").unwrap();
+        assert!(online_genre_kv.is_some());
+
+        // Structured deltas & play stats & ratings operations work atomically
+        db.record_listening_delta(&ListeningDeltaInput {
+            date_key: "2026-12-01".into(),
+            delta_sec: 30.5,
+            genre: "Mandopop".into(),
+            title: "晴天".into(),
+            artist: "周杰倫".into(),
+            album: "葉惠美".into(),
+            album_artist: "周杰倫".into(),
+            cover: String::new(),
+        })
+        .unwrap();
+        let ledger2 = db.get_listening_ledger().unwrap();
+        assert!((ledger2["days"]["2026-12-01"].as_f64().unwrap() - 450.5).abs() < 1e-3);
+
+        let (tc, ac) = db.record_play_count("v5_t1", "葉惠美|||周杰倫", 1700000100).unwrap();
+        assert_eq!(tc, 1);
+        assert_eq!(ac, 1);
+        // Legacy merge must never reduce newer play counts
+        let mut older_tracks = HashMap::new();
+        older_tracks.insert("v5_t1".to_string(), 0);
+        older_tracks.insert("v5_old".to_string(), 5);
+        db.merge_legacy_play_stats(&older_tracks, &HashMap::new()).unwrap();
+        let stats = db.get_play_stats_maps().unwrap();
+        assert_eq!(stats.tracks.get("v5_t1").copied(), Some(1));
+        assert_eq!(stats.tracks.get("v5_old").copied(), Some(5));
+
+        db.set_personal_album_rating("local:葉惠美||周杰倫", 5.0, 1700000200).unwrap();
+        let ratings2 = db.get_all_album_ratings().unwrap();
+        assert_eq!(ratings2.personal.get("local:葉惠美||周杰倫").copied(), Some(5.0));
+        // External rating untouched when personal rating set
+        assert!(ratings2.external.contains_key("local:葉惠美||周杰倫"));
+
+        let analytics = db.compute_listening_analytics_from_db(Some("2026-12-03")).unwrap();
+        assert!(!analytics.top_artists.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

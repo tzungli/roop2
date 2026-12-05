@@ -1,8 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::Accessor;
@@ -51,6 +52,96 @@ where
 }
 
 /// Scans `dir_path` for supported audio files while polling `cancel` between directory entries and files.
+struct ScanContext {
+    existing_covers: Mutex<HashSet<String>>,
+    dir_cover_cache: Mutex<HashMap<(PathBuf, u64), String>>,
+}
+
+impl ScanContext {
+    fn new(covers_dir: &Path) -> Self {
+        let _ = fs::create_dir_all(covers_dir);
+        let mut existing = HashSet::new();
+        if let Ok(entries) = fs::read_dir(covers_dir) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    existing.insert(name.to_string());
+                }
+            }
+        }
+        Self {
+            existing_covers: Mutex::new(existing),
+            dir_cover_cache: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+#[inline]
+fn fast_cover_fingerprint(data: &[u8]) -> u64 {
+    let len = data.len();
+    let mut hash: u64 = 0xcbf29ce484222325 ^ (len as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    let mix = |h: &mut u64, slice: &[u8]| {
+        for &b in slice {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    if len <= 256 {
+        mix(&mut hash, data);
+    } else {
+        mix(&mut hash, &data[..64]);
+        let mid = len / 2;
+        mix(&mut hash, &data[mid - 32..mid + 32]);
+        mix(&mut hash, &data[len - 64..]);
+    }
+    hash
+}
+
+fn resolve_cover_art(
+    file_path: &Path,
+    covers_dir: &Path,
+    pic_data: &[u8],
+    ctx: Option<&ScanContext>,
+) -> Option<String> {
+    let parent_dir = file_path.parent().map(Path::to_path_buf);
+    let fingerprint = if ctx.is_some() && parent_dir.is_some() {
+        Some(fast_cover_fingerprint(pic_data))
+    } else {
+        None
+    };
+
+    if let (Some(c), Some(dir), Some(fp)) = (ctx, parent_dir.as_ref(), fingerprint) {
+        if let Ok(cache) = c.dir_cover_cache.lock() {
+            if let Some(cached_path) = cache.get(&(dir.clone(), fp)) {
+                return Some(cached_path.clone());
+            }
+        }
+    }
+
+    let hash = format!("{:x}", md5_hash(pic_data));
+    let filename = format!("{}.jpg", hash);
+    let cover_file = covers_dir.join(&filename);
+
+    if let Some(c) = ctx {
+        if let Ok(mut existing) = c.existing_covers.lock() {
+            if !existing.contains(&filename) {
+                let _ = fs::write(&cover_file, pic_data);
+                existing.insert(filename);
+            }
+        }
+    } else if !cover_file.exists() {
+        let _ = fs::create_dir_all(covers_dir);
+        let _ = fs::write(&cover_file, pic_data);
+    }
+
+    let resolved = cover_file.to_string_lossy().to_string();
+    if let (Some(c), Some(dir), Some(fp)) = (ctx, parent_dir, fingerprint) {
+        if let Ok(mut cache) = c.dir_cover_cache.lock() {
+            cache.insert((dir, fp), resolved.clone());
+        }
+    }
+    Some(resolved)
+}
+
 pub fn scan_directory_with_credits_cancelable<F>(
     dir_path: &Path,
     covers_dir: &Path,
@@ -71,41 +162,106 @@ where
     }
 
     let total = files.len();
-    let mut tracks = Vec::with_capacity(total);
-    let mut credits = Vec::with_capacity(total * 3);
-
-    for (idx, file_path) in files.into_iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(ScanDirectoryOutcome {
-                tracks,
-                credits,
-                canceled: true,
-            });
-        }
-
-        on_progress(ScanProgress {
-            current: idx + 1,
-            total,
-            file: file_path.to_string_lossy().to_string(),
+    if total == 0 {
+        return Ok(ScanDirectoryOutcome {
+            tracks: Vec::new(),
+            credits: Vec::new(),
+            canceled: false,
         });
+    }
 
-        if let Ok((track, mut track_credits)) = read_file_metadata_with_credits(&file_path, covers_dir) {
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(ScanDirectoryOutcome {
-                    tracks,
-                    credits,
-                    canceled: true,
-                });
-            }
-            tracks.push(track);
-            credits.append(&mut track_credits);
+    let ctx = ScanContext::new(covers_dir);
+    let next_idx = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
+    let start_time = Instant::now();
+    let last_progress_ms = AtomicU64::new(0);
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 12)
+        .min(total);
+
+    let files_ref = &files;
+    let ctx_ref = &ctx;
+    let on_progress_ref = &on_progress;
+
+    let worker_batches: Vec<Vec<(usize, TrackRecord, Vec<CreditRecord>)>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(s.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= total {
+                        break;
+                    }
+                    let file_path = &files_ref[idx];
+                    if let Ok((track, track_credits)) =
+                        read_file_metadata_with_credits_ctx(file_path, covers_dir, Some(ctx_ref))
+                    {
+                        local.push((idx, track, track_credits));
+                    }
+
+                    let done = completed.fetch_add(1, Ordering::AcqRel) + 1;
+                    if !cancel.load(Ordering::Relaxed) {
+                        let now_ms = start_time.elapsed().as_millis() as u64;
+                        let should_emit = if done == 1 || done == total {
+                            last_progress_ms.store(now_ms, Ordering::Relaxed);
+                            true
+                        } else {
+                            let prev = last_progress_ms.load(Ordering::Relaxed);
+                            now_ms.saturating_sub(prev) >= 50
+                                && last_progress_ms
+                                    .compare_exchange(prev, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                                    .is_ok()
+                        };
+                        if should_emit {
+                            on_progress_ref(ScanProgress {
+                                current: done,
+                                total,
+                                file: file_path.to_string_lossy().to_string(),
+                            });
+                        }
+                    }
+                }
+                local
+            }));
         }
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    });
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(ScanDirectoryOutcome {
+            tracks: Vec::new(),
+            credits: Vec::new(),
+            canceled: true,
+        });
+    }
+
+    let mut indexed_results: Vec<(usize, TrackRecord, Vec<CreditRecord>)> =
+        Vec::with_capacity(total);
+    for batch in worker_batches {
+        indexed_results.extend(batch);
+    }
+    indexed_results.sort_unstable_by_key(|(idx, _, _)| *idx);
+
+    let mut tracks = Vec::with_capacity(indexed_results.len());
+    let mut credits = Vec::with_capacity(indexed_results.len() * 3);
+    for (_, track, mut track_credits) in indexed_results {
+        tracks.push(track);
+        credits.append(&mut track_credits);
     }
 
     Ok(ScanDirectoryOutcome {
         tracks,
         credits,
-        canceled: cancel.load(Ordering::Relaxed),
+        canceled: false,
     })
 }
 
@@ -157,6 +313,14 @@ pub fn read_file_metadata_with_credits(
     file_path: &Path,
     covers_dir: &Path,
 ) -> Result<(TrackRecord, Vec<CreditRecord>)> {
+    read_file_metadata_with_credits_ctx(file_path, covers_dir, None)
+}
+
+fn read_file_metadata_with_credits_ctx(
+    file_path: &Path,
+    covers_dir: &Path,
+    ctx: Option<&ScanContext>,
+) -> Result<(TrackRecord, Vec<CreditRecord>)> {
     let tagged_file = Probe::open(file_path)?.read()?;
     let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
     let properties = tagged_file.properties();
@@ -192,13 +356,7 @@ pub fn read_file_metadata_with_credits(
     if let Some(t) = tag {
         let pictures = t.pictures();
         if let Some(pic) = pictures.first() {
-            let hash = format!("{:x}", md5_hash(&pic.data()));
-            let cover_file = covers_dir.join(format!("{}.jpg", hash));
-            if !cover_file.exists() {
-                let _ = fs::create_dir_all(covers_dir);
-                let _ = fs::write(&cover_file, pic.data());
-            }
-            cover_path = Some(cover_file.to_string_lossy().to_string());
+            cover_path = resolve_cover_art(file_path, covers_dir, pic.data(), ctx);
         }
     }
 
@@ -592,6 +750,51 @@ mod tests {
         .unwrap();
         assert!(!ok_outcome.canceled);
         assert_eq!(ok_outcome.tracks.len(), 3);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_scan_directory_parallel_ordering_and_cover_dedup() {
+        let base = std::env::temp_dir().join(format!(
+            "roo_scan_parallel_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let music_dir = base.join("album");
+        let covers_dir = base.join("covers");
+        fs::create_dir_all(&music_dir).unwrap();
+
+        let mut names = Vec::new();
+        for i in 1..=18 {
+            let name = format!("{:02}_track.wav", i);
+            write_minimal_wav(&music_dir.join(&name));
+            names.push(name);
+        }
+
+        // Pre-seed one cover file and confirm resolve_cover_art reuses it and caches sibling lookup
+        fs::create_dir_all(&covers_dir).unwrap();
+        let fake_pic = vec![0xABu8; 4096];
+        let expected_hash = format!("{:x}", md5_hash(&fake_pic));
+        let expected_cover = covers_dir.join(format!("{}.jpg", expected_hash));
+        let ctx = ScanContext::new(&covers_dir);
+        let first = resolve_cover_art(&music_dir.join("01_track.wav"), &covers_dir, &fake_pic, Some(&ctx));
+        let second = resolve_cover_art(&music_dir.join("02_track.wav"), &covers_dir, &fake_pic, Some(&ctx));
+        assert_eq!(first.as_deref(), Some(expected_cover.to_string_lossy().as_ref()));
+        assert_eq!(first, second);
+        assert!(expected_cover.exists());
+
+        let cancel = AtomicBool::new(false);
+        let outcome = scan_directory_with_credits_cancelable(&music_dir, &covers_dir, &cancel, |_| {}).unwrap();
+        assert!(!outcome.canceled);
+        assert_eq!(outcome.tracks.len(), 18);
+
+        // Results must remain deterministically ordered matching collected file sequence
+        let mut expected_files = Vec::new();
+        collect_audio_files_cancelable(&music_dir, &mut expected_files, &cancel);
+        let got_paths: Vec<String> = outcome.tracks.iter().map(|t| t.path.clone()).collect();
+        let expected_paths: Vec<String> = expected_files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert_eq!(got_paths, expected_paths);
 
         let _ = fs::remove_dir_all(&base);
     }

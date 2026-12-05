@@ -958,6 +958,14 @@ pub async fn tidal_api(
     state: State<'_, TidalState>,
     options: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
+    perform_tidal_api_request(Some(&app), &state, &options).await
+}
+
+pub(crate) async fn perform_tidal_api_request(
+    app: Option<&AppHandle>,
+    state: &TidalState,
+    options: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let endpoint = options.get("endpoint").and_then(|v| v.as_str()).unwrap_or("").trim();
     let method = options.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
     let mut token = options
@@ -974,8 +982,6 @@ pub async fn tidal_api(
         }
     }
 
-    // Route /search to api.tidal.com/v2/search (TIDAL web player tokens get HTTP 429 on /v1/search,
-    // whereas /v2/search returns 200 OK with the exact same JSON schema).
     let url = if endpoint.starts_with("http") {
         endpoint.to_string()
     } else if endpoint.starts_with("/v2/") {
@@ -1024,7 +1030,7 @@ pub async fn tidal_api(
         }
     }
 
-    let _query_guard = TidalQueryGuard::enter(&app, &state.active_queries);
+    let _query_guard = app.map(|a| TidalQueryGuard::enter(a, &state.active_queries));
 
     let max_retries: u32 = 1;
     let mut last_err = "TIDAL API 請求過於頻繁（HTTP 429），請稍候再試".to_string();
@@ -1576,6 +1582,570 @@ pub async fn tidal_cache_track(
     }
 }
 
+fn tidal_cover_url(cover_id: Option<&serde_json::Value>, size: u32) -> String {
+    let Some(raw_val) = cover_id else {
+        return String::new();
+    };
+    let s = raw_val.as_str().unwrap_or("").trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if s.starts_with("http://") || s.starts_with("https://") {
+        return s.to_string();
+    }
+    let clean = s.replace('-', "/");
+    format!("https://resources.tidal.com/images/{}/{}x{}.jpg", clean, size, size)
+}
+
+fn clean_tidal_copyright_label(raw: &str) -> String {
+    let stripped = raw
+        .trim()
+        .trim_start_matches(|c: char| {
+            matches!(c, '℗' | '©' | 'p' | 'P' | 'c' | 'C' | ' ' | ',' | '.' | '-')
+                || c.is_ascii_digit()
+        })
+        .trim();
+    let lower = stripped.to_ascii_lowercase();
+    let cut = ["under exclusive license to", "licensed to", "a division of"]
+        .iter()
+        .filter_map(|pat| lower.find(pat))
+        .min()
+        .unwrap_or(stripped.len());
+    stripped[..cut].trim().to_string()
+}
+
+fn extract_tidal_year_value(date_str: Option<&str>) -> serde_json::Value {
+    if let Some(s) = date_str {
+        let t = s.trim();
+        if t.len() >= 4 && t.as_bytes()[..4].iter().all(|b| b.is_ascii_digit()) {
+            if let Ok(yr) = t[..4].parse::<u32>() {
+                return serde_json::json!(yr);
+            }
+        }
+    }
+    serde_json::json!("")
+}
+
+fn has_hires_marker(v: &serde_json::Value) -> bool {
+    let in_tags = v
+        .pointer("/mediaMetadata/tags")
+        .and_then(|t| t.as_array())
+        .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some("HIRES_LOSSLESS")));
+    let in_modes = v
+        .get("audioModes")
+        .and_then(|t| t.as_array())
+        .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some("HIRES_LOSSLESS")));
+    let q = v.get("audioQuality").and_then(|s| s.as_str()).unwrap_or("");
+    in_tags || in_modes || q == "HI_RES_LOSSLESS" || q == "HIRES"
+}
+
+pub fn normalize_tidal_track_value(
+    t: &serde_json::Value,
+    parent_album: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    if !t.is_object() {
+        return None;
+    }
+    let tid = t.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    if tid.is_null() {
+        return None;
+    }
+    let tid_str = tid
+        .as_i64()
+        .map(|n| n.to_string())
+        .or_else(|| tid.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let artists = if let Some(arr) = t.get("artists").and_then(|v| v.as_array()) {
+        let joined: Vec<&str> = arr.iter().filter_map(|a| a.get("name").and_then(|n| n.as_str())).collect();
+        if joined.is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            joined.join(", ")
+        }
+    } else {
+        t.pointer("/artist/name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("Unknown Artist")
+            .to_string()
+    };
+
+    let album_title = parent_album
+        .and_then(|pa| pa.get("title").and_then(|v| v.as_str()))
+        .or_else(|| t.pointer("/album/title").and_then(|v| v.as_str()))
+        .unwrap_or("TIDAL Album");
+    let cover_val = parent_album
+        .and_then(|pa| pa.get("cover").or_else(|| pa.get("coverId")))
+        .or_else(|| t.pointer("/album/cover"));
+    let cover_url = tidal_cover_url(cover_val, 640);
+
+    let hires = has_hires_marker(t) || parent_album.is_some_and(has_hires_marker);
+    let quality = if hires {
+        "HI_RES_LOSSLESS".to_string()
+    } else {
+        t.get("audioQuality")
+            .and_then(|v| v.as_str())
+            .unwrap_or("LOSSLESS")
+            .to_string()
+    };
+    let is_hi = quality == "HI_RES_LOSSLESS" || quality == "HIRES";
+    let quality_label = if is_hi { "Hi-Res FLAC" } else { "Lossless FLAC" };
+    let year_val = extract_tidal_year_value(
+        t.get("streamStartDate")
+            .and_then(|v| v.as_str())
+            .or_else(|| t.pointer("/album/releaseDate").and_then(|v| v.as_str()))
+            .or_else(|| parent_album.and_then(|pa| pa.get("releaseDate").and_then(|v| v.as_str()))),
+    );
+    let rg = TidalState::extract_replaygain_meta(t);
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".to_string(), serde_json::json!(format!("tidal_{}", tid_str)));
+    obj.insert("tidalId".to_string(), tid);
+    obj.insert("isTidal".to_string(), serde_json::json!(true));
+    obj.insert(
+        "title".to_string(),
+        serde_json::json!(t.get("title").and_then(|v| v.as_str()).unwrap_or("Unknown Title")),
+    );
+    obj.insert("artist".to_string(), serde_json::json!(artists));
+    obj.insert("album".to_string(), serde_json::json!(album_title));
+    obj.insert(
+        "duration".to_string(),
+        t.get("duration").cloned().unwrap_or_else(|| serde_json::json!(0)),
+    );
+    obj.insert(
+        "trackNumber".to_string(),
+        t.get("trackNumber").cloned().unwrap_or_else(|| serde_json::json!(1)),
+    );
+    obj.insert(
+        "discNumber".to_string(),
+        t.get("volumeNumber").cloned().unwrap_or_else(|| serde_json::json!(1)),
+    );
+    obj.insert("cover".to_string(), serde_json::json!(cover_url));
+    obj.insert("year".to_string(), year_val);
+    obj.insert("formatName".to_string(), serde_json::json!("FLAC"));
+    obj.insert("audioQuality".to_string(), serde_json::json!(quality));
+    obj.insert("qualityLabel".to_string(), serde_json::json!(quality_label));
+    obj.insert("sampleRate".to_string(), serde_json::json!(if is_hi { 96000 } else { 44100 }));
+    obj.insert("bitsPerSample".to_string(), serde_json::json!(if is_hi { 24 } else { 16 }));
+    obj.insert("channels".to_string(), serde_json::json!(2));
+    if let Some(tg) = rg.track_gain {
+        obj.insert("rgTrackGain".to_string(), serde_json::json!(tg));
+    }
+    if let Some(tp) = rg.track_peak {
+        obj.insert("rgTrackPeak".to_string(), serde_json::json!(tp));
+    }
+    if let Some(ag) = rg.album_gain {
+        obj.insert("rgAlbumGain".to_string(), serde_json::json!(ag));
+    }
+    if let Some(ap) = rg.album_peak {
+        obj.insert("rgAlbumPeak".to_string(), serde_json::json!(ap));
+    }
+    if rg.track_gain.is_some() || rg.album_gain.is_some() {
+        obj.insert("rgSource".to_string(), serde_json::json!("tag"));
+    }
+    Some(serde_json::Value::Object(obj))
+}
+
+pub fn normalize_tidal_album_value(a: &serde_json::Value) -> Option<serde_json::Value> {
+    if !a.is_object() {
+        return None;
+    }
+    let aid = a.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    if aid.is_null() {
+        return None;
+    }
+    let aid_str = aid
+        .as_i64()
+        .map(|n| n.to_string())
+        .or_else(|| aid.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let raw_artists: Vec<&serde_json::Value> = if let Some(arr) = a.get("artists").and_then(|v| v.as_array()) {
+        if !arr.is_empty() {
+            arr.iter().collect()
+        } else {
+            a.get("artist").into_iter().collect()
+        }
+    } else {
+        a.get("artist").into_iter().collect()
+    };
+    let artist_names: Vec<&str> = raw_artists
+        .iter()
+        .filter_map(|ar| ar.get("name").and_then(|n| n.as_str()))
+        .collect();
+    let artists = if artist_names.is_empty() {
+        "Unknown Artist".to_string()
+    } else {
+        artist_names.join(", ")
+    };
+    let primary_artist_id = raw_artists
+        .first()
+        .and_then(|ar| ar.get("id"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let artists_meta: Vec<serde_json::Value> = raw_artists
+        .iter()
+        .filter_map(|ar| {
+            let name = ar.get("name").and_then(|n| n.as_str())?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let pic_url = tidal_cover_url(ar.get("picture"), 640);
+            Some(serde_json::json!({
+                "id": ar.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                "name": name,
+                "pictureUrl": if pic_url.is_empty() { serde_json::Value::Null } else { serde_json::json!(pic_url) }
+            }))
+        })
+        .collect();
+
+    let cover_raw = a.get("cover").cloned().unwrap_or(serde_json::Value::Null);
+    let cover_url = tidal_cover_url(if cover_raw.is_null() { None } else { Some(&cover_raw) }, 640);
+    let hires = has_hires_marker(a);
+    let quality = if hires {
+        "HI_RES_LOSSLESS".to_string()
+    } else {
+        a.get("audioQuality")
+            .and_then(|v| v.as_str())
+            .unwrap_or("LOSSLESS")
+            .to_string()
+    };
+    let is_hi = quality == "HI_RES_LOSSLESS" || quality == "HIRES";
+    let quality_label = if is_hi { "Hi-Res 24-bit" } else { "Lossless 16-bit" };
+    let rel_date = a.get("releaseDate").and_then(|v| v.as_str()).unwrap_or("");
+    let copyright = a.get("copyright").and_then(|v| v.as_str()).unwrap_or("");
+
+    Some(serde_json::json!({
+        "id": format!("tidal_album_{}", aid_str),
+        "tidalId": aid,
+        "isTidal": true,
+        "title": a.get("title").and_then(|v| v.as_str()).unwrap_or("Unknown Album"),
+        "artist": artists,
+        "artistId": primary_artist_id,
+        "_artistsMeta": artists_meta,
+        "cover": cover_url,
+        "coverId": cover_raw,
+        "year": extract_tidal_year_value(if rel_date.is_empty() { None } else { Some(rel_date) }),
+        "releaseDate": rel_date,
+        "numberOfTracks": a.get("numberOfTracks").cloned().unwrap_or_else(|| serde_json::json!(0)),
+        "duration": a.get("duration").cloned().unwrap_or_else(|| serde_json::json!(0)),
+        "audioQuality": quality,
+        "qualityLabel": quality_label,
+        "type": a.get("type").and_then(|v| v.as_str()).unwrap_or("ALBUM"),
+        "mediaMetadata": a.get("mediaMetadata").cloned().unwrap_or(serde_json::Value::Null),
+        "copyright": copyright,
+        "label": clean_tidal_copyright_label(copyright),
+    }))
+}
+
+fn tidal_user_id_and_country(state: &TidalState) -> Result<(String, String), String> {
+    let guard = state.auth_data.read().unwrap();
+    let Some(auth) = guard.as_ref() else {
+        return Err("TIDAL 尚未登入".to_string());
+    };
+    let uid = auth
+        .get("userId")
+        .or_else(|| auth.pointer("/user/userId"))
+        .map(|v| {
+            v.as_i64()
+                .map(|n| n.to_string())
+                .or_else(|| v.as_str().map(str::to_string))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    if uid.trim().is_empty() {
+        return Err("缺少使用者 ID".to_string());
+    }
+    let cc = auth
+        .get("countryCode")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("TW")
+        .to_string();
+    Ok((uid, cc))
+}
+
+#[tauri::command]
+pub async fn tidal_get_all_favorite_albums_normalized(
+    app: AppHandle,
+    state: State<'_, TidalState>,
+    max_count: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let (user_id, cc) = tidal_user_id_and_country(&state)?;
+    let cap = max_count.unwrap_or(500).clamp(1, 5000);
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    let page_size = 100usize;
+    let cc_enc = urlencoding::encode(&cc);
+
+    while out.len() < cap {
+        let ep = format!(
+            "/users/{}/favorites/albums?countryCode={}&limit={}&offset={}&order=DATE&orderDirection=DESC",
+            user_id, cc_enc, page_size, offset
+        );
+        let res = perform_tidal_api_request(
+            Some(&app),
+            &state,
+            &serde_json::json!({ "endpoint": ep, "method": "GET" }),
+        )
+        .await?;
+        let items = res.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        if items.is_empty() {
+            break;
+        }
+        for entry in &items {
+            let raw = entry.get("item").or_else(|| entry.get("album")).unwrap_or(entry);
+            if let Some(norm) = normalize_tidal_album_value(raw) {
+                out.push(norm);
+            }
+        }
+        let total = res
+            .get("totalNumberOfItems")
+            .and_then(|n| n.as_u64())
+            .unwrap_or(out.len() as u64) as usize;
+        let _ = app.emit(
+            "tidal:favAlbumsProgress",
+            serde_json::json!({ "loaded": out.len(), "total": total }),
+        );
+        if items.len() < page_size || out.len() >= total {
+            break;
+        }
+        offset += page_size;
+    }
+    out.truncate(cap);
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn tidal_get_all_favorite_tracks_normalized(
+    app: AppHandle,
+    state: State<'_, TidalState>,
+    max_count: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let (user_id, cc) = tidal_user_id_and_country(&state)?;
+    let cap = max_count.unwrap_or(1000).clamp(1, 5000);
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    let page_size = 100usize;
+    let cc_enc = urlencoding::encode(&cc);
+
+    while out.len() < cap {
+        let ep = format!(
+            "/users/{}/favorites/tracks?countryCode={}&limit={}&offset={}&order=DATE&orderDirection=DESC",
+            user_id, cc_enc, page_size, offset
+        );
+        let res = perform_tidal_api_request(
+            Some(&app),
+            &state,
+            &serde_json::json!({ "endpoint": ep, "method": "GET" }),
+        )
+        .await?;
+        let items = res.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        if items.is_empty() {
+            break;
+        }
+        for entry in &items {
+            let raw = entry.get("item").or_else(|| entry.get("track")).unwrap_or(entry);
+            if let Some(norm) = normalize_tidal_track_value(raw, None) {
+                out.push(norm);
+            }
+        }
+        let total = res
+            .get("totalNumberOfItems")
+            .and_then(|n| n.as_u64())
+            .unwrap_or(out.len() as u64) as usize;
+        let _ = app.emit(
+            "tidal:favTracksProgress",
+            serde_json::json!({ "loaded": out.len(), "total": total }),
+        );
+        if items.len() < page_size || out.len() >= total {
+            break;
+        }
+        offset += page_size;
+    }
+    out.truncate(cap);
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn tidal_get_album_normalized(
+    app: AppHandle,
+    state: State<'_, TidalState>,
+    album_id: String,
+    preloaded_album: Option<serde_json::Value>,
+    priority: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let clean_id = album_id
+        .trim()
+        .trim_start_matches("tidal_album_")
+        .trim_start_matches("tidal_");
+    if clean_id.is_empty() {
+        return Err("無效的專輯 ID".to_string());
+    }
+    let cc = state
+        .has_auth_token()
+        .map(|(_, c)| c)
+        .unwrap_or_else(|| "TW".to_string());
+    let cc_enc = urlencoding::encode(&cc);
+    let prio = priority.unwrap_or(false);
+
+    let (album_raw_for_parent, normalized_album) = if let Some(pre) = preloaded_album.filter(|v| {
+        v.get("title")
+            .and_then(|t| t.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+    }) {
+        (pre.clone(), pre)
+    } else {
+        let ep_alb = format!("/albums/{}?countryCode={}", clean_id, cc_enc);
+        let alb_res = perform_tidal_api_request(
+            Some(&app),
+            &state,
+            &serde_json::json!({ "endpoint": ep_alb, "method": "GET", "priority": prio }),
+        )
+        .await?;
+        let norm_alb = normalize_tidal_album_value(&alb_res).unwrap_or_else(|| alb_res.clone());
+        (alb_res, norm_alb)
+    };
+
+    let mut all_items = Vec::new();
+    let mut offset = 0usize;
+    let first_ep = format!(
+        "/albums/{}/items?countryCode={}&limit=100&offset=0",
+        clean_id, cc_enc
+    );
+    let first_res = perform_tidal_api_request(
+        Some(&app),
+        &state,
+        &serde_json::json!({ "endpoint": first_ep, "method": "GET", "priority": prio }),
+    )
+    .await?;
+    let first_batch = first_res
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let total = first_res
+        .get("totalNumberOfItems")
+        .and_then(|n| n.as_u64())
+        .unwrap_or(first_batch.len() as u64) as usize;
+    offset += first_batch.len();
+    all_items.extend(first_batch);
+
+    while offset > 0 && offset < total && offset < 500 && all_items.len() >= offset {
+        let ep = format!(
+            "/albums/{}/items?countryCode={}&limit=100&offset={}",
+            clean_id, cc_enc, offset
+        );
+        let page = perform_tidal_api_request(
+            Some(&app),
+            &state,
+            &serde_json::json!({ "endpoint": ep, "method": "GET", "priority": prio }),
+        )
+        .await?;
+        let batch = page
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if batch.is_empty() {
+            break;
+        }
+        let batch_len = batch.len();
+        all_items.extend(batch);
+        offset += batch_len;
+        if batch_len < 100 {
+            break;
+        }
+    }
+
+    let tracks: Vec<serde_json::Value> = all_items
+        .iter()
+        .filter_map(|item| {
+            let tr = item.get("item").unwrap_or(item);
+            normalize_tidal_track_value(tr, Some(&album_raw_for_parent))
+        })
+        .collect();
+
+    Ok(serde_json::json!({
+        "album": normalized_album,
+        "tracks": tracks,
+    }))
+}
+
+#[tauri::command]
+pub async fn tidal_search_normalized(
+    app: AppHandle,
+    state: State<'_, TidalState>,
+    query: String,
+    limit: Option<usize>,
+    types: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(serde_json::json!({ "albums": [], "tracks": [], "artists": [], "playlists": [] }));
+    }
+    let lim = limit.unwrap_or(20).clamp(1, 100);
+    let norm_lim = if lim <= 10 { 10 } else if lim <= 20 { 20 } else { lim };
+    let cc = state
+        .has_auth_token()
+        .map(|(_, c)| c)
+        .unwrap_or_else(|| "TW".to_string());
+    let mut ep = format!(
+        "/search?countryCode={}&limit={}&query={}",
+        urlencoding::encode(&cc),
+        norm_lim,
+        urlencoding::encode(q)
+    );
+    if let Some(t) = types.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        ep.push_str("&types=");
+        ep.push_str(&urlencoding::encode(&t.to_ascii_uppercase()));
+    }
+    let res = perform_tidal_api_request(
+        Some(&app),
+        &state,
+        &serde_json::json!({ "endpoint": ep, "method": "GET" }),
+    )
+    .await?;
+
+    let albums: Vec<serde_json::Value> = res
+        .pointer("/albums/items")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(normalize_tidal_album_value)
+        .take(lim)
+        .collect();
+    let tracks: Vec<serde_json::Value> = res
+        .pointer("/tracks/items")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|t| normalize_tidal_track_value(t, None))
+        .take(lim)
+        .collect();
+    let artists: Vec<serde_json::Value> = res
+        .pointer("/artists/items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .take(lim)
+        .collect();
+    let playlists: Vec<serde_json::Value> = res
+        .pointer("/playlists/items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .take(lim)
+        .collect();
+
+    Ok(serde_json::json!({
+        "albums": albums,
+        "tracks": tracks,
+        "artists": artists,
+        "playlists": playlists,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1719,5 +2289,46 @@ mod tests {
         let v: serde_json::Value = r.json().await.expect("credits json");
         let items = v.get("items").and_then(|x| x.as_array()).expect("items array");
         println!("LIVE_ITEMS_CREDITS STATUS={} ITEMS={}", code, items.len());
+    }
+
+    #[test]
+    fn test_normalize_tidal_album_and_track_parity() {
+        let raw_alb = serde_json::json!({
+            "id": 987654,
+            "title": "Test HiRes Album",
+            "artists": [{ "id": 11, "name": "Jay Chou", "picture": "aa-bb-cc" }],
+            "cover": "11-22-33",
+            "releaseDate": "2023-07-15",
+            "numberOfTracks": 10,
+            "duration": 2400,
+            "mediaMetadata": { "tags": ["HIRES_LOSSLESS"] },
+            "copyright": "℗ 2023 JVR Music, under exclusive license to Sony"
+        });
+        let norm_alb = normalize_tidal_album_value(&raw_alb).unwrap();
+        assert_eq!(norm_alb["id"], "tidal_album_987654");
+        assert_eq!(norm_alb["artist"], "Jay Chou");
+        assert_eq!(norm_alb["cover"], "https://resources.tidal.com/images/11/22/33/640x640.jpg");
+        assert_eq!(norm_alb["year"], 2023);
+        assert_eq!(norm_alb["audioQuality"], "HI_RES_LOSSLESS");
+        assert_eq!(norm_alb["qualityLabel"], "Hi-Res 24-bit");
+        assert_eq!(norm_alb["label"], "JVR Music,");
+
+        let raw_trk = serde_json::json!({
+            "id": 445566,
+            "title": "Track One",
+            "artists": [{ "name": "Jay Chou" }],
+            "duration": 215,
+            "trackNumber": 2,
+            "volumeNumber": 1,
+            "trackReplayGain": -6.25,
+            "trackPeakAmplitude": 0.95
+        });
+        let norm_trk = normalize_tidal_track_value(&raw_trk, Some(&raw_alb)).unwrap();
+        assert_eq!(norm_trk["id"], "tidal_445566");
+        assert_eq!(norm_trk["audioQuality"], "HI_RES_LOSSLESS");
+        assert_eq!(norm_trk["sampleRate"], 96000);
+        assert_eq!(norm_trk["bitsPerSample"], 24);
+        assert_eq!(norm_trk["rgTrackGain"], -6.25);
+        assert_eq!(norm_trk["rgSource"], "tag");
     }
 }

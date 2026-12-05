@@ -545,8 +545,56 @@ class TidalService {
   // Catalog Discovery & Search
   // ==========================================================
 
+  _hydrateNormalizedAlbumSideEffects(alb) {
+    if (!alb || typeof alb !== 'object') return alb;
+    if (Array.isArray(alb._artistsMeta)) {
+      for (const ar of alb._artistsMeta) {
+        if (ar && ar.id && ar.name) {
+          this._rememberArtistEntry({ id: ar.id, name: ar.name, picture: ar.pictureUrl || null });
+        }
+        if (ar && ar.name && ar.pictureUrl && typeof window !== 'undefined' && typeof window.seedArtistPortraitCache === 'function') {
+          window.seedArtistPortraitCache(ar.name, ar.pictureUrl);
+        }
+      }
+      delete alb._artistsMeta;
+    }
+    if (alb.cover && alb.title && typeof window !== 'undefined' && typeof window.seedAlbumCoverCache === 'function') {
+      window.seedAlbumCoverCache(alb.title, alb.artist || '', alb.cover);
+    }
+    return alb;
+  }
+
   async search(query, limit = 20, types = null) {
     if (!query || !query.trim()) return { albums: [], tracks: [], artists: [], playlists: [] };
+    if (window.electronAPI && typeof window.electronAPI.tidalSearchNormalized === 'function' && this.auth?.accessToken) {
+      try {
+        const res = await window.electronAPI.tidalSearchNormalized(query.trim(), limit, types);
+        if (res && Array.isArray(res.albums)) {
+          res.albums.forEach(a => this._hydrateNormalizedAlbumSideEffects(a));
+          for (const ar of (res.artists || [])) {
+            if (ar && ar.name) {
+              this._rememberArtistEntry(ar);
+              if (ar.picture && typeof window !== 'undefined' && typeof window.seedArtistPortraitCache === 'function') {
+                const picUrl = this.getCoverUrl(ar.picture, 640);
+                if (picUrl) window.seedArtistPortraitCache(ar.name, picUrl);
+              }
+            }
+          }
+          return {
+            albums: res.albums || [],
+            tracks: res.tracks || [],
+            artists: res.artists || [],
+            playlists: res.playlists || [],
+          };
+        }
+      } catch (e) {
+        if (/\b401\b|token.*expired|unauthorized/i.test(String(e?.message || e || ''))) {
+          if (await this.silentRefresh()) {
+            return this.search(query, limit, types);
+          }
+        }
+      }
+    }
     // Normalize small limits (e.g. 5, 6, 8) to 10 so different UI widgets share the exact same Rust cache key
     const normalizedLimit = limit <= 10 ? 10 : (limit <= 20 ? 20 : limit);
     const params = { query: query.trim(), limit: normalizedLimit };
@@ -577,6 +625,21 @@ class TidalService {
   }
 
   async getAlbum(albumId, options = null) {
+    if (window.electronAPI && typeof window.electronAPI.tidalGetAlbumNormalized === 'function' && this.auth?.accessToken) {
+      try {
+        const res = await window.electronAPI.tidalGetAlbumNormalized(String(albumId), null, !!(options && options.priority));
+        if (res && res.album) {
+          this._hydrateNormalizedAlbumSideEffects(res.album);
+          return { album: res.album, tracks: res.tracks || [] };
+        }
+      } catch (e) {
+        if (/\b401\b|token.*expired|unauthorized/i.test(String(e?.message || e || ''))) {
+          if (await this.silentRefresh()) {
+            return this.getAlbum(albumId, options);
+          }
+        }
+      }
+    }
     const apiOpts = (options && options.priority) ? { priority: true } : null;
     const [album, firstPage] = await Promise.all([
       this.api(`/albums/${albumId}`, {}, 'GET', null, false, apiOpts),
@@ -607,6 +670,20 @@ class TidalService {
   async getAlbumItemsOnly(albumId, preloadedAlbum = null, options = null) {
     if (!preloadedAlbum || !preloadedAlbum.title) {
       return this.getAlbum(albumId, options);
+    }
+    if (window.electronAPI && typeof window.electronAPI.tidalGetAlbumNormalized === 'function' && this.auth?.accessToken) {
+      try {
+        const res = await window.electronAPI.tidalGetAlbumNormalized(String(albumId), preloadedAlbum, !!(options && options.priority));
+        if (res && Array.isArray(res.tracks)) {
+          return { album: preloadedAlbum, tracks: res.tracks };
+        }
+      } catch (e) {
+        if (/\b401\b|token.*expired|unauthorized/i.test(String(e?.message || e || ''))) {
+          if (await this.silentRefresh()) {
+            return this.getAlbumItemsOnly(albumId, preloadedAlbum, options);
+          }
+        }
+      }
     }
     const apiOpts = (options && options.priority) ? { priority: true } : null;
     const firstPage = await this.api(`/albums/${albumId}/items`, { limit: 100, offset: 0 }, 'GET', null, false, apiOpts);
@@ -972,6 +1049,31 @@ class TidalService {
   async getAllFavoriteAlbums(maxCount = 500, onProgress = null) {
     const userId = this.auth?.userId || (this.user?.userId);
     if (!userId) throw new Error('缺少使用者 ID');
+    if (window.electronAPI && typeof window.electronAPI.tidalGetAllFavoriteAlbumsNormalized === 'function' && this.auth?.accessToken) {
+      let unlisten = null;
+      if (typeof onProgress === 'function' && typeof window.electronAPI.onTidalFavAlbumsProgress === 'function') {
+        unlisten = window.electronAPI.onTidalFavAlbumsProgress((p) => {
+          if (p) onProgress(p.loaded || 0, p.total || 0);
+        });
+      }
+      try {
+        const albums = await window.electronAPI.tidalGetAllFavoriteAlbumsNormalized(maxCount);
+        if (Array.isArray(albums)) {
+          albums.forEach(a => this._hydrateNormalizedAlbumSideEffects(a));
+          return albums;
+        }
+      } catch (e) {
+        if (/\b401\b|token.*expired|unauthorized/i.test(String(e?.message || e || ''))) {
+          if (await this.silentRefresh()) {
+            return this.getAllFavoriteAlbums(maxCount, onProgress);
+          }
+        }
+      } finally {
+        if (typeof unlisten === 'function') {
+          try { unlisten(); } catch (_) {}
+        }
+      }
+    }
     let allAlbums = [];
     let offset = 0;
     const pageSize = 100;
@@ -1010,6 +1112,30 @@ class TidalService {
   async getAllFavoriteTracks(maxCount = 1000, onProgress = null) {
     const userId = this.auth?.userId || (this.user?.userId);
     if (!userId) throw new Error('缺少使用者 ID');
+    if (window.electronAPI && typeof window.electronAPI.tidalGetAllFavoriteTracksNormalized === 'function' && this.auth?.accessToken) {
+      let unlisten = null;
+      if (typeof onProgress === 'function' && typeof window.electronAPI.onTidalFavTracksProgress === 'function') {
+        unlisten = window.electronAPI.onTidalFavTracksProgress((p) => {
+          if (p) onProgress(p.loaded || 0, p.total || 0);
+        });
+      }
+      try {
+        const tracks = await window.electronAPI.tidalGetAllFavoriteTracksNormalized(maxCount);
+        if (Array.isArray(tracks)) {
+          return tracks;
+        }
+      } catch (e) {
+        if (/\b401\b|token.*expired|unauthorized/i.test(String(e?.message || e || ''))) {
+          if (await this.silentRefresh()) {
+            return this.getAllFavoriteTracks(maxCount, onProgress);
+          }
+        }
+      } finally {
+        if (typeof unlisten === 'function') {
+          try { unlisten(); } catch (_) {}
+        }
+      }
+    }
     let allTracks = [];
     let offset = 0;
     const pageSize = 100;

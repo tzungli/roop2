@@ -994,8 +994,7 @@ h1, h2, h3, h4, h5, h6 {
   position: absolute;
   bottom: 8px;
   left: 8px;
-  background: rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(6px);
+  background: rgba(15, 15, 18, 0.88);
   color: #fff;
   padding: 2px 8px;
   border-radius: 10px;
@@ -2125,6 +2124,7 @@ h1, h2, h3, h4, h5, h6 {
   flex-direction: column;
   content-visibility: auto;
   contain-intrinsic-size: auto 240px;
+  contain: layout style;
 }
 
 .album-card:hover {
@@ -2392,6 +2392,7 @@ h1, h2, h3, h4, h5, h6 {
   transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   content-visibility: auto;
   contain-intrinsic-size: auto 180px;
+  contain: layout style;
 }
 
 #allTracksTbody tr.tracks-virtual-row {
@@ -3607,8 +3608,7 @@ body.table-col-resizing * {
   position: absolute;
   bottom: 6px;
   left: 6px;
-  background: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 15, 18, 0.9);
   color: #e9d5ff;
   font-size: 9.5px;
   font-weight: 700;
@@ -3621,8 +3621,7 @@ body.table-col-resizing * {
   position: absolute;
   top: 6px;
   right: 6px;
-  background: rgba(0, 0, 0, 0.85);
-  backdrop-filter: blur(4px);
+  background: rgba(12, 16, 22, 0.92);
   color: #00e5ff;
   font-size: 9px;
   font-weight: 700;
