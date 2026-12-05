@@ -52,6 +52,7 @@ pub struct ChannelConv {
     pub out_pos: usize,
     pub out_len: usize,
     pub x_buf: Vec<Complex64>,
+    pub y_buf: Vec<Complex64>,
 }
 
 impl ChannelConv {
@@ -71,6 +72,7 @@ impl ChannelConv {
             out_pos: 0,
             out_len: 0,
             x_buf: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE],
+            y_buf: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE],
         }
     }
 }
@@ -82,7 +84,84 @@ pub struct ConvolutionEngine {
     pub right: ChannelConv,
     fft_fwd: Arc<dyn rustfft::Fft<f64>>,
     fft_inv: Arc<dyn rustfft::Fft<f64>>,
-    y_buf: Vec<Complex64>,
+}
+
+const _: () = assert!(std::mem::size_of::<Complex64>() == 16);
+
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(all(target_feature = "avx2", target_feature = "fma"), inline(always))]
+#[cfg_attr(not(all(target_feature = "avx2", target_feature = "fma")), target_feature(enable = "avx2,fma"))]
+unsafe fn complex_mul_acc_avx2_fma(x: &[Complex64], h: &[Complex64], y: &mut [Complex64]) {
+    use std::arch::x86_64::*;
+    let n = x.len().min(h.len()).min(y.len());
+    let px = x.as_ptr() as *const f64;
+    let ph = h.as_ptr() as *const f64;
+    let py = y.as_mut_ptr() as *mut f64;
+
+    let mut idx = 0usize;
+    while idx + 4 <= n {
+        let f = idx * 2;
+        let vx0 = _mm256_loadu_pd(px.add(f));
+        let vh0 = _mm256_loadu_pd(ph.add(f));
+        let vy0 = _mm256_loadu_pd(py.add(f));
+        let prod0 = _mm256_mul_pd(_mm256_unpackhi_pd(vx0, vx0), _mm256_permute_pd::<0x5>(vh0));
+        let m0 = _mm256_fmaddsub_pd(_mm256_movedup_pd(vx0), vh0, prod0);
+        _mm256_storeu_pd(py.add(f), _mm256_add_pd(vy0, m0));
+
+        let vx1 = _mm256_loadu_pd(px.add(f + 4));
+        let vh1 = _mm256_loadu_pd(ph.add(f + 4));
+        let vy1 = _mm256_loadu_pd(py.add(f + 4));
+        let prod1 = _mm256_mul_pd(_mm256_unpackhi_pd(vx1, vx1), _mm256_permute_pd::<0x5>(vh1));
+        let m1 = _mm256_fmaddsub_pd(_mm256_movedup_pd(vx1), vh1, prod1);
+        _mm256_storeu_pd(py.add(f + 4), _mm256_add_pd(vy1, m1));
+
+        idx += 4;
+    }
+    if idx + 2 <= n {
+        let f = idx * 2;
+        let vx = _mm256_loadu_pd(px.add(f));
+        let vh = _mm256_loadu_pd(ph.add(f));
+        let vy = _mm256_loadu_pd(py.add(f));
+        let prod = _mm256_mul_pd(_mm256_unpackhi_pd(vx, vx), _mm256_permute_pd::<0x5>(vh));
+        _mm256_storeu_pd(py.add(f), _mm256_add_pd(vy, _mm256_fmaddsub_pd(_mm256_movedup_pd(vx), vh, prod)));
+        idx += 2;
+    }
+    while idx < n {
+        y[idx] += x[idx] * h[idx];
+        idx += 1;
+    }
+}
+
+#[inline(always)]
+fn complex_mul_acc(x: &[Complex64], h: &[Complex64], y: &mut [Complex64]) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
+    {
+        unsafe { complex_mul_acc_avx2_fma(x, h, y); }
+        return;
+    }
+    #[cfg(all(target_arch = "x86_64", not(all(target_feature = "avx2", target_feature = "fma"))))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            unsafe { complex_mul_acc_avx2_fma(x, h, y); }
+            return;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let n = x.len().min(h.len()).min(y.len());
+        let mut i = 0usize;
+        while i + 4 <= n {
+            y[i] += x[i] * h[i];
+            y[i + 1] += x[i + 1] * h[i + 1];
+            y[i + 2] += x[i + 2] * h[i + 2];
+            y[i + 3] += x[i + 3] * h[i + 3];
+            i += 4;
+        }
+        while i < n {
+            y[i] += x[i] * h[i];
+            i += 1;
+        }
+    }
 }
 
 impl ConvolutionEngine {
@@ -108,7 +187,6 @@ impl ConvolutionEngine {
             right,
             fft_fwd,
             fft_inv,
-            y_buf: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE],
         })
     }
 
@@ -139,7 +217,6 @@ impl ConvolutionEngine {
         k_total: usize,
         fft_fwd: &Arc<dyn rustfft::Fft<f64>>,
         fft_inv: &Arc<dyn rustfft::Fft<f64>>,
-        y_buf: &mut [Complex64],
     ) {
         for i in 0..CONV_FFT_SIZE {
             ch.x_buf[i] = Complex64::new(ch.window[i], 0.0);
@@ -150,47 +227,57 @@ impl ConvolutionEngine {
         ch.ring_pos = (ch.ring_pos + 1) % k_total;
 
         let half = CONV_FFT_SIZE / 2;
-        for i in 0..=half {
-            y_buf[i] = Complex64::new(0.0, 0.0);
-        }
-
-        // Real-input conjugate symmetry: accumulate only DC..Nyquist (N/2 + 1 bins),
-        // cutting partition multiply-add work in half with 4-way loop unrolling.
         let bins = half + 1;
+        ch.y_buf[..bins].fill(Complex64::new(0.0, 0.0));
+
+        // Real-input conjugate symmetry: accumulate only DC..Nyquist (N/2 + 1 bins)
+        // via AVX2+FMA vectorized complex MAC.
         for k in 0..k_total {
             let x_idx = (ch.ring_pos + 2 * k_total - 1 - k) % k_total;
             let x = &ch.ring[x_idx][..bins];
             let h = &ch.parts[k].h[..bins];
-            let mut i = 0usize;
-            while i + 4 <= bins {
-                y_buf[i] += x[i] * h[i];
-                y_buf[i + 1] += x[i + 1] * h[i + 1];
-                y_buf[i + 2] += x[i + 2] * h[i + 2];
-                y_buf[i + 3] += x[i + 3] * h[i + 3];
-                i += 4;
-            }
-            while i < bins {
-                y_buf[i] += x[i] * h[i];
-                i += 1;
-            }
+            complex_mul_acc(x, h, &mut ch.y_buf[..bins]);
         }
 
         // Mirror conjugate-symmetric upper half once before inverse FFT
         for i in 1..half {
-            y_buf[CONV_FFT_SIZE - i] = y_buf[i].conj();
+            ch.y_buf[CONV_FFT_SIZE - i] = ch.y_buf[i].conj();
         }
 
-        fft_inv.process(y_buf);
+        fft_inv.process(&mut ch.y_buf);
 
         // Overlap-save: valid linear convolution is the second half (1/N already folded into H)
         for i in 0..CONV_BLOCK_SIZE {
-            ch.out[i] = y_buf[CONV_BLOCK_SIZE + i].re;
+            ch.out[i] = ch.y_buf[CONV_BLOCK_SIZE + i].re;
         }
         ch.out_pos = 0;
         ch.out_len = CONV_BLOCK_SIZE;
 
         // Slide window: copy cur B to prev B
         ch.window.copy_within(CONV_BLOCK_SIZE..CONV_FFT_SIZE, 0);
+    }
+
+    #[inline]
+    fn process_block_stereo(&mut self) {
+        if self.k >= 4 {
+            let left = &mut self.left;
+            let right = &mut self.right;
+            let k = self.k;
+            let fwd = &self.fft_fwd;
+            let inv = &self.fft_inv;
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
+                    Self::process_channel_block(left, k, fwd, inv);
+                });
+                Self::process_channel_block(right, k, fwd, inv);
+            });
+        } else {
+            Self::process_channel_block(&mut self.left, self.k, &self.fft_fwd, &self.fft_inv);
+            Self::process_channel_block(&mut self.right, self.k, &self.fft_fwd, &self.fft_inv);
+        }
+        self.left.fill_count = 0;
+        self.right.fill_count = 0;
     }
 
     pub fn process_pair(&mut self, x_l: f64, x_r: f64) -> (f64, f64) {
@@ -201,10 +288,7 @@ impl ConvolutionEngine {
         self.right.fill_count += 1;
 
         if self.left.fill_count == b {
-            Self::process_channel_block(&mut self.left, self.k, &self.fft_fwd, &self.fft_inv, &mut self.y_buf);
-            Self::process_channel_block(&mut self.right, self.k, &self.fft_fwd, &self.fft_inv, &mut self.y_buf);
-            self.left.fill_count = 0;
-            self.right.fill_count = 0;
+            self.process_block_stereo();
         }
 
         let mut o_l = 0.0;
@@ -223,10 +307,61 @@ impl ConvolutionEngine {
 
     pub fn apply_arrays(&mut self, in_l: &[f64], in_r: &[f64], out_l: &mut [f64], out_r: &mut [f64]) {
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
-        for i in 0..n {
-            let (ol, or) = self.process_pair(in_l[i], in_r[i]);
-            out_l[i] = ol;
-            out_r[i] = or;
+        let b = CONV_BLOCK_SIZE;
+        let mut pos = 0usize;
+
+        let drain_prev = |ch: &mut ChannelConv, dst: &mut [f64]| {
+            let count = dst.len();
+            let avail = ch.out_len.saturating_sub(ch.out_pos);
+            let copy_n = count.min(avail);
+            if copy_n > 0 {
+                dst[..copy_n].copy_from_slice(&ch.out[ch.out_pos..ch.out_pos + copy_n]);
+                ch.out_pos += copy_n;
+            }
+            if copy_n < count {
+                dst[copy_n..].fill(0.0);
+            }
+        };
+
+        while pos < n {
+            if self.left.fill_count != self.right.fill_count
+                || self.left.out_pos != self.right.out_pos
+                || self.left.out_len != self.right.out_len
+            {
+                let (ol, or) = self.process_pair(in_l[pos], in_r[pos]);
+                out_l[pos] = ol;
+                out_r[pos] = or;
+                pos += 1;
+                continue;
+            }
+
+            let space = b - self.left.fill_count;
+            let rem = n - pos;
+            if rem < space {
+                let fc = self.left.fill_count;
+                self.left.window[b + fc..b + fc + rem].copy_from_slice(&in_l[pos..pos + rem]);
+                self.right.window[b + fc..b + fc + rem].copy_from_slice(&in_r[pos..pos + rem]);
+                self.left.fill_count += rem;
+                self.right.fill_count += rem;
+                drain_prev(&mut self.left, &mut out_l[pos..pos + rem]);
+                drain_prev(&mut self.right, &mut out_r[pos..pos + rem]);
+                pos += rem;
+            } else {
+                let fc = self.left.fill_count;
+                self.left.window[b + fc..b + fc + space].copy_from_slice(&in_l[pos..pos + space]);
+                self.right.window[b + fc..b + fc + space].copy_from_slice(&in_r[pos..pos + space]);
+                let pre = space - 1;
+                if pre > 0 {
+                    drain_prev(&mut self.left, &mut out_l[pos..pos + pre]);
+                    drain_prev(&mut self.right, &mut out_r[pos..pos + pre]);
+                }
+                self.process_block_stereo();
+                out_l[pos + pre] = self.left.out[0];
+                out_r[pos + pre] = self.right.out[0];
+                self.left.out_pos = 1;
+                self.right.out_pos = 1;
+                pos += space;
+            }
         }
     }
 

@@ -182,22 +182,155 @@ impl PeqChain {
 
     pub fn apply_arrays(&self, in_l: &[f64], in_r: &[f64], out_l: &mut [f64], out_r: &mut [f64]) {
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
-        let mut st = self.create_state();
-        for i in 0..n {
-            let (ol, or) = self.process_pair(&mut st, in_l[i], in_r[i]);
-            out_l[i] = ol;
-            out_r[i] = or;
-        }
+        out_l[..n].copy_from_slice(&in_l[..n]);
+        out_r[..n].copy_from_slice(&in_r[..n]);
+        self.apply_in_place(&mut out_l[..n], &mut out_r[..n]);
     }
 
-    /// Zero-allocation in-place stereo PEQ filtering (avoids allocating two full-track Vec<f64> buffers).
+    /// Zero-allocation in-place stereo PEQ filtering with register-resident band-outer DF2T
+    /// and 128-bit stereo FMA processing both channels simultaneously per sample.
     pub fn apply_in_place(&self, left: &mut [f64], right: &mut [f64]) {
         let n = left.len().min(right.len());
-        let mut st = self.create_state();
+        if n == 0 {
+            return;
+        }
+        let left = &mut left[..n];
+        let right = &mut right[..n];
+
+        if (self.pre_gain_lin - 1.0).abs() >= 1e-15 {
+            let g = self.pre_gain_lin;
+            for x in left.iter_mut() {
+                *x *= g;
+            }
+            for x in right.iter_mut() {
+                *x *= g;
+            }
+        }
+
+        for b in &self.biquads {
+            apply_biquad_df2t_stereo(b.b0, b.b1, b.b2, b.a1, b.a2, left, right);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(all(target_feature = "avx2", target_feature = "fma"), inline(always))]
+#[cfg_attr(not(all(target_feature = "avx2", target_feature = "fma")), target_feature(enable = "avx2,fma"))]
+unsafe fn apply_biquad_df2t_stereo_fma(
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    left: &mut [f64],
+    right: &mut [f64],
+) {
+    use std::arch::x86_64::*;
+    let n = left.len().min(right.len());
+    let pl = left.as_mut_ptr();
+    let pr = right.as_mut_ptr();
+
+    let vb0 = _mm_set1_pd(b0);
+    let vb1 = _mm_set1_pd(b1);
+    let vb2 = _mm_set1_pd(b2);
+    let vna1 = _mm_set1_pd(-a1);
+    let vna2 = _mm_set1_pd(-a2);
+    let mut vr1 = _mm_setzero_pd();
+    let mut vr2 = _mm_setzero_pd();
+
+    for i in 0..n {
+        let vx = _mm_set_pd(*pr.add(i), *pl.add(i));
+        let vy = _mm_fmadd_pd(vb0, vx, vr1);
+        let t1 = _mm_fmadd_pd(vb1, vx, vr2);
+        vr1 = _mm_fmadd_pd(vna1, vy, t1);
+        vr2 = _mm_fmadd_pd(vna2, vy, _mm_mul_pd(vb2, vx));
+        _mm_storel_pd(pl.add(i), vy);
+        _mm_storeh_pd(pr.add(i), vy);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn apply_biquad_df2t_stereo_neon(
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    left: &mut [f64],
+    right: &mut [f64],
+) {
+    use std::arch::aarch64::*;
+    let n = left.len().min(right.len());
+    let pl = left.as_mut_ptr();
+    let pr = right.as_mut_ptr();
+
+    let vb0 = vdupq_n_f64(b0);
+    let vb1 = vdupq_n_f64(b1);
+    let vb2 = vdupq_n_f64(b2);
+    let vna1 = vdupq_n_f64(-a1);
+    let vna2 = vdupq_n_f64(-a2);
+    let mut vr1 = vdupq_n_f64(0.0);
+    let mut vr2 = vdupq_n_f64(0.0);
+
+    for i in 0..n {
+        let pair = [*pl.add(i), *pr.add(i)];
+        let vx = vld1q_f64(pair.as_ptr());
+        let vy = vfmaq_f64(vr1, vb0, vx);
+        let t1 = vfmaq_f64(vr2, vb1, vx);
+        vr1 = vfmaq_f64(t1, vna1, vy);
+        vr2 = vfmaq_f64(vmulq_f64(vb2, vx), vna2, vy);
+        let mut out = [0.0f64; 2];
+        vst1q_f64(out.as_mut_ptr(), vy);
+        *pl.add(i) = out[0];
+        *pr.add(i) = out[1];
+    }
+}
+
+/// Register-resident stereo DF2T biquad stage (`[L, R]` SIMD FMA when supported).
+#[inline(always)]
+pub(crate) fn apply_biquad_df2t_stereo(
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    left: &mut [f64],
+    right: &mut [f64],
+) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
+    {
+        unsafe { apply_biquad_df2t_stereo_fma(b0, b1, b2, a1, a2, left, right); }
+        return;
+    }
+    #[cfg(all(target_arch = "x86_64", not(all(target_feature = "avx2", target_feature = "fma"))))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            unsafe { apply_biquad_df2t_stereo_fma(b0, b1, b2, a1, a2, left, right); }
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { apply_biquad_df2t_stereo_neon(b0, b1, b2, a1, a2, left, right); }
+        return;
+    }
+    #[allow(unreachable_code)]
+    {
+        let n = left.len().min(right.len());
+        let (mut r1_l, mut r2_l, mut r1_r, mut r2_r) = (0.0, 0.0, 0.0, 0.0);
         for i in 0..n {
-            let (ol, or) = self.process_pair(&mut st, left[i], right[i]);
-            left[i] = ol;
-            right[i] = or;
+            let xl = left[i];
+            let yl = b0 * xl + r1_l;
+            r1_l = b1 * xl - a1 * yl + r2_l;
+            r2_l = b2 * xl - a2 * yl;
+            left[i] = yl;
+
+            let xr = right[i];
+            let yr = b0 * xr + r1_r;
+            r1_r = b1 * xr - a1 * yr + r2_r;
+            r2_r = b2 * xr - a2 * yr;
+            right[i] = yr;
         }
     }
 }

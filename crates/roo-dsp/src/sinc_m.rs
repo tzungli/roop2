@@ -3,6 +3,87 @@ use std::f64::consts::PI;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 
+const _: () = assert!(std::mem::size_of::<Complex<f64>>() == 16);
+
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(all(target_feature = "avx2", target_feature = "fma"), inline(always))]
+#[cfg_attr(not(all(target_feature = "avx2", target_feature = "fma")), target_feature(enable = "avx2,fma"))]
+unsafe fn complex_mul_slice_avx2_fma(x: &[Complex<f64>], h: &[Complex<f64>], out: &mut [Complex<f64>]) {
+    use std::arch::x86_64::*;
+    let n = x.len().min(h.len()).min(out.len());
+    let px = x.as_ptr() as *const f64;
+    let ph = h.as_ptr() as *const f64;
+    let po = out.as_mut_ptr() as *mut f64;
+
+    let mut idx = 0usize; // in Complex elements (2 f64 per Complex)
+    while idx + 4 <= n {
+        let f = idx * 2;
+        let vx0 = _mm256_loadu_pd(px.add(f));
+        let vh0 = _mm256_loadu_pd(ph.add(f));
+        let xr0 = _mm256_movedup_pd(vx0);
+        let xi0 = _mm256_unpackhi_pd(vx0, vx0);
+        let prod0 = _mm256_mul_pd(xi0, _mm256_permute_pd::<0x5>(vh0));
+        let res0 = _mm256_fmaddsub_pd(xr0, vh0, prod0);
+        _mm256_storeu_pd(po.add(f), res0);
+
+        let vx1 = _mm256_loadu_pd(px.add(f + 4));
+        let vh1 = _mm256_loadu_pd(ph.add(f + 4));
+        let xr1 = _mm256_movedup_pd(vx1);
+        let xi1 = _mm256_unpackhi_pd(vx1, vx1);
+        let prod1 = _mm256_mul_pd(xi1, _mm256_permute_pd::<0x5>(vh1));
+        let res1 = _mm256_fmaddsub_pd(xr1, vh1, prod1);
+        _mm256_storeu_pd(po.add(f + 4), res1);
+
+        idx += 4;
+    }
+    if idx + 2 <= n {
+        let f = idx * 2;
+        let vx = _mm256_loadu_pd(px.add(f));
+        let vh = _mm256_loadu_pd(ph.add(f));
+        let xr = _mm256_movedup_pd(vx);
+        let xi = _mm256_unpackhi_pd(vx, vx);
+        let prod = _mm256_mul_pd(xi, _mm256_permute_pd::<0x5>(vh));
+        _mm256_storeu_pd(po.add(f), _mm256_fmaddsub_pd(xr, vh, prod));
+        idx += 2;
+    }
+    while idx < n {
+        out[idx] = x[idx] * h[idx];
+        idx += 1;
+    }
+}
+
+#[inline(always)]
+fn complex_mul_slice(x: &[Complex<f64>], h: &[Complex<f64>], out: &mut [Complex<f64>]) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
+    {
+        unsafe { complex_mul_slice_avx2_fma(x, h, out); }
+        return;
+    }
+    #[cfg(all(target_arch = "x86_64", not(all(target_feature = "avx2", target_feature = "fma"))))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            unsafe { complex_mul_slice_avx2_fma(x, h, out); }
+            return;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let n = x.len().min(h.len()).min(out.len());
+        let mut i = 0usize;
+        while i + 4 <= n {
+            out[i] = x[i] * h[i];
+            out[i + 1] = x[i + 1] * h[i + 1];
+            out[i + 2] = x[i + 2] * h[i + 2];
+            out[i + 3] = x[i + 3] * h[i + 3];
+            i += 4;
+        }
+        while i < n {
+            out[i] = x[i] * h[i];
+            i += 1;
+        }
+    }
+}
+
 use crate::fir::{bessel_i0, build_precise_linear_filter, fir_sample, FirFilter};
 
 /// Half-length of each polyphase branch in input-rate samples for `sinc-M`.
@@ -312,18 +393,7 @@ impl SincMIntegerStage {
                     let ptr_r = out_r_addr as *mut f64;
                     for phi in phi_start..phi_end {
                         let h_spec = &spectra_ref[phi];
-                        let mut i = 0usize;
-                        while i + 4 <= fft_size {
-                            work[i] = x_ref[i] * h_spec[i];
-                            work[i + 1] = x_ref[i + 1] * h_spec[i + 1];
-                            work[i + 2] = x_ref[i + 2] * h_spec[i + 2];
-                            work[i + 3] = x_ref[i + 3] * h_spec[i + 3];
-                            i += 4;
-                        }
-                        while i < fft_size {
-                            work[i] = x_ref[i] * h_spec[i];
-                            i += 1;
-                        }
+                        complex_mul_slice(x_ref, h_spec, &mut work);
                         fft_inv_ref.process_with_scratch(&mut work, &mut scratch);
                         let valid = &work[valid_offset..valid_offset + block_in];
                         // SAFETY: Each phase `phi` writes strictly to index `d * p + phi`,

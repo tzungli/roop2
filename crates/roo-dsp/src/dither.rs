@@ -82,18 +82,16 @@ impl DitherType {
     }
 }
 
-/// Fast, lock-free 64-bit XorShift Pseudo-Random Number Generator
+/// Fast, lock-free 64-bit SplitMix64 Pseudo-Random Number Generator
+/// Eliminates low-bit linear correlation of XorShift across both PCM and 4-way DSD Gauss slicing.
 #[inline(always)]
 pub fn xorshift64(state: &mut u64) -> u64 {
-    let mut x = *state;
-    if x == 0 {
-        x = 0x8a5cd78963421245;
-    }
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    *state = x;
-    x
+    let s = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    *state = s;
+    let mut z = s;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 /// Uniform floating point in [0, 1) with 53 bits of precision
@@ -114,7 +112,7 @@ pub struct PcmChannelDither {
     pub prng1: u64,
     pub prng2: u64,
     pub prev_tpdf: f64,
-    pub err_history: [f64; 3],
+    pub err_history: [f64; 5],
     pub gauss_spare: Option<f64>,
     pub sample_rate: f64,
 }
@@ -129,10 +127,16 @@ impl PcmChannelDither {
             prng1: if seed1 == 0 { 0x5a17_1932_74a8_b3c1 } else { seed1 },
             prng2: if seed2 == 0 { 0x3f98_2c41_d7e0_95a2 } else { seed2 },
             prev_tpdf: 0.0,
-            err_history: [0.0; 3],
+            err_history: [0.0; 5],
             gauss_spare: None,
             sample_rate: if sample_rate > 0.0 { sample_rate } else { 44100.0 },
         }
+    }
+
+    pub fn reset(&mut self) {
+        self.prev_tpdf = 0.0;
+        self.err_history = [0.0; 5];
+        self.gauss_spare = None;
     }
 
     /// Generate raw dither sample in LSB units (+-1.0 LSB for TPDF)
@@ -172,28 +176,32 @@ impl PcmChannelDither {
     #[inline(always)]
     fn noise_shaping_feedback(&self) -> f64 {
         if self.sample_rate <= 50_000.0 {
-            // 44.1 / 48 kHz: Lipshitz-Vanderkooy 3rd-order F-weighted (3.5-4 kHz hearing notch)
-            1.623 * self.err_history[0] - 0.982 * self.err_history[1] + 0.109 * self.err_history[2]
+            // 44.1 / 48 kHz: Wannamaker / Lipshitz-Vanderkooy 5th-order F-weighted psychoacoustic shaper
+            2.033 * self.err_history[0]
+                - 2.165 * self.err_history[1]
+                + 1.959 * self.err_history[2]
+                - 1.590 * self.err_history[3]
+                + 0.6149 * self.err_history[4]
         } else {
-            // High-rate PCM (>= 88.2 kHz): gentle 2nd-order high-pass error feedback
-            // Keeps audible band (0-20 kHz) ultra-quiet without shifting a notch into 15-30 kHz.
-            1.40 * self.err_history[0] - 0.50 * self.err_history[1]
+            // High-rate PCM (>= 88.2 kHz): 3rd-order monotonic high-pass error feedback
+            1.80 * self.err_history[0] - 1.05 * self.err_history[1] + 0.22 * self.err_history[2]
         }
     }
 
     /// Transparent Inter-Sample Peak (ISP) soft-knee protection:
-    /// Bit-identical linear pass-through for `|x| <= 0.985` (-0.13 dBFS);
-    /// smoothly compresses transient overs above 0.985 towards ±1.0 via `tanh`
-    /// to prevent digital hard-clipping after high-order oversampling reconstruction.
+    /// Bit-identical linear pass-through for `|x| <= 0.995` (-0.043 dBFS);
+    /// smoothly compresses transient overs above 0.995 towards ±1.0 via C¹ algebraic soft-knee
+    /// `d / (1 + d)` to keep digital peaks strictly `< 1.0` after oversampling reconstruction.
     #[inline(always)]
     pub fn soft_clip_isp(x: f64) -> f64 {
-        const KNEE: f64 = 0.985;
+        const KNEE: f64 = 0.995;
         const MARGIN: f64 = 1.0 - KNEE;
         let ax = x.abs();
         if ax <= KNEE {
             x
         } else {
-            let y = KNEE + MARGIN * ((ax - KNEE) / MARGIN).tanh();
+            let d = (ax - KNEE) / MARGIN;
+            let y = KNEE + MARGIN * (d / (1.0 + d));
             y.copysign(x)
         }
     }
@@ -223,6 +231,8 @@ impl PcmChannelDither {
                 let q = (target.round() as i64).clamp(-8388608, 8388607);
                 let err = (q as f64) - input_with_fb;
 
+                self.err_history[4] = self.err_history[3];
+                self.err_history[3] = self.err_history[2];
                 self.err_history[2] = self.err_history[1];
                 self.err_history[1] = self.err_history[0];
                 self.err_history[0] = err;
@@ -257,6 +267,8 @@ impl PcmChannelDither {
                 let q = (target.round() as i64).clamp(-32768, 32767);
                 let err = (q as f64) - input_with_fb;
 
+                self.err_history[4] = self.err_history[3];
+                self.err_history[3] = self.err_history[2];
                 self.err_history[2] = self.err_history[1];
                 self.err_history[1] = self.err_history[0];
                 self.err_history[0] = err;
@@ -290,6 +302,11 @@ impl StereoPcmDitherer {
             left: PcmChannelDither::with_sample_rate(0x1234_5678_9abc_def0, 0xfedc_ba98_7654_3210, sample_rate),
             right: PcmChannelDither::with_sample_rate(0x0123_4567_89ab_cdef, 0x9876_5432_10fe_dcba, sample_rate),
         }
+    }
+
+    pub fn reset(&mut self) {
+        self.left.reset();
+        self.right.reset();
     }
 
     #[inline]

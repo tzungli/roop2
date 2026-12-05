@@ -59,6 +59,8 @@ pub struct AudioCaptureDspConfig {
     pub headroom_db: f64,
     pub dsd_mode: String,
     pub dsd_order: u8,
+    #[serde(default)]
+    pub dsd_48k: bool,
 }
 
 impl Default for AudioCaptureDspConfig {
@@ -70,6 +72,7 @@ impl Default for AudioCaptureDspConfig {
             headroom_db: -3.0,
             dsd_mode: String::new(),
             dsd_order: 5,
+            dsd_48k: false,
         }
     }
 }
@@ -170,6 +173,7 @@ impl From<&AudioCaptureDspConfig> for RealtimeDspConfig {
             headroom_db: cfg.headroom_db,
             dsd_mode: cfg.dsd_mode.clone(),
             dsd_order: cfg.dsd_order,
+            dsd_48k: cfg.dsd_48k,
         }
     }
 }
@@ -900,6 +904,7 @@ mod tests {
             headroom_db: -3.0,
             dsd_mode: String::new(),
             dsd_order: 5,
+            dsd_48k: false,
         };
         let mut dsp = RealtimeCaptureDsp::new(48_000, &cfg);
         assert_eq!(dsp.input_rate(), 48_000);
@@ -922,6 +927,7 @@ mod tests {
             headroom_db: -3.0,
             dsd_mode: String::new(),
             dsd_order: 5,
+            dsd_48k: false,
         };
         let mut dsp = RealtimeCaptureDsp::new(44_100, &cfg);
         assert_eq!(dsp.output_rate(), 176_400);
@@ -940,6 +946,7 @@ mod tests {
             headroom_db: -3.0,
             dsd_mode: "dsd64".to_string(),
             dsd_order: 5,
+            dsd_48k: false,
         };
         let mut dsp = RealtimeCaptureDsp::new(48_000, &cfg);
         assert_eq!(dsp.output_rate(), 352_800);

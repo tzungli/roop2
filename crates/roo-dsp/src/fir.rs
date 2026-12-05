@@ -127,6 +127,89 @@ pub fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
+#[inline(always)]
+fn catmull_rom4(y0: f64, y1: f64, y2: f64, y3: f64, mu: f64) -> f64 {
+    let mu2 = mu * mu;
+    let a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
+    let a1 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let a2 = -0.5 * y0 + 0.5 * y2;
+    ((a0 * mu + a1) * mu2) + (a2 * mu + y1)
+}
+
+/// Build an exact analytic rational polyphase bank (`P / Q`) directly from `tap_fn(t)` in 64-bit float,
+/// completely eliminating sub-sample table interpolation error (`s = 32` linear interpolation ceiling)
+/// and normalizing each phase row to exact 0 dB DC gain.
+pub fn build_fir_phases_exact<F: Fn(f64) -> f64>(
+    fs_out: f64,
+    src_rate: f64,
+    lo: i32,
+    hi: i32,
+    tap_fn: &F,
+) -> Option<PolyphaseBank> {
+    let fs_u = fs_out.round() as usize;
+    let src_u = src_rate.round() as usize;
+    if fs_u == 0 || src_u == 0 {
+        return None;
+    }
+    let g = gcd(fs_u, src_u);
+    let p = fs_u / g;
+    let q = src_u / g;
+
+    if p < 1 || p > 4096 {
+        return None;
+    }
+
+    let lo_i64 = lo as i64;
+    let hi_i64 = hi as i64;
+    let p_i64 = p as i64;
+    let q_i64 = q as i64;
+    let inv_q = 1.0 / (q as f64);
+
+    let mut entries = Vec::with_capacity(p);
+
+    for phi in 0..p {
+        let phi_i64 = phi as i64;
+        let k0 = (((phi_i64 - hi_i64) * q_i64) as f64 / p_i64 as f64).ceil() as i64;
+        let a = phi_i64 * q_i64 - k0 * p_i64 - lo_i64 * q_i64;
+        let t = (a / p_i64) + 1;
+
+        if t < 1 || t > 8192 {
+            entries.push(PhaseEntry {
+                k0: 0,
+                t: 0,
+                g: Vec::new(),
+            });
+            continue;
+        }
+
+        let t_usize = t as usize;
+        let mut g_vec = vec![0.0f64; t_usize];
+        let mut row_sum = 0.0;
+
+        for j in 0..t_usize {
+            let t_eval = (phi_i64 * q_i64 - (k0 + j as i64) * p_i64) as f64 * inv_q;
+            let v = tap_fn(t_eval);
+            g_vec[j] = v;
+            row_sum += v;
+        }
+
+        if row_sum.abs() > 1e-12 {
+            let inv_sum = 1.0 / row_sum;
+            for v in &mut g_vec {
+                *v *= inv_sum;
+            }
+        }
+
+        entries.push(PhaseEntry {
+            k0: k0 as i32,
+            t: t_usize,
+            g: g_vec,
+        });
+    }
+
+    Some(PolyphaseBank { p, q, entries })
+}
+
 pub fn build_fir_phases(gf: &FirFilter) -> Option<PolyphaseBank> {
     let fs_out = gf.fs_out.round() as usize;
     let src_rate = gf.src_rate.round() as usize;
@@ -184,9 +267,11 @@ pub fn build_fir_phases(gf: &FirFilter) -> Option<PolyphaseBank> {
             if rem <= 0 {
                 g_vec[j] = if j0_u < h.len() { h[j0_u] } else { 0.0 };
             } else {
-                let h0 = if j0_u < h.len() { h[j0_u] } else { 0.0 };
-                let h1 = if j0_u + 1 < h.len() { h[j0_u + 1] } else { h0 };
-                g_vec[j] = h0 + (rem as f64 / q as f64) * (h1 - h0);
+                let y0 = if j0_u > 0 && j0_u - 1 < h.len() { h[j0_u - 1] } else { 0.0 };
+                let y1 = if j0_u < h.len() { h[j0_u] } else { 0.0 };
+                let y2 = if j0_u + 1 < h.len() { h[j0_u + 1] } else { 0.0 };
+                let y3 = if j0_u + 2 < h.len() { h[j0_u + 2] } else { 0.0 };
+                g_vec[j] = catmull_rom4(y0, y1, y2, y3, rem as f64 / q as f64);
             }
         }
 
@@ -272,6 +357,65 @@ unsafe fn dot_product_avx2_fma(x: &[f64], g: &[f64]) -> f64 {
     acc
 }
 
+/// Fused stereo AVX2+FMA 64-bit dot product: loads filter kernel taps once for both
+/// channels across 4 independent 256-bit FMA accumulators (8 taps/iter stereo).
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(all(target_feature = "avx2", target_feature = "fma"), inline(always))]
+#[cfg_attr(not(all(target_feature = "avx2", target_feature = "fma")), target_feature(enable = "avx2,fma"))]
+unsafe fn dot_product_stereo_avx2_fma(xl: &[f64], xr: &[f64], g: &[f64]) -> (f64, f64) {
+    use std::arch::x86_64::*;
+    let len = xl.len().min(xr.len()).min(g.len());
+    let pxl = xl.as_ptr();
+    let pxr = xr.as_ptr();
+    let pg = g.as_ptr();
+
+    let mut l0 = _mm256_setzero_pd();
+    let mut l1 = _mm256_setzero_pd();
+    let mut r0 = _mm256_setzero_pd();
+    let mut r1 = _mm256_setzero_pd();
+    let mut j = 0usize;
+
+    while j + 8 <= len {
+        let vg0 = _mm256_loadu_pd(pg.add(j));
+        let vg1 = _mm256_loadu_pd(pg.add(j + 4));
+
+        l0 = _mm256_fmadd_pd(_mm256_loadu_pd(pxl.add(j)), vg0, l0);
+        r0 = _mm256_fmadd_pd(_mm256_loadu_pd(pxr.add(j)), vg0, r0);
+
+        l1 = _mm256_fmadd_pd(_mm256_loadu_pd(pxl.add(j + 4)), vg1, l1);
+        r1 = _mm256_fmadd_pd(_mm256_loadu_pd(pxr.add(j + 4)), vg1, r1);
+        j += 8;
+    }
+
+    let mut sum_l256 = _mm256_add_pd(l0, l1);
+    let mut sum_r256 = _mm256_add_pd(r0, r1);
+    if j + 4 <= len {
+        let vg = _mm256_loadu_pd(pg.add(j));
+        sum_l256 = _mm256_fmadd_pd(_mm256_loadu_pd(pxl.add(j)), vg, sum_l256);
+        sum_r256 = _mm256_fmadd_pd(_mm256_loadu_pd(pxr.add(j)), vg, sum_r256);
+        j += 4;
+    }
+
+    #[inline(always)]
+    unsafe fn hsum256(v: __m256d) -> f64 {
+        let hi128 = _mm256_extractf128_pd::<1>(v);
+        let lo128 = _mm256_castpd256_pd128(v);
+        let s128 = _mm_add_pd(lo128, hi128);
+        let shuf = _mm_unpackhi_pd(s128, s128);
+        _mm_cvtsd_f64(_mm_add_sd(s128, shuf))
+    }
+
+    let mut acc_l = hsum256(sum_l256);
+    let mut acc_r = hsum256(sum_r256);
+    while j < len {
+        let gval = *pg.add(j);
+        acc_l += *pxl.add(j) * gval;
+        acc_r += *pxr.add(j) * gval;
+        j += 1;
+    }
+    (acc_l, acc_r)
+}
+
 /// ARM64 NEON + FMA 64-bit dot product (4 independent `float64x2_t` accumulators = 8 f64/iter,
 /// saturating all 4 of Apple Silicon's 128-bit NEON FMA pipelines).
 #[cfg(target_arch = "aarch64")]
@@ -309,6 +453,50 @@ unsafe fn dot_product_neon_fma(x: &[f64], g: &[f64]) -> f64 {
         acc += *px.add(i) * *pg.add(i);
     }
     acc
+}
+
+/// Fused stereo ARM64 NEON+FMA 64-bit dot product: shares kernel loads across L/R.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn dot_product_stereo_neon_fma(xl: &[f64], xr: &[f64], g: &[f64]) -> (f64, f64) {
+    use std::arch::aarch64::*;
+    let n = xl.len().min(xr.len()).min(g.len());
+    let pxl = xl.as_ptr();
+    let pxr = xr.as_ptr();
+    let pg = g.as_ptr();
+
+    let mut l0 = vdupq_n_f64(0.0);
+    let mut l1 = vdupq_n_f64(0.0);
+    let mut r0 = vdupq_n_f64(0.0);
+    let mut r1 = vdupq_n_f64(0.0);
+
+    let mut i = 0usize;
+    let n4 = n & !3;
+    while i < n4 {
+        let g0 = vld1q_f64(pg.add(i));
+        let g1 = vld1q_f64(pg.add(i + 2));
+        l0 = vfmaq_f64(l0, vld1q_f64(pxl.add(i)), g0);
+        r0 = vfmaq_f64(r0, vld1q_f64(pxr.add(i)), g0);
+        l1 = vfmaq_f64(l1, vld1q_f64(pxl.add(i + 2)), g1);
+        r1 = vfmaq_f64(r1, vld1q_f64(pxr.add(i + 2)), g1);
+        i += 4;
+    }
+    let n2 = n & !1;
+    while i < n2 {
+        let g0 = vld1q_f64(pg.add(i));
+        l0 = vfmaq_f64(l0, vld1q_f64(pxl.add(i)), g0);
+        r0 = vfmaq_f64(r0, vld1q_f64(pxr.add(i)), g0);
+        i += 2;
+    }
+
+    let mut acc_l = vaddvq_f64(vaddq_f64(l0, l1));
+    let mut acc_r = vaddvq_f64(vaddq_f64(r0, r1));
+    if i < n {
+        let gv = *pg.add(i);
+        acc_l += *pxl.add(i) * gv;
+        acc_r += *pxr.add(i) * gv;
+    }
+    (acc_l, acc_r)
 }
 
 /// Vectorized 64-bit dot product with compile-time AVX2+FMA (x86_64) or NEON+FMA (aarch64).
@@ -354,6 +542,149 @@ pub fn polyphase_dot_product(x: &[f64], g: &[f64]) -> f64 {
         }
         acc
     }
+}
+
+/// Fused stereo vectorized 64-bit dot product sharing filter kernel loads between L and R.
+#[inline(always)]
+pub fn polyphase_dot_product_stereo(xl: &[f64], xr: &[f64], g: &[f64]) -> (f64, f64) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
+    {
+        return unsafe { dot_product_stereo_avx2_fma(xl, xr, g) };
+    }
+    #[cfg(all(target_arch = "x86_64", not(all(target_feature = "avx2", target_feature = "fma"))))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            return unsafe { dot_product_stereo_avx2_fma(xl, xr, g) };
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return unsafe { dot_product_stereo_neon_fma(xl, xr, g) };
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"),
+        target_arch = "aarch64"
+    )))]
+    {
+        let t = xl.len().min(xr.len()).min(g.len());
+        let mut l0 = 0.0f64;
+        let mut l1 = 0.0f64;
+        let mut r0 = 0.0f64;
+        let mut r1 = 0.0f64;
+        let mut j = 0usize;
+        while j + 4 <= t {
+            let g0 = g[j];
+            let g1 = g[j + 1];
+            let g2 = g[j + 2];
+            let g3 = g[j + 3];
+            l0 += xl[j] * g0 + xl[j + 1] * g1;
+            r0 += xr[j] * g0 + xr[j + 1] * g1;
+            l1 += xl[j + 2] * g2 + xl[j + 3] * g3;
+            r1 += xr[j + 2] * g2 + xr[j + 3] * g3;
+            j += 4;
+        }
+        let mut acc_l = l0 + l1;
+        let mut acc_r = r0 + r1;
+        while j < t {
+            let gv = g[j];
+            acc_l += xl[j] * gv;
+            acc_r += xr[j] * gv;
+            j += 1;
+        }
+        (acc_l, acc_r)
+    }
+}
+
+fn fir_upsample_chunk_stereo(
+    left: &[f64],
+    right: &[f64],
+    in_len: usize,
+    gf: &FirFilter,
+    ratio: f64,
+    chunk_start: usize,
+    dst_l: &mut [f64],
+    dst_r: &mut [f64],
+) {
+    if let Some(ph) = &gf.poly_phases {
+        let p = ph.p;
+        let q = ph.q as i32;
+        let mut phi = chunk_start % p;
+        let mut block = (chunk_start / p) as i32;
+        for i in 0..dst_l.len() {
+            let entry = &ph.entries[phi];
+            let k_base = entry.k0 + block * q;
+            let t = entry.t;
+            if k_base >= 0 && (k_base as usize + t) <= in_len {
+                let start = k_base as usize;
+                let (vl, vr) = polyphase_dot_product_stereo(
+                    &left[start..start + t],
+                    &right[start..start + t],
+                    &entry.g[..t],
+                );
+                dst_l[i] = vl;
+                dst_r[i] = vr;
+            } else {
+                let out_idx = chunk_start + i;
+                dst_l[i] = fir_sample(left, in_len, out_idx, ratio, gf);
+                dst_r[i] = fir_sample(right, in_len, out_idx, ratio, gf);
+            }
+            phi += 1;
+            if phi == p {
+                phi = 0;
+                block += 1;
+            }
+        }
+    } else {
+        for i in 0..dst_l.len() {
+            let out_idx = chunk_start + i;
+            dst_l[i] = fir_sample(left, in_len, out_idx, ratio, gf);
+            dst_r[i] = fir_sample(right, in_len, out_idx, ratio, gf);
+        }
+    }
+}
+
+/// Multi-core fused-stereo polyphase FIR range upsampler for `[start_idx..end_idx]`.
+pub fn fir_upsample_range_stereo(
+    left: &[f64],
+    right: &[f64],
+    gf: &FirFilter,
+    ratio: f64,
+    start_idx: usize,
+    end_idx: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let in_len = left.len().min(right.len());
+    let count = end_idx.saturating_sub(start_idx);
+    if count == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut out_l = vec![0.0f64; count];
+    let mut out_r = vec![0.0f64; count];
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 12);
+
+    if workers > 1 && count >= 2048 {
+        let chunk_size = ((count + workers - 1) / workers).max(1024);
+        std::thread::scope(|s| {
+            for (c_idx, (dst_l, dst_r)) in out_l
+                .chunks_mut(chunk_size)
+                .zip(out_r.chunks_mut(chunk_size))
+                .enumerate()
+            {
+                let cs = start_idx + c_idx * chunk_size;
+                s.spawn(move || {
+                    crate::set_macos_dsp_thread_qos();
+                    fir_upsample_chunk_stereo(left, right, in_len, gf, ratio, cs, dst_l, dst_r);
+                });
+            }
+        });
+    } else {
+        fir_upsample_chunk_stereo(left, right, in_len, gf, ratio, start_idx, &mut out_l, &mut out_r);
+    }
+
+    (out_l, out_r)
 }
 
 #[inline]
@@ -469,7 +800,8 @@ pub fn kaiser_sinc_fir(fs_out: f64, src_rate: f64, as_db: f64, fc_factor: f64, t
         taps: (2 * half + 1) as usize,
         poly_phases: None,
     };
-    filter.poly_phases = build_fir_phases(&filter);
+    filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &ext_tap)
+        .or_else(|| build_fir_phases(&filter));
     filter
 }
 
@@ -498,13 +830,19 @@ pub fn build_precise_linear_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     let n = (2 * half + 2) as usize;
     let mut h = vec![0.0; n];
 
-    for j in -half..=half {
-        let t = j as f64 / s as f64;
+    let tap_fn = |t: f64| -> f64 {
+        if t.abs() > l as f64 {
+            return 0.0;
+        }
         let x = 2.0 * fc * t / fs_out;
         let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
         let u = t / l as f64;
         let w = bessel_i0(beta * (0.0f64.max(1.0 - u * u)).sqrt()) / i0_beta;
-        h[(j + half) as usize] = (2.0 * fc / fs_out) * sinc * w;
+        (2.0 * fc / fs_out) * sinc * w
+    };
+
+    for j in -half..=half {
+        h[(j + half) as usize] = tap_fn(j as f64 / s as f64);
     }
 
     let sum: f64 = h[..n - 1].iter().sum();
@@ -526,7 +864,8 @@ pub fn build_precise_linear_filter(fs_out: f64, src_rate: f64) -> FirFilter {
         taps: (2 * half + 1) as usize,
         poly_phases: None,
     };
-    filter.poly_phases = build_fir_phases(&filter);
+    filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &tap_fn)
+        .or_else(|| build_fir_phases(&filter));
     filter
 }
 
@@ -561,12 +900,18 @@ pub fn build_smooth_linear_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     let n = (2 * half + 2) as usize;
     let mut h = vec![0.0; n];
 
-    for j in -half..=half {
-        let t = j as f64 / s as f64;
+    let tap_fn = |t: f64| -> f64 {
+        if t.abs() > l as f64 {
+            return 0.0;
+        }
         let x = 2.0 * fc * t / fs_out;
         let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
         let w = (-0.5 * (t / sigma) * (t / sigma)).exp();
-        h[(j + half) as usize] = (2.0 * fc / fs_out) * sinc * w;
+        (2.0 * fc / fs_out) * sinc * w
+    };
+
+    for j in -half..=half {
+        h[(j + half) as usize] = tap_fn(j as f64 / s as f64);
     }
 
     let sum: f64 = h[..n - 1].iter().sum();
@@ -588,7 +933,8 @@ pub fn build_smooth_linear_filter(fs_out: f64, src_rate: f64) -> FirFilter {
         taps: (2 * half + 1) as usize,
         poly_phases: None,
     };
-    filter.poly_phases = build_fir_phases(&filter);
+    filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &tap_fn)
+        .or_else(|| build_fir_phases(&filter));
     filter
 }
 
@@ -626,13 +972,19 @@ pub fn build_poly_ext2_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     let n = (2 * half + 2) as usize;
     let mut h = vec![0.0; n];
 
-    for j in -half..=half {
-        let t = j as f64 / s as f64;
+    let tap_fn = |t: f64| -> f64 {
+        if t.abs() > l as f64 {
+            return 0.0;
+        }
         let x = 2.0 * fc * t / fs_out;
         let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
         let u = t / l as f64;
         let w = bessel_i0(beta * (0.0f64.max(1.0 - u * u)).sqrt()) / i0_beta;
-        h[(j + half) as usize] = (2.0 * fc / fs_out) * sinc * w;
+        (2.0 * fc / fs_out) * sinc * w
+    };
+
+    for j in -half..=half {
+        h[(j + half) as usize] = tap_fn(j as f64 / s as f64);
     }
 
     let sum: f64 = h[..n - 1].iter().sum();
@@ -654,7 +1006,8 @@ pub fn build_poly_ext2_filter(fs_out: f64, src_rate: f64) -> FirFilter {
         taps: (2 * half + 1) as usize,
         poly_phases: None,
     };
-    filter.poly_phases = build_fir_phases(&filter);
+    filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &tap_fn)
+        .or_else(|| build_fir_phases(&filter));
     filter
 }
 
@@ -685,13 +1038,19 @@ pub fn build_poly_ext3_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     let n = (2 * half + 2) as usize;
     let mut h = vec![0.0; n];
 
-    for j in -half..=half {
-        let t = j as f64 / s as f64;
+    let tap_fn = |t: f64| -> f64 {
+        if t.abs() > l as f64 {
+            return 0.0;
+        }
         let x = 2.0 * fc * t / fs_out;
         let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
         let u = t / l as f64;
         let w = bessel_i0(beta * (0.0f64.max(1.0 - u * u)).sqrt()) / i0_beta;
-        h[(j + half) as usize] = (2.0 * fc / fs_out) * sinc * w;
+        (2.0 * fc / fs_out) * sinc * w
+    };
+
+    for j in -half..=half {
+        h[(j + half) as usize] = tap_fn(j as f64 / s as f64);
     }
 
     let sum: f64 = h[..n - 1].iter().sum();
@@ -713,7 +1072,8 @@ pub fn build_poly_ext3_filter(fs_out: f64, src_rate: f64) -> FirFilter {
         taps: (2 * half + 1) as usize,
         poly_phases: None,
     };
-    filter.poly_phases = build_fir_phases(&filter);
+    filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &tap_fn)
+        .or_else(|| build_fir_phases(&filter));
     filter
 }
 
@@ -738,13 +1098,19 @@ pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFi
     let n = (2 * half + 2) as usize;
     let mut h = vec![0.0; n];
 
-    for j in -half..=half {
-        let t = j as f64 / s as f64;
+    let tap_fn = |t: f64| -> f64 {
+        if t.abs() > l as f64 {
+            return 0.0;
+        }
         let x = 2.0 * fc * t / fs_out;
         let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
         let u = t / sigma;
         let w = (-0.5 * u * u).exp();
-        h[(j + half) as usize] = (2.0 * fc / fs_out) * sinc * w;
+        (2.0 * fc / fs_out) * sinc * w
+    };
+
+    for j in -half..=half {
+        h[(j + half) as usize] = tap_fn(j as f64 / s as f64);
     }
 
     let sum: f64 = h[..n - 1].iter().sum();
@@ -766,7 +1132,8 @@ pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFi
         taps: (2 * half + 1) as usize,
         poly_phases: None,
     };
-    filter.poly_phases = build_fir_phases(&filter);
+    filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &tap_fn)
+        .or_else(|| build_fir_phases(&filter));
     filter
 }
 
@@ -864,8 +1231,10 @@ pub fn windowed_sinc_fir_ext(
     let n = (2 * half + 2) as usize;
     let mut h = vec![0.0; n];
 
-    for j in -half..=half {
-        let t = j as f64 / s as f64;
+    let tap_fn = |t: f64| -> f64 {
+        if t.abs() > l as f64 {
+            return 0.0;
+        }
         let x = 2.0 * fc * t / fs_out;
         let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
         let phase = PI * (t + l as f64) / (2.0 * l as f64);
@@ -877,15 +1246,9 @@ pub fn windowed_sinc_fir_ext(
                 let a3 = 0.01168;
                 a0 - a1 * (2.0 * phase).cos() + a2 * (4.0 * phase).cos() - a3 * (6.0 * phase).cos()
             }
-            "hann" => {
-                (phase.sin()).powi(2)
-            }
-            "hamming" => {
-                0.54 - 0.46 * (2.0 * phase).cos()
-            }
-            "blackman" => {
-                0.42 - 0.5 * (2.0 * phase).cos() + 0.08 * (4.0 * phase).cos()
-            }
+            "hann" => (phase.sin()).powi(2),
+            "hamming" => 0.54 - 0.46 * (2.0 * phase).cos(),
+            "blackman" => 0.42 - 0.5 * (2.0 * phase).cos() + 0.08 * (4.0 * phase).cos(),
             "nuttall" => {
                 let a0 = 0.355768;
                 let a1 = 0.487396;
@@ -922,7 +1285,11 @@ pub fn windowed_sinc_fir_ext(
             }
             _ => 1.0, // rectangular
         };
-        h[(j + half) as usize] = (2.0 * fc / fs_out) * sinc * w;
+        (2.0 * fc / fs_out) * sinc * w
+    };
+
+    for j in -half..=half {
+        h[(j + half) as usize] = tap_fn(j as f64 / s as f64);
     }
 
     let sum: f64 = h[..n - 1].iter().sum();
@@ -944,6 +1311,7 @@ pub fn windowed_sinc_fir_ext(
         taps: (2 * half + 1) as usize,
         poly_phases: None,
     };
-    filter.poly_phases = build_fir_phases(&filter);
+    filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &tap_fn)
+        .or_else(|| build_fir_phases(&filter));
     filter
 }

@@ -365,6 +365,7 @@ function buildDspOptions(track, dspOverride = null) {
     dsdMode: engineOn && isDsdRateMode(dspCfg.rateMode) ? dspCfg.rateMode : '',
     dsdOrder: dspCfg.dsdOrder || 5,
     dop: dopMode,
+    dsd48k: !!(dspCfg.dsd48k && !dopMode),
     filterPhase: dspCfg.filterPhase || 'precise-linear',
     ultrasonicFilter: dspCfg.ultrasonicFilter || '30k',
     dither: dspCfg.dither || 'tpdf',
@@ -426,6 +427,7 @@ const state = {
         rateMode: saved.rateMode || '4x',
         dsdOrder: [5, 7, 50, 55, 70, 75].includes(parseInt(saved.dsdOrder, 10)) ? parseInt(saved.dsdOrder, 10) : 5,
         dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
+        dsd48k: saved.dsd48k === true,
         filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
         ultrasonicFilter: ['none', '20k', '30k', '40k', '50k'].includes(saved.ultrasonicFilter) ? saved.ultrasonicFilter : '30k',
         dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
@@ -434,7 +436,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -9596,7 +9598,23 @@ function renderArtistsVirtualWindow(force = false) {
     }
   }
 
-  hydrateArtistAvatars(artistsGrid);
+  if (force) {
+    hydrateArtistAvatars(artistsGrid);
+  }
+}
+
+function attachScrollEndListener(scroller, callback) {
+  if (!scroller || typeof callback !== 'function') return;
+  scroller.addEventListener('scrollend', callback, { passive: true });
+  if (!('onscrollend' in window)) {
+    let scrollEndTimer = null;
+    scroller.addEventListener('scroll', () => {
+      clearTimeout(scrollEndTimer);
+      scrollEndTimer = setTimeout(() => {
+        scroller.dispatchEvent(new CustomEvent('scrollend'));
+      }, 100);
+    }, { passive: true });
+  }
 }
 
 function scheduleArtistsVirtualRender() {
@@ -9620,6 +9638,12 @@ function setupArtistsScrollListener() {
     if (state.currentView !== 'artists' || !_artistsVirtualState.active) return;
     scheduleArtistsVirtualRender();
   }, { passive: true });
+
+  attachScrollEndListener(mainContent, () => {
+    if (state.currentView === 'artists' && _artistsVirtualState.active) {
+      hydrateArtistAvatars(artistsGrid);
+    }
+  });
 
   window.addEventListener('resize', () => {
     if (state.currentView !== 'artists' || !_artistsVirtualState.active) return;
@@ -17688,7 +17712,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       }
     }
 
-    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, false);
+    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k));
     if (!streamUrl) {
       playerArtist.textContent = '無法建立 SoX 升頻串流服務';
       return;
@@ -17850,8 +17874,14 @@ function updateSignalPathUI(track = null) {
 
   const dsdTransportPill = document.querySelector(`#dspDsdTransportSelector .dsp-pill[data-dsd-transport="${curDsdTransport}"]`);
   if (dsdTransportPill) {
-    document.querySelectorAll('#dspDsdTransportSelector .dsp-pill').forEach(p => p.classList.remove('active'));
+    document.querySelectorAll('#dspDsdTransportSelector .dsp-pill[data-dsd-transport]').forEach(p => p.classList.remove('active'));
     dsdTransportPill.classList.add('active');
+  }
+  const dsd48kBtn = document.getElementById('dspDsd48kToggle');
+  if (dsd48kBtn) {
+    const is48kActive = !!(state.dsp.dsd48k && curDsdTransport !== 'dop');
+    dsd48kBtn.classList.toggle('active', is48kActive);
+    dsd48kBtn.disabled = curDsdTransport === 'dop';
   }
 
   const orderPill = document.querySelector(`#dspOrderSelector .dsp-pill[data-order="${curOrder}"]`);
@@ -21149,16 +21179,31 @@ function initDspControls() {
     });
   }
 
-  // DSD Transport selection handler (Native DSD vs DSD64 DoP)
+  // DSD Transport selection handler (Native DSD vs DSD64 DoP) & 48k DSD family toggle
   const dspDsdTransportSelector = document.getElementById('dspDsdTransportSelector');
   if (dspDsdTransportSelector) {
     dspDsdTransportSelector.addEventListener('click', (e) => {
-      const btn = e.target.closest('.dsp-pill');
+      const dsd48kBtn = e.target.closest('#dspDsd48kToggle');
+      if (dsd48kBtn) {
+        if (dsd48kBtn.disabled) return;
+        state.dsp.dsd48k = !state.dsp.dsd48k;
+        dsd48kBtn.classList.toggle('active', !!state.dsp.dsd48k);
+        localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+        updateSignalPathUI();
+        triggerLiveDspUpdate();
+        return;
+      }
+      const btn = e.target.closest('.dsp-pill[data-dsd-transport]');
       if (!btn) return;
       const transport = btn.getAttribute('data-dsd-transport') === 'dop' ? 'dop' : 'native';
-      dspDsdTransportSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
+      dspDsdTransportSelector.querySelectorAll('.dsp-pill[data-dsd-transport]').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
       state.dsp.dsdTransport = transport;
+      const toggle48k = document.getElementById('dspDsd48kToggle');
+      if (toggle48k) {
+        toggle48k.disabled = transport === 'dop';
+        toggle48k.classList.toggle('active', !!(state.dsp.dsd48k && transport !== 'dop'));
+      }
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       updateLocalDsdNotice();
       updateSignalPathUI();
@@ -23192,6 +23237,58 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
   if (bottomVolSvg) bottomVolSvg.classList.toggle('muted', isMuted);
 }
 
+const _dlnaVolThrottle = { lastSentMs: 0, timer: null, pendingDevId: '', pendingProto: '', pendingVol: 0 };
+
+function sendDlnaVolumeThrottled(devId, devProto, targetVol) {
+  if (!window.electronAPI || typeof window.electronAPI.setDlnaVolume !== 'function') return;
+  const dispatch = (id, proto, vol) => {
+    _dlnaVolThrottle.lastSentMs = performance.now();
+    window.electronAPI.setDlnaVolume(id, vol)
+      .then(() => {
+        if (proto === 'airplay' && window.electronAPI.getDlnaVolume) {
+          window.electronAPI.getDlnaVolume(id).then((cap) => {
+            if (cap && typeof zoneVolumeCaps !== 'undefined') {
+              zoneVolumeCaps.set(id, { ...cap, checkedAt: Date.now() });
+              if (typeof refreshZoneCardVolumeBadge === 'function') refreshZoneCardVolumeBadge(id, true);
+            }
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {
+        if (proto === 'dlna' && typeof zoneVolumeCaps !== 'undefined') {
+          zoneVolumeCaps.set(id, {
+            protocol: 'dlna',
+            supported: false,
+            verified: true,
+            syncable: false,
+            volume: null,
+            checkedAt: Date.now()
+          });
+          if (typeof refreshZoneCardVolumeBadge === 'function') refreshZoneCardVolumeBadge(id, false);
+        }
+      });
+  };
+  const now = performance.now();
+  const elapsed = now - _dlnaVolThrottle.lastSentMs;
+  if (elapsed >= 60) {
+    if (_dlnaVolThrottle.timer) {
+      clearTimeout(_dlnaVolThrottle.timer);
+      _dlnaVolThrottle.timer = null;
+    }
+    dispatch(devId, devProto, targetVol);
+  } else {
+    _dlnaVolThrottle.pendingDevId = devId;
+    _dlnaVolThrottle.pendingProto = devProto;
+    _dlnaVolThrottle.pendingVol = targetVol;
+    if (!_dlnaVolThrottle.timer) {
+      _dlnaVolThrottle.timer = setTimeout(() => {
+        _dlnaVolThrottle.timer = null;
+        dispatch(_dlnaVolThrottle.pendingDevId, _dlnaVolThrottle.pendingProto, _dlnaVolThrottle.pendingVol);
+      }, Math.max(10, 60 - elapsed));
+    }
+  }
+}
+
 function applyVolume(v) {
   if (v > 0) lastVolume = v;
   state.volume = v;
@@ -23239,32 +23336,7 @@ function applyVolume(v) {
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     const devId = state.activeDlnaDevice.id;
     const devProto = state.activeDlnaDevice.protocol || (String(devId).startsWith('airplay:') ? 'airplay' : 'dlna');
-    if (window.electronAPI && window.electronAPI.setDlnaVolume) {
-      window.electronAPI.setDlnaVolume(devId, state.lineOut ? 100 : vol100)
-        .then(() => {
-          if (devProto === 'airplay' && window.electronAPI.getDlnaVolume) {
-            window.electronAPI.getDlnaVolume(devId).then((cap) => {
-              if (cap && typeof zoneVolumeCaps !== 'undefined') {
-                zoneVolumeCaps.set(devId, { ...cap, checkedAt: Date.now() });
-                if (typeof refreshZoneCardVolumeBadge === 'function') refreshZoneCardVolumeBadge(devId, true);
-              }
-            }).catch(() => {});
-          }
-        })
-        .catch(() => {
-          if (devProto === 'dlna' && typeof zoneVolumeCaps !== 'undefined') {
-            zoneVolumeCaps.set(devId, {
-              protocol: 'dlna',
-              supported: false,
-              verified: true,
-              syncable: false,
-              volume: null,
-              checkedAt: Date.now()
-            });
-            if (typeof refreshZoneCardVolumeBadge === 'function') refreshZoneCardVolumeBadge(devId, false);
-          }
-        });
-    }
+    sendDlnaVolumeThrottled(devId, devProto, state.lineOut ? 100 : vol100);
   }
 }
 
@@ -24129,6 +24201,13 @@ function navigateTo(viewId) {
   applyView(viewId, true, { restoreScroll: false });
 }
 
+function yieldToMain() {
+  if ('scheduler' in window && 'yield' in window.scheduler) {
+    return window.scheduler.yield();
+  }
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
 function applyView(viewId, updateNav = true, options = {}) {
   state.currentView = viewId;
   document.querySelectorAll('.content-view').forEach(view => {
@@ -24143,9 +24222,6 @@ function applyView(viewId, updateNav = true, options = {}) {
     contentNav.style.display = (viewId === 'dsp') ? 'none' : 'flex';
   }
 
-  // Trigger on-demand rendering for the selected view
-  renderViewIfNeeded(viewId);
-
   if (updateNav) {
     const hasMatchingNav = Boolean(document.querySelector(`.nav-item[data-view="${viewId}"]`));
     if (hasMatchingNav) {
@@ -24158,6 +24234,9 @@ function applyView(viewId, updateNav = true, options = {}) {
       settingsBtn.classList.toggle('active', viewId === 'settings');
     }
   }
+
+  // Trigger on-demand rendering for the selected view
+  renderViewIfNeeded(viewId);
 
   const mainContentEl = document.getElementById('mainContent');
   if (mainContentEl) {
@@ -24190,11 +24269,6 @@ function applyView(viewId, updateNav = true, options = {}) {
   }
 
   updateHistoryNavState();
-
-  // Proactive memory cleanup on view transitions
-  if (typeof window.gc === 'function') {
-    setTimeout(() => { try { window.gc(); } catch (e) {} }, 150);
-  }
 }
 
 function capitalize(s) {
@@ -25096,7 +25170,9 @@ function renderPlaybackHistory() {
 }
 
 // ----------------- Favorites Views Rendering -----------------
-function renderFavAlbums() {
+let _favAlbumsRenderSeq = 0;
+async function renderFavAlbums() {
+  const seq = ++_favAlbumsRenderSeq;
   const grid = document.getElementById('favAlbumsGrid');
   const emptyHint = document.getElementById('favAlbumsEmptyHint');
   const countBadge = document.getElementById('favAlbumsHeaderCount');
@@ -25109,13 +25185,24 @@ function renderFavAlbums() {
   if (favList.length === 0) {
     if (emptyHint) emptyHint.style.display = 'block';
     grid.style.display = 'none';
-  } else {
-    if (emptyHint) emptyHint.style.display = 'none';
-    grid.style.display = 'grid';
-    favList.forEach(alb => {
-      grid.appendChild(createAlbumCard(alb));
-    });
+    return;
   }
+  if (emptyHint) emptyHint.style.display = 'none';
+  grid.style.display = 'grid';
+
+  let frag = document.createDocumentFragment();
+  let deadline = performance.now() + 50;
+  for (let i = 0; i < favList.length; i++) {
+    frag.appendChild(createAlbumCard(favList[i]));
+    if (performance.now() >= deadline && i + 1 < favList.length) {
+      grid.appendChild(frag);
+      frag = document.createDocumentFragment();
+      await yieldToMain();
+      if (seq !== _favAlbumsRenderSeq) return;
+      deadline = performance.now() + 50;
+    }
+  }
+  if (frag.childNodes.length > 0) grid.appendChild(frag);
 }
 
 function renderFavTracks() {
@@ -25183,7 +25270,9 @@ function renderFavTracks() {
   }
 }
 
-function renderFavArtists() {
+let _favArtistsRenderSeq = 0;
+async function renderFavArtists() {
+  const seq = ++_favArtistsRenderSeq;
   const grid = document.getElementById('favArtistsGrid');
   const emptyHint = document.getElementById('favArtistsEmptyHint');
   const countBadge = document.getElementById('favArtistsHeaderCount');
@@ -25199,14 +25288,25 @@ function renderFavArtists() {
   if (favList.length === 0) {
     if (emptyHint) emptyHint.style.display = 'block';
     grid.style.display = 'none';
-  } else {
-    if (emptyHint) emptyHint.style.display = 'none';
-    grid.style.display = 'grid';
-    favList.forEach(art => {
-      grid.appendChild(createArtistCard(art));
-    });
-    hydrateArtistAvatars(grid);
+    return;
   }
+  if (emptyHint) emptyHint.style.display = 'none';
+  grid.style.display = 'grid';
+
+  let frag = document.createDocumentFragment();
+  let deadline = performance.now() + 50;
+  for (let i = 0; i < favList.length; i++) {
+    frag.appendChild(createArtistCard(favList[i]));
+    if (performance.now() >= deadline && i + 1 < favList.length) {
+      grid.appendChild(frag);
+      frag = document.createDocumentFragment();
+      await yieldToMain();
+      if (seq !== _favArtistsRenderSeq) return;
+      deadline = performance.now() + 50;
+    }
+  }
+  if (frag.childNodes.length > 0) grid.appendChild(frag);
+  hydrateArtistAvatars(grid);
 }
 
 function setupFavoritesEvents() {
@@ -25426,6 +25526,8 @@ const streamingSearchCache = new Map();
 let searchDebounceTimer = null;
 let currentSearchQuery = '';
 
+let _globalSearchInputTimer = null;
+
 function setupSearch() {
   const searchInput = document.getElementById('globalSearch');
   const btnClear = document.getElementById('btnClearSearch');
@@ -25433,11 +25535,26 @@ function setupSearch() {
   searchInput.addEventListener('input', (e) => {
     const val = e.target.value.trim();
     btnClear.style.display = val ? 'block' : 'none';
-    handleSearch(val);
+    if (_globalSearchInputTimer) {
+      clearTimeout(_globalSearchInputTimer);
+      _globalSearchInputTimer = null;
+    }
+    if (!val) {
+      handleSearch('');
+    } else {
+      _globalSearchInputTimer = setTimeout(() => {
+        _globalSearchInputTimer = null;
+        handleSearch(val);
+      }, 90);
+    }
   });
 
   searchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (_globalSearchInputTimer) {
+        clearTimeout(_globalSearchInputTimer);
+        _globalSearchInputTimer = null;
+      }
       searchInput.value = '';
       btnClear.style.display = 'none';
       handleSearch('');
@@ -25446,6 +25563,10 @@ function setupSearch() {
   });
 
   btnClear.addEventListener('click', () => {
+    if (_globalSearchInputTimer) {
+      clearTimeout(_globalSearchInputTimer);
+      _globalSearchInputTimer = null;
+    }
     searchInput.value = '';
     btnClear.style.display = 'none';
     handleSearch('');
@@ -27703,23 +27824,32 @@ function getSavedZoneLineOut(zoneId, fallback = false) {
   return (typeof saved === 'boolean') ? saved : fallback;
 }
 
+let _zoneVolumesCache = null;
+let _zoneVolumesSaveTimer = null;
+
 function loadAllZoneVolumes() {
+  if (_zoneVolumesCache) return _zoneVolumesCache;
   try {
     const raw = JSON.parse(localStorage.getItem(ZONE_VOL_STORAGE_KEY) || '{}');
-    return (raw && typeof raw === 'object') ? raw : {};
+    _zoneVolumesCache = (raw && typeof raw === 'object') ? raw : {};
   } catch (_) {
-    return {};
+    _zoneVolumesCache = {};
   }
+  return _zoneVolumesCache;
 }
 
 function saveZoneVolume(zoneId, vol) {
   if (!zoneId || typeof vol !== 'number' || !isFinite(vol)) return;
   const clamped = Math.max(0, Math.min(1, vol));
-  try {
-    const all = loadAllZoneVolumes();
-    all[zoneId] = Math.round(clamped * 1000) / 1000;
-    localStorage.setItem(ZONE_VOL_STORAGE_KEY, JSON.stringify(all));
-  } catch (_) {}
+  const all = loadAllZoneVolumes();
+  all[zoneId] = Math.round(clamped * 1000) / 1000;
+  if (_zoneVolumesSaveTimer) clearTimeout(_zoneVolumesSaveTimer);
+  _zoneVolumesSaveTimer = setTimeout(() => {
+    _zoneVolumesSaveTimer = null;
+    try {
+      localStorage.setItem(ZONE_VOL_STORAGE_KEY, JSON.stringify(all));
+    } catch (_) {}
+  }, 250);
 }
 
 function getSavedZoneVolume(zoneId, fallback = 1.0) {
@@ -27734,6 +27864,7 @@ function cloneDspConfig(dspObj) {
     rateMode: src.rateMode || '2x',
     dsdOrder: src.dsdOrder || 5,
     dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
+    dsd48k: !!src.dsd48k,
     filterPhase: src.filterPhase || 'precise-linear',
     ultrasonicFilter: src.ultrasonicFilter || '30k',
     dither: src.dither || 'tpdf',
@@ -27856,9 +27987,14 @@ function syncDspControlsFromState() {
   });
 
   const curDsdTransport = state.dsp.dsdTransport === 'dop' ? 'dop' : 'native';
-  document.querySelectorAll('#dspDsdTransportSelector .dsp-pill').forEach(p => {
+  document.querySelectorAll('#dspDsdTransportSelector .dsp-pill[data-dsd-transport]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dsd-transport') === curDsdTransport);
   });
+  const dsd48kBtn = document.getElementById('dspDsd48kToggle');
+  if (dsd48kBtn) {
+    dsd48kBtn.disabled = curDsdTransport === 'dop';
+    dsd48kBtn.classList.toggle('active', !!(state.dsp.dsd48k && curDsdTransport !== 'dop'));
+  }
 
   const curPhase = String(state.dsp.filterPhase || 'precise-linear');
   document.querySelectorAll('#dspPhaseSelector .dsp-pill').forEach(p => {
@@ -28546,6 +28682,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     headroomDb: enabled ? -3.0 : 0.0,
     dsdMode,
     dsdOrder,
+    dsd48k: !!(dsp.dsd48k && dsp.dsdTransport !== 'dop'),
   };
 }
 

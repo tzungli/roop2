@@ -646,6 +646,9 @@ pub(crate) async fn serve_progressive_stream(
                 state.file = Some(file_arc);
                 let bytes_len = bytes.len() as u64;
                 state.current_pos += bytes_len;
+                if !is_tail_probe {
+                    state.session.record_external_read(state.current_pos);
+                }
                 Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(bytes)), state))
             }
             Ok(Err(e)) => {

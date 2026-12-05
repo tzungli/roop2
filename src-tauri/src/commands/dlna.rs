@@ -805,7 +805,7 @@ pub async fn dlna_play_track(
         if file_path.is_empty() { None } else { Some(file_path.to_string()) },
     );
 
-    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither, dop) =
+    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither, dop, dsd_48k) =
         if let Some(opts) = &dsp_options {
             let rate = opts.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let dsd_m = opts.get("dsdMode").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -816,9 +816,10 @@ pub async fn dlna_play_track(
             let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("30k").to_string();
             let dith = opts.get("dither").and_then(|v| v.as_str()).map(|s| s.to_string());
             let dop_flag = opts.get("dop").and_then(|v| v.as_bool()).unwrap_or(false);
-            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith, dop_flag)
+            let dsd48_flag = opts.get("dsd48k").and_then(|v| v.as_bool()).unwrap_or(false);
+            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith, dop_flag, dsd48_flag)
         } else {
-            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None, false)
+            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None, false, false)
         };
     let gain_db: Option<f64> = dsp_options
         .as_ref()
@@ -831,15 +832,11 @@ pub async fn dlna_play_track(
     let is_dsd = is_dsd_upsample || is_native_dsf;
     let use_dop = dop && is_dsd;
     let track_sample_rate = track.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(44100) as u32;
+    let use_dsd_48k = dsd_48k && !use_dop && (track_sample_rate % 48_000 == 0);
     let dsd_hz: Option<u32> = if use_dop {
         None
     } else if is_dsd_upsample {
-        match dsd_mode.to_lowercase().as_str() {
-            "dsd128" => Some(5644800),
-            "dsd256" => Some(11289600),
-            "dsd512" => Some(22579200),
-            _ => Some(2822400),
-        }
+        Some(roo_dsp::get_dsd_rate_for_family(&dsd_mode, use_dsd_48k))
     } else if is_native_dsf {
         Some(if track_sample_rate > 0 { track_sample_rate } else { 2822400 })
     } else {
@@ -892,6 +889,7 @@ pub async fn dlna_play_track(
             conv_json: if conv_json.is_empty() { None } else { Some(conv_json.clone()) },
             ultrasonic_filter: Some(ultrasonic_filter.clone()),
             dop: Some(use_dop),
+            dsd_48k: Some(use_dsd_48k),
             dither: dither.clone(),
             gain_db,
         };
@@ -1010,6 +1008,7 @@ pub async fn dlna_play_track(
                         conv_json: if conv_json.is_empty() { None } else { Some(conv_json.clone()) },
                         ultrasonic_filter: Some(ultrasonic_filter.clone()),
                         dop: Some(false),
+                        dsd_48k: None,
                         dither: dither.clone(),
                         gain_db,
                     };
@@ -1105,7 +1104,7 @@ pub async fn dlna_queue_next_track(
         Some(file_path.to_string()),
     );
 
-    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither, dop) =
+    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither, dop, dsd_48k) =
         if let Some(opts) = &dsp_options {
             let rate = opts.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let dsd_m = opts.get("dsdMode").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1116,9 +1115,10 @@ pub async fn dlna_queue_next_track(
             let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("30k").to_string();
             let dith = opts.get("dither").and_then(|v| v.as_str()).map(|s| s.to_string());
             let dop_flag = opts.get("dop").and_then(|v| v.as_bool()).unwrap_or(false);
-            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith, dop_flag)
+            let dsd48_flag = opts.get("dsd48k").and_then(|v| v.as_bool()).unwrap_or(false);
+            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith, dop_flag, dsd48_flag)
         } else {
-            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None, false)
+            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None, false, false)
         };
     let gain_db: Option<f64> = dsp_options
         .as_ref()
@@ -1131,15 +1131,11 @@ pub async fn dlna_queue_next_track(
     let is_dsd = is_dsd_upsample || is_native_dsf;
     let use_dop = dop && is_dsd;
     let track_sample_rate = track.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(44100) as u32;
+    let use_dsd_48k = dsd_48k && !use_dop && (track_sample_rate % 48_000 == 0);
     let dsd_hz: Option<u32> = if use_dop {
         None
     } else if is_dsd_upsample {
-        match dsd_mode.to_lowercase().as_str() {
-            "dsd128" => Some(5644800),
-            "dsd256" => Some(11289600),
-            "dsd512" => Some(22579200),
-            _ => Some(2822400),
-        }
+        Some(roo_dsp::get_dsd_rate_for_family(&dsd_mode, use_dsd_48k))
     } else if is_native_dsf {
         Some(if track_sample_rate > 0 { track_sample_rate } else { 2822400 })
     } else {
@@ -1185,6 +1181,7 @@ pub async fn dlna_queue_next_track(
             conv_json: if conv_json.is_empty() { None } else { Some(conv_json.clone()) },
             ultrasonic_filter: Some(ultrasonic_filter.clone()),
             dop: Some(use_dop),
+            dsd_48k: Some(use_dsd_48k),
             dither,
             gain_db,
         };

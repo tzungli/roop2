@@ -55,6 +55,9 @@ impl ProgressiveRamWindow {
             self.window_start += evict as u64;
         }
 
+        if self.data.is_empty() && offset > self.window_start {
+            self.window_start = offset;
+        }
         let window_end = self.window_start + self.data.len() as u64;
         if offset != window_end {
             return;
@@ -371,12 +374,13 @@ fn pace_background_writer(
     written_bytes: u64,
     ahead_secs: f64,
     limit_secs: f64,
+    ahead_bytes_cap: u64,
     sleep_ticks: usize,
 ) -> bool {
     let ahead_bytes_exceeded = session.reader_active.load(Ordering::Relaxed)
         && written_bytes.saturating_sub(session.reader_pos.load(Ordering::Relaxed))
-            > PROGRESSIVE_WRITER_AHEAD_CAP_BYTES;
-    if ahead_secs > limit_secs || ahead_bytes_exceeded {
+            > ahead_bytes_cap;
+    if ahead_secs > limit_secs || (ahead_secs > 10.0 && ahead_bytes_exceeded) {
         for _ in 0..sleep_ticks {
             if session.is_cancelled.load(Ordering::Relaxed) {
                 return true;
@@ -390,39 +394,6 @@ fn pace_background_writer(
 /// Stage-1 Polyphase FIR upsampler for Two-Stage DSD architecture (src_rate -> 352.8 kHz).
 /// Eliminates all ultrasonic images between 22.05 kHz and 330.75 kHz by >130 dB before
 /// Stage-2 Hermite interpolation + Delta-Sigma modulation, using minimal RAM per batch.
-fn upsample_stage1_channel(
-    pcm: &[f64],
-    gf: &roo_dsp::FirFilter,
-    ratio: f64,
-    start_idx: usize,
-    end_idx: usize,
-) -> Vec<f64> {
-    let in_len = pcm.len();
-    let count = end_idx.saturating_sub(start_idx);
-    let mut out = vec![0.0f64; count];
-    if let Some(phases) = &gf.poly_phases {
-        let p = phases.p;
-        let q = phases.q as i32;
-        for (dst_i, out_idx) in (start_idx..end_idx).enumerate() {
-            let phi = out_idx % p;
-            let entry = &phases.entries[phi];
-            let k_base = entry.k0 + (out_idx / p) as i32 * q;
-            let t = entry.t;
-            if k_base >= 0 && (k_base as usize + t) <= in_len {
-                let start = k_base as usize;
-                out[dst_i] = roo_dsp::polyphase_dot_product(&pcm[start..start + t], &entry.g[..t]);
-            } else {
-                out[dst_i] = roo_dsp::fir_sample(pcm, in_len, out_idx, ratio, gf);
-            }
-        }
-    } else {
-        for (dst_i, out_idx) in (start_idx..end_idx).enumerate() {
-            out[dst_i] = roo_dsp::fir_sample(pcm, in_len, out_idx, ratio, gf);
-        }
-    }
-    out
-}
-
 fn upsample_stage1_stereo(
     left: &[f64],
     right: &[f64],
@@ -431,15 +402,7 @@ fn upsample_stage1_stereo(
     start_idx: usize,
     end_idx: usize,
 ) -> (Vec<f64>, Vec<f64>) {
-    std::thread::scope(|s| {
-        let h_l = s.spawn(|| {
-            roo_dsp::set_macos_dsp_thread_qos();
-            upsample_stage1_channel(left, gf, ratio, start_idx, end_idx)
-        });
-        let r_out = upsample_stage1_channel(right, gf, ratio, start_idx, end_idx);
-        let l_out = h_l.join().unwrap();
-        (l_out, r_out)
-    })
+    roo_dsp::fir_upsample_range_stereo(left, right, gf, ratio, start_idx, end_idx)
 }
 
 enum StageResampler {
@@ -705,7 +668,9 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 _ => 64,
             }
         };
-        let dsd_rate: u32 = 44100 * dsd_multiplier;
+        let use_dsd_48k = opts.dsd_48k.unwrap_or(false) && !use_dop && (src_rate % 48_000 == 0);
+        let dsd_base: u32 = if use_dsd_48k { 48_000 } else { 44_100 };
+        let dsd_rate: u32 = dsd_base * dsd_multiplier;
         let ratio = dsd_rate as f64 / src_rate as f64;
         let inv_ratio = 1.0 / ratio;
 
@@ -752,7 +717,11 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         // Two-stage audiophile DSD upsampling:
         // Stage 1: Polyphase FIR anti-imaging filter (176.4 kHz for DSD64, 352.8 kHz for DSD128/256/512)
         // Stage 2: Forward-difference 64-bit Hermite + parallel L/R AVX2+FMA CLANS modulator.
-        let stage1_rate: u32 = if dsd_multiplier == 64 { 176400 } else { 352800 };
+        let stage1_rate: u32 = if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
+            dsd_base * 4
+        } else {
+            dsd_base * 8
+        };
         let use_stage1 = src_rate < stage1_rate;
         let stage1_gf = if use_stage1 {
             StageResampler::build(stage1_rate as f64, src_rate as f64, &opts.filter_phase).map(Arc::new)
@@ -922,9 +891,13 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     // Keep steady-state CPU low and memory window synced with active reader
                     let written_secs = (curr_block * samples_per_block) as f64 / dsd_rate as f64;
                     let ahead_secs = written_secs - bg_start.elapsed().as_secs_f64();
+                    let dsd_bytes_per_sec = (dsd_rate as u64) / 4;
+                    let ahead_bytes_cap = dsd_bytes_per_sec
+                        .saturating_mul(16)
+                        .max(PROGRESSIVE_WRITER_AHEAD_CAP_BYTES);
                     let sleep_ticks = if dsd_multiplier >= 512 { 8 } else { 11 };
                     if curr_block < num_blocks
-                        && pace_background_writer(&bg_session, written_total, ahead_secs, 20.0, sleep_ticks)
+                        && pace_background_writer(&bg_session, written_total, ahead_secs, 20.0, ahead_bytes_cap, sleep_ticks)
                     {
                         return;
                     }
@@ -1061,8 +1034,12 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     // Gentle CPU pacing once we have >25s buffered ahead or RAM window approaches cap
                     let written_secs = curr_frame as f64 / target_rate as f64;
                     let ahead_secs = written_secs - bg_start.elapsed().as_secs_f64();
+                    let pcm_bytes_per_sec = (target_rate as u64) * 6;
+                    let ahead_bytes_cap = pcm_bytes_per_sec
+                        .saturating_mul(16)
+                        .max(PROGRESSIVE_WRITER_AHEAD_CAP_BYTES);
                     if curr_frame < out_frames
-                        && pace_background_writer(&bg_session, written_total, ahead_secs, 25.0, 8)
+                        && pace_background_writer(&bg_session, written_total, ahead_secs, 25.0, ahead_bytes_cap, 8)
                     {
                         return;
                     }
@@ -1096,6 +1073,8 @@ pub struct DspStreamOptions {
     #[serde(default)]
     pub dop: Option<bool>,
     #[serde(default)]
+    pub dsd_48k: Option<bool>,
+    #[serde(default)]
     pub dither: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_f64")]
     pub gain_db: Option<f64>,
@@ -1108,11 +1087,12 @@ impl DspStreamOptions {
         let dsd = self.dsd_mode.as_deref().unwrap_or("").trim();
         let ultra = self.ultrasonic_filter.as_deref().unwrap_or("").trim();
         let dop = self.dop.unwrap_or(false);
+        let dsd_48k = self.dsd_48k.unwrap_or(false);
         let dither = self.dither.as_deref().unwrap_or("").trim();
         let gain_q = (self.gain_db.filter(|g| g.is_finite()).unwrap_or(0.0) * 100.0).round() as i64;
 
         format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             self.file_path,
             (self.start_sec * 10.0).round() as i64,
             self.target_rate,
@@ -1123,6 +1103,7 @@ impl DspStreamOptions {
             peq,
             conv,
             dop,
+            dsd_48k,
             dither,
             gain_q
         )
@@ -1329,13 +1310,19 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
                 _ => 64,
             }
         };
-        let dsd_rate: u32 = 44100 * dsd_multiplier;
+        let use_dsd_48k = opts.dsd_48k.unwrap_or(false) && !use_dop && (src_rate % 48_000 == 0);
+        let dsd_base: u32 = if use_dsd_48k { 48_000 } else { 44_100 };
+        let dsd_rate: u32 = dsd_base * dsd_multiplier;
 
         let ratio = dsd_rate as f64 / src_rate as f64;
         let inv_ratio = 1.0 / ratio;
 
         let dither_type = opts.dither.as_deref().and_then(DitherType::from_str_opt).unwrap_or(DitherType::Gauss);
-        let stage1_rate: u32 = 352800;
+        let stage1_rate: u32 = if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
+            dsd_base * 4
+        } else {
+            dsd_base * 8
+        };
         let stage1_gf = if src_rate < stage1_rate {
             StageResampler::build(stage1_rate as f64, src_rate as f64, &opts.filter_phase)
         } else {
@@ -1568,6 +1555,7 @@ mod tests {
             conv_json: None,
             ultrasonic_filter: Some("30k".to_string()),
             dop: Some(true),
+            dsd_48k: None,
             dither: None,
             gain_db: None,
         };
@@ -1598,6 +1586,7 @@ mod tests {
             conv_json: None,
             ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
+            dsd_48k: None,
             dither: None,
             gain_db: None,
         };
@@ -1659,6 +1648,7 @@ mod tests {
             conv_json: None,
             ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
+            dsd_48k: None,
             dither: None,
             gain_db: None,
         };
@@ -1722,6 +1712,7 @@ mod tests {
             conv_json: None,
             ultrasonic_filter: Some("30k".to_string()),
             dop: Some(true),
+            dsd_48k: None,
             dither: None,
             gain_db: None,
         };
@@ -1774,6 +1765,7 @@ mod tests {
             conv_json: None,
             ultrasonic_filter: None,
             dop: Some(false),
+            dsd_48k: None,
             dither: Some("none".to_string()),
             gain_db: None,
         };
@@ -1842,6 +1834,7 @@ mod tests {
             conv_json: None,
             ultrasonic_filter: None,
             dop: Some(false),
+            dsd_48k: None,
             dither: Some("none".to_string()),
             gain_db: None,
         };
@@ -1872,6 +1865,116 @@ mod tests {
 
         cancel_progressive_stream(token);
         let _ = std::fs::remove_file(temp_wav);
+    }
+
+    #[test]
+    fn test_192k_dsd64_stage1_and_dsd48k_header() {
+        let make_wav = |name: &str, rate: u32, frames: usize| -> PathBuf {
+            let p = std::env::temp_dir().join(name);
+            let mut wav = Vec::new();
+            wav.extend_from_slice(b"RIFF");
+            let data_size = (frames * 4) as u32;
+            wav.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&rate.to_le_bytes());
+            wav.extend_from_slice(&(rate * 4).to_le_bytes());
+            wav.extend_from_slice(&4u16.to_le_bytes());
+            wav.extend_from_slice(&16u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&data_size.to_le_bytes());
+            for i in 0..frames {
+                let v = ((i as f64 * 1000.0 * 2.0 * std::f64::consts::PI / rate as f64).sin() * 8000.0) as i16;
+                wav.extend_from_slice(&v.to_le_bytes());
+                wav.extend_from_slice(&v.to_le_bytes());
+            }
+            std::fs::write(&p, &wav).unwrap();
+            p
+        };
+
+        // 192 kHz -> DSD64 (44.1k family) uses Stage 1 = 352.8 kHz (147/80)
+        let wav_192 = make_wav("test_192k_dsd64.wav", 192_000, 19_200);
+        let opts_192 = DspStreamOptions {
+            file_path: wav_192.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 0,
+            dsd_mode: Some("dsd64".to_string()),
+            dsd_order: 5,
+            filter_phase: "precise-linear".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: Some("30k".to_string()),
+            dop: Some(false),
+            dsd_48k: Some(false),
+            dither: None,
+            gain_db: None,
+        };
+        let s192 = generate_audio_stream(&opts_192).expect("192k->DSD64 DSF");
+        let _ = std::fs::remove_file(wav_192);
+        assert_eq!(&s192.data[0..4], b"DSD ");
+        assert_eq!(u32::from_le_bytes(s192.data[56..60].try_into().unwrap()), 2_822_400);
+
+        // 48 kHz -> DSD64 with 48k family enabled writes 3,072,000 Hz DSF header
+        let wav_48 = make_wav("test_48k_dsd64_48kfam.wav", 48_000, 9_600);
+        let opts_48 = DspStreamOptions {
+            file_path: wav_48.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 0,
+            dsd_mode: Some("dsd64".to_string()),
+            dsd_order: 5,
+            filter_phase: "precise-linear".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: Some("30k".to_string()),
+            dop: Some(false),
+            dsd_48k: Some(true),
+            dither: None,
+            gain_db: None,
+        };
+        let s48 = generate_audio_stream(&opts_48).expect("48k->DSD64x48 DSF");
+        let _ = std::fs::remove_file(wav_48);
+        assert_eq!(&s48.data[0..4], b"DSD ");
+        assert_eq!(u32::from_le_bytes(s48.data[56..60].try_into().unwrap()), 3_072_000);
+    }
+
+    #[test]
+    fn test_pace_writer_and_ram_window_reanchor_for_dsd512() {
+        let header = vec![0u8; 92];
+        let mut win = ProgressiveRamWindow::new(header.clone(), 1024);
+        let chunk = vec![0x5Au8; 512];
+        win.push_sequential(92, &chunk, 92);
+        assert_eq!(win.window_range(), (92, 92 + 512));
+
+        // Simulate reader advancing past window while keep-behind evicts everything in data
+        let mut win2 = ProgressiveRamWindow::new(header.clone(), 1024);
+        win2.window_start = 10_000_000;
+        assert!(win2.data.is_empty());
+        win2.push_sequential(20_000_000, &chunk, 20_000_000);
+        assert_eq!(win2.window_range(), (20_000_000, 20_000_512));
+
+        // Verify pace_background_writer never sleeps when ahead_secs <= 10.0 even if byte gap > cap
+        let is_cancelled = Arc::new(AtomicBool::new(false));
+        let session = ProgressiveSession::build(
+            "test_pace_dsd512",
+            std::env::temp_dir().join("test_pace_dsd512.dsf"),
+            "audio/x-dsf",
+            100_000_000,
+            Arc::new(AtomicU64::new(50_000_000)),
+            Arc::new(AtomicBool::new(false)),
+            is_cancelled.clone(),
+            Arc::new(tokio::sync::Notify::new()),
+            header,
+            92,
+            &[],
+            false,
+        );
+        session.reader_active.store(true, Ordering::Relaxed);
+        let t0 = std::time::Instant::now();
+        let cancelled = pace_background_writer(&session, 60_000_000, 5.0, 20.0, 18 * 1024 * 1024, 5);
+        assert!(!cancelled);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(40), "must not sleep when ahead_secs <= 10s");
     }
 }
 

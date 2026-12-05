@@ -69,6 +69,51 @@ mod tests {
     }
 
     #[test]
+    fn test_fir_upsample_stereo_parity_and_speed() {
+        use std::f64::consts::PI;
+        for &(fs_out, src_rate) in &[(176400.0, 44100.0), (192000.0, 44100.0)] {
+            let ratio = fs_out / src_rate;
+            let gf = REGISTRY.build_filter(fs_out, src_rate, "precise-linear").expect("precise-linear");
+            let n_in = 8192usize;
+            let left: Vec<f64> = (0..n_in)
+                .map(|i| 0.6 * (2.0 * PI * 997.0 * i as f64 / src_rate).sin())
+                .collect();
+            let right: Vec<f64> = (0..n_in)
+                .map(|i| 0.4 * (2.0 * PI * 3100.0 * i as f64 / src_rate).cos())
+                .collect();
+
+            let start_idx = 0usize;
+            let end_idx = (n_in as f64 * ratio).floor() as usize;
+            let t0 = std::time::Instant::now();
+            let (out_l, out_r) = fir_upsample_range_stereo(&left, &right, &gf, ratio, start_idx, end_idx);
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "fir_upsample_range_stereo {}->{} ({} out samples): {:.2} ms",
+                src_rate, fs_out, end_idx - start_idx, elapsed_ms
+            );
+
+            assert_eq!(out_l.len(), end_idx - start_idx);
+            assert_eq!(out_r.len(), end_idx - start_idx);
+
+            let mut max_err = 0.0f64;
+            for out_idx in (start_idx..end_idx).step_by(7) {
+                let ref_l = fir_sample(&left, n_in, out_idx, ratio, &gf);
+                let ref_r = fir_sample(&right, n_in, out_idx, ratio, &gf);
+                max_err = max_err
+                    .max((out_l[out_idx - start_idx] - ref_l).abs())
+                    .max((out_r[out_idx - start_idx] - ref_r).abs());
+            }
+            assert!(
+                max_err < 1e-13,
+                "fused stereo FIR mismatch for {}->{}: {}",
+                src_rate,
+                fs_out,
+                max_err
+            );
+        }
+    }
+
+    #[test]
     fn test_peq() {
         let chain = PeqChain::new(
             44100.0,
@@ -86,6 +131,46 @@ mod tests {
         let mut out_r = vec![0.0; 100];
         chain.apply_arrays(&in_l, &in_r, &mut out_l, &mut out_r);
         assert!(out_l[50] != 0.0);
+
+        // Verify band-outer SIMD apply_in_place & apply_arrays match sample-by-sample process_pair
+        let multi = PeqChain::new(
+            96000.0,
+            -3.5,
+            &[
+                PeqBand { filter_type: BiquadType::Lowshelf, f0: 90.0, gain_db: 2.5, q: 0.707 },
+                PeqBand { filter_type: BiquadType::Peaking, f0: 1200.0, gain_db: -4.0, q: 1.8 },
+                PeqBand { filter_type: BiquadType::Notch, f0: 6000.0, gain_db: 0.0, q: 3.0 },
+                PeqBand { filter_type: BiquadType::Highshelf, f0: 10000.0, gain_db: 1.5, q: 0.707 },
+                PeqBand { filter_type: BiquadType::Lowpass, f0: 24000.0, gain_db: 0.0, q: 0.707 },
+            ],
+        );
+        let n = 4096usize;
+        let src_l: Vec<f64> = (0..n).map(|i| 0.5 * (i as f64 * 0.037).sin()).collect();
+        let src_r: Vec<f64> = (0..n).map(|i| 0.5 * (i as f64 * 0.071).cos()).collect();
+        let mut st = multi.create_state();
+        let mut ref_l = vec![0.0; n];
+        let mut ref_r = vec![0.0; n];
+        for i in 0..n {
+            let (ol, or) = multi.process_pair(&mut st, src_l[i], src_r[i]);
+            ref_l[i] = ol;
+            ref_r[i] = or;
+        }
+        let mut arr_l = vec![0.0; n];
+        let mut arr_r = vec![0.0; n];
+        multi.apply_arrays(&src_l, &src_r, &mut arr_l, &mut arr_r);
+        let mut inp_l = src_l.clone();
+        let mut inp_r = src_r.clone();
+        multi.apply_in_place(&mut inp_l, &mut inp_r);
+
+        let mut max_err = 0.0f64;
+        for i in 0..n {
+            max_err = max_err
+                .max((arr_l[i] - ref_l[i]).abs())
+                .max((arr_r[i] - ref_r[i]).abs())
+                .max((inp_l[i] - ref_l[i]).abs())
+                .max((inp_r[i] - ref_r[i]).abs());
+        }
+        assert!(max_err < 1e-12, "PEQ SIMD/DF2T parity mismatch: {}", max_err);
     }
 
     #[test]
@@ -1156,5 +1241,252 @@ mod tests {
         assert_eq!(PcmChannelDither::soft_clip_isp(-0.985), -0.985);
         let clipped = PcmChannelDither::soft_clip_isp(1.12);
         assert!(clipped > 0.985 && clipped < 1.0, "ISP over should stay < 1.0, got {}", clipped);
+    }
+
+    #[test]
+    fn test_asrc_kaiser_sinc_thd_and_flatness() {
+        use std::f64::consts::PI;
+
+        let measure_sine_fit = |sig: &[f64], fs_out: f64, freq_hz: f64, step_scale: f64, skip: usize| -> (f64, f64) {
+            let end = sig.len().saturating_sub(16);
+            let mut s_cc = 0.0;
+            let mut s_ss = 0.0;
+            let mut s_cs = 0.0;
+            let mut s_xc = 0.0;
+            let mut s_xs = 0.0;
+            for j in skip..end {
+                let ph = 2.0 * PI * freq_hz * (j as f64) * step_scale / fs_out;
+                let c = ph.cos();
+                let s = ph.sin();
+                let x = sig[j];
+                s_cc += c * c;
+                s_ss += s * s;
+                s_cs += c * s;
+                s_xc += x * c;
+                s_xs += x * s;
+            }
+            let det = s_cc * s_ss - s_cs * s_cs;
+            let a = (s_xc * s_ss - s_xs * s_cs) / det;
+            let b = (s_xs * s_cc - s_xc * s_cs) / det;
+            let amp = (a * a + b * b).sqrt();
+
+            let mut sig_p = 0.0;
+            let mut err_p = 0.0;
+            for j in skip..end {
+                let ph = 2.0 * PI * freq_hz * (j as f64) * step_scale / fs_out;
+                let fit = a * ph.cos() + b * ph.sin();
+                sig_p += fit * fit;
+                let e = sig[j] - fit;
+                err_p += e * e;
+            }
+            let flat_db = 20.0 * (amp / 0.5).log10();
+            let snr_db = 10.0 * (sig_p / err_p.max(1e-30)).log10();
+            (flat_db, snr_db)
+        };
+
+        for freq in [10_000.0_f64, 18_000.0_f64] {
+            let mut resampler = StreamingHermiteResampler::new(48_000, 44_100);
+            let in_l: Vec<f64> = (0..8192)
+                .map(|i| 0.5 * (2.0 * PI * freq * (i as f64) / 48_000.0).sin())
+                .collect();
+            let mut out_l = Vec::new();
+            let mut out_r = Vec::new();
+            resampler.process(&in_l, &in_l, &mut out_l, &mut out_r);
+            let (flat_db, snr_db) = measure_sine_fit(&out_l, 44_100.0, freq, 1.0, 64);
+            println!(
+                "Kaiser-Sinc ASRC 48k->44.1k @ {:.0} Hz: flatness={:+.4} dB, SNR/THD+N={:.2} dB",
+                freq, flat_db, snr_db
+            );
+            assert!(
+                flat_db.abs() < 0.05,
+                "48k->44.1k passband flatness @ {}Hz too large: {} dB",
+                freq,
+                flat_db
+            );
+            assert!(
+                snr_db > 100.0,
+                "48k->44.1k ASRC SNR/THD+N @ {}Hz should be > 100 dB, got {} dB",
+                freq,
+                snr_db
+            );
+        }
+
+        // Clock-drift trim (+500 ppm) ASRC @ 10 kHz
+        let mut drift = StreamingHermiteResampler::new_drift_compensator(44_100);
+        drift.set_step_trim(1.0005);
+        let in_l: Vec<f64> = (0..8192)
+            .map(|i| 0.5 * (2.0 * PI * 10_000.0 * (i as f64) / 44_100.0).sin())
+            .collect();
+        let mut out_l = Vec::new();
+        let mut out_r = Vec::new();
+        drift.process(&in_l, &in_l, &mut out_l, &mut out_r);
+        let (flat_db, snr_db) = measure_sine_fit(&out_l, 44_100.0, 10_000.0, 1.0005, 64);
+        println!(
+            "Kaiser-Sinc Drift ASRC (+500ppm) @ 10 kHz: flatness={:+.4} dB, SNR/THD+N={:.2} dB",
+            flat_db, snr_db
+        );
+        assert!(flat_db.abs() < 0.05, "Drift ASRC flatness mismatch: {} dB", flat_db);
+        assert!(snr_db > 105.0, "Drift ASRC SNR should be > 105 dB, got {} dB", snr_db);
+    }
+
+    #[test]
+    fn test_noise_shaping_audible_band_snr_gain() {
+        use rustfft::{num_complex::Complex64, FftPlanner};
+        use std::f64::consts::PI;
+
+        let measure_band_noise = |fs: f64, n: usize, dither: DitherType, f_lo: f64, f_hi: f64| -> f64 {
+            let k_sig = (1000.0 * (n as f64) / fs).round() as usize;
+            let mut ch = PcmChannelDither::with_sample_rate(0x1357_2468_abcd_ef01, 0xfedc_ba98_7654_3211, fs);
+            let mut buf = Vec::with_capacity(n);
+            for i in 0..n {
+                let s = 0.05 * (2.0 * PI * (k_sig as f64) * (i as f64) / (n as f64)).sin();
+                let q = ch.quantize_16bit(s, dither) as f64 / 32767.0;
+                buf.push(Complex64::new(q, 0.0));
+            }
+            let mut planner = FftPlanner::new();
+            let fft = planner.plan_fft_forward(n);
+            fft.process(&mut buf);
+
+            let df = fs / (n as f64);
+            let bin_lo = (f_lo / df).ceil() as usize;
+            let bin_hi = ((f_hi / df).floor() as usize).min(n / 2 - 1);
+            let mut noise_pow = 0.0;
+            for k in bin_lo..=bin_hi {
+                if k.abs_diff(k_sig) <= 2 {
+                    continue;
+                }
+                noise_pow += buf[k].norm_sqr();
+            }
+            noise_pow
+        };
+
+        let p_tpdf_44 = measure_band_noise(44_100.0, 16_384, DitherType::Tpdf, 1_000.0, 5_000.0);
+        let p_ns_44 = measure_band_noise(44_100.0, 16_384, DitherType::NoiseShaped, 1_000.0, 5_000.0);
+        let gain_44_db = 10.0 * (p_tpdf_44 / p_ns_44.max(1e-30)).log10();
+
+        let p_tpdf_192 = measure_band_noise(192_000.0, 65_536, DitherType::Tpdf, 20.0, 20_000.0);
+        let p_ns_192 = measure_band_noise(192_000.0, 65_536, DitherType::NoiseShaped, 20.0, 20_000.0);
+        let gain_192_db = 10.0 * (p_tpdf_192 / p_ns_192.max(1e-30)).log10();
+
+        println!(
+            "Noise-shaping SNR gain vs TPDF: 44.1kHz (1-5kHz)={:.2} dB, 192kHz (20Hz-20kHz)={:.2} dB",
+            gain_44_db, gain_192_db
+        );
+        assert!(gain_44_db >= 14.0, "44.1kHz 5th-order NS gain (1-5kHz) should be >= 14 dB, got {:.2} dB", gain_44_db);
+        assert!(gain_192_db >= 15.0, "192kHz 3rd-order NS gain (20Hz-20kHz) should be >= 15 dB, got {:.2} dB", gain_192_db);
+    }
+
+    #[test]
+    fn test_rational_polyphase_exact_48k_to_352k8_stopband() {
+        use std::f64::consts::PI;
+
+        let src_rate = 48_000.0_f64;
+        let fs_out = 352_800.0_f64;
+        let ratio = fs_out / src_rate; // 7.35 = 147 / 20
+        let n_in = 8192usize;
+        let out_start = (2500.0_f64 * ratio).round() as usize;
+        let out_end = (5500.0_f64 * ratio).round() as usize;
+
+        for (name, f) in [
+            ("poly-ext2", build_poly_ext2_filter(fs_out, src_rate)),
+            ("poly-ext3", build_poly_ext3_filter(fs_out, src_rate)),
+        ] {
+            for freq in [10_000.0_f64, 20_000.0_f64] {
+                let in_sig: Vec<f64> = (0..n_in)
+                    .map(|i| 0.5 * (2.0 * PI * freq * (i as f64) / src_rate).sin())
+                    .collect();
+                let (up_l, _) = fir_upsample_range_stereo(&in_sig, &in_sig, &f, ratio, out_start, out_end);
+
+                let mut s_cc = 0.0;
+                let mut s_ss = 0.0;
+                let mut s_cs = 0.0;
+                let mut s_xc = 0.0;
+                let mut s_xs = 0.0;
+                for (k, &x) in up_l.iter().enumerate() {
+                    let out_idx = out_start + k;
+                    let ph = 2.0 * PI * freq * (out_idx as f64) / fs_out;
+                    let c = ph.cos();
+                    let s = ph.sin();
+                    s_cc += c * c;
+                    s_ss += s * s;
+                    s_cs += c * s;
+                    s_xc += x * c;
+                    s_xs += x * s;
+                }
+                let det = s_cc * s_ss - s_cs * s_cs;
+                let a = (s_xc * s_ss - s_xs * s_cs) / det;
+                let b = (s_xs * s_cc - s_xc * s_cs) / det;
+                let amp = (a * a + b * b).sqrt();
+
+                let mut sig_p = 0.0;
+                let mut err_p = 0.0;
+                for (k, &x) in up_l.iter().enumerate() {
+                    let out_idx = out_start + k;
+                    let ph = 2.0 * PI * freq * (out_idx as f64) / fs_out;
+                    let fit = a * ph.cos() + b * ph.sin();
+                    sig_p += fit * fit;
+                    let e = x - fit;
+                    err_p += e * e;
+                }
+                let flat_db = 20.0 * (amp / 0.5).log10();
+                let snr_db = 10.0 * (sig_p / err_p.max(1e-30)).log10();
+                println!(
+                    "Exact Rational Polyphase {} 48k->352.8k @ {:.0} Hz: flatness={:+.6} dB, SNR/THD+N={:.2} dB",
+                    name, freq, flat_db, snr_db
+                );
+                assert!(
+                    flat_db.abs() < 0.01,
+                    "{} 48k->352.8k passband flatness @ {}Hz exceeded 0.01 dB: {}",
+                    name,
+                    freq,
+                    flat_db
+                );
+                assert!(
+                    snr_db > 135.0,
+                    "{} 48k->352.8k SNR/THD+N @ {}Hz should be > 135 dB, got {:.2} dB",
+                    name,
+                    freq,
+                    snr_db
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_realtime_hires_96k_192k_to_dsd_and_48k_family() {
+        let cfg_44 = RealtimeDspConfig {
+            enabled: true,
+            target_rate: 352_800,
+            filter_name: "gauss".to_string(),
+            headroom_db: -3.0,
+            dsd_mode: "dsd128".to_string(),
+            dsd_order: 5,
+            dsd_48k: false,
+        };
+        assert_eq!(RealtimeDspPipeline::compute_rates(96_000, &cfg_44), (352_800, 5_644_800, 4, true));
+        assert_eq!(RealtimeDspPipeline::compute_rates(192_000, &cfg_44), (352_800, 5_644_800, 2, true));
+
+        let cfg_48k = RealtimeDspConfig {
+            enabled: true,
+            target_rate: 384_000,
+            filter_name: "gauss".to_string(),
+            headroom_db: -3.0,
+            dsd_mode: "dsd256".to_string(),
+            dsd_order: 5,
+            dsd_48k: true,
+        };
+        assert_eq!(RealtimeDspPipeline::compute_rates(48_000, &cfg_48k), (384_000, 12_288_000, 8, false));
+        assert_eq!(RealtimeDspPipeline::compute_rates(96_000, &cfg_48k), (384_000, 12_288_000, 4, false));
+        assert_eq!(RealtimeDspPipeline::compute_rates(192_000, &cfg_48k), (384_000, 12_288_000, 2, false));
+
+        let mut dsp = RealtimeDspPipeline::new(96_000, &cfg_48k);
+        assert_eq!(dsp.output_rate(), 384_000);
+        assert_eq!(dsp.dsd_rate(), 12_288_000);
+        let in_l: Vec<f64> = (0..1024)
+            .map(|i| 0.4 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 96_000.0).sin())
+            .collect();
+        let out = dsp.process_to_output(&in_l, &in_l, 1.0);
+        assert!(out.len() >= 8192);
+        assert_eq!(out.len() % 8192, 0);
     }
 }

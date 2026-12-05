@@ -65,6 +65,7 @@ pub async fn audio_get_sox_stream_url(
     dither: Option<String>,
     gain_db: Option<f64>,
     dop: Option<bool>,
+    dsd_48k: Option<bool>,
 ) -> Result<String, String> {
     let start = start_sec.unwrap_or(0.0);
     let rate = sample_rate.unwrap_or(192000);
@@ -94,6 +95,9 @@ pub async fn audio_get_sox_stream_url(
     }
     if dop.unwrap_or(false) {
         url.push_str("&dop=true");
+    }
+    if dsd_48k.unwrap_or(false) {
+        url.push_str("&dsd_48k=true");
     }
     Ok(url)
 }

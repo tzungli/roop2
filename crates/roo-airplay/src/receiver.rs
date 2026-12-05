@@ -147,6 +147,8 @@ pub struct AirPlayReceiverDspConfig {
     /// Sigma-Delta modulator order (`5`, `7`, `50`, `55`, `70`, `75`).
     #[serde(default = "default_dsd_order")]
     pub dsd_order: u8,
+    #[serde(default)]
+    pub dsd_48k: bool,
 }
 
 impl Default for AirPlayReceiverDspConfig {
@@ -158,6 +160,7 @@ impl Default for AirPlayReceiverDspConfig {
             headroom_db: -3.0,
             dsd_mode: String::new(),
             dsd_order: 5,
+            dsd_48k: false,
         }
     }
 }
@@ -272,6 +275,7 @@ impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
             headroom_db: cfg.headroom_db,
             dsd_mode: cfg.dsd_mode.clone(),
             dsd_order: cfg.dsd_order,
+            dsd_48k: cfg.dsd_48k,
         }
     }
 }
@@ -1721,6 +1725,7 @@ mod tests {
             headroom_db: -3.0,
             dsd_mode: String::new(),
             dsd_order: 5,
+            dsd_48k: false,
         };
         assert_eq!(cfg.effective_output_rate(), 176400);
         let mut dsp = RealtimeAirPlayDsp::new(&cfg);
@@ -1742,6 +1747,7 @@ mod tests {
             headroom_db: -3.0,
             dsd_mode: "dsd256".to_string(),
             dsd_order: 5,
+            dsd_48k: false,
         };
         assert_eq!(cfg.effective_dsd_rate(), 11_289_600);
         assert_eq!(cfg.effective_output_rate(), 352_800);

@@ -37,13 +37,19 @@ impl DsdMode {
     }
 }
 
+pub fn get_dsd_rate_for_family(mode: &str, base_48k: bool) -> u32 {
+    let mult = match mode.trim().to_ascii_lowercase().as_str() {
+        "dsd128" => 128,
+        "dsd256" => 256,
+        "dsd512" => 512,
+        _ => 64,
+    };
+    let base = if base_48k { 48_000 } else { 44_100 };
+    base * mult
+}
+
 pub fn get_dsd_rate(mode: &str) -> u32 {
-    match mode.to_lowercase().as_str() {
-        "dsd128" => 5644800,
-        "dsd256" => 11289600,
-        "dsd512" => 22579200,
-        _ => 2822400,
-    }
+    get_dsd_rate_for_family(mode, false)
 }
 
 pub const CIFFR_5_C: [f64; 5] = [0.5, 0.5, 0.4, 0.3, 0.15];
@@ -372,27 +378,15 @@ pub fn build_ultrasonic_filter_coeffs(sample_rate: f64, mode: &str) -> Option<Ul
 }
 
 pub fn apply_ultrasonic_filter(coeffs: &UltrasonicFilterCoeffs, left: &mut [f64], right: &mut [f64]) {
-    let b0 = coeffs.b0;
-    let b1 = coeffs.b1;
-    let b2 = coeffs.b2;
-    let a1 = coeffs.a1;
-    let a2 = coeffs.a2;
-
-    let mut x1_l = 0.0; let mut x2_l = 0.0; let mut y1_l = 0.0; let mut y2_l = 0.0;
-    let mut x1_r = 0.0; let mut x2_r = 0.0; let mut y1_r = 0.0; let mut y2_r = 0.0;
-
-    let len = left.len().min(right.len());
-    for i in 0..len {
-        let xl = left[i];
-        let yl = b0 * xl + b1 * x1_l + b2 * x2_l - a1 * y1_l - a2 * y2_l;
-        x2_l = x1_l; x1_l = xl; y2_l = y1_l; y1_l = yl;
-        left[i] = yl;
-
-        let xr = right[i];
-        let yr = b0 * xr + b1 * x1_r + b2 * x2_r - a1 * y1_r - a2 * y2_r;
-        x2_r = x1_r; x1_r = xr; y2_r = y1_r; y1_r = yr;
-        right[i] = yr;
-    }
+    crate::peq::apply_biquad_df2t_stereo(
+        coeffs.b0,
+        coeffs.b1,
+        coeffs.b2,
+        coeffs.a1,
+        coeffs.a2,
+        left,
+        right,
+    );
 }
 
 pub const EC_BEAM_WIDTH: usize = 4;

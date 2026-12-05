@@ -18,11 +18,11 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
 
     let causal_len = 2 * half + 1;
     let mut m = 4096usize;
-    while m < 4 * causal_len {
+    while m < 8 * causal_len {
         m *= 2;
     }
-    if m > 131072 {
-        m = 131072;
+    if m > 262144 {
+        m = 262144;
     }
 
     // 1. Pack symmetric linear-phase filter into cyclic buffer centered at 0
@@ -46,7 +46,7 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
 
     // 3. Real cepstrum: log of magnitude
     for k in 0..m {
-        let mag = buf[k].norm().max(1e-12);
+        let mag = buf[k].norm().max(1e-14);
         buf[k] = Complex64::new(mag.ln(), 0.0);
     }
 
@@ -95,7 +95,7 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
     }
 
     // 10. Normalize DC gain to match original linear-phase filter
-    let lin_sum: f64 = lin_filter.h[..half * 2 + 1.min(n_lin)].iter().sum();
+    let lin_sum: f64 = lin_filter.h[..(half * 2 + 1).min(n_lin)].iter().sum();
     let min_sum: f64 = h_min[..causal_len].iter().sum();
     if min_sum.abs() > 1e-12 {
         let gain = lin_sum / min_sum;
