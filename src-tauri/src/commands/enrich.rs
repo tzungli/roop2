@@ -1978,6 +1978,7 @@ pub async fn library_start_credits_backfill(
                 credits_scan_generation: cred_gen.clone(),
                 folder_scan: crate::commands::library::FolderScanControl::new(),
                 catalog_cache,
+                boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
             };
             if let Ok(catalog) = lib_state_snap.get_or_build_catalog().await {
                 let now = now_unix_secs();
@@ -2185,6 +2186,7 @@ pub async fn library_start_genre_backfill(
             credits_scan_generation: cred_gen,
             folder_scan: crate::commands::library::FolderScanControl::new(),
             catalog_cache,
+            boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
         };
         let Ok(catalog) = lib_snap.get_or_build_catalog().await else {
             return;
@@ -2428,6 +2430,7 @@ pub async fn library_start_artist_resolve_backfill(
             credits_scan_generation: cred_gen,
             folder_scan: crate::commands::library::FolderScanControl::new(),
             catalog_cache,
+            boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
         };
         let Ok(catalog) = lib_snap.get_or_build_catalog().await else {
             return;
@@ -2585,6 +2588,7 @@ pub async fn library_start_ratings_backfill(
             credits_scan_generation: cred_gen,
             folder_scan: crate::commands::library::FolderScanControl::new(),
             catalog_cache,
+            boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
         };
         let Ok(catalog) = lib_snap.get_or_build_catalog().await else {
             return;

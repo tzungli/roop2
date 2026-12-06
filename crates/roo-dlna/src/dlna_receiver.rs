@@ -20,7 +20,7 @@ pub const DLNA_RX_UDN: &str = "uuid:rooplayer-dlna-rx-524f4f504c59";
 pub const DLNA_RX_HTTP_PORT: u16 = 39840;
 const SSDP_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const SSDP_PORT: u16 = 1900;
-const SINK_PROTOCOL_INFO: &str = "http-get:*:audio/flac:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/L16:*,http-get:*:audio/x-dsf:*,http-get:*:audio/dsd:*,http-get:*:audio/mp4:*,http-get:*:audio/aac:*,http-get:*:audio/mpeg:*,http-get:*:audio/aiff:*,http-get:*:audio/ogg:*,http-get:*:*:*";
+const SINK_PROTOCOL_INFO: &str = "http-get:*:audio/flac:*,http-get:*:audio/x-flac:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/L24:*,http-get:*:audio/L16:*,http-get:*:audio/dsf:*,http-get:*:audio/x-dsf:*,http-get:*:audio/dff:*,http-get:*:audio/x-dff:*,http-get:*:audio/dsd:*,http-get:*:audio/alac:*,http-get:*:audio/mp4:*,http-get:*:audio/aac:*,http-get:*:audio/mpeg:*,http-get:*:audio/aiff:*,http-get:*:audio/x-aiff:*,http-get:*:audio/ogg:*,http-get:*:*:*";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1542,5 +1542,36 @@ mod tests {
         let p2 = parse_didl_metadata(cdata_xml);
         assert_eq!(p2.title, "Night & Day");
         assert_eq!(p2.artist, "");
+    }
+
+    #[test]
+    fn test_get_protocol_info_declares_hires_sink_formats() {
+        let ctrl = DlnaReceiverController::new();
+        ctrl.running.store(true, Ordering::SeqCst);
+        let (st, _, body) = ctrl.handle_http(
+            "/dlna-rx/control/connection",
+            Some("\"urn:schemas-upnp-org:service:ConnectionManager:1#GetProtocolInfo\""),
+            "<s:Body><u:GetProtocolInfo /></s:Body>",
+        );
+        assert_eq!(st, 200);
+        for required in [
+            "http-get:*:audio/L24:*",
+            "http-get:*:audio/x-flac:*",
+            "http-get:*:audio/dsf:*",
+            "http-get:*:audio/x-dff:*",
+            "http-get:*:audio/dff:*",
+            "http-get:*:audio/alac:*",
+            "http-get:*:audio/x-aiff:*",
+            "http-get:*:audio/flac:*",
+            "http-get:*:audio/L16:*",
+            "http-get:*:*:*",
+        ] {
+            assert!(
+                body.contains(required),
+                "GetProtocolInfo Sink missing '{}': {}",
+                required,
+                body
+            );
+        }
     }
 }

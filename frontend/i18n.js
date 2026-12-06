@@ -751,7 +751,7 @@
   const placeholderCount = (tpl) => (String(tpl).match(/‖/g) || []).length;
   // 字面文字較長的模板先試，避免「‖ 首歌曲 · 總時長 ‖」這種短模板把更長的句子吞掉。
   const literalLength = (tpl) => String(tpl).length - placeholderCount(tpl);
-  const MESSAGE_TEMPLATES = [
+  const BASE_MESSAGE_TEMPLATES = [
     ['共 ‖ 個播放清單（曲目依儲存的順序播放）', '‖ playlists (tracks play in the saved order)'],
     ['最近播放的 ‖ 首歌曲 (依時間由最近到最久排序)', 'Your last ‖ tracks (newest first)'],
     ['‖ 首歌曲 · 總時長 ‖', '‖ tracks · total length ‖'],
@@ -768,11 +768,17 @@
     ['自訂濾波器：‖', 'Custom filter: ‖'],
     ['掃描完成：‖', 'Scan complete: ‖'],
     ['國家/地區: ‖ | 連線就緒', 'Country/region: ‖ | connection ready'],
-  ].concat(Array.isArray(window.I18N_MESSAGE_TEMPLATES) ? window.I18N_MESSAGE_TEMPLATES : [])
-    .filter((pair) => Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string')
-    // 插值少、字面長的先試，避免被較寬鬆的模板抢先匹配
-    .sort((a, b) => (literalLength(b[0]) - literalLength(a[0])) || (placeholderCount(a[0]) - placeholderCount(b[0])));
-  const MESSAGE_PATTERNS = MESSAGE_TEMPLATES.map(([zh, en]) => [templateToRegex(zh), templateToReplacement(en)]);
+  ];
+  let MESSAGE_PATTERNS = [];
+  function rebuildMessagePatterns() {
+    const merged = BASE_MESSAGE_TEMPLATES
+      .concat(Array.isArray(window.I18N_MESSAGE_TEMPLATES) ? window.I18N_MESSAGE_TEMPLATES : [])
+      .filter((pair) => Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string')
+      // 插值少、字面長的先試，避免被較寬鬆的模板抢先匹配
+      .sort((a, b) => (literalLength(b[0]) - literalLength(a[0])) || (placeholderCount(a[0]) - placeholderCount(b[0])));
+    MESSAGE_PATTERNS = merged.map(([zh, en]) => [templateToRegex(zh), templateToReplacement(en)]);
+  }
+  rebuildMessagePatterns();
 
   // ---------------- 通用統計字串（「共 N 張專輯，N 位藝術家…」）逐段翻譯 ----------------
   // 單位寫成 [單數, 複數]，數量為 1 時用單數，避免 "1 items" 這種怪英文。
@@ -1054,12 +1060,53 @@
     observer.observe(document.body, { subtree: true, childList: true, characterData: true });
   }
 
+  let englishBundlesPromise = null;
+  let englishBundlesLoaded = !!(Array.isArray(window.I18N_MESSAGE_TEMPLATES) && window.I18N_DOC_EN);
+  function loadScriptOnce(src) {
+    return new Promise((resolve) => {
+      try {
+        if (typeof document === 'undefined') { resolve(false); return; }
+        const s = document.createElement('script');
+        s.src = src;
+        s.async = false;
+        s.onload = () => resolve(true);
+        s.onerror = () => resolve(false);
+        (document.head || document.documentElement).appendChild(s);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+  function ensureEnglishBundlesLoaded() {
+    if (englishBundlesLoaded) return Promise.resolve(true);
+    if (!englishBundlesPromise) {
+      const loads = [];
+      if (!Array.isArray(window.I18N_MESSAGE_TEMPLATES)) loads.push(loadScriptOnce('i18n-messages-en.js'));
+      if (!window.I18N_DOC_EN) loads.push(loadScriptOnce('i18n-docs-en.js'));
+      englishBundlesPromise = Promise.all(loads).then(() => {
+        englishBundlesLoaded = true;
+        rebuildMessagePatterns();
+        if (currentLang === 'en') {
+          try {
+            applyToHtmlBlocks();
+            if (document.body) walk(document.body);
+          } catch (_) {}
+        }
+        return true;
+      });
+    }
+    return englishBundlesPromise;
+  }
+
   function applyLanguage(lang, options) {
     currentLang = (lang === 'en') ? 'en' : 'zh-TW';
     if (currentLang === 'en') hasTranslatedToEn = true;
     try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) {}
     document.documentElement.setAttribute('data-lang', currentLang);
     document.documentElement.setAttribute('lang', currentLang === 'en' ? 'en' : 'zh-Hant');
+    if (currentLang === 'en') {
+      ensureEnglishBundlesLoaded();
+    }
     applyToHtmlBlocks();
     if (currentLang === 'en' || hasTranslatedToEn) {
       walk(document.body);
@@ -1071,6 +1118,10 @@
       } catch (e) {}
     }
     return currentLang;
+  }
+
+  if (currentLang === 'en') {
+    ensureEnglishBundlesLoaded();
   }
 
   window.I18N_TEXT = I18N_TEXT;

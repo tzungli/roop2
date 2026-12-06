@@ -1151,6 +1151,78 @@ async fn run_timing_loop(sock: UdpSocket, stop: Arc<AtomicBool>) {
     }
 }
 
+/// Exponential per-sample gain smoother (~15 ms time constant) to prevent zipper noise / clicks on volume changes.
+struct GainSmoother {
+    current: f64,
+    coeff: f64,
+}
+
+impl GainSmoother {
+    fn new(initial: f64, sample_rate: f64, tau_secs: f64) -> Self {
+        let tau = tau_secs.max(0.001);
+        let fs = sample_rate.max(8000.0);
+        let coeff = (-1.0 / (tau * fs)).exp();
+        Self {
+            current: initial,
+            coeff,
+        }
+    }
+
+    fn reset(&mut self, value: f64) {
+        self.current = value;
+    }
+
+    fn apply_in_place(&mut self, left: &mut [f64], right: &mut [f64], target: f64) {
+        let n = left.len().min(right.len());
+        if n == 0 {
+            return;
+        }
+        let target = if target.is_finite() { target.clamp(0.0, 2.0) } else { 1.0 };
+        if (self.current - target).abs() <= 1e-7 {
+            self.current = target;
+            if (target - 1.0).abs() <= 1e-9 {
+                return;
+            }
+            for i in 0..n {
+                left[i] *= target;
+                right[i] *= target;
+            }
+            return;
+        }
+        let one_minus = 1.0 - self.coeff;
+        for i in 0..n {
+            self.current += one_minus * (target - self.current);
+            left[i] *= self.current;
+            right[i] *= self.current;
+        }
+        if (self.current - target).abs() <= 1e-7 {
+            self.current = target;
+        }
+    }
+}
+
+/// Apply a short raised-cosine crossfade (~3 ms @ 44.1 kHz) after a jitter-buffer packet skip
+/// so lost RTP frames bridge smoothly from `(prev_l, prev_r)` without an audible step click.
+fn apply_plc_crossfade(
+    left: &mut [f64],
+    right: &mut [f64],
+    prev_l: f64,
+    prev_r: f64,
+    fade_samples: usize,
+) {
+    let k = fade_samples.min(left.len()).min(right.len());
+    if k == 0 {
+        return;
+    }
+    let denom = k as f64;
+    for i in 0..k {
+        let alpha = 0.5 * (1.0 - (std::f64::consts::PI * ((i + 1) as f64) / denom).cos());
+        let w_prev = 1.0 - alpha;
+        left[i] = prev_l * w_prev + left[i] * alpha;
+        right[i] = prev_r * w_prev + right[i] * alpha;
+    }
+}
+
 const JITTER_PREBUFFER_PKTS: usize = 28; // ~224ms at 352 frames / 44.1kHz
 const JITTER_PREBUFFER_MAX_WAIT: Duration = Duration::from_millis(320);
 const JITTER_GAP_WAIT: Duration = Duration::from_millis(35);
@@ -1246,27 +1318,38 @@ impl RtpJitterBuffer {
         }
     }
 
+    #[cfg(test)]
     fn pop_ready_batch_at(
         &mut self,
         max_batch: usize,
         now: Instant,
         out: &mut Vec<Vec<u8>>,
     ) {
+        let _ = self.pop_ready_batch_with_gap_at(max_batch, now, out);
+    }
+
+    fn pop_ready_batch_with_gap_at(
+        &mut self,
+        max_batch: usize,
+        now: Instant,
+        out: &mut Vec<Vec<u8>>,
+    ) -> usize {
         if self.packets.is_empty() {
             self.gap_wait_since = None;
-            return;
+            return 0;
         }
 
         if self.prebuffering {
             let started = *self.prebuffer_started.get_or_insert(now);
             let wait_elapsed = now.saturating_duration_since(started);
             if self.packets.len() < self.prebuffer_pkts && wait_elapsed < JITTER_PREBUFFER_MAX_WAIT {
-                return;
+                return 0;
             }
             self.prebuffering = false;
             self.next_play_ext = self.packets.keys().next().copied();
         }
 
+        let mut skipped_pkts = 0usize;
         while out.len() < max_batch {
             let Some(expect) = self.next_play_ext else {
                 break;
@@ -1291,12 +1374,14 @@ impl RtpJitterBuffer {
                 || now.saturating_duration_since(gap_started) >= JITTER_GAP_WAIT
                 || (first_avail - expect) > 40
             {
+                skipped_pkts = skipped_pkts.saturating_add((first_avail - expect).max(0) as usize);
                 self.next_play_ext = Some(first_avail);
                 self.gap_wait_since = None;
             } else {
                 break;
             }
         }
+        skipped_pkts
     }
 }
 
@@ -1460,6 +1545,7 @@ fn run_rtp_dsp_worker(
     shared_jitter: Arc<(Mutex<SharedJitterState>, Condvar)>,
 ) {
     roo_dsp::set_macos_dsp_thread_qos();
+    let _timer_guard = crate::raop::RaopTimerGuard::enter_1ms();
 
     let mut decoder: Option<Box<dyn Decoder>> = if session.is_alac {
         if let Some(cookie) = session.alac_cookie.as_ref() {
@@ -1494,6 +1580,14 @@ fn run_rtp_dsp_worker(
     let mut drift_integral_ppm = 0.0f64;
     let mut last_applied_ppm = 0.0f64;
     let mut seen_flush_epoch = ctrl.flush_epoch.load(Ordering::Acquire);
+    let init_vol = if ctrl.volume_bypass.load(Ordering::Relaxed) {
+        1.0
+    } else {
+        ctrl.volume_linear.read().map(|v| *v).unwrap_or(1.0)
+    };
+    let mut gain_smoother = GainSmoother::new(init_vol, 44_100.0, 0.015);
+    let mut prev_tail_l = 0.0f64;
+    let mut prev_tail_r = 0.0f64;
 
     let (lock, cvar) = &*shared_jitter;
 
@@ -1507,6 +1601,7 @@ fn run_rtp_dsp_worker(
 
         let cur_flush_epoch = ctrl.flush_epoch.load(Ordering::Acquire);
         batch.clear();
+        let mut skipped_pkts = 0usize;
         {
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             if cur_flush_epoch != seen_flush_epoch {
@@ -1520,12 +1615,20 @@ fn run_rtp_dsp_worker(
                 dsp.reset();
                 drift_integral_ppm = 0.0;
                 last_applied_ppm = 0.0;
+                prev_tail_l = 0.0;
+                prev_tail_r = 0.0;
+                let reset_vol = if ctrl.volume_bypass.load(Ordering::Relaxed) {
+                    1.0
+                } else {
+                    ctrl.volume_linear.read().map(|v| *v).unwrap_or(1.0)
+                };
+                gain_smoother.reset(reset_vol);
             }
 
             if !state.closed {
-                state
+                skipped_pkts += state
                     .queue
-                    .pop_ready_batch_at(4, Instant::now(), &mut batch);
+                    .pop_ready_batch_with_gap_at(4, Instant::now(), &mut batch);
                 if batch.is_empty() {
                     let wait_ms = if state.queue.gap_wait_since.is_some() {
                         10
@@ -1539,9 +1642,9 @@ fn run_rtp_dsp_worker(
                     if state.closed {
                         break;
                     }
-                    state
+                    skipped_pkts += state
                         .queue
-                        .pop_ready_batch_at(4, Instant::now(), &mut batch);
+                        .pop_ready_batch_with_gap_at(4, Instant::now(), &mut batch);
                 }
             } else {
                 break;
@@ -1603,6 +1706,14 @@ fn run_rtp_dsp_worker(
             continue;
         }
 
+        if skipped_pkts > 0 {
+            apply_plc_crossfade(&mut left_f64, &mut right_f64, prev_tail_l, prev_tail_r, 132);
+        }
+        if let (Some(&tl), Some(&tr)) = (left_f64.last(), right_f64.last()) {
+            prev_tail_l = tl;
+            prev_tail_r = tr;
+        }
+
         // Closed-loop ASRC clock-drift compensation using direct WASAPI consumer buffer telemetry
         if active_dsd_rate == 0 && last_drift_update.elapsed() >= Duration::from_millis(120) {
             last_drift_update = Instant::now();
@@ -1632,7 +1743,8 @@ fn run_rtp_dsp_worker(
         } else {
             ctrl.volume_linear.read().map(|v| *v).unwrap_or(1.0)
         };
-        dsp.process_to_output_into(&left_f64, &right_f64, vol, &mut out_buf);
+        gain_smoother.apply_in_place(&mut left_f64, &mut right_f64, vol);
+        dsp.process_to_output_into(&left_f64, &right_f64, 1.0, &mut out_buf);
         if !out_buf.is_empty() {
             if active_dsd_rate == 0 {
                 let feed_gen = ctrl.live_feed.current_generation();
@@ -1839,5 +1951,40 @@ mod tests {
         jb.clear_into(&mut free);
         assert!(jb.packets.is_empty());
         assert!(jb.prebuffering);
+    }
+
+    #[test]
+    fn test_gain_smoother_exponential_ramp_and_unity_bypass() {
+        let mut smoother = GainSmoother::new(1.0, 44_100.0, 0.015);
+        let mut l = vec![0.5; 4410]; // 100 ms (~6.67 tau) @ 44.1 kHz
+        let mut r = vec![-0.5; 4410];
+        smoother.apply_in_place(&mut l, &mut r, 0.25);
+
+        // First sample must not step instantaneously to 0.25 * 0.5 = 0.125
+        assert!(l[0] > 0.49 && l[0] < 0.5, "first sample stepped too sharply: {}", l[0]);
+        // At 100 ms (> 6 tau), output converges cleanly within < 0.001 of 0.25 * 0.5 = 0.125
+        assert!((l[4409] - 0.125).abs() < 0.001, "did not converge: {}", l[4409]);
+        assert!((r[4409] + 0.125).abs() < 0.001);
+
+        // Unity bypass test
+        let mut unity = GainSmoother::new(1.0, 44_100.0, 0.015);
+        let mut l2 = vec![0.123456; 16];
+        let mut r2 = vec![-0.654321; 16];
+        unity.apply_in_place(&mut l2, &mut r2, 1.0);
+        assert_eq!(l2[0], 0.123456);
+        assert_eq!(r2[15], -0.654321);
+    }
+
+    #[test]
+    fn test_plc_crossfade_bridges_gap_without_step_click() {
+        let mut l = vec![-0.5; 256];
+        let mut r = vec![0.5; 256];
+        apply_plc_crossfade(&mut l, &mut r, 0.8, -0.8, 132);
+        // First sample must start near previous tail (0.8, -0.8) instead of jumping straight to (-0.5, 0.5)
+        assert!(l[0] > 0.78, "expected smooth start from prev tail, got {}", l[0]);
+        assert!(r[0] < -0.78, "expected smooth start from prev tail, got {}", r[0]);
+        // End of crossfade ramp reaches new packet cleanly
+        assert!((l[131] - (-0.5)).abs() < 1e-9);
+        assert!((l[200] - (-0.5)).abs() < 1e-9);
     }
 }

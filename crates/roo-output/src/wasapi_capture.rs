@@ -6,20 +6,26 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 pub use roo_dsp::StreamingHermiteResampler;
-use roo_dsp::{RealtimeDspConfig, RealtimeDspPipeline};
+use roo_dsp::{
+    estimate_stereo_true_peak_8x, DitherType, RealtimeDspConfig, RealtimeDspPipeline,
+    StereoPcmDitherer,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 #[cfg(target_os = "windows")]
+use windows::core::Interface;
+#[cfg(target_os = "windows")]
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 #[cfg(target_os = "windows")]
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
-    WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    eCapture, eConsole, eRender, AudioCategory_Media, AudioClientProperties, IAudioCaptureClient,
+    IAudioClient, IAudioClient2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMOPTIONS_RAW, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
@@ -125,11 +131,13 @@ fn detect_local_lan_ip() -> String {
     "127.0.0.1".to_string()
 }
 
-/// Resamples arbitrary input sample rate to 44.1 kHz interleaved `i16` stereo for AirPlay RAOP.
+/// Resamples arbitrary input sample rate to 44.1 kHz interleaved `i16` stereo for AirPlay RAOP
+/// with 8x True-Peak (-0.5 dBTP) headroom limiting and 9th-order Shibata noise-shaping dither.
 pub struct AirPlay44kResampler {
     inner: StreamingHermiteResampler,
     buf_l: Vec<f64>,
     buf_r: Vec<f64>,
+    dither: StereoPcmDitherer,
 }
 
 impl AirPlay44kResampler {
@@ -138,6 +146,7 @@ impl AirPlay44kResampler {
             inner: StreamingHermiteResampler::new(input_rate, 44100),
             buf_l: Vec::with_capacity(2048),
             buf_r: Vec::with_capacity(2048),
+            dither: StereoPcmDitherer::with_sample_rate(44_100.0),
         }
     }
 
@@ -146,6 +155,7 @@ impl AirPlay44kResampler {
     }
 
     pub fn process(&mut self, in_l: &[f64], in_r: &[f64], gain: f64) -> Vec<i16> {
+        const TRUE_PEAK_CEILING: f64 = 0.94406; // -0.5 dBTP
         let n = in_l.len().min(in_r.len());
         if n == 0 {
             return Vec::new();
@@ -153,10 +163,29 @@ impl AirPlay44kResampler {
         self.buf_l.clear();
         self.buf_r.clear();
         self.inner.process(&in_l[..n], &in_r[..n], &mut self.buf_l, &mut self.buf_r);
+        if (gain - 1.0).abs() > 1e-12 {
+            for s in self.buf_l.iter_mut() {
+                *s *= gain;
+            }
+            for s in self.buf_r.iter_mut() {
+                *s *= gain;
+            }
+        }
+        let tp = estimate_stereo_true_peak_8x(&self.buf_l, &self.buf_r);
+        if tp > TRUE_PEAK_CEILING && tp.is_finite() {
+            let scale = TRUE_PEAK_CEILING / tp;
+            for s in self.buf_l.iter_mut() {
+                *s *= scale;
+            }
+            for s in self.buf_r.iter_mut() {
+                *s *= scale;
+            }
+        }
         let mut out = Vec::with_capacity(self.buf_l.len() * 2);
         for i in 0..self.buf_l.len() {
-            let l = ((self.buf_l[i] * gain).clamp(-1.0, 0.999969482421875) * 32768.0).round() as i16;
-            let r = ((self.buf_r[i] * gain).clamp(-1.0, 0.999969482421875) * 32768.0).round() as i16;
+            let (l, r) = self
+                .dither
+                .quantize_16bit(self.buf_l[i], self.buf_r[i], DitherType::Shibata);
             out.push(l);
             out.push(r);
         }
@@ -204,6 +233,10 @@ impl RealtimeCaptureDsp {
 
     pub fn headroom_gain(&self) -> f64 {
         self.0.headroom_gain()
+    }
+
+    pub fn set_dc_blocker(&mut self, enabled: bool) {
+        self.0.set_dc_blocker(enabled);
     }
 
     pub fn process_to_output(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
@@ -667,6 +700,21 @@ unsafe fn decode_wasapi_packet_to_stereo_f64(
 }
 
 #[cfg(target_os = "windows")]
+unsafe fn try_enable_raw_capture(client: &IAudioClient) {
+    if let Ok(client2) = client.cast::<IAudioClient2>() {
+        let props = AudioClientProperties {
+            cbSize: std::mem::size_of::<AudioClientProperties>() as u32,
+            bIsOffload: BOOL(0),
+            eCategory: AudioCategory_Media,
+            Options: AUDCLNT_STREAMOPTIONS_RAW,
+        };
+        if let Err(e) = client2.SetClientProperties(&props) {
+            eprintln!("[wasapi_capture] IAudioClient2 RAW mode unsupported: {:?}", e);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 #[allow(clippy::too_many_arguments)]
 fn run_wasapi_capture_loop(
     device_id: &str,
@@ -681,11 +729,16 @@ fn run_wasapi_capture_loop(
 ) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _mmcss_guard = crate::mmcss::MmcssGuard::enter_pro_audio();
+        crate::mmcss::pin_current_thread_off_core0(0);
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let dev = resolve_imm_device(&enumerator, device_id, is_loopback)?;
         let mut client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+        if !is_loopback {
+            try_enable_raw_capture(&client);
+        }
         let fmt_ptr = client.GetMixFormat()?;
         let wf = &*fmt_ptr;
         let in_rate = wf.nSamplesPerSec.max(8000);
@@ -734,6 +787,9 @@ fn run_wasapi_capture_loop(
                 Err(_) => {
                     // Fallback to polling shared capture when a driver rejects EVENTCALLBACK
                     client = dev.Activate(CLSCTX_ALL, None)?;
+                    if !is_loopback {
+                        try_enable_raw_capture(&client);
+                    }
                     client
                         .Initialize(
                             AUDCLNT_SHAREMODE_SHARED,
@@ -775,7 +831,8 @@ fn run_wasapi_capture_loop(
         let mut last_gen = dsp_gen_arc.load(Ordering::Acquire);
         let mut dsp = {
             let cfg = dsp_cfg_arc.read().unwrap().clone();
-            let d = RealtimeCaptureDsp::new(in_rate, &cfg);
+            let mut d = RealtimeCaptureDsp::new(in_rate, &cfg);
+            d.set_dc_blocker(!is_loopback);
             out_rate_arc.store(d.output_rate(), Ordering::Release);
             dsd_rate_arc.store(d.dsd_rate(), Ordering::Release);
             d
@@ -802,6 +859,7 @@ fn run_wasapi_capture_loop(
                 last_gen = cur_gen;
                 let cfg = dsp_cfg_arc.read().unwrap().clone();
                 dsp = RealtimeCaptureDsp::new(in_rate, &cfg);
+                dsp.set_dc_blocker(!is_loopback);
                 out_rate_arc.store(dsp.output_rate(), Ordering::Release);
                 dsd_rate_arc.store(dsp.dsd_rate(), Ordering::Release);
             }
@@ -974,6 +1032,28 @@ mod tests {
             frames >= 4390 && frames <= 4420,
             "expected ~4410 frames from 4800 @ 48kHz, got {}",
             frames
+        );
+    }
+
+    #[test]
+    fn test_airplay_44k_resampler_true_peak_and_shibata() {
+        let mut rs = AirPlay44kResampler::new(48_000);
+        // Feed >0 dBFS sine wave so True-Peak protection must scale down cleanly to -0.5 dBTP (~30935 i16)
+        let n = 4800usize;
+        let mut in_l = Vec::with_capacity(n);
+        let mut in_r = Vec::with_capacity(n);
+        for i in 0..n {
+            let ph = 2.0 * std::f64::consts::PI * 997.0 * (i as f64) / 48_000.0;
+            in_l.push(1.2 * ph.sin());
+            in_r.push(-1.2 * ph.sin());
+        }
+        let out = rs.process(&in_l, &in_r, 1.0);
+        assert!(out.len() > 8000);
+        let peak_i16 = out.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0);
+        assert!(
+            peak_i16 <= 31_500 && peak_i16 >= 29_000,
+            "expected True-Peak clamped peak near 30935 (-0.5 dBTP), got {}",
+            peak_i16
         );
     }
 }

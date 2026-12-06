@@ -481,10 +481,12 @@ h1, h2, h3, h4, h5, h6 {
 
 .content-view {
   display: none;
+  contain: layout style;
 }
 
 .content-view.active {
   display: block;
+  contain: layout style;
   animation: fadeIn 0.08s ease-out;
 }
 
@@ -18312,6 +18314,10 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 /* Complex-layout containment for offscreen/self-contained sections */
+.modal-overlay[style*="display: none"] {
+  content-visibility: hidden;
+}
+
 .roo-section-block,
 .album-recommendations-section,
 .roo-breakdown-cards-grid,

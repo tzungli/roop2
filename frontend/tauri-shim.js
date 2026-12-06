@@ -297,7 +297,65 @@
     onScanProgress: (callback) => listen('library:scanProgress', callback),
     loadSavedLibrary: async () => {
       const res = await invoke('library_load_saved');
-      if (res && Array.isArray(res.tracks)) {
+      if (res && res.tracksSchema === 'col_v1' && Array.isArray(res.tracksCols)) {
+        const rows = res.tracksCols;
+        const decoded = new Array(rows.length);
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const p = r[1] || '';
+          const c = r[14] || '';
+          const f = r[13] || 'PCM';
+          const rawAdded = Number(r[15] || 0);
+          const addedMs = (Number.isFinite(rawAdded) && rawAdded > 0)
+            ? (rawAdded < 1e12 ? rawAdded * 1000 : rawAdded)
+            : 0;
+          const isTidal = !!r[16] || p.startsWith('tidal://');
+          let tidalId = r[17] || null;
+          if (isTidal && !tidalId && p.startsWith('tidal://track/')) {
+            tidalId = p.slice('tidal://track/'.length);
+          }
+          const tidalAlbumId = r[18] || null;
+          const t = {
+            id: r[0] || '',
+            filePath: p,
+            path: p,
+            title: r[2] || 'Unknown',
+            artist: r[3] || 'Unknown',
+            albumArtist: r[4] || '',
+            album: r[5] || 'Unknown',
+            year: r[6] ?? null,
+            genre: r[7] || 'Unknown',
+            trackNumber: r[8] ?? null,
+            diskNumber: r[9] ?? null,
+            duration: r[10] || 0,
+            sampleRate: r[11] || 44100,
+            bitsPerSample: r[12] || 16,
+            formatName: f,
+            format: f,
+            cover: c,
+            coverPath: c,
+            addedAt: addedMs,
+            dateAdded: addedMs,
+            isTidal,
+            tidalId,
+            tidalAlbumId,
+            audioQuality: r[19] || null,
+            rgSource: r[24] || null,
+          };
+          if (isTidal && tidalAlbumId) t.albumId = tidalAlbumId;
+          const tg = r[20];
+          const tp = r[21];
+          const ag = r[22];
+          const ap = r[23];
+          if (tg !== null && tg !== undefined && Number.isFinite(Number(tg))) t.rgTrackGain = Number(tg);
+          if (tp !== null && tp !== undefined && Number.isFinite(Number(tp)) && Number(tp) > 0) t.rgTrackPeak = Number(tp);
+          if (ag !== null && ag !== undefined && Number.isFinite(Number(ag))) t.rgAlbumGain = Number(ag);
+          if (ap !== null && ap !== undefined && Number.isFinite(Number(ap)) && Number(ap) > 0) t.rgAlbumPeak = Number(ap);
+          decoded[i] = t;
+        }
+        res.tracks = decoded;
+        delete res.tracksCols;
+      } else if (res && Array.isArray(res.tracks)) {
         res.tracks.forEach(normalizeShimTrack);
       }
       return res;

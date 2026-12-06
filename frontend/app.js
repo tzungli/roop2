@@ -1266,7 +1266,32 @@ window.onAppLanguageChanged = function () {
 };
 
 // ----------------- Initialization -----------------
+function applyCachedBootStats() {
+  try {
+    const raw = localStorage.getItem('roo_boot_stats_v1');
+    if (!raw) return;
+    const s = JSON.parse(raw);
+    if (!s || typeof s !== 'object') return;
+    const setTxt = (id, val) => {
+      if (typeof val !== 'number') return;
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    };
+    setTxt('albumCountBadge', s.albums);
+    setTxt('artistCountBadge', s.artists);
+    setTxt('trackCountBadge', s.tracks);
+    setTxt('genreCountBadge', s.genres);
+    setTxt('heroAlbumCount', s.albums);
+    setTxt('heroTrackCount', s.tracks);
+    setTxt('heroHiresCount', s.hires);
+    setTxt('statCountArtists', s.artists);
+    setTxt('statCountAlbums', s.albums);
+    setTxt('statCountTracks', s.tracks);
+  } catch (_) {}
+}
+
 async function initApp() {
+  // 1. Minimal critical first-paint UI hooks (< 5 ms)
   setupLanguageControls();
   initTheme();
   applyRandomHeroGradient();
@@ -1274,28 +1299,41 @@ async function initApp() {
   setupWindowControls();
   setupNavigation();
   setupPlayerControls();
-  setupScannerEvents();
-  setupFavoritesEvents();
-  setupHistoryEvents();
-  setupPlaylistEvents();
-  updatePlaylistCountBadge();
   setupSearch();
-  setupCoverSizeControls();
-  setupResizableTables();
-  initAudioZones();
-  initDspControls();
-  initKkboxStreaming();
+  applyCachedBootStats();
 
-  // Fast parallel startup: retrieve filter plugins, TIDAL auth, persistent caches, and library database concurrently
-  const [pluginsRes, tidalRes, , , saved] = await Promise.all([
-    loadFilterPluginsUI().catch(() => null),
-    initTidalStreaming().catch(() => null),
-    (typeof initPortraitDiskCache === 'function' ? initPortraitDiskCache().catch(() => null) : Promise.resolve(null)),
-    (typeof initSqliteAppCaches === 'function' ? initSqliteAppCaches().catch(() => null) : Promise.resolve(null)),
-    (window.electronAPI && window.electronAPI.loadSavedLibrary)
-      ? window.electronAPI.loadSavedLibrary().catch(e => { console.warn('Could not load saved library:', e); return null; })
-      : Promise.resolve(null)
-  ]);
+  // 2. Instant reveal on first paint frame — NEVER block window visibility on DB/network IPC
+  let windowShown = false;
+  const triggerShowWindow = () => {
+    if (windowShown) return;
+    windowShown = true;
+    if (window.electronAPI && typeof window.electronAPI.showWindow === 'function') {
+      window.electronAPI.showWindow();
+    }
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(triggerShowWindow);
+  }
+  setTimeout(triggerShowWindow, 60);
+
+  // 3. Fire-and-forget secondary async warmups in background (never block library boot)
+  const bgPluginsPromise = loadFilterPluginsUI().catch(() => null);
+  const bgTidalPromise = initTidalStreaming().catch(() => null);
+  const bgPortraitPromise = (typeof initPortraitDiskCache === 'function')
+    ? initPortraitDiskCache().catch(() => null)
+    : Promise.resolve(null);
+  const bgAppCachePromise = (typeof initSqliteAppCaches === 'function')
+    ? initSqliteAppCaches().catch(() => null)
+    : Promise.resolve(null);
+  void bgPluginsPromise;
+  void bgTidalPromise;
+  void bgPortraitPromise;
+  void bgAppCachePromise;
+
+  // 4. Critical path awaits ONLY the pre-warmed library DB load
+  const saved = (window.electronAPI && window.electronAPI.loadSavedLibrary)
+    ? await window.electronAPI.loadSavedLibrary().catch(e => { console.warn('Could not load saved library:', e); return null; })
+    : null;
 
   if (saved && saved.tracks && saved.tracks.length > 0) {
     state.tracks = saved.tracks;
@@ -1313,17 +1351,25 @@ async function initApp() {
     state.recentlyPlayedAlbums = [];
   }
 
-  // Instant display: reveal main window once UI rendering is initiated
-  let windowShown = false;
-  const triggerShowWindow = () => {
-    if (windowShown) return;
-    windowShown = true;
-    if (window.electronAPI && typeof window.electronAPI.showWindow === 'function') {
-      window.electronAPI.showWindow();
+  // Audio zones & DSP listeners must be wired before restoreLastPlayedSession()
+  initAudioZones();
+  initDspControls();
+
+  // Schedule non-critical UI subsystem bindings after initial frame renders
+  setTimeout(() => {
+    try {
+      setupScannerEvents();
+      setupFavoritesEvents();
+      setupHistoryEvents();
+      setupPlaylistEvents();
+      updatePlaylistCountBadge();
+      setupCoverSizeControls();
+      setupResizableTables();
+      initKkboxStreaming();
+    } catch (e) {
+      console.warn('[Boot] Deferred UI hook error:', e);
     }
-  };
-  // Safety timeout: guaranteed window visibility within 150ms under all conditions
-  setTimeout(triggerShowWindow, 150);
+  }, 0);
 
   try {
     const preMigrationGenres = (state.tracks || []).map(t => (t && t.genre) || '');
@@ -4558,9 +4604,9 @@ function updateBadgesAndStats() {
   document.getElementById('albumCountBadge').textContent = totalAlbums;
   document.getElementById('artistCountBadge').textContent = totalArtists;
   document.getElementById('trackCountBadge').textContent = totalTracks;
+  let totalGenres = 0;
   const genreBadge = document.getElementById('genreCountBadge');
   if (genreBadge) {
-    let totalGenres = 0;
     if (state._catalogSynced && state._rustStats && _genreBucketsCache && _genreBucketsCacheVersion === libraryCollectionVersion) {
       totalGenres = state._rustStats.nonEmptyGenreCount || 0;
     } else if (state.tracks && state.tracks.length > 0 && typeof buildGenreBuckets === 'function') {
@@ -4571,6 +4617,15 @@ function updateBadgesAndStats() {
     }
     genreBadge.textContent = totalGenres;
   }
+  try {
+    localStorage.setItem('roo_boot_stats_v1', JSON.stringify({
+      albums: totalAlbums,
+      artists: totalArtists,
+      tracks: totalTracks,
+      genres: totalGenres,
+      hires: hiresCount,
+    }));
+  } catch (_) {}
 
   // Favorites badges and headers: 直接顯示真實收藏總數，無論曲目來自本地、TIDAL 還是線上收藏，徽章即時更新
   const favAlbumsCount = (state.favorites && state.favorites.albums) ? state.favorites.albums.length : 0;

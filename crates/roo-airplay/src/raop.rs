@@ -28,13 +28,13 @@ mod win_timer {
     }
 }
 
-struct RaopTimerGuard {
+pub(crate) struct RaopTimerGuard {
     #[cfg(target_os = "windows")]
     active: bool,
 }
 
 impl RaopTimerGuard {
-    fn enter_1ms() -> Self {
+    pub(crate) fn enter_1ms() -> Self {
         #[cfg(target_os = "windows")]
         unsafe {
             win_timer::timeBeginPeriod(1);

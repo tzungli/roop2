@@ -1294,7 +1294,7 @@ mod tests {
             let mut out_l = Vec::new();
             let mut out_r = Vec::new();
             resampler.process(&in_l, &in_l, &mut out_l, &mut out_r);
-            let (flat_db, snr_db) = measure_sine_fit(&out_l, 44_100.0, freq, 1.0, 64);
+            let (flat_db, snr_db) = measure_sine_fit(&out_l, 44_100.0, freq, 1.0, 128);
             println!(
                 "Kaiser-Sinc ASRC 48k->44.1k @ {:.0} Hz: flatness={:+.4} dB, SNR/THD+N={:.2} dB",
                 freq, flat_db, snr_db
@@ -1322,7 +1322,7 @@ mod tests {
         let mut out_l = Vec::new();
         let mut out_r = Vec::new();
         drift.process(&in_l, &in_l, &mut out_l, &mut out_r);
-        let (flat_db, snr_db) = measure_sine_fit(&out_l, 44_100.0, 10_000.0, 1.0005, 64);
+        let (flat_db, snr_db) = measure_sine_fit(&out_l, 44_100.0, 10_000.0, 1.0005, 128);
         println!(
             "Kaiser-Sinc Drift ASRC (+500ppm) @ 10 kHz: flatness={:+.4} dB, SNR/THD+N={:.2} dB",
             flat_db, snr_db

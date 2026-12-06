@@ -492,36 +492,45 @@ pub struct LibraryDatabase {
 
 impl LibraryDatabase {
     pub fn open(db_path: &Path) -> Result<Self> {
-        // Safe automatic backup for pre-upgrade user databases before additive migrations
-        if db_path.is_file() {
-            let backup_ver = {
-                if let Ok(probe_conn) = Connection::open(db_path) {
-                    let ver = probe_conn
-                        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                        .unwrap_or(0);
-                    if ver < CURRENT_SCHEMA_VERSION {
-                        Some(ver)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            };
-            if let Some(prev_ver) = backup_ver {
-                let bak_ext = if prev_ver <= 1 {
-                    "db.bak-v1".to_string()
-                } else {
-                    format!("db.bak-v{}", prev_ver)
-                };
-                let bak_path = db_path.with_extension(bak_ext);
-                if !bak_path.exists() {
-                    let _ = std::fs::copy(db_path, &bak_path);
-                }
-            }
+        let existed = db_path.is_file();
+        let conn = Connection::open(db_path)?;
+        let prev_version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap_or(0);
+
+        if existed && prev_version == CURRENT_SCHEMA_VERSION {
+            let _ = conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -64000;
+                 PRAGMA mmap_size = 268435456;",
+            );
+            return Ok(Self {
+                conn: std::sync::Mutex::new(conn),
+            });
         }
 
-        let conn = Connection::open(db_path)?;
+        // Safe automatic backup for pre-upgrade user databases before additive migrations
+        if existed && prev_version < CURRENT_SCHEMA_VERSION {
+            drop(conn);
+            let bak_ext = if prev_version <= 1 {
+                "db.bak-v1".to_string()
+            } else {
+                format!("db.bak-v{}", prev_version)
+            };
+            let bak_path = db_path.with_extension(bak_ext);
+            if !bak_path.exists() {
+                let _ = std::fs::copy(db_path, &bak_path);
+            }
+            let reopened = Connection::open(db_path)?;
+            let db = Self {
+                conn: std::sync::Mutex::new(reopened),
+            };
+            db.init_schema()?;
+            return Ok(db);
+        }
+
         let db = Self {
             conn: std::sync::Mutex::new(conn),
         };
@@ -4196,6 +4205,68 @@ mod tests {
 
         let analytics = db.compute_listening_analytics_from_db(Some("2026-12-03")).unwrap();
         assert!(!analytics.top_artists.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_open_existing_current_schema_fast_path() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "roo_fast_path_db_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("library.db");
+
+        {
+            let db1 = LibraryDatabase::open(&db_path).unwrap();
+            db1.sync_library_tracks(&[TrackRecord {
+                id: "fp_1".to_string(),
+                path: "D:\\Music\\fp.flac".to_string(),
+                title: "Fast Track".to_string(),
+                artist: "Fast Artist".to_string(),
+                album_artist: "Fast Artist".to_string(),
+                album: "Fast Album".to_string(),
+                year: Some(2026),
+                genre: "Jazz".to_string(),
+                track_number: Some(1),
+                disk_number: Some(1),
+                duration: 180.0,
+                sample_rate: 96000,
+                bits_per_sample: 24,
+                format: "FLAC".to_string(),
+                cover_path: None,
+                date_added: 1,
+                is_tidal: false,
+                tidal_id: None,
+                tidal_album_id: None,
+                audio_quality: None,
+                rg_track_gain: Some(-4.5),
+                rg_track_peak: Some(0.9),
+                rg_album_gain: None,
+                rg_album_peak: None,
+                rg_source: Some("tag".to_string()),
+            }])
+            .unwrap();
+            db1.add_folder("D:\\Music").unwrap();
+        }
+
+        // Reopen existing v6 DB via single-connection fast-path
+        let db2 = LibraryDatabase::open(&db_path).unwrap();
+        let tracks = db2.get_all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Fast Track");
+        assert_eq!(db2.get_folders().unwrap(), vec!["D:\\Music".to_string()]);
+        let ver: i64 = db2
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

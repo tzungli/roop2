@@ -91,7 +91,9 @@ async fn main() {
         credits_scan_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         folder_scan: commands::library::FolderScanControl::new(),
         catalog_cache: Arc::new(std::sync::RwLock::new(None)),
+        boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
     };
+    library_state.start_boot_preload();
 
     let exclusive_controller = ExclusiveController::new();
     let dlna_manager = DlnaManager::new();

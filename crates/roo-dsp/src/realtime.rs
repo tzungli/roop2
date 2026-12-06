@@ -13,10 +13,60 @@ use crate::registry::REGISTRY;
 
 const DSD_LEAD_PAD: usize = 24;
 const DSD_TAIL_PAD: usize = 26;
-const ASRC_HALF_TAPS: usize = 24;
+const ASRC_HALF_TAPS: usize = 48;
 const ASRC_TAPS: usize = ASRC_HALF_TAPS * 2;
-const ASRC_PHASES: usize = 512;
-const ASRC_BETA: f64 = 13.5;
+const ASRC_PHASES: usize = 1024;
+const ASRC_BETA: f64 = 14.5;
+
+/// 64-bit floating-point 1st-order ~2.5 Hz high-pass DC blocker for analog / ADC inputs.
+/// Eliminates sub-Hz DC offsets from phono preamps or USB ADCs before upsampling or DSD modulation.
+#[derive(Debug, Clone)]
+pub struct StereoDcBlocker {
+    r: f64,
+    x1_l: f64,
+    y1_l: f64,
+    x1_r: f64,
+    y1_r: f64,
+}
+
+impl StereoDcBlocker {
+    pub fn new(sample_rate: f64) -> Self {
+        let fs = sample_rate.max(8000.0);
+        let r = (1.0 - (2.0 * std::f64::consts::PI * 2.5 / fs)).clamp(0.99, 0.99999);
+        Self {
+            r,
+            x1_l: 0.0,
+            y1_l: 0.0,
+            x1_r: 0.0,
+            y1_r: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.x1_l = 0.0;
+        self.y1_l = 0.0;
+        self.x1_r = 0.0;
+        self.y1_r = 0.0;
+    }
+
+    pub fn process_in_place(&mut self, l: &mut [f64], r: &mut [f64]) {
+        let n = l.len().min(r.len());
+        let coef = self.r;
+        for i in 0..n {
+            let xl = l[i];
+            let yl = xl - self.x1_l + coef * self.y1_l;
+            self.x1_l = xl;
+            self.y1_l = yl;
+            l[i] = yl;
+
+            let xr = r[i];
+            let yr = xr - self.x1_r + coef * self.y1_r;
+            self.x1_r = xr;
+            self.y1_r = yr;
+            r[i] = yr;
+        }
+    }
+}
 
 fn default_dsd_order() -> u8 {
     5
@@ -52,7 +102,7 @@ impl Default for RealtimeDspConfig {
     }
 }
 
-/// Stateful 48-tap Kaiser-windowed sinc polyphase ASRC resampler for continuous stereo `f64` chunks.
+/// Stateful 96-tap Kaiser-windowed sinc polyphase ASRC resampler for continuous stereo `f64` chunks.
 pub struct StreamingHermiteResampler {
     in_rate: u32,
     out_rate: u32,
@@ -436,6 +486,8 @@ pub struct RealtimeDspPipeline {
     s1_buf_r: Vec<f64>,
     scratch_pre_l: Vec<f64>,
     scratch_pre_r: Vec<f64>,
+    scratch_dc_l: Vec<f64>,
+    scratch_dc_r: Vec<f64>,
     scratch_pad_l: Vec<f64>,
     scratch_pad_r: Vec<f64>,
     scratch_s1_l: Vec<f64>,
@@ -443,6 +495,8 @@ pub struct RealtimeDspPipeline {
     scratch_worker_out_l: Vec<f64>,
     stereo_worker: Option<StereoConvolveWorker>,
     pcm_dither: StereoPcmDitherer,
+    dc_blocker: StereoDcBlocker,
+    dc_block_enabled: bool,
 }
 
 impl RealtimeDspPipeline {
@@ -560,6 +614,8 @@ impl RealtimeDspPipeline {
                 s1_buf_r,
                 scratch_pre_l: Vec::with_capacity(2048),
                 scratch_pre_r: Vec::with_capacity(2048),
+                scratch_dc_l: Vec::new(),
+                scratch_dc_r: Vec::new(),
                 scratch_pad_l: Vec::new(),
                 scratch_pad_r: Vec::new(),
                 scratch_s1_l: Vec::with_capacity(2048),
@@ -567,6 +623,8 @@ impl RealtimeDspPipeline {
                 scratch_worker_out_l: Vec::new(),
                 stereo_worker: None,
                 pcm_dither: StereoPcmDitherer::with_sample_rate(output_rate as f64),
+                dc_blocker: StereoDcBlocker::new(base_in as f64),
+                dc_block_enabled: false,
             };
         }
 
@@ -596,6 +654,8 @@ impl RealtimeDspPipeline {
             s1_buf_r,
             scratch_pre_l: Vec::with_capacity(2048),
             scratch_pre_r: Vec::with_capacity(2048),
+            scratch_dc_l: Vec::new(),
+            scratch_dc_r: Vec::new(),
             scratch_pad_l: Vec::with_capacity(max_taps + 2048),
             scratch_pad_r: Vec::with_capacity(max_taps + 2048),
             scratch_s1_l: Vec::with_capacity(if dsd_rate == 0 { 4096 } else { 0 }),
@@ -603,6 +663,8 @@ impl RealtimeDspPipeline {
             scratch_worker_out_l: Vec::with_capacity(if dsd_rate == 0 { 4096 } else { 4096 }),
             stereo_worker: None,
             pcm_dither: StereoPcmDitherer::with_sample_rate(output_rate as f64),
+            dc_blocker: StereoDcBlocker::new(base_in as f64),
+            dc_block_enabled: false,
         }
     }
 
@@ -630,6 +692,10 @@ impl RealtimeDspPipeline {
         self.drift_ppm
     }
 
+    pub fn set_dc_blocker(&mut self, enabled: bool) {
+        self.dc_block_enabled = enabled;
+    }
+
     /// Apply smooth adaptive clock-drift trim (ASRC) in parts-per-million (`-1500..=1500`).
     /// `+ppm` consumes input slightly faster (fewer output frames when downstream queue fills);
     /// `-ppm` consumes input slightly slower (more output frames when downstream queue drains).
@@ -655,6 +721,7 @@ impl RealtimeDspPipeline {
         self.hist_r.fill(0.0);
         self.drift_ppm = 0.0;
         self.pcm_dither.reset();
+        self.dc_blocker.reset();
         if let Some(pre) = self.pre_resampler.as_mut() {
             pre.reset();
         }
@@ -675,17 +742,29 @@ impl RealtimeDspPipeline {
         if n == 0 {
             return false;
         }
+        let (clean_l, clean_r): (&[f64], &[f64]) = if self.dc_block_enabled {
+            self.scratch_dc_l.clear();
+            self.scratch_dc_r.clear();
+            self.scratch_dc_l.extend_from_slice(&in_l[..n]);
+            self.scratch_dc_r.extend_from_slice(&in_r[..n]);
+            self.dc_blocker
+                .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            (&self.scratch_dc_l, &self.scratch_dc_r)
+        } else {
+            (&in_l[..n], &in_r[..n])
+        };
+
         let resampler = self.pre_resampler.as_mut().or(self.drift_resampler.as_mut());
         let (stage_l, stage_r): (&[f64], &[f64]) = if let Some(r) = resampler {
             self.scratch_pre_l.clear();
             self.scratch_pre_r.clear();
-            r.process(&in_l[..n], &in_r[..n], &mut self.scratch_pre_l, &mut self.scratch_pre_r);
+            r.process(clean_l, clean_r, &mut self.scratch_pre_l, &mut self.scratch_pre_r);
             if self.scratch_pre_l.is_empty() {
                 return false;
             }
             (&self.scratch_pre_l, &self.scratch_pre_r)
         } else {
-            (&in_l[..n], &in_r[..n])
+            (clean_l, clean_r)
         };
 
         let (out_l, out_r) = if into_dsd_buf {
@@ -786,6 +865,26 @@ impl RealtimeDspPipeline {
         out
     }
 
+    fn apply_true_peak_guard_s1(&mut self) {
+        let out_n = self.scratch_s1_l.len().min(self.scratch_s1_r.len());
+        if out_n == 0 {
+            return;
+        }
+        let tp = crate::dither::estimate_stereo_true_peak_8x(
+            &self.scratch_s1_l[..out_n],
+            &self.scratch_s1_r[..out_n],
+        );
+        if tp > 0.94406 && tp.is_finite() {
+            let s = 0.94406 / tp;
+            for v in self.scratch_s1_l[..out_n].iter_mut() {
+                *v *= s;
+            }
+            for v in self.scratch_s1_r[..out_n].iter_mut() {
+                *v *= s;
+            }
+        }
+    }
+
     /// Upsample stereo `f64` input frames and pack into `out_bytes` (`out_bytes` is cleared first).
     pub fn process_to_pcm24_into(
         &mut self,
@@ -799,13 +898,14 @@ impl RealtimeDspPipeline {
         if !self.run_stage1(in_l, in_r, total_gain, false) {
             return;
         }
+        self.apply_true_peak_guard_s1();
 
         out_bytes.reserve(self.scratch_s1_l.len() * 6);
         for i in 0..self.scratch_s1_l.len() {
             let (ql, qr) = self.pcm_dither.quantize_24bit(
                 self.scratch_s1_l[i],
                 self.scratch_s1_r[i],
-                DitherType::Tpdf,
+                DitherType::Shibata,
             );
             let bl = ql.to_le_bytes();
             let br = qr.to_le_bytes();
@@ -818,6 +918,27 @@ impl RealtimeDspPipeline {
         let mut out = Vec::with_capacity(in_l.len().min(in_r.len()) * self.factor * 6);
         self.process_to_pcm24_into(in_l, in_r, volume_gain, &mut out);
         out
+    }
+
+    /// Upsample stereo `f64` input frames and pack as 32-bit signed little-endian stereo PCM (`8 bytes/frame`).
+    pub fn process_to_pcm32(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
+        let total_gain = self.headroom_gain * volume_gain;
+        if !self.run_stage1(in_l, in_r, total_gain, false) {
+            return Vec::new();
+        }
+        self.apply_true_peak_guard_s1();
+
+        let mut out_bytes = Vec::with_capacity(self.scratch_s1_l.len() * 8);
+        for i in 0..self.scratch_s1_l.len() {
+            let (ql, qr) = self.pcm_dither.quantize_32bit(
+                self.scratch_s1_l[i],
+                self.scratch_s1_r[i],
+                DitherType::Shibata,
+            );
+            out_bytes.extend_from_slice(&ql.to_le_bytes());
+            out_bytes.extend_from_slice(&qr.to_le_bytes());
+        }
+        out_bytes
     }
 }
 
@@ -1075,16 +1196,24 @@ mod tests {
         let mut out_buf = Vec::new();
         dsp.process_to_output_into(&in_l, &in_l, 1.0, &mut out_buf);
         assert_eq!(out_buf.len(), 352 * 4 * 6);
-        // Verify Left and Right companion threads produced matched PCM24 output within decorrelated ±1 LSB TPDF dither
+        // Verify Left and Right companion threads produced matched PCM24 output within decorrelated Shibata noise-shaping dither bounds
         let decode_i24 = |b: &[u8]| -> i32 {
             let raw = (b[0] as i32) | ((b[1] as i32) << 8) | ((b[2] as i32) << 16);
             (raw << 8) >> 8
         };
+        let mut sum_diff: i64 = 0;
+        let mut n_frames: usize = 0;
         for frame in out_buf.chunks_exact(6) {
             let l_i24 = decode_i24(&frame[0..3]);
             let r_i24 = decode_i24(&frame[3..6]);
-            assert!((l_i24 - r_i24).abs() <= 2, "L/R parallel mismatch: {} vs {}", l_i24, r_i24);
+            let diff = l_i24 - r_i24;
+            assert!(diff.abs() <= 32, "L/R parallel mismatch: {} vs {}", l_i24, r_i24);
+            sum_diff += diff as i64;
+            n_frames += 1;
         }
+        assert!(n_frames > 0);
+        let mean_diff = (sum_diff as f64) / (n_frames as f64);
+        assert!(mean_diff.abs() < 2.0, "L/R parallel mean drift too large: {}", mean_diff);
     }
 
     #[test]
@@ -1113,5 +1242,72 @@ mod tests {
         assert!(out_more.len() > out_fewer.len());
         assert_eq!(out_more.len() % 6, 0);
         assert_eq!(out_fewer.len() % 6, 0);
+    }
+
+    #[test]
+    fn test_dc_blocker_strips_dc_and_preserves_audio() {
+        let mut dc = StereoDcBlocker::new(48_000.0);
+        let n = 24_000usize; // 0.5 s
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        for i in 0..n {
+            let s = 0.4 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin();
+            l.push(0.25 + s);
+            r.push(-0.35 + s);
+        }
+        dc.process_in_place(&mut l, &mut r);
+
+        let mean_l: f64 = l[n / 2..].iter().sum::<f64>() / (n / 2) as f64;
+        let mean_r: f64 = r[n / 2..].iter().sum::<f64>() / (n / 2) as f64;
+        assert!(mean_l.abs() < 0.005, "DC offset remained in L: {}", mean_l);
+        assert!(mean_r.abs() < 0.005, "DC offset remained in R: {}", mean_r);
+
+        let rms_l = (l[n / 2..].iter().map(|v| v * v).sum::<f64>() / (n / 2) as f64).sqrt();
+        let expected_rms = 0.4 / std::f64::consts::SQRT_2;
+        assert!((rms_l - expected_rms).abs() < 0.01, "1kHz gain shifted: {} vs {}", rms_l, expected_rms);
+    }
+
+    #[test]
+    fn test_realtime_asrc96_true_peak_and_pcm32() {
+        let mut asrc = StreamingHermiteResampler::new(96_000, 44_100);
+        let n = 8192usize;
+        let in_l: Vec<f64> = (0..n)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 96_000.0).sin())
+            .collect();
+        let in_r: Vec<f64> = (0..n)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 30_000.0 * i as f64 / 96_000.0).sin())
+            .collect();
+        let (mut ol, mut or) = (Vec::new(), Vec::new());
+        asrc.process(&in_l, &in_r, &mut ol, &mut or);
+        let trim = 128usize;
+        let rms_l = (ol[trim..ol.len() - trim].iter().map(|v| v * v).sum::<f64>() / (ol.len() - 2 * trim) as f64).sqrt();
+        let rms_r = (or[trim..or.len() - trim].iter().map(|v| v * v).sum::<f64>() / (or.len() - 2 * trim) as f64).sqrt();
+        assert!(rms_l > 0.30, "1kHz passband too quiet: {}", rms_l);
+        assert!(rms_r < 0.001, "30kHz alias exceeded -60 dB: {}", rms_r);
+
+        // Verify True-Peak guard & 32-bit PCM output
+        let cfg = RealtimeDspConfig {
+            enabled: true,
+            target_rate: 96_000,
+            filter_name: "gauss".to_string(),
+            headroom_db: 0.0,
+            dsd_mode: String::new(),
+            dsd_order: 5,
+            dsd_48k: false,
+        };
+        let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
+        dsp.set_dc_blocker(true);
+        let hot: Vec<f64> = (0..512)
+            .map(|i| 1.04 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin())
+            .collect();
+        let pcm32 = dsp.process_to_pcm32(&hot, &hot, 1.0);
+        assert_eq!(pcm32.len(), 512 * 2 * 8);
+        let peak_i32 = pcm32
+            .chunks_exact(4)
+            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]).unsigned_abs())
+            .max()
+            .unwrap_or(0) as f64
+            / 2_147_483_648.0;
+        assert!(peak_i32 <= 0.955, "True-Peak protection failed in pcm32: {}", peak_i32);
     }
 }

@@ -151,6 +151,12 @@ impl FolderScanControl {
     }
 }
 
+pub struct BootPreloadedLibrary {
+    pub tracks: Vec<TrackRecord>,
+    pub folders: Vec<String>,
+    pub catalog: roo_library::CatalogPayload,
+}
+
 pub struct LibraryState {
     pub db: Arc<LibraryDatabase>,
     pub covers_dir: PathBuf,
@@ -158,12 +164,58 @@ pub struct LibraryState {
     pub credits_scan_generation: Arc<AtomicU64>,
     pub folder_scan: Arc<FolderScanControl>,
     pub catalog_cache: Arc<std::sync::RwLock<Option<Arc<LibraryCatalog>>>>,
+    pub boot_preload: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<Result<BootPreloadedLibrary, String>>>>>,
+}
+
+fn build_saved_library_payload(
+    db: Arc<LibraryDatabase>,
+    cache: Arc<std::sync::RwLock<Option<Arc<LibraryCatalog>>>>,
+) -> Result<BootPreloadedLibrary, String> {
+    let mut tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+    let orig_genres: Vec<String> = tracks.iter().map(|t| t.genre.clone()).collect();
+    let built = Arc::new(LibraryCatalog::build_from_tracks(&mut tracks));
+    // Persist canonicalized genres back to SQLite incrementally only for rows that changed
+    let genre_patches: Vec<roo_library::TrackPatch> = tracks
+        .iter()
+        .zip(orig_genres.iter())
+        .filter(|(t, orig)| !t.id.is_empty() && t.genre != **orig)
+        .map(|(t, _)| roo_library::TrackPatch {
+            id: t.id.clone(),
+            genre: Some(t.genre.clone()),
+            ..Default::default()
+        })
+        .collect();
+    if !genre_patches.is_empty() {
+        let _ = db.update_tracks_partial(&genre_patches);
+    }
+    let catalog_payload = built.payload.clone();
+    if let Ok(mut guard) = cache.write() {
+        *guard = Some(built);
+    }
+    let folders = db.get_folders().map_err(|e| e.to_string())?;
+    Ok(BootPreloadedLibrary {
+        tracks,
+        folders,
+        catalog: catalog_payload,
+    })
 }
 
 impl LibraryState {
     pub fn invalidate_catalog(&self) {
         if let Ok(mut guard) = self.catalog_cache.write() {
             *guard = None;
+        }
+        if let Ok(mut guard) = self.boot_preload.try_lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn start_boot_preload(&self) {
+        let db = self.db.clone();
+        let cache = self.catalog_cache.clone();
+        let handle = tokio::task::spawn_blocking(move || build_saved_library_payload(db, cache));
+        if let Ok(mut guard) = self.boot_preload.try_lock() {
+            *guard = Some(handle);
         }
     }
 
@@ -773,45 +825,72 @@ fn spawn_legacy_rg_source_backfill_once(app: AppHandle, db: Arc<LibraryDatabase>
     });
 }
 
+pub(crate) fn encode_tracks_columnar(tracks: &[TrackRecord]) -> Vec<serde_json::Value> {
+    tracks
+        .iter()
+        .map(|t| {
+            serde_json::json!([
+                t.id,
+                t.path,
+                t.title,
+                t.artist,
+                t.album_artist,
+                t.album,
+                t.year,
+                t.genre,
+                t.track_number,
+                t.disk_number,
+                t.duration,
+                t.sample_rate,
+                t.bits_per_sample,
+                t.format,
+                t.cover_path,
+                t.date_added,
+                t.is_tidal,
+                t.tidal_id,
+                t.tidal_album_id,
+                t.audio_quality,
+                t.rg_track_gain,
+                t.rg_track_peak,
+                t.rg_album_gain,
+                t.rg_album_peak,
+                t.rg_source
+            ])
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn library_load_saved(
     app: AppHandle,
     state: State<'_, LibraryState>,
 ) -> Result<serde_json::Value, String> {
-    let db = state.db.clone();
-    let cache = state.catalog_cache.clone();
-    let (tracks, folders, catalog) = tokio::task::spawn_blocking(move || -> Result<_, String> {
-        let mut tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
-        let orig_genres: Vec<String> = tracks.iter().map(|t| t.genre.clone()).collect();
-        let built = Arc::new(LibraryCatalog::build_from_tracks(&mut tracks));
-        // Persist canonicalized genres back to SQLite incrementally only for rows that changed
-        let genre_patches: Vec<roo_library::TrackPatch> = tracks
-            .iter()
-            .zip(orig_genres.iter())
-            .filter(|(t, orig)| !t.id.is_empty() && t.genre != **orig)
-            .map(|(t, _)| roo_library::TrackPatch {
-                id: t.id.clone(),
-                genre: Some(t.genre.clone()),
-                ..Default::default()
-            })
-            .collect();
-        if !genre_patches.is_empty() {
-            let _ = db.update_tracks_partial(&genre_patches);
+    let preloaded_handle = state.boot_preload.lock().await.take();
+    let payload = if let Some(handle) = preloaded_handle {
+        match handle.await {
+            Ok(Ok(pre)) => pre,
+            _ => {
+                let db = state.db.clone();
+                let cache = state.catalog_cache.clone();
+                tokio::task::spawn_blocking(move || build_saved_library_payload(db, cache))
+                    .await
+                    .map_err(|e| format!("load saved join error: {}", e))??
+            }
         }
-        let catalog_payload = built.payload.clone();
-        if let Ok(mut guard) = cache.write() {
-            *guard = Some(built);
-        }
-        let folders = db.get_folders().map_err(|e| e.to_string())?;
-        Ok((tracks, folders, catalog_payload))
-    })
-    .await
-    .map_err(|e| format!("load saved join error: {}", e))??;
+    } else {
+        let db = state.db.clone();
+        let cache = state.catalog_cache.clone();
+        tokio::task::spawn_blocking(move || build_saved_library_payload(db, cache))
+            .await
+            .map_err(|e| format!("load saved join error: {}", e))??
+    };
     spawn_legacy_rg_source_backfill_once(app, state.db.clone());
+    let tracks_cols = encode_tracks_columnar(&payload.tracks);
     Ok(serde_json::json!({
-        "tracks": tracks,
-        "folders": folders,
-        "catalog": catalog
+        "tracksSchema": "col_v1",
+        "tracksCols": tracks_cols,
+        "folders": payload.folders,
+        "catalog": payload.catalog
     }))
 }
 
@@ -3946,5 +4025,65 @@ mod tests {
 
         ctrl.finish_scan(&tok2);
         assert!(!ctrl.cancel_current());
+    }
+
+    #[test]
+    fn test_encode_tracks_columnar_preserves_all_fields() {
+        let rec = TrackRecord {
+            id: "tr_1".into(),
+            path: "D:\\Music\\Song.flac".into(),
+            title: "Title".into(),
+            artist: "Artist".into(),
+            album_artist: "AlbumArtist".into(),
+            album: "Album".into(),
+            year: Some(2025),
+            genre: "Classical".into(),
+            track_number: Some(3),
+            disk_number: Some(2),
+            duration: 215.75,
+            sample_rate: 192000,
+            bits_per_sample: 24,
+            format: "FLAC".into(),
+            cover_path: Some("C:\\covers\\a.jpg".into()),
+            date_added: 1700000123,
+            is_tidal: true,
+            tidal_id: Some("998877".into()),
+            tidal_album_id: Some("112233".into()),
+            audio_quality: Some("HI_RES_LOSSLESS".into()),
+            rg_track_gain: Some(-6.25),
+            rg_track_peak: Some(0.95),
+            rg_album_gain: Some(-5.8),
+            rg_album_peak: Some(0.98),
+            rg_source: Some("tag".into()),
+        };
+        let encoded = encode_tracks_columnar(&[rec]);
+        assert_eq!(encoded.len(), 1);
+        let row = encoded[0].as_array().expect("columnar row array");
+        assert_eq!(row.len(), 25);
+        assert_eq!(row[0], "tr_1");
+        assert_eq!(row[1], "D:\\Music\\Song.flac");
+        assert_eq!(row[2], "Title");
+        assert_eq!(row[3], "Artist");
+        assert_eq!(row[4], "AlbumArtist");
+        assert_eq!(row[5], "Album");
+        assert_eq!(row[6], 2025);
+        assert_eq!(row[7], "Classical");
+        assert_eq!(row[8], 3);
+        assert_eq!(row[9], 2);
+        assert!((row[10].as_f64().unwrap() - 215.75).abs() < 1e-6);
+        assert_eq!(row[11], 192000);
+        assert_eq!(row[12], 24);
+        assert_eq!(row[13], "FLAC");
+        assert_eq!(row[14], "C:\\covers\\a.jpg");
+        assert_eq!(row[15], 1700000123);
+        assert_eq!(row[16], true);
+        assert_eq!(row[17], "998877");
+        assert_eq!(row[18], "112233");
+        assert_eq!(row[19], "HI_RES_LOSSLESS");
+        assert!((row[20].as_f64().unwrap() - (-6.25)).abs() < 1e-6);
+        assert!((row[21].as_f64().unwrap() - 0.95).abs() < 1e-6);
+        assert!((row[22].as_f64().unwrap() - (-5.8)).abs() < 1e-6);
+        assert!((row[23].as_f64().unwrap() - 0.98).abs() < 1e-6);
+        assert_eq!(row[24], "tag");
     }
 }
