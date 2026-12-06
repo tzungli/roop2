@@ -1,12 +1,46 @@
 use tauri::{AppHandle, Emitter, State};
 use roo_output::{
-    probe_exclusive_device, ExclusiveController, ExclusiveStartOptions, ExclusiveState, ProbeResult,
+    list_asio_devices, open_asio_control_panel, probe_asio_device, probe_exclusive_device,
+    AsioDeviceInfo, ExclusiveController, ExclusiveStartOptions, ExclusiveState, ProbeResult,
 };
 
 #[tauri::command]
-pub async fn exclusive_probe(force: Option<bool>) -> Result<ProbeResult, String> {
+pub async fn exclusive_probe(
+    force: Option<bool>,
+    device_id: Option<String>,
+) -> Result<ProbeResult, String> {
     let _ = force;
+    if let Some(id) = device_id.filter(|s| s.starts_with("asio:")) {
+        return tokio::task::spawn_blocking(move || probe_asio_device(&id))
+            .await
+            .map_err(|e| e.to_string());
+    }
     Ok(probe_exclusive_device(None))
+}
+
+#[tauri::command]
+pub async fn asio_list_devices() -> Result<Vec<AsioDeviceInfo>, String> {
+    tokio::task::spawn_blocking(list_asio_devices)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn asio_probe(device_id: String) -> Result<ProbeResult, String> {
+    tokio::task::spawn_blocking(move || probe_asio_device(&device_id))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn asio_control_panel(device_id: String) -> Result<serde_json::Value, String> {
+    let res = tokio::task::spawn_blocking(move || open_asio_control_panel(&device_id))
+        .await
+        .map_err(|e| e.to_string())?;
+    match res {
+        Ok(()) => Ok(serde_json::json!({ "ok": true })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "msg": e })),
+    }
 }
 
 #[tauri::command]

@@ -508,7 +508,7 @@ async fn main() {
             filters_delete_slot,
             filters_preview,
             capture_step,
-            // WASAPI Exclusive commands
+            // WASAPI Exclusive & ASIO commands
             exclusive_probe,
             exclusive_start,
             exclusive_pause,
@@ -516,6 +516,9 @@ async fn main() {
             exclusive_seek,
             exclusive_stop,
             exclusive_state,
+            asio_list_devices,
+            asio_probe,
+            asio_control_panel,
             // DLNA commands
             dlna_get_devices,
             dlna_scan,

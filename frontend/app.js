@@ -406,7 +406,9 @@ const state = {
   historyIndex: 0,
   activeAudioZone: 'local',
   activeDlnaDevice: null,
+  activeAsioDevice: null,
   availableDevices: [],
+  asioDevices: [],
   dlnaCurrentSec: 0,
   dlnaTotalSec: 0,
   favorites: {
@@ -1633,8 +1635,17 @@ function normalizeTrackPathKey(filePath) {
   return String(filePath || '').replace(/\\/g, '/').toLowerCase();
 }
 
+function isAsioZone(zoneId) {
+  return typeof zoneId === 'string' && zoneId.startsWith('asio:');
+}
+
+function isLocalOrAsioZone(zoneId) {
+  return !zoneId || zoneId === 'local' || isAsioZone(zoneId);
+}
+
 function getDeviceProtocolKey(dev) {
   if (!dev || dev === 'local' || dev.isLocal) return 'local';
+  if (dev.isAsio || isAsioZone(dev.id)) return 'asio';
   if (dev.protocol) return String(dev.protocol).toLowerCase();
   if (String(dev.id || '').startsWith('airplay:')) return 'airplay';
   return 'dlna';
@@ -1878,7 +1889,8 @@ function maybeAutoRestoreLastAudioZone() {
     return false;
   }
 
-  const matched = findMatchingSavedDevice(state.availableDevices, pendingStartupZoneRestore);
+  const allDevices = (state.availableDevices || []).concat(state.asioDevices || []);
+  const matched = findMatchingSavedDevice(allDevices, pendingStartupZoneRestore);
   if (!matched) return false;
 
   const savedRef = pendingStartupZoneRestore;
@@ -17081,7 +17093,7 @@ function prefetchNextTidalTracks(count = 2) {
           if (cachedFast) { t.filePath = cachedFast; continue; }
           let sInfo = null;
           if (!t.streamUrl && window.tidalService) {
-            const quality = (localDspActive(t) && state.activeAudioZone === 'local') ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
+            const quality = ((localDspActive(t) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse())) && isLocalOrAsioZone(state.activeAudioZone)) ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
             sInfo = await window.tidalService.getTrackStreamUrl(t.tidalId, quality);
             if (sInfo && sInfo.url) {
               applyTidalStreamInfoToTrack(t, sInfo);
@@ -17139,10 +17151,11 @@ async function playCurrentTrack() {
   // Record playback history (Recent 100 tracks, sorted newest to oldest)
   recordTrackPlaybackHistory(track, foundAlbum);
 
-  // Only stop previous local synth/audio when playing on the local zone (do not disturb background local playback when starting a DLNA zone)
-  if (state.activeAudioZone === 'local') {
+  // Only stop previous local synth/audio when playing on a local or ASIO zone (do not disturb background local playback when starting a DLNA zone)
+  if (isLocalOrAsioZone(state.activeAudioZone)) {
     stopDemoSynth();
     nativeAudio.pause();
+    exclusiveStopStream();
   }
 
   // Update UI Elements
@@ -17350,7 +17363,8 @@ async function playCurrentTrack() {
 
     // Fast path for DSP upsampling: a cached local FLAC file needs no stream URL
     // or TIDAL API round-trip — go straight into the progressive DSP session.
-    if (localDspActive(track) && window.electronAPI && window.electronAPI.getSoxStreamUrl && window.electronAPI.tidalCacheTrack) {
+    const needSoxOrExclusiveFast = localDspActive(track) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
+    if (needSoxOrExclusiveFast && window.electronAPI && window.electronAPI.getSoxStreamUrl && window.electronAPI.tidalCacheTrack) {
       if (!track.filePath || !String(track.filePath).endsWith('.flac')) {
         try {
           const cachedFast = await window.electronAPI.tidalCacheTrack(track.tidalId);
@@ -17372,7 +17386,7 @@ async function playCurrentTrack() {
     const getTidalStreamPromise = (track.streamUrl)
       ? Promise.resolve({ url: track.streamUrl, filePath: track.filePath, sampleRate: track.sampleRate, bitDepth: track.bitDepth, audioQuality: track.audioQuality })
       : ((window.tidalService)
-          ? window.tidalService.getTrackStreamUrl(track.tidalId, localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS')
+          ? window.tidalService.getTrackStreamUrl(track.tidalId, (localDspActive(track) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse())) ? 'HI_RES_LOSSLESS' : 'LOSSLESS')
           : Promise.reject(new Error('TIDAL 服務模組未初始化'))
         ).then(info => {
           applyTidalStreamInfoToTrack(track, info);
@@ -17382,11 +17396,14 @@ async function playCurrentTrack() {
     getTidalStreamPromise.then(async (info) => {
       if (!info || !info.url) throw new Error('未取得有效音訊串流');
 
-      // If DSP Upsampling (SoX Hermite / DSD 1-bit modulator) or ReplayGain is enabled:
-      if (localDspActive(track) && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
-        playerArtist.textContent = localDspActive(track) && !state.dsp.enabled
-          ? `🎚️ 正在透過 Native DSP 處理 TIDAL 音訊 (原生採樣率)...`
-          : `⚡ 正在透過 DSP 升頻引擎調變 TIDAL 音訊...`;
+      const needSoxOrExclusive = localDspActive(track) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
+      // If DSP Upsampling (SoX Hermite / DSD 1-bit modulator), ReplayGain, or Exclusive/ASIO is enabled:
+      if (needSoxOrExclusive && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
+        playerArtist.textContent = !localDspActive(track)
+          ? `🎚️ 正在透過獨佔原生引擎輸出 TIDAL 音訊...`
+          : (!state.dsp.enabled
+            ? `🎚️ 正在透過 Native DSP 處理 TIDAL 音訊 (原生採樣率)...`
+            : `⚡ 正在透過 DSP 升頻引擎調變 TIDAL 音訊...`);
         let cached = track.filePath;
         const buildOptionalInfo = (srcInfo) => (srcInfo && srcInfo.manifest) ? {
           manifest: srcInfo.manifest,
@@ -17496,7 +17513,7 @@ async function playCurrentTrack() {
     stopVirtualProgress();
     stopDemoSynth();
     playDsdTrack(track, 0);
-  } else if (localDspActive(track) && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
+  } else if ((localDspActive(track) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk())) && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
     isCurrentDsd = false;
     currentDsdOffset = 0;
     stopVirtualProgress();
@@ -17557,15 +17574,18 @@ async function playDsdTrack(track, startSec = 0) {
     const rgInfo = computeReplayGainInfo(track);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
 
-    // WASAPI 獨佔輸出：若啟用 DSD64 DoP 且裝置支援 176.4kHz 獨佔格式，以 DoP v1.1 (176.4kHz/24-bit) 直出
+    // WASAPI / ASIO 獨佔輸出：若啟用 DSD64 DoP 且裝置支援 176.4kHz 獨佔格式，以 DoP v1.1 (176.4kHz/24-bit) 直出
+    const isAsio = isAsioZone(state.activeAudioZone);
+    const useEx = exclusiveShouldUse() && exclusiveZoneOk();
+    const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
     const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
-    if (wantDop && state.exclusive && exclusiveZoneOk() && exclusiveSupportedRates().includes(176400)) {
+    if (wantDop && useEx && exclusiveSupportedRates().includes(176400)) {
       const dopUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqPayloadJson(), convPayloadJson(), rgGainDb, true);
       if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400)) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
-        showToast('🎚️ WASAPI 獨佔輸出: DSD64 DoP (176.4kHz / 24-bit) 直出（繞過混音器，系統音效暫停）');
+        showToast(`🎚️ ${outLabel}: DSD64 DoP (176.4kHz / 24-bit) 直出`);
         return;
       }
     }
@@ -17576,17 +17596,18 @@ async function playDsdTrack(track, startSec = 0) {
       return;
     }
 
-    // WASAPI 獨佔輸出：DSF 轉 PCM 固定輸出 88.2kHz/24-bit，裝置需支援 88.2k 獨佔格式
-    if (state.exclusive && exclusiveZoneOk()) {
+    // WASAPI / ASIO 獨佔輸出：DSF 轉 PCM 固定輸出 88.2kHz/24-bit，裝置需支援 88.2k 獨佔格式
+    if (useEx) {
       const exRate = exclusiveChooseRate(88200, 88200);
       if (exRate === 88200 && await exclusiveStartStream(track, startSec, streamUrl, exRate)) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
-        showToast('🎚️ WASAPI 獨佔輸出: DSD ➔ 24-bit/88.2kHz 直出（繞過混音器，系統音效暫停）');
+        showToast(`🎚️ ${outLabel}: DSD ➔ 24-bit/88.2kHz 直出`);
         return;
       }
       exclusiveFallbackShared(exRate === 88200 ? '獨佔輸出啟動失敗' : '輸出裝置不支援 88.2kHz 獨佔格式');
+      if (isAsio) return;
     }
 
     nativeAudio.src = streamUrl;
@@ -17674,7 +17695,8 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const srcRate = track.sampleRate || 44100;
     const rawTargetRate = engineOn ? calculateTargetSampleRate(srcRate, state.dsp.rateMode) : srcRate;
     const requestedDsd = engineOn && isDsdRateMode(state.dsp.rateMode);
-    const useExclusive = !!(state.exclusive && exclusiveZoneOk());
+    const isAsio = isAsioZone(state.activeAudioZone);
+    const useExclusive = !!(exclusiveShouldUse() && exclusiveZoneOk());
     // 本機 System Output 無法直出 1-bit DSF 串流：
     // - 共享模式（WebView2 <audio>）：安全上限 96kHz（44.1k→88.2kHz、48k→96kHz，避免 176.4k/192k/384k 觸發瀏覽器不支援錯誤）
     // - WASAPI 獨佔模式：以 4x 整數倍 24-bit PCM（由 exclusiveChooseRate 依裝置支援上限裁切）
@@ -17699,7 +17721,8 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const rgInfo = computeReplayGainInfo(track);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
 
-    // WASAPI 獨佔輸出：若啟用 DSD64 DoP 且裝置支援 176.4kHz，優先以 DoP v1.1 (176.4kHz/24-bit) 直出
+    // WASAPI / ASIO 獨佔輸出：若啟用 DSD64 DoP 且裝置支援 176.4kHz，優先以 DoP v1.1 (176.4kHz/24-bit) 直出
+    const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
     const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
     if (requestedDsd && wantDop && useExclusive && exclusiveSupportedRates().includes(176400)) {
       const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, true);
@@ -17707,7 +17730,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
-        showToast(`🎚️ WASAPI 獨佔輸出: ${formatKhz(srcRate)} ➔ DSD64 DoP (176.4kHz / 24-bit) 直出（繞過混音器，系統音效暫停）`);
+        showToast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ DSD64 DoP (176.4kHz / 24-bit) 直出`);
         return;
       }
     }
@@ -17718,9 +17741,9 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       return;
     }
 
-    // WASAPI 獨佔輸出：同一条引擎串流改由 helper 以裝置支援的取樣率直出，
-    // 升頻 / PEQ / 卷積全部保留；裝置最高獨取樣率低於來源時自動退回共享模式。
-    if (state.exclusive && exclusiveZoneOk()) {
+    // WASAPI / ASIO 獨佔輸出：引擎串流改由 helper 以裝置支援的取樣率直出，
+    // 升頻 / PEQ / 卷積全部保留；WASAPI 失敗時自動退回共享模式，ASIO 失敗則停止並通知。
+    if (useExclusive) {
       const srcRate = track.sampleRate || 44100;
       const exRate = exclusiveChooseRate(srcRate, targetRate);
       if (exRate) {
@@ -17729,13 +17752,14 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
           state.isPlaying = true;
           updatePlayPauseBtnUI();
           updateSignalPathUI(track);
-          showToast(`🎚️ WASAPI 獨佔輸出: ${formatKhz(srcRate)} ➔ ${formatKhz(exRate)} 24-bit 直出（繞過混音器，系統音效暫停）`);
+          showToast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ ${formatKhz(exRate)} 24-bit 直出`);
           return;
         }
         exclusiveFallbackShared('獨佔輸出啟動失敗');
       } else {
-        exclusiveFallbackShared(`裝置最高獨取樣率低於來源 ${formatKhz(srcRate)}`);
+        exclusiveFallbackShared(`裝置最高取樣率低於來源 ${formatKhz(srcRate)}`);
       }
+      if (isAsio) return;
     }
 
     nativeAudio.src = streamUrl;
@@ -19386,7 +19410,7 @@ function updateLocalDsdNotice() {
   const notice = document.getElementById('dspLocalDsdNotice');
   if (!notice) return;
   const isLocal = !(state.activeAudioZone !== 'local' && state.activeDlnaDevice);
-  const canLocalDop = !!(state.dsp && state.dsp.dsdTransport === 'dop' && state.exclusive && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk() && typeof exclusiveSupportedRates === 'function' && exclusiveSupportedRates().includes(176400));
+  const canLocalDop = !!(state.dsp && state.dsp.dsdTransport === 'dop' && typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk() && typeof exclusiveSupportedRates === 'function' && exclusiveSupportedRates().includes(176400));
   const show = isLocal && !!(state.dsp && isDsdRateMode(state.dsp.rateMode)) && !canLocalDop;
   notice.style.display = show ? '' : 'none';
 }
@@ -19502,7 +19526,9 @@ function renderReplayGainPanelUI() {
 }
 
 function renderDspView() {
-  const activeTarget = state.activeAudioZone !== 'local' && state.activeDlnaDevice ? state.activeDlnaDevice : 'local';
+  const activeTarget = isAsioZone(state.activeAudioZone) && state.activeAsioDevice
+    ? state.activeAsioDevice
+    : (state.activeAudioZone !== 'local' && state.activeDlnaDevice ? state.activeDlnaDevice : 'local');
   updateLocalDsdNotice();
   if (typeof updateBottomZoneIcon === 'function') {
     updateBottomZoneIcon(activeTarget);
@@ -21986,6 +22012,9 @@ let _npViewSwitcherBound = false;
 let npAlbumInfoRenderToken = 0;
 
 function getNowPlayingZoneLabel() {
+  if (isAsioZone(state.activeAudioZone) && state.activeAsioDevice) {
+    return `${state.activeAsioDevice.name} (ASIO)`;
+  }
   if (state.activeAudioZone && state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     const dev = state.activeDlnaDevice;
     return dev.protocol === 'airplay' ? `${dev.name} (AirPlay)` : (dev.name || 'DLNA 裝置');
@@ -22983,7 +23012,7 @@ function playPrevTrack() {
 function stopPlaybackAtEnd() {
   state.isPlaying = false;
   updatePlayPauseBtnUI();
-  if (state.activeAudioZone === 'local') {
+  if (isLocalOrAsioZone(state.activeAudioZone)) {
     stopDemoSynth();
     stopVirtualProgress();
     exclusiveStopStream();
@@ -23039,7 +23068,7 @@ function onTrackEnded() {
 let timeUpdateRaf = null;
 
 nativeAudio.addEventListener('timeupdate', () => {
-  if (state.activeAudioZone !== 'local') return;
+  if (!isLocalOrAsioZone(state.activeAudioZone)) return;
   const track = state.queue[state.currentTrackIndex];
   if (!track) return;
 
@@ -23104,7 +23133,7 @@ nativeAudio.addEventListener('timeupdate', () => {
 });
 
 nativeAudio.addEventListener('ended', () => {
-  if (state.activeAudioZone === 'local') {
+  if (isLocalOrAsioZone(state.activeAudioZone)) {
     onTrackEnded();
   } else {
     advanceBackgroundLocalTrack();
@@ -23737,7 +23766,11 @@ function exclusiveApiOk() {
 }
 
 function exclusiveZoneOk() {
-  return state.activeAudioZone === 'local' && !state.activeDlnaDevice;
+  return isLocalOrAsioZone(state.activeAudioZone) && !state.activeDlnaDevice;
+}
+
+function exclusiveShouldUse() {
+  return isAsioZone(state.activeAudioZone) || !!state.exclusive;
 }
 
 function isDsdFilePath(filePath) {
@@ -23751,9 +23784,13 @@ function exclusiveSupportedRates() {
 
 async function exclusiveEnsureCapability(force = false) {
   if (!exclusiveApiOk()) return null;
-  if (!force && exclusiveCapChecked) return exclusiveCap;
+  const targetDevId = isAsioZone(state.activeAudioZone) ? state.activeAudioZone : null;
+  const cachedMatches = exclusiveCap && (
+    targetDevId ? exclusiveCap.deviceId === targetDevId : !isAsioZone(exclusiveCap.deviceId)
+  );
+  if (!force && exclusiveCapChecked && cachedMatches) return exclusiveCap;
   try {
-    exclusiveCap = await window.electronAPI.exclusiveProbe(force);
+    exclusiveCap = await window.electronAPI.exclusiveProbe(force || !cachedMatches, targetDevId);
   } catch (err) {
     exclusiveCap = { ok: false, msg: String((err && err.message) || err) };
   }
@@ -23790,12 +23827,15 @@ function exclusiveReleaseSharedDevice() {
 async function exclusiveStartStream(track, startSec, streamUrl, rate) {
   if (!exclusiveApiOk() || !streamUrl || !rate) return false;
   exclusiveReleaseSharedDevice();
+  const targetDevId = isAsioZone(state.activeAudioZone)
+    ? state.activeAudioZone
+    : ((exclusiveCap && !isAsioZone(exclusiveCap.deviceId) && exclusiveCap.deviceId) || '');
   let res = null;
   try {
     res = await window.electronAPI.exclusiveStart({
       url: streamUrl,
       rate,
-      deviceId: (exclusiveCap && exclusiveCap.deviceId) || ''
+      deviceId: targetDevId
     });
   } catch (err) {
     res = { ok: false, msg: String((err && err.message) || err) };
@@ -23826,12 +23866,19 @@ function exclusiveStopStream() {
   }
 }
 
-// 獨佔失敗：這首改走共享模式，並把開關關掉（原因清楚告知；8 秒內不重複跳訊息，避免每首都跳）
+// 獨佔失敗：WASAPI 退回共享模式並關閉開關；ASIO 失敗則停止播放並明確提示（不誤播本機喇叭、不覆寫本機獨佔設定）
 function exclusiveFallbackShared(msg) {
   const now = Date.now();
   const notify = now - exclusiveFallbackAt >= 8000;
   exclusiveFallbackAt = now;
   exclusiveStopStream();
+  if (isAsioZone(state.activeAudioZone)) {
+    state.isPlaying = false;
+    updatePlayPauseBtnUI();
+    updateExclusiveBtnState();
+    if (notify) showToast(`❌ ASIO 輸出無法使用（${msg || '驅動程式未就緒或取樣率不支援'}）`);
+    return;
+  }
   state.exclusive = false;
   try { localStorage.setItem('rooplayer_exclusive_output', '0'); } catch (err) {}
   updateExclusiveBtnState();
@@ -23886,8 +23933,9 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       const resumeSec = exclusivePosSec;
       const track = state.queue[state.currentTrackIndex];
       const wasPlaying = state.isPlaying;
+      const wasAsio = isAsioZone(state.activeAudioZone);
       exclusiveFallbackShared(ev.msg);
-      if (wasPlaying && track && track.filePath) {
+      if (!wasAsio && wasPlaying && track && track.filePath) {
         if (isDsdFilePath(track.filePath)) playDsdTrack(track, resumeSec);
         else playSoxTrack(track, resumeSec);
       }
@@ -23914,11 +23962,19 @@ function setExclusiveOff(note) {
 function updateExclusiveBtnState() {
   if (!btnExclusive) return;
   const rates = exclusiveSupportedRates();
-  btnExclusive.classList.toggle('exclusive-out-active', !!state.exclusive);
+  const isAsio = isAsioZone(state.activeAudioZone);
+  btnExclusive.classList.toggle('exclusive-out-active', isAsio || !!state.exclusive);
   btnExclusive.disabled = !exclusiveApiOk() || (!rates.length && !exclusiveCapChecked);
-  btnExclusive.title = rates.length
-    ? `WASAPI 獨佔模式：最高 ${formatKhz(rates[0])} 24-bit 直出，繞過 Windows 混音器（獨佔期間系統音效暫停、音量鎖定最大）`
-    : (exclusiveCapChecked ? 'WASAPI 獨佔模式：目前輸出裝置未回報可用格式' : 'WASAPI 獨佔模式：正在探測輸出裝置能力');
+  if (isAsio) {
+    const devName = (state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO';
+    btnExclusive.title = rates.length
+      ? `ASIO 原生直出 (${devName})：最高 ${formatKhz(rates[0])} 24-bit（獨佔硬體通道）`
+      : `ASIO 原生直出 (${devName})`;
+  } else {
+    btnExclusive.title = rates.length
+      ? `WASAPI 獨佔模式：最高 ${formatKhz(rates[0])} 24-bit 直出，繞過 Windows 混音器（獨佔期間系統音效暫停、音量鎖定最大）`
+      : (exclusiveCapChecked ? 'WASAPI 獨佔模式：目前輸出裝置未回報可用格式' : 'WASAPI 獨佔模式：正在探測輸出裝置能力');
+  }
 }
 
 // 訊號路徑徽章：獨佔輸出時同步確保位元完美標記與節點狀態
@@ -23942,7 +23998,12 @@ updateSignalPathUI = function (track = null) {
       if (timelineOutputDot) timelineOutputDot.className = 'signal-popover-dot purple';
     }
     if (timelineOutputDesc) {
-      timelineOutputDesc.textContent = `WASAPI Exclusive 獨佔模式 (${formatKhz(exclusiveRate)} 24-bit)`;
+      if (isAsioZone(state.activeAudioZone)) {
+        const asioName = (state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO';
+        timelineOutputDesc.textContent = `ASIO 原生直出 (${asioName} · ${formatKhz(exclusiveRate)} 24-bit)`;
+      } else {
+        timelineOutputDesc.textContent = `WASAPI Exclusive 獨佔模式 (${formatKhz(exclusiveRate)} 24-bit)`;
+      }
     }
   }
 };
@@ -23950,7 +24011,11 @@ updateSignalPathUI = function (track = null) {
 if (btnExclusive) {
   btnExclusive.addEventListener('click', async () => {
     if (!exclusiveApiOk()) { showToast('⚠️ 獨佔輸出需要桌面版執行環境'); return; }
-    if (!exclusiveZoneOk()) { showToast('⚠️ 獨佔輸出只適用於本機播放（DLNA 輸出請先切回本機播放）'); return; }
+    if (!exclusiveZoneOk()) { showToast('⚠️ 獨佔輸出只適用於本機或 ASIO 輸出（DLNA 輸出請先切回本機播放）'); return; }
+    if (isAsioZone(state.activeAudioZone)) {
+      showToast('🎚️ ASIO 裝置固定以獨佔原生直出運行');
+      return;
+    }
 
     if (!state.exclusive) {
       const cap = await exclusiveEnsureCapability(true);
@@ -27234,7 +27299,7 @@ function setupPlayerControls() {
 // ----------------- DLNA / UPnP Audio Zones Engine -----------------
 function isAudioRendererDevice(dev) {
   if (!dev) return false;
-  if (dev.isLocal) return true;
+  if (dev.isLocal || dev.isAsio) return true;
   // Backend already verified AVTransport & excluded non-audio network hardware
   if (dev.av_transport_url && String(dev.av_transport_url).startsWith('http')) {
     return true;
@@ -27372,9 +27437,11 @@ function getDeviceIconKind(dev) {
 }
 
 function updateBottomZoneIcon(target) {
-  const isNetwork = target && target !== 'local' && !target.isLocal;
-  const svgHtml = getRoonDeviceIconSvg(isNetwork ? target : 'speaker', true);
-  const displayName = isNetwork ? (target.name || 'UPnP MediaRenderer') : 'System Output';
+  const isCustomTarget = target && target !== 'local' && !target.isLocal;
+  const svgHtml = getRoonDeviceIconSvg(isCustomTarget ? target : 'speaker', true);
+  const displayName = isCustomTarget
+    ? (target.name || (target.isAsio ? 'ASIO Output' : 'UPnP MediaRenderer'))
+    : 'System Output';
 
   const iconWrap = document.getElementById('currentZoneIconWrap');
   if (iconWrap) iconWrap.innerHTML = svgHtml;
@@ -27682,9 +27749,14 @@ function initAudioZones() {
     nativeAudio.addEventListener('play', cancelPendingStartupZoneRestore);
   }
 
-  // Render initial System Output row
+  // Render initial System Output row & load Windows ASIO drivers
   renderAudioDevicesList();
-  updateBottomZoneIcon(state.activeAudioZone === 'local' ? 'local' : state.activeDlnaDevice);
+  updateBottomZoneIcon(
+    isAsioZone(state.activeAudioZone) && state.activeAsioDevice
+      ? state.activeAsioDevice
+      : (state.activeAudioZone === 'local' ? 'local' : state.activeDlnaDevice)
+  );
+  loadAsioDevices();
 
   // Register Electron DLNA IPC listeners
   if (window.electronAPI) {
@@ -27773,10 +27845,39 @@ function initAudioZones() {
   }
 }
 
+async function loadAsioDevices() {
+  if (!window.electronAPI || typeof window.electronAPI.asioListDevices !== 'function') {
+    state.asioDevices = [];
+    return [];
+  }
+  try {
+    const raw = await window.electronAPI.asioListDevices();
+    state.asioDevices = (Array.isArray(raw) ? raw : []).map(d => ({
+      id: d.id,
+      name: d.name || d.id,
+      clsid: d.clsid || '',
+      isAsio: true,
+      isLocal: false,
+      protocol: 'asio',
+      deviceCategory: 'streamer'
+    }));
+    renderAudioDevicesList();
+    if (state.asioDevices.length > 0) {
+      maybeAutoRestoreLastAudioZone();
+    }
+    return state.asioDevices;
+  } catch (err) {
+    console.warn('asioListDevices error:', err);
+    return state.asioDevices || [];
+  }
+}
+
 async function refreshAudioDevices(showFeedback = false) {
   const spinner = document.getElementById('deviceScanSpinner');
   if (spinner) spinner.classList.add('spinning');
-  if (showFeedback) showToast('🔍 正在全網段搜尋 DLNA / AirPlay 串流設備...');
+  if (showFeedback) showToast('🔍 正在搜尋 ASIO 及 DLNA / AirPlay 播放設備...');
+
+  await loadAsioDevices();
 
   if (window.electronAPI && window.electronAPI.scanDlnaDevices) {
     try {
@@ -27784,8 +27885,9 @@ async function refreshAudioDevices(showFeedback = false) {
       state.availableDevices = (devices || []).filter(isAudioRendererDevice);
       renderAudioDevicesList();
       const dlnaCount = state.availableDevices.filter(d => !d.isLocal).length;
+      const asioCount = (state.asioDevices || []).length;
       if (showFeedback) {
-        showToast(`已找到 ${dlnaCount} 個區網播放設備`);
+        showToast(`已找到 ${asioCount} 個 ASIO 驅動、${dlnaCount} 個區網播放設備`);
       }
     } catch (err) {
       console.warn('scanDlnaDevices error:', err);
@@ -28119,7 +28221,7 @@ async function stepZoneInlineTrack(zoneId, direction) {
   z.isPlaying = true;
   z.currentSec = 0;
   z.durationSec = track.duration || 0;
-  if (zoneId !== 'local') {
+  if (!isLocalOrAsioZone(zoneId)) {
     z.dlnaPosEstSec = 0;
     z.dlnaPosEstAtMs = performance.now();
     z.dlnaTrackStartTime = Date.now();
@@ -28658,7 +28760,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
   const enabled = !!dsp.enabled;
   const isDlna = isActiveZoneDlnaTarget();
   const isAirplay = respectAirplayZone && isActiveZoneAirplayTarget();
-  const useExclusive = !isDlna && !isAirplay && !!(state.exclusive && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
+  const useExclusive = !isDlna && !isAirplay && !!(typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
   const wantsDsd = enabled && isDlna && typeof isDsdRateMode === 'function' && isDsdRateMode(dsp.rateMode);
   const baseIn = Number(inputRate) || 44100;
   let targetRate = baseIn;
@@ -30173,7 +30275,7 @@ function renderSettingsDevicesList() {
   const netBox = document.getElementById('settingsNetworkDevicesList');
   if (!localBox || !netBox) return;
 
-  const buildRow = ({ id, name, subtitle, iconTarget }) => {
+  const buildRow = ({ id, name, subtitle, iconTarget, showControlPanel = false }) => {
     const disabled = isAudioDeviceDisabled(id);
     const row = document.createElement('div');
     row.className = `roo-device-manage-row ${disabled ? 'is-disabled' : 'is-enabled'}`;
@@ -30188,13 +30290,28 @@ function renderSettingsDevicesList() {
         </div>
       </div>
       <div class="roo-device-manage-right">
-        <button type="button" class="${disabled ? 'roo-device-enable-btn' : 'roo-device-disable-btn'}">
+        ${showControlPanel ? '<button type="button" class="roo-device-enable-btn roo-asio-cp-btn">控制台</button>' : ''}
+        <button type="button" class="${disabled ? 'roo-device-enable-btn' : 'roo-device-disable-btn'} roo-device-toggle-btn">
           ${disabled ? '啟用' : '停用'}
         </button>
       </div>
     `;
 
-    const actionBtn = row.querySelector('button');
+    const cpBtn = row.querySelector('.roo-asio-cp-btn');
+    if (cpBtn) {
+      cpBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (window.electronAPI && typeof window.electronAPI.asioControlPanel === 'function') {
+          try {
+            await window.electronAPI.asioControlPanel(id);
+          } catch (err) {
+            showToast(`⚠️ 無法開啟 ASIO 控制台：${(err && err.message) || err}`);
+          }
+        }
+      });
+    }
+
+    const actionBtn = row.querySelector('.roo-device-toggle-btn');
     if (actionBtn) {
       actionBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -30214,6 +30331,15 @@ function renderSettingsDevicesList() {
     subtitle: '音樂將會透過預設音訊裝置播放',
     iconTarget: 'speaker'
   }));
+  (state.asioDevices || []).forEach(dev => {
+    localBox.appendChild(buildRow({
+      id: dev.id,
+      name: dev.name,
+      subtitle: 'Windows ASIO 原生驅動',
+      iconTarget: dev,
+      showControlPanel: true
+    }));
+  });
 
   const netDevices = (state.availableDevices || []).filter(d => !d.isLocal && isAudioRendererDevice(d));
   netBox.innerHTML = '';
@@ -31000,7 +31126,7 @@ function renderAudioDevicesList() {
     renderedCount++;
   });
 
-  // 2. Local System Output row (only if not disabled in Device Management)
+  // 2. Local System Output row & Windows ASIO devices (only if not disabled in Device Management)
   if (!isAudioDeviceDisabled('local')) {
     listEl.appendChild(buildZoneCardElement({
       zoneId: 'local',
@@ -31012,6 +31138,20 @@ function renderAudioDevicesList() {
     }));
     renderedCount++;
   }
+
+  (state.asioDevices || []).forEach(dev => {
+    if (isAudioDeviceDisabled(dev.id)) return;
+    listEl.appendChild(buildZoneCardElement({
+      zoneId: dev.id,
+      name: dev.name,
+      iconKind: 'streamer',
+      device: dev,
+      tooltip: 'Windows ASIO 原生位元完美輸出',
+      isActive: state.activeAudioZone === dev.id,
+      onSelect: () => switchAudioZone(dev),
+    }));
+    renderedCount++;
+  });
 
   if (renderedCount === 0) {
     const emptyWrap = document.createElement('div');
@@ -31083,9 +31223,11 @@ function saveActiveZoneSnapshot() {
   z.dsp = cloneDspConfig(state.dsp);
   saveZoneDspProfile(zId, z.dsp);
   schedulePersistPlaybackState();
-  if (zId === 'local') {
+  if (isLocalOrAsioZone(zId)) {
     const baseOff = isCurrentDsd ? currentDsdOffset : (isCurrentSox ? currentSoxOffset : 0);
-    z.currentSec = baseOff + (nativeAudio && isFinite(nativeAudio.currentTime) ? nativeAudio.currentTime : 0);
+    z.currentSec = exclusiveActive
+      ? (exclusiveSmoothedPosSec() || 0)
+      : (baseOff + (nativeAudio && isFinite(nativeAudio.currentTime) ? nativeAudio.currentTime : 0));
     const trk = z.queue[z.currentTrackIndex];
     z.durationSec = (trk && trk.duration) || (nativeAudio && isFinite(nativeAudio.duration) ? nativeAudio.duration : 0);
   } else {
@@ -31119,8 +31261,10 @@ function syncPlayerBarForActiveZone() {
       };
     }
     const z = ensureZoneState(state.activeAudioZone || 'local', state.activeDlnaDevice);
-    const cur = state.activeAudioZone === 'local'
-      ? ((isCurrentDsd ? currentDsdOffset : (isCurrentSox ? currentSoxOffset : 0)) + (nativeAudio && isFinite(nativeAudio.currentTime) ? nativeAudio.currentTime : 0))
+    const cur = isLocalOrAsioZone(state.activeAudioZone)
+      ? (exclusiveActive
+        ? (exclusiveSmoothedPosSec() || 0)
+        : ((isCurrentDsd ? currentDsdOffset : (isCurrentSox ? currentSoxOffset : 0)) + (nativeAudio && isFinite(nativeAudio.currentTime) ? nativeAudio.currentTime : 0)))
       : dlnaSmoothedPosSec();
     const dur = (track.duration && track.duration > 0) ? track.duration : (z.durationSec || 0);
     const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
@@ -31131,7 +31275,9 @@ function syncPlayerBarForActiveZone() {
     playerTitle.textContent = '尚未選擇曲目';
     playerArtist.textContent = state.activeAudioZone === 'local'
       ? 'System Output 待命中'
-      : `${(state.activeDlnaDevice && state.activeDlnaDevice.name) || 'DLNA 裝置'} 待命中`;
+      : (isAsioZone(state.activeAudioZone)
+        ? `${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO 裝置'} 待命中`
+        : `${(state.activeDlnaDevice && state.activeDlnaDevice.name) || 'DLNA 裝置'} 待命中`);
     if (typeof updateAlbumAccentFromCover === 'function') updateAlbumAccentFromCover('');
     if (scrubberFill) scrubberFill.style.width = '0%';
     if (currentTimeLabel) currentTimeLabel.textContent = '0:00';
@@ -31151,7 +31297,9 @@ function syncPlayerBarForActiveZone() {
   }
   const npZoneIcon = document.getElementById('npBottomZoneIconWrap');
   if (npZoneIcon && typeof getRoonDeviceIconSvg === 'function') {
-    const activeTarget = state.activeAudioZone !== 'local' && state.activeDlnaDevice ? state.activeDlnaDevice : 'speaker';
+    const activeTarget = isAsioZone(state.activeAudioZone) && state.activeAsioDevice
+      ? state.activeAsioDevice
+      : (state.activeAudioZone !== 'local' && state.activeDlnaDevice ? state.activeDlnaDevice : 'speaker');
     npZoneIcon.innerHTML = getRoonDeviceIconSvg(activeTarget, true);
   }
   if (typeof updateNowPlayingModalContent === 'function') {
@@ -31192,7 +31340,7 @@ function restoreZoneSnapshot(zoneId, deviceObj = null) {
     if (typeof syncDspControlsFromState === 'function') syncDspControlsFromState();
     else if (typeof renderDspView === 'function') renderDspView();
   }
-  if (zoneId !== 'local') {
+  if (!isLocalOrAsioZone(zoneId)) {
     dlnaPosEstSec = z.dlnaPosEstSec || z.currentSec || 0;
     dlnaPosEstAtMs = z.dlnaPosEstAtMs || performance.now();
     dlnaRate = z.dlnaRate || 1.0;
@@ -31329,13 +31477,28 @@ async function switchAudioZone(target, options = {}) {
   const signalOutputTitle = document.getElementById('signalOutputTitle');
   const signalOutputDesc = document.getElementById('signalOutputDesc');
 
+  const asioTarget = (target && (target.isAsio || isAsioZone(target.id || target)))
+    ? (typeof target === 'string'
+      ? ((state.asioDevices || []).find(d => d.id === target) || { id: target, name: target.replace(/^asio:/, ''), isAsio: true, isLocal: false, protocol: 'asio', deviceCategory: 'streamer' })
+      : target)
+    : null;
+
   if (target === 'local') {
     if (state.activeAudioZone !== 'local') {
+      const wasAsio = isAsioZone(state.activeAudioZone);
+      if (wasAsio) {
+        state.isPlaying = false;
+        stopDemoSynth();
+        stopVirtualProgress();
+        exclusiveStopStream();
+        try { if (nativeAudio.src) nativeAudio.pause(); } catch (_) {}
+      }
       // Multi-Zone Phase 1: keep previous DLNA zone playing independently — just snapshot it!
       saveActiveZoneSnapshot();
 
       state.activeAudioZone = 'local';
       state.activeDlnaDevice = null;
+      state.activeAsioDevice = null;
       clearDlnaPrepareUi();
       if (window.electronAPI && window.electronAPI.selectDlnaDevice) {
         window.electronAPI.selectDlnaDevice('local').catch(() => {});
@@ -31351,10 +31514,72 @@ async function switchAudioZone(target, options = {}) {
 
       restoreZoneSnapshot('local', null);
       stopDlnaVolumeSyncLoop();
+      exclusiveCapChecked = false;
+      exclusiveEnsureCapability(true);
       renderAudioDevicesList();
       schedulePersistPlaybackState();
       if (!isAutoRestore) {
         showToast('🔊 已切換控制區域：System Output（其他裝置保持獨立播放）');
+      }
+    }
+  } else if (asioTarget) {
+    const dev = asioTarget;
+    if (state.activeAudioZone !== dev.id) {
+      const prevWasLocalOrAsio = isLocalOrAsioZone(state.activeAudioZone);
+      const prevWasPlaying = !!state.isPlaying;
+      const prevQueue = Array.isArray(state.queue) ? state.queue.slice() : [];
+      const prevIdx = state.currentTrackIndex;
+      if (prevWasLocalOrAsio) {
+        state.isPlaying = false;
+        stopDemoSynth();
+        stopVirtualProgress();
+        exclusiveStopStream();
+        try { if (nativeAudio.src) nativeAudio.pause(); } catch (_) {}
+      }
+      saveActiveZoneSnapshot();
+
+      state.activeAudioZone = dev.id;
+      state.activeDlnaDevice = null;
+      state.activeAsioDevice = dev;
+      clearDlnaPrepareUi();
+      if (window.electronAPI && window.electronAPI.selectDlnaDevice) {
+        window.electronAPI.selectDlnaDevice('local').catch(() => {});
+      }
+
+      const targetZoneState = ensureZoneState(dev.id, dev);
+      if (
+        !prevWasPlaying
+        && prevQueue.length > 0
+        && prevIdx >= 0
+        && prevIdx < prevQueue.length
+        && !targetZoneState.isPlaying
+        && !(isAutoRestore && targetZoneState._explicitlySavedQueue)
+        && (!targetZoneState.queue || targetZoneState.queue.length === 0 || targetZoneState.currentTrackIndex < 0)
+      ) {
+        targetZoneState.queue = prevQueue.map((t, i) => (i === prevIdx ? Object.assign({}, t, { _restoredSession: true }) : t));
+        targetZoneState.currentTrackIndex = prevIdx;
+        targetZoneState.currentSec = 0;
+      }
+
+      if (currentZoneName) currentZoneName.textContent = dev.name;
+      updateBottomZoneIcon(dev);
+      if (btnAudioOutput) btnAudioOutput.classList.remove('network-active');
+
+      if (signalOutputIcon) signalOutputIcon.textContent = '🎛️';
+      if (signalOutputTitle) signalOutputTitle.textContent = `${dev.name} (ASIO)`;
+      if (signalOutputDesc) signalOutputDesc.textContent = 'Windows ASIO 原生硬體通道直出';
+
+      stopDlnaVolumeSyncLoop();
+      restoreZoneSnapshot(dev.id, dev);
+      state.lineOut = true;
+      if (typeof saveZoneLineOut === 'function') saveZoneLineOut(dev.id, true);
+      if (typeof syncLineOutUI === 'function') syncLineOutUI(true);
+      exclusiveCapChecked = false;
+      exclusiveEnsureCapability(true);
+      renderAudioDevicesList();
+      schedulePersistPlaybackState();
+      if (!isAutoRestore) {
+        showToast(`🎛️ 已切換控制區域：${dev.name} (ASIO)`);
       }
     }
   } else {
@@ -31369,6 +31594,7 @@ async function switchAudioZone(target, options = {}) {
 
       state.activeAudioZone = dev.id;
       state.activeDlnaDevice = dev;
+      state.activeAsioDevice = null;
       clearDlnaPrepareUi();
       if (window.electronAPI && window.electronAPI.selectDlnaDevice) {
         window.electronAPI.selectDlnaDevice(dev.id).catch(() => {});
@@ -31635,7 +31861,7 @@ function handleDlnaProgress(prog) {
     return;
   }
 
-  if (state.activeAudioZone === 'local') return;
+  if (isLocalOrAsioZone(state.activeAudioZone)) return;
 
   if (dlnaPreparing) {
     clearDlnaPrepareUi();

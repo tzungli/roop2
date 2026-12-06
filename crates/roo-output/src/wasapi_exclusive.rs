@@ -135,7 +135,11 @@ impl ExclusiveController {
         let stop_signal = self.stop_signal.clone();
 
         thread::spawn(move || {
-            let res = run_wasapi_playback_loop(&opts, &running, &paused, &seek_byte, &stop_signal, &emit_event);
+            let res = if opts.device_id.starts_with("asio:") {
+                crate::asio::run_asio_playback_loop(&opts, &running, &paused, &seek_byte, &stop_signal, &emit_event)
+            } else {
+                run_wasapi_playback_loop(&opts, &running, &paused, &seek_byte, &stop_signal, &emit_event)
+            };
             running.store(false, Ordering::SeqCst);
             if let Err(e) = res {
                 emit_event(serde_json::json!({
@@ -768,9 +772,11 @@ where
             total_bytes_streamed += valid_bytes as u64;
 
             if last_progress_report.elapsed() >= Duration::from_millis(250) {
+                let audible_frames = total_bytes_streamed.saturating_sub(44) / bytes_per_frame as u64;
                 let sec = total_bytes_streamed.saturating_sub(44) as f64 / (rate as f64 * bytes_per_frame as f64);
                 emit_event(serde_json::json!({
                     "ev": "pos",
+                    "audible": audible_frames,
                     "sec": sec,
                     "bytes": total_bytes_streamed,
                     "underruns": underruns

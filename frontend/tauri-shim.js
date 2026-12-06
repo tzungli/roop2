@@ -557,8 +557,8 @@
     onDlnaPrepareStatus: (callback) => listen('dlna:prepareStatus', callback),
     getFakeDlnaRendererActions: () => invoke('dlna_fake_renderer_actions'),
 
-    // WASAPI 獨佔輸出
-    exclusiveProbe: (force = false) => invoke('exclusive_probe', { force }),
+    // WASAPI / ASIO 獨佔輸出
+    exclusiveProbe: (force = false, deviceId = null) => invoke('exclusive_probe', { force: !!force, deviceId }),
     exclusiveStart: (options) => invoke('exclusive_start', { options }),
     exclusivePause: () => invoke('exclusive_pause'),
     exclusiveResume: () => invoke('exclusive_resume'),
@@ -566,6 +566,9 @@
     exclusiveStop: () => invoke('exclusive_stop'),
     exclusiveState: () => invoke('exclusive_state'),
     onExclusiveStatus: (callback) => listen('exclusive:status', callback),
+    asioListDevices: () => invoke('asio_list_devices'),
+    asioProbe: (deviceId) => invoke('asio_probe', { deviceId }),
+    asioControlPanel: (deviceId) => invoke('asio_control_panel', { deviceId }),
 
     // AirPlay 1 (RAOP) Receiver
     airplayReceiverStart: (friendlyName, dspConfig) =>
