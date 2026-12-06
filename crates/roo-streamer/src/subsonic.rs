@@ -184,6 +184,9 @@ pub fn build_subsonic_dsp_options(song_path: &str, src_rate: u32, profile: &Subs
         dsd_48k: None,
         dither: profile.dither.clone().filter(|s| !s.trim().is_empty()),
         gain_db: None,
+        pcm_bits: None,
+        gapless: None,
+        dsp_extra_json: None,
     }
 }
 

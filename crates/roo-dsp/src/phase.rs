@@ -18,11 +18,11 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
 
     let causal_len = 2 * half + 1;
     let mut m = 4096usize;
-    while m < 8 * causal_len {
+    while m < 16 * causal_len {
         m *= 2;
     }
-    if m > 262144 {
-        m = 262144;
+    if m > 524288 {
+        m = 524288;
     }
 
     // 1. Pack symmetric linear-phase filter into cyclic buffer centered at 0
@@ -81,7 +81,7 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
 
     // 9. Extract causal impulse response of length causal_len (from 0 to 2 * half)
     let mut h_min = vec![0.0f64; causal_len + 1];
-    let taper_len = (causal_len / 20).max(4); // 5% cosine taper at trailing end
+    let taper_len = (causal_len / 50).max(4); // 2% cosine taper at trailing end preserves deep stopband
     let taper_start = causal_len.saturating_sub(taper_len);
 
     for j in 0..causal_len {
@@ -149,4 +149,33 @@ where
         poly_phases: None,
     };
     linear_to_minimum_phase(&lin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fir::build_precise_linear_filter;
+
+    #[test]
+    fn test_minimum_phase_cepstrum_stopband_and_dc_gain() {
+        let lin = build_precise_linear_filter(176_400.0, 44_100.0);
+        let min_f = linear_to_minimum_phase(&lin);
+        assert!(min_f.minimum_phase);
+        assert_eq!(min_f.lo, 0);
+
+        let causal_len = (min_f.hi * min_f.s as i32 * 2 + 1).min(min_f.h.len() as i32) as usize;
+        let dc_sum: f64 = min_f.h[..causal_len].iter().sum();
+        assert!((dc_sum - min_f.ratio).abs() < 1e-6, "DC sum mismatch: {}", dc_sum);
+
+        // Evaluate frequency response at 28 kHz (well above 22.05 kHz Nyquist -> must be < -110 dB)
+        let mut re = 0.0f64;
+        let mut im = 0.0f64;
+        for (n, &tap) in min_f.h[..causal_len].iter().enumerate() {
+            let w = 2.0 * PI * 28_000.0 * (n as f64) / 176_400.0;
+            re += tap * w.cos();
+            im -= tap * w.sin();
+        }
+        let mag_db = 20.0 * ((re * re + im * im).sqrt() / min_f.ratio).max(1e-12).log10();
+        assert!(mag_db < -110.0, "Expected minimum-phase stopband < -110 dB at 28 kHz, got {:.2} dB", mag_db);
+    }
 }

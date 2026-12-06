@@ -42,6 +42,8 @@ pub enum DitherType {
     HpTpdf,
     #[serde(alias = "shaped", alias = "noise-shaped", alias = "f-weighted")]
     NoiseShaped,
+    #[serde(alias = "shibata", alias = "lns15", alias = "lns")]
+    Shibata,
     #[serde(alias = "gauss", alias = "gauss1", alias = "gaussian")]
     Gauss,
 }
@@ -65,6 +67,7 @@ impl DitherType {
             "tpdf" => Some(DitherType::Tpdf),
             "hp-tpdf" | "hptpdf" => Some(DitherType::HpTpdf),
             "shaped" | "noise-shaped" | "f-weighted" | "psychoacoustic" => Some(DitherType::NoiseShaped),
+            "shibata" | "lns15" | "lns" => Some(DitherType::Shibata),
             "gauss" | "gauss1" | "gaussian" => Some(DitherType::Gauss),
             "none" | "off" => Some(DitherType::None),
             _ => None,
@@ -76,6 +79,7 @@ impl DitherType {
             DitherType::Tpdf => "TPDF (標準三角形分佈 - 錄音室無失真線性)",
             DitherType::HpTpdf => "HP-TPDF (高頻加權三角形 - 聽覺感度最佳化)",
             DitherType::NoiseShaped => "Noise-Shaped (人耳等響度權衡噪聲整形 - 極致漆黑背景)",
+            DitherType::Shibata => "Shibata (9階心理聲學噪聲整形 - 推向高頻無損感解析)",
             DitherType::Gauss => "Gauss (高斯溫潤分佈 - 徹底打散極限環與閒置雜音)",
             DitherType::None => "關閉 (None - 直通截斷)",
         }
@@ -112,7 +116,7 @@ pub struct PcmChannelDither {
     pub prng1: u64,
     pub prng2: u64,
     pub prev_tpdf: f64,
-    pub err_history: [f64; 5],
+    pub err_history: [f64; 9],
     pub gauss_spare: Option<f64>,
     pub sample_rate: f64,
 }
@@ -127,7 +131,7 @@ impl PcmChannelDither {
             prng1: if seed1 == 0 { 0x5a17_1932_74a8_b3c1 } else { seed1 },
             prng2: if seed2 == 0 { 0x3f98_2c41_d7e0_95a2 } else { seed2 },
             prev_tpdf: 0.0,
-            err_history: [0.0; 5],
+            err_history: [0.0; 9],
             gauss_spare: None,
             sample_rate: if sample_rate > 0.0 { sample_rate } else { 44100.0 },
         }
@@ -135,7 +139,7 @@ impl PcmChannelDither {
 
     pub fn reset(&mut self) {
         self.prev_tpdf = 0.0;
-        self.err_history = [0.0; 5];
+        self.err_history = [0.0; 9];
         self.gauss_spare = None;
     }
 
@@ -154,7 +158,7 @@ impl PcmChannelDither {
                 self.prev_tpdf = cur;
                 hp * 0.5
             }
-            DitherType::NoiseShaped => {
+            DitherType::NoiseShaped | DitherType::Shibata => {
                 // TPDF base dither for error-feedback loop
                 rand_u01(&mut self.prng1) - rand_u01(&mut self.prng2)
             }
@@ -186,6 +190,43 @@ impl PcmChannelDither {
             // High-rate PCM (>= 88.2 kHz): 3rd-order monotonic high-pass error feedback
             1.80 * self.err_history[0] - 1.05 * self.err_history[1] + 0.22 * self.err_history[2]
         }
+    }
+
+    #[inline(always)]
+    fn shibata_feedback(&self) -> f64 {
+        if self.sample_rate <= 50_000.0 {
+            // 9-tap psychoacoustic Shibata-style NTF tuned for 44.1 / 48 kHz:
+            // Deep notch in 1–5 kHz ear-sensitivity region; pushes quantization noise cleanly above 16 kHz.
+            2.412 * self.err_history[0]
+                - 2.911 * self.err_history[1]
+                + 2.418 * self.err_history[2]
+                - 1.656 * self.err_history[3]
+                + 0.946 * self.err_history[4]
+                - 0.431 * self.err_history[5]
+                + 0.148 * self.err_history[6]
+                - 0.036 * self.err_history[7]
+                + 0.005 * self.err_history[8]
+        } else {
+            // High-rate PCM (>= 88.2 kHz): 5th-order ultra-low-audible-noise feedback
+            2.40 * self.err_history[0]
+                - 2.45 * self.err_history[1]
+                + 1.38 * self.err_history[2]
+                - 0.43 * self.err_history[3]
+                + 0.06 * self.err_history[4]
+        }
+    }
+
+    #[inline(always)]
+    fn push_err(&mut self, err: f64) {
+        self.err_history[8] = self.err_history[7];
+        self.err_history[7] = self.err_history[6];
+        self.err_history[6] = self.err_history[5];
+        self.err_history[5] = self.err_history[4];
+        self.err_history[4] = self.err_history[3];
+        self.err_history[3] = self.err_history[2];
+        self.err_history[2] = self.err_history[1];
+        self.err_history[1] = self.err_history[0];
+        self.err_history[0] = err;
     }
 
     /// Transparent Inter-Sample Peak (ISP) soft-knee protection:
@@ -223,20 +264,52 @@ impl PcmChannelDither {
                 let d = self.next_dither_lsb(dither);
                 ((x + d).round() as i64).clamp(-8388608, 8388607) as i32
             }
-            DitherType::NoiseShaped => {
-                let feedback = self.noise_shaping_feedback();
+            DitherType::NoiseShaped | DitherType::Shibata => {
+                let feedback = if dither == DitherType::Shibata {
+                    self.shibata_feedback()
+                } else {
+                    self.noise_shaping_feedback()
+                };
                 let d = self.next_dither_lsb(DitherType::Tpdf);
                 let input_with_fb = x - feedback;
                 let target = input_with_fb + d;
                 let q = (target.round() as i64).clamp(-8388608, 8388607);
                 let err = (q as f64) - input_with_fb;
+                self.push_err(err);
+                q as i32
+            }
+        }
+    }
 
-                self.err_history[4] = self.err_history[3];
-                self.err_history[3] = self.err_history[2];
-                self.err_history[2] = self.err_history[1];
-                self.err_history[1] = self.err_history[0];
-                self.err_history[0] = err;
+    /// Quantize a normalized sample [-1.0, 1.0] to 32-bit signed integer [-2147483647, 2147483647]
+    #[inline]
+    pub fn quantize_32bit(&mut self, sample: f64, dither: DitherType) -> i32 {
+        const SCALE: f64 = 2_147_483_647.0;
+        let clamped = if dither == DitherType::None {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            Self::soft_clip_isp(sample)
+        };
+        let x = clamped * SCALE;
 
+        match dither {
+            DitherType::None => (x.round() as i64).clamp(-2_147_483_647, 2_147_483_647) as i32,
+            DitherType::Tpdf | DitherType::HpTpdf | DitherType::Gauss => {
+                let d = self.next_dither_lsb(dither);
+                ((x + d).round() as i64).clamp(-2_147_483_647, 2_147_483_647) as i32
+            }
+            DitherType::NoiseShaped | DitherType::Shibata => {
+                let feedback = if dither == DitherType::Shibata {
+                    self.shibata_feedback()
+                } else {
+                    self.noise_shaping_feedback()
+                };
+                let d = self.next_dither_lsb(DitherType::Tpdf);
+                let input_with_fb = x - feedback;
+                let target = input_with_fb + d;
+                let q = (target.round() as i64).clamp(-2_147_483_647, 2_147_483_647);
+                let err = (q as f64) - input_with_fb;
+                self.push_err(err);
                 q as i32
             }
         }
@@ -259,20 +332,18 @@ impl PcmChannelDither {
                 let d = self.next_dither_lsb(dither);
                 ((x + d).round() as i64).clamp(-32768, 32767) as i16
             }
-            DitherType::NoiseShaped => {
-                let feedback = self.noise_shaping_feedback();
+            DitherType::NoiseShaped | DitherType::Shibata => {
+                let feedback = if dither == DitherType::Shibata {
+                    self.shibata_feedback()
+                } else {
+                    self.noise_shaping_feedback()
+                };
                 let d = self.next_dither_lsb(DitherType::Tpdf);
                 let input_with_fb = x - feedback;
                 let target = input_with_fb + d;
                 let q = (target.round() as i64).clamp(-32768, 32767);
                 let err = (q as f64) - input_with_fb;
-
-                self.err_history[4] = self.err_history[3];
-                self.err_history[3] = self.err_history[2];
-                self.err_history[2] = self.err_history[1];
-                self.err_history[1] = self.err_history[0];
-                self.err_history[0] = err;
-
+                self.push_err(err);
                 q as i16
             }
         }
@@ -307,6 +378,14 @@ impl StereoPcmDitherer {
     pub fn reset(&mut self) {
         self.left.reset();
         self.right.reset();
+    }
+
+    #[inline]
+    pub fn quantize_32bit(&mut self, l: f64, r: f64, dither: DitherType) -> (i32, i32) {
+        (
+            self.left.quantize_32bit(l, dither),
+            self.right.quantize_32bit(r, dither),
+        )
     }
 
     #[inline]
@@ -363,7 +442,7 @@ impl DsdChannelDither {
                 self.prev_tpdf = cur;
                 hp * 0.5
             }
-            DitherType::NoiseShaped => {
+            DitherType::NoiseShaped | DitherType::Shibata => {
                 let base = (rand_u01(&mut self.prng1) - rand_u01(&mut self.prng2)) * DSD_DITHER_AMP;
                 let d = base - 1.5 * self.err_history[0] + 0.56 * self.err_history[1];
                 self.err_history[1] = self.err_history[0];
@@ -413,5 +492,156 @@ impl DsdDitherer {
     #[inline]
     pub fn next_stereo_dither(&mut self, dither: DitherType) -> (f64, f64) {
         (self.left.next_dither(dither), self.right.next_dither(dither))
+    }
+}
+
+/// Estimate the 4x oversampled stereo True-Peak magnitude via Catmull-Rom cubic interpolation
+/// so hot mastered tracks (+1 to +4 dBTP inter-sample peaks) can receive exact linear headroom
+/// before high-order FIR upsampling or quantization, avoiding soft-clipping harmonic distortion.
+pub fn estimate_stereo_true_peak_4x(left: &[f64], right: &[f64]) -> f64 {
+    let n = left.len().min(right.len());
+    if n == 0 {
+        return 0.0;
+    }
+
+    let mut raw_peak = 0.0f64;
+    for i in 0..n {
+        let al = left[i].abs();
+        let ar = right[i].abs();
+        if al > raw_peak {
+            raw_peak = al;
+        }
+        if ar > raw_peak {
+            raw_peak = ar;
+        }
+    }
+    if n < 4 || raw_peak <= 0.65 {
+        return raw_peak;
+    }
+
+    let scan_channel = |ch: &[f64], mut peak: f64| -> f64 {
+        for i in 1..(n - 2) {
+            let p0 = ch[i - 1];
+            let p1 = ch[i];
+            let p2 = ch[i + 1];
+            let p3 = ch[i + 2];
+            // Only inspect intervals near high amplitude where ISP could exceed raw_peak
+            if p1.abs() < 0.50 && p2.abs() < 0.50 {
+                continue;
+            }
+            let y25 = (-0.0703125 * p0 + 0.8671875 * p1 + 0.2265625 * p2 - 0.0234375 * p3).abs();
+            let y50 = (-0.0625 * p0 + 0.5625 * p1 + 0.5625 * p2 - 0.0625 * p3).abs();
+            let y75 = (-0.0234375 * p0 + 0.2265625 * p1 + 0.8671875 * p2 - 0.0703125 * p3).abs();
+            if y25 > peak { peak = y25; }
+            if y50 > peak { peak = y50; }
+            if y75 > peak { peak = y75; }
+        }
+        peak
+    };
+
+    let p_l = scan_channel(left, raw_peak);
+    scan_channel(right, p_l)
+}
+
+/// Estimate the 8x oversampled stereo True-Peak magnitude using a 12-tap Kaiser-windowed sinc
+/// polyphase bank (`half_len = 6`, `beta = 6.5`) per ITU-R BS.1770-4 style inter-sample peak detection.
+/// Accurately catches steep brickwall Gibbs overshoots before DSD modulation or high-order FIR upsampling.
+pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
+    let n = left.len().min(right.len());
+    if n == 0 {
+        return 0.0;
+    }
+
+    let mut raw_peak = 0.0f64;
+    for i in 0..n {
+        let al = left[i].abs();
+        let ar = right[i].abs();
+        if al > raw_peak {
+            raw_peak = al;
+        }
+        if ar > raw_peak {
+            raw_peak = ar;
+        }
+    }
+    if n < 16 || raw_peak <= 0.60 {
+        return raw_peak;
+    }
+
+    // Build 7 fractional phase kernels (k/8 for k=1..=7), 12 taps covering [-5 .. +6] relative to i
+    const HALF: isize = 6;
+    const TAPS: usize = 12;
+    const BETA: f64 = 6.5;
+    let i0_beta = crate::fir::bessel_i0(BETA);
+    let mut phases = [[0.0f64; TAPS]; 7];
+    for p in 0..7 {
+        let frac = (p + 1) as f64 / 8.0;
+        let mut sum = 0.0f64;
+        for (idx, m) in (-5isize..=6isize).enumerate() {
+            let x = frac - m as f64;
+            let s = if x.abs() < 1e-12 {
+                1.0
+            } else {
+                let arg = PI * x;
+                arg.sin() / arg
+            };
+            let u = x / (HALF as f64);
+            let w = if u.abs() >= 1.0 {
+                0.0
+            } else {
+                crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
+            };
+            let c = s * w;
+            phases[p][idx] = c;
+            sum += c;
+        }
+        if sum.abs() > 1e-12 {
+            let inv = 1.0 / sum;
+            for c in &mut phases[p] {
+                *c *= inv;
+            }
+        }
+    }
+
+    let scan_channel = |ch: &[f64], mut peak: f64| -> f64 {
+        for i in 5..(n - 7) {
+            if ch[i].abs() < 0.45 && ch[i + 1].abs() < 0.45 {
+                continue;
+            }
+            let win = &ch[i - 5..i + 7];
+            for k_row in &phases {
+                let mut acc = 0.0f64;
+                for j in 0..TAPS {
+                    acc += win[j] * k_row[j];
+                }
+                let a = acc.abs();
+                if a > peak {
+                    peak = a;
+                }
+            }
+        }
+        peak
+    };
+
+    let p_l = scan_channel(left, raw_peak);
+    scan_channel(right, p_l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_estimate_stereo_true_peak_8x_detects_isp() {
+        // Worst-case fs/4 sequence [+0.95, +0.95, -0.95, -0.95] -> theoretical ISP ~ +3.0 dB (~1.34)
+        let mut l = vec![0.0f64; 64];
+        let r = vec![0.0f64; 64];
+        for i in 16..48 {
+            l[i] = match i % 4 {
+                0 | 1 => 0.95,
+                _ => -0.95,
+            };
+        }
+        let tp = estimate_stereo_true_peak_8x(&l, &r);
+        assert!(tp > 1.19, "Expected > +1.5 dBTP ISP on fs/4 burst, got {}", tp);
     }
 }

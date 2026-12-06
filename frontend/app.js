@@ -73,7 +73,7 @@ function normalizePeqSettings(raw) {
   }
   while (bands.length < PEQ_BAND_COUNT) bands.push(defaultPeqBand(bands.length));
   const preset = raw && typeof raw.preset === 'string' && PEQ_PRESETS[raw.preset] ? raw.preset : 'custom';
-  return { enabled: !!(raw && raw.enabled), preset, bands };
+  return { enabled: !!(raw && raw.enabled), linearPhase: !!(raw && raw.linearPhase), preset, bands };
 }
 
 function countActivePeqBands() {
@@ -101,7 +101,57 @@ function buildPeqPayload() {
   if (!state.dsp || !peq || !peq.enabled) return null;
   const bands = peq.bands.filter(b => b.on).map(b => ({ on: true, type: b.type, freq: Math.round(b.freq), gain: b.gain, q: b.q }));
   if (!bands.length) return null;
-  return { enabled: true, bands };
+  return { enabled: true, linearPhase: !!peq.linearPhase, bands };
+}
+
+function parseCrossfeedLevelNum(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.max(1, Math.min(10, val));
+  if (val === 'low') return 3;
+  if (val === 'high') return 8;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 1 ? Math.max(1, Math.min(10, n)) : 5;
+}
+
+function buildDspExtraPayload(dspOverride = null) {
+  const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
+  const dsdHrRaw = Number(cfg.dsdHeadroomDb);
+  const dsdHeadroomDb = [-6, -3, -0.5].includes(dsdHrRaw) ? dsdHrRaw : -3;
+  const numClamp = (v, fb, lo, hi) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb;
+  };
+  return {
+    dsdHeadroomDb,
+    declip: !!cfg.declip,
+    delayLMs: numClamp(cfg.delayLMs, 0, 0, 20),
+    delayRMs: numClamp(cfg.delayRMs, 0, 0, 20),
+    balanceDb: numClamp(cfg.balanceDb, 0, -6, 6),
+    invertL: !!cfg.invertL,
+    invertR: !!cfg.invertR,
+    loudnessEnabled: !!cfg.loudnessEnabled,
+    loudnessAttenuationDb: numClamp(cfg.loudnessAttenuationDb, -15, -30, 0),
+    crossfeedEnabled: !!cfg.crossfeedEnabled,
+    crossfeedPreset: ['chumoy', 'bauer', 'meier'].includes(cfg.crossfeedPreset) ? cfg.crossfeedPreset : 'chumoy',
+    crossfeedLevel: parseCrossfeedLevelNum(cfg.crossfeedLevel)
+  };
+}
+
+function hasActiveDspExtra(dspOverride = null) {
+  const e = buildDspExtraPayload(dspOverride);
+  return e.declip
+    || Math.abs(e.delayLMs) >= 1e-4
+    || Math.abs(e.delayRMs) >= 1e-4
+    || Math.abs(e.balanceDb) >= 1e-4
+    || e.invertL
+    || e.invertR
+    || (e.loudnessEnabled && e.loudnessAttenuationDb < -0.5)
+    || e.crossfeedEnabled;
+}
+
+function dspExtraPayloadJson(dspOverride = null) {
+  const e = buildDspExtraPayload(dspOverride);
+  if (!hasActiveDspExtra(dspOverride) && e.dsdHeadroomDb === -3) return '';
+  return JSON.stringify(e);
 }
 
 function peqPayloadJson() {
@@ -266,10 +316,10 @@ function computeReplayGainInfo(track = null, dspOverride = null) {
   };
 }
 
-// True when any native-DSP processing must run: upsampling engine on, PEQ active, convolution active, or non-zero ReplayGain.
+// True when any native-DSP processing must run: upsampling engine on, PEQ active, convolution active, extra acoustics active, or non-zero ReplayGain.
 function localDspActive(track = null) {
   const rg = computeReplayGainInfo(track);
-  return !!(state.dsp && state.dsp.enabled) || countActivePeqBands() > 0 || !!buildConvPayload() || (rg.active && rg.hasGainOffset);
+  return !!(state.dsp && state.dsp.enabled) || countActivePeqBands() > 0 || !!buildConvPayload() || hasActiveDspExtra() || (rg.active && rg.hasGainOffset);
 }
 
 // ----------------- Filter plugin registry UI -----------------
@@ -302,6 +352,7 @@ function dsdOrderLabel(order) {
   if (n === 50) return 'ASDM5EC';
   if (n === 70) return 'ASDM7EC';
   if (n === 75) return 'ASDM7EC-super 512+fs';
+  if (n === 78) return 'ASDM7EC-ul';
   if (n === 55) return 'ASDM5EC-super 512+fs';
   if (n === 7) return '7 階 (CLANS)';
   return '5 階 (CRFB)';
@@ -357,7 +408,9 @@ function buildDspOptions(track, dspOverride = null) {
   const gainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
   const dopMode = dspCfg.dsdTransport === 'dop';
   const isNativeDsfTrack = !!(track && track.filePath && /\.dsf$/i.test(track.filePath));
-  if (!engineOn && !peqPayload && !convPayload && gainDb === null && !(dopMode && isNativeDsfTrack)) return null;
+  const extraPayload = buildDspExtraPayload(dspCfg);
+  const extraActive = hasActiveDspExtra(dspCfg);
+  if (!engineOn && !peqPayload && !convPayload && !extraActive && gainDb === null && !(dopMode && isNativeDsfTrack)) return null;
   const srcRate = (track && track.sampleRate) || 44100;
   return {
     enabled: engineOn,
@@ -371,6 +424,7 @@ function buildDspOptions(track, dspOverride = null) {
     dither: dspCfg.dither || 'tpdf',
     peq: peqPayload,
     conv: convPayload,
+    dspExtra: extraPayload,
     gainDb
   };
 }
@@ -427,18 +481,30 @@ const state = {
       return {
         enabled: saved.enabled === true,
         rateMode: saved.rateMode || '4x',
-        dsdOrder: [5, 7, 50, 55, 70, 75].includes(parseInt(saved.dsdOrder, 10)) ? parseInt(saved.dsdOrder, 10) : 5,
+        dsdOrder: [5, 7, 50, 55, 70, 75, 78].includes(parseInt(saved.dsdOrder, 10)) ? parseInt(saved.dsdOrder, 10) : 5,
         dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
         dsd48k: saved.dsd48k === true,
         filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
         ultrasonicFilter: ['none', '20k', '30k', '40k', '50k'].includes(saved.ultrasonicFilter) ? saved.ultrasonicFilter : '30k',
-        dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
+        dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'shibata', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
+        dsdHeadroomDb: [-6, -3, -0.5].includes(Number(saved.dsdHeadroomDb)) ? Number(saved.dsdHeadroomDb) : -3,
+        declip: saved.declip === true,
+        delayLMs: Number.isFinite(Number(saved.delayLMs)) ? Math.max(0, Math.min(20, Number(saved.delayLMs))) : 0,
+        delayRMs: Number.isFinite(Number(saved.delayRMs)) ? Math.max(0, Math.min(20, Number(saved.delayRMs))) : 0,
+        balanceDb: Number.isFinite(Number(saved.balanceDb)) ? Math.max(-6, Math.min(6, Number(saved.balanceDb))) : 0,
+        invertL: saved.invertL === true,
+        invertR: saved.invertR === true,
+        loudnessEnabled: saved.loudnessEnabled === true,
+        loudnessAttenuationDb: Number.isFinite(Number(saved.loudnessAttenuationDb)) ? Math.max(-30, Math.min(0, Number(saved.loudnessAttenuationDb))) : -15,
+        crossfeedEnabled: saved.crossfeedEnabled === true,
+        crossfeedPreset: ['chumoy', 'bauer', 'meier'].includes(saved.crossfeedPreset) ? saved.crossfeedPreset : 'chumoy',
+        crossfeedLevel: parseCrossfeedLevelNum(saved.crossfeedLevel),
         peq: normalizePeqSettings(saved.peq),
         conv: normalizeConvSettings(saved.conv),
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', dsdHeadroomDb: -3, declip: false, delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -1821,15 +1887,26 @@ function buildPersistedQueuesPayload(maxTracks = MAX_PERSISTED_QUEUE_TRACKS) {
   };
 }
 
+let _lastPersistedQueuesSig = '';
+let _persistIdleHandle = null;
+
 function flushPersistPlaybackState() {
   if (persistPlaybackStateTimer) {
     clearTimeout(persistPlaybackStateTimer);
     persistPlaybackStateTimer = null;
   }
+  if (_persistIdleHandle !== null) {
+    if (typeof cancelIdleCallback === 'function') cancelIdleCallback(_persistIdleHandle);
+    else clearTimeout(_persistIdleHandle);
+    _persistIdleHandle = null;
+  }
   if (!hasCompletedStartupRestore) return;
   try {
     const payload = buildPersistedQueuesPayload(MAX_PERSISTED_QUEUE_TRACKS);
+    const sig = `${payload.activeZoneId}|${JSON.stringify(payload.zones)}`;
+    if (sig === _lastPersistedQueuesSig) return;
     localStorage.setItem(SAVED_QUEUES_STORAGE_KEY, JSON.stringify(payload));
+    _lastPersistedQueuesSig = sig;
   } catch (err) {
     try {
       const compact = buildPersistedQueuesPayload(100);
@@ -1844,12 +1921,24 @@ function flushPersistPlaybackState() {
   }
 }
 
-function schedulePersistPlaybackState(delayMs = 150) {
+function schedulePersistPlaybackState(delayMs = 1500) {
   if (!hasCompletedStartupRestore) return;
   if (persistPlaybackStateTimer) clearTimeout(persistPlaybackStateTimer);
+  if (_persistIdleHandle !== null) {
+    if (typeof cancelIdleCallback === 'function') cancelIdleCallback(_persistIdleHandle);
+    else clearTimeout(_persistIdleHandle);
+    _persistIdleHandle = null;
+  }
   persistPlaybackStateTimer = setTimeout(() => {
     persistPlaybackStateTimer = null;
-    flushPersistPlaybackState();
+    if (typeof requestIdleCallback === 'function') {
+      _persistIdleHandle = requestIdleCallback(() => {
+        _persistIdleHandle = null;
+        flushPersistPlaybackState();
+      }, { timeout: 2500 });
+    } else {
+      flushPersistPlaybackState();
+    }
   }, delayMs);
 }
 
@@ -4379,10 +4468,10 @@ function renderViewIfNeeded(viewId) {
       renderRooListeningAnalytics();
       renderRooRecentlyPlayedArtists(currentRecentArtistsPage);
     }
-    return;
+    return false;
   }
   // If not dirty and not kkbox or tidal, preserve already-built DOM and avoid reflow
-  if (!viewDirtyState[viewId] && viewId !== 'kkbox' && viewId !== 'tidal') return;
+  if (!viewDirtyState[viewId] && viewId !== 'kkbox' && viewId !== 'tidal') return false;
 
   switch (viewId) {
     case 'overview':
@@ -4435,6 +4524,7 @@ function renderViewIfNeeded(viewId) {
       break;
   }
   viewDirtyState[viewId] = false;
+  return true;
 }
 
 function renderAll(forceAll = false) {
@@ -5178,19 +5268,24 @@ function renderTopPlayedArtists() {
 // Flagship 1:1 Overview View Rendering Engine
 // =========================================================================
 
+let _overviewRenderToken = 0;
 function renderOverview() {
+  const token = ++_overviewRenderToken;
   renderRooOverviewHeader();
   renderRooRecentActivity('added');
   renderRooListenLater();
   renderRooDailyPick();
-  renderNewReleases('albums');
-  renderRooDailyMixes();
-  renderRooCuratedPlaylists();
-  renderRooListeningAnalytics();
-  renderRooRecentlyPlayedArtists();
-  renderRooRecommendedGenres();
-  renderRooRecommendedArtistsWithCues();
-  setupRooDiscoverBanner();
+  requestAnimationFrame(() => {
+    if (token !== _overviewRenderToken) return;
+    renderNewReleases('albums');
+    renderRooDailyMixes();
+    renderRooCuratedPlaylists();
+    renderRooListeningAnalytics();
+    renderRooRecentlyPlayedArtists();
+    renderRooRecommendedGenres();
+    renderRooRecommendedArtistsWithCues();
+    setupRooDiscoverBanner();
+  });
 }
 
 function renderRooOverviewHeader() {
@@ -6004,7 +6099,7 @@ function renderRooListenLater() {
     const card = document.createElement('div');
     card.className = 'roo-ll-card';
     card.innerHTML = `
-      <img class="roo-ll-cover" src="${escapeXml(coverSrc)}" alt="${escapeXml(title)}" loading="lazy">
+      <img class="roo-ll-cover" src="${escapeXml(coverSrc)}" alt="${escapeXml(title)}" loading="lazy" decoding="async">
       <div class="roo-ll-meta">
         <div class="roo-ll-title">${escapeXml(title)}</div>
         <div class="roo-ll-artist">${escapeXml(artist)}</div>
@@ -6128,7 +6223,7 @@ function renderRooRecentActivity(activeTab = 'added', page = 0) {
 
     item.innerHTML = `
       <div class="activity-card-cover-box">
-        <img src="${coverSrc}" alt="${escapeXml(alb.title)}" loading="lazy">
+        <img src="${coverSrc}" alt="${escapeXml(alb.title)}" loading="lazy" decoding="async">
         <div class="activity-badges-overlay">
           ${alb.isTidal ? '<span style="color:#00e5ff;font-size:10px;">◆</span>' : ''}
           <span style="color:#ffffff;font-size:10px;">♥</span>
@@ -6851,7 +6946,7 @@ function renderNewReleases(tab = 'albums', page = 0) {
         <div class="compact-release-title" title="${escapeXml(dispTitle)}">${escapeXml(dispTitle)}</div>
         <div class="compact-release-date">${escapeXml(subTag)}</div>
       </div>
-      <img src="${cSrc}" class="compact-release-cover" alt="Cover" loading="lazy">
+      <img src="${cSrc}" class="compact-release-cover" alt="Cover" loading="lazy" decoding="async">
     `;
     item.onclick = () => {
       if (isTrackMode) playTrackList([entry.track], 0);
@@ -7412,7 +7507,7 @@ function renderRooCuratedPlaylists() {
 
     card.innerHTML = `
       <div class="curated-art-box">
-        <img src="${cSrc}" class="curated-art-img" alt="${escapeXml(pl.name)}" loading="lazy">
+        <img src="${cSrc}" class="curated-art-img" alt="${escapeXml(pl.name)}" loading="lazy" decoding="async">
         <div class="curated-logo-badge">rooP</div>
         <div class="curated-title-stripe">${escapeXml(pl.name)}</div>
       </div>
@@ -7653,7 +7748,7 @@ function renderListeningAnalyticsDom({ total4WeeksSecs, weeks, topGenres, topArt
         const item = document.createElement('div');
         item.className = 'top-rank-item';
         item.innerHTML = `
-          <img src="${avatarSrc}" class="top-rank-avatar" alt="${escapeXml(a.name)}" loading="lazy">
+          <img src="${avatarSrc}" class="top-rank-avatar" alt="${escapeXml(a.name)}" loading="lazy" decoding="async">
           <div class="top-rank-content">
             <div class="top-rank-name" title="${escapeXml(a.name)}">${escapeXml(a.name)}</div>
             <div class="top-rank-progress-bar">
@@ -8135,7 +8230,7 @@ function renderRooRecentlyPlayedArtists(page = 0) {
     const card = document.createElement('div');
     card.className = 'circle-artist-card';
     card.innerHTML = `
-      <img src="${aSrc}" class="circle-artist-avatar" alt="${escapeXml(name)}" loading="lazy" style="object-fit: cover;">
+      <img src="${aSrc}" class="circle-artist-avatar" alt="${escapeXml(name)}" loading="lazy" decoding="async" style="object-fit: cover;">
       <div class="circle-artist-name" title="${escapeXml(name)}">${escapeXml(name)}</div>
     `;
     const imgEl = card.querySelector('img.circle-artist-avatar');
@@ -8412,7 +8507,7 @@ function renderRooRecommendedArtistsWithCues(page = 0) {
     const card = document.createElement('div');
     card.className = 'circle-artist-card';
     card.innerHTML = `
-      <img src="${aSrc}" class="circle-artist-avatar" alt="${escapeXml(rec.name)}" loading="lazy" style="object-fit: cover;">
+      <img src="${aSrc}" class="circle-artist-avatar" alt="${escapeXml(rec.name)}" loading="lazy" decoding="async" style="object-fit: cover;">
       <div class="circle-artist-name" title="${escapeXml(rec.name)}">${escapeXml(rec.name)}</div>
       <div class="circle-artist-cue" title="${escapeXml(rec.cue)}">${escapeXml(rec.cue)}</div>
     `;
@@ -8532,7 +8627,7 @@ function renderRooMusicianSpotlight() {
     const card = document.createElement('div');
     card.className = 'collaborator-card';
     card.innerHTML = `
-      <img src="${cSrc}" class="collaborator-img" alt="${escapeXml(alb.title)}" loading="lazy">
+      <img src="${cSrc}" class="collaborator-img" alt="${escapeXml(alb.title)}" loading="lazy" decoding="async">
       <div class="collaborator-name" title="${escapeXml(alb.title)}">${escapeXml(alb.title)}</div>
       <div class="collaborator-track" title="${escapeXml(subLabel)}">${escapeXml(subLabel || chosenArtist.name)}</div>
     `;
@@ -8789,6 +8884,146 @@ function renderDiscoverArtists() {
   }
 }
 
+let _virtualMainResizeObserver = null;
+function ensureVirtualMainResizeObserver() {
+  if (_virtualMainResizeObserver || typeof ResizeObserver === 'undefined') return;
+  const mainContent = document.getElementById('mainContent');
+  if (!mainContent) return;
+  let rafId = 0;
+  _virtualMainResizeObserver = new ResizeObserver(() => {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      const mc = document.getElementById('mainContent');
+      const vh = (mc && mc.clientHeight) || 800;
+      _albumsVirtualState.viewH = vh;
+      _artistsVirtualState.viewH = vh;
+      tracksVirtualState.viewH = vh;
+      _albumsVirtualState.metricsDirty = true;
+      _artistsVirtualState.metricsDirty = true;
+      tracksVirtualState.metricsDirty = true;
+      if (state.currentView === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(false);
+      else if (state.currentView === 'artists' && _artistsVirtualState.active) renderArtistsVirtualWindow(false);
+      else if (state.currentView === 'tracks' && currentDisplayTracks.length) renderTracksVirtualWindow(false);
+    });
+  });
+  _virtualMainResizeObserver.observe(mainContent);
+}
+
+function resetVirtualDomCache(vState) {
+  if (!vState) return;
+  if (vState.nodeMap) vState.nodeMap.clear();
+  vState.renderedStartIdx = -1;
+  vState.renderedEndIdx = -1;
+  vState.lastTopH = -1;
+  vState.lastBotH = -1;
+}
+
+function patchVirtualWindowDOM(container, vState, startIdx, endIdx, topPx, bottomPx, forceRebuild, createItemEl, createSpacerEl, setSpacerHeight) {
+  if (!container || !vState) return;
+  if (!vState.nodeMap) vState.nodeMap = new Map();
+  const topH = Math.max(0, Math.round(topPx));
+  const botH = Math.max(0, Math.round(bottomPx));
+  const prevStart = Number.isInteger(vState.renderedStartIdx) ? vState.renderedStartIdx : -1;
+  const prevEnd = Number.isInteger(vState.renderedEndIdx) ? vState.renderedEndIdx : -1;
+
+  if (!vState.topSpacer) vState.topSpacer = createSpacerEl(topH);
+  if (!vState.bottomSpacer) vState.bottomSpacer = createSpacerEl(botH);
+
+  const canPatchIncremental = !forceRebuild
+    && prevStart >= 0
+    && vState.nodeMap.size > 0
+    && container.children.length > 0
+    && endIdx > prevStart
+    && startIdx < prevEnd;
+
+  if (!canPatchIncremental) {
+    vState.nodeMap.clear();
+    const frag = document.createDocumentFragment();
+    if (topH > 0) {
+      if (vState.lastTopH !== topH) setSpacerHeight(vState.topSpacer, topH);
+      vState.lastTopH = topH;
+      frag.appendChild(vState.topSpacer);
+    } else {
+      vState.lastTopH = 0;
+    }
+    for (let i = startIdx; i < endIdx; i++) {
+      const el = createItemEl(i);
+      vState.nodeMap.set(i, el);
+      frag.appendChild(el);
+    }
+    if (botH > 0) {
+      if (vState.lastBotH !== botH) setSpacerHeight(vState.bottomSpacer, botH);
+      vState.lastBotH = botH;
+      frag.appendChild(vState.bottomSpacer);
+    } else {
+      vState.lastBotH = 0;
+    }
+    container.replaceChildren(frag);
+    vState.renderedStartIdx = startIdx;
+    vState.renderedEndIdx = endIdx;
+    return;
+  }
+
+  for (let i = prevStart; i < Math.min(prevEnd, startIdx); i++) {
+    const oldEl = vState.nodeMap.get(i);
+    if (oldEl) { oldEl.remove(); vState.nodeMap.delete(i); }
+  }
+  for (let i = Math.max(prevStart, endIdx); i < prevEnd; i++) {
+    const oldEl = vState.nodeMap.get(i);
+    if (oldEl) { oldEl.remove(); vState.nodeMap.delete(i); }
+  }
+
+  if (topH > 0) {
+    if (vState.lastTopH !== topH) {
+      setSpacerHeight(vState.topSpacer, topH);
+      vState.lastTopH = topH;
+    }
+    if (vState.topSpacer.parentNode !== container) container.prepend(vState.topSpacer);
+  } else {
+    if (vState.topSpacer.parentNode === container) vState.topSpacer.remove();
+    vState.lastTopH = 0;
+  }
+
+  if (startIdx < prevStart) {
+    const anchor = vState.nodeMap.get(prevStart) || (vState.bottomSpacer.parentNode === container ? vState.bottomSpacer : null);
+    const leadFrag = document.createDocumentFragment();
+    const leadEnd = Math.min(endIdx, prevStart);
+    for (let i = startIdx; i < leadEnd; i++) {
+      const el = createItemEl(i);
+      vState.nodeMap.set(i, el);
+      leadFrag.appendChild(el);
+    }
+    container.insertBefore(leadFrag, anchor);
+  }
+
+  if (endIdx > prevEnd) {
+    const anchor = vState.bottomSpacer.parentNode === container ? vState.bottomSpacer : null;
+    const tailFrag = document.createDocumentFragment();
+    const tailStart = Math.max(startIdx, prevEnd);
+    for (let i = tailStart; i < endIdx; i++) {
+      const el = createItemEl(i);
+      vState.nodeMap.set(i, el);
+      tailFrag.appendChild(el);
+    }
+    container.insertBefore(tailFrag, anchor);
+  }
+
+  if (botH > 0) {
+    if (vState.lastBotH !== botH) {
+      setSpacerHeight(vState.bottomSpacer, botH);
+      vState.lastBotH = botH;
+    }
+    if (vState.bottomSpacer.parentNode !== container) container.appendChild(vState.bottomSpacer);
+  } else {
+    if (vState.bottomSpacer.parentNode === container) vState.bottomSpacer.remove();
+    vState.lastBotH = 0;
+  }
+
+  vState.renderedStartIdx = startIdx;
+  vState.renderedEndIdx = endIdx;
+}
+
 // Render Albums
 const ALBUMS_VIRTUAL_THRESHOLD = 80;
 const ALBUMS_OVERSCAN_ROWS = 3;
@@ -8803,7 +9038,17 @@ const _albumsVirtualState = {
   endIdx: -1,
   startRow: -1,
   endRow: -1,
+  renderedStartIdx: -1,
+  renderedEndIdx: -1,
   gridTopOffset: 0,
+  viewH: 800,
+  metricsDirty: true,
+  heightMeasured: false,
+  nodeMap: new Map(),
+  topSpacer: null,
+  bottomSpacer: null,
+  lastTopH: -1,
+  lastBotH: -1,
   rafPending: false,
 };
 let _albumsDelegationAttached = false;
@@ -8901,8 +9146,21 @@ function renderAlbumsVirtualWindow(force = false) {
   const mainContent = document.getElementById('mainContent');
   const isVisible = mainContent && mainContent.clientHeight > 0 && allAlbumsGrid.offsetParent !== null;
 
-  measureAlbumGridMetrics();
-  const cols = _albumsVirtualState.cols;
+  if (force || _albumsVirtualState.metricsDirty || !_albumsVirtualState.cols) {
+    measureAlbumGridMetrics();
+    if (isVisible) {
+      const mainRect = mainContent.getBoundingClientRect();
+      const gridRect = allAlbumsGrid.getBoundingClientRect();
+      const topInScroll = (gridRect.top - mainRect.top) + mainContent.scrollTop;
+      if (Number.isFinite(topInScroll) && topInScroll >= 0) {
+        _albumsVirtualState.gridTopOffset = topInScroll;
+      }
+      _albumsVirtualState.viewH = mainContent.clientHeight || 800;
+      _albumsVirtualState.metricsDirty = false;
+    }
+  }
+
+  const cols = _albumsVirtualState.cols || 1;
   const rowGap = _albumsVirtualState.rowGap;
   const rowPitch = _albumsVirtualState.rowPitch;
   const totalRows = Math.ceil(total / cols);
@@ -8910,14 +9168,8 @@ function renderAlbumsVirtualWindow(force = false) {
   let firstVisibleRow = 0;
   let lastVisibleRow = Math.min(totalRows, 6);
   if (isVisible) {
-    const mainRect = mainContent.getBoundingClientRect();
-    const gridRect = allAlbumsGrid.getBoundingClientRect();
-    const topInScroll = (gridRect.top - mainRect.top) + mainContent.scrollTop;
-    if (Number.isFinite(topInScroll) && topInScroll >= 0) {
-      _albumsVirtualState.gridTopOffset = topInScroll;
-    }
     const relTop = Math.max(0, mainContent.scrollTop - _albumsVirtualState.gridTopOffset);
-    const viewH = mainContent.clientHeight || 800;
+    const viewH = _albumsVirtualState.viewH || mainContent.clientHeight || 800;
     firstVisibleRow = Math.floor(relTop / rowPitch);
     lastVisibleRow = Math.ceil((relTop + viewH) / rowPitch);
   }
@@ -8943,32 +9195,36 @@ function renderAlbumsVirtualWindow(force = false) {
   _albumsVirtualState.startIdx = startIdx;
   _albumsVirtualState.endIdx = endIdx;
 
-  const frag = document.createDocumentFragment();
-  if (startRow > 0) {
-    frag.appendChild(createGridSpacerEl(startRow * rowPitch - rowGap));
-  }
-  const cardOpts = { delegated: true };
-  for (let i = startIdx; i < endIdx; i++) {
-    frag.appendChild(createAlbumCard(items[i], cardOpts));
-  }
+  const topH = startRow > 0 ? (startRow * rowPitch - rowGap) : 0;
   const bottomRows = totalRows - endRow;
-  let bottomSpacer = null;
-  if (bottomRows > 0) {
-    bottomSpacer = createGridSpacerEl(bottomRows * rowPitch - rowGap);
-    frag.appendChild(bottomSpacer);
-  }
+  const botH = bottomRows > 0 ? (bottomRows * rowPitch - rowGap) : 0;
+  const cardOpts = { delegated: true };
 
-  allAlbumsGrid.replaceChildren(frag);
+  patchVirtualWindowDOM(
+    allAlbumsGrid,
+    _albumsVirtualState,
+    startIdx,
+    endIdx,
+    topH,
+    botH,
+    force,
+    (idx) => createAlbumCard(items[idx], cardOpts),
+    createGridSpacerEl,
+    (el, h) => { el.style.height = `${h}px`; }
+  );
 
-  if (isVisible) {
-    const firstCard = allAlbumsGrid.querySelector('.album-card');
+  if (isVisible && !_albumsVirtualState.heightMeasured) {
+    const firstCard = _albumsVirtualState.nodeMap.get(startIdx);
     if (firstCard) {
+      _albumsVirtualState.heightMeasured = true;
       const measuredH = firstCard.getBoundingClientRect().height;
       if (Number.isFinite(measuredH) && measuredH > 40 && Math.abs(measuredH - _albumsVirtualState.cardHeight) > 2) {
         _albumsVirtualState.cardHeight = measuredH;
         _albumsVirtualState.rowPitch = measuredH + rowGap;
-        if (bottomSpacer && bottomRows > 0) {
-          bottomSpacer.style.height = `${Math.max(0, Math.round(bottomRows * _albumsVirtualState.rowPitch - rowGap))}px`;
+        if (_albumsVirtualState.bottomSpacer && bottomRows > 0) {
+          const newBotH = Math.max(0, Math.round(bottomRows * _albumsVirtualState.rowPitch - rowGap));
+          _albumsVirtualState.bottomSpacer.style.height = `${newBotH}px`;
+          _albumsVirtualState.lastBotH = newBotH;
         }
       }
     }
@@ -8997,10 +9253,7 @@ function setupAlbumsScrollListener() {
     scheduleAlbumsVirtualRender();
   }, { passive: true });
 
-  window.addEventListener('resize', () => {
-    if (state.currentView !== 'albums' || !_albumsVirtualState.active) return;
-    scheduleAlbumsVirtualRender();
-  }, { passive: true });
+  ensureVirtualMainResizeObserver();
 }
 
 function renderAlbumsGridList(filtered, seq) {
@@ -9038,6 +9291,7 @@ function renderAlbumsGridList(filtered, seq) {
   if (filtered.length === 0) {
     _albumsVirtualState.active = false;
     _albumsVirtualState.items = [];
+    resetVirtualDomCache(_albumsVirtualState);
     if (state.albums.length === 0) {
       allAlbumsGrid.innerHTML = `
         <div style="grid-column: 1/-1; padding: 60px 20px; text-align: center; color: var(--text-muted);">
@@ -9058,6 +9312,7 @@ function renderAlbumsGridList(filtered, seq) {
   if (filtered.length <= ALBUMS_VIRTUAL_THRESHOLD) {
     _albumsVirtualState.active = false;
     _albumsVirtualState.items = [];
+    resetVirtualDomCache(_albumsVirtualState);
     const frag = document.createDocumentFragment();
     const cardOpts = { delegated: true };
     for (let i = 0; i < filtered.length; i++) {
@@ -9074,6 +9329,9 @@ function renderAlbumsGridList(filtered, seq) {
   _albumsVirtualState.startRow = -1;
   _albumsVirtualState.endRow = -1;
   _albumsVirtualState.cardHeight = 0;
+  _albumsVirtualState.heightMeasured = false;
+  _albumsVirtualState.metricsDirty = true;
+  resetVirtualDomCache(_albumsVirtualState);
   setupAlbumsScrollListener();
   renderAlbumsVirtualWindow(true);
 }
@@ -9452,7 +9710,17 @@ const _artistsVirtualState = {
   endIdx: -1,
   startRow: -1,
   endRow: -1,
+  renderedStartIdx: -1,
+  renderedEndIdx: -1,
   gridTopOffset: 0,
+  viewH: 800,
+  metricsDirty: true,
+  heightMeasured: false,
+  nodeMap: new Map(),
+  topSpacer: null,
+  bottomSpacer: null,
+  lastTopH: -1,
+  lastBotH: -1,
   rafPending: false,
 };
 let _artistsDelegationAttached = false;
@@ -9537,8 +9805,21 @@ function renderArtistsVirtualWindow(force = false) {
   const mainContent = document.getElementById('mainContent');
   const isVisible = mainContent && mainContent.clientHeight > 0 && artistsGrid.offsetParent !== null;
 
-  measureArtistGridMetrics();
-  const cols = _artistsVirtualState.cols;
+  if (force || _artistsVirtualState.metricsDirty || !_artistsVirtualState.cols) {
+    measureArtistGridMetrics();
+    if (isVisible) {
+      const mainRect = mainContent.getBoundingClientRect();
+      const gridRect = artistsGrid.getBoundingClientRect();
+      const topInScroll = (gridRect.top - mainRect.top) + mainContent.scrollTop;
+      if (Number.isFinite(topInScroll) && topInScroll >= 0) {
+        _artistsVirtualState.gridTopOffset = topInScroll;
+      }
+      _artistsVirtualState.viewH = mainContent.clientHeight || 800;
+      _artistsVirtualState.metricsDirty = false;
+    }
+  }
+
+  const cols = _artistsVirtualState.cols || 1;
   const rowGap = _artistsVirtualState.rowGap;
   const rowPitch = _artistsVirtualState.rowPitch;
   const totalRows = Math.ceil(total / cols);
@@ -9546,14 +9827,8 @@ function renderArtistsVirtualWindow(force = false) {
   let firstVisibleRow = 0;
   let lastVisibleRow = Math.min(totalRows, 7);
   if (isVisible) {
-    const mainRect = mainContent.getBoundingClientRect();
-    const gridRect = artistsGrid.getBoundingClientRect();
-    const topInScroll = (gridRect.top - mainRect.top) + mainContent.scrollTop;
-    if (Number.isFinite(topInScroll) && topInScroll >= 0) {
-      _artistsVirtualState.gridTopOffset = topInScroll;
-    }
     const relTop = Math.max(0, mainContent.scrollTop - _artistsVirtualState.gridTopOffset);
-    const viewH = mainContent.clientHeight || 800;
+    const viewH = _artistsVirtualState.viewH || mainContent.clientHeight || 800;
     firstVisibleRow = Math.floor(relTop / rowPitch);
     lastVisibleRow = Math.ceil((relTop + viewH) / rowPitch);
   }
@@ -9579,32 +9854,36 @@ function renderArtistsVirtualWindow(force = false) {
   _artistsVirtualState.startIdx = startIdx;
   _artistsVirtualState.endIdx = endIdx;
 
-  const frag = document.createDocumentFragment();
-  if (startRow > 0) {
-    frag.appendChild(createGridSpacerEl(startRow * rowPitch - rowGap));
-  }
-  const cardOpts = { delegated: true };
-  for (let i = startIdx; i < endIdx; i++) {
-    frag.appendChild(createArtistCard(items[i], cardOpts));
-  }
+  const topH = startRow > 0 ? (startRow * rowPitch - rowGap) : 0;
   const bottomRows = totalRows - endRow;
-  let bottomSpacer = null;
-  if (bottomRows > 0) {
-    bottomSpacer = createGridSpacerEl(bottomRows * rowPitch - rowGap);
-    frag.appendChild(bottomSpacer);
-  }
+  const botH = bottomRows > 0 ? (bottomRows * rowPitch - rowGap) : 0;
+  const cardOpts = { delegated: true };
 
-  artistsGrid.replaceChildren(frag);
+  patchVirtualWindowDOM(
+    artistsGrid,
+    _artistsVirtualState,
+    startIdx,
+    endIdx,
+    topH,
+    botH,
+    force,
+    (idx) => createArtistCard(items[idx], cardOpts),
+    createGridSpacerEl,
+    (el, h) => { el.style.height = `${h}px`; }
+  );
 
-  if (isVisible) {
-    const firstCard = artistsGrid.querySelector('.artist-card');
+  if (isVisible && !_artistsVirtualState.heightMeasured) {
+    const firstCard = _artistsVirtualState.nodeMap.get(startIdx);
     if (firstCard) {
+      _artistsVirtualState.heightMeasured = true;
       const measuredH = firstCard.getBoundingClientRect().height;
       if (Number.isFinite(measuredH) && measuredH > 40 && Math.abs(measuredH - _artistsVirtualState.cardHeight) > 2) {
         _artistsVirtualState.cardHeight = measuredH;
         _artistsVirtualState.rowPitch = measuredH + rowGap;
-        if (bottomSpacer && bottomRows > 0) {
-          bottomSpacer.style.height = `${Math.max(0, Math.round(bottomRows * _artistsVirtualState.rowPitch - rowGap))}px`;
+        if (_artistsVirtualState.bottomSpacer && bottomRows > 0) {
+          const newBotH = Math.max(0, Math.round(bottomRows * _artistsVirtualState.rowPitch - rowGap));
+          _artistsVirtualState.bottomSpacer.style.height = `${newBotH}px`;
+          _artistsVirtualState.lastBotH = newBotH;
         }
       }
     }
@@ -9657,10 +9936,7 @@ function setupArtistsScrollListener() {
     }
   });
 
-  window.addEventListener('resize', () => {
-    if (state.currentView !== 'artists' || !_artistsVirtualState.active) return;
-    scheduleArtistsVirtualRender();
-  }, { passive: true });
+  ensureVirtualMainResizeObserver();
 }
 
 // Render Artists Tab
@@ -9672,6 +9948,7 @@ function renderArtists() {
   if (state.artists.length === 0) {
     _artistsVirtualState.active = false;
     _artistsVirtualState.items = [];
+    resetVirtualDomCache(_artistsVirtualState);
     artistsGrid.innerHTML = `
       <div style="grid-column: 1/-1; padding: 60px 20px; text-align: center; color: var(--text-muted);">
         <div style="font-size: 16px; font-weight: 600; color: var(--text-main); margin-bottom: 8px;">音樂庫尚無藝術家</div>
@@ -9687,6 +9964,7 @@ function renderArtists() {
   if (state.artists.length <= ARTISTS_VIRTUAL_THRESHOLD) {
     _artistsVirtualState.active = false;
     _artistsVirtualState.items = [];
+    resetVirtualDomCache(_artistsVirtualState);
     const frag = document.createDocumentFragment();
     const cardOpts = { delegated: true };
     for (let i = 0; i < state.artists.length; i++) {
@@ -9704,6 +9982,9 @@ function renderArtists() {
   _artistsVirtualState.startRow = -1;
   _artistsVirtualState.endRow = -1;
   _artistsVirtualState.cardHeight = 0;
+  _artistsVirtualState.heightMeasured = false;
+  _artistsVirtualState.metricsDirty = true;
+  resetVirtualDomCache(_artistsVirtualState);
   setupArtistsScrollListener();
   renderArtistsVirtualWindow(true);
 }
@@ -10727,7 +11008,7 @@ function handleTrackExternalLinkClick(extLink) {
 }
 
 // Render Tracks Tab (Virtual Windowing + Single Event Delegation for 30k+ Tracks)
-const TRACKS_ROW_HEIGHT = 56;
+const TRACKS_ROW_HEIGHT = 38;
 const TRACKS_OVERSCAN_ROWS = 14;
 let currentDisplayTracks = [];
 let tracksScrollListenerAttached = false;
@@ -10735,8 +11016,17 @@ let tracksBodyDelegationAttached = false;
 let tracksVirtualState = {
   startIdx: -1,
   endIdx: -1,
+  renderedStartIdx: -1,
+  renderedEndIdx: -1,
   rafPending: false,
-  tbodyTopOffset: 0
+  tbodyTopOffset: 0,
+  viewH: 800,
+  metricsDirty: true,
+  nodeMap: new Map(),
+  topSpacer: null,
+  bottomSpacer: null,
+  lastTopH: -1,
+  lastBotH: -1,
 };
 
 function createTrackVirtualRow(track, idx) {
@@ -10754,18 +11044,16 @@ function createTrackVirtualRow(track, idx) {
 
   tr.innerHTML = `
     <td>${idx + 1}</td>
-    <td style="text-align: center;"><button type="button" class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}">${getHeartSvg(isFav, 14)}</button></td>
+    <td class="track-fav-cell" style="text-align: center;"><button type="button" class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}">${getHeartSvg(isFav, 14)}</button></td>
     <td class="track-title-cell">
-      <div class="track-title-text">
+      <div class="track-title-text track-title-inline">
         <span class="track-name-span" data-i18n-skip="1" title="${escapeXml(track.title)}">${escapeXml(track.title)}</span>
+        <span class="track-credit-sep" aria-hidden="true">·</span>
+        <button type="button" class="track-credit-inline-btn track-artist-link" title="前往藝術家頁面">${artistLabel}</button>
       </div>
-      <div class="track-credits-subline">
-        <span class="track-credit-group">
-          <button type="button" class="track-credit-inline-btn track-artist-link" title="前往藝術家頁面">${artistLabel}</button>
-          <span class="track-credit-sep" aria-hidden="true"> • </span>
-          <button type="button" class="track-credit-inline-btn track-album-link" title="前往專輯頁面">${albumLabel}</button>
-        </span>
-      </div>
+    </td>
+    <td class="track-album-cell">
+      <button type="button" class="track-credit-inline-btn track-album-link" title="前往專輯頁面">${albumLabel}</button>
     </td>
     <td class="track-yt-cell">${onlineLinksHtml}</td>
     <td><span class="format-chip">${escapeXml(trackChipText)}</span></td>
@@ -10785,7 +11073,7 @@ function createTracksSpacerRow(heightPx) {
   tr.className = 'tracks-virtual-spacer';
   tr.setAttribute('aria-hidden', 'true');
   const td = document.createElement('td');
-  td.colSpan = 7;
+  td.colSpan = 8;
   td.style.height = `${heightPx}px`;
   tr.appendChild(td);
   return tr;
@@ -10797,17 +11085,22 @@ function renderTracksVirtualWindow(force = false) {
   const mainContent = document.getElementById('mainContent');
   const isVisible = mainContent && mainContent.clientHeight > 0 && allTracksTbody.offsetParent !== null;
 
-  let firstVisible = 0;
-  let lastVisible = Math.min(total, 40);
-  if (isVisible) {
+  if (isVisible && (force || tracksVirtualState.metricsDirty)) {
     const mainRect = mainContent.getBoundingClientRect();
     const tbodyRect = allTracksTbody.getBoundingClientRect();
     const tbodyTopInScroll = (tbodyRect.top - mainRect.top) + mainContent.scrollTop;
     if (Number.isFinite(tbodyTopInScroll) && tbodyTopInScroll >= 0) {
       tracksVirtualState.tbodyTopOffset = tbodyTopInScroll;
     }
+    tracksVirtualState.viewH = mainContent.clientHeight || 800;
+    tracksVirtualState.metricsDirty = false;
+  }
+
+  let firstVisible = 0;
+  let lastVisible = Math.min(total, 40);
+  if (isVisible) {
     const relTop = Math.max(0, mainContent.scrollTop - tracksVirtualState.tbodyTopOffset);
-    const viewH = mainContent.clientHeight || 800;
+    const viewH = tracksVirtualState.viewH || mainContent.clientHeight || 800;
     firstVisible = Math.floor(relTop / TRACKS_ROW_HEIGHT);
     lastVisible = Math.ceil((relTop + viewH) / TRACKS_ROW_HEIGHT);
   }
@@ -10829,17 +11122,21 @@ function renderTracksVirtualWindow(force = false) {
   tracksVirtualState.startIdx = startIdx;
   tracksVirtualState.endIdx = endIdx;
 
-  const frag = document.createDocumentFragment();
   const topHeight = startIdx * TRACKS_ROW_HEIGHT;
   const bottomHeight = (total - endIdx) * TRACKS_ROW_HEIGHT;
 
-  if (topHeight > 0) frag.appendChild(createTracksSpacerRow(topHeight));
-  for (let i = startIdx; i < endIdx; i++) {
-    frag.appendChild(createTrackVirtualRow(currentDisplayTracks[i], i));
-  }
-  if (bottomHeight > 0) frag.appendChild(createTracksSpacerRow(bottomHeight));
-
-  allTracksTbody.replaceChildren(frag);
+  patchVirtualWindowDOM(
+    allTracksTbody,
+    tracksVirtualState,
+    startIdx,
+    endIdx,
+    topHeight,
+    bottomHeight,
+    force,
+    (idx) => createTrackVirtualRow(currentDisplayTracks[idx], idx),
+    createTracksSpacerRow,
+    (tr, h) => { if (tr.firstChild) tr.firstChild.style.height = `${h}px`; }
+  );
 }
 
 function scheduleTracksVirtualRender() {
@@ -10922,10 +11219,7 @@ function setupTracksScrollListener() {
     scheduleTracksVirtualRender();
   }, { passive: true });
 
-  window.addEventListener('resize', () => {
-    if (state.currentView !== 'tracks' || !currentDisplayTracks.length) return;
-    scheduleTracksVirtualRender();
-  }, { passive: true });
+  ensureVirtualMainResizeObserver();
 }
 
 function getDisplaySortedTracksSync() {
@@ -10984,19 +11278,21 @@ function renderTracksGridPayload(displayTracks) {
   allTracksTbody.innerHTML = '';
   tracksVirtualState.startIdx = -1;
   tracksVirtualState.endIdx = -1;
+  tracksVirtualState.metricsDirty = true;
+  resetVirtualDomCache(tracksVirtualState);
 
   if (displayTracks.length === 0) {
     currentDisplayTracks = [];
     allTracksTbody.innerHTML = `
       <tr>
-        <td colspan="7" style="text-align: center; padding: 60px 20px; color: var(--text-muted);">
+        <td colspan="8" style="text-align: center; padding: 60px 20px; color: var(--text-muted);">
           <div style="font-size: 16px; font-weight: 600; color: var(--text-main); margin-bottom: 8px;">音樂庫尚無曲目</div>
           <div style="font-size: 13px; margin-bottom: 20px;">點擊下方按鈕前往本機資料夾管理，選擇音樂資料夾進行掃描匯入。</div>
           <button class="btn btn-primary" onclick="navigateTo('storage')" style="cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">匯入音樂資料夾</button>
         </td>
       </tr>
     `;
-    setupResizableTable('allTracksTable', 'all_tracks_v3');
+    setupResizableTable('allTracksTable', 'all_tracks_v4');
     return;
   }
 
@@ -11004,7 +11300,7 @@ function renderTracksGridPayload(displayTracks) {
   setupTracksTableDelegation();
   setupTracksScrollListener();
   renderTracksVirtualWindow(true);
-  setupResizableTable('allTracksTable', 'all_tracks_v3');
+  setupResizableTable('allTracksTable', 'all_tracks_v4');
 }
 
 function renderTracks() {
@@ -11140,7 +11436,7 @@ function formatTrackDetailChipText(t) {
 }
 
 function setupResizableTables() {
-  setupResizableTable('allTracksTable', 'all_tracks_v3');
+  setupResizableTable('allTracksTable', 'all_tracks_v4');
   setupResizableTable('favTracksTable', 'fav_tracks_v2');
   setupResizableTable('historyTracksTable', 'history_tracks_v3');
   setupResizableTable('detailTracklistTable', 'album_detail_tracks_v3');
@@ -11702,7 +11998,7 @@ function renderRgdLibArtists() {
     card.innerHTML = `
       <div class="rgd-artist-circle">
         ${immediateSrc
-          ? `<img class="rgd-artist-img" src="${escapeXml(immediateSrc)}" alt="${escapeXml(art.name)}" loading="lazy">`
+          ? `<img class="rgd-artist-img" src="${escapeXml(immediateSrc)}" alt="${escapeXml(art.name)}" loading="lazy" decoding="async">`
           : `<span class="rgd-artist-initial">${escapeXml(initial)}</span>`}
       </div>
       <div class="rgd-artist-name" title="${escapeXml(art.name)}">${escapeXml(art.name)}</div>
@@ -11782,7 +12078,7 @@ function renderRgdNewReleases() {
           ${item.source === 'tidal' ? tidalBadgeSvg : discBadgeSvg}
         </div>
       </div>
-      <img class="rgd-new-cover" src="${escapeXml(coverSrc)}" alt="${escapeXml(item.title)}" loading="lazy">
+      <img class="rgd-new-cover" src="${escapeXml(coverSrc)}" alt="${escapeXml(item.title)}" loading="lazy" decoding="async">
     `;
 
     const img = card.querySelector('.rgd-new-cover');
@@ -13220,7 +13516,7 @@ function createLabelTidalCard(alb) {
 
   card.innerHTML = `
     <div class="album-art-wrap">
-      <img src="${coverSrc}" class="album-art-img" alt="${escapeXml(alb.title)}" loading="lazy">
+      <img src="${coverSrc}" class="album-art-img" alt="${escapeXml(alb.title)}" loading="lazy" decoding="async">
       ${qualityBadgeHtml}
       <button class="card-play-btn" title="播放整張 TIDAL 專輯">▶</button>
     </div>
@@ -16410,7 +16706,7 @@ function buildRoonVersionRow(ver) {
 
   row.innerHTML = `
     <div class="roon-version-main">
-      <img class="roon-version-cover" src="${coverSrc}" alt="${escapeXml(ver.title)}" loading="lazy">
+      <img class="roon-version-cover" src="${coverSrc}" alt="${escapeXml(ver.title)}" loading="lazy" decoding="async">
       <div class="roon-version-info">
         <div class="roon-version-title">${escapeXml(ver.title)}</div>
         <div class="roon-version-artist">${escapeXml(ver.artist)}</div>
@@ -17574,14 +17870,30 @@ async function playDsdTrack(track, startSec = 0) {
     const rgInfo = computeReplayGainInfo(track);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
 
-    // WASAPI / ASIO 獨佔輸出：若啟用 DSD64 DoP 且裝置支援 176.4kHz 獨佔格式，以 DoP v1.1 (176.4kHz/24-bit) 直出
+    // WASAPI / ASIO 獨佔輸出：ASIO 支援 Native DSD 時優先直出原始 1-bit DSF 串流；否則檢查 DSD64 DoP
     const isAsio = isAsioZone(state.activeAudioZone);
     const useEx = exclusiveShouldUse() && exclusiveZoneOk();
     const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
     const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    const peqJson = peqPayloadJson();
+    const convJson = convPayloadJson();
+    const dspExtraJson = dspExtraPayloadJson();
+    const extraActive = hasActiveDspExtra();
+    const nativeDsdRate = (Number(track.sampleRate) >= 2822400) ? Number(track.sampleRate) : 2822400;
+    if (useEx && isAsio && !wantDop && !peqJson && !convJson && !extraActive && rgGainDb === null && startSec === 0 && exclusiveSupportedDsdRates().includes(nativeDsdRate)) {
+      const nativeUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, 0, '', '', null, false, false, true, '');
+      if (nativeUrl && await exclusiveStartStream(track, 0, nativeUrl, nativeDsdRate, { dsdNative: true, pcmBits: 1 })) {
+        state.isPlaying = true;
+        updatePlayPauseBtnUI();
+        updateSignalPathUI(track);
+        const dsdMult = Math.max(64, Math.round(nativeDsdRate / 44100));
+        showToast(`🎚️ ${outLabel}: Native DSD${dsdMult} (${(nativeDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
+        return;
+      }
+    }
     if (wantDop && useEx && exclusiveSupportedRates().includes(176400)) {
-      const dopUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqPayloadJson(), convPayloadJson(), rgGainDb, true);
-      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400)) {
+      const dopUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqJson, convJson, rgGainDb, true, false, false, dspExtraJson);
+      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400, { pcmBits: 24 })) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
@@ -17590,7 +17902,7 @@ async function playDsdTrack(track, startSec = 0) {
       }
     }
 
-    const streamUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqPayloadJson(), convPayloadJson(), rgGainDb, false);
+    const streamUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqJson, convJson, rgGainDb, false, false, false, dspExtraJson);
     if (!streamUrl) {
       playerArtist.textContent = '無法建立 DSD 串流服務';
       return;
@@ -17599,7 +17911,7 @@ async function playDsdTrack(track, startSec = 0) {
     // WASAPI / ASIO 獨佔輸出：DSF 轉 PCM 固定輸出 88.2kHz/24-bit，裝置需支援 88.2k 獨佔格式
     if (useEx) {
       const exRate = exclusiveChooseRate(88200, 88200);
-      if (exRate === 88200 && await exclusiveStartStream(track, startSec, streamUrl, exRate)) {
+      if (exRate === 88200 && await exclusiveStartStream(track, startSec, streamUrl, exRate, { pcmBits: 24 })) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
@@ -17656,6 +17968,8 @@ function calculateTargetSampleRate(sourceRate = 44100, rateMode = '4x') {
   if (rateMode === 'dsd512') return 22579200;
   if (rateMode === '192k') return 192000;
   if (rateMode === '384k') return 384000;
+  if (rateMode === '705k') return 705600;
+  if (rateMode === '768k') return 768000;
   if (rateMode === '96k') return 96000;
 
   if (rateMode === '2x') {
@@ -17721,12 +18035,35 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const rgInfo = computeReplayGainInfo(track);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
 
-    // WASAPI / ASIO 獨佔輸出：若啟用 DSD64 DoP 且裝置支援 176.4kHz，優先以 DoP v1.1 (176.4kHz/24-bit) 直出
+    // WASAPI / ASIO 獨佔輸出：ASIO 支援 Native DSD 時優先以 1-bit DSF 漸進串流直出；其次 DoP；否則 24/32-bit PCM
     const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
     const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    const peqJson = peqPayloadJson();
+    const convJson = convPayloadJson();
+    const dspExtraJson = dspExtraPayloadJson();
+    if (requestedDsd && useExclusive && isAsio && !wantDop) {
+      const dsdRates = exclusiveSupportedDsdRates();
+      const dsdMult = { dsd64: 64, dsd128: 128, dsd256: 256, dsd512: 512 }[String(state.dsp.rateMode || '').toLowerCase()] || 64;
+      const dsdBase = (state.dsp && state.dsp.dsd48k && (srcRate % 48000 === 0)) ? 48000 : 44100;
+      const targetDsdRate = dsdBase * dsdMult;
+      if (dsdRates.includes(targetDsdRate)) {
+        const dsdUrl = await window.electronAPI.getSoxStreamUrl(
+          track.filePath, startSec, 0, state.dsp.rateMode, dsdOrder, filterPhase,
+          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          null, false, true, dspExtraJson
+        );
+        if (dsdUrl && await exclusiveStartStream(track, startSec, dsdUrl, targetDsdRate, { dsdNative: true, pcmBits: 1 })) {
+          state.isPlaying = true;
+          updatePlayPauseBtnUI();
+          updateSignalPathUI(track);
+          showToast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ Native ${String(state.dsp.rateMode).toUpperCase()} (${(targetDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
+          return;
+        }
+      }
+    }
     if (requestedDsd && wantDop && useExclusive && exclusiveSupportedRates().includes(176400)) {
-      const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, true);
-      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400)) {
+      const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, rgGainDb, true, false, null, false, false, dspExtraJson);
+      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400, { pcmBits: 24 })) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
@@ -17735,24 +18072,22 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       }
     }
 
-    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k));
-    if (!streamUrl) {
-      playerArtist.textContent = '無法建立 SoX 升頻串流服務';
-      return;
-    }
-
-    // WASAPI / ASIO 獨佔輸出：引擎串流改由 helper 以裝置支援的取樣率直出，
-    // 升頻 / PEQ / 卷積全部保留；WASAPI 失敗時自動退回共享模式，ASIO 失敗則停止並通知。
+    // WASAPI / ASIO 獨佔輸出：優先在請求串流前即選擇 32-bit/24-bit 與目標取樣率，避免 705.6k/768k 觸發不必要的一整首重算
     if (useExclusive) {
-      const srcRate = track.sampleRate || 44100;
+      const outBits = exclusiveSupportedBits();
       const exRate = exclusiveChooseRate(srcRate, targetRate);
       if (exRate) {
-        const exUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, exRate, '', dsdOrder, filterPhase, peqPayloadJson(), convPayloadJson(), ultrasonicFilter, dither, rgGainDb, false);
-        if (exUrl && await exclusiveStartStream(track, startSec, exUrl, exRate)) {
+        const progressive = exRate >= 352800 || outBits === 32;
+        const exUrl = await window.electronAPI.getSoxStreamUrl(
+          track.filePath, startSec, exRate, '', dsdOrder, filterPhase,
+          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          outBits, false, progressive, dspExtraJson
+        );
+        if (exUrl && await exclusiveStartStream(track, startSec, exUrl, exRate, { pcmBits: outBits })) {
           state.isPlaying = true;
           updatePlayPauseBtnUI();
           updateSignalPathUI(track);
-          showToast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ ${formatKhz(exRate)} 24-bit 直出`);
+          showToast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ ${formatKhz(exRate)} ${outBits}-bit 直出`);
           return;
         }
         exclusiveFallbackShared('獨佔輸出啟動失敗');
@@ -17760,6 +18095,12 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
         exclusiveFallbackShared(`裝置最高取樣率低於來源 ${formatKhz(srcRate)}`);
       }
       if (isAsio) return;
+    }
+
+    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k), null, false, false, dspExtraJson);
+    if (!streamUrl) {
+      playerArtist.textContent = '無法建立 SoX 升頻串流服務';
+      return;
     }
 
     nativeAudio.src = streamUrl;
@@ -17942,6 +18283,13 @@ function updateSignalPathUI(track = null) {
     if (dspActiveDitherHint) dspActiveDitherHint.textContent = ditherPill.textContent;
   }
 
+  const curDsdHr = String([-6, -3, -0.5].includes(Number(state.dsp.dsdHeadroomDb)) ? Number(state.dsp.dsdHeadroomDb) : -3);
+  document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-dsd-headroom') === curDsdHr);
+  });
+  const declipBtn = document.getElementById('toggleDspDeclip');
+  if (declipBtn) declipBtn.classList.toggle('active', !!state.dsp.declip);
+
   // PEQ editor state (modal open / live sync)
   syncPeqModalUI();
 
@@ -18016,7 +18364,10 @@ function updateSignalPathUI(track = null) {
       if (signalPathDot) signalPathDot.className = 'signal-dot dsd-gold';
     } else {
       const modeUpper = state.dsp.rateMode.toUpperCase();
-      if (signalPathBadge) signalPathBadge.textContent = `DSP (${modeUpper}) | 24/${targetKhz} ⚡`;
+      const outBitLabel = (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveSupportedBits === 'function')
+        ? exclusiveSupportedBits()
+        : 24;
+      if (signalPathBadge) signalPathBadge.textContent = `DSP (${modeUpper}) | ${outBitLabel}/${targetKhz} ⚡`;
       if (statusPill) statusPill.textContent = 'DSP ENHANCED (NATIVE FIR UPSAMPLER)';
       if (sourceTitle) sourceTitle.textContent = `${trkFmt} ${track.bitDepth || track.bitsPerSample || 16}-bit / ${srcKhz} (${track.title || ''})`;
       if (sourceDesc) sourceDesc.textContent = customSourceDesc;
@@ -18024,10 +18375,10 @@ function updateSignalPathUI(track = null) {
       if (signalSoxArrow) signalSoxArrow.style.display = 'block';
       if (signalSoxStage) signalSoxStage.style.display = 'flex';
       if (signalSoxTitle) signalSoxTitle.textContent = `升頻引擎：rooPlayer Native DSP (${modeUpper})`;
-      if (signalSoxDesc) signalSoxDesc.textContent = `超取樣升頻規格：${srcKhz} ➔ 24-bit / ${targetKhz} (${phaseDesc})`;
+      if (signalSoxDesc) signalSoxDesc.textContent = `超取樣升頻規格：${srcKhz} ➔ ${outBitLabel}-bit / ${targetKhz} (${phaseDesc})`;
 
       if (engineTitle) engineTitle.textContent = 'rooPlayer Core Audio Engine';
-      if (engineDesc) engineDesc.textContent = `64-bit 浮點即時超取樣升頻核心 (${phaseDesc}) ➔ 輸出至 24-bit ${targetKhz}`;
+      if (engineDesc) engineDesc.textContent = `64-bit 浮點即時超取樣升頻核心 (${phaseDesc}) ➔ 輸出至 ${outBitLabel}-bit ${targetKhz}`;
       if (signalPathDot) signalPathDot.className = 'signal-dot purple';
     }
   } else if (isNativeDsd) {
@@ -18362,7 +18713,8 @@ function updateSignalPathUI(track = null) {
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName}${ultrasonic})`;
             } else {
               const tgtRate = calculateTargetSampleRate(srcRate, curRateMode);
-              timelineDspDesc.textContent = `64-bit 浮點即時超取樣升頻 ➔ ${formatKhz(tgtRate)} 24bit (${phaseName})`;
+              const outBitsLabel = (exclusiveActive && !exclusiveDsdNative) ? exclusiveBits : 24;
+              timelineDspDesc.textContent = `64-bit 浮點即時超取樣升頻 ➔ ${formatKhz(tgtRate)} ${outBitsLabel}bit (${phaseName})`;
             }
           } else if (isNativeDsd && !isDlna) {
             timelineDspDesc.textContent = '64-bit 浮點降採樣 (Decimation Filter) ➔ 24-bit 88.2kHz';
@@ -18398,7 +18750,8 @@ function updateSignalPathUI(track = null) {
           ? `AirPlay (RAOP) 44.1kHz ALAC 無損串流 (${state.activeDlnaDevice.ip})`
           : `UPnP AVTransport 區網串流 (${state.activeDlnaDevice.ip})`;
       } else if (isLocalExclusive) {
-        timelineOutputDesc.textContent = 'WASAPI Exclusive 獨佔模式 24-bit';
+        const bitsLabel = (typeof exclusiveSupportedBits === 'function') ? exclusiveSupportedBits() : 24;
+        timelineOutputDesc.textContent = `WASAPI Exclusive 獨佔模式 ${bitsLabel}-bit`;
       } else if (state.lineOut) {
         timelineOutputDesc.textContent = 'Line Out 100% 輸出鎖定';
       } else {
@@ -19379,6 +19732,100 @@ function initMuseControls() {
     });
   }
 
+  const toggleMusePeqLinearPhase = document.getElementById('toggleMusePeqLinearPhase');
+  if (toggleMusePeqLinearPhase) {
+    toggleMusePeqLinearPhase.addEventListener('change', () => {
+      if (!state.dsp.peq) state.dsp.peq = normalizePeqSettings(null);
+      state.dsp.peq.linearPhase = toggleMusePeqLinearPhase.checked;
+      peqScheduleReapply();
+    });
+  }
+
+  const museCrossfeedPresetSelector = document.getElementById('museCrossfeedPresetSelector');
+  if (museCrossfeedPresetSelector) {
+    museCrossfeedPresetSelector.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-pill[data-cf]');
+      if (!btn) return;
+      state.dsp.crossfeedPreset = btn.getAttribute('data-cf') || 'chumoy';
+      museCrossfeedPresetSelector.querySelectorAll('.dsp-pill[data-cf]').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      peqScheduleReapply();
+    });
+  }
+
+  const museCrossfeedLevelSlider = document.getElementById('museCrossfeedLevelSlider');
+  if (museCrossfeedLevelSlider) {
+    museCrossfeedLevelSlider.addEventListener('input', () => {
+      state.dsp.crossfeedLevel = parseCrossfeedLevelNum(museCrossfeedLevelSlider.value);
+    });
+    museCrossfeedLevelSlider.addEventListener('change', () => {
+      state.dsp.crossfeedLevel = parseCrossfeedLevelNum(museCrossfeedLevelSlider.value);
+      peqScheduleReapply();
+    });
+  }
+
+  const museDelayLInput = document.getElementById('museDelayLInput');
+  const museDelayRInput = document.getElementById('museDelayRInput');
+  [
+    [museDelayLInput, 'delayLMs'],
+    [museDelayRInput, 'delayRMs'],
+  ].forEach(([el, key]) => {
+    if (!el) return;
+    el.addEventListener('change', () => {
+      const val = Math.max(0, Math.min(20, Number(el.value) || 0));
+      el.value = String(val);
+      state.dsp[key] = val;
+      peqScheduleReapply();
+    });
+  });
+
+  const museBalanceSlider = document.getElementById('museBalanceSlider');
+  const museBalanceVal = document.getElementById('museBalanceVal');
+  if (museBalanceSlider) {
+    museBalanceSlider.addEventListener('input', () => {
+      const v = Math.max(-6, Math.min(6, Number(museBalanceSlider.value) || 0));
+      state.dsp.balanceDb = v;
+      if (museBalanceVal) museBalanceVal.textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
+    });
+    museBalanceSlider.addEventListener('change', () => {
+      peqScheduleReapply();
+    });
+  }
+
+  const toggleMuseInvertL = document.getElementById('toggleMuseInvertL');
+  const toggleMuseInvertR = document.getElementById('toggleMuseInvertR');
+  [
+    [toggleMuseInvertL, 'invertL'],
+    [toggleMuseInvertR, 'invertR'],
+  ].forEach(([el, key]) => {
+    if (!el) return;
+    el.addEventListener('change', () => {
+      state.dsp[key] = el.checked;
+      peqScheduleReapply();
+    });
+  });
+
+  const toggleMuseLoudness = document.getElementById('toggleMuseLoudness');
+  if (toggleMuseLoudness) {
+    toggleMuseLoudness.addEventListener('change', () => {
+      state.dsp.loudnessEnabled = toggleMuseLoudness.checked;
+      peqScheduleReapply();
+    });
+  }
+
+  const museLoudnessSlider = document.getElementById('museLoudnessSlider');
+  const museLoudnessVal = document.getElementById('museLoudnessVal');
+  if (museLoudnessSlider) {
+    museLoudnessSlider.addEventListener('input', () => {
+      const v = Math.max(-30, Math.min(0, Number(museLoudnessSlider.value) || -15));
+      state.dsp.loudnessAttenuationDb = v;
+      if (museLoudnessVal) museLoudnessVal.textContent = `${v.toFixed(0)} dB`;
+    });
+    museLoudnessSlider.addEventListener('change', () => {
+      peqScheduleReapply();
+    });
+  }
+
   // Canvas and Band editor event listeners
   setupMuseCanvasEvents();
   setupMuseBandEditorEvents();
@@ -19411,7 +19858,8 @@ function updateLocalDsdNotice() {
   if (!notice) return;
   const isLocal = !(state.activeAudioZone !== 'local' && state.activeDlnaDevice);
   const canLocalDop = !!(state.dsp && state.dsp.dsdTransport === 'dop' && typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk() && typeof exclusiveSupportedRates === 'function' && exclusiveSupportedRates().includes(176400));
-  const show = isLocal && !!(state.dsp && isDsdRateMode(state.dsp.rateMode)) && !canLocalDop;
+  const canAsioNativeDsd = !!(isAsioZone(state.activeAudioZone) && state.dsp && state.dsp.dsdTransport !== 'dop' && typeof exclusiveSupportedDsdRates === 'function' && exclusiveSupportedDsdRates().length > 0);
+  const show = isLocal && !!(state.dsp && isDsdRateMode(state.dsp.rateMode)) && !canLocalDop && !canAsioNativeDsd;
   notice.style.display = show ? '' : 'none';
 }
 
@@ -19559,6 +20007,40 @@ function renderDspView() {
     const statusEl = document.getElementById('museCrossfeedStatus');
     if (statusEl) statusEl.textContent = toggleMuseCrossfeed.checked ? '啟用' : '停用';
   }
+  const curCfPreset = ['chumoy', 'bauer', 'meier'].includes(state.dsp.crossfeedPreset) ? state.dsp.crossfeedPreset : 'chumoy';
+  document.querySelectorAll('#museCrossfeedPresetSelector .dsp-pill[data-cf]').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-cf') === curCfPreset);
+  });
+  const museCrossfeedLevelSlider = document.getElementById('museCrossfeedLevelSlider');
+  if (museCrossfeedLevelSlider) {
+    museCrossfeedLevelSlider.value = String(parseCrossfeedLevelNum(state.dsp.crossfeedLevel));
+  }
+
+  const toggleMusePeqLinearPhase = document.getElementById('toggleMusePeqLinearPhase');
+  if (toggleMusePeqLinearPhase) {
+    toggleMusePeqLinearPhase.checked = !!(state.dsp && state.dsp.peq && state.dsp.peq.linearPhase);
+  }
+
+  const museDelayLInput = document.getElementById('museDelayLInput');
+  if (museDelayLInput) museDelayLInput.value = String(Number(state.dsp.delayLMs) || 0);
+  const museDelayRInput = document.getElementById('museDelayRInput');
+  if (museDelayRInput) museDelayRInput.value = String(Number(state.dsp.delayRMs) || 0);
+  const balVal = Number(state.dsp.balanceDb) || 0;
+  const museBalanceSlider = document.getElementById('museBalanceSlider');
+  if (museBalanceSlider) museBalanceSlider.value = String(balVal);
+  const museBalanceVal = document.getElementById('museBalanceVal');
+  if (museBalanceVal) museBalanceVal.textContent = `${balVal >= 0 ? '+' : ''}${balVal.toFixed(1)} dB`;
+  const toggleMuseInvertL = document.getElementById('toggleMuseInvertL');
+  if (toggleMuseInvertL) toggleMuseInvertL.checked = !!state.dsp.invertL;
+  const toggleMuseInvertR = document.getElementById('toggleMuseInvertR');
+  if (toggleMuseInvertR) toggleMuseInvertR.checked = !!state.dsp.invertR;
+  const toggleMuseLoudness = document.getElementById('toggleMuseLoudness');
+  if (toggleMuseLoudness) toggleMuseLoudness.checked = !!state.dsp.loudnessEnabled;
+  const loudDb = Number.isFinite(Number(state.dsp.loudnessAttenuationDb)) ? Number(state.dsp.loudnessAttenuationDb) : -15;
+  const museLoudnessSlider = document.getElementById('museLoudnessSlider');
+  if (museLoudnessSlider) museLoudnessSlider.value = String(loudDb);
+  const museLoudnessVal = document.getElementById('museLoudnessVal');
+  if (museLoudnessVal) museLoudnessVal.textContent = `${loudDb.toFixed(0)} dB`;
 
   const toggleMusePeq = document.getElementById('toggleMusePeq');
   if (toggleMusePeq) {
@@ -21256,6 +21738,29 @@ function initDspControls() {
     });
   }
 
+  // DSD 餘裕 (-3 / -6 / -0.5 dB) 與削波修復
+  const dspDsdHeadroomSelector = document.getElementById('dspDsdHeadroomSelector');
+  if (dspDsdHeadroomSelector) {
+    dspDsdHeadroomSelector.addEventListener('click', (e) => {
+      const declipBtn = e.target.closest('#toggleDspDeclip');
+      if (declipBtn) {
+        state.dsp.declip = !state.dsp.declip;
+        declipBtn.classList.toggle('active', !!state.dsp.declip);
+        localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+        triggerLiveDspUpdate();
+        return;
+      }
+      const btn = e.target.closest('.dsp-pill[data-dsd-headroom]');
+      if (!btn) return;
+      const val = Number(btn.getAttribute('data-dsd-headroom'));
+      state.dsp.dsdHeadroomDb = [-6, -3, -0.5].includes(val) ? val : -3;
+      dspDsdHeadroomSelector.querySelectorAll('.dsp-pill[data-dsd-headroom]').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      triggerLiveDspUpdate();
+    });
+  }
+
   // 超音波噪聲防護濾波器選擇 (none, 20k, 30k, 40k, 50k)
   const dspUltrasonicSelector = document.getElementById('dspUltrasonicSelector');
   const dspActiveUltrasonicHint = document.getElementById('dspActiveUltrasonicHint');
@@ -21894,8 +22399,12 @@ function updateNowPlayingPlaybackProgress() {
   if (totalTimeEl) totalTimeEl.textContent = formatDuration(totalSec);
 
   if (fillEl && totalSec > 0) {
-    const percent = Math.min(100, Math.max(0, (currentSec / totalSec) * 100));
-    fillEl.style.width = `${percent}%`;
+    const clamped = Math.min(100, Math.max(0, (currentSec / totalSec) * 100));
+    const rounded = Math.round(clamped * 20) / 20;
+    if (fillEl._lastPctKey !== rounded) {
+      fillEl._lastPctKey = rounded;
+      fillEl.style.width = `${rounded}%`;
+    }
   }
 
   // Update Synced Lyrics Highlighting & Smooth Auto-scroll
@@ -22969,7 +23478,7 @@ function playPrevTrack() {
     } else {
       virtualCurrentSec = 0;
       currentTimeLabel.textContent = formatDuration(0);
-      scrubberFill.style.width = '0%';
+      setScrubberFillPercent(0);
     }
     return;
   }
@@ -22999,7 +23508,7 @@ function playPrevTrack() {
         } else {
           virtualCurrentSec = 0;
           currentTimeLabel.textContent = formatDuration(0);
-          scrubberFill.style.width = '0%';
+          setScrubberFillPercent(0);
         }
       }
     }
@@ -23023,7 +23532,7 @@ function stopPlaybackAtEnd() {
     window.electronAPI.stopDlna(state.activeDlnaDevice.id).catch(() => {});
     clearDlnaPrepareUi();
   }
-  scrubberFill.style.width = '100%';
+  setScrubberFillPercent(100);
   currentTimeLabel.textContent = totalTimeLabel.textContent;
 }
 
@@ -23095,23 +23604,20 @@ nativeAudio.addEventListener('timeupdate', () => {
       if (isCurrentDsd) {
         const current = currentDsdOffset + nativeAudio.currentTime;
         const total = track.duration || 300;
-        const percent = Math.min(100, (current / total) * 100);
-        scrubberFill.style.width = `${percent}%`;
+        setScrubberFillPercent((current / total) * 100);
         currentTimeLabel.textContent = formatDuration(current);
         totalTimeLabel.textContent = formatDuration(total);
       } else if (isCurrentSox) {
         const current = currentSoxOffset + nativeAudio.currentTime;
         const total = track.duration || 300;
-        const percent = Math.min(100, (current / total) * 100);
-        scrubberFill.style.width = `${percent}%`;
+        setScrubberFillPercent((current / total) * 100);
         currentTimeLabel.textContent = formatDuration(current);
         totalTimeLabel.textContent = formatDuration(total);
       } else {
         const current = nativeAudio.currentTime;
         const total = (track.duration && track.duration > 0) ? track.duration : (nativeAudio.duration || 0);
         if (total > 0 && total !== Infinity && !isNaN(total)) {
-          const percent = Math.min(100, (current / total) * 100);
-          scrubberFill.style.width = `${percent}%`;
+          setScrubberFillPercent((current / total) * 100);
           currentTimeLabel.textContent = formatDuration(current);
           totalTimeLabel.textContent = formatDuration(total);
           if (current >= total) {
@@ -23119,8 +23625,7 @@ nativeAudio.addEventListener('timeupdate', () => {
             return;
           }
         } else if (nativeAudio.duration && nativeAudio.duration !== Infinity && !isNaN(nativeAudio.duration)) {
-          const percent = (current / nativeAudio.duration) * 100;
-          scrubberFill.style.width = `${percent}%`;
+          setScrubberFillPercent((current / nativeAudio.duration) * 100);
           currentTimeLabel.textContent = formatDuration(current);
           totalTimeLabel.textContent = formatDuration(nativeAudio.duration);
         } else {
@@ -23160,8 +23665,7 @@ function startVirtualProgress(duration) {
       onTrackEnded();
       return;
     }
-    const percent = (virtualCurrentSec / virtualTotalSec) * 100;
-    scrubberFill.style.width = `${percent}%`;
+    setScrubberFillPercent((virtualCurrentSec / virtualTotalSec) * 100);
     currentTimeLabel.textContent = formatDuration(virtualCurrentSec);
   }, 1000);
 }
@@ -23198,7 +23702,7 @@ scrubberBar.addEventListener('click', (e) => {
     }
     dlnaSetAuthoritativePos(targetSec);
     currentTimeLabel.textContent = formatDuration(targetSec);
-    scrubberFill.style.width = `${ratio * 100}%`;
+    setScrubberFillPercent(ratio * 100);
     return;
   }
 
@@ -23212,11 +23716,11 @@ scrubberBar.addEventListener('click', (e) => {
   } else if (track.isDemo || !track.filePath) {
     virtualCurrentSec = Math.floor(ratio * virtualTotalSec);
     currentTimeLabel.textContent = formatDuration(virtualCurrentSec);
-    scrubberFill.style.width = `${ratio * 100}%`;
+    setScrubberFillPercent(ratio * 100);
   } else if (exclusiveActive) {
     const total = track.duration || 300;
     exclusiveSeekTo(Math.max(0, Math.min(total, ratio * total)));
-    scrubberFill.style.width = `${ratio * 100}%`;
+    setScrubberFillPercent(ratio * 100);
     currentTimeLabel.textContent = formatDuration(Math.max(0, Math.min(total, ratio * total)));
   } else if (isCurrentDsd) {
     const targetSec = Math.floor(ratio * (track.duration || 300));
@@ -23714,11 +24218,16 @@ let exclusiveCap = null;           // 裝置獨佔能力探測結果（主行程
 let exclusiveCapChecked = false;
 let exclusiveActive = false;       // helper 目前驅動輸出裝置
 let exclusiveRate = 0;             // helper 目前使用的取樣率
+let exclusiveDsdNative = false;    // 目前是否正在以 ASIO Native DSD (1-bit) 輸出
+let exclusiveBits = 24;            // 目前獨佔輸出位元深度 (24 或 32)
 let exclusiveStreamStartSec = 0;   // 目前串流的起點（絕對秒）
 let exclusivePosSec = 0;           // helper 位置事件換算出的絕對播放位置（秒）
 let exclusiveEndedFired = false;
 let exclusiveFallbackAt = 0;       // 最近一次退回共享的時間戳（避免每首都重試、每首都跳訊息）
 let exclusiveEventTap = null;      // 自我測試攔截點：回傳 true 表示事件已由測試接管
+let exclusiveGaplessQueuedFor = -1; // 已預掛 True Gapless 的曲目索引
+let exclusiveGaplessNextIdx = -1;   // 預掛下一首佇列索引
+let exclusiveGaplessNextTrack = null; // 預掛下一首曲目物件
 
 // helper 的 pos 事件最快 250ms 一次（tools/rp-wasapi-exclusive.cs）。播放位置若只跟著事件走，
 // 就會出現 0.25 秒的階梯：進度條跳格、NOW PLAYING 頻譜連續幾次取到同一窗再突然跳一格（卡頓）。
@@ -23779,7 +24288,25 @@ function isDsdFilePath(filePath) {
 
 function exclusiveSupportedRates() {
   if (!exclusiveCap || !exclusiveCap.ok || !Array.isArray(exclusiveCap.supported)) return [];
-  return exclusiveCap.supported.map(s => Number(s.rate) || 0).filter(r => r > 0).sort((a, b) => b - a);
+  const rates = exclusiveCap.supported
+    .filter(s => s && s.sub !== 'asio-dsd')
+    .map(s => Number(s.rate) || 0)
+    .filter(r => r > 0);
+  return Array.from(new Set(rates)).sort((a, b) => b - a);
+}
+
+function exclusiveSupportedDsdRates() {
+  if (!exclusiveCap || !exclusiveCap.ok || !Array.isArray(exclusiveCap.supported)) return [];
+  const rates = exclusiveCap.supported
+    .filter(s => s && s.sub === 'asio-dsd')
+    .map(s => Number(s.rate) || 0)
+    .filter(r => r > 0);
+  return Array.from(new Set(rates)).sort((a, b) => b - a);
+}
+
+function exclusiveSupportedBits() {
+  if (exclusiveCap && exclusiveCap.ok && Number(exclusiveCap.mixBits) >= 32) return 32;
+  return 24;
 }
 
 async function exclusiveEnsureCapability(force = false) {
@@ -23824,18 +24351,25 @@ function exclusiveReleaseSharedDevice() {
   try { if (audioCtx && audioCtx.state === 'running') audioCtx.suspend(); } catch (err) {}
 }
 
-async function exclusiveStartStream(track, startSec, streamUrl, rate) {
+async function exclusiveStartStream(track, startSec, streamUrl, rate, extra = {}) {
   if (!exclusiveApiOk() || !streamUrl || !rate) return false;
   exclusiveReleaseSharedDevice();
+  exclusiveGaplessQueuedFor = -1;
+  exclusiveGaplessNextIdx = -1;
+  exclusiveGaplessNextTrack = null;
   const targetDevId = isAsioZone(state.activeAudioZone)
     ? state.activeAudioZone
     : ((exclusiveCap && !isAsioZone(exclusiveCap.deviceId) && exclusiveCap.deviceId) || '');
+  const dsdNative = !!extra.dsdNative;
+  const pcmBits = Number(extra.pcmBits) || (dsdNative ? 1 : 24);
   let res = null;
   try {
     res = await window.electronAPI.exclusiveStart({
       url: streamUrl,
       rate,
-      deviceId: targetDevId
+      deviceId: targetDevId,
+      dsdNative,
+      pcmBits
     });
   } catch (err) {
     res = { ok: false, msg: String((err && err.message) || err) };
@@ -23843,10 +24377,14 @@ async function exclusiveStartStream(track, startSec, streamUrl, rate) {
   if (!res || !res.ok) {
     exclusiveActive = false;
     exclusiveRate = 0;
+    exclusiveDsdNative = false;
+    exclusiveBits = 24;
     return false;
   }
   exclusiveActive = true;
   exclusiveRate = rate;
+  exclusiveDsdNative = dsdNative;
+  exclusiveBits = pcmBits;
   exclusiveStreamStartSec = startSec;
   exclusiveSetAuthoritativePos(startSec);
   exclusiveEndedFired = false;
@@ -23858,9 +24396,14 @@ function exclusiveStopStream() {
   const wasActive = exclusiveActive;
   exclusiveActive = false;
   exclusiveRate = 0;
+  exclusiveDsdNative = false;
+  exclusiveBits = 24;
   exclusiveStreamStartSec = 0;
   exclusivePosPendingSec = 0;
   exclusivePosShownSec = 0;
+  exclusiveGaplessQueuedFor = -1;
+  exclusiveGaplessNextIdx = -1;
+  exclusiveGaplessNextTrack = null;
   if (wasActive && exclusiveApiOk()) {
     try { window.electronAPI.exclusiveStop(); } catch (err) {}
   }
@@ -23897,8 +24440,188 @@ function exclusiveSeekTo(targetSec) {
   const rel = Math.max(0, targetSec - exclusiveStreamStartSec);
   exclusiveSetAuthoritativePos(targetSec);
   exclusiveEndedFired = false;
+  exclusiveGaplessQueuedFor = -1;
+  exclusiveGaplessNextIdx = -1;
+  exclusiveGaplessNextTrack = null;
   try { window.electronAPI.exclusiveSeek(rel); } catch (err) {}
   return true;
+}
+
+function computeNextQueueIndexForGapless() {
+  if (!Array.isArray(state.queue) || !state.queue.length || state.repeatMode === 'one') return -1;
+  if (state.isShuffle) {
+    if (Array.isArray(state.shuffleOrder) && state.shuffleOrder.length === state.queue.length) {
+      if (state.shufflePointer >= 0 && state.shufflePointer < state.shuffleOrder.length - 1) {
+        return state.shuffleOrder[state.shufflePointer + 1];
+      }
+    }
+    return -1;
+  }
+  if (state.currentTrackIndex < state.queue.length - 1) {
+    return state.currentTrackIndex + 1;
+  }
+  if (state.repeatMode === 'all' && state.queue.length > 0) {
+    return 0;
+  }
+  return -1;
+}
+
+async function maybeQueueExclusiveGapless(currentSec, totalSec) {
+  if (!exclusiveActive || !exclusiveRate) return;
+  if (!window.electronAPI || !window.electronAPI.exclusiveQueueNext) return;
+  if (exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
+  if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= 10.0)) return;
+  exclusiveGaplessQueuedFor = state.currentTrackIndex;
+
+  const nextIdx = computeNextQueueIndexForGapless();
+  if (nextIdx < 0 || nextIdx >= state.queue.length) return;
+  const nextTrack = state.queue[nextIdx];
+  if (!nextTrack || !nextTrack.filePath || nextTrack.isDemo || nextTrack.isKkbox) return;
+
+  try {
+    const isAsio = isAsioZone(state.activeAudioZone);
+    const engineOn = !!(state.dsp && state.dsp.enabled);
+    const isDsdFile = isDsdFilePath(nextTrack.filePath);
+    const srcRate = Number(nextTrack.sampleRate) || 44100;
+    const rgInfo = computeReplayGainInfo(nextTrack);
+    const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
+    const peqJson = peqPayloadJson();
+    const convJson = convPayloadJson();
+    const dspExtraJson = dspExtraPayloadJson();
+    const extraActive = hasActiveDspExtra();
+    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    const dsdOrder = (state.dsp && state.dsp.dsdOrder) || 5;
+    const filterPhase = (state.dsp && state.dsp.filterPhase) || 'precise-linear';
+    const ultrasonicFilter = (state.dsp && state.dsp.ultrasonicFilter) || '30k';
+    const dither = (state.dsp && state.dsp.dither) || 'tpdf';
+    const dsd48k = !!(state.dsp && state.dsp.dsd48k);
+    let nextUrl = null;
+
+    if (exclusiveDsdNative) {
+      if (!isAsio || wantDop) return;
+      if (isDsdFile && !engineOn) {
+        const nextNativeRate = (srcRate >= 2822400) ? srcRate : 2822400;
+        if (nextNativeRate !== exclusiveRate || peqJson || convJson || extraActive || rgGainDb !== null) return;
+        nextUrl = await window.electronAPI.getDsdStreamUrl(nextTrack.filePath, 0, '', '', null, false, true, true, '');
+      } else if (engineOn && isDsdRateMode(state.dsp.rateMode)) {
+        const dsdMult = { dsd64: 64, dsd128: 128, dsd256: 256, dsd512: 512 }[String(state.dsp.rateMode || '').toLowerCase()] || 64;
+        const dsdBase = (dsd48k && (srcRate % 48000 === 0)) ? 48000 : 44100;
+        if (dsdBase * dsdMult !== exclusiveRate) return;
+        nextUrl = await window.electronAPI.getSoxStreamUrl(
+          nextTrack.filePath, 0, 0, state.dsp.rateMode, dsdOrder, filterPhase,
+          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, dsd48k, null, true, true, dspExtraJson
+        );
+      }
+    } else if (isDsdFile && !engineOn) {
+      if (wantDop && exclusiveRate === 176400 && exclusiveBits === 24) {
+        nextUrl = await window.electronAPI.getDsdStreamUrl(nextTrack.filePath, 0, peqJson, convJson, rgGainDb, true, true, false, dspExtraJson);
+      } else if (!wantDop && exclusiveRate === 88200 && exclusiveBits === 24) {
+        nextUrl = await window.electronAPI.getDsdStreamUrl(nextTrack.filePath, 0, peqJson, convJson, rgGainDb, false, true, false, dspExtraJson);
+      }
+    } else {
+      const requestedDsd = engineOn && isDsdRateMode(state.dsp.rateMode);
+      const rawTarget = engineOn ? calculateTargetSampleRate(srcRate, state.dsp.rateMode) : srcRate;
+      if (requestedDsd && wantDop) {
+        if (exclusiveRate !== 176400 || exclusiveBits !== 24) return;
+        nextUrl = await window.electronAPI.getSoxStreamUrl(
+          nextTrack.filePath, 0, 176400, 'dsd64', dsdOrder, filterPhase,
+          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, true, false, 24, true, true, dspExtraJson
+        );
+      } else {
+        const effTarget = requestedDsd ? calculateTargetSampleRate(srcRate, '4x') : rawTarget;
+        const exRate = exclusiveChooseRate(srcRate, effTarget);
+        if (exRate !== exclusiveRate) return;
+        const outBits = exclusiveSupportedBits();
+        if (outBits !== exclusiveBits) return;
+        nextUrl = await window.electronAPI.getSoxStreamUrl(
+          nextTrack.filePath, 0, exRate, '', dsdOrder, filterPhase,
+          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, dsd48k,
+          outBits, true, (exRate >= 352800 || outBits === 32), dspExtraJson
+        );
+      }
+    }
+
+    if (!nextUrl) return;
+    const qRes = await window.electronAPI.exclusiveQueueNext({
+      url: nextUrl,
+      rate: exclusiveRate,
+      dsdNative: exclusiveDsdNative,
+      pcmBits: exclusiveBits
+    });
+    if (qRes && qRes.ok) {
+      exclusiveGaplessNextIdx = nextIdx;
+      exclusiveGaplessNextTrack = nextTrack;
+    }
+  } catch (err) {
+    console.warn('Gapless pre-queue skipped:', err);
+  }
+}
+
+function applyExclusiveGaplessAdvanceUI() {
+  const nextIdx = exclusiveGaplessNextIdx;
+  const nextTrack = exclusiveGaplessNextTrack || (nextIdx >= 0 ? state.queue[nextIdx] : null);
+  exclusiveGaplessQueuedFor = -1;
+  exclusiveGaplessNextIdx = -1;
+  exclusiveGaplessNextTrack = null;
+  if (nextIdx < 0 || !nextTrack) return;
+
+  state.currentTrackIndex = nextIdx;
+  if (state.isShuffle && state.shufflePointer < state.shuffleOrder.length - 1) {
+    state.shufflePointer++;
+  }
+  exclusiveStreamStartSec = 0;
+  exclusiveEndedFired = false;
+  exclusiveSetAuthoritativePos(0);
+  schedulePersistPlaybackState();
+
+  const foundAlbum = findAlbumForTrack(nextTrack);
+  if (foundAlbum) recordRecentlyPlayed(foundAlbum);
+  beginTrackListeningSession(nextTrack, foundAlbum);
+  recordTrackPlaybackHistory(nextTrack, foundAlbum);
+
+  playerTitle.textContent = nextTrack.title;
+  playerArtist.textContent = `${nextTrack.artist} — ${nextTrack.title}`;
+  const defaultPlayerCover = createSvgCover(nextTrack.album, nextTrack.artist, '#27272a', '#09090b');
+  const resolvedPlayerCover = formatCoverSrc(nextTrack.cover || (foundAlbum ? foundAlbum.cover : null));
+  playerCoverImg.src = resolvedPlayerCover || defaultPlayerCover;
+  if (typeof updateAlbumAccentFromCover === 'function') {
+    updateAlbumAccentFromCover(resolvedPlayerCover || '');
+  }
+  playerCoverImg.onerror = () => {
+    playerCoverImg.onerror = null;
+    playerCoverImg.src = defaultPlayerCover;
+  };
+  playerArtist.onclick = () => openArtistDetail(nextTrack.artist);
+
+  const playerHeartBtn = document.getElementById('btnPlayerHeart');
+  if (playerHeartBtn) {
+    const isFav = isTrackFavorite(nextTrack);
+    playerHeartBtn.classList.toggle('active', isFav);
+    playerHeartBtn.innerHTML = getHeartSvg(isFav, 16);
+    playerHeartBtn.title = isFav ? '從最愛歌曲移除' : '加入最愛歌曲';
+  }
+  updatePlayerReplayGainBadge(nextTrack);
+  updateSignalPathUI(nextTrack);
+  updateQueueActiveItem();
+  if (typeof updateNowPlayingModalContent === 'function') {
+    const npModal = document.getElementById('nowPlayingModal');
+    if (npModal && npModal.style.display !== 'none') {
+      updateNowPlayingModalContent();
+    }
+  }
+  currentTimeLabel.textContent = formatDuration(0);
+  totalTimeLabel.textContent = formatDuration(nextTrack.duration || 0);
+  setScrubberFillPercent(0);
+}
+
+let _lastScrubberPctKey = -1;
+function setScrubberFillPercent(pct) {
+  if (!scrubberFill) return;
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const rounded = Math.round(clamped * 20) / 20;
+  if (rounded === _lastScrubberPctKey) return;
+  _lastScrubberPctKey = rounded;
+  scrubberFill.style.width = `${rounded}%`;
 }
 
 function renderExclusiveProgress() {
@@ -23908,7 +24631,7 @@ function renderExclusiveProgress() {
   const current = Math.max(0, exclusiveSmoothedPosSec());
   currentTimeLabel.textContent = formatDuration(current);
   if (total > 0) {
-    scrubberFill.style.width = `${Math.min(100, (current / total) * 100)}%`;
+    setScrubberFillPercent((current / total) * 100);
     totalTimeLabel.textContent = formatDuration(total);
   }
   updateNowPlayingPlaybackProgress();
@@ -23925,7 +24648,11 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       renderExclusiveProgress();
       const track = state.queue[state.currentTrackIndex];
       const total = (track && track.duration) ? track.duration : 0;
-      if (total > 0 && exclusivePosSec >= total) exclusiveHandleEnded();
+      const curSec = exclusiveStreamStartSec + audible / exclusiveRate;
+      if (total > 0) maybeQueueExclusiveGapless(curSec, total);
+      if (total > 0 && exclusivePosSec >= total && exclusiveGaplessNextIdx < 0) exclusiveHandleEnded();
+    } else if (ev.ev === 'gapless_advance') {
+      if (exclusiveActive) applyExclusiveGaplessAdvanceUI();
     } else if (ev.ev === 'eof') {
       if (exclusiveActive) exclusiveHandleEnded();
     } else if (ev.ev === 'fail' || ev.ev === 'crashed') {
@@ -23962,17 +24689,20 @@ function setExclusiveOff(note) {
 function updateExclusiveBtnState() {
   if (!btnExclusive) return;
   const rates = exclusiveSupportedRates();
+  const dsdRates = exclusiveSupportedDsdRates();
+  const bits = exclusiveSupportedBits();
   const isAsio = isAsioZone(state.activeAudioZone);
   btnExclusive.classList.toggle('exclusive-out-active', isAsio || !!state.exclusive);
-  btnExclusive.disabled = !exclusiveApiOk() || (!rates.length && !exclusiveCapChecked);
+  btnExclusive.disabled = !exclusiveApiOk() || (!rates.length && !dsdRates.length && !exclusiveCapChecked);
   if (isAsio) {
     const devName = (state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO';
-    btnExclusive.title = rates.length
-      ? `ASIO 原生直出 (${devName})：最高 ${formatKhz(rates[0])} 24-bit（獨佔硬體通道）`
+    const dsdSuffix = dsdRates.length ? ` + Native DSD${Math.round(dsdRates[0] / 44100)}` : '';
+    btnExclusive.title = (rates.length || dsdRates.length)
+      ? `ASIO 原生直出 (${devName})：最高 ${rates.length ? formatKhz(rates[0]) : ''} ${bits}-bit${dsdSuffix}（獨佔硬體通道）`
       : `ASIO 原生直出 (${devName})`;
   } else {
     btnExclusive.title = rates.length
-      ? `WASAPI 獨佔模式：最高 ${formatKhz(rates[0])} 24-bit 直出，繞過 Windows 混音器（獨佔期間系統音效暫停、音量鎖定最大）`
+      ? `WASAPI 獨佔模式：最高 ${formatKhz(rates[0])} ${bits}-bit 直出，繞過 Windows 混音器（獨佔期間系統音效暫停、音量鎖定最大）`
       : (exclusiveCapChecked ? 'WASAPI 獨佔模式：目前輸出裝置未回報可用格式' : 'WASAPI 獨佔模式：正在探測輸出裝置能力');
   }
 }
@@ -24000,9 +24730,14 @@ updateSignalPathUI = function (track = null) {
     if (timelineOutputDesc) {
       if (isAsioZone(state.activeAudioZone)) {
         const asioName = (state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO';
-        timelineOutputDesc.textContent = `ASIO 原生直出 (${asioName} · ${formatKhz(exclusiveRate)} 24-bit)`;
+        if (exclusiveDsdNative) {
+          const dsdMult = Math.max(64, Math.round(exclusiveRate / 44100));
+          timelineOutputDesc.textContent = `ASIO Native DSD (${asioName} · DSD${dsdMult} ${(exclusiveRate / 1e6).toFixed(2)} MHz 1-bit)`;
+        } else {
+          timelineOutputDesc.textContent = `ASIO 原生直出 (${asioName} · ${formatKhz(exclusiveRate)} ${exclusiveBits}-bit)`;
+        }
       } else {
-        timelineOutputDesc.textContent = `WASAPI Exclusive 獨佔模式 (${formatKhz(exclusiveRate)} 24-bit)`;
+        timelineOutputDesc.textContent = `WASAPI Exclusive 獨佔模式 (${formatKhz(exclusiveRate)} ${exclusiveBits}-bit)`;
       }
     }
   }
@@ -24068,10 +24803,24 @@ setTimeout(() => { exclusiveEnsureCapability(true); }, 1200);
 
 // ----------------- Queue Drawer -----------------
 let _queueListDelegated = false;
-function renderQueue() {
+let _queueRenderDirty = false;
+let _queueWindowStart = 0;
+let _queueWindowEnd = 0;
+let _queueForceExpandAll = false;
+const QUEUE_WINDOW_THRESHOLD = 300;
+const QUEUE_WINDOW_SIZE = 250;
+
+function renderQueue(force = false) {
   if (!_queueListDelegated && queueList) {
     _queueListDelegated = true;
     queueList.addEventListener('click', (e) => {
+      const expandBtn = e.target.closest('[data-queue-expand-all="1"]');
+      if (expandBtn) {
+        e.stopPropagation();
+        _queueForceExpandAll = true;
+        renderQueue(true);
+        return;
+      }
       const row = e.target.closest('.queue-item[data-qidx]');
       if (!row) return;
       const idx = parseInt(row.getAttribute('data-qidx'), 10);
@@ -24089,10 +24838,40 @@ function renderQueue() {
     });
   }
 
-  queueList.innerHTML = '';
-  queueCount.textContent = state.queue.length;
+  const total = state.queue.length;
+  if (queueCount) queueCount.textContent = total;
+  if (!force) _queueForceExpandAll = false;
+  schedulePersistPlaybackState();
+
+  const isOpen = queueDrawer && queueDrawer.classList.contains('open');
+  if (!force && !isOpen) {
+    _queueRenderDirty = true;
+    return;
+  }
+  _queueRenderDirty = false;
+  if (!queueList) return;
+
+  let startIdx = 0;
+  let endIdx = total;
+  if (!_queueForceExpandAll && total > QUEUE_WINDOW_THRESHOLD) {
+    const anchor = Math.max(0, state.currentTrackIndex || 0);
+    startIdx = Math.max(0, anchor - 100);
+    endIdx = Math.min(total, startIdx + QUEUE_WINDOW_SIZE);
+    if (endIdx - startIdx < QUEUE_WINDOW_SIZE) {
+      startIdx = Math.max(0, endIdx - QUEUE_WINDOW_SIZE);
+    }
+  }
+  _queueWindowStart = startIdx;
+  _queueWindowEnd = endIdx;
+
   const frag = document.createDocumentFragment();
-  for (let idx = 0; idx < state.queue.length; idx++) {
+  if (startIdx > 0) {
+    const headHint = document.createElement('div');
+    headHint.style.cssText = 'padding:6px 10px;font-size:11px;color:var(--text-muted);display:flex;justify-content:space-between;align-items:center;';
+    headHint.innerHTML = `<span>已略過前 ${startIdx} 首</span><button type="button" data-queue-expand-all="1" style="background:none;border:none;color:var(--accent-purple);cursor:pointer;font-size:11px;padding:0;">顯示全部 (${total})</button>`;
+    frag.appendChild(headHint);
+  }
+  for (let idx = startIdx; idx < endIdx; idx++) {
     const t = state.queue[idx];
     const item = document.createElement('div');
     item.className = `queue-item ${idx === state.currentTrackIndex ? 'current' : ''}`;
@@ -24107,15 +24886,32 @@ function renderQueue() {
     `;
     frag.appendChild(item);
   }
-  queueList.appendChild(frag);
-  schedulePersistPlaybackState();
+  if (endIdx < total) {
+    const tailHint = document.createElement('div');
+    tailHint.style.cssText = 'padding:6px 10px;font-size:11px;color:var(--text-muted);display:flex;justify-content:space-between;align-items:center;';
+    tailHint.innerHTML = `<span>另有 ${total - endIdx} 首</span><button type="button" data-queue-expand-all="1" style="background:none;border:none;color:var(--accent-purple);cursor:pointer;font-size:11px;padding:0;">顯示全部 (${total})</button>`;
+    frag.appendChild(tailHint);
+  }
+  queueList.replaceChildren(frag);
 }
 
 function updateQueueActiveItem() {
-  const items = queueList.querySelectorAll('.queue-item');
-  items.forEach((el, idx) => {
-    el.classList.toggle('current', idx === state.currentTrackIndex);
-  });
+  if (queueList) {
+    const isOpen = queueDrawer && queueDrawer.classList.contains('open');
+    const curIdx = state.currentTrackIndex;
+    if (isOpen && !_queueForceExpandAll && state.queue.length > QUEUE_WINDOW_THRESHOLD && (curIdx < _queueWindowStart || curIdx >= _queueWindowEnd)) {
+      renderQueue(true);
+    } else if (!isOpen && _queueRenderDirty) {
+      // Queue drawer is closed and will re-render on open
+    } else {
+      const prevEl = queueList.querySelector('.queue-item.current');
+      if (prevEl) prevEl.classList.remove('current');
+      if (curIdx >= 0) {
+        const nextEl = queueList.querySelector(`.queue-item[data-qidx="${curIdx}"]`);
+        if (nextEl) nextEl.classList.add('current');
+      }
+    }
+  }
   schedulePersistPlaybackState();
   // 換曲＝升頻脈絡（源取樣率）變了：自訂濾波器編輯器開著時預覽圖要跟著重算
   try {
@@ -24273,14 +25069,22 @@ function yieldToMain() {
   return new Promise(resolve => setTimeout(resolve, 0));
 }
 
+let _activeContentViewEl = null;
+let _activeNavBtnEl = null;
+
 function applyView(viewId, updateNav = true, options = {}) {
   state.currentView = viewId;
-  document.querySelectorAll('.content-view').forEach(view => {
-    view.classList.remove('active');
-  });
+  if (_activeContentViewEl && _activeContentViewEl.classList.contains('active')) {
+    _activeContentViewEl.classList.remove('active');
+  } else {
+    document.querySelectorAll('.content-view.active').forEach(view => {
+      view.classList.remove('active');
+    });
+  }
 
   const targetView = document.getElementById(`view${capitalize(viewId)}`);
   if (targetView) targetView.classList.add('active');
+  _activeContentViewEl = targetView || null;
 
   const contentNav = document.querySelector('.content-history-nav');
   if (contentNav) {
@@ -24288,11 +25092,17 @@ function applyView(viewId, updateNav = true, options = {}) {
   }
 
   if (updateNav) {
-    const hasMatchingNav = Boolean(document.querySelector(`.nav-item[data-view="${viewId}"]`));
-    if (hasMatchingNav) {
-      document.querySelectorAll('.nav-item').forEach(btn => {
-        btn.classList.toggle('active', btn.getAttribute('data-view') === viewId);
-      });
+    const matchingNav = document.querySelector(`.nav-item[data-view="${viewId}"]`);
+    if (matchingNav) {
+      if (_activeNavBtnEl && _activeNavBtnEl !== matchingNav) {
+        _activeNavBtnEl.classList.remove('active');
+      } else if (!_activeNavBtnEl) {
+        document.querySelectorAll('.nav-item.active').forEach(btn => {
+          if (btn !== matchingNav) btn.classList.remove('active');
+        });
+      }
+      matchingNav.classList.add('active');
+      _activeNavBtnEl = matchingNav;
     }
     const settingsBtn = document.getElementById('btnOpenSettings');
     if (settingsBtn) {
@@ -24301,7 +25111,7 @@ function applyView(viewId, updateNav = true, options = {}) {
   }
 
   // Trigger on-demand rendering for the selected view
-  renderViewIfNeeded(viewId);
+  const didRender = renderViewIfNeeded(viewId);
 
   const mainContentEl = document.getElementById('mainContent');
   if (mainContentEl) {
@@ -24311,11 +25121,13 @@ function applyView(viewId, updateNav = true, options = {}) {
         ? savedByHistory
         : (viewScrollPositions.get(viewId) || 0);
       mainContentEl.scrollTop = savedTop;
-      if (viewId === 'tracks') renderTracksVirtualWindow(true);
-      else if (viewId === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(true);
-      else if (viewId === 'artists' && _artistsVirtualState.active) renderArtistsVirtualWindow(true);
+      if (!didRender) {
+        if (viewId === 'tracks') renderTracksVirtualWindow(true);
+        else if (viewId === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(true);
+        else if (viewId === 'artists' && _artistsVirtualState.active) renderArtistsVirtualWindow(true);
+      }
       requestAnimationFrame(() => {
-        if (state.currentView === viewId) {
+        if (state.currentView === viewId && mainContentEl.scrollTop !== savedTop) {
           mainContentEl.scrollTop = savedTop;
           if (viewId === 'tracks') renderTracksVirtualWindow(true);
           else if (viewId === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(true);
@@ -24324,12 +25136,10 @@ function applyView(viewId, updateNav = true, options = {}) {
       });
     } else if (viewId === 'albumDetail' || viewId === 'genreDetail' || viewId === 'artistDetail') {
       mainContentEl.scrollTop = 0;
-    } else if (viewId === 'tracks') {
-      renderTracksVirtualWindow(true);
-    } else if (viewId === 'albums' && _albumsVirtualState.active) {
-      renderAlbumsVirtualWindow(true);
-    } else if (viewId === 'artists' && _artistsVirtualState.active) {
-      renderArtistsVirtualWindow(true);
+    } else if (!didRender) {
+      if (viewId === 'tracks') renderTracksVirtualWindow(true);
+      else if (viewId === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(true);
+      else if (viewId === 'artists' && _artistsVirtualState.active) renderArtistsVirtualWindow(true);
     }
   }
 
@@ -24632,7 +25442,7 @@ function renderPlaylistsList() {
       <td style="text-align: center;"><button class="btn-history-play" title="依序播放這個清單">▶</button></td>
       <td class="track-title-cell">
         <div class="track-title-text" style="display:flex; align-items:center; gap:10px;">
-          <img src="${coverSrc}" alt="${escapeXml(pl.name)}" style="width:34px; height:34px; border-radius:4px; object-fit:cover; flex-shrink:0; border:1px solid var(--border-color);" loading="lazy">
+          <img src="${coverSrc}" alt="${escapeXml(pl.name)}" style="width:34px; height:34px; border-radius:4px; object-fit:cover; flex-shrink:0; border:1px solid var(--border-color);" loading="lazy" decoding="async">
           <span class="playlist-name-text">${escapeXml(pl.name)}</span>${subText}
         </div>
       </td>
@@ -25752,6 +26562,14 @@ function applyAlbumCoverSize(size) {
   ];
 
   gridIds.forEach(id => applyAlbumCoverSizeClass(document.getElementById(id), size));
+  if (_albumsVirtualState) {
+    _albumsVirtualState.cardHeight = 0;
+    _albumsVirtualState.heightMeasured = false;
+    _albumsVirtualState.metricsDirty = true;
+    if (state.currentView === 'albums' && _albumsVirtualState.active) {
+      renderAlbumsVirtualWindow(true);
+    }
+  }
 }
 
 function applyDetailCoverSize(size) {
@@ -25792,6 +26610,14 @@ function applyArtistSize(size) {
     grid.classList.remove('artist-size-small', 'artist-size-medium', 'artist-size-large');
     grid.classList.add(`artist-size-${size}`);
   });
+  if (_artistsVirtualState) {
+    _artistsVirtualState.cardHeight = 0;
+    _artistsVirtualState.heightMeasured = false;
+    _artistsVirtualState.metricsDirty = true;
+    if (state.currentView === 'artists' && _artistsVirtualState.active) {
+      renderArtistsVirtualWindow(true);
+    }
+  }
 }
 
 function applyGenreSize(size) {
@@ -26007,7 +26833,7 @@ function renderOnlineStreamingAlbums(albums, query) {
 
       card.innerHTML = `
         <div class="album-art-wrap" style="position: relative;">
-          <img src="${coverSrc}" class="album-art-img" alt="${escapeXml(alb.title)}" loading="lazy">
+          <img src="${coverSrc}" class="album-art-img" alt="${escapeXml(alb.title)}" loading="lazy" decoding="async">
           <span class="missing-badge" style="background-color: rgba(139, 92, 246, 0.9); color: #fff;">線上串流</span>
         </div>
         <div class="album-meta">
@@ -27243,6 +28069,9 @@ function setupPlayerControls() {
   // Queue Drawer
   btnToggleQueue.addEventListener('click', () => {
     queueDrawer.classList.toggle('open');
+    if (queueDrawer.classList.contains('open') && _queueRenderDirty) {
+      renderQueue(true);
+    }
   });
   btnCloseQueue.addEventListener('click', () => {
     queueDrawer.classList.remove('open');
@@ -27970,8 +28799,18 @@ function cloneDspConfig(dspObj) {
     filterPhase: src.filterPhase || 'precise-linear',
     ultrasonicFilter: src.ultrasonicFilter || '30k',
     dither: src.dither || 'tpdf',
+    dsdHeadroomDb: [-6, -3, -0.5].includes(Number(src.dsdHeadroomDb)) ? Number(src.dsdHeadroomDb) : -3,
+    declip: !!src.declip,
+    delayLMs: Number.isFinite(Number(src.delayLMs)) ? Number(src.delayLMs) : 0,
+    delayRMs: Number.isFinite(Number(src.delayRMs)) ? Number(src.delayRMs) : 0,
+    balanceDb: Number.isFinite(Number(src.balanceDb)) ? Number(src.balanceDb) : 0,
+    invertL: !!src.invertL,
+    invertR: !!src.invertR,
+    loudnessEnabled: !!src.loudnessEnabled,
+    loudnessAttenuationDb: Number.isFinite(Number(src.loudnessAttenuationDb)) ? Number(src.loudnessAttenuationDb) : -15,
     crossfeedEnabled: !!src.crossfeedEnabled,
-    crossfeedLevel: src.crossfeedLevel || 'medium',
+    crossfeedPreset: ['chumoy', 'bauer', 'meier'].includes(src.crossfeedPreset) ? src.crossfeedPreset : 'chumoy',
+    crossfeedLevel: parseCrossfeedLevelNum(src.crossfeedLevel),
     peq: typeof normalizePeqSettings === 'function' ? normalizePeqSettings(src.peq) : src.peq,
     conv: typeof normalizeConvSettings === 'function' ? normalizeConvSettings(src.conv) : src.conv,
     replayGain: typeof normalizeReplayGainSettings === 'function' ? normalizeReplayGainSettings(src.replayGain) : src.replayGain,
@@ -28127,6 +28966,13 @@ function syncDspControlsFromState() {
       if (hint) hint.textContent = p.textContent;
     }
   });
+
+  const curDsdHr = String([-6, -3, -0.5].includes(Number(state.dsp.dsdHeadroomDb)) ? Number(state.dsp.dsdHeadroomDb) : -3);
+  document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-dsd-headroom') === curDsdHr);
+  });
+  const declipBtn = document.getElementById('toggleDspDeclip');
+  if (declipBtn) declipBtn.classList.toggle('active', !!state.dsp.declip);
 
   if (typeof renderUserFilterChips === 'function') renderUserFilterChips();
   if (typeof updateLocalDsdNotice === 'function') updateLocalDsdNotice();
@@ -31268,7 +32114,7 @@ function syncPlayerBarForActiveZone() {
       : dlnaSmoothedPosSec();
     const dur = (track.duration && track.duration > 0) ? track.duration : (z.durationSec || 0);
     const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
-    if (scrubberFill) scrubberFill.style.width = `${pct}%`;
+    setScrubberFillPercent(pct);
     if (currentTimeLabel) currentTimeLabel.textContent = formatDuration(cur);
     if (totalTimeLabel) totalTimeLabel.textContent = formatDuration(dur);
   } else {
@@ -31279,7 +32125,7 @@ function syncPlayerBarForActiveZone() {
         ? `${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO 裝置'} 待命中`
         : `${(state.activeDlnaDevice && state.activeDlnaDevice.name) || 'DLNA 裝置'} 待命中`);
     if (typeof updateAlbumAccentFromCover === 'function') updateAlbumAccentFromCover('');
-    if (scrubberFill) scrubberFill.style.width = '0%';
+    setScrubberFillPercent(0);
     if (currentTimeLabel) currentTimeLabel.textContent = '0:00';
     if (totalTimeLabel) totalTimeLabel.textContent = '0:00';
   }
@@ -31896,8 +32742,7 @@ function handleDlnaProgress(prog) {
 
   if (totalSec > 0) {
     const shownSec = dlnaSmoothedPosSec();
-    const percent = Math.min(100, (shownSec / totalSec) * 100);
-    scrubberFill.style.width = `${percent}%`;
+    setScrubberFillPercent((shownSec / totalSec) * 100);
     currentTimeLabel.textContent = formatDuration(shownSec);
     totalTimeLabel.textContent = formatDuration(totalSec);
 
@@ -33620,7 +34465,7 @@ function createTidalAlbumCard(alb) {
 
   card.innerHTML = `
     <div class="album-art-wrap">
-      <img src="${coverSrc}" class="album-art-img" alt="${escapeXml(alb.title)}" loading="lazy">
+      <img src="${coverSrc}" class="album-art-img" alt="${escapeXml(alb.title)}" loading="lazy" decoding="async">
       ${qualityBadgeHtml}
       <button class="card-play-btn" title="播放整張 TIDAL 專輯">▶</button>
     </div>
@@ -33692,7 +34537,7 @@ function createTidalPlaylistCard(playlist) {
 
   card.innerHTML = `
     <div class="album-art-wrap">
-      <img src="${coverSrc}" class="album-art-img" alt="${escapeXml(playlist.title)}" loading="lazy">
+      <img src="${coverSrc}" class="album-art-img" alt="${escapeXml(playlist.title)}" loading="lazy" decoding="async">
       <span class="album-quality-tag" style="background: rgba(0, 229, 255, 0.2); color: #00e5ff; border: 1px solid rgba(0, 229, 255, 0.4);">PLAYLIST</span>
       <button class="card-play-btn" title="播放歌單">▶</button>
     </div>

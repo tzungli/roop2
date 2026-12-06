@@ -19,6 +19,61 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const NTP_EPOCH_OFFSET: u64 = 2_208_988_800; // Seconds from 1900-01-01 to 1970-01-01
 const RAOP_LATENCY_FRAMES: u32 = 88200; // 2.0s standard AirPlay buffer latency
 
+#[cfg(target_os = "windows")]
+mod win_timer {
+    #[link(name = "winmm")]
+    extern "system" {
+        pub fn timeBeginPeriod(uPeriod: u32) -> u32;
+        pub fn timeEndPeriod(uPeriod: u32) -> u32;
+    }
+}
+
+struct RaopTimerGuard {
+    #[cfg(target_os = "windows")]
+    active: bool,
+}
+
+impl RaopTimerGuard {
+    fn enter_1ms() -> Self {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            win_timer::timeBeginPeriod(1);
+            Self { active: true }
+        }
+        #[cfg(not(target_os = "windows"))]
+        Self {}
+    }
+}
+
+impl Drop for RaopTimerGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.active {
+            unsafe {
+                win_timer::timeEndPeriod(1);
+            }
+            self.active = false;
+        }
+    }
+}
+
+/// Hybrid sleep + final 1.5 ms spin-wait pacing so UDP RTP packets fire within < 50 us
+/// of their monotonic schedule instead of suffering Windows 15.6 ms timer burstiness.
+#[inline]
+pub(crate) fn pace_until(deadline: Instant) {
+    let now = Instant::now();
+    if deadline <= now {
+        return;
+    }
+    let rem = deadline - now;
+    if rem > Duration::from_millis(2) {
+        std::thread::sleep(rem - Duration::from_micros(1500));
+    }
+    while Instant::now() < deadline {
+        std::hint::spin_loop();
+    }
+}
+
 fn ntp_now() -> (u32, u32) {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -241,6 +296,16 @@ fn parse_transport_port(transport: &str, key: &str) -> Option<u16> {
     None
 }
 
+#[derive(Clone)]
+pub struct RaopQueuedTrack {
+    pub left_i16: Arc<Vec<i16>>,
+    pub right_i16: Arc<Vec<i16>>,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub on_started: Option<Arc<dyn Fn(f64) + Send + Sync>>,
+}
+
 pub struct RaopControlHandle {
     pub rtsp: Arc<Mutex<RtspClient>>,
     pub is_stopped: Arc<AtomicBool>,
@@ -251,6 +316,17 @@ pub struct RaopControlHandle {
     pub current_rtptime: Arc<AtomicU32>,
     pub volume_verified: Arc<AtomicBool>,
     pub volume_supported: Arc<AtomicBool>,
+    pub next_track: Arc<Mutex<Option<RaopQueuedTrack>>>,
+}
+
+impl RaopControlHandle {
+    pub fn queue_next_track(&self, next: RaopQueuedTrack) {
+        *self.next_track.lock().unwrap() = Some(next);
+    }
+
+    pub fn clear_next_track(&self) {
+        *self.next_track.lock().unwrap() = None;
+    }
 }
 
 /// Start an active RAOP streaming session to `(ip, port)` for the provided 44.1kHz stereo `i16` PCM buffer.
@@ -358,6 +434,7 @@ pub fn start_raop_stream(
     let volume_verified = Arc::new(AtomicBool::new(vol_verified));
     let volume_supported = Arc::new(AtomicBool::new(vol_supported));
     let rtsp_arc = Arc::new(Mutex::new(rtsp));
+    let next_track: Arc<Mutex<Option<RaopQueuedTrack>>> = Arc::new(Mutex::new(None));
 
     let handle = Arc::new(RaopControlHandle {
         rtsp: rtsp_arc.clone(),
@@ -369,6 +446,7 @@ pub fn start_raop_stream(
         current_rtptime: current_rtptime.clone(),
         volume_verified: volume_verified.clone(),
         volume_supported: volume_supported.clone(),
+        next_track: next_track.clone(),
     });
 
     // Shared 256-slot packet history ring for RTP retransmit requests
@@ -443,9 +521,15 @@ pub fn start_raop_stream(
         None
     };
 
+    let gapless_next = next_track.clone();
     std::thread::spawn(move || {
+        let _timer_guard = RaopTimerGuard::enter_1ms();
+        let mut cur_left = left_i16;
+        let mut cur_right = right_i16;
+        let mut cur_total_frames = total_frames;
+        let mut cur_duration_sec = duration_sec;
         let mut frame_pos = ((start_sec.max(0.0) * RAOP_SAMPLE_RATE as f64).round() as usize)
-            .min(total_frames);
+            .min(cur_total_frames);
         let mut seq = init_seq;
         let mut rtptime = init_rtptime;
         let mut first_packet = true;
@@ -473,7 +557,8 @@ pub fn start_raop_stream(
 
         while !is_stopped.load(Ordering::Relaxed) {
             if seek_requested.swap(false, Ordering::AcqRel) {
-                let target = (seek_target_frame.load(Ordering::Acquire) as usize).min(total_frames);
+                let target =
+                    (seek_target_frame.load(Ordering::Acquire) as usize).min(cur_total_frames);
                 frame_pos = target;
                 if let Ok(mut r) = rtsp_arc.lock() {
                     let _ = r.flush(seq, rtptime);
@@ -490,14 +575,33 @@ pub fn start_raop_stream(
                 continue;
             }
 
-            if frame_pos >= total_frames {
+            if frame_pos >= cur_total_frames {
+                if let Some(next) = gapless_next.lock().unwrap().take() {
+                    cur_left = next.left_i16;
+                    cur_right = next.right_i16;
+                    cur_total_frames = cur_left.len().min(cur_right.len());
+                    cur_duration_sec = cur_total_frames as f64 / RAOP_SAMPLE_RATE as f64;
+                    frame_pos = 0;
+                    if let Ok(mut r) = rtsp_arc.lock() {
+                        let _ = r.set_metadata(rtptime, &next.title, &next.artist, &next.album);
+                        let _ = r.set_progress(
+                            rtptime,
+                            rtptime,
+                            rtptime.wrapping_add(cur_total_frames as u32),
+                        );
+                    }
+                    if let Some(cb) = next.on_started {
+                        cb(cur_duration_sec);
+                    }
+                    continue;
+                }
                 // Allow the 2-second hardware buffer to drain cleanly before firing on_ended
                 let drain_end = Instant::now() + Duration::from_millis(1600);
                 while Instant::now() < drain_end && !is_stopped.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 if !is_stopped.load(Ordering::Relaxed) {
-                    on_progress(duration_sec, duration_sec, "STOPPED");
+                    on_progress(cur_duration_sec, cur_duration_sec, "STOPPED");
                     on_ended();
                 }
                 break;
@@ -508,8 +612,11 @@ pub fn start_raop_stream(
                 send_sync(first_packet, rtptime);
             }
 
-            let end_frame = (frame_pos + RAOP_FRAMES_PER_PACKET).min(total_frames);
-            let payload = encode_alac_verbatim_stereo(&left_i16[frame_pos..end_frame], &right_i16[frame_pos..end_frame]);
+            let end_frame = (frame_pos + RAOP_FRAMES_PER_PACKET).min(cur_total_frames);
+            let payload = encode_alac_verbatim_stereo(
+                &cur_left[frame_pos..end_frame],
+                &cur_right[frame_pos..end_frame],
+            );
 
             let mut rtp = Vec::with_capacity(12 + payload.len());
             rtp.push(0x80);
@@ -538,18 +645,15 @@ pub fn start_raop_stream(
 
             if last_progress_emit.elapsed() >= Duration::from_millis(500) {
                 let pos_sec = frame_pos as f64 / RAOP_SAMPLE_RATE as f64;
-                on_progress(pos_sec, duration_sec, "PLAYING");
+                on_progress(pos_sec, cur_duration_sec, "PLAYING");
                 last_progress_emit = Instant::now();
             }
 
-            // Monotonic drift-free pacing: 352 / 44100 s per packet
+            // Monotonic low-jitter pacing: 352 / 44100 s per packet
             let target_ns = (packets_since_origin * RAOP_FRAMES_PER_PACKET as u64 * 1_000_000_000)
                 / RAOP_SAMPLE_RATE as u64;
             let deadline = pace_origin + Duration::from_nanos(target_ns);
-            let now = Instant::now();
-            if deadline > now {
-                std::thread::sleep(deadline - now);
-            }
+            pace_until(deadline);
         }
 
         if let Ok(mut r) = rtsp_arc.lock() {
@@ -652,6 +756,7 @@ pub fn start_raop_live_stream(
     let volume_verified = Arc::new(AtomicBool::new(vol_verified));
     let volume_supported = Arc::new(AtomicBool::new(vol_supported));
     let rtsp_arc = Arc::new(Mutex::new(rtsp));
+    let next_track: Arc<Mutex<Option<RaopQueuedTrack>>> = Arc::new(Mutex::new(None));
 
     let handle = Arc::new(RaopControlHandle {
         rtsp: rtsp_arc.clone(),
@@ -663,6 +768,7 @@ pub fn start_raop_live_stream(
         current_rtptime: current_rtptime.clone(),
         volume_verified: volume_verified.clone(),
         volume_supported: volume_supported.clone(),
+        next_track: next_track.clone(),
     });
 
     let retransmit_ring: Arc<Mutex<Vec<Option<(u16, Vec<u8>)>>>> =
@@ -733,6 +839,7 @@ pub fn start_raop_live_stream(
     };
 
     std::thread::spawn(move || {
+        let _timer_guard = RaopTimerGuard::enter_1ms();
         // ~160ms stereo i16 jitter buffer (kept stereo-pair aligned)
         const MAX_JITTER_SAMPLES: usize = ((44100 * 2 * 160) / 1000) & !1;
         let mut jitter: VecDeque<i16> = VecDeque::with_capacity(MAX_JITTER_SAMPLES + 2048);
@@ -831,10 +938,7 @@ pub fn start_raop_live_stream(
             let target_ns = (packets_since_origin * RAOP_FRAMES_PER_PACKET as u64 * 1_000_000_000)
                 / RAOP_SAMPLE_RATE as u64;
             let deadline = pace_origin + Duration::from_nanos(target_ns);
-            let now = Instant::now();
-            if deadline > now {
-                std::thread::sleep(deadline - now);
-            }
+            pace_until(deadline);
         }
 
         if let Ok(mut r) = rtsp_arc.lock() {
@@ -843,4 +947,23 @@ pub fn start_raop_live_stream(
     });
 
     Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_raop_pace_until_monotonic_accuracy() {
+        let _g = RaopTimerGuard::enter_1ms();
+        let target = Instant::now() + Duration::from_millis(8);
+        pace_until(target);
+        let after = Instant::now();
+        assert!(after >= target);
+        assert!(
+            after.duration_since(target) < Duration::from_millis(5),
+            "pace_until overshot target by {:?}",
+            after.duration_since(target)
+        );
+    }
 }

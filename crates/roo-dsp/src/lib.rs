@@ -9,6 +9,7 @@ pub mod registry;
 pub mod replaygain;
 pub mod realtime;
 pub mod live_bridge;
+pub mod acoustics;
 
 pub use fir::*;
 pub use phase::*;
@@ -21,6 +22,7 @@ pub use registry::*;
 pub use replaygain::*;
 pub use realtime::*;
 pub use live_bridge::*;
+pub use acoustics::*;
 
 /// On macOS Apple Silicon, promotes the calling real-time DSP worker thread to
 /// `QOS_CLASS_USER_INITIATED` so the OS scheduler places it on Performance cores (P-cores)
@@ -1488,5 +1490,66 @@ mod tests {
         let out = dsp.process_to_output(&in_l, &in_l, 1.0);
         assert!(out.len() >= 8192);
         assert_eq!(out.len() % 8192, 0);
+    }
+
+    #[test]
+    fn test_shibata_psychoacoustic_snr_quantize32_and_true_peak() {
+        use rustfft::{num_complex::Complex64, FftPlanner};
+        use std::f64::consts::PI;
+
+        let measure_band_noise = |fs: f64, n: usize, dither: DitherType, f_lo: f64, f_hi: f64| -> f64 {
+            let k_sig = (1000.0 * (n as f64) / fs).round() as usize;
+            let mut ch = PcmChannelDither::with_sample_rate(0x2468_1357_abcd_ef01, 0xfedc_ba98_7654_3211, fs);
+            let mut buf = Vec::with_capacity(n);
+            for i in 0..n {
+                let s = 0.05 * (2.0 * PI * (k_sig as f64) * (i as f64) / (n as f64)).sin();
+                let q = ch.quantize_16bit(s, dither) as f64 / 32767.0;
+                buf.push(Complex64::new(q, 0.0));
+            }
+            let mut planner = FftPlanner::new();
+            let fft = planner.plan_fft_forward(n);
+            fft.process(&mut buf);
+
+            let df = fs / (n as f64);
+            let bin_lo = (f_lo / df).ceil() as usize;
+            let bin_hi = ((f_hi / df).floor() as usize).min(n / 2 - 1);
+            let mut noise_pow = 0.0;
+            for k in bin_lo..=bin_hi {
+                if k.abs_diff(k_sig) <= 2 {
+                    continue;
+                }
+                noise_pow += buf[k].norm_sqr();
+            }
+            noise_pow
+        };
+
+        let p_tpdf_44 = measure_band_noise(44_100.0, 16_384, DitherType::Tpdf, 1_000.0, 5_000.0);
+        let p_shibata_44 = measure_band_noise(44_100.0, 16_384, DitherType::Shibata, 1_000.0, 5_000.0);
+        let gain_44_db = 10.0 * (p_tpdf_44 / p_shibata_44.max(1e-30)).log10();
+        assert!(
+            gain_44_db > 12.0,
+            "Shibata 44.1kHz audible-band gain vs TPDF should be > 12 dB, got {:.2} dB",
+            gain_44_db
+        );
+
+        let p_tpdf_192 = measure_band_noise(192_000.0, 65_536, DitherType::Tpdf, 20.0, 20_000.0);
+        let p_shibata_192 = measure_band_noise(192_000.0, 65_536, DitherType::Shibata, 20.0, 20_000.0);
+        let gain_192_db = 10.0 * (p_tpdf_192 / p_shibata_192.max(1e-30)).log10();
+        assert!(
+            gain_192_db > 15.0,
+            "Shibata 192kHz audible-band gain vs TPDF should be > 15 dB, got {:.2} dB",
+            gain_192_db
+        );
+
+        let mut st = StereoPcmDitherer::with_sample_rate(192_000.0);
+        let (ql, qr) = st.quantize_32bit(0.5, -0.5, DitherType::Shibata);
+        assert!((ql as i64 - 1_073_741_824).abs() <= 4);
+        assert!((qr as i64 + 1_073_741_824).abs() <= 4);
+
+        // Inter-sample peak test: [-0.95, 0.95, 0.95, -0.95] peaks above 1.0 between middle samples
+        let isp_l = vec![-0.95, 0.95, 0.95, -0.95];
+        let isp_r = vec![0.0; 4];
+        let tp = estimate_stereo_true_peak_4x(&isp_l, &isp_r);
+        assert!(tp > 1.15, "4x True-Peak should catch ISP > 1.15, got {}", tp);
     }
 }

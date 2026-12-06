@@ -389,8 +389,99 @@ pub fn apply_ultrasonic_filter(coeffs: &UltrasonicFilterCoeffs, left: &mut [f64]
     );
 }
 
+/// Zero-phase 129-tap Kaiser-windowed (`beta = 11.5`) linear-phase FIR ultrasonic noise
+/// protection filter (`20k / 30k / 40k / 50k`). Preserves flat 0..20 kHz passband with
+/// 0° phase distortion while suppressing high-frequency noise by > 100 dB.
+pub fn apply_ultrasonic_fir_zero_phase(
+    sample_rate: f64,
+    mode: &str,
+    left: &mut [f64],
+    right: &mut [f64],
+) {
+    let fc = match mode.trim().to_ascii_lowercase().as_str() {
+        "20k" => 20_000.0,
+        "30k" => 30_000.0,
+        "40k" => 40_000.0,
+        "50k" => 50_000.0,
+        _ => return,
+    };
+    if sample_rate <= 0.0 || fc >= 0.48 * sample_rate {
+        return;
+    }
+    let n = left.len().min(right.len());
+    if n == 0 {
+        return;
+    }
+
+    const HALF: isize = 64;
+    const TAPS: usize = 129;
+    const BETA: f64 = 11.5;
+    let i0_beta = crate::fir::bessel_i0(BETA);
+    let norm_fc = fc / sample_rate;
+    let mut h = [0.0f64; TAPS];
+    let mut sum = 0.0f64;
+    for (idx, m) in (-HALF..=HALF).enumerate() {
+        let mf = m as f64;
+        let sinc = if m == 0 {
+            2.0 * norm_fc
+        } else {
+            let arg = 2.0 * PI * norm_fc * mf;
+            arg.sin() / (PI * mf)
+        };
+        let u = mf / (HALF as f64);
+        let w = crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
+        let v = sinc * w;
+        h[idx] = v;
+        sum += v;
+    }
+    if sum.abs() > 1e-12 {
+        let inv = 1.0 / sum;
+        for v in &mut h {
+            *v *= inv;
+        }
+    }
+
+    let src_l = left[..n].to_vec();
+    let src_r = right[..n].to_vec();
+    let last = (n - 1) as isize;
+    let h_usize = HALF as usize;
+    for i in 0..n {
+        if i >= h_usize && i + h_usize < n {
+            let wl = &src_l[i - h_usize..=i + h_usize];
+            let wr = &src_r[i - h_usize..=i + h_usize];
+            let (al, ar) = crate::fir::polyphase_dot_product_stereo(wl, wr, &h);
+            left[i] = al;
+            right[i] = ar;
+        } else {
+            let mut al = 0.0f64;
+            let mut ar = 0.0f64;
+            let ii = i as isize;
+            for (idx, m) in (-HALF..=HALF).enumerate() {
+                let s_idx = (ii + m).clamp(0, last) as usize;
+                let w = h[idx];
+                al += src_l[s_idx] * w;
+                ar += src_r[s_idx] * w;
+            }
+            left[i] = al;
+            right[i] = ar;
+        }
+    }
+}
+
 pub const EC_BEAM_WIDTH: usize = 4;
 pub const EC_TRACEBACK: u32 = 32;
+pub const EC_UL_BEAM_WIDTH: usize = 8;
+pub const EC_UL_TRACEBACK: u32 = 48;
+
+/// Refined dual-band asymmetric `512+fs` CIFF-7 NTF coefficients tuned for
+/// `ASDM7EC-ul` (order = 78, M = 8, L = 48 ultra-linear Trellis beam search).
+pub fn get_asdm7ec_ul_params_for_osr(ratio: f64) -> Ciff7Coeffs {
+    let mut p = get_asdm7ec_super512_params_for_osr(ratio);
+    for v in &mut p.a {
+        *v *= 1.035;
+    }
+    p
+}
 
 #[derive(Clone, Copy)]
 struct TrellisPath5 {
@@ -420,20 +511,24 @@ struct TrellisPath7 {
 }
 
 impl TrellisPath7 {
-    fn init_beam() -> [Self; EC_BEAM_WIDTH] {
+    fn init_beam_n<const M: usize>() -> [Self; M] {
         let dummy = Self {
             s1: 0.0, s2: 0.0, s3: 0.0, s4: 0.0, s5: 0.0, s6: 0.0, s7: 0.0, y: 0.0,
             cost: 1e30,
             bits: 0xAAAA_AAAA_AAAA_AAAA,
         };
-        let mut beam = [dummy; EC_BEAM_WIDTH];
+        let mut beam = [dummy; M];
         beam[0].cost = 0.0;
         beam
+    }
+
+    fn init_beam() -> [Self; EC_BEAM_WIDTH] {
+        Self::init_beam_n::<EC_BEAM_WIDTH>()
     }
 }
 
 pub struct DsdModulator {
-    pub order: u8, // 5, 7, 50 (ASDM5EC), 70 (ASDM7EC)
+    pub order: u8, // 5, 7, 50 (ASDM5EC), 55, 70 (ASDM7EC), 75, 78 (ASDM7EC-ul)
     pub dither_type: DitherType,
     pub dsd_ditherer: DsdDitherer,
     pub gf: Option<FirFilter>,
@@ -452,11 +547,13 @@ pub struct DsdModulator {
     pub s6_l: f64, pub s7_l: f64,
     pub s6_r: f64, pub s7_r: f64,
 
-    // Stateful M-algorithm Trellis beams for ASDM5EC / ASDM7EC (seamless across blocks)
+    // Stateful M-algorithm Trellis beams for ASDM5EC / ASDM7EC / ASDM7EC-ul (seamless across blocks)
     beam5_l: [TrellisPath5; EC_BEAM_WIDTH],
     beam5_r: [TrellisPath5; EC_BEAM_WIDTH],
     beam7_l: [TrellisPath7; EC_BEAM_WIDTH],
     beam7_r: [TrellisPath7; EC_BEAM_WIDTH],
+    beam7_ul_l: [TrellisPath7; EC_UL_BEAM_WIDTH],
+    beam7_ul_r: [TrellisPath7; EC_UL_BEAM_WIDTH],
 }
 
 #[derive(Clone, Copy)]
@@ -1192,6 +1289,7 @@ impl DsdModulator {
                 55 => 55, // ASDM5EC-super 512+fs (5th-order dual-band asymmetric 14.5k/36kHz M=4/L=32 Trellis)
                 70 => 70, // ASDM7EC (7th-order H_inf=1.78 M=4/L=32 Trellis Enhanced Correction)
                 75 => 75, // ASDM7EC-super 512+fs (7th-order dual-band asymmetric 9.5k/18.5k/38kHz M=4/L=32 Trellis)
+                78 => 78, // ASDM7EC-ul (7th-order M=8/L=48 ultra-linear dual-band Trellis)
                 _ => 5,
             },
             dither_type: dither,
@@ -1208,6 +1306,8 @@ impl DsdModulator {
             beam5_r: TrellisPath5::init_beam(),
             beam7_l: TrellisPath7::init_beam(),
             beam7_r: TrellisPath7::init_beam(),
+            beam7_ul_l: TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>(),
+            beam7_ul_r: TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>(),
         }
     }
 
@@ -1227,6 +1327,8 @@ impl DsdModulator {
         self.beam5_r = TrellisPath5::init_beam();
         self.beam7_l = TrellisPath7::init_beam();
         self.beam7_r = TrellisPath7::init_beam();
+        self.beam7_ul_l = TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>();
+        self.beam7_ul_r = TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>();
     }
 
     /// Process input PCM stereo arrays (length `in_len`), modulating `num_blocks` DSF channel blocks (4096 bytes each).
@@ -1248,6 +1350,7 @@ impl DsdModulator {
             7 => self.run_blocks7(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             50 | 55 => self.run_blocks5_ec(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             70 | 75 => self.run_blocks7_ec(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
+            78 => self.run_blocks7_ec_ul(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             _ => self.run_blocks5(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
         }
     }
@@ -1560,6 +1663,79 @@ impl DsdModulator {
         self.s1_r = beam_r[0].s1; self.s2_r = beam_r[0].s2; self.s3_r = beam_r[0].s3; self.s4_r = beam_r[0].s4;
         self.s5_r = beam_r[0].s5; self.s6_r = beam_r[0].s6; self.s7_r = beam_r[0].s7; self.y_r = beam_r[0].y;
     }
+
+    fn run_blocks7_ec_ul(
+        &mut self,
+        left: &[f64],
+        right: &[f64],
+        in_len: usize,
+        start_bit: usize,
+        num_blocks: usize,
+        inv_ratio: f64,
+        out: &mut [u8],
+    ) {
+        let osr = self.dsd_rate.map(|r| r as f64 / 44100.0).unwrap_or_else(|| 1.0 / inv_ratio);
+        let p = get_asdm7ec_ul_params_for_osr(osr);
+        let ratio = 1.0 / inv_ratio;
+        let is_exact_frac = (ratio - ratio.round()).abs() < 1e-9;
+        let w_period = if is_exact_frac && ratio >= 1.0 && ratio <= 1024.0 { ratio.round() as usize } else { 0 };
+
+        let mut beam_l = self.beam7_ul_l;
+        let mut beam_r = self.beam7_ul_r;
+        let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
+        let mut left_out = vec![0u8; ch_bytes];
+        let mut right_out = vec![0u8; ch_bytes];
+
+        let dither_type = self.dither_type;
+        let gf = self.gf.as_ref();
+        let poly_phases = self.poly_phases.as_ref();
+        let phase_name = self.phase_name.as_str();
+        let dither_l = &mut self.dsd_ditherer.left;
+        let dither_r = &mut self.dsd_ditherer.right;
+
+        if num_blocks >= 2 {
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
+                    modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
+                        left, in_len, start_bit, num_blocks, inv_ratio, p,
+                        dither_type, dither_l, gf, poly_phases, phase_name,
+                        w_period, &mut beam_l, &mut left_out,
+                    );
+                });
+                modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
+                    right, in_len, start_bit, num_blocks, inv_ratio, p,
+                    dither_type, dither_r, gf, poly_phases, phase_name,
+                    w_period, &mut beam_r, &mut right_out,
+                );
+            });
+        } else {
+            modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
+                left, in_len, start_bit, num_blocks, inv_ratio, p,
+                dither_type, dither_l, gf, poly_phases, phase_name,
+                w_period, &mut beam_l, &mut left_out,
+            );
+            modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
+                right, in_len, start_bit, num_blocks, inv_ratio, p,
+                dither_type, dither_r, gf, poly_phases, phase_name,
+                w_period, &mut beam_r, &mut right_out,
+            );
+        }
+
+        for b in 0..num_blocks {
+            let src_off = b * DSD_BLOCK_SIZE;
+            let dst_off = b * 2 * DSD_BLOCK_SIZE;
+            out[dst_off..dst_off + DSD_BLOCK_SIZE].copy_from_slice(&left_out[src_off..src_off + DSD_BLOCK_SIZE]);
+            out[dst_off + DSD_BLOCK_SIZE..dst_off + 2 * DSD_BLOCK_SIZE].copy_from_slice(&right_out[src_off..src_off + DSD_BLOCK_SIZE]);
+        }
+
+        self.beam7_ul_l = beam_l;
+        self.beam7_ul_r = beam_r;
+        self.s1_l = beam_l[0].s1; self.s2_l = beam_l[0].s2; self.s3_l = beam_l[0].s3; self.s4_l = beam_l[0].s4;
+        self.s5_l = beam_l[0].s5; self.s6_l = beam_l[0].s6; self.s7_l = beam_l[0].s7; self.y_l = beam_l[0].y;
+        self.s1_r = beam_r[0].s1; self.s2_r = beam_r[0].s2; self.s3_r = beam_r[0].s3; self.s4_r = beam_r[0].s4;
+        self.s5_r = beam_r[0].s5; self.s6_r = beam_r[0].s6; self.s7_r = beam_r[0].s7; self.y_r = beam_r[0].y;
+    }
 }
 
 /// Stateful M-Algorithm (Beam-Search) Trellis step for ASDM5EC (M = 4 paths, L = 32 lookahead depth).
@@ -1632,29 +1808,36 @@ fn trellis_step5(beam: &mut [TrellisPath5; EC_BEAM_WIDTH], u: f64, dither: f64, 
     out_bit
 }
 
-/// Stateful M-Algorithm (Beam-Search) Trellis step for ASDM7EC (M = 4 paths, L = 32 lookahead depth).
-/// Minimizes accumulated (1/NTF)*(u - y) energy across the Trellis horizon, stabilizing H_inf = 1.75 NTF.
+/// Stateful M-Algorithm (Beam-Search) Trellis step for ASDM7EC (`M = 4, L = 32`)
+/// and ASDM7EC-ul (`M = 8, L = 48`).
 #[inline(always)]
-fn trellis_step7(beam: &mut [TrellisPath7; EC_BEAM_WIDTH], u: f64, dither: f64, p: &Ciff7Coeffs) -> u8 {
+fn trellis_step7_gen<const M: usize, const L: u32>(
+    beam: &mut [TrellisPath7; M],
+    u: f64,
+    dither: f64,
+    p: &Ciff7Coeffs,
+) -> u8 {
     let c1 = CIFFR_7_C[0]; let c2 = CIFFR_7_C[1]; let c3 = CIFFR_7_C[2]; let c4 = CIFFR_7_C[3];
     let c5 = CIFFR_7_C[4]; let c6 = CIFFR_7_C[5]; let c7 = CIFFR_7_C[6];
     let a1 = p.a[0]; let a2 = p.a[1]; let a3 = p.a[2]; let a4 = p.a[3];
     let a5 = p.a[4]; let a6 = p.a[5]; let a7 = p.a[6];
     let g1 = p.g1; let g2 = p.g2; let g3 = p.g3;
 
-    let mut ns1 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns2 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns3 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns4 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns5 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns6 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns7 = [0.0f64; EC_BEAM_WIDTH];
-    let mut nbits = [0u64; EC_BEAM_WIDTH];
-    let mut costs = [1e30f64; EC_BEAM_WIDTH * 2];
+    let mut ns1 = [0.0f64; M];
+    let mut ns2 = [0.0f64; M];
+    let mut ns3 = [0.0f64; M];
+    let mut ns4 = [0.0f64; M];
+    let mut ns5 = [0.0f64; M];
+    let mut ns6 = [0.0f64; M];
+    let mut ns7 = [0.0f64; M];
+    let mut nbits = [0u64; M];
+    let mut costs = [1e30f64; 16];
 
-    for k in 0..EC_BEAM_WIDTH {
+    for k in 0..M {
         let path = &beam[k];
         if path.cost >= 1e29 {
+            costs[2 * k] = 1e30;
+            costs[2 * k + 1] = 1e30;
             continue;
         }
         let s1 = path.s1 * 0.999999 + c1 * (u - path.y);
@@ -1681,10 +1864,10 @@ fn trellis_step7(beam: &mut [TrellisPath7; EC_BEAM_WIDTH], u: f64, dither: f64, 
         costs[2 * k + 1] = base + e_neg * e_neg;
     }
 
-    for out_i in 0..EC_BEAM_WIDTH {
+    for out_i in 0..M {
         let mut best_j = 0;
         let mut best_c = costs[0];
-        for j in 1..(EC_BEAM_WIDTH * 2) {
+        for j in 1..(M * 2) {
             if costs[j] < best_c {
                 best_c = costs[j];
                 best_j = j;
@@ -1702,9 +1885,9 @@ fn trellis_step7(beam: &mut [TrellisPath7; EC_BEAM_WIDTH], u: f64, dither: f64, 
         };
     }
 
-    let out_bit = ((beam[0].bits >> (EC_TRACEBACK - 1)) & 1) as u8;
+    let out_bit = ((beam[0].bits >> (L - 1)) & 1) as u8;
     for path in beam.iter_mut().skip(1) {
-        if (((path.bits >> (EC_TRACEBACK - 1)) & 1) as u8) != out_bit {
+        if (((path.bits >> (L - 1)) & 1) as u8) != out_bit {
             path.cost = 1e30;
         }
     }
@@ -1891,6 +2074,30 @@ fn modulate_channel7_ec(
     beam: &mut [TrellisPath7; EC_BEAM_WIDTH],
     ch_out: &mut [u8],
 ) {
+    modulate_channel7_ec_gen::<EC_BEAM_WIDTH, EC_TRACEBACK>(
+        pcm, in_len, start_bit, num_blocks, inv_ratio, p,
+        dither_type, ditherer, gf, poly_phases, phase_name,
+        w_period, beam, ch_out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modulate_channel7_ec_gen<const M: usize, const L: u32>(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    num_blocks: usize,
+    inv_ratio: f64,
+    p: Ciff7Coeffs,
+    dither_type: DitherType,
+    ditherer: &mut DsdChannelDither,
+    gf: Option<&FirFilter>,
+    poly_phases: Option<&PolyphaseBank>,
+    phase_name: &str,
+    w_period: usize,
+    beam: &mut [TrellisPath7; M],
+    ch_out: &mut [u8],
+) {
     let total_bytes = num_blocks * DSD_BLOCK_SIZE;
     let scale = CIFFR_7_SCALE;
     let clamp = CIFFR_7_CLAMP;
@@ -1909,15 +2116,17 @@ fn modulate_channel7_ec(
             (pcm, in_len, start_bit, w_period)
         };
         #[cfg(target_arch = "x86_64")]
-        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
-            // Safety: runtime-checked AVX2 + FMA support
-            unsafe {
-                modulate_channel7_ec_avx2(
-                    pcm, in_len, start_bit, total_bytes, p,
-                    dither_type, ditherer, w_period, beam, ch_out,
-                );
+        if M == EC_BEAM_WIDTH && L == EC_TRACEBACK && std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            if let Ok(beam4) = <&mut [TrellisPath7; EC_BEAM_WIDTH]>::try_from(beam.as_mut_slice()) {
+                // Safety: runtime-checked AVX2 + FMA support
+                unsafe {
+                    modulate_channel7_ec_avx2(
+                        pcm, in_len, start_bit, total_bytes, p,
+                        dither_type, ditherer, w_period, beam4, ch_out,
+                    );
+                }
+                return;
             }
-            return;
         }
         let inv_w = 1.0 / w_period as f64;
         let mut cur_idx = start_bit / w_period;
@@ -1947,7 +2156,7 @@ fn modulate_channel7_ec(
                 } else {
                     ditherer.next_dither(dither_type)
                 };
-                let b = trellis_step7(beam, u, dither, &p);
+                let b = trellis_step7_gen::<M, L>(beam, u, dither, &p);
                 byte_val |= b << bit;
             }
             let base_cost = beam[0].cost;
@@ -2014,7 +2223,7 @@ fn modulate_channel7_ec(
                 } else {
                     ditherer.next_dither(dither_type)
                 };
-                let b = trellis_step7(beam, u, dither, &p);
+                let b = trellis_step7_gen::<M, L>(beam, u, dither, &p);
                 byte_val |= b << bit;
             }
             let base_cost = beam[0].cost;
@@ -2572,6 +2781,67 @@ unsafe fn modulate_channel7_ec_avx2(
             cost: if ac[k] >= 1e19 { 1e30 } else { ac[k] },
             bits: ab[k],
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ultrasonic_fir_zero_phase_symmetry_passband_and_stopband() {
+        let fs = 192_000.0;
+        let n = 1024usize;
+        // Impulse symmetry check (0-phase)
+        let mut imp_l = vec![0.0f64; n];
+        imp_l[512] = 1.0;
+        let mut imp_r = imp_l.clone();
+        apply_ultrasonic_fir_zero_phase(fs, "30k", &mut imp_l, &mut imp_r);
+        for d in 1..64usize {
+            assert!(
+                (imp_l[512 - d] - imp_l[512 + d]).abs() < 1e-12,
+                "Ultrasonic FIR not zero-phase at d={}",
+                d
+            );
+        }
+
+        // Passband 10 kHz (< 0.01 dB loss) vs Stopband 60 kHz (> 70 dB attenuation)
+        let mut p_l: Vec<f64> = (0..n).map(|i| (2.0 * PI * 10_000.0 * i as f64 / fs).sin()).collect();
+        let mut p_r = p_l.clone();
+        apply_ultrasonic_fir_zero_phase(fs, "30k", &mut p_l, &mut p_r);
+        let rms_p = (p_l[256..768].iter().map(|&x| x * x).sum::<f64>() / 512.0).sqrt();
+        let pass_db = 20.0 * (rms_p / (1.0 / 2.0f64.sqrt())).log10();
+        assert!(pass_db.abs() < 0.02, "10 kHz passband deviation too large: {:.4} dB", pass_db);
+
+        let mut s_l: Vec<f64> = (0..n).map(|i| (2.0 * PI * 60_000.0 * i as f64 / fs).sin()).collect();
+        let mut s_r = s_l.clone();
+        apply_ultrasonic_fir_zero_phase(fs, "30k", &mut s_l, &mut s_r);
+        let rms_s = (s_l[256..768].iter().map(|&x| x * x).sum::<f64>() / 512.0).sqrt();
+        let stop_db = 20.0 * (rms_s / (1.0 / 2.0f64.sqrt())).max(1e-12).log10();
+        assert!(stop_db < -70.0, "60 kHz stopband attenuation insufficient: {:.2} dB", stop_db);
+    }
+
+    #[test]
+    fn test_asdm7ec_ul_stability_and_modulation() {
+        let mut m = DsdModulator::new(78, "precise-linear", DitherType::Gauss, None);
+        m.set_dsd_rate(11_289_600); // DSD256
+        let fs_in = 352_800.0;
+        let in_len = 8192usize;
+        let in_l: Vec<f64> = (0..in_len)
+            .map(|i| 0.707 * (2.0 * PI * 1000.0 * i as f64 / fs_in).sin())
+            .collect();
+        let in_r: Vec<f64> = (0..in_len)
+            .map(|i| 0.707 * (2.0 * PI * 1000.0 * i as f64 / fs_in).cos())
+            .collect();
+        let mut out = vec![0u8; 4 * 2 * DSD_BLOCK_SIZE];
+        m.run_blocks(&in_l, &in_r, in_len, 0, 4, 1.0 / 32.0, &mut out);
+        assert!(m.s1_l.is_finite() && m.s7_l.is_finite() && m.s7_l.abs() <= CIFFR_7_CLAMP);
+        assert!(m.s1_r.is_finite() && m.s7_r.is_finite() && m.s7_r.abs() <= CIFFR_7_CLAMP);
+        // Verify active modulation (not stuck at 0x00 or 0xFF)
+        let ones: u32 = out.iter().map(|b| b.count_ones()).sum();
+        let total_bits = (out.len() * 8) as f64;
+        let duty = ones as f64 / total_bits;
+        assert!((duty - 0.5).abs() < 0.05, "Expected balanced ~50% DSD duty cycle, got {:.4}", duty);
     }
 }
 

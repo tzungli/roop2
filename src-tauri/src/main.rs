@@ -515,6 +515,8 @@ async fn main() {
             exclusive_resume,
             exclusive_seek,
             exclusive_stop,
+            exclusive_queue_next,
+            exclusive_clear_next,
             exclusive_state,
             asio_list_devices,
             asio_probe,

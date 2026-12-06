@@ -1433,8 +1433,9 @@
               <thead>
                 <tr>
                   <th scope="col" style="width: 45px;">#</th>
-                  <th scope="col" style="width: 38px;" aria-label="最愛"></th>
+                  <th scope="col" style="width: 42px;" aria-label="最愛"></th>
                   <th scope="col">曲目名稱</th>
+                  <th scope="col" style="width: 24%;">專輯名稱</th>
                   <th scope="col" style="width: 70px; text-align: center;">YouTube</th>
                   <th scope="col" style="width: 136px;">格式</th>
                   <th scope="col" style="width: 76px; text-align: right;">時長</th>
@@ -3669,6 +3670,10 @@
                     <div class="peq-slot-row" id="peqSlotRow"></div>
                     <div class="peq-meta-row" style="margin-top: 10px;">
                       <span class="peq-headroom-note" id="peqHeadroomNote">自動預降 0.0 dB（保護電路不削頂）</span>
+                      <label class="muse-linear-phase-toggle" style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
+                        <input type="checkbox" id="toggleMusePeqLinearPhase">
+                        <span>線性相位 FIR</span>
+                      </label>
                       <span class="peq-live-note">設定即時套用到播放中的曲目</span>
                     </div>
                   </div>
@@ -3709,6 +3714,8 @@
                       <button class="dsp-pill" data-rate-mode="96k" title="固定升頻至 96 kHz / 24-bit">96 kHz</button>
                       <button class="dsp-pill" data-rate-mode="192k" title="固定升頻至 192 kHz / 24-bit">192 kHz</button>
                       <button class="dsp-pill" data-rate-mode="384k" title="固定升頻至 384 kHz / 24-bit (DXD 頂級解碼)">384 kHz</button>
+                      <button class="dsp-pill" data-rate-mode="705k" title="固定升頻至 705.6 kHz (16x)">705.6 kHz</button>
+                      <button class="dsp-pill" data-rate-mode="768k" title="固定升頻至 768 kHz (16x)">768 kHz</button>
                     </div>
                   </div>
 
@@ -3739,6 +3746,7 @@
                       <button class="dsp-pill pill-dsd" data-order="70" title="仿 HQPlayer ASDM7EC：7 階高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +20~46 dB（DSD256 達 245.5 dB），極致純淨與立體堂音">ASDM7EC</button>
                       <button class="dsp-pill pill-dsd" data-order="55" title="仿 HQPlayer ASDM5EC-super 512+fs：專為 DSD512+ 調校之雙頻段非對稱（14.5k/36kHz 諧振）5 階 H∞=1.82 AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS（較 ASDM5EC 再降 -7.87 dB）、1.66x 即時速度且更輕盈">ASDM5EC-super 512+fs</button>
                       <button class="dsp-pill pill-dsd" data-order="75" title="仿 HQPlayer ASDM7EC-super 512+fs：專為 DSD512+ 調校之雙頻段非對稱（9.5k/18.5k/38kHz 諧振）7 階 AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS（推薦 DSD256 / DSD512）">ASDM7EC-super 512+fs</button>
+                      <button class="dsp-pill pill-dsd" data-order="78" title="7 階 M=8 / L=48 雙倍束寬超線性 Trellis 調變器">ASDM7EC-ul</button>
                     </div>
                   </div>
                   <!-- DSD Transport Mode Selection -->
@@ -3751,6 +3759,20 @@
                       <button class="dsp-pill pill-dsd active" data-dsd-transport="native" title="原生 DSF 串流（DLNA 原生支援 DSD64～DSD512）">Native DSD</button>
                       <button class="dsp-pill pill-dsd" data-dsd-transport="dop" title="DoP v1.1 封裝於 176.4kHz / 24-bit 無損 PCM（適用僅支援 DoP 之 DAC 與 WASAPI 獨佔模式）">DSD64 DoP</button>
                       <button class="dsp-pill pill-dsd" id="dspDsd48kToggle" type="button" title="48k/96k/192k 啟用原生整數倍 48k 家族 DSD (3.072–24.576 MHz，需 DAC 支援)">48k DSD</button>
+                    </div>
+                  </div>
+
+                  <!-- DSD Headroom & De-Clipper -->
+                  <div class="dsp-option-group roon-src-row" id="dspDsdHeadroomGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">DSD 餘裕 / 修復</span>
+                      <span class="roon-src-label-sub">Headroom &amp; De-Clip</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDsdHeadroomSelector">
+                      <button class="dsp-pill pill-dsd active" data-dsd-headroom="-3" title="SACD 標準 -3.0 dBTP 餘裕">-3 dB</button>
+                      <button class="dsp-pill pill-dsd" data-dsd-headroom="-6" title="寬鬆 -6.0 dBTP 餘裕">-6 dB</button>
+                      <button class="dsp-pill pill-dsd" data-dsd-headroom="-0.5" title="高電平 -0.5 dBTP 餘裕">-0.5 dB</button>
+                      <button class="dsp-pill pill-dsd" id="toggleDspDeclip" type="button" title="Hermite 平頂削波重建">削波修復</button>
                     </div>
                   </div>
                   <div id="dspLocalDsdNotice" class="dsp-local-dsd-notice" style="display: none;">
@@ -3782,6 +3804,7 @@
                       <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動 (錄音室標準，絕對線性)">TPDF</button>
                       <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高頻加權三角形抖動 (降低人耳敏感區底噪 ~3.5dB)">HP-TPDF</button>
                       <button class="dsp-pill" data-dither="shaped" title="Noise-Shaped：人耳等響度噪聲整形 (聽覺敏感區底噪降低 12~15dB)">Noise-Shaped</button>
+                      <button class="dsp-pill" data-dither="shibata" title="Shibata：9 階心理聲學噪聲整形 (人耳敏銳區雜訊壓抑並推向高頻)">Shibata</button>
                       <button class="dsp-pill" data-dither="gauss" title="Gauss：高斯溫潤分佈抖動 (徹底打散 DSD 調變器極限環與閒置雜音)">Gauss</button>
                       <button class="dsp-pill" data-dither="none" title="關閉抖動 (直通截斷)">關閉</button>
                     </div>
@@ -3924,6 +3947,62 @@
                     <div class="muse-param-input-box">
                       <input type="number" class="muse-number-input" id="museHeadroomGainInput" min="-12" max="0" step="0.5" value="-3">
                       <span class="muse-unit">dB</span>
+                    </div>
+                  </div>
+
+                  <div class="muse-param-row">
+                    <span class="muse-param-label">左聲道延遲</span>
+                    <div class="muse-param-input-box">
+                      <input type="number" class="muse-number-input" id="museDelayLInput" min="0" max="20" step="0.01" value="0">
+                      <span class="muse-unit">ms</span>
+                    </div>
+                  </div>
+
+                  <div class="muse-param-row">
+                    <span class="muse-param-label">右聲道延遲</span>
+                    <div class="muse-param-input-box">
+                      <input type="number" class="muse-number-input" id="museDelayRInput" min="0" max="20" step="0.01" value="0">
+                      <span class="muse-unit">ms</span>
+                    </div>
+                  </div>
+
+                  <div class="muse-param-row">
+                    <span class="muse-param-label">聲道平衡</span>
+                    <div class="muse-param-slider-cell">
+                      <input type="range" class="muse-range-slider" id="museBalanceSlider" min="-6" max="6" step="0.1" value="0">
+                    </div>
+                    <div class="muse-param-input-box">
+                      <output class="rg-param-output" id="museBalanceVal">0.0 dB</output>
+                    </div>
+                  </div>
+
+                  <div class="muse-param-row">
+                    <span class="muse-param-label">極性反轉</span>
+                    <div style="display: flex; align-items: center; gap: 18px;">
+                      <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
+                        <input type="checkbox" id="toggleMuseInvertL">
+                        <span>L</span>
+                      </label>
+                      <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
+                        <input type="checkbox" id="toggleMuseInvertR">
+                        <span>R</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="muse-param-row">
+                    <span class="muse-param-label">ISO 226 等響度</span>
+                    <div style="display: flex; align-items: center; gap: 12px; flex: 1;">
+                      <label class="muse-switch">
+                        <input type="checkbox" id="toggleMuseLoudness">
+                        <span class="muse-slider"></span>
+                      </label>
+                      <div class="muse-param-slider-cell" style="flex: 1;">
+                        <input type="range" class="muse-range-slider" id="museLoudnessSlider" min="-30" max="0" step="1" value="-15">
+                      </div>
+                      <div class="muse-param-input-box">
+                        <output class="rg-param-output" id="museLoudnessVal">-15 dB</output>
+                      </div>
                     </div>
                   </div>
 

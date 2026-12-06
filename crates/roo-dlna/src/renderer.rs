@@ -159,6 +159,7 @@ impl DlnaManager {
     }
 
     /// Queue the next track on a DLNA renderer via UPnP SetNextAVTransportURI for true gapless playback.
+    #[allow(clippy::too_many_arguments)]
     pub async fn queue_next(
         &self,
         device_id: &str,
@@ -169,6 +170,7 @@ impl DlnaManager {
         cover_url: Option<&str>,
         dsd_hz: Option<u32>,
         pcm_hz: Option<u32>,
+        pcm_bits: Option<u16>,
         duration_sec: Option<f64>,
     ) -> Result<()> {
         let dev = self.get_device_by_id(device_id)?;
@@ -182,6 +184,7 @@ impl DlnaManager {
             cover_url,
             dsd_hz,
             pcm_hz,
+            pcm_bits,
             duration_sec,
         ).await?;
         self.next_uris
@@ -192,6 +195,7 @@ impl DlnaManager {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn play(
         &self,
         device_id: &str,
@@ -202,6 +206,7 @@ impl DlnaManager {
         cover_url: Option<&str>,
         dsd_hz: Option<u32>,
         pcm_hz: Option<u32>,
+        pcm_bits: Option<u16>,
         duration_sec: Option<f64>,
         start_sec: f64,
         on_progress: impl Fn(f64, f64, &str) + Send + Sync + 'static,
@@ -226,7 +231,7 @@ impl DlnaManager {
         let _ = self.controller.stop(&dev.av_transport_url, &dev.av_transport_service_type).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        // 2. Set AVTransport URI with proper metadata (including title, artist, album, cover art, duration, dsd_hz/pcm_hz)
+        // 2. Set AVTransport URI with proper metadata (including title, artist, album, cover art, duration, dsd_hz/pcm_hz/pcm_bits)
         let set_res = self.controller.set_av_transport_uri(
             &dev.av_transport_url,
             &dev.av_transport_service_type,
@@ -237,6 +242,7 @@ impl DlnaManager {
             cover_url,
             dsd_hz,
             pcm_hz,
+            pcm_bits,
             duration_sec,
         ).await;
         set_res?;

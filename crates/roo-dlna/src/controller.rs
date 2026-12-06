@@ -32,7 +32,7 @@ impl UpnpController {
         Self { client }
     }
 
-    fn build_didl_pair(
+    pub(crate) fn build_didl_pair(
         stream_url: &str,
         title: &str,
         artist: &str,
@@ -40,12 +40,19 @@ impl UpnpController {
         cover_url: Option<&str>,
         dsd_hz: Option<u32>,
         pcm_hz: Option<u32>,
+        pcm_bits: Option<u16>,
         duration_sec: Option<f64>,
     ) -> (String, String) {
         let title_esc = xml_escape(title);
         let artist_esc = xml_escape(artist);
         let album_esc = xml_escape(album);
         let stream_url_esc = xml_escape(stream_url);
+        let url_lower = stream_url.to_ascii_lowercase();
+        let bits = match pcm_bits {
+            Some(16) => 16,
+            Some(32) => 32,
+            _ => 24,
+        };
 
         let dur_attr = duration_sec
             .map(format_hms_ms)
@@ -54,23 +61,41 @@ impl UpnpController {
             .unwrap_or_default();
 
         let res_tags = if let Some(hz) = dsd_hz {
-            format!(
-                "<res protocolInfo=\"http-get:*:audio/x-dsf:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
-                 <res protocolInfo=\"http-get:*:audio/dsf:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
-                 <res protocolInfo=\"http-get:*:audio/x-dsd:*\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
-                 <res protocolInfo=\"http-get:*:audio/x-dsf:*\"{}>{}</res>",
-                hz, dur_attr, stream_url_esc, hz, dur_attr, stream_url_esc, hz, dur_attr, stream_url_esc, dur_attr, stream_url_esc
-            )
+            if url_lower.ends_with(".dff") {
+                format!(
+                    "<res protocolInfo=\"http-get:*:audio/x-dff:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
+                     <res protocolInfo=\"http-get:*:audio/dff:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
+                     <res protocolInfo=\"http-get:*:audio/x-dsd:*\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
+                     <res protocolInfo=\"http-get:*:audio/x-dff:*\"{}>{}</res>",
+                    hz, dur_attr, stream_url_esc, hz, dur_attr, stream_url_esc, hz, dur_attr, stream_url_esc, dur_attr, stream_url_esc
+                )
+            } else {
+                format!(
+                    "<res protocolInfo=\"http-get:*:audio/x-dsf:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
+                     <res protocolInfo=\"http-get:*:audio/dsf:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
+                     <res protocolInfo=\"http-get:*:audio/x-dsd:*\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
+                     <res protocolInfo=\"http-get:*:audio/x-dsf:*\"{}>{}</res>",
+                    hz, dur_attr, stream_url_esc, hz, dur_attr, stream_url_esc, hz, dur_attr, stream_url_esc, dur_attr, stream_url_esc
+                )
+            }
         } else {
             let pcm_attr = match pcm_hz {
-                Some(hz) if hz > 0 => format!(" sampleFrequency=\"{}\" bitsPerSample=\"24\" nrAudioChannels=\"2\"", hz),
-                _ => " bitsPerSample=\"24\" nrAudioChannels=\"2\"".to_string(),
+                Some(hz) if hz > 0 => format!(" sampleFrequency=\"{}\" bitsPerSample=\"{}\" nrAudioChannels=\"2\"", hz, bits),
+                _ => format!(" bitsPerSample=\"{}\" nrAudioChannels=\"2\"", bits),
             };
-            format!(
-                "<res protocolInfo=\"http-get:*:audio/wav:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\"{}{}>{}</res>\
-                 <res protocolInfo=\"http-get:*:audio/x-wav:*\"{}{}>{}</res>",
-                pcm_attr, dur_attr, stream_url_esc, pcm_attr, dur_attr, stream_url_esc
-            )
+            if url_lower.ends_with(".flac") {
+                format!(
+                    "<res protocolInfo=\"http-get:*:audio/flac:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\"{}{}>{}</res>\
+                     <res protocolInfo=\"http-get:*:audio/x-flac:*\"{}{}>{}</res>",
+                    pcm_attr, dur_attr, stream_url_esc, pcm_attr, dur_attr, stream_url_esc
+                )
+            } else {
+                format!(
+                    "<res protocolInfo=\"http-get:*:audio/wav:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\"{}{}>{}</res>\
+                     <res protocolInfo=\"http-get:*:audio/x-wav:*\"{}{}>{}</res>",
+                    pcm_attr, dur_attr, stream_url_esc, pcm_attr, dur_attr, stream_url_esc
+                )
+            }
         };
 
         let mut cover_tags = String::new();
@@ -139,6 +164,7 @@ impl UpnpController {
         cover_url: Option<&str>,
         dsd_hz: Option<u32>,
         pcm_hz: Option<u32>,
+        pcm_bits: Option<u16>,
         duration_sec: Option<f64>,
     ) -> Result<()> {
         let st = if service_type.trim().is_empty() {
@@ -148,7 +174,7 @@ impl UpnpController {
         };
 
         let (didl_rich, didl_basic) = Self::build_didl_pair(
-            stream_url, title, artist, album, cover_url, dsd_hz, pcm_hz, duration_sec,
+            stream_url, title, artist, album, cover_url, dsd_hz, pcm_hz, pcm_bits, duration_sec,
         );
 
         // Attempt 1: Standard Rich Metadata (Title, Artist, Album, Cover Art)
@@ -183,6 +209,7 @@ impl UpnpController {
         cover_url: Option<&str>,
         dsd_hz: Option<u32>,
         pcm_hz: Option<u32>,
+        pcm_bits: Option<u16>,
         duration_sec: Option<f64>,
     ) -> Result<()> {
         let st = if service_type.trim().is_empty() {
@@ -192,7 +219,7 @@ impl UpnpController {
         };
 
         let (didl_rich, didl_basic) = Self::build_didl_pair(
-            stream_url, title, artist, album, cover_url, dsd_hz, pcm_hz, duration_sec,
+            stream_url, title, artist, album, cover_url, dsd_hz, pcm_hz, pcm_bits, duration_sec,
         );
 
         if self.send_set_next_av_transport_uri(control_url, st, stream_url, &didl_rich).await.is_ok() {
@@ -659,5 +686,50 @@ mod tests {
         assert_eq!(format_hms_ms(-5.0), "");
         assert_eq!(format_hms_ms(225.5), "0:03:45.500");
         assert_eq!(format_hms_ms(3661.123), "1:01:01.123");
+    }
+
+    #[test]
+    fn test_build_didl_pair_dynamic_bit_depth_dff_and_flac() {
+        let (rich32, _) = UpnpController::build_didl_pair(
+            "http://192.168.1.5:39840/stream/t1/audio.wav",
+            "Track32",
+            "Artist",
+            "Album",
+            None,
+            None,
+            Some(384000),
+            Some(32),
+            Some(120.0),
+        );
+        assert!(rich32.contains("sampleFrequency=\"384000\" bitsPerSample=\"32\""));
+        assert!(rich32.contains("http-get:*:audio/wav:"));
+
+        let (rich16, _) = UpnpController::build_didl_pair(
+            "http://192.168.1.5:39840/stream/t2/track.flac",
+            "TrackFlac",
+            "Artist",
+            "Album",
+            None,
+            None,
+            Some(44100),
+            Some(16),
+            None,
+        );
+        assert!(rich16.contains("bitsPerSample=\"16\""));
+        assert!(rich16.contains("http-get:*:audio/flac:"));
+
+        let (rich_dff, _) = UpnpController::build_didl_pair(
+            "http://192.168.1.5:39840/stream/t3/audio.dff",
+            "TrackDff",
+            "Artist",
+            "Album",
+            None,
+            Some(2822400),
+            None,
+            None,
+            None,
+        );
+        assert!(rich_dff.contains("http-get:*:audio/x-dff:"));
+        assert!(rich_dff.contains("bitsPerSample=\"1\""));
     }
 }

@@ -1315,3 +1315,120 @@ pub fn windowed_sinc_fir_ext(
         .or_else(|| build_fir_phases(&filter));
     filter
 }
+
+/// Fast 2x Half-Band Polyphase FIR stereo interpolator for Stage 1.5 DSD upsampling.
+/// Exact `2*i` samples pass through untouched (`h[0] = 1.0`), while `2*i + 1` samples
+/// evaluate only the symmetric non-zero odd-offset Kaiser-windowed sinc taps.
+/// Supported odd `4k + 3` tap counts (`47` -> beta 11.5, `23` -> beta 9.0; other values clamped).
+pub fn upsample_halfband_2x_stereo(in_l: &[f64], in_r: &[f64], taps: usize) -> (Vec<f64>, Vec<f64>) {
+    let n = in_l.len().min(in_r.len());
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+
+    // Clamp to odd 4k+3 >= 15 and <= 127 (k_max = 31)
+    let clamped_taps = taps.clamp(15, 127);
+    let k_count = ((clamped_taps + 1) / 4).max(4); // number of symmetric odd pairs (47 -> 12, 23 -> 6)
+    let half = 2 * k_count - 1; // 47 -> 23, 23 -> 11
+    let beta = if clamped_taps >= 43 {
+        11.5
+    } else if clamped_taps >= 31 {
+        10.2
+    } else {
+        9.0
+    };
+    let i0_beta = bessel_i0(beta);
+
+    let mut coeffs = [0.0f64; 32];
+    let mut half_sum = 0.0f64;
+    for k in 0..k_count {
+        let m = (2 * k + 1) as f64; // odd offset in 2x domain
+        let sinc_arg = 0.5 * PI * m;
+        let sinc = sinc_arg.sin() / sinc_arg;
+        let u = m / (half as f64 + 1.0);
+        let w = bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
+        let c = 0.5 * sinc * w;
+        coeffs[k] = c;
+        half_sum += c;
+    }
+    let norm = if half_sum.abs() > 1e-12 {
+        0.5 / half_sum
+    } else {
+        1.0
+    };
+    for k in 0..k_count {
+        coeffs[k] *= norm;
+    }
+
+    let mut out_l = vec![0.0f64; n * 2];
+    let mut out_r = vec![0.0f64; n * 2];
+    let last = n - 1;
+
+    let interior_start = k_count - 1;
+    let interior_end = n.saturating_sub(k_count + 1);
+
+    for i in 0..n {
+        out_l[i * 2] = in_l[i];
+        out_r[i * 2] = in_r[i];
+
+        if i >= interior_start && i < interior_end {
+            let mut acc_l = 0.0f64;
+            let mut acc_r = 0.0f64;
+            for k in 0..k_count {
+                let c = coeffs[k];
+                let il0 = i - k;
+                let il1 = i + 1 + k;
+                acc_l += c * (in_l[il0] + in_l[il1]);
+                acc_r += c * (in_r[il0] + in_r[il1]);
+            }
+            out_l[i * 2 + 1] = acc_l;
+            out_r[i * 2 + 1] = acc_r;
+        } else {
+            let mut acc_l = 0.0f64;
+            let mut acc_r = 0.0f64;
+            let ii = i as isize;
+            for k in 0..k_count {
+                let c = coeffs[k];
+                let idx0 = (ii - k as isize).clamp(0, last as isize) as usize;
+                let idx1 = (ii + 1 + k as isize).clamp(0, last as isize) as usize;
+                acc_l += c * (in_l[idx0] + in_l[idx1]);
+                acc_r += c * (in_r[idx0] + in_r[idx1]);
+            }
+            out_l[i * 2 + 1] = acc_l;
+            out_r[i * 2 + 1] = acc_r;
+        }
+    }
+
+    (out_l, out_r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_upsample_halfband_2x_stereo_dc_and_image_suppression() {
+        let dc_l = vec![0.75f64; 128];
+        let dc_r = vec![-0.42f64; 128];
+        let (out_l, out_r) = upsample_halfband_2x_stereo(&dc_l, &dc_r, 47);
+        assert_eq!(out_l.len(), 256);
+        assert_eq!(out_r.len(), 256);
+        for i in 30..220 {
+            assert!((out_l[i] - 0.75).abs() < 1e-12, "DC L mismatch at {}: {}", i, out_l[i]);
+            assert!((out_r[i] - (-0.42)).abs() < 1e-12, "DC R mismatch at {}: {}", i, out_r[i]);
+        }
+
+        // Sine at 0.1 * fs_in -> after 2x, should remain pure 0.05 * fs_out
+        let n = 512usize;
+        let sig_l: Vec<f64> = (0..n).map(|i| (2.0 * PI * 0.1 * i as f64).sin()).collect();
+        let sig_r: Vec<f64> = (0..n).map(|i| (2.0 * PI * 0.1 * i as f64).cos()).collect();
+        let (up_l, up_r) = upsample_halfband_2x_stereo(&sig_l, &sig_r, 47);
+        let mut max_err = 0.0f64;
+        for i in 80..(up_l.len() - 80) {
+            let exp_l = (2.0 * PI * 0.05 * i as f64).sin();
+            let exp_r = (2.0 * PI * 0.05 * i as f64).cos();
+            max_err = max_err.max((up_l[i] - exp_l).abs()).max((up_r[i] - exp_r).abs());
+        }
+        assert!(max_err < 1e-5, "Halfband 47-tap 2x sine error too large: {}", max_err);
+    }
+}

@@ -5,12 +5,13 @@
 
 use crate::alac::RAOP_SAMPLE_RATE;
 use crate::mdns::{discover_airplay_devices, AirPlayDevice};
-use crate::raop::{start_raop_live_stream, start_raop_stream, RaopControlHandle};
+use crate::raop::{start_raop_live_stream, start_raop_stream, RaopControlHandle, RaopQueuedTrack};
 use anyhow::{bail, Result};
-use rand::Rng;
-use roo_decoder::{read_pcm_samples, read_wav_pcm};
+use roo_decoder::{read_pcm_samples, read_wav_pcm_multichannel};
 use roo_dsp::{
-    ir_response_peak, resample_ir_to_rate, ConvolutionEngine, PeqBand, PeqChain,
+    build_hq_poly_sinc_gauss_long_filter, estimate_stereo_true_peak_8x, fir_upsample_range_stereo,
+    ir_response_peak, resample_ir_to_rate, ConvolutionEngine, DitherType, PeqBand, PeqChain,
+    StereoPcmDitherer, TrueStereoConvolutionEngine,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -177,123 +178,14 @@ impl AirPlayManager {
         self.stop(device_id);
 
         // 1. Decode track to 64-bit float stereo PCM
-        let (src_rate, mut left, mut right) = read_pcm_samples(file_path, 0.0, 3600.0)?;
+        let (src_rate, left, right) = read_pcm_samples(file_path, 0.0, 3600.0)?;
         if left.is_empty() {
             bail!("No audio samples decoded from {}", file_path);
         }
 
-        // 1b. Apply ReplayGain / Preamp in 64-bit floating point before downstream DSP
-        if let Some(db) = gain_db {
-            if db.is_finite() && db.abs() >= 1e-4 {
-                let lin = 10.0f64.powf(db.clamp(-60.0, 60.0) / 20.0);
-                for s in left.iter_mut() {
-                    *s *= lin;
-                }
-                for s in right.iter_mut() {
-                    *s *= lin;
-                }
-            }
-        }
-
-        // 2. Apply PEQ if active (zero-allocation in-place)
-        if let Some(peq_str) = peq_json {
-            if !peq_str.trim().is_empty() && peq_str.trim() != "null" {
-                if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
-                    if peq_conf.enabled && !peq_conf.bands.is_empty() {
-                        let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
-                        chain.apply_in_place(&mut left, &mut right);
-                    }
-                }
-            }
-        }
-
-        // 3. Apply Convolution (IR) if active
-        if let Some(conv_str) = conv_json {
-            if !conv_str.trim().is_empty() && conv_str.trim() != "null" {
-                if let Ok(conv_conf) = serde_json::from_str::<ConvConfig>(conv_str) {
-                    if conv_conf.enabled {
-                        if let Some(ir_path) = conv_conf.ir_path.filter(|p| !p.trim().is_empty()) {
-                            if let Ok((ir_sr, mut ir_l, mut ir_r)) = read_wav_pcm(&ir_path, 0.0, 30.0) {
-                                if !ir_l.is_empty() && !ir_r.is_empty() {
-                                    if ir_sr != src_rate {
-                                        ir_l = resample_ir_to_rate(&ir_l, ir_sr as f64, src_rate as f64);
-                                        ir_r = resample_ir_to_rate(&ir_r, ir_sr as f64, src_rate as f64);
-                                    }
-                                    let peak = ir_response_peak(&ir_l).max(ir_response_peak(&ir_r));
-                                    if peak > 1.0 {
-                                        let s = 1.0 / peak;
-                                        for x in ir_l.iter_mut() { *x *= s; }
-                                        for x in ir_r.iter_mut() { *x *= s; }
-                                    }
-                                    if let Some(mut eng) = ConvolutionEngine::new(src_rate as f64, &ir_l, &ir_r) {
-                                        let (ol, or) = eng.apply_stereo_aligned(&left, &right);
-                                        left = ol;
-                                        right = or;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Anti-aliased windowed-sinc resample to 44.1 kHz if source sample rate differs
-        if src_rate != RAOP_SAMPLE_RATE {
-            let ratio = RAOP_SAMPLE_RATE as f64 / src_rate as f64;
-            let inv_ratio = src_rate as f64 / RAOP_SAMPLE_RATE as f64;
-            let out_len = ((left.len() as f64) * ratio).round() as usize;
-            let cutoff = ratio.min(1.0);
-            let half_win: isize = 16;
-            let mut rl = Vec::with_capacity(out_len);
-            let mut rr = Vec::with_capacity(out_len);
-            let in_len = left.len();
-            for n in 0..out_len {
-                let pos = n as f64 * inv_ratio;
-                let center = pos.floor() as isize;
-                let mut acc_l = 0.0f64;
-                let mut acc_r = 0.0f64;
-                let mut w_sum = 0.0f64;
-                for m in (center - half_win + 1)..=(center + half_win) {
-                    if m < 0 || (m as usize) >= in_len {
-                        continue;
-                    }
-                    let x = pos - m as f64;
-                    let arg = std::f64::consts::PI * cutoff * x;
-                    let sinc = if arg.abs() < 1e-12 { 1.0 } else { arg.sin() / arg };
-                    let u = x / (half_win as f64);
-                    let win = if u.abs() >= 1.0 {
-                        0.0
-                    } else {
-                        0.5 * (1.0 + (std::f64::consts::PI * u).cos())
-                    };
-                    let w = sinc * win;
-                    acc_l += left[m as usize] * w;
-                    acc_r += right[m as usize] * w;
-                    w_sum += w;
-                }
-                let norm = if w_sum.abs() > 1e-12 { 1.0 / w_sum } else { 1.0 };
-                rl.push(acc_l * norm);
-                rr.push(acc_r * norm);
-            }
-            left = rl;
-            right = rr;
-        }
-
-        // 5. Quantize to 16-bit signed PCM with TPDF dither
-        let n = left.len().min(right.len());
-        let mut left_i16 = Vec::with_capacity(n);
-        let mut right_i16 = Vec::with_capacity(n);
-        let mut rng = rand::thread_rng();
-        let lsb = 1.0 / 32768.0;
-        for i in 0..n {
-            let d1: f64 = (rng.gen::<f64>() - rng.gen::<f64>()) * lsb;
-            let d2: f64 = (rng.gen::<f64>() - rng.gen::<f64>()) * lsb;
-            let sl = ((left[i] + d1).clamp(-1.0, 0.999969482421875) * 32768.0).round() as i16;
-            let sr = ((right[i] + d2).clamp(-1.0, 0.999969482421875) * 32768.0).round() as i16;
-            left_i16.push(sl);
-            right_i16.push(sr);
-        }
+        // 1b..5: 64-bit Gain -> PEQ -> 2ch/4ch Convolution -> Flagship Resampler -> 8x True-Peak -> Shibata 16-bit
+        let (left_i16, right_i16) =
+            process_airplay_pcm_pipeline(src_rate, left, right, peq_json, conv_json, gain_db);
 
         let init_vol = self.volumes.read().unwrap().get(device_id).copied().unwrap_or(100);
         let handle = start_raop_stream(
@@ -324,6 +216,43 @@ impl AirPlayManager {
             .insert(device_id.to_string(), handle);
 
         Ok(())
+    }
+
+    /// Prepare a next track and attach it to an active RAOP session for true gapless transition.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_next(
+        &self,
+        device_id: &str,
+        file_path: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        peq_json: Option<&str>,
+        conv_json: Option<&str>,
+        gain_db: Option<f64>,
+        on_started: Option<Arc<dyn Fn(f64) + Send + Sync>>,
+    ) -> Result<bool> {
+        let Some(handle) = self.sessions.read().unwrap().get(device_id).cloned() else {
+            return Ok(false);
+        };
+        if handle.is_stopped.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let (src_rate, left, right) = read_pcm_samples(file_path, 0.0, 3600.0)?;
+        if left.is_empty() {
+            return Ok(false);
+        }
+        let (left_i16, right_i16) =
+            process_airplay_pcm_pipeline(src_rate, left, right, peq_json, conv_json, gain_db);
+        handle.queue_next_track(RaopQueuedTrack {
+            left_i16: Arc::new(left_i16),
+            right_i16: Arc::new(right_i16),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            on_started,
+        });
+        Ok(true)
     }
 
     pub fn play_live_pcm(
@@ -366,5 +295,218 @@ impl AirPlayManager {
             .insert(device_id.to_string(), handle);
 
         Ok(())
+    }
+}
+
+/// Process 64-bit float stereo PCM for AirPlay 16-bit / 44.1 kHz ALAC transmission:
+/// 1. 64-bit ReplayGain / Preamp
+/// 2. Cramp-free PEQ
+/// 3. 2-channel or 4-channel True-Stereo IR Convolution
+/// 4. Flagship `poly-sinc-gauss-long` (-140 dB stopband, AVX2+FMA) resampler to 44.1 kHz
+/// 5. 8x True-Peak ISP headroom protection (-0.5 dBTP)
+/// 6. 9th-order Shibata psychoacoustic noise-shaping 16-bit quantization
+pub(crate) fn process_airplay_pcm_pipeline(
+    src_rate: u32,
+    mut left: Vec<f64>,
+    mut right: Vec<f64>,
+    peq_json: Option<&str>,
+    conv_json: Option<&str>,
+    gain_db: Option<f64>,
+) -> (Vec<i16>, Vec<i16>) {
+    // 1. ReplayGain / Preamp
+    if let Some(db) = gain_db {
+        if db.is_finite() && db.abs() >= 1e-4 {
+            let lin = 10.0f64.powf(db.clamp(-60.0, 60.0) / 20.0);
+            for s in left.iter_mut() {
+                *s *= lin;
+            }
+            for s in right.iter_mut() {
+                *s *= lin;
+            }
+        }
+    }
+
+    // 2. PEQ
+    if let Some(peq_str) = peq_json {
+        if !peq_str.trim().is_empty() && peq_str.trim() != "null" {
+            if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
+                if peq_conf.enabled && !peq_conf.bands.is_empty() {
+                    let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
+                    chain.apply_in_place(&mut left, &mut right);
+                }
+            }
+        }
+    }
+
+    // 3. 4-ch True-Stereo or 2-ch Stereo IR Convolution
+    if let Some(conv_str) = conv_json {
+        if !conv_str.trim().is_empty() && conv_str.trim() != "null" {
+            if let Ok(conv_conf) = serde_json::from_str::<ConvConfig>(conv_str) {
+                if conv_conf.enabled {
+                    if let Some(ir_path) = conv_conf.ir_path.filter(|p| !p.trim().is_empty()) {
+                        if let Ok((ir_sr, mut chs)) = read_wav_pcm_multichannel(&ir_path, 0.0, 30.0) {
+                            if ir_sr != src_rate {
+                                for ch in chs.iter_mut() {
+                                    if !ch.is_empty() {
+                                        *ch = resample_ir_to_rate(ch, ir_sr as f64, src_rate as f64);
+                                    }
+                                }
+                            }
+                            if chs.len() >= 4
+                                && !chs[0].is_empty()
+                                && !chs[1].is_empty()
+                                && !chs[2].is_empty()
+                                && !chs[3].is_empty()
+                            {
+                                let peak = chs[0..4]
+                                    .iter()
+                                    .map(|c| ir_response_peak(c))
+                                    .fold(0.0f64, f64::max);
+                                if peak > 1.0 {
+                                    let s = 1.0 / peak;
+                                    for ch in chs[0..4].iter_mut() {
+                                        for x in ch.iter_mut() {
+                                            *x *= s;
+                                        }
+                                    }
+                                }
+                                if let Some(mut eng) = TrueStereoConvolutionEngine::new(
+                                    src_rate as f64,
+                                    &chs[0],
+                                    &chs[1],
+                                    &chs[2],
+                                    &chs[3],
+                                ) {
+                                    let (ol, or) = eng.apply_stereo_aligned(&left, &right);
+                                    left = ol;
+                                    right = or;
+                                }
+                            } else if chs.len() >= 2 && !chs[0].is_empty() && !chs[1].is_empty() {
+                                let peak = ir_response_peak(&chs[0]).max(ir_response_peak(&chs[1]));
+                                if peak > 1.0 {
+                                    let s = 1.0 / peak;
+                                    for ch in chs[0..2].iter_mut() {
+                                        for x in ch.iter_mut() {
+                                            *x *= s;
+                                        }
+                                    }
+                                }
+                                if let Some(mut eng) =
+                                    ConvolutionEngine::new(src_rate as f64, &chs[0], &chs[1])
+                                {
+                                    let (ol, or) = eng.apply_stereo_aligned(&left, &right);
+                                    left = ol;
+                                    right = or;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Flagship poly-sinc-gauss-long (-140 dB stopband, AVX2+FMA) resampler to 44.1 kHz
+    if src_rate != RAOP_SAMPLE_RATE && !left.is_empty() && !right.is_empty() {
+        let ratio = RAOP_SAMPLE_RATE as f64 / src_rate as f64;
+        let in_len = left.len().min(right.len());
+        let out_len = ((in_len as f64) * ratio).round() as usize;
+        let gf = build_hq_poly_sinc_gauss_long_filter(RAOP_SAMPLE_RATE as f64, src_rate as f64);
+        let (rl, rr) = fir_upsample_range_stereo(&left, &right, &gf, ratio, 0, out_len);
+        left = rl;
+        right = rr;
+    }
+
+    // 5. 8x True-Peak ISP headroom protection (-0.5 dBTP = 0.94406)
+    let n = left.len().min(right.len());
+    if n > 0 {
+        let tp = estimate_stereo_true_peak_8x(&left[..n], &right[..n]);
+        if tp > 0.94406 && tp.is_finite() {
+            let scale = 0.94406 / tp;
+            for s in left[..n].iter_mut() {
+                *s *= scale;
+            }
+            for s in right[..n].iter_mut() {
+                *s *= scale;
+            }
+        }
+    }
+
+    // 6. 9th-order Shibata psychoacoustic noise-shaping 16-bit quantization
+    let mut dither = StereoPcmDitherer::with_sample_rate(RAOP_SAMPLE_RATE as f64);
+    let mut left_i16 = Vec::with_capacity(n);
+    let mut right_i16 = Vec::with_capacity(n);
+    for i in 0..n {
+        let (sl, sr) = dither.quantize_16bit(left[i], right[i], DitherType::Shibata);
+        left_i16.push(sl);
+        right_i16.push(sr);
+    }
+
+    (left_i16, right_i16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    #[test]
+    fn test_airplay_flagship_96k_to_44k1_aliasing_suppression() {
+        // 96 kHz signal containing 1 kHz fundamental + 30 kHz ultrasonic tone
+        let n_in = 4096usize;
+        let src_rate = 96_000u32;
+        let mut left = Vec::with_capacity(n_in);
+        let mut right = Vec::with_capacity(n_in);
+        for i in 0..n_in {
+            let t = i as f64 / src_rate as f64;
+            let v_l = 0.5 * (2.0 * PI * 1000.0 * t).sin();
+            let v_r = 0.5 * (2.0 * PI * 30_000.0 * t).sin();
+            left.push(v_l);
+            right.push(v_r);
+        }
+
+        let (ol, or) = process_airplay_pcm_pipeline(src_rate, left, right, None, None, None);
+        assert_eq!(ol.len(), ((n_in as f64) * 44100.0 / 96000.0).round() as usize);
+
+        // Trim filter edges and compare RMS of 1 kHz vs suppressed 30 kHz alias in R
+        let trim = 128usize;
+        let rms_l = (ol[trim..ol.len() - trim]
+            .iter()
+            .map(|&s| {
+                let f = s as f64 / 32767.0;
+                f * f
+            })
+            .sum::<f64>()
+            / (ol.len() - 2 * trim) as f64)
+            .sqrt();
+        let rms_r = (or[trim..or.len() - trim]
+            .iter()
+            .map(|&s| {
+                let f = s as f64 / 32767.0;
+                f * f
+            })
+            .sum::<f64>()
+            / (or.len() - 2 * trim) as f64)
+            .sqrt();
+        assert!(rms_l > 0.30 && rms_l < 0.40, "1 kHz RMS unexpected: {}", rms_l);
+        assert!(rms_r < 0.002, "30 kHz ultrasonic alias leaked: {}", rms_r);
+    }
+
+    #[test]
+    fn test_airplay_shibata_16bit_snr_and_true_peak_headroom() {
+        // Construct hot +0.5 dBFS / ISP-prone stereo signal and verify protection + Shibata quantization
+        let n = 4096usize;
+        let mut left = Vec::with_capacity(n);
+        let mut right = Vec::with_capacity(n);
+        for i in 0..n {
+            let ph = 2.0 * PI * 997.0 * i as f64 / 44100.0;
+            left.push(1.06 * ph.sin());
+            right.push(0.5 * ph.cos());
+        }
+        let (ol, or) = process_airplay_pcm_pipeline(44100, left, right, None, None, None);
+        assert_eq!(ol.len(), n);
+        assert_eq!(or.len(), n);
+        let max_l = ol.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0) as f64 / 32767.0;
+        assert!(max_l <= 0.955, "True-peak scaling failed: peak {}", max_l);
     }
 }

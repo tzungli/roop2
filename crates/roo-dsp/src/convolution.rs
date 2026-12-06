@@ -393,8 +393,158 @@ impl ConvolutionEngine {
     }
 }
 
-/// Resample an impulse response from `src_fs` to `dst_fs` using a Kaiser-windowed sinc
-/// interpolator, scaling amplitude by `src_fs / dst_fs` so frequency-domain gain stays invariant.
+/// 4-channel True-Stereo matrix convolution (`LL, LR, RL, RR`):
+/// `out_l = conv(in_l, ll) + conv(in_r, rl)`
+/// `out_r = conv(in_l, lr) + conv(in_r, rr)`
+pub struct TrueStereoConvolutionEngine {
+    pub fs: f64,
+    pub k: usize,
+    pub ll: ChannelConv,
+    pub lr: ChannelConv,
+    pub rl: ChannelConv,
+    pub rr: ChannelConv,
+    fft_fwd: Arc<dyn rustfft::Fft<f64>>,
+    fft_inv: Arc<dyn rustfft::Fft<f64>>,
+}
+
+impl TrueStereoConvolutionEngine {
+    pub fn new(
+        fs: f64,
+        ir_ll: &[f64],
+        ir_lr: &[f64],
+        ir_rl: &[f64],
+        ir_rr: &[f64],
+    ) -> Option<Self> {
+        if fs <= 0.0
+            || ir_ll.is_empty()
+            || ir_lr.is_empty()
+            || ir_rl.is_empty()
+            || ir_rr.is_empty()
+        {
+            return None;
+        }
+        let mut planner = FftPlanner::new();
+        let fft_fwd = planner.plan_fft_forward(CONV_FFT_SIZE);
+        let fft_inv = planner.plan_fft_inverse(CONV_FFT_SIZE);
+
+        let p_ll = ConvolutionEngine::build_partitions(ir_ll, &fft_fwd)?;
+        let p_lr = ConvolutionEngine::build_partitions(ir_lr, &fft_fwd)?;
+        let p_rl = ConvolutionEngine::build_partitions(ir_rl, &fft_fwd)?;
+        let p_rr = ConvolutionEngine::build_partitions(ir_rr, &fft_fwd)?;
+        let k = p_ll.len().max(p_lr.len()).max(p_rl.len()).max(p_rr.len());
+
+        Some(Self {
+            fs,
+            k,
+            ll: ChannelConv::new(p_ll, k),
+            lr: ChannelConv::new(p_lr, k),
+            rl: ChannelConv::new(p_rl, k),
+            rr: ChannelConv::new(p_rr, k),
+            fft_fwd,
+            fft_inv,
+        })
+    }
+
+    fn process_block_matrix(&mut self) {
+        if self.k >= 4 {
+            let ll = &mut self.ll;
+            let lr = &mut self.lr;
+            let rl = &mut self.rl;
+            let rr = &mut self.rr;
+            let k = self.k;
+            let fwd = &self.fft_fwd;
+            let inv = &self.fft_inv;
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
+                    ConvolutionEngine::process_channel_block(ll, k, fwd, inv);
+                });
+                s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
+                    ConvolutionEngine::process_channel_block(lr, k, fwd, inv);
+                });
+                s.spawn(|| {
+                    crate::set_macos_dsp_thread_qos();
+                    ConvolutionEngine::process_channel_block(rl, k, fwd, inv);
+                });
+                ConvolutionEngine::process_channel_block(rr, k, fwd, inv);
+            });
+        } else {
+            ConvolutionEngine::process_channel_block(&mut self.ll, self.k, &self.fft_fwd, &self.fft_inv);
+            ConvolutionEngine::process_channel_block(&mut self.lr, self.k, &self.fft_fwd, &self.fft_inv);
+            ConvolutionEngine::process_channel_block(&mut self.rl, self.k, &self.fft_fwd, &self.fft_inv);
+            ConvolutionEngine::process_channel_block(&mut self.rr, self.k, &self.fft_fwd, &self.fft_inv);
+        }
+        self.ll.fill_count = 0;
+        self.lr.fill_count = 0;
+        self.rl.fill_count = 0;
+        self.rr.fill_count = 0;
+    }
+
+    pub fn process_pair(&mut self, x_l: f64, x_r: f64) -> (f64, f64) {
+        let b = CONV_BLOCK_SIZE;
+        let fc = self.ll.fill_count;
+        self.ll.window[b + fc] = x_l;
+        self.lr.window[b + fc] = x_l;
+        self.rl.window[b + fc] = x_r;
+        self.rr.window[b + fc] = x_r;
+        self.ll.fill_count = fc + 1;
+        self.lr.fill_count = fc + 1;
+        self.rl.fill_count = fc + 1;
+        self.rr.fill_count = fc + 1;
+
+        if self.ll.fill_count == b {
+            self.process_block_matrix();
+        }
+
+        let mut o_l = 0.0;
+        let mut o_r = 0.0;
+        if self.ll.out_pos < self.ll.out_len {
+            o_l += self.ll.out[self.ll.out_pos];
+            self.ll.out_pos += 1;
+        }
+        if self.rl.out_pos < self.rl.out_len {
+            o_l += self.rl.out[self.rl.out_pos];
+            self.rl.out_pos += 1;
+        }
+        if self.lr.out_pos < self.lr.out_len {
+            o_r += self.lr.out[self.lr.out_pos];
+            self.lr.out_pos += 1;
+        }
+        if self.rr.out_pos < self.rr.out_len {
+            o_r += self.rr.out[self.rr.out_pos];
+            self.rr.out_pos += 1;
+        }
+        (o_l, o_r)
+    }
+
+    pub fn apply_stereo_aligned(&mut self, in_l: &[f64], in_r: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let n = in_l.len().min(in_r.len());
+        let latency = CONV_BLOCK_SIZE - 1;
+        let mut out_l = vec![0.0f64; n];
+        let mut out_r = vec![0.0f64; n];
+
+        for i in 0..n {
+            let (ol, or) = self.process_pair(in_l[i], in_r[i]);
+            if i >= latency {
+                out_l[i - latency] = ol;
+                out_r[i - latency] = or;
+            }
+        }
+        for j in 0..latency {
+            let (ol, or) = self.process_pair(0.0, 0.0);
+            let idx = n + j;
+            if idx >= latency && (idx - latency) < n {
+                out_l[idx - latency] = ol;
+                out_r[idx - latency] = or;
+            }
+        }
+        (out_l, out_r)
+    }
+}
+
+/// Resample an impulse response from `src_fs` to `dst_fs` using a 129-tap Kaiser-windowed
+/// sinc interpolator (`beta = 12.5`), scaling amplitude by `src_fs / dst_fs` so frequency-domain gain stays invariant.
 pub fn resample_ir_to_rate(ir: &[f64], src_fs: f64, dst_fs: f64) -> Vec<f64> {
     if ir.is_empty() || src_fs <= 0.0 || dst_fs <= 0.0 {
         return Vec::new();
@@ -406,7 +556,9 @@ pub fn resample_ir_to_rate(ir: &[f64], src_fs: f64, dst_fs: f64) -> Vec<f64> {
     let ratio = dst_fs / src_fs;
     let out_len = ((ir.len() as f64 * ratio).round() as usize).clamp(1, CONV_MAX_IR_TAPS);
     let cutoff = ratio.min(1.0);
-    let half_win: isize = 24;
+    let half_win: isize = 64;
+    const BETA: f64 = 12.5;
+    let i0_beta = crate::fir::bessel_i0(BETA);
     let inv_ratio = src_fs / dst_fs;
     let gain_scale = inv_ratio * cutoff; // preserves unity passband gain
     let mut out = vec![0.0f64; out_len];
@@ -426,12 +578,11 @@ pub fn resample_ir_to_rate(ir: &[f64], src_fs: f64, dst_fs: f64) -> Vec<f64> {
             } else {
                 sinc_arg.sin() / sinc_arg
             };
-            // Hann window over [-half_win, half_win]
             let u = x / (half_win as f64);
             let win = if u.abs() >= 1.0 {
                 0.0
             } else {
-                0.5 * (1.0 + (std::f64::consts::PI * u).cos())
+                crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
             };
             acc += ir[m as usize] * sinc * win;
         }
@@ -476,5 +627,29 @@ mod tests {
         let ir_96 = resample_ir_to_rate(&ir, 48000.0, 96000.0);
         let sum_96: f64 = ir_96.iter().sum();
         assert!((sum_96 - 1.0).abs() < 1e-3, "DC gain at 96kHz = {}", sum_96);
+    }
+
+    #[test]
+    fn test_true_stereo_4ch_matrix_convolution() {
+        let mut ir_ll = vec![0.0; 2600];
+        let mut ir_lr = vec![0.0; 2600];
+        let mut ir_rl = vec![0.0; 2600];
+        let mut ir_rr = vec![0.0; 2600];
+        ir_ll[4] = 0.8;
+        ir_lr[7] = -0.25; // L -> R crosstalk
+        ir_rl[9] = 0.15;  // R -> L crosstalk
+        ir_rr[4] = 0.7;
+
+        let mut eng = TrueStereoConvolutionEngine::new(48000.0, &ir_ll, &ir_lr, &ir_rl, &ir_rr).unwrap();
+        let mut in_l = vec![0.0; 3000];
+        let mut in_r = vec![0.0; 3000];
+        in_l[10] = 1.0;
+        in_r[20] = 0.5;
+
+        let (out_l, out_r) = eng.apply_stereo_aligned(&in_l, &in_r);
+        assert!((out_l[14] - 0.8).abs() < 1e-12, "LL tap: {}", out_l[14]);
+        assert!((out_l[29] - 0.5 * 0.15).abs() < 1e-12, "RL tap: {}", out_l[29]);
+        assert!((out_r[17] - (-0.25)).abs() < 1e-12, "LR tap: {}", out_r[17]);
+        assert!((out_r[24] - 0.5 * 0.7).abs() < 1e-12, "RR tap: {}", out_r[24]);
     }
 }

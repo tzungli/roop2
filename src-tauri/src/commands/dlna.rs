@@ -826,10 +826,36 @@ pub async fn dlna_play_track(
         .and_then(|o| o.get("gainDb"))
         .and_then(|v| v.as_f64())
         .filter(|g| g.is_finite() && g.abs() >= 1e-4);
+    let dsp_extra_json: Option<String> = dsp_options
+        .as_ref()
+        .and_then(|o| o.get("dspExtra").or_else(|| o.get("dspExtraJson")))
+        .and_then(|v| if v.is_string() { v.as_str().map(|s| s.to_string()) } else if v.is_object() { Some(v.to_string()) } else { None })
+        .filter(|s| !s.trim().is_empty() && s.trim() != "null");
+    let has_extra_active = dsp_extra_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<roo_streamer::DspExtraConfig>(s).ok())
+        .map(|c| c.is_active())
+        .unwrap_or(false);
 
-    let is_native_dsf = file_path.to_lowercase().ends_with(".dsf");
+    let pcm_bits: Option<u16> = dsp_options
+        .as_ref()
+        .and_then(|o| o.get("pcmBits").or_else(|| o.get("bits")))
+        .and_then(|v| v.as_u64())
+        .map(|b| if b == 32 { 32 } else if b == 16 { 16 } else { 24 })
+        .or_else(|| {
+            track
+                .get("bitDepth")
+                .or_else(|| track.get("bitsPerSample"))
+                .and_then(|v| v.as_u64())
+                .map(|b| if b == 32 { 32 } else if b == 16 { 16 } else { 24 })
+        });
+
+    let lower_fp = file_path.to_lowercase();
+    let is_native_dsf = lower_fp.ends_with(".dsf");
+    let is_native_dff = lower_fp.ends_with(".dff");
+    let is_native_dsd = is_native_dsf || is_native_dff;
     let is_dsd_upsample = !dsd_mode.is_empty();
-    let is_dsd = is_dsd_upsample || is_native_dsf;
+    let is_dsd = is_dsd_upsample || is_native_dsd;
     let use_dop = dop && is_dsd;
     let track_sample_rate = track.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(44100) as u32;
     let use_dsd_48k = dsd_48k && !use_dop && (track_sample_rate % 48_000 == 0);
@@ -837,7 +863,7 @@ pub async fn dlna_play_track(
         None
     } else if is_dsd_upsample {
         Some(roo_dsp::get_dsd_rate_for_family(&dsd_mode, use_dsd_48k))
-    } else if is_native_dsf {
+    } else if is_native_dsd {
         Some(if track_sample_rate > 0 { track_sample_rate } else { 2822400 })
     } else {
         None
@@ -851,7 +877,11 @@ pub async fn dlna_play_track(
         None
     };
 
-    let stream_filename = if is_dsd && !use_dop { "audio.dsf" } else { "audio.wav" };
+    let stream_filename = if is_dsd && !use_dop {
+        if is_native_dff && !is_dsd_upsample { "audio.dff" } else { "audio.dsf" }
+    } else {
+        "audio.wav"
+    };
     let stream_url = format!("http://{}:39840/stream/{}/{}", local_ip, stream_token, stream_filename);
 
     // Cancel ONLY this device's prior progressive stream & stale gapless stream (other zones keep streaming!)
@@ -862,13 +892,14 @@ pub async fn dlna_play_track(
         roo_streamer::cancel_progressive_stream(&old_next);
     }
 
-    if is_native_dsf && !is_dsd_upsample && !use_dop && peq_json.is_empty() && conv_json.is_empty() && gain_db.is_none() {
+    if is_native_dsd && !is_dsd_upsample && !use_dop && peq_json.is_empty() && conv_json.is_empty() && gain_db.is_none() && !has_extra_active {
+        let direct_mime = if is_native_dff { "audio/x-dff" } else { "audio/x-dsf" };
         if let Err(e) = roo_streamer::register_direct_file_stream(
             &stream_token,
             std::path::Path::new(file_path),
-            "audio/x-dsf",
+            direct_mime,
         ) {
-            tracing::error!("Failed to register direct DSF stream: {}", e);
+            tracing::error!("Failed to register direct DSD stream: {}", e);
             return Err(e.to_string());
         }
     } else {
@@ -892,6 +923,9 @@ pub async fn dlna_play_track(
             dsd_48k: Some(use_dsd_48k),
             dither: dither.clone(),
             gain_db,
+            pcm_bits,
+            gapless: None,
+            dsp_extra_json: dsp_extra_json.clone(),
         };
 
         let token_clone = stream_token.clone();
@@ -948,6 +982,7 @@ pub async fn dlna_play_track(
         Some(&cover_url),
         dsd_hz,
         pcm_hz,
+        pcm_bits,
         duration_sec,
         start,
         on_prog,
@@ -1011,6 +1046,9 @@ pub async fn dlna_play_track(
                         dsd_48k: None,
                         dither: dither.clone(),
                         gain_db,
+                        pcm_bits: Some(24),
+                        gapless: None,
+                        dsp_extra_json: dsp_extra_json.clone(),
                     };
                     let fb_tok_clone = fb_token.clone();
                     let fb_start = tokio::task::spawn_blocking(move || {
@@ -1032,6 +1070,7 @@ pub async fn dlna_play_track(
                         Some(&fb_cover_url),
                         None,
                         Some(fb_rate),
+                        Some(24),
                         duration_sec,
                         start,
                         fb_prog,
@@ -1125,10 +1164,36 @@ pub async fn dlna_queue_next_track(
         .and_then(|o| o.get("gainDb"))
         .and_then(|v| v.as_f64())
         .filter(|g| g.is_finite() && g.abs() >= 1e-4);
+    let dsp_extra_json: Option<String> = dsp_options
+        .as_ref()
+        .and_then(|o| o.get("dspExtra").or_else(|| o.get("dspExtraJson")))
+        .and_then(|v| if v.is_string() { v.as_str().map(|s| s.to_string()) } else if v.is_object() { Some(v.to_string()) } else { None })
+        .filter(|s| !s.trim().is_empty() && s.trim() != "null");
+    let has_extra_active = dsp_extra_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<roo_streamer::DspExtraConfig>(s).ok())
+        .map(|c| c.is_active())
+        .unwrap_or(false);
 
-    let is_native_dsf = file_path.to_lowercase().ends_with(".dsf");
+    let pcm_bits: Option<u16> = dsp_options
+        .as_ref()
+        .and_then(|o| o.get("pcmBits").or_else(|| o.get("bits")))
+        .and_then(|v| v.as_u64())
+        .map(|b| if b == 32 { 32 } else if b == 16 { 16 } else { 24 })
+        .or_else(|| {
+            track
+                .get("bitDepth")
+                .or_else(|| track.get("bitsPerSample"))
+                .and_then(|v| v.as_u64())
+                .map(|b| if b == 32 { 32 } else if b == 16 { 16 } else { 24 })
+        });
+
+    let lower_fp = file_path.to_lowercase();
+    let is_native_dsf = lower_fp.ends_with(".dsf");
+    let is_native_dff = lower_fp.ends_with(".dff");
+    let is_native_dsd = is_native_dsf || is_native_dff;
     let is_dsd_upsample = !dsd_mode.is_empty();
-    let is_dsd = is_dsd_upsample || is_native_dsf;
+    let is_dsd = is_dsd_upsample || is_native_dsd;
     let use_dop = dop && is_dsd;
     let track_sample_rate = track.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(44100) as u32;
     let use_dsd_48k = dsd_48k && !use_dop && (track_sample_rate % 48_000 == 0);
@@ -1136,7 +1201,7 @@ pub async fn dlna_queue_next_track(
         None
     } else if is_dsd_upsample {
         Some(roo_dsp::get_dsd_rate_for_family(&dsd_mode, use_dsd_48k))
-    } else if is_native_dsf {
+    } else if is_native_dsd {
         Some(if track_sample_rate > 0 { track_sample_rate } else { 2822400 })
     } else {
         None
@@ -1150,18 +1215,23 @@ pub async fn dlna_queue_next_track(
         None
     };
 
-    let stream_filename = if is_dsd && !use_dop { "audio.dsf" } else { "audio.wav" };
+    let stream_filename = if is_dsd && !use_dop {
+        if is_native_dff && !is_dsd_upsample { "audio.dff" } else { "audio.dsf" }
+    } else {
+        "audio.wav"
+    };
     let stream_url = format!("http://{}:39840/stream/{}/{}", local_ip, stream_token, stream_filename);
 
     if let Some(old_next) = manager.replace_device_next_token(&device_id, stream_token.clone()) {
         roo_streamer::cancel_progressive_stream(&old_next);
     }
 
-    if is_native_dsf && !is_dsd_upsample && !use_dop && peq_json.is_empty() && conv_json.is_empty() && gain_db.is_none() {
+    if is_native_dsd && !is_dsd_upsample && !use_dop && peq_json.is_empty() && conv_json.is_empty() && gain_db.is_none() && !has_extra_active {
+        let direct_mime = if is_native_dff { "audio/x-dff" } else { "audio/x-dsf" };
         roo_streamer::register_direct_file_stream(
             &stream_token,
             std::path::Path::new(file_path),
-            "audio/x-dsf",
+            direct_mime,
         ).map_err(|e| e.to_string())?;
     } else {
         let opts = roo_streamer::DspStreamOptions {
@@ -1184,6 +1254,9 @@ pub async fn dlna_queue_next_track(
             dsd_48k: Some(use_dsd_48k),
             dither,
             gain_db,
+            pcm_bits,
+            gapless: None,
+            dsp_extra_json: dsp_extra_json.clone(),
         };
         let token_clone = stream_token.clone();
         tokio::task::spawn_blocking(move || {
@@ -1200,6 +1273,7 @@ pub async fn dlna_queue_next_track(
         Some(&cover_url),
         dsd_hz,
         pcm_hz,
+        pcm_bits,
         duration_sec,
     ).await {
         Ok(_) => Ok(serde_json::json!({ "ok": true, "streamUrl": stream_url })),
@@ -1374,6 +1448,7 @@ pub async fn dlna_play_live_url(
             Some(final_cover.as_str()),
             dsd_rate_opt,
             pcm_rate_opt,
+            Some(24),
             None,
             0.0,
             |_, _, _| {},

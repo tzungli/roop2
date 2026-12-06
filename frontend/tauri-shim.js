@@ -490,10 +490,10 @@
     kkboxApi: (endpoint, territory = 'TW') => invoke('kkbox_api', { endpoint, territory }),
     kkboxGetStreamUrl: (trackId, territory = 'TW') => invoke('kkbox_get_stream_url', { trackId, territory }),
     openExternal: (url) => invoke('shell_open_external', { url }),
-    getDsdStreamUrl: (filePath, startSec = 0, peqJson = '', convJson = '', gainDb = null, dop = false) =>
-      invoke('audio_get_dsd_stream_url', { filePath, startSec, peqJson, convJson, gainDb, dop: !!dop }),
-    getSoxStreamUrl: (filePath, startSec = 0, sampleRate = 192000, dsdMode = '', dsdOrder = 5, filterPhase = 'linear', peqJson = '', convJson = '', ultrasonicFilter = '30k', dither = 'tpdf', gainDb = null, dop = false, dsd48k = false) =>
-      invoke('audio_get_sox_stream_url', { filePath, startSec, sampleRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, gainDb, dop: !!dop, dsd48k: !!dsd48k }),
+    getDsdStreamUrl: (filePath, startSec = 0, peqJson = '', convJson = '', gainDb = null, dop = false, gapless = false, dsdNative = false, dspExtraJson = '') =>
+      invoke('audio_get_dsd_stream_url', { filePath, startSec, peqJson, convJson, gainDb, dop: !!dop, gapless: !!gapless, dsdNative: !!dsdNative, dspExtraJson: dspExtraJson || null }),
+    getSoxStreamUrl: (filePath, startSec = 0, sampleRate = 192000, dsdMode = '', dsdOrder = 5, filterPhase = 'linear', peqJson = '', convJson = '', ultrasonicFilter = '30k', dither = 'tpdf', gainDb = null, dop = false, dsd48k = false, bits = null, gapless = false, progressive = false, dspExtraJson = '') =>
+      invoke('audio_get_sox_stream_url', { filePath, startSec, sampleRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, gainDb, dop: !!dop, dsd48k: !!dsd48k, bits: bits || null, gapless: !!gapless, progressive: !!progressive, dspExtraJson: dspExtraJson || null }),
     pickIrFile: () => invoke('conv_pick_ir_file'),
     getIrInfo: (irPath) => invoke('conv_get_ir_info', { irPath }),
     listFilterPlugins: () => invoke('dsp_list_filter_plugins'),
@@ -564,6 +564,8 @@
     exclusiveResume: () => invoke('exclusive_resume'),
     exclusiveSeek: (streamSeconds) => invoke('exclusive_seek', { streamSeconds }),
     exclusiveStop: () => invoke('exclusive_stop'),
+    exclusiveQueueNext: (next) => invoke('exclusive_queue_next', { next }),
+    exclusiveClearNext: () => invoke('exclusive_clear_next'),
     exclusiveState: () => invoke('exclusive_state'),
     onExclusiveStatus: (callback) => listen('exclusive:status', callback),
     asioListDevices: () => invoke('asio_list_devices'),

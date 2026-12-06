@@ -1,7 +1,8 @@
 use tauri::{AppHandle, Emitter, State};
 use roo_output::{
     list_asio_devices, open_asio_control_panel, probe_asio_device, probe_exclusive_device,
-    AsioDeviceInfo, ExclusiveController, ExclusiveStartOptions, ExclusiveState, ProbeResult,
+    AsioDeviceInfo, ExclusiveController, ExclusiveGaplessNext, ExclusiveStartOptions, ExclusiveState,
+    ProbeResult,
 };
 
 #[tauri::command]
@@ -89,6 +90,22 @@ pub async fn exclusive_seek(
 #[tauri::command]
 pub async fn exclusive_stop(controller: State<'_, ExclusiveController>) -> Result<serde_json::Value, String> {
     controller.stop();
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn exclusive_queue_next(
+    controller: State<'_, ExclusiveController>,
+    next: ExclusiveGaplessNext,
+) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({ "ok": controller.queue_next(next) }))
+}
+
+#[tauri::command]
+pub async fn exclusive_clear_next(
+    controller: State<'_, ExclusiveController>,
+) -> Result<serde_json::Value, String> {
+    controller.clear_next();
     Ok(serde_json::json!({ "ok": true }))
 }
 

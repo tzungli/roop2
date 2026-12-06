@@ -22,6 +22,7 @@ pub fn read_pcm_samples(path: &str, start_sec: f64, max_duration_sec: f64) -> Re
         "wav" => read_wav_pcm(path, start_sec, max_duration_sec),
         "aiff" | "aif" | "aifc" => read_aiff_pcm(path, start_sec, max_duration_sec),
         "dsf" => decimate_dsf_to_pcm(path, start_sec, max_duration_sec),
+        "dff" => decimate_dff_to_pcm(path, start_sec, max_duration_sec),
         "flac" => {
             // Check if it's TIDAL CMAF ISO-BMFF encapsulated
             if let Ok(data) = fs::read(path) {
@@ -58,6 +59,7 @@ where
         "wav" => stream_wav_pcm(path, on_chunk),
         "aiff" | "aif" | "aifc" => stream_aiff_pcm(path, on_chunk),
         "dsf" => stream_dsf_pcm(path, on_chunk),
+        "dff" => stream_dff_pcm(path, on_chunk),
         "flac" => {
             // Single-open sniff: check first 16 bytes for TIDAL ISO-BMFF CMAF encapsulation,
             // then rewind and reuse the same File handle directly for standard FLAC files.

@@ -11,8 +11,8 @@ use crate::fir::{
 };
 use crate::registry::REGISTRY;
 
-const DSD_LEAD_PAD: usize = 8;
-const DSD_TAIL_PAD: usize = 10;
+const DSD_LEAD_PAD: usize = 24;
+const DSD_TAIL_PAD: usize = 26;
 const ASRC_HALF_TAPS: usize = 24;
 const ASRC_TAPS: usize = ASRC_HALF_TAPS * 2;
 const ASRC_PHASES: usize = 512;
@@ -747,17 +747,32 @@ impl RealtimeDspPipeline {
 
         out_bytes.resize(n_blocks * 8192, 0);
         let s2_ratio = self.dsd_stage2_ratio;
-        let inv_ratio = 1.0 / s2_ratio as f64;
         if let Some(m) = self.dsd_mod.as_mut() {
-            m.run_blocks(
-                &self.s1_buf_l,
-                &self.s1_buf_r,
-                self.s1_buf_l.len(),
-                DSD_LEAD_PAD * s2_ratio,
-                n_blocks,
-                inv_ratio,
-                out_bytes,
-            );
+            if s2_ratio >= 16 && s2_ratio % 2 == 0 {
+                let (hb_l, hb_r) = crate::fir::upsample_halfband_2x_stereo(&self.s1_buf_l, &self.s1_buf_r, 47);
+                let s2_eff = s2_ratio / 2;
+                let inv_ratio = 1.0 / s2_eff as f64;
+                m.run_blocks(
+                    &hb_l,
+                    &hb_r,
+                    hb_l.len(),
+                    DSD_LEAD_PAD * s2_ratio,
+                    n_blocks,
+                    inv_ratio,
+                    out_bytes,
+                );
+            } else {
+                let inv_ratio = 1.0 / s2_ratio as f64;
+                m.run_blocks(
+                    &self.s1_buf_l,
+                    &self.s1_buf_r,
+                    self.s1_buf_l.len(),
+                    DSD_LEAD_PAD * s2_ratio,
+                    n_blocks,
+                    inv_ratio,
+                    out_bytes,
+                );
+            }
         }
         let consumed = n_blocks * self.dsd_samples_per_block;
         self.s1_buf_l.drain(..consumed);

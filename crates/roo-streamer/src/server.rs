@@ -185,9 +185,9 @@ impl StreamServer {
 
         let addr = SocketAddr::from(([0, 0, 0, 0], self.port));
         let listener = tokio::net::TcpListener::bind(addr).await?;
-        tracing::info!("Audio stream server listening on http://{}", addr);
+        tracing::info!("Audio stream server listening on http://{} (TCP_NODELAY enabled)", addr);
 
-        axum::serve(listener, app).await?;
+        axum::serve(listener, app).tcp_nodelay(true).await?;
         Ok(())
     }
 }
@@ -552,6 +552,8 @@ pub(crate) async fn serve_progressive_stream(
         current_pos: u64,
         end_pos: u64,
         total_len: u64,
+        bytes_sent: u64,
+        stream_start: std::time::Instant,
         bytes_written: Arc<std::sync::atomic::AtomicU64>,
         is_completed: Arc<std::sync::atomic::AtomicBool>,
         is_cancelled: Arc<std::sync::atomic::AtomicBool>,
@@ -565,6 +567,8 @@ pub(crate) async fn serve_progressive_stream(
         current_pos: start,
         end_pos: end,
         total_len,
+        bytes_sent: 0,
+        stream_start: std::time::Instant::now(),
         bytes_written: session.bytes_written.clone(),
         is_completed: session.is_completed.clone(),
         is_cancelled: session.is_cancelled.clone(),
@@ -578,6 +582,21 @@ pub(crate) async fn serve_progressive_stream(
 
         let is_tail_probe = state.end_pos >= state.total_len.saturating_sub(256 * 1024)
             && state.current_pos >= state.total_len.saturating_sub(256 * 1024);
+
+        // After initial 2 MiB renderer pre-fill burst, smooth traffic to 64 KiB paced chunks
+        const PREFILL_BURST_BYTES: u64 = 2 * 1024 * 1024;
+        const PACED_MAX_BPS: u64 = 12 * 1024 * 1024; // ~2x DSD512/768k ceiling to eliminate GbE burst spikes without risking underruns
+        if !is_tail_probe && state.bytes_sent > PREFILL_BURST_BYTES {
+            let sent_after_prefill = state.bytes_sent - PREFILL_BURST_BYTES;
+            let expected_elapsed_ms = (sent_after_prefill * 1000) / PACED_MAX_BPS;
+            let actual_elapsed_ms = state.stream_start.elapsed().as_millis() as u64;
+            if expected_elapsed_ms > actual_elapsed_ms {
+                let lag_ms = (expected_elapsed_ms - actual_elapsed_ms).min(15);
+                if lag_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(lag_ms)).await;
+                }
+            }
+        }
 
         if !is_tail_probe {
             loop {
@@ -607,8 +626,12 @@ pub(crate) async fn serve_progressive_stream(
         } else {
             written.saturating_sub(state.current_pos)
         };
-        // Smooth 256 KB burst reads into the DLNA renderer's RAM buffer
-        let to_read = (state.end_pos + 1 - state.current_pos).min(available).min(256 * 1024) as usize;
+        let chunk_cap = if !is_tail_probe && state.bytes_sent >= PREFILL_BURST_BYTES {
+            64 * 1024
+        } else {
+            256 * 1024
+        };
+        let to_read = (state.end_pos + 1 - state.current_pos).min(available).min(chunk_cap) as usize;
 
         if to_read == 0 {
             return None;
@@ -619,6 +642,7 @@ pub(crate) async fn serve_progressive_stream(
             if let Some(bytes) = state.session.try_read_ram_vec(curr_pos, to_read) {
                 let bytes_len = bytes.len() as u64;
                 state.current_pos += bytes_len;
+                state.bytes_sent += bytes_len;
                 return Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(bytes)), state));
             }
         }
@@ -646,6 +670,7 @@ pub(crate) async fn serve_progressive_stream(
                 state.file = Some(file_arc);
                 let bytes_len = bytes.len() as u64;
                 state.current_pos += bytes_len;
+                state.bytes_sent += bytes_len;
                 if !is_tail_probe {
                     state.session.record_external_read(state.current_pos);
                 }
@@ -758,42 +783,49 @@ fn serve_stream_data(stream: &GeneratedStream, headers: &HeaderMap) -> Response 
 
     let dlna_features = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
 
-    if let Some(range_str) = range_header {
-        if let Some(range) = parse_range_header(range_str, total_len) {
-            let start = range.0 as usize;
-            let end = range.1 as usize;
-            let slice_len = end.saturating_sub(start) + 1;
-
+    let (status, start, end) = if let Some(range_str) = range_header {
+        if let Some((start_u64, end_u64)) = parse_range_header(range_str, total_len) {
+            let start = start_u64 as usize;
+            let end = end_u64 as usize;
             if start >= stream.data.len() || end >= stream.data.len() || start > end {
                 return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
             }
-
-            let slice = stream.data[start..=end].to_vec();
-
-            let mut resp = (StatusCode::PARTIAL_CONTENT, slice).into_response();
-            let headers_mut = resp.headers_mut();
-            headers_mut.insert(header::CONTENT_TYPE, mime_type.parse().unwrap());
-            headers_mut.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
-            headers_mut.insert(
-                header::CONTENT_RANGE,
-                format!("bytes {}-{}/{}", start, end, total_len).parse().unwrap(),
-            );
-            headers_mut.insert(header::CONTENT_LENGTH, slice_len.to_string().parse().unwrap());
-            headers_mut.insert("transferMode.dlna.org", "Streaming".parse().unwrap());
-            headers_mut.insert(
-                "contentFeatures.dlna.org",
-                dlna_features.parse().unwrap(),
-            );
-            headers_mut.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
-            return resp;
+            (StatusCode::PARTIAL_CONTENT, start, end)
+        } else {
+            return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
         }
-    }
+    } else {
+        (StatusCode::OK, 0, stream.data.len().saturating_sub(1))
+    };
 
-    let mut resp = (StatusCode::OK, (*stream.data).clone()).into_response();
+    let slice_len = if end >= start && !stream.data.is_empty() {
+        end - start + 1
+    } else {
+        0
+    };
+    let data_arc = Arc::clone(&stream.data);
+    let body_stream = futures_util::stream::unfold((data_arc, start, end, false), |(data, pos, end_idx, done)| async move {
+        if done || pos > end_idx || pos >= data.len() {
+            return None;
+        }
+        let chunk_end = (pos + 65_536 - 1).min(end_idx).min(data.len().saturating_sub(1));
+        let bytes = bytes::Bytes::copy_from_slice(&data[pos..=chunk_end]);
+        let next_pos = chunk_end + 1;
+        let next_done = next_pos > end_idx;
+        Some((Ok::<bytes::Bytes, std::io::Error>(bytes), (data, next_pos, end_idx, next_done)))
+    });
+
+    let mut resp = (status, axum::body::Body::from_stream(body_stream)).into_response();
     let headers_mut = resp.headers_mut();
     headers_mut.insert(header::CONTENT_TYPE, mime_type.parse().unwrap());
     headers_mut.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
-    headers_mut.insert(header::CONTENT_LENGTH, total_len.to_string().parse().unwrap());
+    headers_mut.insert(header::CONTENT_LENGTH, slice_len.to_string().parse().unwrap());
+    if status == StatusCode::PARTIAL_CONTENT {
+        headers_mut.insert(
+            header::CONTENT_RANGE,
+            format!("bytes {}-{}/{}", start, end, total_len).parse().unwrap(),
+        );
+    }
     headers_mut.insert("transferMode.dlna.org", "Streaming".parse().unwrap());
     headers_mut.insert(
         "contentFeatures.dlna.org",
@@ -1174,6 +1206,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp2.status(), reqwest::StatusCode::OK);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_chunked_serve_stream_data_and_nodelay_listener() {
+        let payload: Vec<u8> = (0..(140_000usize)).map(|i| (i & 0xFF) as u8).collect();
+        let gen = Arc::new(GeneratedStream {
+            data: Arc::new(payload.clone()),
+            mime_type: "audio/wav",
+            total_bytes: payload.len() as u64,
+        });
+
+        let g_full = Arc::clone(&gen);
+        let app = Router::new().route(
+            "/test.wav",
+            get(move |headers: HeaderMap| {
+                let gs = Arc::clone(&g_full);
+                async move { serve_stream_data(&gs, &headers) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).tcp_nodelay(true).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{}/test.wav", addr);
+
+        // Full chunked response
+        let r1 = client.get(&url).send().await.unwrap();
+        assert_eq!(r1.status(), reqwest::StatusCode::OK);
+        let body1 = r1.bytes().await.unwrap();
+        assert_eq!(body1.as_ref(), payload.as_slice());
+
+        // Range 206 chunked response across 64 KiB boundary
+        let r2 = client
+            .get(&url)
+            .header(header::RANGE, "bytes=1000-79999")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        let body2 = r2.bytes().await.unwrap();
+        assert_eq!(body2.as_ref(), &payload[1000..=79999]);
 
         srv.abort();
     }

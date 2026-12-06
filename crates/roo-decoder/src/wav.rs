@@ -119,6 +119,47 @@ pub fn read_wav_pcm(path: &str, start_sec: f64, max_duration_sec: f64) -> Result
     Ok((sample_rate, left, right))
 }
 
+/// Read arbitrary-channel WAV PCM samples (e.g. 1ch mono, 2ch stereo, or 4ch True-Stereo LL/LR/RL/RR IR).
+pub fn read_wav_pcm_multichannel(path: &str, start_sec: f64, max_duration_sec: f64) -> Result<(u32, Vec<Vec<f64>>)> {
+    let mut file = File::open(path)?;
+    let header = parse_wav(&mut file)?;
+
+    let ch_count = (header.channels as usize).max(1);
+    let bytes_per_sample = (header.bits_per_sample / 8) as usize;
+    let frame_size = ch_count * bytes_per_sample;
+    let sample_rate = header.sample_rate;
+    if bytes_per_sample == 0 || frame_size == 0 || sample_rate == 0 {
+        anyhow::bail!("Invalid WAV header parameters");
+    }
+
+    let start_frame = (start_sec * sample_rate as f64).round() as u64;
+    let max_frames = (max_duration_sec * sample_rate as f64).round() as u64;
+    let total_frames = header.data_size / frame_size as u64;
+    let frames_to_read = max_frames.min(total_frames.saturating_sub(start_frame)) as usize;
+
+    let start_offset = header.data_offset + start_frame * frame_size as u64;
+    file.seek(SeekFrom::Start(start_offset))?;
+
+    let mut buf = vec![0u8; frames_to_read * frame_size];
+    let bytes_read = file.read(&mut buf)?;
+    let actual_frames = bytes_read / frame_size;
+
+    let mut channels = vec![Vec::with_capacity(actual_frames); ch_count];
+    for frame_idx in 0..actual_frames {
+        let base = frame_idx * frame_size;
+        for c in 0..ch_count {
+            let off = base + c * bytes_per_sample;
+            channels[c].push(parse_sample(
+                &buf[off..off + bytes_per_sample],
+                header.bits_per_sample,
+                header.is_float,
+            ));
+        }
+    }
+
+    Ok((sample_rate, channels))
+}
+
 /// Stream decoded WAV PCM samples in bounded chunks so callers can analyze arbitrarily
 /// long audio files in O(1) memory and abort early if `on_chunk` returns `false`.
 pub fn stream_wav_pcm<F>(path: &str, mut on_chunk: F) -> Result<u32>
@@ -215,5 +256,53 @@ fn parse_sample(buf: &[u8], bits: u16, is_float: bool) -> f64 {
             }
             _ => 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_read_wav_pcm_multichannel_4ch() {
+        let tmp = std::env::temp_dir().join("roo_test_4ch_ir.wav");
+        let frames = 8usize;
+        let channels = 4u16;
+        let data_size = (frames * channels as usize * 2) as u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&48000u32.to_le_bytes());
+        wav.extend_from_slice(&(48000u32 * 8).to_le_bytes());
+        wav.extend_from_slice(&8u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+        for f in 0..frames {
+            let v0 = (f as i16 + 1) * 1000;
+            let v1 = -v0;
+            let v2 = v0 / 2;
+            let v3 = -v2;
+            for v in [v0, v1, v2, v3] {
+                wav.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::write(&tmp, &wav).unwrap();
+
+        let (sr, chs) = read_wav_pcm_multichannel(tmp.to_str().unwrap(), 0.0, 10.0).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(sr, 48000);
+        assert_eq!(chs.len(), 4);
+        for c in &chs {
+            assert_eq!(c.len(), frames);
+        }
+        assert!((chs[0][0] - (1000.0 / 32768.0)).abs() < 1e-6);
+        assert!((chs[1][0] + (1000.0 / 32768.0)).abs() < 1e-6);
+        assert!((chs[2][0] - (500.0 / 32768.0)).abs() < 1e-6);
+        assert!((chs[3][0] + (500.0 / 32768.0)).abs() < 1e-6);
     }
 }

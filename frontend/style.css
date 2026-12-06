@@ -404,10 +404,10 @@ h1, h2, h3, h4, h5, h6 {
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background-color: rgba(24, 26, 36, 0.84);
+  background-color: rgba(24, 26, 36, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   color: var(--text-main);
   cursor: pointer;
@@ -485,12 +485,12 @@ h1, h2, h3, h4, h5, h6 {
 
 .content-view.active {
   display: block;
-  animation: fadeIn 0.25s ease-out;
+  animation: fadeIn 0.08s ease-out;
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* ----------------- Flagship 1:1 Overview View ----------------- */
@@ -2122,7 +2122,7 @@ h1, h2, h3, h4, h5, h6 {
   flex-direction: column;
   content-visibility: auto;
   contain-intrinsic-size: auto 240px;
-  contain: layout style;
+  contain: layout style paint;
 }
 
 .album-card:hover {
@@ -2390,19 +2390,29 @@ h1, h2, h3, h4, h5, h6 {
   transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   content-visibility: auto;
   contain-intrinsic-size: auto 180px;
-  contain: layout style;
+  contain: layout style paint;
 }
 
 #allTracksTbody tr.tracks-virtual-row {
-  height: 56px;
+  height: 38px;
+  contain: layout style;
 }
 
 #allTracksTbody tr.tracks-virtual-row td {
-  height: 56px;
+  height: 38px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  vertical-align: middle;
   box-sizing: border-box;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+#allTracksTbody tr.tracks-virtual-row td.track-fav-cell {
+  padding-left: 4px;
+  padding-right: 4px;
+  text-overflow: clip;
 }
 
 #allTracksTable .track-credits-subline {
@@ -2434,7 +2444,38 @@ h1, h2, h3, h4, h5, h6 {
   white-space: nowrap;
 }
 
+#allTracksTable .track-title-inline {
+  gap: 6px;
+}
+
+#allTracksTable .track-title-inline .track-credit-sep {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+#allTracksTable .track-title-inline .track-artist-link {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+#allTracksTable .track-album-cell .track-album-link {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-sub);
+  font-size: 12.5px;
+}
+
 #allTracksTable .track-name-span {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5455,6 +5496,9 @@ body.table-col-resizing * {
   cursor: pointer;
   transition: background 0.15s;
   margin-bottom: 4px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+  contain: layout style paint;
 }
 
 .queue-item:hover {
@@ -5965,6 +6009,7 @@ body.table-col-resizing * {
   display: flex;
   align-items: center;
   overflow: visible;
+  contain: layout style;
 }
 
 .scrubber-fill,
@@ -7011,7 +7056,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   left: 50%;
   transform: translateX(-50%) translateY(16px);
   background-color: rgba(12, 13, 16, 0.95);
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(8px);
   color: #fff;
   border: 1px solid rgba(121, 82, 214, 0.35);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
@@ -8689,8 +8734,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   height: 36px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(15, 16, 24, 0.45);
-  backdrop-filter: blur(12px);
+  background: rgba(15, 16, 24, 0.56);
+  backdrop-filter: blur(8px);
   color: rgba(255, 255, 255, 0.88);
   display: inline-flex;
   align-items: center;
@@ -8759,8 +8804,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .np-roon-font-pill {
-  background: rgba(15, 16, 24, 0.62);
-  backdrop-filter: blur(14px);
+  background: rgba(15, 16, 24, 0.68);
+  backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 10px;
   padding: 4px 8px;
@@ -8814,8 +8859,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   align-items: center;
   padding: 4px 6px;
   border-radius: 10px;
-  background: rgba(15, 16, 24, 0.62);
-  backdrop-filter: blur(14px);
+  background: rgba(15, 16, 24, 0.68);
+  backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
@@ -8841,8 +8886,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   gap: 4px;
   padding: 4px;
   border-radius: 10px;
-  background: rgba(15, 16, 24, 0.62);
-  backdrop-filter: blur(14px);
+  background: rgba(15, 16, 24, 0.68);
+  backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
@@ -9088,8 +9133,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   max-height: 92%;
   display: flex;
   flex-direction: column;
-  background: rgba(15, 16, 24, 0.62);
-  backdrop-filter: blur(22px);
+  background: rgba(15, 16, 24, 0.72);
+  backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 12px;
   padding: 22px 26px;
