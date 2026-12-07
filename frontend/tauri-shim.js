@@ -462,6 +462,8 @@
       return res;
     },
     updateAlbumArtist: (albumTitle, artistName) => invoke('library_update_album_artist', { albumTitle, artistName }),
+    pickCoverImage: () => invoke('library_pick_cover_image'),
+    updateAlbumMetadata: (payload) => invoke('library_update_album_metadata', { payload }),
     readTrackLyrics: (filePath) => invoke('library_read_track_lyrics', { filePath }),
     fetchLyrics: (req) => invoke('metadata_fetch_lyrics', { req }),
     fetchAlbumBioNative: (req) => invoke('metadata_fetch_album_bio', { req }),
@@ -474,6 +476,10 @@
       invoke('metadata_fetch_album_rating', { albumTitle, artistName, preferDiscogs: !!preferDiscogs, background: !!background }),
     fetchOnlineGenreNative: (albumTitle, artistName) => invoke('metadata_fetch_online_genre', { albumTitle, artistName }),
     findArtistByAlbumNative: (albumTitle) => invoke('metadata_find_artist_by_album', { albumTitle }),
+    searchAlbumCandidatesNative: (query, artist = '') => invoke('metadata_search_album_candidates', { req: { query, artist } }),
+    getDiscogsCredentialsNative: () => invoke('metadata_get_discogs_credentials'),
+    setDiscogsCredentialsNative: (token = '') =>
+      invoke('metadata_set_discogs_credentials', { token }),
     parseM3uNative: (text) => invoke('library_parse_m3u', { text }),
     resolveM3uNative: (text) => invoke('library_resolve_m3u', { text }),
     matchSongsNative: (queries) => invoke('library_match_songs', { queries }),

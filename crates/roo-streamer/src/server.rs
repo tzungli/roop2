@@ -588,11 +588,16 @@ pub(crate) async fn serve_progressive_stream(
         let is_tail_probe = state.end_pos >= state.total_len.saturating_sub(256 * 1024)
             && state.current_pos >= state.total_len.saturating_sub(256 * 1024);
 
-        // After initial 2 MiB renderer pre-fill burst, smooth traffic to 64 KiB paced chunks
-        const PREFILL_BURST_BYTES: u64 = 2 * 1024 * 1024;
-        const PACED_MAX_BPS: u64 = 12 * 1024 * 1024; // ~2x DSD512/768k ceiling to eliminate GbE burst spikes without risking underruns
-        if !is_tail_probe && state.bytes_sent > PREFILL_BURST_BYTES {
-            let sent_after_prefill = state.bytes_sent - PREFILL_BURST_BYTES;
+        // After initial renderer pre-fill burst (16 MiB for Native DSD / 4 MiB for PCM/DoP),
+        // smooth traffic to 64 KiB paced chunks so DLNA FIFOs fill immediately without LAN spikes.
+        let prefill_burst_bytes: u64 = if state.session.mime_type == "audio/x-dsf" {
+            16 * 1024 * 1024
+        } else {
+            4 * 1024 * 1024
+        };
+        const PACED_MAX_BPS: u64 = 20 * 1024 * 1024;
+        if !is_tail_probe && state.bytes_sent > prefill_burst_bytes {
+            let sent_after_prefill = state.bytes_sent - prefill_burst_bytes;
             let expected_elapsed_ms = (sent_after_prefill * 1000) / PACED_MAX_BPS;
             let actual_elapsed_ms = state.stream_start.elapsed().as_millis() as u64;
             if expected_elapsed_ms > actual_elapsed_ms {
@@ -631,7 +636,7 @@ pub(crate) async fn serve_progressive_stream(
         } else {
             written.saturating_sub(state.current_pos)
         };
-        let chunk_cap = if !is_tail_probe && state.bytes_sent >= PREFILL_BURST_BYTES {
+        let chunk_cap = if !is_tail_probe && state.bytes_sent >= prefill_burst_bytes {
             64 * 1024
         } else {
             256 * 1024

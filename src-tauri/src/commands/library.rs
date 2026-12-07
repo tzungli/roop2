@@ -1006,6 +1006,274 @@ pub async fn library_update_album_artist(
     Ok(updated)
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAlbumMetadataPayload {
+    #[serde(default)]
+    pub track_ids: Vec<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub album_artist: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub year: Option<u32>,
+    #[serde(default)]
+    pub clear_year: bool,
+    #[serde(default)]
+    pub genre: Option<String>,
+    #[serde(default)]
+    pub cover_file_path: Option<String>,
+    #[serde(default)]
+    pub cover_data_url: Option<String>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub clear_cover: bool,
+}
+
+fn detect_album_cover_ext(bytes: &[u8]) -> Option<&'static str> {
+    const MIN_BYTES: usize = 128;
+    const MAX_BYTES: usize = 12 * 1024 * 1024;
+    if bytes.len() < MIN_BYTES || bytes.len() > MAX_BYTES {
+        return None;
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("png");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    None
+}
+
+fn decode_cover_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn encode_base64_bytes(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn sanitize_custom_cover_filename(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.contains('/') || s.contains('\\') || s.contains("..") {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    if !lower.starts_with("custom_") {
+        return None;
+    }
+    let ext_ok = [".jpg", ".jpeg", ".png", ".webp"]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+    if !ext_ok {
+        return None;
+    }
+    let valid_chars = s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
+    if !valid_chars {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+fn extract_custom_cover_filename(raw_path: &str) -> Option<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let last = trimmed.rsplit(['/', '\\']).next()?;
+    sanitize_custom_cover_filename(last)
+}
+
+async fn resolve_and_save_custom_cover(
+    covers_dir: &Path,
+    cover_file_path: Option<&str>,
+    cover_data_url: Option<&str>,
+    cover_url: Option<&str>,
+) -> Result<Option<String>, String> {
+    use sha2::{Digest, Sha256};
+
+    let bytes: Vec<u8> = if let Some(fp) = cover_file_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(fp);
+        tokio::task::spawn_blocking(move || std::fs::read(&p))
+            .await
+            .map_err(|e| format!("讀取封面檔案執行緒錯誤: {}", e))?
+            .map_err(|e| format!("讀取本機封面檔案失敗: {}", e))?
+    } else if let Some(data_url) = cover_data_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let b64_part = data_url
+            .split_once(";base64,")
+            .map(|(_, rest)| rest)
+            .ok_or_else(|| "無效的圖片資料格式 (僅支援 base64 Data URL)".to_string())?;
+        decode_cover_base64_bytes(b64_part)
+            .ok_or_else(|| "圖片 base64 資料解析失敗".to_string())?
+    } else if let Some(url) = cover_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("封面網址必須以 http:// 或 https:// 開頭".to_string());
+        }
+        let resp = crate::commands::http::shared_http_client()
+            .get(url)
+            .timeout(std::time::Duration::from_secs(12))
+            .header(
+                "User-Agent",
+                concat!("rooPlayer/", env!("CARGO_PKG_VERSION")),
+            )
+            .send()
+            .await
+            .map_err(|e| format!("下載封面圖片失敗: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("下載封面圖片失敗 (HTTP {})", resp.status().as_u16()));
+        }
+        if let Some(len) = resp.content_length() {
+            if len > 12 * 1024 * 1024 {
+                return Err("封面圖片超過 12 MB 上限".to_string());
+            }
+        }
+        resp.bytes()
+            .await
+            .map_err(|e| format!("讀取封面圖片串流失敗: {}", e))?
+            .to_vec()
+    } else {
+        return Ok(None);
+    };
+
+    let ext = detect_album_cover_ext(&bytes)
+        .ok_or_else(|| "不支援的圖片格式或圖片過大 (僅支援 JPEG / PNG / WebP 且須 <= 12 MB)".to_string())?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let digest = hasher.finalize();
+    let mut hash_hex = String::with_capacity(16);
+    for b in digest.iter().take(8) {
+        hash_hex.push_str(&format!("{:02x}", b));
+    }
+
+    let dest_dir = covers_dir.to_path_buf();
+    let filename = format!("custom_{}.{}", hash_hex, ext);
+    let dest_path = dest_dir.join(&filename);
+    let dest_clone = dest_path.clone();
+
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let _ = std::fs::create_dir_all(&dest_dir);
+        if !dest_clone.exists() {
+            std::fs::write(&dest_clone, &bytes)
+                .map_err(|e| format!("寫入封面快取失敗: {}", e))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("寫入封面執行緒錯誤: {}", e))??;
+
+    Ok(Some(dest_path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub async fn library_pick_cover_image() -> Result<Option<String>, String> {
+    let file_handle = rfd::AsyncFileDialog::new()
+        .add_filter("圖片檔案 (*.jpg, *.jpeg, *.png, *.webp)", &["jpg", "jpeg", "png", "webp"])
+        .pick_file()
+        .await;
+    Ok(file_handle.map(|f| f.path().to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub async fn library_update_album_metadata(
+    state: State<'_, LibraryState>,
+    payload: UpdateAlbumMetadataPayload,
+) -> Result<serde_json::Value, String> {
+    if payload.track_ids.is_empty() {
+        return Err("未指定任何本機曲目".to_string());
+    }
+
+    let final_cover_path: Option<String> = if payload.clear_cover {
+        Some(String::new())
+    } else {
+        resolve_and_save_custom_cover(
+            &state.covers_dir,
+            payload.cover_file_path.as_deref(),
+            payload.cover_data_url.as_deref(),
+            payload.cover_url.as_deref(),
+        )
+        .await?
+    };
+
+    let db = state.db.clone();
+    let cover_for_db = final_cover_path.clone();
+    let upd = roo_library::AlbumMetadataUpdate {
+        track_ids: payload.track_ids,
+        album: payload.album,
+        album_artist: payload.album_artist,
+        artist: payload.artist,
+        year: payload.year,
+        clear_year: payload.clear_year,
+        genre: payload.genre,
+        cover_path: cover_for_db,
+    };
+
+    let updated = tokio::task::spawn_blocking(move || {
+        db.update_album_metadata(&upd).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("update album metadata join error: {}", e))??;
+
+    state.invalidate_catalog();
+    Ok(serde_json::json!({
+        "updated": updated,
+        "coverPath": final_cover_path
+    }))
+}
+
 #[tauri::command]
 pub async fn library_get_catalog(
     state: State<'_, LibraryState>,
@@ -1594,6 +1862,8 @@ pub async fn library_export(
     let tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
     let folders = state.db.get_folders().map_err(|e| e.to_string())?;
     let credits = state.db.get_all_credits().unwrap_or_default();
+    let album_credit_statuses = state.db.get_all_album_credit_statuses().unwrap_or_default();
+    let manual_edited_track_ids = state.db.get_manual_edited_track_ids().unwrap_or_default();
     let db_ledger = state.db.get_listening_ledger().unwrap_or_else(|_| serde_json::json!({}));
     let db_play_stats = state.db.get_play_stats_maps().unwrap_or_default();
     let db_ratings = state.db.get_all_album_ratings().unwrap_or_default();
@@ -1601,6 +1871,30 @@ pub async fn library_export(
     let kv_artists = state.db.kv_cache_get_all("resolved_artist").unwrap_or_default();
     let kv_misses = state.db.kv_cache_get_all("credit_miss").unwrap_or_default();
     let extra = extra_data.unwrap_or_else(|| serde_json::json!({}));
+
+    let mut custom_covers: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for cp in tracks
+        .iter()
+        .filter_map(|t| t.cover_path.as_deref())
+        .chain(album_credit_statuses.iter().filter_map(|s| s.cover_path.as_deref()))
+    {
+        let Some(fname) = extract_custom_cover_filename(cp) else {
+            continue;
+        };
+        if custom_covers.contains_key(&fname) {
+            continue;
+        }
+        let direct_path = PathBuf::from(cp);
+        let fallback_path = state.covers_dir.join(&fname);
+        let bytes = std::fs::read(&direct_path)
+            .or_else(|_| std::fs::read(&fallback_path))
+            .ok();
+        if let Some(b) = bytes {
+            if detect_album_cover_ext(&b).is_some() {
+                custom_covers.insert(fname, encode_base64_bytes(&b));
+            }
+        }
+    }
 
     let fav_albums = extra
         .get("favorites")
@@ -1649,11 +1943,15 @@ pub async fn library_export(
 
     let export_payload = serde_json::json!({
         "app": "rooPlayer",
-        "version": "0.1.0",
+        "version": env!("CARGO_PKG_VERSION"),
+        "schemaVersion": roo_library::CURRENT_SCHEMA_VERSION,
         "exportedAt": now_secs,
         "folders": folders,
         "tracks": tracks,
         "credits": credits,
+        "albumCreditStatus": album_credit_statuses,
+        "manualEditedTrackIds": manual_edited_track_ids,
+        "customCovers": custom_covers,
         "listeningLedger": db_ledger,
         "playStats": db_play_stats,
         "albumRatings": db_ratings,
@@ -1773,6 +2071,32 @@ pub async fn library_import(
     let mut tracks_to_insert: Vec<TrackRecord> = Vec::new();
     let mut tracks_skipped = Vec::new();
 
+    let mut restored_covers: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Some(cc_obj) = json.get("customCovers").and_then(|v| v.as_object()) {
+        let _ = std::fs::create_dir_all(&state.covers_dir);
+        for (raw_key, val) in cc_obj {
+            let Some(fname) = sanitize_custom_cover_filename(raw_key) else {
+                continue;
+            };
+            let Some(b64_str) = val.as_str() else {
+                continue;
+            };
+            let Some(bytes) = decode_cover_base64_bytes(b64_str) else {
+                continue;
+            };
+            if detect_album_cover_ext(&bytes).is_none() {
+                continue;
+            }
+            let dest_path = state.covers_dir.join(&fname);
+            if !dest_path.exists() {
+                if std::fs::write(&dest_path, &bytes).is_err() {
+                    continue;
+                }
+            }
+            restored_covers.insert(fname, dest_path.to_string_lossy().to_string());
+        }
+    }
+
     let tracks_array = json
         .get("tracks")
         .or_else(|| json.get("data").and_then(|d| d.get("tracks")))
@@ -1782,6 +2106,18 @@ pub async fn library_import(
         tracks_to_insert.reserve(tracks.len());
         for t_val in tracks {
             let mut track = TrackRecord::from_json_value(t_val);
+            if let Some(ref cp) = track.cover_path {
+                if let Some(fname) = extract_custom_cover_filename(cp) {
+                    if let Some(restored) = restored_covers.get(&fname) {
+                        track.cover_path = Some(restored.clone());
+                    } else if !Path::new(cp).exists() {
+                        let candidate = state.covers_dir.join(&fname);
+                        if candidate.exists() {
+                            track.cover_path = Some(candidate.to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
             if track.path.trim().is_empty() {
                 tracks_skipped.push(serde_json::json!({
                     "title": track.title,
@@ -1821,6 +2157,51 @@ pub async fn library_import(
         let parsed_credits = parse_credit_inputs(credits_arr, "local_tag");
         if !parsed_credits.is_empty() {
             let _ = state.db.upsert_credits(&parsed_credits, &[]);
+        }
+    }
+
+    if let Some(st_arr) = json
+        .get("albumCreditStatus")
+        .or_else(|| json.get("data").and_then(|d| d.get("albumCreditStatus")))
+        .and_then(|v| v.as_array())
+    {
+        let mut statuses: Vec<roo_library::AlbumStatusInput> = Vec::with_capacity(st_arr.len());
+        for item in st_arr {
+            if let Ok(mut st) = serde_json::from_value::<roo_library::AlbumStatusInput>(item.clone()) {
+                if st.album_key.trim().is_empty() {
+                    continue;
+                }
+                if let Some(ref cp) = st.cover_path {
+                    if let Some(fname) = extract_custom_cover_filename(cp) {
+                        if let Some(restored) = restored_covers.get(&fname) {
+                            st.cover_path = Some(restored.clone());
+                        } else if !Path::new(cp).exists() {
+                            let candidate = state.covers_dir.join(&fname);
+                            if candidate.exists() {
+                                st.cover_path = Some(candidate.to_string_lossy().to_string());
+                            }
+                        }
+                    }
+                }
+                statuses.push(st);
+            }
+        }
+        if !statuses.is_empty() {
+            let _ = state.db.upsert_credits(&[], &statuses);
+        }
+    }
+
+    if let Some(ids_arr) = json
+        .get("manualEditedTrackIds")
+        .or_else(|| json.get("data").and_then(|d| d.get("manualEditedTrackIds")))
+        .and_then(|v| v.as_array())
+    {
+        let ids: Vec<String> = ids_arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+        if !ids.is_empty() {
+            let _ = state.db.merge_manual_edited_track_ids(&ids);
         }
     }
 
@@ -4079,5 +4460,34 @@ mod tests {
         assert!((row[22].as_f64().unwrap() - (-5.8)).abs() < 1e-6);
         assert!((row[23].as_f64().unwrap() - 0.98).abs() < 1e-6);
         assert_eq!(row[24], "tag");
+    }
+
+    #[test]
+    fn test_custom_cover_base64_roundtrip_and_filename_safety() {
+        assert_eq!(
+            sanitize_custom_cover_filename("custom_0123abcd.jpg").as_deref(),
+            Some("custom_0123abcd.jpg")
+        );
+        assert_eq!(
+            sanitize_custom_cover_filename("custom_abcd-99.webp").as_deref(),
+            Some("custom_abcd-99.webp")
+        );
+        assert_eq!(sanitize_custom_cover_filename("../custom_1234.jpg"), None);
+        assert_eq!(sanitize_custom_cover_filename("sub/custom_1234.jpg"), None);
+        assert_eq!(sanitize_custom_cover_filename("sub\\custom_1234.jpg"), None);
+        assert_eq!(sanitize_custom_cover_filename("cover.jpg"), None);
+        assert_eq!(sanitize_custom_cover_filename("custom_1234.exe"), None);
+        assert_eq!(
+            extract_custom_cover_filename("C:\\Users\\demo\\covers\\custom_deadbeef.png").as_deref(),
+            Some("custom_deadbeef.png")
+        );
+
+        let mut payload = vec![0xFFu8, 0xD8, 0xFF, 0xE0];
+        payload.extend(0u8..140u8);
+        assert_eq!(detect_album_cover_ext(&payload), Some("jpg"));
+        let b64 = encode_base64_bytes(&payload);
+        let decoded = decode_cover_base64_bytes(&b64).expect("base64 roundtrip");
+        assert_eq!(decoded, payload);
+        assert_eq!(detect_album_cover_ext(&decoded), Some("jpg"));
     }
 }

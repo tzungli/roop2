@@ -36,6 +36,10 @@ impl HostRateLimiter {
             .store(limiter_now_ms().saturating_add(duration_ms), Ordering::Relaxed);
     }
 
+    fn clear_cooldown(&self) {
+        self.cooldown_until_ms.store(0, Ordering::Relaxed);
+    }
+
     async fn acquire(&self) -> bool {
         if self.is_cooling_down() {
             return false;
@@ -90,14 +94,193 @@ pub(super) static KKBOX_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| Ho
 pub(super) static BAIDU_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(450));
 pub(super) static NETEASE_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(450));
 
-pub(super) const DISCOGS_CONSUMER_KEY: &str = "ElgXJKARdkpIxaxnaPYg";
-pub(super) const DISCOGS_CONSUMER_SECRET: &str = "xdbAuKQDEWaBLwRgpZzPJkAbKcWBIFGj";
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscogsCredentials {
+    #[serde(default, alias = "consumerKey")]
+    pub token: String,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+}
 
-pub(super) fn discogs_auth_header_value() -> String {
-    format!(
-        "Discogs key={}, secret={}",
-        DISCOGS_CONSUMER_KEY, DISCOGS_CONSUMER_SECRET
-    )
+static DISCOGS_CREDENTIALS: LazyLock<std::sync::RwLock<String>> =
+    LazyLock::new(|| std::sync::RwLock::new(String::new()));
+
+fn strip_ascii_ci_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let b = s.as_bytes();
+    let p = prefix.as_bytes();
+    if b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p) {
+        Some(&s[p.len()..])
+    } else {
+        None
+    }
+}
+
+pub(super) fn normalize_discogs_token(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    loop {
+        if let Some(rest) = strip_ascii_ci_prefix(s, "authorization:") {
+            s = rest.trim();
+        } else if let Some(rest) = strip_ascii_ci_prefix(s, "discogs ") {
+            s = rest.trim();
+        } else if let Some(rest) = strip_ascii_ci_prefix(s, "token=") {
+            s = rest.trim();
+        } else if let Some(rest) = strip_ascii_ci_prefix(s, "bearer ") {
+            s = rest.trim();
+        } else {
+            break;
+        }
+        s = s.trim_matches('"').trim_matches('\'').trim();
+    }
+    s.to_string()
+}
+
+const DEFAULT_DISCOGS_CONSUMER_KEY: &str = "ElgXJKARdkpIxaxnaPYg";
+const DEFAULT_DISCOGS_CONSUMER_SECRET: &str = "xdbAuKQDEWaBLwRgpZzPJkAbKcWBIFGj";
+
+pub(super) fn format_discogs_auth_header(token: &str) -> Option<String> {
+    let t = normalize_discogs_token(token);
+    if t.is_empty() {
+        Some(format!(
+            "Discogs key={}, secret={}",
+            DEFAULT_DISCOGS_CONSUMER_KEY, DEFAULT_DISCOGS_CONSUMER_SECRET
+        ))
+    } else {
+        Some(format!("Discogs token={}", t))
+    }
+}
+
+pub(crate) fn set_discogs_credentials_in_memory(token: &str) {
+    let t = normalize_discogs_token(token);
+    if let Ok(mut guard) = DISCOGS_CREDENTIALS.write() {
+        *guard = t;
+    }
+    DISCOGS_LAST_REMAINING.store(60, Ordering::Relaxed);
+    DISCOGS_LAST_RESP_MS.store(0, Ordering::Relaxed);
+    DISCOGS_LIMITER.clear_cooldown();
+}
+
+pub(super) fn discogs_auth_header_value() -> Option<String> {
+    if let Ok(guard) = DISCOGS_CREDENTIALS.read() {
+        return format_discogs_auth_header(&guard);
+    }
+    format_discogs_auth_header("")
+}
+
+pub(crate) fn has_discogs_credentials() -> bool {
+    discogs_auth_header_value().is_some()
+}
+
+pub(crate) fn load_discogs_credentials_from_db(db: &roo_library::LibraryDatabase) {
+    if let Ok(Some(raw)) = db.kv_cache_get("app", "discogs_credentials") {
+        if let Ok(parsed) = serde_json::from_str::<DiscogsCredentials>(&raw) {
+            set_discogs_credentials_in_memory(&parsed.token);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn metadata_get_discogs_credentials(
+    state: tauri::State<'_, crate::commands::library::LibraryState>,
+) -> Result<DiscogsCredentials, String> {
+    let mut current = DISCOGS_CREDENTIALS
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if current.is_empty() {
+        let db = state.db.clone();
+        if let Ok(Some(raw)) = tokio::task::spawn_blocking(move || db.kv_cache_get("app", "discogs_credentials"))
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            if let Ok(parsed) = serde_json::from_str::<DiscogsCredentials>(&raw) {
+                let norm = normalize_discogs_token(&parsed.token);
+                set_discogs_credentials_in_memory(&norm);
+                current = norm;
+            }
+        }
+    }
+    let configured = !current.is_empty();
+    Ok(DiscogsCredentials {
+        token: current,
+        configured,
+        verified: None,
+        username: None,
+    })
+}
+
+#[tauri::command]
+pub async fn metadata_set_discogs_credentials(
+    state: tauri::State<'_, crate::commands::library::LibraryState>,
+    token: String,
+) -> Result<DiscogsCredentials, String> {
+    let norm = normalize_discogs_token(&token);
+    let configured = !norm.is_empty();
+    let mut verified: Option<bool> = None;
+    let mut username: Option<String> = None;
+
+    if configured {
+        if let Some(auth_header) = format_discogs_auth_header(&norm) {
+            let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)");
+            if let Ok(resp) = shared_http_client()
+                .get("https://api.discogs.com/oauth/identity")
+                .timeout(std::time::Duration::from_secs(6))
+                .header("User-Agent", ua)
+                .header("Authorization", auth_header)
+                .send()
+                .await
+            {
+                if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                    || resp.status() == reqwest::StatusCode::FORBIDDEN
+                {
+                    return Err("Discogs Personal Access Token 無效或已失效，請重新確認".to_string());
+                }
+                if resp.status().is_success() {
+                    verified = Some(true);
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        username = json
+                            .get("username")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    let payload_struct = DiscogsCredentials {
+        token: norm.clone(),
+        configured,
+        verified,
+        username: username.clone(),
+    };
+    let persist_struct = DiscogsCredentials {
+        token: norm.clone(),
+        configured,
+        verified: None,
+        username: None,
+    };
+    let json_str = serde_json::to_string(&persist_struct).map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    let now_ms = limiter_now_ms() as i64;
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        db.kv_cache_set("app", "discogs_credentials", &json_str, now_ms)
+            .map_err(|e| e.to_string())?;
+        if configured {
+            let _ = db.purge_external_rating_misses();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("save discogs credentials join error: {}", e))??;
+
+    set_discogs_credentials_in_memory(&norm);
+    Ok(payload_struct)
 }
 
 pub(super) async fn fetch_netease_json(client: &reqwest::Client, url: &str) -> Option<serde_json::Value> {
@@ -899,9 +1082,23 @@ mod tests {
 
     #[tokio::test]
     async fn test_discogs_auth_and_bilingual_matching() {
+        assert_eq!(normalize_discogs_token("  demo_tok  "), "demo_tok");
+        assert_eq!(normalize_discogs_token("Discogs token=demo_tok"), "demo_tok");
         assert_eq!(
-            discogs_auth_header_value(),
-            "Discogs key=ElgXJKARdkpIxaxnaPYg, secret=xdbAuKQDEWaBLwRgpZzPJkAbKcWBIFGj"
+            normalize_discogs_token("Authorization: Discogs token=\"demo_tok\""),
+            "demo_tok"
+        );
+        assert_eq!(
+            format_discogs_auth_header("demo_token").as_deref(),
+            Some("Discogs token=demo_token")
+        );
+        assert_eq!(
+            format_discogs_auth_header("Discogs token=demo_token").as_deref(),
+            Some("Discogs token=demo_token")
+        );
+        assert_eq!(
+            format_discogs_auth_header("").as_deref(),
+            Some("Discogs key=ElgXJKARdkpIxaxnaPYg, secret=xdbAuKQDEWaBLwRgpZzPJkAbKcWBIFGj")
         );
 
         let cands = parse_discogs_artist_candidates("張清芳* = Stella*");

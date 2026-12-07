@@ -14,9 +14,26 @@ use roo_decoder::{
 };
 use anyhow::{bail, Result};
 
-const PROGRESSIVE_RAM_WINDOW_BYTES: usize = 24 * 1024 * 1024;
+const PROGRESSIVE_RAM_WINDOW_BYTES: usize = 36 * 1024 * 1024;
 const PROGRESSIVE_RAM_KEEP_BEHIND_BYTES: u64 = 2 * 1024 * 1024;
-const PROGRESSIVE_WRITER_AHEAD_CAP_BYTES: u64 = 18 * 1024 * 1024;
+const PROGRESSIVE_WRITER_AHEAD_CAP_BYTES: u64 = 24 * 1024 * 1024;
+
+fn compute_progressive_lead_in_sec(
+    start_sec: f64,
+    gapless: bool,
+    is_dsd: bool,
+    dsd_multiplier: u32,
+) -> f64 {
+    if start_sec > 0.0 || gapless {
+        0.0
+    } else if is_dsd && dsd_multiplier >= 256 {
+        1.4
+    } else if is_dsd {
+        1.0
+    } else {
+        0.8
+    }
+}
 
 /// Bounded sliding RAM window for `ProgressiveSession` so sequential HTTP/WASAPI playback
 /// reads directly from memory (zero disk read stalls) while capping RAM at 24 MB.
@@ -758,13 +775,29 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     apply_declipper_if_enabled(opts, &mut left, &mut right);
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
+    let is_dsd = opts.dsd_mode.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let use_dop = opts.dop.unwrap_or(false);
+    let dsd_multiplier: u32 = if !is_dsd {
+        0
+    } else if use_dop {
+        64 // DSD64 DoP v1.1 (176.4 kHz / 24-bit WAV carrier)
+    } else {
+        match opts.dsd_mode.as_ref().unwrap().to_lowercase().as_str() {
+            "dsd128" => 128,
+            "dsd256" => 256,
+            "dsd512" => 512,
+            _ => 64,
+        }
+    };
+
     // 2. Resync lead-in silence padding for DLNA streaming from start (start_sec == 0),
     // omitted for True Gapless seamless next-track transitions so musical flow is sample-accurate.
-    let lead_in_sec = if opts.start_sec == 0.0 && !opts.gapless.unwrap_or(false) {
-        0.6
-    } else {
-        0.0
-    };
+    let lead_in_sec = compute_progressive_lead_in_sec(
+        opts.start_sec,
+        opts.gapless.unwrap_or(false),
+        is_dsd,
+        dsd_multiplier,
+    );
     let lead_in_frames = (lead_in_sec * src_rate as f64).round() as usize;
     if lead_in_frames > 0 {
         let mut padded_l = vec![0.0f64; left.len() + lead_in_frames];
@@ -779,23 +812,10 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right);
     apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
 
-    let is_dsd = opts.dsd_mode.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     let left = Arc::new(left);
     let right = Arc::new(right);
 
     if is_dsd {
-        let dsd_mode_str = opts.dsd_mode.as_ref().unwrap();
-        let use_dop = opts.dop.unwrap_or(false);
-        let dsd_multiplier: u32 = if use_dop {
-            64 // DSD64 DoP v1.1 (176.4 kHz / 24-bit WAV carrier)
-        } else {
-            match dsd_mode_str.to_lowercase().as_str() {
-                "dsd128" => 128,
-                "dsd256" => 256,
-                "dsd512" => 512,
-                _ => 64,
-            }
-        };
         let use_dsd_48k = opts.dsd_48k.unwrap_or(false) && !use_dop && (src_rate % 48_000 == 0);
         let dsd_base: u32 = if use_dsd_48k { 48_000 } else { 44_100 };
         let dsd_rate: u32 = dsd_base * dsd_multiplier;
@@ -862,7 +882,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, dither_type, None);
         modulator.set_dsd_rate(dsd_rate);
 
-        let target_initial_blocks = ((3.5 * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
+        let target_initial_blocks = ((5.0 * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
         let initial_blocks = num_blocks.min(target_initial_blocks.max(32));
         let mut initial_data = vec![0u8; initial_blocks * 8192];
         let mut initial_dop_frames = 0usize;
@@ -2754,6 +2774,16 @@ mod tests {
             peak,
             expected_peak
         );
+    }
+
+    #[test]
+    fn test_compute_progressive_lead_in_sec() {
+        assert_eq!(compute_progressive_lead_in_sec(12.5, false, true, 512), 0.0);
+        assert_eq!(compute_progressive_lead_in_sec(0.0, true, true, 512), 0.0);
+        assert_eq!(compute_progressive_lead_in_sec(0.0, false, true, 512), 1.4);
+        assert_eq!(compute_progressive_lead_in_sec(0.0, false, true, 256), 1.4);
+        assert_eq!(compute_progressive_lead_in_sec(0.0, false, true, 64), 1.0);
+        assert_eq!(compute_progressive_lead_in_sec(0.0, false, false, 0), 0.8);
     }
 }
 

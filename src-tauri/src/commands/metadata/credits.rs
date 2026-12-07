@@ -994,14 +994,14 @@ pub(super) async fn fetch_discogs_json(
     if !DISCOGS_LIMITER.acquire().await {
         return RatingFetchHttpOutcome::RateLimited;
     }
-    let resp = match client
+    let mut req = client
         .get(url)
         .timeout(std::time::Duration::from_secs(8))
-        .header("User-Agent", ua)
-        .header("Authorization", discogs_auth_header_value())
-        .send()
-        .await
-    {
+        .header("User-Agent", ua);
+    if let Some(auth) = discogs_auth_header_value() {
+        req = req.header("Authorization", auth);
+    }
+    let resp = match req.send().await {
         Ok(r) => r,
         Err(_) => return RatingFetchHttpOutcome::NetworkError,
     };
@@ -1209,6 +1209,9 @@ pub(super) async fn try_fetch_discogs_search_rating(
     pq: &PreparedAlbumQuery,
     background: bool,
 ) -> RatingFetchHttpOutcome<(f64, u64)> {
+    if !has_discogs_credentials() {
+        return RatingFetchHttpOutcome::Miss;
+    }
     let mut queries = Vec::new();
     for tv in pq.title_variants.iter().take(2) {
         if pq.primary_artist.is_empty() {

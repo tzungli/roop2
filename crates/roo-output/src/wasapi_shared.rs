@@ -308,6 +308,9 @@ impl SharedFeedSource {
 }
 
 #[cfg(target_os = "windows")]
+static LAST_WASAPI_SHARED_SIG: Mutex<Option<(String, u32)>> = Mutex::new(None);
+
+#[cfg(target_os = "windows")]
 fn run_wasapi_shared_loop<F>(
     opts: &ExclusiveStartOptions,
     paused: &Arc<AtomicBool>,
@@ -544,9 +547,12 @@ where
                 format!("Failed to spawn shared reader thread: {}", e)
             })?;
 
-        // Pre-buffer ~120ms before starting shared output
-        let prebuf = ((mix_rate as usize * 120) / 1000) * (out_bpf as usize);
-        let deadline = Instant::now() + Duration::from_millis(1500);
+        // Pre-buffer ~300ms before starting shared output
+        let prebuf = (((mix_rate as usize).saturating_mul(300) / 1000) * (out_bpf as usize))
+            .min(ring.capacity() / 2);
+        let reprime_bytes = (((mix_rate as usize).saturating_mul(200) / 1000) * (out_bpf as usize))
+            .min(prebuf);
+        let deadline = Instant::now() + Duration::from_millis(3000);
         while ring.available_read() < prebuf
             && !ring.is_eof()
             && !stop_signal.load(Ordering::SeqCst)
@@ -555,12 +561,36 @@ where
             thread::sleep(Duration::from_millis(4));
         }
 
+        // Pre-fill silent shared buffer before starting clock
+        if render_client.GetBuffer(buffer_frame_count).is_ok() {
+            let _ = render_client.ReleaseBuffer(buffer_frame_count, 0x2);
+        }
+
         if let Err(e) = client.Start() {
             reader_stop.store(true, Ordering::Release);
             let _ = reader_handle.join();
             let _ = CloseHandle(audio_event);
             return Err(format!("shared client.Start failed: {}", e));
         }
+
+        let shared_sig = (opts.device_id.clone(), mix_rate);
+        let sig_changed = {
+            let mut guard = LAST_WASAPI_SHARED_SIG.lock().unwrap();
+            let changed = guard.as_ref().map(|prev| *prev != shared_sig).unwrap_or(true);
+            *guard = Some(shared_sig);
+            changed
+        };
+        let preroll_ms = crate::compute_dac_preroll_ms(
+            sig_changed,
+            false,
+            crate::is_live_input_url(&opts.url),
+            opts.start_byte > 0,
+        )
+        .min(250);
+        let mut preroll_frames_remaining: u64 = (mix_rate as u64).saturating_mul(preroll_ms) / 1000;
+        let mut audio_started = opts.start_byte > 0;
+        let start_wait_deadline = Instant::now() + Duration::from_millis(2500);
+        let mut repriming = false;
 
         let mut total_frames_played = 0u64;
         let mut last_report = Instant::now();
@@ -584,6 +614,33 @@ where
                 continue;
             }
 
+            if preroll_frames_remaining > 0 {
+                let _ = render_client.ReleaseBuffer(avail_frames, 0x2);
+                preroll_frames_remaining =
+                    preroll_frames_remaining.saturating_sub(avail_frames as u64);
+                continue;
+            }
+
+            if !audio_started {
+                if !ring.is_eof()
+                    && ring.available_read() < prebuf
+                    && Instant::now() < start_wait_deadline
+                {
+                    let _ = render_client.ReleaseBuffer(avail_frames, 0x2);
+                    continue;
+                }
+                audio_started = true;
+            }
+
+            if repriming {
+                if ring.available_read() >= reprime_bytes || ring.is_eof() {
+                    repriming = false;
+                } else {
+                    let _ = render_client.ReleaseBuffer(avail_frames, 0x2);
+                    continue;
+                }
+            }
+
             let dst_bytes =
                 std::slice::from_raw_parts_mut(ptr, avail_frames as usize * out_bpf_usize);
             let (read_bytes, is_eof) = ring.pop_aligned(out_bpf_usize, dst_bytes);
@@ -595,6 +652,9 @@ where
             let frames_written = read_bytes / out_bpf_usize;
             if frames_written < avail_frames as usize {
                 dst_bytes[read_bytes..].fill(0);
+                if !is_eof {
+                    repriming = true;
+                }
             }
             let _ = render_client.ReleaseBuffer(avail_frames, 0);
             total_frames_played += frames_written as u64;

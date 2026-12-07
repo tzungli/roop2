@@ -2369,3 +2369,347 @@ pub async fn metadata_fetch_artist_bio(
     })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSearchCandidateRequest {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub artist: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSearchCandidate {
+    pub title: String,
+    pub artist: String,
+    pub year: String,
+    pub genre: String,
+    pub label: String,
+    pub source: String,
+    pub thumb_url: String,
+    pub cover_url: String,
+    pub resolution: String,
+}
+
+fn push_itunes_album_candidates(
+    json: &serde_json::Value,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<AlbumSearchCandidate>,
+) {
+    let Some(results) = json.get("results").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for r in results {
+        let title = r
+            .get("collectionName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let artist = r
+            .get("artistName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let dedup_key = format!("itunes|{}|{}", title.to_lowercase(), artist.to_lowercase());
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        let year = r
+            .get("releaseDate")
+            .and_then(|v| v.as_str())
+            .map(|s| s.chars().take(4).collect::<String>())
+            .filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or_default();
+        let genre = r
+            .get("primaryGenreName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let label = r
+            .get("copyright")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let art100 = r
+            .get("artworkUrl100")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let (thumb_url, cover_url, resolution) = if !art100.is_empty() {
+            let thumb = art100.replace("100x100bb", "300x300bb");
+            let full = art100.replace("100x100bb", "1000x1000bb");
+            (thumb, full, "1000×1000".to_string())
+        } else {
+            (String::new(), String::new(), String::new())
+        };
+        out.push(AlbumSearchCandidate {
+            title,
+            artist,
+            year,
+            genre,
+            label,
+            source: "iTunes".to_string(),
+            thumb_url,
+            cover_url,
+            resolution,
+        });
+    }
+}
+
+#[tauri::command]
+pub async fn metadata_search_album_candidates(
+    req: AlbumSearchCandidateRequest,
+) -> Result<Vec<AlbumSearchCandidate>, String> {
+    let q_main = req.query.trim().to_string();
+    let q_artist = req.artist.trim().to_string();
+    if q_main.is_empty() && q_artist.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let search_term = if q_main.is_empty() {
+        q_artist.clone()
+    } else if q_artist.is_empty()
+        || q_main
+            .to_lowercase()
+            .contains(&q_artist.to_lowercase())
+    {
+        q_main.clone()
+    } else {
+        format!("{} {}", q_main, q_artist)
+    };
+
+    let client = shared_http_client();
+
+    let term_it = search_term.clone();
+    let itunes_fut = async move {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for country_param in ["&country=tw", ""] {
+            if !ITUNES_LIMITER.acquire().await {
+                break;
+            }
+            let url = format!(
+                "https://itunes.apple.com/search?term={}&entity=album{}&limit=8",
+                urlencoding::encode(&term_it),
+                country_param
+            );
+            if let Ok(resp) = client
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(7))
+                .send()
+                .await
+            {
+                if resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                {
+                    ITUNES_LIMITER.trigger_cooldown(60_000);
+                    break;
+                }
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    push_itunes_album_candidates(&json, &mut seen, &mut out);
+                }
+            }
+            if out.len() >= 6 {
+                break;
+            }
+        }
+        out
+    };
+
+    let term_mb = search_term.clone();
+    let mb_fut = async move {
+        let mut out = Vec::new();
+        if !MB_LIMITER.acquire().await {
+            return out;
+        }
+        let lucene_q = if !q_main.is_empty() && !q_artist.is_empty() {
+            format!("release:\"{}\" AND artist:\"{}\"", q_main.replace('"', ""), q_artist.replace('"', ""))
+        } else {
+            term_mb.replace('"', "")
+        };
+        let mb_url = format!(
+            "https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=6",
+            urlencoding::encode(&lucene_q)
+        );
+        let resp = match client
+            .get(&mb_url)
+            .timeout(std::time::Duration::from_secs(7))
+            .header(
+                "User-Agent",
+                concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com)"),
+            )
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return out,
+        };
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        {
+            MB_LIMITER.trigger_cooldown(60_000);
+            return out;
+        }
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            return out;
+        };
+        let Some(releases) = json.get("releases").and_then(|v| v.as_array()) else {
+            return out;
+        };
+
+        struct MbParsed {
+            mbid: String,
+            rg_id: String,
+            title: String,
+            artist: String,
+            year: String,
+            label: String,
+        }
+        let mut parsed = Vec::new();
+        let mut seen = HashSet::new();
+        for rel in releases {
+            let mbid = rel.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let title = rel.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if mbid.is_empty() || title.is_empty() {
+                continue;
+            }
+            let artist = rel
+                .get("artist-credit")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    let mut s = String::new();
+                    for item in arr {
+                        if let Some(name) = item.pointer("/artist/name").and_then(|n| n.as_str()) {
+                            s.push_str(name);
+                        } else if let Some(name) = item.get("name").and_then(|n| n.as_str()) {
+                            s.push_str(name);
+                        }
+                        if let Some(jp) = item.get("joinphrase").and_then(|n| n.as_str()) {
+                            s.push_str(jp);
+                        }
+                    }
+                    s.trim().to_string()
+                })
+                .unwrap_or_default();
+            let dedup_key = format!("mb|{}|{}", title.to_lowercase(), artist.to_lowercase());
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+            let year = rel
+                .get("date")
+                .and_then(|v| v.as_str())
+                .map(|s| s.chars().take(4).collect::<String>())
+                .filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or_default();
+            let label = rel
+                .get("label-info")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|l| l.pointer("/label/name").and_then(|n| n.as_str()))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("[no label]"))
+                .unwrap_or_default();
+            let rg_id = rel
+                .pointer("/release-group/id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            parsed.push(MbParsed {
+                mbid,
+                rg_id,
+                title,
+                artist,
+                year,
+                label,
+            });
+            if parsed.len() >= 5 {
+                break;
+            }
+        }
+
+        let mut probe_handles = Vec::with_capacity(parsed.len());
+        for p in &parsed {
+            let mbid = p.mbid.clone();
+            let rg_id = p.rg_id.clone();
+            probe_handles.push(tokio::spawn(async move {
+                let c = shared_http_client();
+                let rel_thumb = format!("https://coverartarchive.org/release/{}/front-250", mbid);
+                if let Ok(r) = c
+                    .head(&rel_thumb)
+                    .timeout(std::time::Duration::from_secs(3))
+                    .send()
+                    .await
+                {
+                    if r.status().is_success() {
+                        return (
+                            rel_thumb,
+                            format!("https://coverartarchive.org/release/{}/front-500", mbid),
+                            "500×500".to_string(),
+                        );
+                    }
+                }
+                if !rg_id.is_empty() {
+                    let rg_thumb = format!("https://coverartarchive.org/release-group/{}/front-250", rg_id);
+                    if let Ok(r) = c
+                        .head(&rg_thumb)
+                        .timeout(std::time::Duration::from_secs(3))
+                        .send()
+                        .await
+                    {
+                        if r.status().is_success() {
+                            return (
+                                rg_thumb,
+                                format!("https://coverartarchive.org/release-group/{}/front-500", rg_id),
+                                "500×500".to_string(),
+                            );
+                        }
+                    }
+                }
+                (String::new(), String::new(), String::new())
+            }));
+        }
+
+        for (p, handle) in parsed.into_iter().zip(probe_handles.into_iter()) {
+            let (thumb_url, cover_url, resolution) = handle.await.unwrap_or_default();
+            out.push(AlbumSearchCandidate {
+                title: p.title,
+                artist: p.artist,
+                year: p.year,
+                genre: String::new(),
+                label: p.label,
+                source: "MusicBrainz".to_string(),
+                thumb_url,
+                cover_url,
+                resolution,
+            });
+        }
+        out
+    };
+
+    let (it_list, mb_list) = tokio::join!(itunes_fut, mb_fut);
+    let mut combined = Vec::new();
+    let mut global_seen = HashSet::new();
+    for item in it_list.into_iter().chain(mb_list.into_iter()) {
+        let key = format!(
+            "{}|{}|{}",
+            item.source,
+            item.title.to_lowercase(),
+            item.artist.to_lowercase()
+        );
+        if global_seen.insert(key) {
+            combined.push(item);
+        }
+    }
+    combined.truncate(12);
+    Ok(combined)
+}
+

@@ -995,6 +995,12 @@
                     <line x1="5" y1="12" x2="19" y2="12"/>
                   </svg>
                 </button>
+                <button type="button" class="btn btn-secondary" id="btnEditAlbumDetail" style="display: none;" title="編輯專輯資料與封面" aria-label="編輯專輯資料與封面">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
+                    <path d="M12 20h9"/>
+                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                  </svg>
+                </button>
               </div>
             </div>
           </div>
@@ -2267,7 +2273,7 @@
                   </div>
                   <div class="roo-settings-core-info">
                     <div class="roo-settings-core-name">此 電腦</div>
-                    <div class="roo-settings-core-sub">rooPlayer v0.3.1</div>
+                    <div class="roo-settings-core-sub">rooPlayer v0.3.2</div>
                   </div>
                 </div>
               </div>
@@ -2310,7 +2316,7 @@
                     <span class="roo-switch-state" id="toggleCreditsAutoScanLabel">是</span>
                   </label>
                 </div>
-                <div class="roo-settings-row">
+                <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">自動補抓本機專輯社群評分</div>
                     <div class="roo-settings-row-desc" id="localRatingsProgressText" style="display: none;"></div>
@@ -2320,6 +2326,20 @@
                     <span class="roo-switch-slider"></span>
                     <span class="roo-switch-state" id="toggleLocalRatingsAutoScanLabel">是</span>
                   </label>
+                </div>
+                <div class="roo-settings-row roo-settings-row-discogs">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">Discogs Personal Access Token</div>
+                    <div class="roo-settings-row-desc" id="discogsKeyStatusText" style="display: none;"></div>
+                    <div class="roo-settings-row-desc">
+                      <a id="discogsDeveloperUrlLink" class="roo-settings-link" href="https://www.discogs.com/settings/developers">https://www.discogs.com/settings/developers</a>
+                    </div>
+                  </div>
+                  <div class="roo-settings-discogs-controls">
+                    <input type="password" id="discogsTokenInput" class="roo-settings-input roo-settings-input-wide" placeholder="貼上 Personal Access Token" autocomplete="off" spellcheck="false" />
+                    <button type="button" class="btn btn-secondary btn-compact" id="btnSaveDiscogsKey">儲存</button>
+                    <button type="button" class="btn btn-secondary btn-compact" id="btnClearDiscogsKey">清除</button>
+                  </div>
                 </div>
               </div>
 
@@ -2542,7 +2562,7 @@
                   <div class="app-info-titles">
                     <div class="app-title-row">
                       <h2>rooPlayer</h2>
-                      <span class="version-tag">v0.3.1</span>
+                      <span class="version-tag">v0.3.2</span>
                     </div>
                     <div class="app-meta-badges">
                       <span class="meta-badge">Rust Native Kernel</span>
@@ -4457,9 +4477,9 @@
         <div>
           <h3 class="update-modal-title">✨ 發現新版本 rooPlayer</h3>
           <div class="update-version-row">
-            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.3.1</span>
+            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.3.2</span>
             <span class="update-ver-arrow">➔</span>
-            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.3.1</span>
+            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.3.2</span>
             <span class="update-size-label" id="updateAssetSizeLabel"></span>
           </div>
         </div>
@@ -4919,6 +4939,88 @@
       </div>
       <div class="modal-footer" style="padding: 16px 24px; display: flex; justify-content: flex-end; gap: 12px; border-top: 1px solid rgba(255,255,255,0.08); background: rgba(0,0,0,0.15);">
         <button class="btn btn-primary" id="btnConfirmImportReport" style="padding: 8px 22px;">確定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 編輯本機專輯資料與封面 Modal -->
+  <div id="albumEditModal" class="modal-overlay album-edit-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="albumEditModalTitle">
+    <div class="modal-card album-edit-modal-card">
+      <div class="album-edit-modal-head">
+        <div class="album-edit-modal-title-wrap">
+          <h3 id="albumEditModalTitle">編輯專輯資料與封面</h3>
+          <span class="album-edit-readonly-badge">僅更新本機資料庫 · 原始音訊唯讀</span>
+        </div>
+        <button type="button" class="icon-btn playlist-modal-close" id="btnCloseAlbumEdit" title="關閉" aria-label="關閉">✕</button>
+      </div>
+
+      <div class="album-edit-modal-body">
+        <div class="album-edit-left">
+          <div id="albumEditCoverDropzone" class="album-edit-cover-dropzone" tabindex="0" title="拖曳圖片檔案至此，或按 Ctrl+V 貼上剪貼簿圖片">
+            <img id="albumEditCoverPreview" src="" alt="專輯封面預覽" />
+            <span id="albumEditCoverSourceChip" class="album-edit-cover-chip" style="display: none;"></span>
+            <div class="album-edit-drop-hint">拖曳圖片或 Ctrl+V 貼上封面</div>
+          </div>
+
+          <div class="album-edit-cover-actions">
+            <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumEditPickFile">選擇圖片</button>
+            <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumEditPasteCover">貼上圖片</button>
+            <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumEditClearCover">清除封面</button>
+          </div>
+
+          <div class="album-edit-url-row">
+            <input type="url" id="albumEditCoverUrl" class="album-edit-input" placeholder="圖片網址 (https://...)" autocomplete="off" />
+            <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumEditApplyUrl">套用網址</button>
+          </div>
+
+          <div class="album-edit-form-grid">
+            <label class="album-edit-field">
+              <span class="album-edit-label">專輯名稱</span>
+              <input type="text" id="albumEditTitleInput" class="album-edit-input" autocomplete="off" />
+            </label>
+
+            <label class="album-edit-field">
+              <span class="album-edit-label">專輯藝術家</span>
+              <input type="text" id="albumEditArtistInput" class="album-edit-input" autocomplete="off" />
+            </label>
+
+            <label class="album-edit-checkbox-row">
+              <input type="checkbox" id="albumEditSyncTrackArtist" checked />
+              <span>同步更新各曲目歌手</span>
+            </label>
+
+            <div class="album-edit-two-col">
+              <label class="album-edit-field">
+                <span class="album-edit-label">發行年份</span>
+                <input type="number" id="albumEditYearInput" class="album-edit-input" min="1900" max="2100" placeholder="YYYY" autocomplete="off" />
+              </label>
+
+              <label class="album-edit-field">
+                <span class="album-edit-label">曲風</span>
+                <input type="text" id="albumEditGenreInput" class="album-edit-input" list="albumEditGenreList" autocomplete="off" />
+                <datalist id="albumEditGenreList"></datalist>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="album-edit-right">
+          <div class="album-edit-search-bar">
+            <input type="text" id="albumEditSearchQuery" class="album-edit-input" placeholder="搜尋專輯名稱 / 藝術家 (iTunes / MusicBrainz)" autocomplete="off" />
+            <button type="button" class="btn btn-primary btn-compact" id="btnAlbumEditSearch">搜尋</button>
+          </div>
+
+          <div id="albumEditSearchStatus" class="album-edit-search-status" style="display: none;"></div>
+          <div id="albumEditSearchResults" class="album-edit-search-results"></div>
+        </div>
+      </div>
+
+      <div class="album-edit-modal-footer">
+        <span id="albumEditStatusText" class="album-edit-status-text"></span>
+        <div class="album-edit-footer-actions">
+          <button type="button" class="btn btn-secondary" id="btnAlbumEditCancel">取消</button>
+          <button type="button" class="btn btn-primary" id="btnAlbumEditSave">儲存變更</button>
+        </div>
       </div>
     </div>
   </div>

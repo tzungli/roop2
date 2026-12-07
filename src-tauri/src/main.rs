@@ -82,6 +82,7 @@ async fn main() {
             Arc::new(LibraryDatabase::in_memory().unwrap())
         }
     };
+    commands::metadata::load_discogs_credentials_from_db(&db);
 
     let rg_scan = commands::library::ReplayGainScanControl::new(true);
     let library_state = LibraryState {
@@ -586,6 +587,8 @@ async fn main() {
             library_remove_tidal_album,
             library_remove_folder,
             library_update_album_artist,
+            library_pick_cover_image,
+            library_update_album_metadata,
             library_read_track_lyrics,
             library_export,
             library_import,
@@ -604,6 +607,9 @@ async fn main() {
             metadata_fetch_album_rating,
             metadata_fetch_online_genre,
             metadata_find_artist_by_album,
+            metadata_search_album_candidates,
+            metadata_get_discogs_credentials,
+            metadata_set_discogs_credentials,
             library_parse_m3u,
             library_resolve_m3u,
             library_match_songs,

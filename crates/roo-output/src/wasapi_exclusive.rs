@@ -30,6 +30,8 @@ use crate::mmcss::{pin_current_thread_off_core0, LockFreeByteRing, MmcssGuard};
 #[cfg(target_os = "windows")]
 use crate::probe::KSDATAFORMAT_SUBTYPE_PCM;
 
+static LAST_WASAPI_EX_SIG: Mutex<Option<(String, u32)>> = Mutex::new(None);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExclusiveStartOptions {
     pub url: String,
@@ -842,10 +844,12 @@ where
             .max(256 * 1024)
             .min(24 * 1024 * 1024);
         let ring = Arc::new(LockFreeByteRing::new(ring_target_bytes));
-        let prebuf_bytes = (((rate as usize).saturating_mul(350) / 1000) * bytes_per_frame)
-            .min(ring.capacity().saturating_sub(bytes_per_frame * 64));
-        let reprime_bytes = ((((rate as usize).saturating_mul(40) / 1000)
-            .max(buffer_frame_count as usize))
+        let prebuf_bytes = (((rate as usize).saturating_mul(600) / 1000)
+            .max(buffer_frame_count as usize * 4))
+            .saturating_mul(bytes_per_frame)
+            .min(ring.capacity() / 2);
+        let reprime_bytes = ((((rate as usize).saturating_mul(250) / 1000)
+            .max(buffer_frame_count as usize * 4))
             * bytes_per_frame)
             .min(prebuf_bytes);
 
@@ -886,14 +890,22 @@ where
                 format!("Failed to spawn stream reader thread: {}", e)
             })?;
 
-        // Pre-buffer ~350ms before starting WASAPI hardware clock (or timeout at 2000ms)
-        let prebuf_deadline = Instant::now() + Duration::from_millis(2000);
+        // Pre-buffer ~600ms before starting WASAPI hardware clock (or timeout at 4000ms)
+        let prebuf_deadline = Instant::now() + Duration::from_millis(4000);
         while ring.available_read() < prebuf_bytes
             && !ring.is_eof()
             && !stop_signal.load(Ordering::SeqCst)
             && Instant::now() < prebuf_deadline
         {
             thread::sleep(Duration::from_millis(5));
+        }
+
+        // Pre-fill 1 silent hardware period before starting clock so DMA never starts empty
+        let mut total_dma_frames: u64 = 0;
+        if render_client.GetBuffer(buffer_frame_count).is_ok() {
+            if render_client.ReleaseBuffer(buffer_frame_count, 0x2).is_ok() {
+                total_dma_frames = buffer_frame_count as u64;
+            }
         }
 
         if let Err(e) = client.Start() {
@@ -903,11 +915,25 @@ where
             return Err(format!("client.Start failed: {}", e));
         }
 
+        let sig = (opts.device_id.clone(), rate);
+        let rate_changed = {
+            let mut guard = LAST_WASAPI_EX_SIG.lock().unwrap();
+            let changed = guard.as_ref().map(|prev| *prev != sig).unwrap_or(true);
+            *guard = Some(sig);
+            changed
+        };
+        let preroll_ms = crate::compute_dac_preroll_ms(
+            rate_changed,
+            false,
+            crate::is_live_input_url(&opts.url),
+            opts.start_byte > 0,
+        );
+
         let mut total_bytes_streamed = if opts.start_byte == 0 { 44 } else { initial_start };
         let mut total_frames_played: u64 = total_bytes_streamed.saturating_sub(44) / bytes_per_frame as u64;
-        let mut total_dma_frames: u64 = 0;
-        let mut preroll_frames_remaining: u64 = ((rate as u64).saturating_mul(120) / 1000)
-            .min(rate as u64 / 4);
+        let mut preroll_frames_remaining: u64 = (rate as u64).saturating_mul(preroll_ms) / 1000;
+        let mut audio_started = opts.start_byte > 0;
+        let start_wait_deadline = Instant::now() + Duration::from_millis(3000);
         let mut track_base_frame: u64 = 0;
         let mut last_progress_report = Instant::now();
         let mut underruns: u64 = 0;
@@ -924,6 +950,7 @@ where
                 pending_seek_req.store(aligned_seek, Ordering::SeqCst);
                 repriming = false;
                 preroll_frames_remaining = 0;
+                audio_started = true;
                 if let Ok(mut bounds) = gapless_boundaries.lock() {
                     bounds.clear();
                 }
@@ -956,6 +983,19 @@ where
                     preroll_frames_remaining.saturating_sub(buffer_frame_count as u64);
                 total_dma_frames += buffer_frame_count as u64;
                 continue;
+            }
+
+            if !audio_started {
+                if !ring.is_eof()
+                    && ring.available_read() < prebuf_bytes
+                    && Instant::now() < start_wait_deadline
+                {
+                    ring.ack_flush_if_pending();
+                    let _ = render_client.ReleaseBuffer(buffer_frame_count, 0x2);
+                    total_dma_frames += buffer_frame_count as u64;
+                    continue;
+                }
+                audio_started = true;
             }
 
             if repriming {
@@ -996,10 +1036,10 @@ where
 
             if valid_bytes < bytes_needed {
                 underruns = underruns.saturating_add(1);
+                if !is_eof {
+                    repriming = true;
+                }
                 if valid_bytes == 0 {
-                    if !ring.is_eof() && ring.available_read() < bytes_per_frame {
-                        repriming = true;
-                    }
                     let _ = render_client.ReleaseBuffer(buffer_frame_count, 0x2);
                     total_dma_frames += buffer_frame_count as u64;
                     continue;

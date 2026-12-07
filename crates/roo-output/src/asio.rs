@@ -1549,6 +1549,9 @@ fn run_asio_reader_thread(
 }
 
 #[cfg(target_os = "windows")]
+static LAST_ASIO_SIG: Mutex<Option<(String, u32, bool)>> = Mutex::new(None);
+
+#[cfg(target_os = "windows")]
 struct AsioCallbackCtx {
     ring: Arc<LockFreeByteRing>,
     paused: Arc<AtomicBool>,
@@ -1558,6 +1561,7 @@ struct AsioCallbackCtx {
     pcm_bits: u16,
     dsd_native: bool,
     dsd_src_msb: bool,
+    prebuf_bytes: usize,
     reprime_bytes: usize,
     sample_type_l: i32,
     sample_type_r: i32,
@@ -1565,6 +1569,8 @@ struct AsioCallbackCtx {
     ch_buf_r: [*mut u8; 2],
     mmcss_promoted: AtomicBool,
     preroll_units_remaining: AtomicU64,
+    audio_started: AtomicBool,
+    startup_wait_units_remaining: AtomicU64,
     reset_requested: AtomicBool,
     driver_muting: AtomicBool,
     repriming: AtomicBool,
@@ -1636,6 +1642,23 @@ impl AsioCallbackCtx {
             return;
         }
 
+        if !self.audio_started.load(Ordering::Relaxed) {
+            let wait_rem = self.startup_wait_units_remaining.load(Ordering::Relaxed);
+            if wait_rem > 0 && !self.ring.is_eof() && self.ring.available_read() < self.prebuf_bytes {
+                let dec = wait_rem.min(self.buf_frames as u64);
+                self.startup_wait_units_remaining.fetch_sub(dec, Ordering::Relaxed);
+                self.ring.ack_flush_if_pending();
+                zero_outputs();
+                if self.use_output_ready && self.driver_raw != 0 {
+                    let raw = self.driver_raw as *mut c_void;
+                    let vtbl = &*(*(raw as *const *const IAsioVtbl));
+                    let _ = (vtbl.output_ready)(raw);
+                }
+                return;
+            }
+            self.audio_started.store(true, Ordering::Relaxed);
+        }
+
         let mut reprime = self.repriming.load(Ordering::Relaxed);
         if reprime && (self.ring.available_read() >= self.reprime_bytes || self.ring.is_eof()) {
             reprime = false;
@@ -1692,6 +1715,7 @@ impl AsioCallbackCtx {
                     self.eof_reached.store(true, Ordering::Release);
                 } else {
                     self.underruns.fetch_add(1, Ordering::Relaxed);
+                    self.repriming.store(true, Ordering::Relaxed);
                 }
             }
             self.bytes_played
@@ -1961,15 +1985,15 @@ where
                 }
 
                 let prebuf_bytes = if dsf_meta.is_some() {
-                    (((rate as usize / 8).saturating_mul(350) / 1000).max(buf_frames * 2)) * 2
+                    (((rate as usize / 8).saturating_mul(600) / 1000).max(buf_frames * 4)) * 2
                 } else {
-                    ((rate as usize).saturating_mul(350) / 1000).max(buf_frames * 2) * bytes_per_frame
+                    ((rate as usize).saturating_mul(600) / 1000).max(buf_frames * 4) * bytes_per_frame
                 }
                 .min(ring.capacity() / 2);
                 let reprime_bytes = if dsf_meta.is_some() {
-                    (((rate as usize / 8).saturating_mul(40) / 1000).max(buf_frames)) * 2
+                    (((rate as usize / 8).saturating_mul(250) / 1000).max(buf_frames * 4)) * 2
                 } else {
-                    (((rate as usize).saturating_mul(40) / 1000).max(buf_frames)) * bytes_per_frame
+                    (((rate as usize).saturating_mul(250) / 1000).max(buf_frames * 4)) * bytes_per_frame
                 }
                 .min(prebuf_bytes);
 
@@ -2004,7 +2028,7 @@ where
                     })
                     .map_err(|e| format!("Failed to spawn ASIO reader thread: {}", e))?;
 
-                let deadline = Instant::now() + Duration::from_millis(2000);
+                let deadline = Instant::now() + Duration::from_millis(4000);
                 while ring.available_read() < prebuf_bytes
                     && !ring.is_eof()
                     && !stop_signal.load(Ordering::SeqCst)
@@ -2047,11 +2071,47 @@ where
 
                 let use_output_ready = (driver.vtbl().output_ready)(driver.raw) == 0;
                 let initial_stream_pos = initial_start;
-                let preroll_units = if dsf_meta.is_some() {
-                    ((rate as u64 / 8) * 120 / 1000).max(buf_frames as u64)
-                } else {
-                    ((rate as u64) * 120 / 1000).max(buf_frames as u64)
+                let is_dsd = dsf_meta.is_some();
+                let sig = (info.name.clone(), rate, is_dsd);
+                let rate_or_mode_changed = {
+                    let mut guard = LAST_ASIO_SIG.lock().unwrap();
+                    let changed = guard.as_ref().map(|prev| *prev != sig).unwrap_or(true);
+                    *guard = Some(sig);
+                    changed
                 };
+                let preroll_ms = crate::compute_dac_preroll_ms(
+                    rate_or_mode_changed,
+                    is_dsd,
+                    crate::is_live_input_url(&opts.url),
+                    opts.start_byte > 0,
+                );
+                let preroll_units = if preroll_ms == 0 {
+                    0
+                } else if is_dsd {
+                    ((rate as u64 / 8).saturating_mul(preroll_ms) / 1000).max(buf_frames as u64)
+                } else {
+                    ((rate as u64).saturating_mul(preroll_ms) / 1000).max(buf_frames as u64)
+                };
+                let startup_wait_units = if is_dsd {
+                    (rate as u64 / 8).saturating_mul(3)
+                } else {
+                    (rate as u64).saturating_mul(3)
+                };
+
+                // Pre-fill both ASIO double-buffers with format-correct silence before starting driver
+                let bps_l = bytes_per_sample_for_type(ch_l.sample_type);
+                let bps_r = bytes_per_sample_for_type(ch_r.sample_type);
+                let init_silence_byte: u8 = if is_dsd { 0x69 } else { 0x00 };
+                for buf_idx in 0..2 {
+                    let p_l = buf_infos[0].buffers[buf_idx] as *mut u8;
+                    let p_r = buf_infos[1].buffers[buf_idx] as *mut u8;
+                    if !p_l.is_null() {
+                        std::ptr::write_bytes(p_l, init_silence_byte, buf_frames * bps_l);
+                    }
+                    if !p_r.is_null() {
+                        std::ptr::write_bytes(p_r, init_silence_byte, buf_frames * bps_r);
+                    }
+                }
 
                 let ctx = Box::new(AsioCallbackCtx {
                     ring: ring.clone(),
@@ -2060,8 +2120,9 @@ where
                     buf_frames,
                     frame_bytes: bytes_per_frame,
                     pcm_bits: detected_pcm_bits,
-                    dsd_native: dsf_meta.is_some(),
+                    dsd_native: is_dsd,
                     dsd_src_msb: dsf_meta.map(|m| m.msb_first).unwrap_or(false),
+                    prebuf_bytes,
                     reprime_bytes,
                     sample_type_l: ch_l.sample_type,
                     sample_type_r: ch_r.sample_type,
@@ -2069,6 +2130,8 @@ where
                     ch_buf_r: [buf_infos[1].buffers[0] as *mut u8, buf_infos[1].buffers[1] as *mut u8],
                     mmcss_promoted: AtomicBool::new(false),
                     preroll_units_remaining: AtomicU64::new(preroll_units),
+                    audio_started: AtomicBool::new(opts.start_byte > 0),
+                    startup_wait_units_remaining: AtomicU64::new(startup_wait_units),
                     reset_requested: AtomicBool::new(false),
                     driver_muting: AtomicBool::new(false),
                     repriming: AtomicBool::new(false),
@@ -2111,6 +2174,7 @@ where
                         gapless_boundaries.lock().unwrap().clear();
                         pending_seek_req.store(req_seek, Ordering::SeqCst);
                         (*ctx_ptr).preroll_units_remaining.store(0, Ordering::Release);
+                        (*ctx_ptr).audio_started.store(true, Ordering::Release);
                         (*ctx_ptr).repriming.store(false, Ordering::Relaxed);
                         (*ctx_ptr).eof_reached.store(false, Ordering::Release);
                         let seek_frames = if dsf_meta.is_some() {

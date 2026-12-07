@@ -13,21 +13,21 @@
 
 ### 1. 純 Rust 64-bit 發燒級 DSP 升頻與 DSD512 調變 (`crates/roo-dsp`)
 - **旗艦升頻濾波器組**：
-  - `poly-sinc-ext2`、`poly-sinc-ext3 (apod)`、`poly-sinc-gauss-long`（511-Taps 高斯多相 FIR）、`sinc-M`、`sinc-L`（131,070x 分段 FFT 多相濾波器）、`pure-flat`（-160 dB 止帶衰減）、Kaiser-Sinc、Gaussian 與 Hermite 插值。
+  - `poly-sinc-ext2`、`poly-sinc-ext3 (apod)`、`poly-sinc-gauss-long`（511-Taps 高斯多相 FIR）、`poly-sinc-gauss-xla`、`sinc-M`、`sinc-L`（131,070x 分段 FFT 多相濾波器）、`pure-flat`（-160 dB 止帶衰減）、Kaiser-Sinc、Gaussian 與 Hermite 插值（含 E1～E6 Hermite Declipper 與真實峰值防削波保護）。
   - 支援 **線性相位 / 最小相位**（FFT 希爾伯特轉換 Hilbert Transform），並提供自訂濾波器參數與即時頻率響應預覽。
 - **1-bit DSD64 ~ DSD512 調變引擎**：
-  - 內建旗艦雙頻段 5 階與 7 階 Trellis 調變器 **`ASDM5EC-super 512+fs`** 與 **`ASDM7EC-super 512+fs`**（AVX2 FMA 向量化加速、Stage-1B 1.4112 MHz 抗鏡像多相 FIR、0 dBFS 軟限幅穩定防護）。
+  - 內建旗艦雙頻段 5 階與 7 階 Trellis 調變器 **`ASDM5EC-super 512+fs`**、**`ASDM7EC-super 512+fs`** 與 **`ASDM7EC-ul`**（AVX2 FMA 向量化加速、Stage-1B 1.4112 MHz 抗鏡像多相 FIR、0 dBFS 軟限幅穩定防護）。
   - 另提供 5 階 / 7 階 CIFFR 調變器、TPDF / Gaussian Dither，以及可調式 20 kHz – 50 kHz 超音波保護濾波器。
 - **參數化等化器（PEQ）與空間校正卷積（Convolution）**：
   - Direct Form II Transposed 雙二階濾波器（Peaking / Shelf / Highpass / Lowpass / Notch / Bandpass）。
   - 多段式 FFT 分割卷積引擎（Partitioned Overlap-Save），支援載入自訂空間校正脈衝響應（IR）WAV 檔。
 
 ### 2. 多區域獨立輸出與無損網路串流 (`crates/roo-output` / `roo-dlna` / `roo-airplay` / `roo-streamer`)
-- **原生 Windows WASAPI 獨佔模式**：直接呼叫 Windows COM API（`IAudioClient` / `IAudioRenderClient`），零外部行程 IPC 耗損，支援 44.1 kHz 至 768 kHz+ 自動取樣率切換與 Bit-Perfect 輸出。
+- **原生 Windows ASIO 與 WASAPI 獨佔模式**：直接呼叫原生 ASIO 驅動程式與 Windows COM API（`IAudioClient` / `IAudioRenderClient`），支援 Native 1-bit DSD / DoP 與 44.1 kHz 至 768 kHz+ PCM Bit-Perfect 輸出，並具備依取樣率與 PCM／DSD 模式切換自動調整的硬體鎖相靜音 Pre-roll 與防起播截斷緩衝機制。
 - **DLNA / UPnP 與 AirPlay 串流**：
   - 支援 SSDP / mDNS 區網探索與快取暖啟動（< 100 ms 迅速喚醒已知設備）、無縫預載（Gapless Queueing）、AirPlay 無損 ALAC 串流。
   - 各輸出區域支援獨立播放／暫停／上下曲控制與音量調節，並內建 **22 款 Hi-Fi 廠牌裝置 SVG 圖示**自動辨識（如 NAD、Nagra、MBL、ESOTERIC、TEAC、Yamaha、Dynaudio 等）。
-- **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、即時 PCM / DSD 升頻輸出，以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
+- **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、高碼率 DSD256／DSD512 啟動 16 MiB 無節流預填緩衝與 36 MiB 記憶體滑動視窗（消除首曲開頭緊湊頓挫），以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
 - **無線串流接收與外部音訊輸入擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）與 Windows WASAPI 外部音訊輸入／Loopback 擷取，可直接將外部音源匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
 
 ### 3. 外部顯示器：Roon 風格網頁顯示器（Web Display）
@@ -36,10 +36,10 @@
 
 ### 4. Roon 風格音樂庫、21 大類曲風與線上串流整合 (`crates/roo-library` / `crates/roo-decoder`)
 - **原生無損解碼**：WAV（PCM 16/24/32-bit、IEEE Float 32/64-bit）、AIFF/AIFC、DSF/DFF（SACD DSD 原始位元流）、FLAC、MP3、AAC、M4A，並內建 TIDAL CMAF ISO-BMFF 無損解封器。
-- **本機與 NAS / SMB 曲庫**：多執行緒高速掃描本機資料夾與 Windows Samba / UNC 共享路徑，SQLite 本機資料庫持久化索引與 M3U/M3U8 播放清單。
+- **本機與 NAS / SMB 曲庫**：多執行緒高速掃描本機資料夾與 Windows Samba / UNC 共享路徑，SQLite 本機資料庫持久化索引與 M3U/M3U8 播放清單；支援**僅更新本機資料庫（原始音訊完全唯讀、TIDAL 雲端專輯禁止更動）的專輯資料與封面編輯器**（支援本機選圖、拖曳／剪貼簿貼上、網址預覽與 iTunes / MusicBrainz 搜尋複製帶入），並提供完整 `.json` 資料庫匯出／匯入（包含我的最愛、播放清單、評分、製作人員狀態、手動編輯保護清單與 `custom_*` 自訂封面跨機還原）。
 - **TIDAL 與 KKBOX 線上整合**：支援瀏覽、收藏與串流播放；總覽頁提供每日精選（Daily Pick）與每 3 天自動更新的個人化推薦歌單。
 - **Roon 21 大類音樂類型專頁**：馬賽克曲風卡片與完整「音樂類型詳情頁」（曲風簡介、8 欄精簡專輯與藝術家列表、12 張新發行專輯），無對應本機專輯時自動由 TIDAL / KKBOX / iTunes 取得封面，並於背景自動透過 iTunes / MusicBrainz 補齊曲風標籤。
-- **多來源專輯元資料、藝術家肖像與同步歌詞**：整合 TIDAL / TiVo、KKBOX TW、iTunes TW、MusicBrainz / Discogs 專輯評分、中文維基百科（含曲目表詞曲編曲解析）、維基百科與百度百科，並具備統一按來源限流防護與繁簡自動轉換；同步歌詞支援 LRCLIB 與多來源滾動歌詞及繁中翻譯。
+- **多來源專輯元資料、藝術家肖像與同步歌詞**：整合 TIDAL / TiVo、KKBOX TW、iTunes TW、MusicBrainz / Discogs 專輯評分（支援於設定頁自訂 Discogs Personal Access Token 並保留預設回退查詢）、中文維基百科（含曲目表詞曲編曲解析）、維基百科與百度百科，並具備統一按來源限流防護與繁簡自動轉換；同步歌詞支援 LRCLIB 與多來源滾動歌詞及繁中翻譯。
 
 ### 5. Roon 風格設定中心、系統列與 Microsoft Store 合規
 - **設定頁面**：包含「一般」、「音訊裝置」（2 欄式裝置卡片一鍵啟用／停用）、「外部顯示器」、「支援裝置」與「關於」分頁。
@@ -50,12 +50,12 @@
 
 ## 下載與安裝
 
-請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.1`**）：
+請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.2`**）：
 
-- **`rooPlayer_0.3.1_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
-- **`rooPlayer_0.3.1_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
-- **`rooplayer-0.3.1-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
-- **`rooPlayer_0.3.1_macos_arm64.dmg`** / **`rooPlayer_0.3.1_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
+- **`rooPlayer_0.3.2_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
+- **`rooPlayer_0.3.2_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
+- **`rooplayer-0.3.2-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
+- **`rooPlayer_0.3.2_macos_arm64.dmg`** / **`rooPlayer_0.3.2_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
 - **`SHA256SUMS.txt`** — 各檔案 SHA-256 校驗碼
 
 ---
