@@ -5,6 +5,7 @@
 //! and forwards incoming tracks/control commands to rooPlayer's active audio zone
 //! with full `roo-dsp` upsampling / DSD modulation.
 
+use crate::controller::{parse_duration_hhmmss, xml_escape};
 use crate::ssdp::{
     detect_primary_lan_ipv4, is_cgnat_ipv4, list_local_ipv4_interfaces, push_dlna_diag,
 };
@@ -1064,26 +1065,7 @@ fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {
 }
 
 pub fn parse_hhmmss_seconds(s: &str) -> f64 {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return 0.0;
-    }
-    let parts: Vec<&str> = trimmed.split(':').collect();
-    match parts.len() {
-        3 => {
-            let h = parts[0].parse::<f64>().unwrap_or(0.0);
-            let m = parts[1].parse::<f64>().unwrap_or(0.0);
-            let sec = parts[2].parse::<f64>().unwrap_or(0.0);
-            (h * 3600.0 + m * 60.0 + sec).max(0.0)
-        }
-        2 => {
-            let m = parts[0].parse::<f64>().unwrap_or(0.0);
-            let sec = parts[1].parse::<f64>().unwrap_or(0.0);
-            (m * 60.0 + sec).max(0.0)
-        }
-        1 => trimmed.parse::<f64>().unwrap_or(0.0).max(0.0),
-        _ => 0.0,
-    }
+    parse_duration_hhmmss(s)
 }
 
 fn format_hhmmss(sec: f64) -> String {
@@ -1104,14 +1086,6 @@ pub fn xml_unescape(s: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&amp;", "&")
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 pub fn build_device_xml(friendly_name: &str) -> String {

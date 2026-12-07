@@ -103,6 +103,7 @@ async fn main() {
         airplay_receiver.pcm_sender(),
         airplay_receiver.output_rate_atomic(),
         airplay_receiver.dsd_rate_atomic(),
+        airplay_receiver.pcm_bits_atomic(),
     );
     let setup_airplay_rx = airplay_receiver.clone();
     let dlna_receiver = DlnaReceiverController::new();
@@ -116,6 +117,7 @@ async fn main() {
         audio_capture.pcm_sender(),
         audio_capture.output_rate_atomic(),
         audio_capture.dsd_rate_atomic(),
+        audio_capture.pcm_bits_atomic(),
     );
     roo_streamer::register_subsonic_library(library_state.db.clone());
     let subsonic_state = SubsonicState::new(app_data_dir.clone());

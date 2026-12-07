@@ -436,6 +436,19 @@ impl StageResampler {
     }
 }
 
+const POST_UPSAMPLE_CEILING: f64 = 0.98855; // -0.1 dBTP post-upsample true-peak safety guard
+
+fn ultrasonic_cutoff_hz(mode: &str) -> Option<f64> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "20k" => Some(20_000.0),
+        "30k" => Some(30_000.0),
+        "40k" => Some(40_000.0),
+        "50k" => Some(50_000.0),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_pcm_range_helper(
     left: &[f64],
     right: &[f64],
@@ -448,6 +461,7 @@ fn render_pcm_range_helper(
     out_bits: u16,
     dither_type: roo_dsp::DitherType,
     ditherer: &mut roo_dsp::StereoPcmDitherer,
+    mut post_limiter: Option<&mut roo_dsp::StereoTruePeakLimiter>,
     buf: &mut [u8],
 ) {
     let mut off = 0;
@@ -477,12 +491,32 @@ fn render_pcm_range_helper(
 
     if target_rate != src_rate {
         if let Some(res) = resampler {
-            let (up_l, up_r) = res.upsample_range_stereo(left, right, ratio, start_f, end_f);
+            let (mut up_l, mut up_r) = res.upsample_range_stereo(left, right, ratio, start_f, end_f);
+            if let Some(lim) = post_limiter.as_deref_mut() {
+                lim.process_block(&mut up_l, &mut up_r);
+            }
             for (sl_f, sr_f) in up_l.into_iter().zip(up_r.into_iter()) {
                 write_stereo_sample!(sl_f, sr_f);
             }
             return;
         }
+    }
+
+    if let Some(lim) = post_limiter.as_deref_mut() {
+        let len = end_f.saturating_sub(start_f);
+        let max_idx = left.len().saturating_sub(1);
+        let mut tmp_l = Vec::with_capacity(len);
+        let mut tmp_r = Vec::with_capacity(len);
+        for i in start_f..end_f {
+            let idx = i.min(max_idx);
+            tmp_l.push(left[idx]);
+            tmp_r.push(right[idx]);
+        }
+        lim.process_block(&mut tmp_l, &mut tmp_r);
+        for (sl_f, sr_f) in tmp_l.into_iter().zip(tmp_r.into_iter()) {
+            write_stereo_sample!(sl_f, sr_f);
+        }
+        return;
     }
 
     for i in start_f..end_f {
@@ -498,6 +532,21 @@ fn parse_dsp_extra(opts: &DspStreamOptions) -> DspExtraConfig {
         .filter(|s| !s.is_empty() && *s != "null")
         .and_then(|s| serde_json::from_str::<DspExtraConfig>(s).ok())
         .unwrap_or_default()
+}
+
+fn resolve_pcm_dither(opts: &DspStreamOptions, out_bits: u16, is_bit_perfect: bool) -> DitherType {
+    if is_bit_perfect {
+        DitherType::None
+    } else {
+        opts.dither
+            .as_deref()
+            .and_then(DitherType::from_str_opt)
+            .unwrap_or(if out_bits == 32 {
+                DitherType::Shibata
+            } else {
+                DitherType::Tpdf
+            })
+    }
 }
 
 fn has_active_dsp_or_gain(opts: &DspStreamOptions) -> bool {
@@ -705,6 +754,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     if left.is_empty() {
         bail!("No audio samples read from file: {}", opts.file_path);
     }
+    // E1: Run Hermite declipper on untouched raw PCM before ReplayGain/gain scaling or padding
+    apply_declipper_if_enabled(opts, &mut left, &mut right);
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
     // 2. Resync lead-in silence padding for DLNA streaming from start (start_sec == 0),
@@ -799,7 +850,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         } else {
             dsd_base * 8
         };
-        let use_stage1 = src_rate < stage1_rate;
+        let use_stage1 = src_rate != stage1_rate;
         let stage1_gf = if use_stage1 {
             StageResampler::build(stage1_rate as f64, src_rate as f64, &opts.filter_phase).map(Arc::new)
         } else {
@@ -1027,12 +1078,35 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         };
         let gf = Arc::new(gf);
 
-        let dither_type = opts.dither.as_deref().and_then(DitherType::from_str_opt).unwrap_or(DitherType::Tpdf);
+        let is_bit_perfect = target_rate == src_rate && !has_active_dsp_or_gain(opts);
+        let mut post_limiter = if !is_bit_perfect {
+            Some(roo_dsp::StereoTruePeakLimiter::new(
+                POST_UPSAMPLE_CEILING,
+                target_rate as f64,
+            ))
+        } else {
+            None
+        };
+        let dither_type = resolve_pcm_dither(opts, out_bits, is_bit_perfect);
         let mut ditherer = roo_dsp::StereoPcmDitherer::with_sample_rate(target_rate as f64);
         let initial_frames = out_frames.min(target_rate as usize * 3);
         let mut initial_bytes = vec![0u8; initial_frames * frame_bytes];
         if initial_frames > 0 {
-            render_pcm_range_helper(&left, &right, gf.as_ref().as_ref(), target_rate, src_rate, ratio, 0, initial_frames, out_bits, dither_type, &mut ditherer, &mut initial_bytes);
+            render_pcm_range_helper(
+                &left,
+                &right,
+                gf.as_ref().as_ref(),
+                target_rate,
+                src_rate,
+                ratio,
+                0,
+                initial_frames,
+                out_bits,
+                dither_type,
+                &mut ditherer,
+                post_limiter.as_mut(),
+                &mut initial_bytes,
+            );
             use std::io::{Seek, SeekFrom, Write};
             let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&temp_file_path)?;
             file.seek(SeekFrom::Start(44))?;
@@ -1091,7 +1165,21 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     }
                     let frames_to_run = (out_frames - curr_frame).min(batch_frames);
                     let slice = &mut batch_buf[..frames_to_run * frame_bytes];
-                    render_pcm_range_helper(&bg_left, &bg_right, bg_gf.as_ref().as_ref(), target_rate, src_rate, ratio, curr_frame, curr_frame + frames_to_run, out_bits, dither_type, &mut ditherer, slice);
+                    render_pcm_range_helper(
+                        &bg_left,
+                        &bg_right,
+                        bg_gf.as_ref().as_ref(),
+                        target_rate,
+                        src_rate,
+                        ratio,
+                        curr_frame,
+                        curr_frame + frames_to_run,
+                        out_bits,
+                        dither_type,
+                        &mut ditherer,
+                        post_limiter.as_mut(),
+                        slice,
+                    );
                     let chunk_offset = 44 + (curr_frame as u64 * frame_bytes_u64);
                     if file.write_all(slice).is_err() {
                         return;
@@ -1235,7 +1323,7 @@ fn apply_true_peak_headroom(
     } else if is_upsampling
         && matches!(
             opts.filter_phase.as_str(),
-            "sinc-m" | "sinc-M" | "hqp-sinc-m" | "sinc-l" | "sinc-L" | "hqp-sinc-l" | "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3" | "poly-ext2" | "hqp-ps-ext2"
+            "sinc-m" | "sinc-M" | "hqp-sinc-m" | "sinc-l" | "sinc-L" | "hqp-sinc-l" | "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3" | "poly-ext2" | "hqp-ps-ext2" | "gauss-xla" | "poly-sinc-gauss-xla" | "hqp-gauss-xla"
         )
     {
         0.8912509381337456 // -1.0 dBTP for steep brickwall FIR filters
@@ -1334,6 +1422,12 @@ pub struct ConvConfig {
     pub ir_path: Option<String>,
 }
 
+fn apply_declipper_if_enabled(opts: &DspStreamOptions, left: &mut [f64], right: &mut [f64]) {
+    if parse_dsp_extra(opts).declip {
+        roo_dsp::apply_declipper_stereo(left, right);
+    }
+}
+
 fn apply_pre_upsample_dsp(
     opts: &DspStreamOptions,
     src_rate: u32,
@@ -1342,12 +1436,8 @@ fn apply_pre_upsample_dsp(
 ) {
     let extra = parse_dsp_extra(opts);
 
-    // 1. Optional Hermite De-Clipper (reconstructs clipped peaks before any DSP gain/EQ)
-    if extra.declip {
-        roo_dsp::apply_declipper_stereo(left, right);
-    }
-
-    // 2. Parametric EQ (Cramp-Free matched IIR or 4097-tap zero-phase Linear-Phase FIR)
+    // 1. Parametric EQ (Cramp-Free matched IIR or 4097-tap zero-phase Linear-Phase FIR)
+    // (Hermite De-Clipper runs earlier on raw PCM before ReplayGain/gain attenuation.)
     if let Some(peq_str) = &opts.peq_json {
         if !peq_str.trim().is_empty() && peq_str != "null" {
             if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
@@ -1579,6 +1669,8 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     if left.is_empty() {
         bail!("No audio samples read from file");
     }
+    // E1: Run Hermite declipper on untouched raw PCM before ReplayGain/gain scaling
+    apply_declipper_if_enabled(opts, &mut left, &mut right);
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
     // 2. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
@@ -1616,7 +1708,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         } else {
             dsd_base * 8
         };
-        let stage1_gf = if src_rate < stage1_rate {
+        let stage1_gf = if src_rate != stage1_rate {
             StageResampler::build(stage1_rate as f64, src_rate as f64, &opts.filter_phase)
         } else {
             None
@@ -1755,11 +1847,27 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
             }
         };
 
-        // Apply ultrasonic noise protection filter on PCM upsampled stream (e.g. 20k, 30k, 40k, 50k)
-        if let Some(mode) = &opts.ultrasonic_filter {
-            if let Some(coeffs) = roo_dsp::build_ultrasonic_filter_coeffs(target_rate as f64, mode) {
-                roo_dsp::apply_ultrasonic_filter(&coeffs, &mut up_l, &mut up_r);
+        // Unify ultrasonic filtering: skip post-upsample IIR if zero-phase FIR already ran at src_rate
+        let needs_post_ultra = opts
+            .ultrasonic_filter
+            .as_deref()
+            .and_then(ultrasonic_cutoff_hz)
+            .map(|fc| target_rate > src_rate && fc >= 0.48 * src_rate as f64)
+            .unwrap_or(false);
+        if needs_post_ultra {
+            if let Some(mode) = &opts.ultrasonic_filter {
+                if let Some(coeffs) = roo_dsp::build_ultrasonic_filter_coeffs(target_rate as f64, mode) {
+                    roo_dsp::apply_ultrasonic_filter(&coeffs, &mut up_l, &mut up_r);
+                }
             }
+        }
+
+        // E2: Post-upsample 8x True-Peak safety guard for non-bit-perfect DSP paths
+        let is_bit_perfect = target_rate == src_rate && !has_active_dsp_or_gain(opts);
+        if !is_bit_perfect {
+            let mut post_lim =
+                roo_dsp::StereoTruePeakLimiter::new(POST_UPSAMPLE_CEILING, target_rate as f64);
+            post_lim.process_block(&mut up_l, &mut up_r);
         }
 
         let out_frames = up_l.len();
@@ -1784,8 +1892,9 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         out_buf.extend_from_slice(b"data");
         out_buf.extend_from_slice(&(data_size as u32).to_le_bytes());
 
-        // 24-bit or 32-bit PCM samples with dither
-        let dither_type = opts.dither.as_deref().and_then(DitherType::from_str_opt).unwrap_or(DitherType::Tpdf);
+        // 24-bit or 32-bit PCM samples: strict zero-modification bit-perfect when no DSP/resample active,
+        // else 32-bit defaults to Shibata noise-shaping and 24-bit defaults to TPDF.
+        let dither_type = resolve_pcm_dither(opts, out_bits, is_bit_perfect);
         let mut ditherer = roo_dsp::StereoPcmDitherer::with_sample_rate(target_rate as f64);
 
         if out_bits == 32 {
@@ -2340,6 +2449,311 @@ mod tests {
         let mut r = vec![-0.99f64; 64];
         apply_true_peak_headroom(&opts_bp, 44100, &mut l, &mut r);
         assert!((l[32] - 0.707945).abs() < 1e-3, "Expected -3 dBTP scaling (~0.708), got {}", l[32]);
+    }
+
+    #[test]
+    fn test_cross_family_dsd_stage1_always_enabled_for_downsample_rates() {
+        // 384 kHz -> 44.1k DSD64 (stage1_rate = 352.8k) must run Stage-1 anti-aliasing instead of bypassing
+        let src_rate = 384_000u32;
+        let dsd_base = 44_100u32;
+        let dsd_multiplier = 64u32;
+        let stage1_rate = if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
+            dsd_base * 4
+        } else {
+            dsd_base * 8
+        };
+        assert_eq!(stage1_rate, 352_800);
+        assert!(src_rate != stage1_rate);
+        let resampler = StageResampler::build(stage1_rate as f64, src_rate as f64, "gauss-long")
+            .expect("384k->352.8k Stage-1 anti-aliasing filter must build cleanly");
+        let in_l = vec![0.1f64; 1024];
+        let in_r = vec![-0.1f64; 1024];
+        let (out_l, out_r) = resampler.upsample_range_stereo(&in_l, &in_r, stage1_rate as f64 / src_rate as f64, 0, 512);
+        assert_eq!(out_l.len(), 512);
+        assert_eq!(out_r.len(), 512);
+    }
+
+    #[test]
+    fn test_e1_declipper_runs_before_replaygain() {
+        let p = std::env::temp_dir().join("test_e1_declipper_rg.wav");
+        let rate = 44_100u32;
+        let frames = 4410usize;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        let data_size = (frames * 6) as u32;
+        wav.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 6).to_le_bytes());
+        wav.extend_from_slice(&6u16.to_le_bytes());
+        wav.extend_from_slice(&24u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+
+        // 1.5 kHz sine boosted to 1.35 and hard-clipped at +-0.999
+        for i in 0..frames {
+            let phase = i as f64 * 1500.0 * 2.0 * std::f64::consts::PI / rate as f64;
+            let raw = (phase.sin() * 1.35).clamp(-0.999, 0.999);
+            let q = (raw * 8_388_607.0).round() as i32;
+            let b = q.to_le_bytes();
+            wav.extend_from_slice(&b[..3]);
+            wav.extend_from_slice(&b[..3]);
+        }
+        std::fs::write(&p, &wav).unwrap();
+
+        let opts = DspStreamOptions {
+            file_path: p.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 0,
+            dsd_mode: None,
+            dsd_order: 5,
+            filter_phase: "gauss".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: None,
+            dop: Some(false),
+            dsd_48k: None,
+            dither: Some("none".to_string()),
+            gain_db: Some(-6.0),
+            pcm_bits: Some(24),
+            gapless: None,
+            dsp_extra_json: Some(r#"{"declip":true}"#.to_string()),
+        };
+
+        let gen = generate_audio_stream(&opts).expect("generate audio stream");
+        let bytes = &gen.data[44..];
+        let mut peak = 0.0f64;
+        for f in 0..(bytes.len() / 6) {
+            let b = &bytes[f * 6..f * 6 + 3];
+            let s = i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
+            peak = peak.max((s as f64 / 8_388_608.0).abs());
+        }
+        let _ = std::fs::remove_file(&p);
+        assert!(
+            peak > 0.52,
+            "E1 declipper must run BEFORE -6 dB gain; reconstructed peak={:.4} (un-declipped ceiling ~0.501)",
+            peak
+        );
+    }
+
+    #[test]
+    fn test_e2_post_upsample_true_peak_guard() {
+        let write_wav = |name: &str, gen_sample: &dyn Fn(usize) -> f64| -> PathBuf {
+            let p = std::env::temp_dir().join(name);
+            let rate = 44_100u32;
+            let frames = 4410usize;
+            let mut wav = Vec::new();
+            wav.extend_from_slice(b"RIFF");
+            let data_size = (frames * 6) as u32;
+            wav.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&rate.to_le_bytes());
+            wav.extend_from_slice(&(rate * 6).to_le_bytes());
+            wav.extend_from_slice(&6u16.to_le_bytes());
+            wav.extend_from_slice(&24u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&data_size.to_le_bytes());
+            for i in 0..frames {
+                let q = (gen_sample(i) * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+                let b = q.to_le_bytes();
+                wav.extend_from_slice(&b[..3]);
+                wav.extend_from_slice(&b[..3]);
+            }
+            std::fs::write(&p, &wav).unwrap();
+            p
+        };
+
+        // 1. Full-scale +-0.99 square burst upsampled with sinc-L must stay unclipped <= 1.0
+        let p_burst = write_wav("test_e2_burst.wav", &|i| if (i / 4) % 2 == 0 { 0.99 } else { -0.99 });
+        let opts_burst = DspStreamOptions {
+            file_path: p_burst.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 176_400,
+            dsd_mode: None,
+            dsd_order: 5,
+            filter_phase: "sinc-l".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: Some("30k".to_string()),
+            dop: Some(false),
+            dsd_48k: None,
+            dither: Some("none".to_string()),
+            gain_db: None,
+            pcm_bits: Some(24),
+            gapless: None,
+            dsp_extra_json: None,
+        };
+        let gen_burst = generate_audio_stream(&opts_burst).expect("generate burst stream");
+        let _ = std::fs::remove_file(&p_burst);
+        let max_burst = gen_burst.data[44..]
+            .chunks_exact(3)
+            .map(|b| ((i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f64 / 8_388_608.0).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_burst <= 0.992,
+            "E2 post-upsample guard must keep steep sinc-L burst unclipped: max_burst={:.5}",
+            max_burst
+        );
+
+        // 2. -6 dBFS 1 kHz sine upsampled with sinc-L must remain untouched by post-upsample limiter
+        let p_sine = write_wav("test_e2_sine.wav", &|i| {
+            (i as f64 * 1000.0 * 2.0 * std::f64::consts::PI / 44_100.0).sin() * 0.5
+        });
+        let opts_sine = DspStreamOptions {
+            file_path: p_sine.to_string_lossy().to_string(),
+            ..opts_burst
+        };
+        let gen_sine = generate_audio_stream(&opts_sine).expect("generate sine stream");
+        let _ = std::fs::remove_file(&p_sine);
+        let sine_samples: Vec<f64> = gen_sine.data[44..]
+            .chunks_exact(6)
+            .map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f64 / 8_388_608.0)
+            .collect();
+        let trim = 1024usize;
+        let max_sine = sine_samples[trim..sine_samples.len() - trim]
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            (max_sine - 0.5).abs() < 0.015,
+            "E2 post-upsample guard must leave -6 dBFS sine untouched: max_sine={:.5}",
+            max_sine
+        );
+    }
+
+    #[test]
+    fn test_e6_bit_perfect_passthrough_zero_modification() {
+        let p = std::env::temp_dir().join("test_e6_bit_perfect_24bit.wav");
+        let rate = 44_100u32;
+        let frames = 512usize;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        let data_size = (frames * 6) as u32;
+        wav.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 6).to_le_bytes());
+        wav.extend_from_slice(&6u16.to_le_bytes());
+        wav.extend_from_slice(&24u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+
+        let mut expected_bytes = Vec::with_capacity(data_size as usize);
+        for i in 0..frames {
+            let v = ((i as f64 * 997.0 * 2.0 * std::f64::consts::PI / rate as f64).sin() * 0.7)
+                .clamp(-0.99, 0.99);
+            let q = (v * 8_388_607.0).round() as i32;
+            let b = q.to_le_bytes();
+            expected_bytes.extend_from_slice(&b[..3]);
+            expected_bytes.extend_from_slice(&b[..3]);
+        }
+        wav.extend_from_slice(&expected_bytes);
+        std::fs::write(&p, &wav).unwrap();
+
+        // Even if caller specifies dither="shibata", bit-perfect path (same rate, 0 DSP/gain) must force zero modification
+        let opts = DspStreamOptions {
+            file_path: p.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 0,
+            dsd_mode: None,
+            dsd_order: 5,
+            filter_phase: "gauss".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: None,
+            dop: Some(false),
+            dsd_48k: None,
+            dither: Some("shibata".to_string()),
+            gain_db: None,
+            pcm_bits: Some(24),
+            gapless: None,
+            dsp_extra_json: None,
+        };
+
+        let gen = generate_audio_stream(&opts).expect("generate bit-perfect WAV");
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(gen.data.len(), 44 + expected_bytes.len());
+        assert_eq!(
+            &gen.data[44..],
+            expected_bytes.as_slice(),
+            "E6 bit-perfect pass-through altered raw 24-bit PCM bytes"
+        );
+    }
+
+    #[test]
+    fn test_e6_32bit_dsp_default_shibata() {
+        let p = std::env::temp_dir().join("test_e6_32bit_dsp_shibata.wav");
+        let rate = 48_000u32;
+        let frames = 1024usize;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        let data_size = (frames * 6) as u32;
+        wav.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 6).to_le_bytes());
+        wav.extend_from_slice(&6u16.to_le_bytes());
+        wav.extend_from_slice(&24u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+        for i in 0..frames {
+            let v = (i as f64 * 1000.0 * 2.0 * std::f64::consts::PI / rate as f64).sin() * 0.8;
+            let q = (v * 8_388_607.0).round() as i32;
+            let b = q.to_le_bytes();
+            wav.extend_from_slice(&b[..3]);
+            wav.extend_from_slice(&b[..3]);
+        }
+        std::fs::write(&p, &wav).unwrap();
+
+        let opts = DspStreamOptions {
+            file_path: p.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 48_000,
+            dsd_mode: None,
+            dsd_order: 5,
+            filter_phase: "gauss".to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: None,
+            dop: Some(false),
+            dsd_48k: None,
+            dither: None,
+            gain_db: Some(-3.0),
+            pcm_bits: Some(32),
+            gapless: None,
+            dsp_extra_json: None,
+        };
+
+        assert_eq!(resolve_pcm_dither(&opts, 32, false), DitherType::Shibata);
+        let gen = generate_audio_stream(&opts).expect("generate 32-bit DSP WAV");
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(u16::from_le_bytes([gen.data[34], gen.data[35]]), 32);
+        assert_eq!(gen.data.len(), 44 + frames * 8);
+
+        let expected_peak = 0.8 * 10.0f64.powf(-3.0 / 20.0);
+        let mut peak = 0.0f64;
+        for chunk in gen.data[44..].chunks_exact(4) {
+            let s = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            peak = peak.max((s as f64 / 2_147_483_648.0).abs());
+        }
+        assert!(
+            (peak - expected_peak).abs() < 0.01,
+            "32-bit -3 dB output peak mismatch: got {:.4}, expected {:.4}",
+            peak,
+            expected_peak
+        );
     }
 }
 

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use roo_dsp::{
     build_precise_linear_filter, estimate_stereo_true_peak_8x, fir_upsample_range_stereo, FirFilter,
+    StereoTruePeakLimiter,
 };
 #[cfg(target_os = "windows")]
 use roo_dsp::live_bridge::{try_open_local_url, LiveByteReader};
@@ -77,6 +78,7 @@ pub(crate) fn pcm_bytes_to_f64_stereo(raw: &[u8], bytes_per_frame: usize) -> (Ve
 
 /// Apply 8x True-Peak overshoot protection targeting `-0.5 dBTP` (`0.94406`) so Windows
 /// shared-mode `CAudioLimiter` never activates, then apply algebraic soft-knee guard on transients.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn apply_shared_headroom_protection(left: &mut [f64], right: &mut [f64]) {
     let n = left.len().min(right.len());
     if n == 0 {
@@ -471,6 +473,7 @@ where
                 } else {
                     None
                 };
+                let mut limiter = StereoTruePeakLimiter::new(SHARED_CAUDIO_LIMITER_CEILING, mix_rate as f64);
                 let mut out_bytes = Vec::new();
 
                 while !r_stop.load(Ordering::Relaxed) {
@@ -501,7 +504,7 @@ where
                             if out_l.is_empty() {
                                 continue;
                             }
-                            apply_shared_headroom_protection(&mut out_l, &mut out_r);
+                            limiter.process_block(&mut out_l, &mut out_r);
                             let need_b = out_l.len() * (out_bpf as usize);
                             if out_bytes.len() < need_b {
                                 out_bytes.resize(need_b, 0);
@@ -660,5 +663,38 @@ mod tests {
         let mut dst = vec![0u8; 64 * 8];
         let packed = pack_f64_stereo_to_f32_bytes(&l, &r, 2, &mut dst);
         assert_eq!(packed, 64);
+    }
+
+    #[test]
+    fn test_e5_shared_stateful_limiter_smooth_across_chunks() {
+        let mut limiter = StereoTruePeakLimiter::new(SHARED_CAUDIO_LIMITER_CEILING, 48_000.0);
+        // Chunk 1: loud transient exceeding CAudioLimiter threshold (~1.05 peak)
+        let mut c1_l: Vec<f64> = (0..512)
+            .map(|i| 1.05 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin())
+            .collect();
+        let mut c1_r = c1_l.clone();
+        limiter.process_block(&mut c1_l, &mut c1_r);
+        let peak1 = c1_l.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        assert!(
+            peak1 <= SHARED_CAUDIO_LIMITER_CEILING + 1e-4,
+            "E5 chunk 1 exceeded ceiling: {}",
+            peak1
+        );
+
+        // Chunk 2: moderate 0.5 sine immediately following transient — smooth exponential recovery, no hard step
+        let mut c2_l: Vec<f64> = (0..512)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin())
+            .collect();
+        let mut c2_r = c2_l.clone();
+        limiter.process_block(&mut c2_l, &mut c2_r);
+        let max_step = c2_l
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f64, f64::max);
+        let peak2_start = c2_l[..64].iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        let peak2_end = c2_l[448..].iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        assert!(peak2_start <= 0.5 + 1e-6);
+        assert!(peak2_end >= peak2_start, "gain should recover smoothly toward unity");
+        assert!(max_step < 0.08, "unexpected discontinuity in recovery: {}", max_step);
     }
 }

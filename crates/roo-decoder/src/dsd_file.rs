@@ -125,7 +125,7 @@ pub fn parse_dff(file: &mut (impl Read + Seek)) -> Result<DffInfo> {
     })
 }
 
-const DECIM_FIR_TAPS: usize = 129;
+const DECIM_FIR_TAPS: usize = 257;
 
 fn bessel_i0_decim(x: f64) -> f64 {
     let mut sum = 1.0f64;
@@ -141,16 +141,16 @@ fn bessel_i0_decim(x: f64) -> f64 {
     sum
 }
 
-/// Build a 129-tap Kaiser-windowed (`beta = 11.5`) linear-phase 4x decimation FIR
+/// Build a 257-tap Kaiser-windowed (`beta = 14.5`) linear-phase 4x decimation FIR
 /// with exact `1 / sinc^4(f / fs_cic)` CIC droop compensation over `0..24 kHz`.
 fn build_cic_comp_fir_4x() -> [f64; DECIM_FIR_TAPS] {
-    const N_GRID: usize = 1024;
-    const HALF: usize = DECIM_FIR_TAPS / 2; // 64
-    const BETA: f64 = 11.5;
+    const N_GRID: usize = 2048;
+    const HALF: usize = DECIM_FIR_TAPS / 2; // 128
+    const BETA: f64 = 14.5;
 
     let mut mag = [0.0f64; N_GRID / 2 + 1];
-    let pass_end = 0.062f64; // ~21.9 kHz at 352.8 kHz
-    let stop_start = 0.095f64; // ~33.5 kHz (blocks DSD64 ultrasonic noise rise before 44.1 kHz Nyquist)
+    let pass_end = 0.066f64; // ~23.3 kHz at 352.8 kHz (keeps 0..20 kHz < 0.01 dB)
+    let stop_start = 0.097f64; // ~34.2 kHz (blocks DSD64 ultrasonic noise before 44.1 kHz Nyquist)
     for k in 0..=(N_GRID / 2) {
         let u = (k as f64) / (N_GRID as f64); // 0..0.5 of fs_cic
         let droop_comp = if u < 1e-9 {
@@ -262,8 +262,8 @@ impl Cic4Channel {
 
 /// High-order 2-stage DSD -> PCM decimator:
 /// Stage 1: 4th-order CIC decimator (`r_cic` auto-scaled for DSD64..DSD512 -> 352.8 / 384 kHz)
-/// Stage 2: 129-tap Kaiser-windowed (`beta = 11.5`) linear-phase 4x FIR with `1/sinc^4` CIC
-/// droop compensation -> 88.2 kHz / 96 kHz 64-bit stereo PCM (>110 dB alias rejection).
+/// Stage 2: 257-tap Kaiser-windowed (`beta = 14.5`) linear-phase 4x FIR with `1/sinc^4` CIC
+/// droop compensation -> 88.2 kHz / 96 kHz 64-bit stereo PCM (>140 dB alias rejection).
 pub struct DsdToPcmDecimator {
     pub out_rate: u32,
     r_cic: usize,
@@ -799,5 +799,65 @@ mod tests {
         assert_eq!(dl.len(), 1024);
         assert_eq!(dr.len(), 1024);
         assert!(dl.iter().all(|&x| x.abs() < 1e-3));
+    }
+
+    #[test]
+    fn test_e3_cic_comp_fir_257_response_and_symmetry() {
+        let taps = build_cic_comp_fir_4x();
+        let sum: f64 = taps.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-9, "DC gain must be 1.0, got {}", sum);
+        for i in 0..(DECIM_FIR_TAPS / 2) {
+            assert!(
+                (taps[i] - taps[DECIM_FIR_TAPS - 1 - i]).abs() < 1e-13,
+                "FIR must be symmetric at idx {}",
+                i
+            );
+        }
+
+        let eval_combined_mag = |u: f64| -> f64 {
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            let half = (DECIM_FIR_TAPS / 2) as isize;
+            for (n, &h) in taps.iter().enumerate() {
+                let m = (n as isize - half) as f64;
+                let ang = 2.0 * std::f64::consts::PI * u * m;
+                re += h * ang.cos();
+                im -= h * ang.sin();
+            }
+            let h_mag = (re * re + im * im).sqrt();
+            let cic_mag = if u < 1e-9 {
+                1.0
+            } else {
+                let x = std::f64::consts::PI * u;
+                (x.sin() / x).powi(4)
+            };
+            cic_mag * h_mag
+        };
+
+        // Passband 0..20 kHz at 352.8 kHz (u <= 0.05669): < 0.01 dB ripple
+        for k in 0..=40 {
+            let u = (k as f64 / 40.0) * (20_000.0 / 352_800.0);
+            let mag = eval_combined_mag(u);
+            let db = 20.0 * mag.log10();
+            assert!(
+                db.abs() < 0.01,
+                "E3 passband ripple exceeded 0.01 dB at u={:.5}: {:.5} dB",
+                u,
+                db
+            );
+        }
+
+        // Stopband >= 44.1 kHz Nyquist (u >= 0.125): > 140 dB attenuation combined with CIC4
+        for k in 0..=30 {
+            let u = 0.125 + (k as f64 / 30.0) * (0.5 - 0.125);
+            let mag = eval_combined_mag(u).max(1e-12);
+            let db = 20.0 * mag.log10();
+            assert!(
+                db < -140.0,
+                "E3 stopband attenuation insufficient at u={:.4}: {:.2} dB",
+                u,
+                db
+            );
+        }
     }
 }

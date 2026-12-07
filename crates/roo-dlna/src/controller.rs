@@ -636,18 +636,22 @@ pub fn extract_xml_value(xml: &str, tag_name: &str) -> Option<String> {
 }
 
 pub fn parse_duration_hhmmss(s: &str) -> f64 {
-    let parts: Vec<&str> = s.split(':').collect();
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
     if parts.len() == 3 {
         let h: f64 = parts[0].parse().unwrap_or(0.0);
         let m: f64 = parts[1].parse().unwrap_or(0.0);
         let sec: f64 = parts[2].parse().unwrap_or(0.0);
-        h * 3600.0 + m * 60.0 + sec
+        (h * 3600.0 + m * 60.0 + sec).max(0.0)
     } else if parts.len() == 2 {
         let m: f64 = parts[0].parse().unwrap_or(0.0);
         let sec: f64 = parts[1].parse().unwrap_or(0.0);
-        m * 60.0 + sec
+        (m * 60.0 + sec).max(0.0)
     } else {
-        s.parse().unwrap_or(0.0)
+        trimmed.parse::<f64>().unwrap_or(0.0).max(0.0)
     }
 }
 

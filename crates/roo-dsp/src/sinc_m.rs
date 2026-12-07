@@ -84,7 +84,65 @@ fn complex_mul_slice(x: &[Complex<f64>], h: &[Complex<f64>], out: &mut [Complex<
     }
 }
 
-use crate::fir::{bessel_i0, build_precise_linear_filter, fir_sample, FirFilter};
+use crate::fir::{
+    bessel_i0, build_fir_phases_exact, fir_sample, polyphase_dot_product_stereo, FirFilter,
+};
+
+/// Build a dedicated high-precision Kaiser-18 rational polyphase Stage-2 filter for
+/// cross-family non-integer `SincMFftResampler` upsampling (`> -175 dB` stopband, `0.0000 dB` audio passband).
+fn build_stage2_rational_filter(fs_out: f64, s1_rate: f64) -> FirFilter {
+    let ratio = fs_out / s1_rate;
+    let integer_ratio = (ratio - ratio.round()).abs() < 1e-9;
+    let s = if integer_ratio { 1 } else { 32 };
+
+    let as_db = 195.0;
+    let beta = 0.1102 * (as_db - 8.7);
+    let fc = (0.30 * s1_rate).min(0.47 * fs_out);
+    let l_in = 96i32;
+    let l = (l_in as f64 * ratio).round().max(16.0) as i32;
+
+    let i0_beta = bessel_i0(beta);
+    let half = l * s as i32;
+    let n = (2 * half + 2) as usize;
+    let mut h = vec![0.0; n];
+
+    let tap_fn = |t: f64| -> f64 {
+        if t.abs() > l as f64 {
+            return 0.0;
+        }
+        let x = 2.0 * fc * t / fs_out;
+        let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
+        let u = t / l as f64;
+        let w = bessel_i0(beta * (0.0f64.max(1.0 - u * u)).sqrt()) / i0_beta;
+        (2.0 * fc / fs_out) * sinc * w
+    };
+
+    for j in -half..=half {
+        h[(j + half) as usize] = tap_fn(j as f64 / s as f64);
+    }
+
+    let sum: f64 = h[..n - 1].iter().sum();
+    let g = if sum.abs() > 1e-12 { ratio * s as f64 / sum } else { 1.0 };
+    for x in &mut h {
+        *x *= g;
+    }
+
+    let mut filter = FirFilter {
+        h,
+        s,
+        lo: -l,
+        hi: l,
+        ratio,
+        integer_ratio,
+        fs_out,
+        src_rate: s1_rate,
+        minimum_phase: false,
+        taps: (2 * half + 1) as usize,
+        poly_phases: None,
+    };
+    filter.poly_phases = build_fir_phases_exact(fs_out, s1_rate, -l, l, &tap_fn);
+    filter
+}
 
 /// Half-length of each polyphase branch in input-rate samples for `sinc-M`.
 /// Total taps per phase = 2 * 32767 + 1 = 65,535.
@@ -115,8 +173,18 @@ pub const POLY_EXT3_FFT_SIZE: usize = 16384; // 2 * 8192 > 4096 + 8192
 const POLY_EXT3_AS_DB: f64 = 195.0;
 const POLY_EXT3_FC_RATIO: f64 = 0.4820; // Apodizing cutoff: flat to 21.00 kHz, -210.4 dB at 21.60 kHz (-229.1 dB at 22.05 kHz)
 
+/// Half-length of each polyphase branch in input-rate samples for `poly-sinc-gauss-xla (apod)`.
+/// Total taps per phase = 2 * 2048 + 1 = 4,097 (16,385 taps at 4x, 65,537 taps at 16x).
+pub const GAUSS_XLA_HALF_IN: i32 = 2048;
+pub const GAUSS_XLA_TAPS_PER_PHASE: usize = (2 * GAUSS_XLA_HALF_IN + 1) as usize;
+pub const GAUSS_XLA_BLOCK_IN: usize = 8192;
+pub const GAUSS_XLA_FFT_SIZE: usize = 16384; // 2 * 8192 > 4096 + 8192
+const GAUSS_XLA_SIGMA_RATIO: f64 = 0.148; // Pure Gaussian sigma = 0.148 * L (~ -198.3 dB edge attenuation)
+const GAUSS_XLA_FC_RATIO: f64 = 0.4830; // Apodizing cutoff: 21.300 kHz @ 44.1 kHz
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SincLongPreset {
+    GaussXla,
     PolyExt3,
     SincM,
     SincL,
@@ -126,6 +194,7 @@ impl SincLongPreset {
     #[inline]
     pub fn half_in(self) -> i32 {
         match self {
+            Self::GaussXla => GAUSS_XLA_HALF_IN,
             Self::PolyExt3 => POLY_EXT3_HALF_IN,
             Self::SincM => SINC_M_HALF_IN,
             Self::SincL => SINC_L_HALF_IN,
@@ -135,6 +204,7 @@ impl SincLongPreset {
     #[inline]
     pub fn taps_per_phase(self) -> usize {
         match self {
+            Self::GaussXla => GAUSS_XLA_TAPS_PER_PHASE,
             Self::PolyExt3 => POLY_EXT3_TAPS_PER_PHASE,
             Self::SincM => SINC_M_TAPS_PER_PHASE,
             Self::SincL => SINC_L_TAPS_PER_PHASE,
@@ -144,6 +214,7 @@ impl SincLongPreset {
     #[inline]
     pub fn block_in(self) -> usize {
         match self {
+            Self::GaussXla => GAUSS_XLA_BLOCK_IN,
             Self::PolyExt3 => POLY_EXT3_BLOCK_IN,
             Self::SincM => SINC_M_BLOCK_IN,
             Self::SincL => SINC_L_BLOCK_IN,
@@ -153,6 +224,7 @@ impl SincLongPreset {
     #[inline]
     pub fn fft_size(self) -> usize {
         match self {
+            Self::GaussXla => GAUSS_XLA_FFT_SIZE,
             Self::PolyExt3 => POLY_EXT3_FFT_SIZE,
             Self::SincM => SINC_M_FFT_SIZE,
             Self::SincL => SINC_L_FFT_SIZE,
@@ -162,6 +234,7 @@ impl SincLongPreset {
     #[inline]
     pub fn as_db(self) -> f64 {
         match self {
+            Self::GaussXla => 198.0,
             Self::PolyExt3 => POLY_EXT3_AS_DB,
             Self::SincM => SINC_M_AS_DB,
             Self::SincL => SINC_L_AS_DB,
@@ -171,9 +244,18 @@ impl SincLongPreset {
     #[inline]
     pub fn fc_ratio(self) -> f64 {
         match self {
+            Self::GaussXla => GAUSS_XLA_FC_RATIO,
             Self::PolyExt3 => POLY_EXT3_FC_RATIO,
             Self::SincM => SINC_M_FC_RATIO,
             Self::SincL => SINC_L_FC_RATIO,
+        }
+    }
+
+    #[inline]
+    pub fn gauss_sigma_ratio(self) -> Option<f64> {
+        match self {
+            Self::GaussXla => Some(GAUSS_XLA_SIGMA_RATIO),
+            _ => None,
         }
     }
 }
@@ -235,6 +317,7 @@ impl SincMIntegerStage {
 
         let as_db = preset.as_db();
         let fc_ratio = preset.fc_ratio();
+        let gauss_sigma_ratio = preset.gauss_sigma_ratio();
 
         let mut planner = FftPlanner::<f64>::new();
         let fft_fwd = planner.plan_fft_forward(fft_size);
@@ -272,10 +355,20 @@ impl SincMIntegerStage {
                             let k = r as i32 - half_in;
                             let t = (k * p as i32 + phi as i32) as f64;
                             let u = t / l;
-                            if u.abs() < 1.0 {
+                            let in_support = if gauss_sigma_ratio.is_some() {
+                                u.abs() <= 1.0
+                            } else {
+                                u.abs() < 1.0
+                            };
+                            if in_support {
                                 let x = 2.0 * fc_ratio * t / p as f64;
                                 let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
-                                let w = bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
+                                let w = if let Some(sigma_ratio) = gauss_sigma_ratio {
+                                    let g_u = t / (sigma_ratio * l);
+                                    (-0.5 * g_u * g_u).exp()
+                                } else {
+                                    bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
+                                };
                                 let v = (2.0 * fc_ratio) * sinc * w;
                                 taps[r] = v;
                                 sum += v;
@@ -518,10 +611,10 @@ impl SincMFftResampler {
                 stage2_ratio: 1.0,
             })
         } else {
-            // Non-integer upsampling: 4x sinc-M / sinc-L brickwall stage1 + precise fractional stage2
+            // Non-integer upsampling: 4x flagship FFT brickwall stage1 + exact rational polyphase stage2
             let p1 = 4usize;
             let s1_rate = src_rate * p1 as f64;
-            let stage2_fir = build_precise_linear_filter(fs_out, s1_rate);
+            let stage2_fir = build_stage2_rational_filter(fs_out, s1_rate);
             Some(Self {
                 fs_out,
                 src_rate,
@@ -569,13 +662,34 @@ impl SincMFftResampler {
             // We evaluate fir_sample using exact global-to-local shift via fractional index:
             let mut out_l = vec![0.0f64; count];
             let mut out_r = vec![0.0f64; count];
-            let s1_start_out_offset = (s1_start as f64 * r2).round() as usize;
-            // For exact fractional phase alignment, evaluate directly around t_local = out_idx / r2 - s1_start
-            let _ = s1_start_out_offset;
-            for (dst_i, out_idx) in (start_out..end_out).enumerate() {
-                let t_s1_local = (out_idx as f64) / r2 - s1_start as f64;
-                out_l[dst_i] = fir_sample_at_pos(&s1_l, s1_len, t_s1_local, r2, fir2);
-                out_r[dst_i] = fir_sample_at_pos(&s1_r, s1_len, t_s1_local, r2, fir2);
+            let s1_start_i32 = s1_start as i32;
+            if let Some(bank) = fir2.poly_phases.as_ref() {
+                for (dst_i, out_idx) in (start_out..end_out).enumerate() {
+                    let phi = out_idx % bank.p;
+                    let entry = &bank.entries[phi];
+                    let k_base = entry.k0 + (out_idx / bank.p) as i32 * bank.q as i32 - s1_start_i32;
+                    let t = entry.t;
+                    if t > 0 && k_base >= 0 && (k_base as usize + t) <= s1_len {
+                        let start = k_base as usize;
+                        let (l_val, r_val) = polyphase_dot_product_stereo(
+                            &s1_l[start..start + t],
+                            &s1_r[start..start + t],
+                            &entry.g[..t],
+                        );
+                        out_l[dst_i] = l_val;
+                        out_r[dst_i] = r_val;
+                    } else {
+                        let t_s1_local = (out_idx as f64) / r2 - s1_start as f64;
+                        out_l[dst_i] = fir_sample_at_pos(&s1_l, s1_len, t_s1_local, r2, fir2);
+                        out_r[dst_i] = fir_sample_at_pos(&s1_r, s1_len, t_s1_local, r2, fir2);
+                    }
+                }
+            } else {
+                for (dst_i, out_idx) in (start_out..end_out).enumerate() {
+                    let t_s1_local = (out_idx as f64) / r2 - s1_start as f64;
+                    out_l[dst_i] = fir_sample_at_pos(&s1_l, s1_len, t_s1_local, r2, fir2);
+                    out_r[dst_i] = fir_sample_at_pos(&s1_r, s1_len, t_s1_local, r2, fir2);
+                }
             }
             (out_l, out_r)
         } else {
@@ -650,6 +764,12 @@ pub fn is_poly_ext3_phase(phase_id: &str) -> bool {
     matches!(phase_id, "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3")
 }
 
+/// Check whether a filter phase ID selects the Partitioned FFT `poly-sinc-gauss-xla (apod)` engine.
+#[inline]
+pub fn is_gauss_xla_phase(phase_id: &str) -> bool {
+    matches!(phase_id, "gauss-xla" | "poly-sinc-gauss-xla" | "hqp-gauss-xla")
+}
+
 /// Resolve the Partitioned FFT long-sinc preset for a filter phase ID, if applicable.
 #[inline]
 pub fn sinc_long_preset_for_phase(phase_id: &str) -> Option<SincLongPreset> {
@@ -659,6 +779,8 @@ pub fn sinc_long_preset_for_phase(phase_id: &str) -> Option<SincLongPreset> {
         Some(SincLongPreset::SincM)
     } else if is_poly_ext3_phase(phase_id) {
         Some(SincLongPreset::PolyExt3)
+    } else if is_gauss_xla_phase(phase_id) {
+        Some(SincLongPreset::GaussXla)
     } else {
         None
     }

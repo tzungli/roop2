@@ -289,11 +289,18 @@ fn bind_ssdp_notify_socket(ifaces: &[Ipv4Addr]) -> Result<UdpSocket> {
     Ok(UdpSocket::from_std(std_sock)?)
 }
 
-fn build_dlna_http_client(timeout_ms: u64) -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .timeout(Duration::from_millis(timeout_ms.max(400)))
-        .connect_timeout(Duration::from_millis(timeout_ms.min(2000).max(400)))
-        .build()?)
+static SHARED_DLNA_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> =
+    std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .pool_max_idle_per_host(4)
+            .pool_idle_timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_millis(2000))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+
+fn shared_dlna_http_client() -> &'static reqwest::Client {
+    &SHARED_DLNA_HTTP_CLIENT
 }
 
 pub async fn discover_dlna_devices(timeout_sec: u64) -> Result<Vec<DlnaDevice>> {
@@ -352,7 +359,7 @@ pub async fn discover_dlna_devices(timeout_sec: u64) -> Result<Vec<DlnaDevice>> 
     let listen_dur = Duration::from_secs(timeout_sec.max(3));
     let seen_locations = Arc::new(Mutex::new(HashSet::<String>::new()));
     let fetch_handles = Arc::new(Mutex::new(Vec::new()));
-    let client = build_dlna_http_client(3500)?;
+    let client = shared_dlna_http_client().clone();
 
     let mut recv_tasks = Vec::with_capacity(sockets.len());
     for (iface_ip, sock) in sockets {
@@ -387,7 +394,7 @@ pub async fn discover_dlna_devices(timeout_sec: u64) -> Result<Vec<DlnaDevice>> 
                                 let hc = c.clone();
                                 let loc_clone = location.clone();
                                 let h = tokio::spawn(async move {
-                                    match fetch_device_desc(&hc, &loc_clone).await {
+                                    match fetch_device_desc(&hc, &loc_clone, Duration::from_millis(3500)).await {
                                         Ok(dev) if dev.av_transport_url.starts_with("http") => Some(dev),
                                         Ok(dev) => {
                                             push_dlna_diag(
@@ -468,10 +475,7 @@ where
             }
         };
 
-        let client = match build_dlna_http_client(3500) {
-            Ok(c) => c,
-            Err(_) => reqwest::Client::new(),
-        };
+        let client = shared_dlna_http_client().clone();
         let on_event = Arc::new(on_event);
         // Throttle repeat probes of the same LOCATION to at most once every 30s
         let recent_probes: Arc<Mutex<HashMap<String, std::time::Instant>>> =
@@ -535,7 +539,7 @@ where
                     let c = client.clone();
                     let cb = on_event.clone();
                     tokio::spawn(async move {
-                        match fetch_device_desc(&c, &location).await {
+                        match fetch_device_desc(&c, &location, Duration::from_millis(3500)).await {
                             Ok(dev) if dev.av_transport_url.starts_with("http") => {
                                 cb(SsdpNotifyEvent::Alive(dev));
                             }
@@ -553,8 +557,9 @@ where
 
 /// Fast direct HTTP probe for a previously known UPnP description URL (< 100ms on LAN).
 pub async fn probe_device_location(location: &str, timeout_ms: u64) -> Result<DlnaDevice> {
-    let client = build_dlna_http_client(timeout_ms)?;
-    let dev = fetch_device_desc(&client, location).await?;
+    let client = shared_dlna_http_client();
+    let timeout = Duration::from_millis(timeout_ms.max(400));
+    let dev = fetch_device_desc(client, location, timeout).await?;
     if dev.av_transport_url.starts_with("http") {
         Ok(dev)
     } else {
@@ -795,12 +800,13 @@ pub async fn probe_device_ip_fast(ip_or_url: &str, timeout_ms: u64) -> Result<Dl
         bail!("請輸入有效的 IP 位址、IP:Port 或 XML URL");
     }
 
-    let client = build_dlna_http_client(timeout_ms.max(1500))?;
+    let client = shared_dlna_http_client().clone();
+    let req_timeout = Duration::from_millis(timeout_ms.max(1500));
     let mut best_rejection: Option<String> = None;
 
     // 1. Direct full URL if provided
     if let Some(full_url) = explicit_url {
-        match fetch_device_desc(&client, &full_url).await {
+        match fetch_device_desc(&client, &full_url, req_timeout).await {
             Ok(dev) if dev.av_transport_url.starts_with("http") => return Ok(dev),
             Ok(dev) => {
                 let msg = format!("設備 '{}' 回傳無效的 AVTransport URL", dev.name);
@@ -853,7 +859,7 @@ pub async fn probe_device_ip_fast(ip_or_url: &str, timeout_ms: u64) -> Result<Dl
     );
 
     for loc in &unicast_locs {
-        match fetch_device_desc(&client, loc).await {
+        match fetch_device_desc(&client, loc, req_timeout).await {
             Ok(dev) if dev.av_transport_url.starts_with("http") => return Ok(dev),
             Ok(dev) => {
                 best_rejection.get_or_insert_with(|| format!("設備 '{}' 回傳無效的 AVTransport URL", dev.name));
@@ -912,7 +918,7 @@ pub async fn probe_device_ip_fast(ip_or_url: &str, timeout_ms: u64) -> Result<Dl
             }
             let c = client.clone();
             join_set.spawn(async move {
-                let dev = fetch_device_desc(&c, &url).await?;
+                let dev = fetch_device_desc(&c, &url, req_timeout).await?;
                 if dev.av_transport_url.starts_with("http") {
                     Ok(dev)
                 } else {
@@ -1078,13 +1084,18 @@ pub fn is_self_rooplayer_dlna_renderer(udn: &str, location: &str, local_ips: &[I
     false
 }
 
-async fn fetch_device_desc(client: &reqwest::Client, location: &str) -> Result<DlnaDevice> {
+async fn fetch_device_desc(
+    client: &reqwest::Client,
+    location: &str,
+    timeout: Duration,
+) -> Result<DlnaDevice> {
     let local_ips = list_local_ipv4_interfaces();
     if is_self_rooplayer_dlna_renderer("", location, &local_ips) {
         bail!("Skipping self rooPlayer DLNA receiver at {}", location);
     }
     let resp = client
         .get(location)
+        .timeout(timeout)
         .header(reqwest::header::ACCEPT, "text/xml, application/xml, */*")
         .send()
         .await

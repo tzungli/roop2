@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -52,11 +52,12 @@ pub fn try_open_local_url(url: &str) -> Option<Box<dyn LiveByteReader>> {
     factory(path_and_query)
 }
 
-pub fn build_streaming_wav24_header(sample_rate: u32) -> [u8; 44] {
+pub fn build_streaming_wav_header(sample_rate: u32, bits_per_sample: u16) -> [u8; 44] {
     let channels: u16 = 2;
-    let bits_per_sample: u16 = 24;
-    let block_align: u16 = channels * (bits_per_sample / 8);
+    let bits: u16 = if bits_per_sample == 32 { 32 } else { 24 };
+    let block_align: u16 = channels * (bits / 8);
     let byte_rate: u32 = sample_rate.saturating_mul(block_align as u32);
+    // Align placeholder data_size to LCM(6, 8) = 24 bytes so both 24-bit and 32-bit stereo frames align cleanly
     let data_size: u32 = 0x7FFF_F000;
     let riff_size: u32 = 36u32.saturating_add(data_size);
 
@@ -71,10 +72,18 @@ pub fn build_streaming_wav24_header(sample_rate: u32) -> [u8; 44] {
     hdr[24..28].copy_from_slice(&sample_rate.to_le_bytes());
     hdr[28..32].copy_from_slice(&byte_rate.to_le_bytes());
     hdr[32..34].copy_from_slice(&block_align.to_le_bytes());
-    hdr[34..36].copy_from_slice(&bits_per_sample.to_le_bytes());
+    hdr[34..36].copy_from_slice(&bits.to_le_bytes());
     hdr[36..40].copy_from_slice(b"data");
     hdr[40..44].copy_from_slice(&data_size.to_le_bytes());
     hdr
+}
+
+pub fn build_streaming_wav24_header(sample_rate: u32) -> [u8; 44] {
+    build_streaming_wav_header(sample_rate, 24)
+}
+
+pub fn build_streaming_wav32_header(sample_rate: u32) -> [u8; 44] {
+    build_streaming_wav_header(sample_rate, 32)
 }
 
 struct LiveRingInner {
@@ -89,6 +98,7 @@ pub struct LiveAudioRingFeed {
     inner: Mutex<LiveRingInner>,
     notify: Condvar,
     sample_rate: AtomicU32,
+    bits_per_sample: AtomicU16,
     max_bytes: AtomicU64,
     consumer_buffer_ms: AtomicU32,
 }
@@ -104,9 +114,15 @@ impl LiveAudioRingFeed {
             }),
             notify: Condvar::new(),
             sample_rate: AtomicU32::new(initial_rate.max(8000)),
+            bits_per_sample: AtomicU16::new(24),
             max_bytes: AtomicU64::new(cap as u64),
             consumer_buffer_ms: AtomicU32::new(0),
         })
+    }
+
+    pub fn set_bits_per_sample(&self, bits: u16) {
+        self.bits_per_sample
+            .store(if bits == 32 { 32 } else { 24 }, Ordering::Relaxed);
     }
 
     pub fn current_generation(&self) -> u64 {
@@ -168,8 +184,13 @@ impl LiveAudioRingFeed {
         guard.buf.extend(data);
         if guard.buf.len() > max_b {
             let mut drop_n = guard.buf.len() - max_b;
-            // Preserve 6-byte 24-bit stereo frame alignment
-            drop_n = ((drop_n + 5) / 6) * 6;
+            let frame_bytes = if self.bits_per_sample.load(Ordering::Relaxed) == 32 {
+                8usize
+            } else {
+                6usize
+            };
+            // Preserve stereo frame alignment (6 bytes for 24-bit, 8 bytes for 32-bit)
+            drop_n = ((drop_n + frame_bytes - 1) / frame_bytes) * frame_bytes;
             let actual_drop = drop_n.min(guard.buf.len());
             guard.buf.drain(..actual_drop);
         }
@@ -184,11 +205,12 @@ impl LiveAudioRingFeed {
         let rate = requested_rate
             .filter(|&r| (8000..=768_000).contains(&r))
             .unwrap_or_else(|| self.sample_rate.load(Ordering::Relaxed));
+        let bits = self.bits_per_sample.load(Ordering::Relaxed);
         let stream_gen = self.current_generation();
         LiveAudioRingReader {
             feed: Arc::clone(self),
             bound_gen: stream_gen,
-            header: build_streaming_wav24_header(rate),
+            header: build_streaming_wav_header(rate, bits),
             header_sent: 0,
         }
     }
@@ -304,5 +326,9 @@ mod tests {
         assert_eq!(feed.consumer_buffer_ms(), None);
         assert_eq!(reader.read_at(50, &mut out, &stop).unwrap(), 0);
         unregister_live_reader_factory(path_key);
+
+        let hdr32 = build_streaming_wav32_header(192_000);
+        assert_eq!(u16::from_le_bytes([hdr32[32], hdr32[33]]), 8);
+        assert_eq!(u16::from_le_bytes([hdr32[34], hdr32[35]]), 32);
     }
 }

@@ -255,7 +255,15 @@ pub fn strip_trailing_disc_suffix(title: &str) -> String {
 }
 
 pub fn normalize_cjk_numerals_for_match(input: &str) -> String {
-    input
+    let mut folded = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let mapped = match ch {
+            '０'..='９' => char::from_u32(('0' as u32) + (ch as u32 - '０' as u32)).unwrap_or(ch),
+            _ => ch,
+        };
+        folded.push(mapped);
+    }
+    folded
         .replace("二十週年", "20周年")
         .replace("二十周年", "20周年")
         .replace("二十年", "20年")

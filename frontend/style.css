@@ -6008,6 +6008,7 @@ body.table-col-resizing * {
   border-radius: 0;
   position: relative;
   cursor: pointer;
+  touch-action: none;
   display: flex;
   align-items: center;
   overflow: visible;
@@ -7878,13 +7879,11 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   background: rgba(245, 158, 11, 0.18) !important;
   border-color: #f59e0b !important;
   color: #f59e0b !important;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.35);
 }
 
 /* WASAPI 獨佔輸出：與 LINE OUT 同樣鎖定音量，但用琥珀色區分「繞過混音器」的輸出路徑 */
 .exclusive-out-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   border: 1px solid transparent;
   border-radius: 2px;
 }
@@ -7894,13 +7893,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   letter-spacing: 0.6px;
   font-weight: 600;
   white-space: nowrap;
-}
-
-.exclusive-out-btn.exclusive-out-active {
-  background: rgba(245, 158, 11, 0.20);
-  border-color: var(--accent-gold, #f59e0b);
-  color: var(--accent-gold, #f59e0b);
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.35);
 }
 
 /* ----------------- Signal Path Floating Popover ----------------- */
@@ -11101,6 +11093,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .about-quick-nav {
   display: flex;
+  align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
@@ -11754,6 +11747,37 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   background: #f8fafc;
   color: var(--text-main);
   border-color: var(--border-color);
+}
+
+.app-confirm-overlay {
+  z-index: 6500;
+}
+
+.app-confirm-modal-card {
+  max-width: 460px;
+}
+
+.app-confirm-message {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-main);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.btn.btn-danger {
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #b91c1c;
+}
+
+.btn.btn-danger:hover {
+  background: #b91c1c;
+}
+
+:is(button, a, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--accent, #7c3aed);
+  outline-offset: 2px;
 }
 
 /* Overview: Listen Later (稍後聆聽) */
@@ -17126,16 +17150,27 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .about-update-box {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
   flex-shrink: 0;
+}
+
+.about-update-btn {
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.about-update-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .about-update-status {
   font-size: 11.5px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .update-modal-card {

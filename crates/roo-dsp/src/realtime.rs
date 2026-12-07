@@ -86,6 +86,8 @@ pub struct RealtimeDspConfig {
     pub dsd_order: u8,
     #[serde(default)]
     pub dsd_48k: bool,
+    #[serde(default)]
+    pub pcm_bits: u16,
 }
 
 impl Default for RealtimeDspConfig {
@@ -98,6 +100,7 @@ impl Default for RealtimeDspConfig {
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         }
     }
 }
@@ -402,13 +405,16 @@ pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
         "precise-min" | "minimum" => "precise-min",
         "smooth-linear" | "intermediate" => "smooth-linear",
         "smooth-min" | "gauss-min" => "smooth-min",
-        "gauss-long" | "poly-sinc-gauss-long" => "gauss-long",
+        "gauss-hires-lp" | "poly-sinc-gauss-hires-lp" | "hqp-gauss-hires-lp" => "gauss-hires-lp",
+        "gauss-long" | "poly-sinc-gauss-long" | "gauss-xla" | "poly-sinc-gauss-xla"
+        | "hqp-gauss-xla" => "gauss-long",
         // poly-ext3 has 4097 input taps per sample; map to 1281-tap poly-ext2 in real-time mode.
         "poly-ext2" | "hqp-ps-ext2" | "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3"
         | "sinc-m" | "hqp-sinc-m" | "sinc-l" | "hqp-sinc-l" => "poly-ext2",
         "gauss" | "" => "gauss",
         s if s.contains("ext3") || s.contains("ext2") || s.contains("sinc-m") || s.contains("sinc-l") => "poly-ext2",
-        s if s.contains("gauss-long") => "gauss-long",
+        s if s.contains("gauss-hires") => "gauss-hires-lp",
+        s if s.contains("gauss-long") || s.contains("gauss-xla") => "gauss-long",
         s if s.contains("smooth") && s.contains("linear") => "smooth-linear",
         s if s.contains("smooth") => "smooth-min",
         s if s.contains("precise") && s.contains("min") => "precise-min",
@@ -494,7 +500,9 @@ pub struct RealtimeDspPipeline {
     scratch_s1_r: Vec<f64>,
     scratch_worker_out_l: Vec<f64>,
     stereo_worker: Option<StereoConvolveWorker>,
+    pcm_bits: u16,
     pcm_dither: StereoPcmDitherer,
+    tp_limiter: crate::dither::StereoTruePeakLimiter,
     dc_blocker: StereoDcBlocker,
     dc_block_enabled: bool,
 }
@@ -578,7 +586,7 @@ impl RealtimeDspPipeline {
         };
 
         let (dsd_mod, dsd_stage2_ratio, dsd_samples_per_block, s1_buf_l, s1_buf_r) = if dsd_rate > 0 {
-            let mut m = DsdModulator::new(cfg.dsd_order, &cfg.filter_name, DitherType::Tpdf, None);
+            let mut m = DsdModulator::new(cfg.dsd_order, &cfg.filter_name, DitherType::Gauss, None);
             m.set_dsd_rate(dsd_rate);
             let s2_ratio = (dsd_rate / output_rate).max(1) as usize;
             let spb = (32_768 / s2_ratio).max(1);
@@ -622,7 +630,9 @@ impl RealtimeDspPipeline {
                 scratch_s1_r: Vec::with_capacity(2048),
                 scratch_worker_out_l: Vec::new(),
                 stereo_worker: None,
+                pcm_bits: if cfg.pcm_bits == 32 { 32 } else { 24 },
                 pcm_dither: StereoPcmDitherer::with_sample_rate(output_rate as f64),
+                tp_limiter: crate::dither::StereoTruePeakLimiter::new(0.94406, output_rate as f64),
                 dc_blocker: StereoDcBlocker::new(base_in as f64),
                 dc_block_enabled: false,
             };
@@ -662,7 +672,9 @@ impl RealtimeDspPipeline {
             scratch_s1_r: Vec::with_capacity(if dsd_rate == 0 { 4096 } else { 0 }),
             scratch_worker_out_l: Vec::with_capacity(if dsd_rate == 0 { 4096 } else { 4096 }),
             stereo_worker: None,
+            pcm_bits: if cfg.pcm_bits == 32 { 32 } else { 24 },
             pcm_dither: StereoPcmDitherer::with_sample_rate(output_rate as f64),
+            tp_limiter: crate::dither::StereoTruePeakLimiter::new(0.94406, output_rate as f64),
             dc_blocker: StereoDcBlocker::new(base_in as f64),
             dc_block_enabled: false,
         }
@@ -678,6 +690,10 @@ impl RealtimeDspPipeline {
 
     pub fn dsd_rate(&self) -> u32 {
         self.dsd_rate
+    }
+
+    pub fn pcm_bits(&self) -> u16 {
+        self.pcm_bits
     }
 
     pub fn headroom_gain(&self) -> f64 {
@@ -721,6 +737,7 @@ impl RealtimeDspPipeline {
         self.hist_r.fill(0.0);
         self.drift_ppm = 0.0;
         self.pcm_dither.reset();
+        self.tp_limiter.reset();
         self.dc_blocker.reset();
         if let Some(pre) = self.pre_resampler.as_mut() {
             pre.reset();
@@ -809,7 +826,11 @@ impl RealtimeDspPipeline {
         }
 
         if self.dsd_mod.is_none() || self.dsd_rate == 0 {
-            self.process_to_pcm24_into(&in_l[..n], &in_r[..n], volume_gain, out_bytes);
+            if self.pcm_bits == 32 {
+                self.process_to_pcm32_into(&in_l[..n], &in_r[..n], volume_gain, out_bytes);
+            } else {
+                self.process_to_pcm24_into(&in_l[..n], &in_r[..n], volume_gain, out_bytes);
+            }
             return;
         }
 
@@ -870,19 +891,8 @@ impl RealtimeDspPipeline {
         if out_n == 0 {
             return;
         }
-        let tp = crate::dither::estimate_stereo_true_peak_8x(
-            &self.scratch_s1_l[..out_n],
-            &self.scratch_s1_r[..out_n],
-        );
-        if tp > 0.94406 && tp.is_finite() {
-            let s = 0.94406 / tp;
-            for v in self.scratch_s1_l[..out_n].iter_mut() {
-                *v *= s;
-            }
-            for v in self.scratch_s1_r[..out_n].iter_mut() {
-                *v *= s;
-            }
-        }
+        self.tp_limiter
+            .process_block(&mut self.scratch_s1_l[..out_n], &mut self.scratch_s1_r[..out_n]);
     }
 
     /// Upsample stereo `f64` input frames and pack into `out_bytes` (`out_bytes` is cleared first).
@@ -920,15 +930,23 @@ impl RealtimeDspPipeline {
         out
     }
 
-    /// Upsample stereo `f64` input frames and pack as 32-bit signed little-endian stereo PCM (`8 bytes/frame`).
-    pub fn process_to_pcm32(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
+    /// Upsample stereo `f64` input frames and pack as 32-bit signed little-endian stereo PCM into `out_bytes`
+    /// (`out_bytes` is cleared first; `8 bytes/frame`).
+    pub fn process_to_pcm32_into(
+        &mut self,
+        in_l: &[f64],
+        in_r: &[f64],
+        volume_gain: f64,
+        out_bytes: &mut Vec<u8>,
+    ) {
+        out_bytes.clear();
         let total_gain = self.headroom_gain * volume_gain;
         if !self.run_stage1(in_l, in_r, total_gain, false) {
-            return Vec::new();
+            return;
         }
         self.apply_true_peak_guard_s1();
 
-        let mut out_bytes = Vec::with_capacity(self.scratch_s1_l.len() * 8);
+        out_bytes.reserve(self.scratch_s1_l.len() * 8);
         for i in 0..self.scratch_s1_l.len() {
             let (ql, qr) = self.pcm_dither.quantize_32bit(
                 self.scratch_s1_l[i],
@@ -938,7 +956,13 @@ impl RealtimeDspPipeline {
             out_bytes.extend_from_slice(&ql.to_le_bytes());
             out_bytes.extend_from_slice(&qr.to_le_bytes());
         }
-        out_bytes
+    }
+
+    /// Upsample stereo `f64` input frames and pack as 32-bit signed little-endian stereo PCM (`8 bytes/frame`).
+    pub fn process_to_pcm32(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(in_l.len().min(in_r.len()) * self.factor * 8);
+        self.process_to_pcm32_into(in_l, in_r, volume_gain, &mut out);
+        out
     }
 }
 
@@ -1078,6 +1102,7 @@ mod tests {
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         let mut dsp = RealtimeDspPipeline::new(44_100, &cfg);
         assert_eq!(dsp.input_rate(), 44_100);
@@ -1101,6 +1126,7 @@ mod tests {
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
         assert_eq!(dsp.input_rate(), 48_000);
@@ -1121,6 +1147,7 @@ mod tests {
             dsd_mode: "dsd64".to_string(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
         assert_eq!(dsp.output_rate(), 352_800);
@@ -1147,6 +1174,7 @@ mod tests {
             dsd_mode: "dsd256".to_string(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         let mut dsp = RealtimeDspPipeline::new(44_100, &cfg);
         assert_eq!(dsp.dsd_rate(), 11_289_600);
@@ -1171,6 +1199,10 @@ mod tests {
         assert_eq!(resolve_realtime_filter_id("precise-linear"), "precise-linear");
         assert_eq!(resolve_realtime_filter_id("gauss-long"), "gauss-long");
         assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-long"), "gauss-long");
+        assert_eq!(resolve_realtime_filter_id("gauss-xla"), "gauss-long");
+        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-xla"), "gauss-long");
+        assert_eq!(resolve_realtime_filter_id("gauss-hires-lp"), "gauss-hires-lp");
+        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-hires-lp"), "gauss-hires-lp");
         assert_eq!(resolve_realtime_filter_id("poly-ext3"), "poly-ext2");
         assert_eq!(resolve_realtime_filter_id("sinc-l"), "poly-ext2");
         assert_eq!(resolve_realtime_filter_id("uf-slot1"), "uf-slot1");
@@ -1187,6 +1219,7 @@ mod tests {
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         let mut dsp = RealtimeDspPipeline::new(44_100, &cfg);
         assert!(dsp.max_taps() >= 128);
@@ -1226,6 +1259,7 @@ mod tests {
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         let in_sig: Vec<f64> = (0..4410)
             .map(|i| 0.3 * (2.0 * std::f64::consts::PI * 440.0 * i as f64 / 44_100.0).sin())
@@ -1294,6 +1328,7 @@ mod tests {
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
         dsp.set_dc_blocker(true);
@@ -1309,5 +1344,16 @@ mod tests {
             .unwrap_or(0) as f64
             / 2_147_483_648.0;
         assert!(peak_i32 <= 0.955, "True-Peak protection failed in pcm32: {}", peak_i32);
+
+        // Verify E4: pcm_bits == 32 dispatches 8-byte stereo frames through process_to_output_into
+        let cfg32 = RealtimeDspConfig {
+            pcm_bits: 32,
+            ..cfg
+        };
+        let mut dsp32 = RealtimeDspPipeline::new(48_000, &cfg32);
+        assert_eq!(dsp32.pcm_bits(), 32);
+        let mut out32 = Vec::new();
+        dsp32.process_to_output_into(&hot[..256], &hot[..256], 1.0, &mut out32);
+        assert_eq!(out32.len(), 256 * 2 * 8);
     }
 }

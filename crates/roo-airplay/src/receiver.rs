@@ -149,6 +149,9 @@ pub struct AirPlayReceiverDspConfig {
     pub dsd_order: u8,
     #[serde(default)]
     pub dsd_48k: bool,
+    /// Output PCM bit depth (`24` default, or `32` for 32-bit local exclusive/ASIO).
+    #[serde(default)]
+    pub pcm_bits: u16,
 }
 
 impl Default for AirPlayReceiverDspConfig {
@@ -161,6 +164,7 @@ impl Default for AirPlayReceiverDspConfig {
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         }
     }
 }
@@ -185,6 +189,15 @@ impl AirPlayReceiverDspConfig {
             1
         };
         44100 * snapped
+    }
+
+    /// Return effective PCM bit depth (`32` if requested for PCM output, else `24`).
+    pub fn effective_pcm_bits(&self) -> u16 {
+        if self.pcm_bits == 32 && self.effective_dsd_rate() == 0 {
+            32
+        } else {
+            24
+        }
     }
 
     /// Return target DSD bit rate in Hz (`2_822_400`..`22_579_200`) when DSD modulation is enabled, else `0`.
@@ -276,6 +289,7 @@ impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
             dsd_mode: cfg.dsd_mode.clone(),
             dsd_order: cfg.dsd_order,
             dsd_48k: cfg.dsd_48k,
+            pcm_bits: cfg.pcm_bits,
         }
     }
 }
@@ -295,6 +309,10 @@ impl RealtimeAirPlayDsp {
 
     pub fn dsd_rate(&self) -> u32 {
         self.0.dsd_rate()
+    }
+
+    pub fn pcm_bits(&self) -> u16 {
+        self.0.pcm_bits()
     }
 
     pub fn reset(&mut self) {
@@ -455,6 +473,7 @@ pub struct AirPlayReceiverController {
     bound_port: Arc<AtomicU16>,
     output_rate: Arc<AtomicU32>,
     dsd_rate: Arc<AtomicU32>,
+    pcm_bits: Arc<AtomicU16>,
     stream_seq: Arc<AtomicU64>,
     client_gen: Arc<AtomicU64>,
     flush_epoch: Arc<AtomicU64>,
@@ -483,6 +502,7 @@ impl AirPlayReceiverController {
             bound_port: Arc::new(AtomicU16::new(0)),
             output_rate: Arc::new(AtomicU32::new(44100)),
             dsd_rate: Arc::new(AtomicU32::new(0)),
+            pcm_bits: Arc::new(AtomicU16::new(24)),
             stream_seq: Arc::new(AtomicU64::new(0)),
             client_gen: Arc::new(AtomicU64::new(0)),
             flush_epoch: Arc::new(AtomicU64::new(0)),
@@ -534,15 +554,27 @@ impl AirPlayReceiverController {
         self.dsd_rate.clone()
     }
 
+    pub fn pcm_bits_atomic(&self) -> Arc<AtomicU16> {
+        self.pcm_bits.clone()
+    }
+
     pub fn status(&self) -> AirPlayReceiverStatus {
         self.status.read().map(|s| s.clone()).unwrap_or_default()
     }
 
-    fn sync_live_feed_for_rate(&self, eff_rate: u32, eff_dsd_rate: u32, reset_generation: bool) {
+    fn sync_live_feed_for_rate(
+        &self,
+        eff_rate: u32,
+        eff_dsd_rate: u32,
+        eff_bits: u16,
+        reset_generation: bool,
+    ) {
+        self.live_feed.set_bits_per_sample(eff_bits);
         if eff_dsd_rate > 0 {
             self.live_feed.close_stream();
         } else {
-            let max_bytes = (eff_rate as usize).saturating_mul(6).saturating_mul(3);
+            let frame_bytes = if eff_bits == 32 { 8usize } else { 6usize };
+            let max_bytes = (eff_rate as usize).saturating_mul(frame_bytes).saturating_mul(3);
             if reset_generation {
                 self.live_feed.reset_stream(eff_rate, max_bytes);
             } else {
@@ -554,6 +586,7 @@ impl AirPlayReceiverController {
     pub fn update_dsp_config(&self, cfg: AirPlayReceiverDspConfig) -> AirPlayReceiverStatus {
         let eff_rate = cfg.effective_output_rate();
         let eff_dsd_rate = cfg.effective_dsd_rate();
+        let eff_bits = cfg.effective_pcm_bits();
         let dsd_mode = if eff_dsd_rate > 0 {
             cfg.dsd_mode.trim().to_ascii_lowercase()
         } else {
@@ -564,7 +597,13 @@ impl AirPlayReceiverController {
         }
         let old_rate = self.output_rate.swap(eff_rate, Ordering::Relaxed);
         let old_dsd = self.dsd_rate.swap(eff_dsd_rate, Ordering::Relaxed);
-        self.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, old_rate != eff_rate || old_dsd != eff_dsd_rate);
+        let old_bits = self.pcm_bits.swap(eff_bits, Ordering::Relaxed);
+        self.sync_live_feed_for_rate(
+            eff_rate,
+            eff_dsd_rate,
+            eff_bits,
+            old_rate != eff_rate || old_dsd != eff_dsd_rate || old_bits != eff_bits,
+        );
         let st = {
             let mut w = self.status.write().unwrap();
             w.output_rate = eff_rate;
@@ -580,11 +619,13 @@ impl AirPlayReceiverController {
         if let Some(cfg) = dsp_cfg {
             let eff_rate = cfg.effective_output_rate();
             let eff_dsd_rate = cfg.effective_dsd_rate();
+            let eff_bits = cfg.effective_pcm_bits();
             if let Ok(mut w) = self.dsp_config.write() {
                 *w = cfg;
             }
             self.output_rate.store(eff_rate, Ordering::Relaxed);
             self.dsd_rate.store(eff_dsd_rate, Ordering::Relaxed);
+            self.pcm_bits.store(eff_bits, Ordering::Relaxed);
         }
 
         if self.running.load(Ordering::SeqCst) {
@@ -607,20 +648,21 @@ impl AirPlayReceiverController {
         let listener = listener_opt.ok_or_else(|| anyhow!("無法綁定 AirPlay RTSP 連接埠"))?;
         let actual_port = listener.local_addr()?.port();
         let local_ip = detect_lan_ipv4();
-        let (eff_rate, eff_dsd_rate, dsd_mode) = self
+        let (eff_rate, eff_dsd_rate, eff_bits, dsd_mode) = self
             .dsp_config
             .read()
             .map(|c| {
                 let dr = c.effective_dsd_rate();
                 let dm = if dr > 0 { c.dsd_mode.trim().to_ascii_lowercase() } else { String::new() };
-                (c.effective_output_rate(), dr, dm)
+                (c.effective_output_rate(), dr, c.effective_pcm_bits(), dm)
             })
-            .unwrap_or((44100, 0, String::new()));
+            .unwrap_or((44100, 0, 24, String::new()));
 
         self.bound_port.store(actual_port, Ordering::SeqCst);
         self.output_rate.store(eff_rate, Ordering::SeqCst);
         self.dsd_rate.store(eff_dsd_rate, Ordering::SeqCst);
-        self.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, true);
+        self.pcm_bits.store(eff_bits, Ordering::SeqCst);
+        self.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, eff_bits, true);
         let feed_ref = Arc::clone(&self.live_feed);
         register_live_reader_factory(
             "/airplay-receiver/live.wav",
@@ -974,19 +1016,20 @@ async fn handle_rtsp_connection(
             }
             "RECORD" => {
                 let sid = ctrl.stream_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                let (eff_rate, eff_dsd_rate, dsd_mode) = ctrl
+                let (eff_rate, eff_dsd_rate, eff_bits, dsd_mode) = ctrl
                     .dsp_config
                     .read()
                     .map(|c| {
                         let dr = c.effective_dsd_rate();
                         let dm = if dr > 0 { c.dsd_mode.trim().to_ascii_lowercase() } else { String::new() };
-                        (c.effective_output_rate(), dr, dm)
+                        (c.effective_output_rate(), dr, c.effective_pcm_bits(), dm)
                     })
-                    .unwrap_or((44100, 0, String::new()));
+                    .unwrap_or((44100, 0, 24, String::new()));
                 ctrl.output_rate.store(eff_rate, Ordering::Relaxed);
                 ctrl.dsd_rate.store(eff_dsd_rate, Ordering::Relaxed);
+                ctrl.pcm_bits.store(eff_bits, Ordering::Relaxed);
                 ctrl.flush_epoch.fetch_add(1, Ordering::SeqCst);
-                ctrl.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, true);
+                ctrl.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, eff_bits, true);
                 let st = {
                     let mut w = ctrl.status.write().unwrap();
                     w.streaming = true;
@@ -1066,7 +1109,8 @@ async fn handle_rtsp_connection(
                 ctrl.flush_epoch.fetch_add(1, Ordering::SeqCst);
                 let eff_rate = ctrl.output_rate.load(Ordering::Relaxed).max(44100);
                 let eff_dsd_rate = ctrl.dsd_rate.load(Ordering::Relaxed);
-                ctrl.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, false);
+                let eff_bits = ctrl.pcm_bits.load(Ordering::Relaxed);
+                ctrl.sync_live_feed_for_rate(eff_rate, eff_dsd_rate, eff_bits, false);
             }
             "TEARDOWN" => {
                 if let Some(prev) = rtp_stop.take() {
@@ -1568,6 +1612,7 @@ fn run_rtp_dsp_worker(
     let mut dsp = RealtimeAirPlayDsp::new(&init_cfg);
     let mut active_out_rate = dsp.output_rate();
     let mut active_dsd_rate = dsp.dsd_rate();
+    let mut active_pcm_bits = dsp.pcm_bits();
 
     let mut batch: Vec<Vec<u8>> = Vec::with_capacity(4);
     let mut left_f64: Vec<f64> = Vec::with_capacity(2048);
@@ -1651,14 +1696,16 @@ fn run_rtp_dsp_worker(
             }
         }
 
-        // Rebuild upsampler/modulator live if user changes target rate or DSD mode in settings
+        // Rebuild upsampler/modulator live if user changes target rate, DSD mode, or bit depth in settings
         let desired_rate = ctrl.output_rate.load(Ordering::Relaxed);
         let desired_dsd = ctrl.dsd_rate.load(Ordering::Relaxed);
-        if desired_rate != active_out_rate || desired_dsd != active_dsd_rate {
+        let desired_bits = ctrl.pcm_bits.load(Ordering::Relaxed);
+        if desired_rate != active_out_rate || desired_dsd != active_dsd_rate || desired_bits != active_pcm_bits {
             if let Ok(cfg) = ctrl.dsp_config.read() {
                 dsp = RealtimeAirPlayDsp::new(&cfg);
                 active_out_rate = dsp.output_rate();
                 active_dsd_rate = dsp.dsd_rate();
+                active_pcm_bits = dsp.pcm_bits();
                 drift_integral_ppm = 0.0;
                 last_applied_ppm = 0.0;
             }
@@ -1676,7 +1723,8 @@ fn run_rtp_dsp_worker(
                     if active_dsd_rate > 0 {
                         let _ = ctrl.pcm_tx.send(vec![0x69u8; 8192]);
                     } else {
-                        let silence_bytes = ((active_out_rate as usize) / 10).max(441) * 6;
+                        let frame_bytes = if active_pcm_bits == 32 { 8usize } else { 6usize };
+                        let silence_bytes = ((active_out_rate as usize) / 10).max(441) * frame_bytes;
                         let _ = ctrl.pcm_tx.send(vec![0u8; silence_bytes]);
                     }
                 }
@@ -1838,6 +1886,7 @@ mod tests {
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         assert_eq!(cfg.effective_output_rate(), 176400);
         let mut dsp = RealtimeAirPlayDsp::new(&cfg);
@@ -1860,6 +1909,7 @@ mod tests {
             dsd_mode: "dsd256".to_string(),
             dsd_order: 5,
             dsd_48k: false,
+            pcm_bits: 0,
         };
         assert_eq!(cfg.effective_dsd_rate(), 11_289_600);
         assert_eq!(cfg.effective_output_rate(), 352_800);

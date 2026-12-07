@@ -219,12 +219,6 @@ impl LibraryState {
         }
     }
 
-    pub fn cache_catalog(&self, catalog: Arc<LibraryCatalog>) {
-        if let Ok(mut guard) = self.catalog_cache.write() {
-            *guard = Some(catalog);
-        }
-    }
-
     pub async fn get_or_build_catalog(&self) -> Result<Arc<LibraryCatalog>, String> {
         if let Ok(guard) = self.catalog_cache.read() {
             if let Some(ref cached) = *guard {

@@ -3858,7 +3858,6 @@ dependencies = [
  "aes",
  "anyhow",
  "base64 0.22.1",
- "byteorder",
  "cbc",
  "rand",
  "roo-decoder",
@@ -3901,7 +3900,6 @@ name = "roo-dsp"
 version = "0.1.0"
 dependencies = [
  "approx",
- "rand",
  "rustfft",
  "serde",
  "serde_json",

@@ -46,7 +46,7 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
 
     // 3. Real cepstrum: log of magnitude
     for k in 0..m {
-        let mag = buf[k].norm().max(1e-14);
+        let mag = buf[k].norm().max(1e-15);
         buf[k] = Complex64::new(mag.ln(), 0.0);
     }
 
@@ -81,7 +81,7 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
 
     // 9. Extract causal impulse response of length causal_len (from 0 to 2 * half)
     let mut h_min = vec![0.0f64; causal_len + 1];
-    let taper_len = (causal_len / 50).max(4); // 2% cosine taper at trailing end preserves deep stopband
+    let taper_len = (causal_len / 25).max(8); // 4% cosine taper at trailing end suppresses truncation rebound while preserving causal onset
     let taper_start = causal_len.saturating_sub(taper_len);
 
     for j in 0..causal_len {

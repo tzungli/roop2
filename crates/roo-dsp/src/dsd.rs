@@ -470,15 +470,15 @@ pub fn apply_ultrasonic_fir_zero_phase(
 
 pub const EC_BEAM_WIDTH: usize = 4;
 pub const EC_TRACEBACK: u32 = 32;
-pub const EC_UL_BEAM_WIDTH: usize = 8;
-pub const EC_UL_TRACEBACK: u32 = 48;
+pub const EC_UL_BEAM_WIDTH: usize = 2;
+pub const EC_UL_TRACEBACK: u32 = 16;
 
-/// Refined dual-band asymmetric `512+fs` CIFF-7 NTF coefficients tuned for
-/// `ASDM7EC-ul` (order = 78, M = 8, L = 48 ultra-linear Trellis beam search).
+/// Ultra-Light 7th-order EC CIFF-7 NTF coefficients tuned for `ASDM7EC-ul`
+/// (order = 78, M = 2, L = 16 ultra-light Trellis beam search for minimal CPU load and rock-solid DSD512/1024 stability).
 pub fn get_asdm7ec_ul_params_for_osr(ratio: f64) -> Ciff7Coeffs {
-    let mut p = get_asdm7ec_super512_params_for_osr(ratio);
+    let mut p = get_asdm7ec_params_for_osr(ratio);
     for v in &mut p.a {
-        *v *= 1.035;
+        *v *= 0.96;
     }
     p
 }
@@ -867,9 +867,16 @@ pub fn upsample_stage1b_4x_slice(
         return None;
     }
     let w_sub = w_period >> 2;
+    let mut hb_stages = 0u32;
+    let mut rem_w = w_sub;
+    while rem_w >= 8 && (rem_w & 1) == 0 && hb_stages < 2 {
+        rem_w >>= 1;
+        hb_stages += 1;
+    }
+    let hb_margin = if hb_stages > 0 { 16usize } else { 0usize };
     let end_bit = start_bit + total_bytes * 8;
-    let s1b_min = (start_bit / w_sub).saturating_sub(1);
-    let s1b_max = (end_bit / w_sub) + 3;
+    let s1b_min = (start_bit / w_sub).saturating_sub(1 + hb_margin);
+    let s1b_max = (end_bit / w_sub) + 3 + hb_margin;
     let n_start = s1b_min >> 2;
     let n_end = ((s1b_max >> 2) + 1).max(n_start + 1);
     let count_in = n_end - n_start;
@@ -932,7 +939,14 @@ pub fn upsample_stage1b_4x_slice(
         eval_edge_sample(n, &mut out[d..d + 4]);
     }
 
-    Some((out, start_bit - n_start * w_period, w_sub))
+    let mut cur_out = out;
+    let mut cur_w = w_sub;
+    for _ in 0..hb_stages {
+        cur_out = crate::fir::upsample_halfband_2x_mono(&cur_out, 23);
+        cur_w >>= 1;
+    }
+
+    Some((cur_out, start_bit - n_start * w_period, cur_w))
 }
 
 #[inline(always)]
@@ -1289,7 +1303,7 @@ impl DsdModulator {
                 55 => 55, // ASDM5EC-super 512+fs (5th-order dual-band asymmetric 14.5k/36kHz M=4/L=32 Trellis)
                 70 => 70, // ASDM7EC (7th-order H_inf=1.78 M=4/L=32 Trellis Enhanced Correction)
                 75 => 75, // ASDM7EC-super 512+fs (7th-order dual-band asymmetric 9.5k/18.5k/38kHz M=4/L=32 Trellis)
-                78 => 78, // ASDM7EC-ul (7th-order M=8/L=48 ultra-linear dual-band Trellis)
+                78 => 78, // ASDM7EC-ul (7th-order Ultra-Light M=2/L=16 Trellis)
                 _ => 5,
             },
             dither_type: dither,
@@ -1809,7 +1823,7 @@ fn trellis_step5(beam: &mut [TrellisPath5; EC_BEAM_WIDTH], u: f64, dither: f64, 
 }
 
 /// Stateful M-Algorithm (Beam-Search) Trellis step for ASDM7EC (`M = 4, L = 32`)
-/// and ASDM7EC-ul (`M = 8, L = 48`).
+/// and ASDM7EC-ul (`M = 2, L = 16`).
 #[inline(always)]
 fn trellis_step7_gen<const M: usize, const L: u32>(
     beam: &mut [TrellisPath7; M],
@@ -2823,25 +2837,33 @@ mod tests {
 
     #[test]
     fn test_asdm7ec_ul_stability_and_modulation() {
-        let mut m = DsdModulator::new(78, "precise-linear", DitherType::Gauss, None);
-        m.set_dsd_rate(11_289_600); // DSD256
-        let fs_in = 352_800.0;
-        let in_len = 8192usize;
-        let in_l: Vec<f64> = (0..in_len)
-            .map(|i| 0.707 * (2.0 * PI * 1000.0 * i as f64 / fs_in).sin())
-            .collect();
-        let in_r: Vec<f64> = (0..in_len)
-            .map(|i| 0.707 * (2.0 * PI * 1000.0 * i as f64 / fs_in).cos())
-            .collect();
-        let mut out = vec![0u8; 4 * 2 * DSD_BLOCK_SIZE];
-        m.run_blocks(&in_l, &in_r, in_len, 0, 4, 1.0 / 32.0, &mut out);
-        assert!(m.s1_l.is_finite() && m.s7_l.is_finite() && m.s7_l.abs() <= CIFFR_7_CLAMP);
-        assert!(m.s1_r.is_finite() && m.s7_r.is_finite() && m.s7_r.abs() <= CIFFR_7_CLAMP);
-        // Verify active modulation (not stuck at 0x00 or 0xFF)
-        let ones: u32 = out.iter().map(|b| b.count_ones()).sum();
-        let total_bits = (out.len() * 8) as f64;
-        let duty = ones as f64 / total_bits;
-        assert!((duty - 0.5).abs() < 0.05, "Expected balanced ~50% DSD duty cycle, got {:.4}", duty);
+        for &(dsd_rate, inv_ratio, amp) in &[
+            (11_289_600u32, 1.0 / 32.0, 0.707f64), // DSD256
+            (22_579_200u32, 1.0 / 64.0, 0.900f64), // DSD512 high-level
+        ] {
+            let mut m = DsdModulator::new(78, "precise-linear", DitherType::Gauss, None);
+            m.set_dsd_rate(dsd_rate);
+            let fs_in = 352_800.0;
+            let in_len = 8192usize;
+            let in_l: Vec<f64> = (0..in_len)
+                .map(|i| amp * (2.0 * PI * 1000.0 * i as f64 / fs_in).sin())
+                .collect();
+            let in_r: Vec<f64> = (0..in_len)
+                .map(|i| amp * (2.0 * PI * 1000.0 * i as f64 / fs_in).cos())
+                .collect();
+            let blocks = if dsd_rate == 22_579_200 { 8 } else { 4 };
+            let mut out = vec![0u8; blocks * 2 * DSD_BLOCK_SIZE];
+            m.run_blocks(&in_l, &in_r, in_len, 0, blocks, inv_ratio, &mut out);
+            assert!(m.beam7_ul_l[0].s1.is_finite() && m.beam7_ul_l[0].s7.is_finite());
+            assert!(m.beam7_ul_r[0].s1.is_finite() && m.beam7_ul_r[0].s7.is_finite());
+            assert!(m.beam7_ul_l[0].s7.abs() <= CIFFR_7_CLAMP);
+            assert!(m.beam7_ul_r[0].s7.abs() <= CIFFR_7_CLAMP);
+            // Verify active modulation (not stuck at 0x00 or 0xFF)
+            let ones: u32 = out.iter().map(|b| b.count_ones()).sum();
+            let total_bits = (out.len() * 8) as f64;
+            let duty = ones as f64 / total_bits;
+            assert!((duty - 0.5).abs() < 0.05, "Expected balanced ~50% DSD duty cycle @ {} Hz, got {:.4}", dsd_rate, duty);
+        }
     }
 }
 

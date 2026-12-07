@@ -1136,27 +1136,7 @@ fn clean_track_id(track_id: &serde_json::Value) -> String {
 }
 
 fn decode_base64_str(input: &str) -> Option<String> {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut map = [255u8; 256];
-    for (i, &b) in TABLE.iter().enumerate() {
-        map[b as usize] = i as u8;
-    }
-    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0;
-    for &b in &clean {
-        if b == b'=' { break; }
-        let val = map[b as usize];
-        if val == 255 { return None; }
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-    String::from_utf8(out).ok()
+    crate::commands::http::decode_base64_utf8_strict(input)
 }
 
 #[derive(Debug, Clone)]

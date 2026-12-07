@@ -275,6 +275,14 @@ pub fn build_fir_phases(gf: &FirFilter) -> Option<PolyphaseBank> {
             }
         }
 
+        let row_sum: f64 = g_vec.iter().sum();
+        if row_sum.abs() > 1e-12 {
+            let inv_sum = 1.0 / row_sum;
+            for v in &mut g_vec {
+                *v *= inv_sum;
+            }
+        }
+
         entries.push(PhaseEntry {
             k0: k0 as i32,
             t: t_usize,
@@ -1077,22 +1085,20 @@ pub fn build_poly_ext3_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     filter
 }
 
-/// 高斯長階，線性相位 (Gauss Long, Linear Phase — 仿 HQPlayer poly-sinc-gauss-long)
-///
-/// 演算法特點：
-/// - 純高斯窗（Pure Gaussian Window）加權長階多相 Sinc 濾波器（單側 224 輸入取樣點，總跨度 449 階）
-/// - sigma = 0.17 * L，窗邊緣自然衰減 < -150 dB，無截斷旁瓣洩漏
-/// - 截止頻率 0.476 * fs_in（44.1kHz 下約 20.99 kHz），0–20 kHz 通帶極致平坦，奈奎斯特點即達 -140 dB 以上深度阻帶抑制
-/// - 嚴格線性相位對稱，時域衝激響應呈平滑高斯包絡、無硬切邊震盪，兼顧高解析、寬鬆音場與自然瞬態
-pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFilter {
+fn build_pure_gaussian_poly_sinc_filter(
+    fs_out: f64,
+    src_rate: f64,
+    l_in: i32,
+    fc_ratio: f64,
+    sigma_ratio: f64,
+) -> FirFilter {
     let ratio = fs_out / src_rate;
     let integer_ratio = (ratio - ratio.round()).abs() < 1e-9;
     let s = if integer_ratio { 1 } else { 32 };
 
-    let fc = (0.476 * src_rate).min(0.485 * fs_out);
-    let l_in = 224i32;
+    let fc = (fc_ratio * src_rate).min(0.490 * fs_out);
     let l = (l_in as f64 * ratio).round().max(16.0) as i32;
-    let sigma = 0.17 * l as f64;
+    let sigma = sigma_ratio * l as f64;
 
     let half = l * s as i32;
     let n = (2 * half + 2) as usize;
@@ -1135,6 +1141,37 @@ pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFi
     filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &tap_fn)
         .or_else(|| build_fir_phases(&filter));
     filter
+}
+
+/// 高斯長階，線性相位 (Gauss Long, Linear Phase — 仿 HQPlayer poly-sinc-gauss-long)
+///
+/// 演算法特點：
+/// - 純高斯窗（Pure Gaussian Window）加權長階多相 Sinc 濾波器（單側 224 輸入取樣點，總跨度 449 階）
+/// - sigma = 0.17 * L，窗邊緣自然衰減 < -150 dB，無截斷旁瓣洩漏
+/// - 截止頻率 0.476 * fs_in（44.1kHz 下約 20.99 kHz），0–20 kHz 通帶極致平坦，奈奎斯特點即達 -140 dB 以上深度阻帶抑制
+/// - 嚴格線性相位對稱，時域衝激響應呈平滑高斯包絡、無硬切邊震盪，兼顧高解析、寬鬆音場與自然瞬態
+pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFilter {
+    build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 224, 0.476, 0.17)
+}
+
+/// 高斯超長階切趾，線性相位 (Gauss XLA, Linear Phase Apodizing — 仿 HQPlayer poly-sinc-gauss-xla)
+///
+/// 演算法特點：
+/// - 純高斯窗（Pure Gaussian Window）加權超長階切趾多相 Sinc 濾波器（單側 2,048 輸入取樣點，總跨度 4,097 輸入階；4x 為 16,385 階、16x 為 65,537 階）
+/// - sigma = 0.148 * L，窗邊緣自然衰減 ≈ -198.3 dB，幾乎零截斷旁瓣洩漏
+/// - 切趾截止頻率 fc = 0.4830 * fs_in（44.1kHz 下為 21.300 kHz）：21.0 kHz 內完全平坦（0.0000 dB），21.7 kHz 提前深壓至 -195 dB 以下（奈奎斯特 22.05 kHz < -195 dB）
+/// - 嚴格線性相位對稱並兼具純高斯平滑時域包絡，在消除早期 CD 母帶 ADC 殘留響鈴與數碼毛躁的同時，保留極致自然的音色與寬鬆立體音場
+pub fn build_hq_poly_sinc_gauss_xla_filter(fs_out: f64, src_rate: f64) -> FirFilter {
+    build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 2048, 0.4830, 0.148)
+}
+
+/// 高解析專用短階純高斯線性相位 (Gauss Hi-Res LP — 仿 HQPlayer poly-sinc-gauss-hires-lp)
+///
+/// 演算法特點：
+/// - 專為 `Nx` 高解析母帶（88.2 / 96 / 192 kHz）設計之純高斯窗短階多相 Sinc（單側 96 輸入取樣點，總跨度 193 輸入階）
+/// - sigma = 0.19 * L，窗邊緣衰減 < -120 dB，截止頻率 fc = 0.455 * fs_in，保持極短平滑時域響鈴與通透寬鬆空氣感
+pub fn build_hq_poly_sinc_gauss_hires_lp_filter(fs_out: f64, src_rate: f64) -> FirFilter {
+    build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 96, 0.455, 0.19)
 }
 
 pub fn build_gauss_filter(fs_out: f64, src_rate: f64, minimum_phase: bool) -> FirFilter {
@@ -1316,16 +1353,7 @@ pub fn windowed_sinc_fir_ext(
     filter
 }
 
-/// Fast 2x Half-Band Polyphase FIR stereo interpolator for Stage 1.5 DSD upsampling.
-/// Exact `2*i` samples pass through untouched (`h[0] = 1.0`), while `2*i + 1` samples
-/// evaluate only the symmetric non-zero odd-offset Kaiser-windowed sinc taps.
-/// Supported odd `4k + 3` tap counts (`47` -> beta 11.5, `23` -> beta 9.0; other values clamped).
-pub fn upsample_halfband_2x_stereo(in_l: &[f64], in_r: &[f64], taps: usize) -> (Vec<f64>, Vec<f64>) {
-    let n = in_l.len().min(in_r.len());
-    if n == 0 {
-        return (Vec::new(), Vec::new());
-    }
-
+fn compute_halfband_coeffs(taps: usize) -> (usize, [f64; 32]) {
     // Clamp to odd 4k+3 >= 15 and <= 127 (k_max = 31)
     let clamped_taps = taps.clamp(15, 127);
     let k_count = ((clamped_taps + 1) / 4).max(4); // number of symmetric odd pairs (47 -> 12, 23 -> 6)
@@ -1359,6 +1387,52 @@ pub fn upsample_halfband_2x_stereo(in_l: &[f64], in_r: &[f64], taps: usize) -> (
     for k in 0..k_count {
         coeffs[k] *= norm;
     }
+    (k_count, coeffs)
+}
+
+/// Fast 2x Half-Band Polyphase FIR mono interpolator for Stage-1B+ DSD upsampling.
+pub fn upsample_halfband_2x_mono(pcm: &[f64], taps: usize) -> Vec<f64> {
+    let n = pcm.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let (k_count, coeffs) = compute_halfband_coeffs(taps);
+    let mut out = vec![0.0f64; n * 2];
+    let last = n - 1;
+    let interior_start = k_count - 1;
+    let interior_end = n.saturating_sub(k_count + 1);
+
+    for i in 0..n {
+        out[i * 2] = pcm[i];
+        let mut acc = 0.0f64;
+        if i >= interior_start && i < interior_end {
+            for k in 0..k_count {
+                acc += coeffs[k] * (pcm[i - k] + pcm[i + 1 + k]);
+            }
+        } else {
+            let ii = i as isize;
+            for k in 0..k_count {
+                let idx0 = (ii - k as isize).clamp(0, last as isize) as usize;
+                let idx1 = (ii + 1 + k as isize).clamp(0, last as isize) as usize;
+                acc += coeffs[k] * (pcm[idx0] + pcm[idx1]);
+            }
+        }
+        out[i * 2 + 1] = acc;
+    }
+    out
+}
+
+/// Fast 2x Half-Band Polyphase FIR stereo interpolator for Stage 1.5 DSD upsampling.
+/// Exact `2*i` samples pass through untouched (`h[0] = 1.0`), while `2*i + 1` samples
+/// evaluate only the symmetric non-zero odd-offset Kaiser-windowed sinc taps.
+/// Supported odd `4k + 3` tap counts (`47` -> beta 11.5, `23` -> beta 9.0; other values clamped).
+pub fn upsample_halfband_2x_stereo(in_l: &[f64], in_r: &[f64], taps: usize) -> (Vec<f64>, Vec<f64>) {
+    let n = in_l.len().min(in_r.len());
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+
+    let (k_count, coeffs) = compute_halfband_coeffs(taps);
 
     let mut out_l = vec![0.0f64; n * 2];
     let mut out_r = vec![0.0f64; n * 2];

@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use crate::fir::{
-    build_hq_poly_sinc_gauss_long_filter, build_poly_ext2_filter, build_poly_ext3_filter,
+    build_hq_poly_sinc_gauss_hires_lp_filter, build_hq_poly_sinc_gauss_long_filter,
+    build_hq_poly_sinc_gauss_xla_filter, build_poly_ext2_filter, build_poly_ext3_filter,
     build_precise_linear_filter, build_precise_min_filter, build_smooth_linear_filter,
     build_smooth_min_filter, windowed_sinc_fir_ext, FirFilter,
 };
@@ -110,6 +111,20 @@ impl FilterRegistry {
                 dsd_safe: true,
             },
             FilterDescriptor {
+                id: "gauss-xla".to_string(),
+                label: "poly-sinc-gauss-xla (apod)".to_string(),
+                sound: "仿 HQPlayer poly-sinc-gauss-xla：16,385 階 (4x) / 65,537 階 (16x) 純高斯超長階切趾 (Apodizing) 線性相位，21kHz 內零衰減、21.7kHz 提前深壓 -195dB（奈奎斯特 < -195dB），極致自然平滑響鈴並消除老 CD 母帶殘留毛躁".to_string(),
+                kind: "fir".to_string(),
+                dsd_safe: true,
+            },
+            FilterDescriptor {
+                id: "gauss-hires-lp".to_string(),
+                label: "poly-sinc-gauss-hires-lp".to_string(),
+                sound: "仿 HQPlayer poly-sinc-gauss-hires-lp：專為 88.2k/96k/192k 高解析母帶調校之短階純高斯線性相位，極短自然響鈴與寬鬆空氣感".to_string(),
+                kind: "fir".to_string(),
+                dsd_safe: true,
+            },
+            FilterDescriptor {
                 id: "poly-ext2".to_string(),
                 label: "poly-sinc-ext2".to_string(),
                 sound: "仿 HQPlayer poly-sinc-ext2：1281 階超陡峭磚牆，通帶延伸至 21kHz 零衰減、奈奎斯特 -170dB 徹底抑鏡，通透高密度微細節".to_string(),
@@ -158,12 +173,14 @@ impl FilterRegistry {
     }
 
     pub fn list(&self) -> Vec<FilterDescriptor> {
-        const CORE_ORDER: [&str; 9] = [
+        const CORE_ORDER: [&str; 11] = [
             "precise-linear",
             "precise-min",
             "smooth-linear",
             "smooth-min",
             "gauss-long",
+            "gauss-xla",
+            "gauss-hires-lp",
             "poly-ext2",
             "poly-ext3",
             "sinc-m",
@@ -211,6 +228,8 @@ impl FilterRegistry {
             "precise-linear" => Some(build_precise_linear_filter(fs_out, src_rate)),
             "precise-min" => Some(build_precise_min_filter(fs_out, src_rate)),
             "gauss-long" | "poly-sinc-gauss-long" => Some(build_hq_poly_sinc_gauss_long_filter(fs_out, src_rate)),
+            "gauss-xla" | "poly-sinc-gauss-xla" | "hqp-gauss-xla" => Some(build_hq_poly_sinc_gauss_xla_filter(fs_out, src_rate)),
+            "gauss-hires-lp" | "poly-sinc-gauss-hires-lp" | "hqp-gauss-hires-lp" => Some(build_hq_poly_sinc_gauss_hires_lp_filter(fs_out, src_rate)),
             "poly-ext2" | "hqp-ps-ext2" => Some(build_poly_ext2_filter(fs_out, src_rate)),
             "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3" => Some(build_poly_ext3_filter(fs_out, src_rate)),
             "sinc-m" | "sinc-M" | "hqp-sinc-m" => Some(build_poly_ext2_filter(fs_out, src_rate)),

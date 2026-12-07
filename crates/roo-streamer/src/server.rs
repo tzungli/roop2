@@ -37,6 +37,7 @@ struct AirPlayRxLiveSource {
     pcm_tx: tokio::sync::broadcast::Sender<Vec<u8>>,
     output_rate: Arc<std::sync::atomic::AtomicU32>,
     dsd_rate: Arc<std::sync::atomic::AtomicU32>,
+    pcm_bits: Arc<std::sync::atomic::AtomicU16>,
 }
 
 static AIRPLAY_RX_SOURCE: std::sync::LazyLock<RwLock<Option<AirPlayRxLiveSource>>> =
@@ -46,12 +47,14 @@ pub fn register_airplay_receiver_source(
     pcm_tx: tokio::sync::broadcast::Sender<Vec<u8>>,
     output_rate: Arc<std::sync::atomic::AtomicU32>,
     dsd_rate: Arc<std::sync::atomic::AtomicU32>,
+    pcm_bits: Arc<std::sync::atomic::AtomicU16>,
 ) {
     if let Ok(mut w) = AIRPLAY_RX_SOURCE.write() {
         *w = Some(AirPlayRxLiveSource {
             pcm_tx,
             output_rate,
             dsd_rate,
+            pcm_bits,
         });
     }
 }
@@ -63,12 +66,14 @@ pub fn register_audio_capture_source(
     pcm_tx: tokio::sync::broadcast::Sender<Vec<u8>>,
     output_rate: Arc<std::sync::atomic::AtomicU32>,
     dsd_rate: Arc<std::sync::atomic::AtomicU32>,
+    pcm_bits: Arc<std::sync::atomic::AtomicU16>,
 ) {
     if let Ok(mut w) = CAPTURE_RX_SOURCE.write() {
         *w = Some(AirPlayRxLiveSource {
             pcm_tx,
             output_rate,
             dsd_rate,
+            pcm_bits,
         });
     }
 }
@@ -869,32 +874,16 @@ pub(crate) fn parse_range_header(s: &str, total: u64) -> Option<(u64, u64)> {
 struct AirPlayLiveQuery {
     #[serde(default)]
     rate: Option<u32>,
+    #[serde(default)]
+    bits: Option<u16>,
 }
 
 fn build_streaming_wav24_header(sample_rate: u32) -> Vec<u8> {
-    let channels: u16 = 2;
-    let bits_per_sample: u16 = 24;
-    let block_align: u16 = channels * (bits_per_sample / 8);
-    let byte_rate: u32 = sample_rate.saturating_mul(block_align as u32);
-    // Large streaming placeholder aligned to 6-byte 24-bit stereo frame boundary
-    let data_size: u32 = 0x7FFF_F000;
-    let riff_size: u32 = 36u32.saturating_add(data_size);
+    roo_dsp::live_bridge::build_streaming_wav24_header(sample_rate).to_vec()
+}
 
-    let mut hdr = Vec::with_capacity(44);
-    hdr.extend_from_slice(b"RIFF");
-    hdr.extend_from_slice(&riff_size.to_le_bytes());
-    hdr.extend_from_slice(b"WAVE");
-    hdr.extend_from_slice(b"fmt ");
-    hdr.extend_from_slice(&16u32.to_le_bytes());
-    hdr.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    hdr.extend_from_slice(&channels.to_le_bytes());
-    hdr.extend_from_slice(&sample_rate.to_le_bytes());
-    hdr.extend_from_slice(&byte_rate.to_le_bytes());
-    hdr.extend_from_slice(&block_align.to_le_bytes());
-    hdr.extend_from_slice(&bits_per_sample.to_le_bytes());
-    hdr.extend_from_slice(b"data");
-    hdr.extend_from_slice(&data_size.to_le_bytes());
-    hdr
+fn build_streaming_wav32_header(sample_rate: u32) -> Vec<u8> {
+    roo_dsp::live_bridge::build_streaming_wav32_header(sample_rate).to_vec()
 }
 
 fn build_airplay_live_stream_response(
@@ -967,7 +956,15 @@ fn serve_live_wav(
         .rate
         .filter(|&r| r >= min_rate && r <= 768_000)
         .unwrap_or_else(|| src.output_rate.load(std::sync::atomic::Ordering::Relaxed).max(44100));
-    let header = bytes::Bytes::from(build_streaming_wav24_header(sample_rate));
+    let bits = q
+        .bits
+        .filter(|&b| b == 32 || b == 24)
+        .unwrap_or_else(|| src.pcm_bits.load(std::sync::atomic::Ordering::Relaxed));
+    let header = bytes::Bytes::from(if bits == 32 {
+        build_streaming_wav32_header(sample_rate)
+    } else {
+        build_streaming_wav24_header(sample_rate)
+    });
     let rx = src.pcm_tx.subscribe();
     build_airplay_live_stream_response(header, rx, "audio/wav")
 }
@@ -1254,6 +1251,18 @@ mod tests {
         assert_eq!(body2.as_ref(), &payload[1000..=79999]);
 
         srv.abort();
+    }
+
+    #[test]
+    fn test_build_streaming_wav32_header() {
+        let hdr = build_streaming_wav32_header(352_800);
+        assert_eq!(hdr.len(), 44);
+        assert_eq!(&hdr[0..4], b"RIFF");
+        assert_eq!(&hdr[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]), 352_800);
+        assert_eq!(u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]), 352_800 * 8);
+        assert_eq!(u16::from_le_bytes([hdr[32], hdr[33]]), 8);
+        assert_eq!(u16::from_le_bytes([hdr[34], hdr[35]]), 32);
     }
 }
 

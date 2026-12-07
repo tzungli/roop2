@@ -33,6 +33,73 @@ pub fn shared_http_client() -> &'static reqwest::Client {
     &SHARED_HTTP_CLIENT
 }
 
+/// Lenient UTF-8 base64 decoder supporting URL-safe `-`/`_` and ignoring whitespace/unpadded tails.
+pub fn decode_base64_utf8_lenient(b64: &str) -> String {
+    let mut vals = Vec::with_capacity(b64.len());
+    for b in b64.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                vals.push(255u8);
+                continue;
+            }
+            _ => continue,
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    for chunk in vals.chunks(4) {
+        if chunk.len() < 2 || chunk[0] == 255 || chunk[1] == 255 {
+            break;
+        }
+        let b0 = chunk[0];
+        let b1 = chunk[1];
+        out.push((b0 << 2) | (b1 >> 4));
+        if chunk.len() > 2 && chunk[2] != 255 {
+            let b2 = chunk[2];
+            out.push((b1 << 4) | (b2 >> 2));
+            if chunk.len() > 3 && chunk[3] != 255 {
+                let b3 = chunk[3];
+                out.push((b2 << 6) | b3);
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Strict standard UTF-8 base64 decoder ignoring ASCII whitespace, returning `None` on invalid bytes or UTF-8.
+pub fn decode_base64_utf8_strict(input: &str) -> Option<String> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut map = [255u8; 256];
+    for (i, &b) in TABLE.iter().enumerate() {
+        map[b as usize] = i as u8;
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0;
+    for &b in &clean {
+        if b == b'=' {
+            break;
+        }
+        let val = map[b as usize];
+        if val == 255 {
+            return None;
+        }
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[tauri::command]
 pub async fn native_http_request(
     request: NativeHttpRequest,

@@ -250,7 +250,7 @@ impl PcmChannelDither {
     /// Quantize a normalized sample [-1.0, 1.0] to 24-bit integer [-8388608, 8388607]
     #[inline]
     pub fn quantize_24bit(&mut self, sample: f64, dither: DitherType) -> i32 {
-        const SCALE: f64 = 8388607.0;
+        const SCALE: f64 = 8_388_608.0;
         let clamped = if dither == DitherType::None {
             sample.clamp(-1.0, 1.0)
         } else {
@@ -284,7 +284,7 @@ impl PcmChannelDither {
     /// Quantize a normalized sample [-1.0, 1.0] to 32-bit signed integer [-2147483647, 2147483647]
     #[inline]
     pub fn quantize_32bit(&mut self, sample: f64, dither: DitherType) -> i32 {
-        const SCALE: f64 = 2_147_483_647.0;
+        const SCALE: f64 = 2_147_483_648.0;
         let clamped = if dither == DitherType::None {
             sample.clamp(-1.0, 1.0)
         } else {
@@ -293,7 +293,7 @@ impl PcmChannelDither {
         let x = clamped * SCALE;
 
         match dither {
-            DitherType::None => (x.round() as i64).clamp(-2_147_483_647, 2_147_483_647) as i32,
+            DitherType::None => (x.round() as i64).clamp(-2_147_483_648, 2_147_483_647) as i32,
             DitherType::Tpdf | DitherType::HpTpdf | DitherType::Gauss => {
                 let d = self.next_dither_lsb(dither);
                 ((x + d).round() as i64).clamp(-2_147_483_647, 2_147_483_647) as i32
@@ -626,6 +626,88 @@ pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
     scan_channel(right, p_l)
 }
 
+/// Stateful smooth stereo True-Peak limiter using 8x ITU-R BS.1770-4 inter-sample peak
+/// detection, smooth pre-peak attack ramp, and ~80 ms exponential release so adjacent blocks
+/// never exhibit hard step gain discontinuities.
+#[derive(Debug, Clone)]
+pub struct StereoTruePeakLimiter {
+    ceiling: f64,
+    current_gain: f64,
+    release_coeff: f64,
+}
+
+impl StereoTruePeakLimiter {
+    pub fn new(ceiling: f64, sample_rate: f64) -> Self {
+        let fs = sample_rate.max(8000.0);
+        Self {
+            ceiling: ceiling.clamp(0.1, 1.0),
+            current_gain: 1.0,
+            release_coeff: (-1.0 / (0.080 * fs)).exp(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.current_gain = 1.0;
+    }
+
+    pub fn current_gain(&self) -> f64 {
+        self.current_gain
+    }
+
+    pub fn process_block(&mut self, left: &mut [f64], right: &mut [f64]) {
+        let n = left.len().min(right.len());
+        if n == 0 {
+            return;
+        }
+        let tp = estimate_stereo_true_peak_8x(&left[..n], &right[..n]);
+        let target_gain = if tp > self.ceiling && tp.is_finite() {
+            (self.ceiling / tp).clamp(0.05, 1.0)
+        } else {
+            1.0
+        };
+
+        // Fast unity pass-through when limiter is idle and block is cleanly below ceiling
+        if target_gain >= 1.0 - 1e-7 && (self.current_gain - 1.0).abs() <= 1e-7 {
+            self.current_gain = 1.0;
+            return;
+        }
+
+        if target_gain < self.current_gain {
+            // Smooth attack reaching target_gain before the first hot excursion inside the block
+            let pre_thresh = self.ceiling * 0.90;
+            let first_hot = (0..n)
+                .find(|&i| left[i].abs().max(right[i].abs()) > pre_thresh)
+                .unwrap_or_else(|| n.min(16));
+            let ramp_n = first_hot.clamp(1, 32).min(n);
+            let start_g = self.current_gain;
+            let delta = target_gain - start_g;
+            let denom = ramp_n as f64;
+            for i in 0..ramp_n {
+                let alpha = 0.5 * (1.0 - (PI * ((i + 1) as f64) / denom).cos());
+                let g = start_g + delta * alpha;
+                left[i] *= g;
+                right[i] *= g;
+            }
+            for i in ramp_n..n {
+                left[i] *= target_gain;
+                right[i] *= target_gain;
+            }
+            self.current_gain = target_gain;
+        } else {
+            // Exponential release toward target_gain
+            let one_minus = 1.0 - self.release_coeff;
+            for i in 0..n {
+                self.current_gain += one_minus * (target_gain - self.current_gain);
+                left[i] *= self.current_gain;
+                right[i] *= self.current_gain;
+            }
+            if target_gain >= 1.0 && (1.0 - self.current_gain).abs() <= 1e-7 {
+                self.current_gain = 1.0;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,5 +725,35 @@ mod tests {
         }
         let tp = estimate_stereo_true_peak_8x(&l, &r);
         assert!(tp > 1.19, "Expected > +1.5 dBTP ISP on fs/4 burst, got {}", tp);
+    }
+
+    #[test]
+    fn test_stereo_true_peak_limiter_smooth_attack_and_release() {
+        let mut lim = StereoTruePeakLimiter::new(0.94406, 44_100.0);
+        // Block 1: hot burst starting after 16 samples -> clamps smoothly before peak
+        let mut l1 = vec![0.2f64; 512];
+        let mut r1 = vec![-0.2f64; 512];
+        for i in 16..512 {
+            l1[i] = 1.25 * (2.0 * PI * 997.0 * i as f64 / 44_100.0).sin();
+            r1[i] = -l1[i];
+        }
+        lim.process_block(&mut l1, &mut r1);
+        assert!(lim.current_gain() < 0.80, "expected limiter attenuation, got {}", lim.current_gain());
+        let max_l1 = l1.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        assert!(max_l1 <= 0.95, "expected clamped peak <= 0.95, got {}", max_l1);
+
+        // Block 2: quiet DC=0.5 block immediately after hot block -> sample 0 starts from previous gain (~0.75), NO step jump to 1.0
+        let g_before_b2 = lim.current_gain();
+        let mut l2 = vec![0.5f64; 4096];
+        let mut r2 = vec![-0.5f64; 4096];
+        lim.process_block(&mut l2, &mut r2);
+        assert!(
+            (l2[0] / 0.5 - g_before_b2).abs() < 0.01,
+            "Block 2 sample 0 must release continuously from {}, got ratio {}",
+            g_before_b2,
+            l2[0] / 0.5
+        );
+        // After ~93ms @ 44.1kHz, gain releases noticeably toward 1.0
+        assert!(lim.current_gain() > g_before_b2 + 0.15);
     }
 }

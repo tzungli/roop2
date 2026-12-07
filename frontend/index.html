@@ -2553,10 +2553,6 @@
                     </div>
                   </div>
                 </div>
-                <div class="about-update-box" id="aboutUpdateBox">
-                  <button type="button" class="btn btn-sm btn-secondary" id="btnCheckUpdates">🔄 檢查更新</button>
-                  <span class="about-update-status" id="aboutUpdateStatus"></span>
-                </div>
               </div>
 
               <!-- Quick Navigation Tabs / Index -->
@@ -2565,6 +2561,10 @@
                 <a href="#aboutSectionTech" class="about-nav-link">核心技術規格</a>
                 <a href="#aboutSectionLicense" class="about-nav-link">授權與開源宣告</a>
                 <a href="#aboutSectionDisclaimer" class="about-nav-link">免責聲明</a>
+                <div class="about-update-box" id="aboutUpdateBox">
+                  <button type="button" class="about-nav-link about-update-btn" id="btnCheckUpdates">🔄 檢查更新</button>
+                  <span class="about-update-status" id="aboutUpdateStatus"></span>
+                </div>
               </div>
 
               <!-- 1. DSP Measurement Report & Acoustic Matching Guide -->
@@ -3743,10 +3743,10 @@
                       <button class="dsp-pill pill-dsd active" data-order="5" title="5 階 CRFB 雙重諧振零點調變 (發燒高動態，噪聲外推至 100kHz)">5 階 (CRFB)</button>
                       <button class="dsp-pill pill-dsd" data-order="7" title="7 階 CLANS 三重諧振零點調變 (極致微動態解析，極寬音場)">7 階 (CLANS)</button>
                       <button class="dsp-pill pill-dsd" data-order="50" title="仿 HQPlayer ASDM5EC：5 階高 H∞=1.88 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +10~14 dB、超聲噪聲 -12~-13.5 dB">ASDM5EC</button>
+                      <button class="dsp-pill pill-dsd" data-order="78" title="仿 HQPlayer ASDM7EC-ul (Ultra-Light)：7 階超輕量 M=2 / L=16 Trellis 延伸補償調變器，大幅降低 CPU 負荷且極高穩定度，適合搭配超長階濾波器或 DSD512/DSD1024">ASDM7EC-ul</button>
                       <button class="dsp-pill pill-dsd" data-order="70" title="仿 HQPlayer ASDM7EC：7 階高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +20~46 dB（DSD256 達 245.5 dB），極致純淨與立體堂音">ASDM7EC</button>
                       <button class="dsp-pill pill-dsd" data-order="55" title="仿 HQPlayer ASDM5EC-super 512+fs：專為 DSD512+ 調校之雙頻段非對稱（14.5k/36kHz 諧振）5 階 H∞=1.82 AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS（較 ASDM5EC 再降 -7.87 dB）、1.66x 即時速度且更輕盈">ASDM5EC-super 512+fs</button>
                       <button class="dsp-pill pill-dsd" data-order="75" title="仿 HQPlayer ASDM7EC-super 512+fs：專為 DSD512+ 調校之雙頻段非對稱（9.5k/18.5k/38kHz 諧振）7 階 AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS（推薦 DSD256 / DSD512）">ASDM7EC-super 512+fs</button>
-                      <button class="dsp-pill pill-dsd" data-order="78" title="7 階 M=8 / L=48 雙倍束寬超線性 Trellis 調變器">ASDM7EC-ul</button>
                     </div>
                   </div>
                   <!-- DSD Transport Mode Selection -->
@@ -4919,6 +4919,25 @@
       </div>
       <div class="modal-footer" style="padding: 16px 24px; display: flex; justify-content: flex-end; gap: 12px; border-top: 1px solid rgba(255,255,255,0.08); background: rgba(0,0,0,0.15);">
         <button class="btn btn-primary" id="btnConfirmImportReport" style="padding: 8px 22px;">確定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 自訂確認／訊息彈窗（取代原生 blocking confirm/alert） -->
+  <div id="appConfirmModal" class="modal-overlay app-confirm-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="appConfirmTitle">
+    <div class="modal-card playlist-name-modal-card app-confirm-modal-card">
+      <div class="playlist-modal-head">
+        <div class="playlist-modal-title-wrap">
+          <h3 id="appConfirmTitle">確認操作</h3>
+        </div>
+        <button type="button" class="icon-btn playlist-modal-close" id="btnCloseAppConfirm" title="關閉" aria-label="關閉">✕</button>
+      </div>
+      <div class="playlist-modal-body">
+        <div id="appConfirmMessage" class="app-confirm-message"></div>
+      </div>
+      <div class="playlist-modal-footer">
+        <button type="button" class="btn btn-secondary" id="btnAppConfirmCancel">取消</button>
+        <button type="button" class="btn btn-primary" id="btnAppConfirmOk">確定</button>
       </div>
     </div>
   </div>
