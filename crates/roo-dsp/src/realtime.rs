@@ -910,17 +910,12 @@ impl RealtimeDspPipeline {
         }
         self.apply_true_peak_guard_s1();
 
-        out_bytes.reserve(self.scratch_s1_l.len() * 6);
-        for i in 0..self.scratch_s1_l.len() {
-            let (ql, qr) = self.pcm_dither.quantize_24bit(
-                self.scratch_s1_l[i],
-                self.scratch_s1_r[i],
-                DitherType::Shibata,
-            );
-            let bl = ql.to_le_bytes();
-            let br = qr.to_le_bytes();
-            out_bytes.extend_from_slice(&[bl[0], bl[1], bl[2], br[0], br[1], br[2]]);
-        }
+        self.pcm_dither.quantize_24bit_to_le_bytes(
+            &self.scratch_s1_l,
+            &self.scratch_s1_r,
+            DitherType::Shibata,
+            out_bytes,
+        );
     }
 
     /// Upsample stereo `f64` input frames and pack as 24-bit signed little-endian stereo PCM.
@@ -946,16 +941,12 @@ impl RealtimeDspPipeline {
         }
         self.apply_true_peak_guard_s1();
 
-        out_bytes.reserve(self.scratch_s1_l.len() * 8);
-        for i in 0..self.scratch_s1_l.len() {
-            let (ql, qr) = self.pcm_dither.quantize_32bit(
-                self.scratch_s1_l[i],
-                self.scratch_s1_r[i],
-                DitherType::Shibata,
-            );
-            out_bytes.extend_from_slice(&ql.to_le_bytes());
-            out_bytes.extend_from_slice(&qr.to_le_bytes());
-        }
+        self.pcm_dither.quantize_32bit_to_le_bytes(
+            &self.scratch_s1_l,
+            &self.scratch_s1_r,
+            DitherType::Shibata,
+            out_bytes,
+        );
     }
 
     /// Upsample stereo `f64` input frames and pack as 32-bit signed little-endian stereo PCM (`8 bytes/frame`).

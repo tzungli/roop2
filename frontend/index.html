@@ -392,10 +392,10 @@
         </div>
 
         <!-- Empty Library Action Banner -->
-        <div id="overviewEmptyLibraryBanner" class="roo-section-banner" style="display: none; margin-bottom: 24px; padding: 20px 24px; background: linear-gradient(135deg, rgba(99, 102, 241, 0.08), rgba(6, 182, 212, 0.08)); border: 1px solid var(--border-color); border-radius: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;">
+        <div id="overviewEmptyLibraryBanner" class="roo-section-banner roo-empty-library-banner" style="display: none;">
           <div>
-            <h3 style="margin: 0 0 6px 0; font-size: 16px; font-weight: 700; color: var(--text-main);">目前音樂庫尚無曲目</h3>
-            <p id="overviewEmptyBannerSub" style="margin: 0; font-size: 13px; color: var(--text-muted);">您可以匯入本機音樂資料夾，或從已登入的 TIDAL 雲端曲庫一鍵同步您的收藏專輯與歌曲。</p>
+            <h3 style="margin: 0 0 6px 0; font-size: 15px; font-weight: 600; color: var(--text-main);">目前音樂庫尚無曲目</h3>
+            <p id="overviewEmptyBannerSub" style="margin: 0; font-size: 12.5px; color: var(--text-sub);">您可以匯入本機音樂資料夾，或從已登入的 TIDAL 雲端曲庫一鍵同步您的收藏專輯與歌曲。</p>
           </div>
           <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
             <button class="btn btn-primary btn-sm" id="btnEmptyBannerImportTidal" style="display: none;">一鍵匯入 TIDAL 最愛專輯</button>
@@ -405,7 +405,7 @@
           </div>
         </div>
 
-        <!-- 1.2 近期活動 Recent Activity (經典藍底卡片) -->
+        <!-- 1.2 近期活動 Recent Activity -->
         <div class="roo-section-banner roo-recent-activity-card">
           <div class="roo-banner-top-bar">
             <div class="roo-tab-group">
@@ -414,8 +414,8 @@
               <button class="roo-banner-tab active" id="tabRecentAdded" type="button">已新增</button>
             </div>
             <div class="roo-banner-actions">
-              <button class="roo-nav-arrow-btn" id="btnRecentActivityPrev" title="向前捲動">❮</button>
-              <button class="roo-nav-arrow-btn" id="btnRecentActivityNext" title="向後捲動">❯</button>
+              <button class="roo-nav-arrow-btn" id="btnRecentActivityPrev" title="向前捲動">←</button>
+              <button class="roo-nav-arrow-btn" id="btnRecentActivityNext" title="向後捲動">→</button>
               <button class="roo-btn-more" id="btnRecentActivityMore">更多</button>
             </div>
           </div>
@@ -449,8 +449,8 @@
               </div>
             </div>
             <div class="roo-banner-actions">
-              <button class="roo-nav-arrow-btn" id="btnDailyPickPrev" title="上一精選">‹</button>
-              <button class="roo-nav-arrow-btn" id="btnDailyPickNext" title="下一精選">›</button>
+              <button class="roo-nav-arrow-btn" id="btnDailyPickPrev" title="上一精選">←</button>
+              <button class="roo-nav-arrow-btn" id="btnDailyPickNext" title="下一精選">→</button>
             </div>
           </div>
 
@@ -486,8 +486,8 @@
               <button class="roo-sub-tab" id="tabNewReleaseTracks">單曲</button>
             </div>
             <div class="roo-banner-actions">
-              <button class="roo-nav-arrow-btn" id="btnNewReleasesPrev">❮</button>
-              <button class="roo-nav-arrow-btn" id="btnNewReleasesNext">❯</button>
+              <button class="roo-nav-arrow-btn" id="btnNewReleasesPrev">←</button>
+              <button class="roo-nav-arrow-btn" id="btnNewReleasesNext">→</button>
               <button class="roo-btn-more" id="btnNewReleasesMore">更多</button>
             </div>
           </div>
@@ -520,8 +520,8 @@
           <div class="roo-section-head-bar">
             <h2 class="roo-block-title">你的每日精選合輯</h2>
             <div class="roo-banner-actions">
-              <button class="roo-nav-arrow-btn" id="btnDailyMixPrev">❮</button>
-              <button class="roo-nav-arrow-btn" id="btnDailyMixNext">❯</button>
+              <button class="roo-nav-arrow-btn" id="btnDailyMixPrev">←</button>
+              <button class="roo-nav-arrow-btn" id="btnDailyMixNext">→</button>
             </div>
           </div>
           <div class="roo-daily-mixes-grid" id="dailyMixesGrid">
@@ -534,8 +534,8 @@
           <div class="roo-section-head-bar">
             <h2 class="roo-block-title">來自 rooPlayer 的播放清單</h2>
             <div class="roo-banner-actions">
-              <button class="roo-nav-arrow-btn" id="btnRooPlaylistsPrev">❮</button>
-              <button class="roo-nav-arrow-btn" id="btnRooPlaylistsNext">❯</button>
+              <button class="roo-nav-arrow-btn" id="btnRooPlaylistsPrev">←</button>
+              <button class="roo-nav-arrow-btn" id="btnRooPlaylistsNext">→</button>
               <button class="roo-btn-more" id="btnRooPlaylistsMore">更多</button>
             </div>
           </div>
@@ -630,8 +630,8 @@
           <div class="roo-section-head-bar">
             <h2 class="roo-block-title">你最近聆聽的藝術家</h2>
             <div class="roo-banner-actions">
-              <button class="roo-nav-arrow-btn" id="btnRecentArtistsPrev">❮</button>
-              <button class="roo-nav-arrow-btn" id="btnRecentArtistsNext">❯</button>
+              <button class="roo-nav-arrow-btn" id="btnRecentArtistsPrev">←</button>
+              <button class="roo-nav-arrow-btn" id="btnRecentArtistsNext">→</button>
               <button class="roo-btn-more" id="btnRecentArtistsMore">更多</button>
             </div>
           </div>
@@ -655,8 +655,8 @@
           <div class="roo-section-head-bar">
             <h2 class="roo-block-title">推薦藝術家</h2>
             <div class="roo-banner-actions">
-              <button class="roo-nav-arrow-btn" id="btnRecArtistsPrev">❮</button>
-              <button class="roo-nav-arrow-btn" id="btnRecArtistsNext">❯</button>
+              <button class="roo-nav-arrow-btn" id="btnRecArtistsPrev">←</button>
+              <button class="roo-nav-arrow-btn" id="btnRecArtistsNext">→</button>
               <button class="roo-btn-more" id="btnRecArtistsMore">更多</button>
             </div>
           </div>
@@ -2273,7 +2273,7 @@
                   </div>
                   <div class="roo-settings-core-info">
                     <div class="roo-settings-core-name">此 電腦</div>
-                    <div class="roo-settings-core-sub">rooPlayer v0.3.2</div>
+                    <div class="roo-settings-core-sub">rooPlayer v0.3.3</div>
                   </div>
                 </div>
               </div>
@@ -2345,7 +2345,7 @@
 
               <div class="roo-settings-group-title" style="margin-top: 14px;">無線串流接收</div>
               <div class="roo-settings-list">
-                <div class="roo-settings-row">
+                <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">AirPlay 接收器</div>
                     <div class="roo-settings-row-desc" id="airplayReceiverStatusText" style="display: none;"></div>
@@ -2356,7 +2356,7 @@
                     <span class="roo-switch-state" id="toggleAirplayReceiverLabel">否</span>
                   </label>
                 </div>
-                <div id="airplayReceiverKeyHelp" class="roo-settings-row" style="display: none; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 10px; font-size: 12px; line-height: 1.55;">
+                <div id="airplayReceiverKeyHelp" class="roo-settings-row roo-settings-row-no-divider" style="display: none; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 10px; font-size: 12px; line-height: 1.55;">
                   <div>需要 RAOP 私鑰（<code>raop_airport.key</code>）以支援 iPhone / iPad 連線：</div>
                   <div>
                     <a id="airplayReceiverKeyUrlLink" href="https://raw.githubusercontent.com/juhovh/shairplay/master/airport.key" style="color: var(--accent-primary, #8b5cf6); word-break: break-all;">https://raw.githubusercontent.com/juhovh/shairplay/master/airport.key</a>
@@ -2367,7 +2367,7 @@
                     <li>關閉再重新開啟上方「AirPlay 接收器」開關即可生效。</li>
                   </ol>
                 </div>
-                <div class="roo-settings-row">
+                <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">DLNA 接收器</div>
                     <div class="roo-settings-row-desc" id="dlnaReceiverStatusText" style="display: none;"></div>
@@ -2562,7 +2562,7 @@
                   <div class="app-info-titles">
                     <div class="app-title-row">
                       <h2>rooPlayer</h2>
-                      <span class="version-tag">v0.3.2</span>
+                      <span class="version-tag">v0.3.3</span>
                     </div>
                     <div class="app-meta-badges">
                       <span class="meta-badge">Rust Native Kernel</span>
@@ -3767,6 +3767,7 @@
                       <button class="dsp-pill pill-dsd" data-order="70" title="仿 HQPlayer ASDM7EC：7 階高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +20~46 dB（DSD256 達 245.5 dB），極致純淨與立體堂音">ASDM7EC</button>
                       <button class="dsp-pill pill-dsd" data-order="55" title="仿 HQPlayer ASDM5EC-super 512+fs：專為 DSD512+ 調校之雙頻段非對稱（14.5k/36kHz 諧振）5 階 H∞=1.82 AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS（較 ASDM5EC 再降 -7.87 dB）、1.66x 即時速度且更輕盈">ASDM5EC-super 512+fs</button>
                       <button class="dsp-pill pill-dsd" data-order="75" title="仿 HQPlayer ASDM7EC-super 512+fs：專為 DSD512+ 調校之雙頻段非對稱（9.5k/18.5k/38kHz 諧振）7 階 AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS（推薦 DSD256 / DSD512）">ASDM7EC-super 512+fs</button>
+                      <button class="dsp-pill pill-dsd" data-order="79" title="Trellis7-M8：7 階高 H∞ 雙頻段非對稱諧振 + AVX2 雙組 M=8 / L=64 寬束 Trellis 調變器，較 ASDM7EC-super 512+fs 進一步提升帶內 SNR 並降低超聲底噪與切換率">Trellis7-M8</button>
                     </div>
                   </div>
                   <!-- DSD Transport Mode Selection -->
@@ -3823,10 +3824,27 @@
                     <div class="dsp-pill-selector" id="dspDitherSelector">
                       <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動 (錄音室標準，絕對線性)">TPDF</button>
                       <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高頻加權三角形抖動 (降低人耳敏感區底噪 ~3.5dB)">HP-TPDF</button>
-                      <button class="dsp-pill" data-dither="shaped" title="Noise-Shaped：人耳等響度噪聲整形 (聽覺敏感區底噪降低 12~15dB)">Noise-Shaped</button>
-                      <button class="dsp-pill" data-dither="shibata" title="Shibata：9 階心理聲學噪聲整形 (人耳敏銳區雜訊壓抑並推向高頻)">Shibata</button>
-                      <button class="dsp-pill" data-dither="gauss" title="Gauss：高斯溫潤分佈抖動 (徹底打散 DSD 調變器極限環與閒置雜音)">Gauss</button>
+                      <button class="dsp-pill" data-dither="shaped" title="Noise-Shaped (LNS15)：取樣率自適應 15 階 Terhardt / ISO-226 心理聲學噪聲整形 + 超聲保護階梯">Noise-Shaped</button>
+                      <button class="dsp-pill" data-dither="shibata" title="Shibata / Pole-Zero：44.1/48k 使用高解析 15 階心理聲學整形；>=88.2k 啟用旗艦 6/8 階 Chebyshev-Butterworth 極零點共振整形 (可聽帶噪底狂降 >25–89 dB) 與防飽和保護">Shibata</button>
+                      <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體與靜電系統更友善">Pole-Zero Safe</button>
+                      <button class="dsp-pill" data-dither="gauss" title="Gauss (HP-Gauss)：256-bit Xoshiro256++ 高通高斯分佈抖動 (徹底打散 DSD 極限環與閒置雜音並壓低音頻噪底)">Gauss</button>
                       <button class="dsp-pill" data-dither="none" title="關閉抖動 (直通截斷)">關閉</button>
+                    </div>
+                  </div>
+
+                  <!-- Target DAC Bit Depth (R2R / NOS Mode) -->
+                  <div class="dsp-option-group roon-src-row" id="dspDacBitsGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">DAC 位元深度</span>
+                      <span class="roon-src-label-sub">DAC Bits (R2R)</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDacBitsSelector">
+                      <button class="dsp-pill active" data-dac-bits="0" title="自動依輸出裝置與串流協定決定原生位元深度">自動</button>
+                      <button class="dsp-pill" data-dac-bits="16" title="鎖定 16-bit 量化搭配高階噪聲整形 (適用經典 16-bit R2R DAC)">16-bit</button>
+                      <button class="dsp-pill" data-dac-bits="18" title="鎖定 18-bit 量化搭配高階噪聲整形 (適用 R2R 18-bit DAC)">18-bit</button>
+                      <button class="dsp-pill" data-dac-bits="20" title="鎖定 20-bit 量化搭配高階噪聲整形 (適用高精度 R2R 20-bit DAC)">20-bit</button>
+                      <button class="dsp-pill" data-dac-bits="24" title="鎖定 24-bit 量化輸出">24-bit</button>
+                      <button class="dsp-pill" data-dac-bits="32" title="依 32-bit 串流原生輸出 (不額外截斷)">32-bit</button>
                     </div>
                   </div>
 
@@ -4477,9 +4495,9 @@
         <div>
           <h3 class="update-modal-title">✨ 發現新版本 rooPlayer</h3>
           <div class="update-version-row">
-            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.3.2</span>
+            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.3.3</span>
             <span class="update-ver-arrow">➔</span>
-            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.3.2</span>
+            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.3.3</span>
             <span class="update-size-label" id="updateAssetSizeLabel"></span>
           </div>
         </div>

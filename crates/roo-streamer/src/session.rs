@@ -476,45 +476,19 @@ fn render_pcm_range_helper(
     start_f: usize,
     end_f: usize,
     out_bits: u16,
+    dac_bits: u8,
     dither_type: roo_dsp::DitherType,
     ditherer: &mut roo_dsp::StereoPcmDitherer,
     mut post_limiter: Option<&mut roo_dsp::StereoTruePeakLimiter>,
     buf: &mut [u8],
 ) {
-    let mut off = 0;
-    let is_32 = out_bits == 32;
-
-    macro_rules! write_stereo_sample {
-        ($sl:expr, $sr:expr) => {
-            if is_32 {
-                let (i_l, i_r) = ditherer.quantize_32bit($sl, $sr, dither_type);
-                buf[off..off + 4].copy_from_slice(&i_l.to_le_bytes());
-                buf[off + 4..off + 8].copy_from_slice(&i_r.to_le_bytes());
-                off += 8;
-            } else {
-                let (i_l, i_r) = ditherer.quantize_24bit($sl, $sr, dither_type);
-                let bytes_l = i_l.to_le_bytes();
-                buf[off] = bytes_l[0];
-                buf[off + 1] = bytes_l[1];
-                buf[off + 2] = bytes_l[2];
-                let bytes_r = i_r.to_le_bytes();
-                buf[off + 3] = bytes_r[0];
-                buf[off + 4] = bytes_r[1];
-                buf[off + 5] = bytes_r[2];
-                off += 6;
-            }
-        };
-    }
-
     if target_rate != src_rate {
         if let Some(res) = resampler {
             let (mut up_l, mut up_r) = res.upsample_range_stereo(left, right, ratio, start_f, end_f);
             if let Some(lim) = post_limiter.as_deref_mut() {
                 lim.process_block(&mut up_l, &mut up_r);
             }
-            for (sl_f, sr_f) in up_l.into_iter().zip(up_r.into_iter()) {
-                write_stereo_sample!(sl_f, sr_f);
-            }
+            ditherer.quantize_pcm_into_le_slice(&up_l, &up_r, out_bits, dac_bits, dither_type, buf);
             return;
         }
     }
@@ -530,16 +504,32 @@ fn render_pcm_range_helper(
             tmp_r.push(right[idx]);
         }
         lim.process_block(&mut tmp_l, &mut tmp_r);
-        for (sl_f, sr_f) in tmp_l.into_iter().zip(tmp_r.into_iter()) {
-            write_stereo_sample!(sl_f, sr_f);
-        }
+        ditherer.quantize_pcm_into_le_slice(&tmp_l, &tmp_r, out_bits, dac_bits, dither_type, buf);
         return;
     }
 
-    for i in start_f..end_f {
-        let idx = i.min(left.len().saturating_sub(1));
-        write_stereo_sample!(left[idx], right[idx]);
+    if end_f <= left.len() && end_f <= right.len() && start_f < end_f {
+        ditherer.quantize_pcm_into_le_slice(
+            &left[start_f..end_f],
+            &right[start_f..end_f],
+            out_bits,
+            dac_bits,
+            dither_type,
+            buf,
+        );
+        return;
     }
+
+    let len = end_f.saturating_sub(start_f);
+    let max_idx = left.len().min(right.len()).saturating_sub(1);
+    let mut tmp_l = Vec::with_capacity(len);
+    let mut tmp_r = Vec::with_capacity(len);
+    for i in start_f..end_f {
+        let idx = i.min(max_idx);
+        tmp_l.push(left[idx]);
+        tmp_r.push(right[idx]);
+    }
+    ditherer.quantize_pcm_into_le_slice(&tmp_l, &tmp_r, out_bits, dac_bits, dither_type, buf);
 }
 
 fn parse_dsp_extra(opts: &DspStreamOptions) -> DspExtraConfig {
@@ -1107,6 +1097,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         } else {
             None
         };
+        let dac_bits = parse_dsp_extra(opts).dac_bits;
         let dither_type = resolve_pcm_dither(opts, out_bits, is_bit_perfect);
         let mut ditherer = roo_dsp::StereoPcmDitherer::with_sample_rate(target_rate as f64);
         let initial_frames = out_frames.min(target_rate as usize * 3);
@@ -1122,6 +1113,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 0,
                 initial_frames,
                 out_bits,
+                dac_bits,
                 dither_type,
                 &mut ditherer,
                 post_limiter.as_mut(),
@@ -1195,6 +1187,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         curr_frame,
                         curr_frame + frames_to_run,
                         out_bits,
+                        dac_bits,
                         dither_type,
                         &mut ditherer,
                         post_limiter.as_mut(),
@@ -1407,6 +1400,8 @@ pub struct DspExtraConfig {
     pub crossfeed_preset: String,
     #[serde(alias = "crossfeed_level", default)]
     pub crossfeed_level: f64,
+    #[serde(alias = "dacBits", alias = "dac_bits", default)]
+    pub dac_bits: u8,
 }
 
 impl DspExtraConfig {
@@ -1419,6 +1414,7 @@ impl DspExtraConfig {
             || self.invert_r
             || (self.loudness_enabled && self.loudness_attenuation_db < -0.5)
             || self.crossfeed_enabled
+            || self.dac_bits >= 8
     }
 }
 
@@ -1914,28 +1910,26 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
 
         // 24-bit or 32-bit PCM samples: strict zero-modification bit-perfect when no DSP/resample active,
         // else 32-bit defaults to Shibata noise-shaping and 24-bit defaults to TPDF.
+        let dac_bits = parse_dsp_extra(opts).dac_bits;
         let dither_type = resolve_pcm_dither(opts, out_bits, is_bit_perfect);
         let mut ditherer = roo_dsp::StereoPcmDitherer::with_sample_rate(target_rate as f64);
 
         if out_bits == 32 {
-            for i in 0..out_frames {
-                let (i_l, i_r) = ditherer.quantize_32bit(up_l[i], up_r[i], dither_type);
-                out_buf.extend_from_slice(&i_l.to_le_bytes());
-                out_buf.extend_from_slice(&i_r.to_le_bytes());
-            }
+            ditherer.quantize_32bit_with_dac_bits_to_le_bytes(
+                &up_l[..out_frames],
+                &up_r[..out_frames],
+                dither_type,
+                dac_bits,
+                &mut out_buf,
+            );
         } else {
-            for i in 0..out_frames {
-                let (i_l, i_r) = ditherer.quantize_24bit(up_l[i], up_r[i], dither_type);
-                let bytes_l = i_l.to_le_bytes();
-                out_buf.push(bytes_l[0]);
-                out_buf.push(bytes_l[1]);
-                out_buf.push(bytes_l[2]);
-
-                let bytes_r = i_r.to_le_bytes();
-                out_buf.push(bytes_r[0]);
-                out_buf.push(bytes_r[1]);
-                out_buf.push(bytes_r[2]);
-            }
+            ditherer.quantize_24bit_with_dac_bits_to_le_bytes(
+                &up_l[..out_frames],
+                &up_r[..out_frames],
+                dither_type,
+                dac_bits,
+                &mut out_buf,
+            );
         }
 
         Ok(GeneratedStream {

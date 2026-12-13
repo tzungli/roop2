@@ -1037,7 +1037,7 @@ pub fn generate_monthly_roop_mixes(
         picked
     };
 
-    let mut out = Vec::with_capacity(5);
+    let mut out = Vec::with_capacity(10);
 
     // roopmix_01
     {
@@ -1199,6 +1199,159 @@ pub fn generate_monthly_roop_mixes(
             name: "roopmix_05".into(),
             artist_name: None,
             subtitle: "發燒與收藏精選".to_string(),
+            track_indices: picked,
+        });
+    }
+
+    // roopmix_06: Top #4 Artist + same-genre companions
+    {
+        let (sub, prim, sec): (String, Vec<u32>, Vec<u32>) = if let Some((art_name, _)) = top_artists.get(3) {
+            let art_norm = norm_str(art_name);
+            let by_art = rank_subset(
+                tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| norm_str(&t.artist) == art_norm)
+                    .map(|(i, _)| i as u32)
+                    .collect(),
+            );
+            let art_genre = by_art
+                .first()
+                .map(|&i| tracks[i as usize].genre.as_str())
+                .or_else(|| top_genres.get(2).map(|(g, _)| g.as_str()))
+                .or_else(|| top_genres.first().map(|(g, _)| g.as_str()))
+                .unwrap_or("Pop/Rock");
+            let mut by_genre: Vec<u32> = tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.genre == art_genre)
+                .map(|(i, _)| i as u32)
+                .collect();
+            rng.shuffle(&mut by_genre);
+            (format!("{} 與同風格精選", art_name), by_art, by_genre)
+        } else {
+            ("深度曲庫精選".to_string(), all_shuffled.clone(), all_ranked.clone())
+        };
+        let picked = pick_tracks(&prim, &sec, &mut global_used);
+        out.push(GeneratedMixOutput {
+            id: "roopmix_06".into(),
+            name: "roopmix_06".into(),
+            artist_name: None,
+            subtitle: sub,
+            track_indices: picked,
+        });
+    }
+
+    // roopmix_07: Top #2 Album / #5 Artist mix
+    {
+        let mut prim = Vec::new();
+        if let Some((alb_title, alb_art, _)) = top_albums.get(1) {
+            let at_n = norm_str(alb_title);
+            let ar_n = norm_str(alb_art);
+            for (i, t) in tracks.iter().enumerate() {
+                if norm_str(&t.album) == at_n && (ar_n.is_empty() || norm_str(&t.artist) == ar_n) {
+                    prim.push(i as u32);
+                }
+            }
+        }
+        if let Some((art5, _)) = top_artists.get(4) {
+            let a5_n = norm_str(art5);
+            let by_art5 = rank_subset(
+                tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| norm_str(&t.artist) == a5_n)
+                    .map(|(i, _)| i as u32)
+                    .collect(),
+            );
+            prim.extend(by_art5);
+        }
+        let sub = if let Some((art5, _)) = top_artists.get(4) {
+            format!("{} 焦點合輯", art5)
+        } else if let Some((alb_title, _, _)) = top_albums.get(1) {
+            format!("{} 延伸精選", alb_title)
+        } else {
+            "經典專輯精選".to_string()
+        };
+        let picked = pick_tracks(&prim, &all_shuffled, &mut global_used);
+        out.push(GeneratedMixOutput {
+            id: "roopmix_07".into(),
+            name: "roopmix_07".into(),
+            artist_name: None,
+            subtitle: sub,
+            track_indices: picked,
+        });
+    }
+
+    // roopmix_08: Top #3 Genre mix
+    {
+        let g3 = top_genres.get(2).map(|(g, _)| g.as_str());
+        let (sub, prim) = if let Some(g) = g3 {
+            let by_g3 = rank_subset(
+                tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.genre == g)
+                    .map(|(i, _)| i as u32)
+                    .collect(),
+            );
+            (format!("{} 精選曲風", g), by_g3)
+        } else {
+            ("多元曲風精選".to_string(), all_shuffled.clone())
+        };
+        let picked = pick_tracks(&prim, &all_shuffled, &mut global_used);
+        out.push(GeneratedMixOutput {
+            id: "roopmix_08".into(),
+            name: "roopmix_08".into(),
+            artist_name: None,
+            subtitle: sub,
+            track_indices: picked,
+        });
+    }
+
+    // roopmix_09: Unplayed / Deep Cuts discovery
+    {
+        let mut unplayed: Vec<u32> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| signals.stats_tracks.get(&track_stat_key(t)).copied().unwrap_or(0.0) <= 0.0)
+            .map(|(i, _)| i as u32)
+            .collect();
+        rng.shuffle(&mut unplayed);
+        let picked = pick_tracks(&unplayed, &all_shuffled, &mut global_used);
+        out.push(GeneratedMixOutput {
+            id: "roopmix_09".into(),
+            name: "roopmix_09".into(),
+            artist_name: None,
+            subtitle: "未播遺珠精選".to_string(),
+            track_indices: picked,
+        });
+    }
+
+    // roopmix_10: Late-night / Acoustic / Vocal / Jazz / Classical discovery blend
+    {
+        let mut late_night: Vec<u32> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                let g = t.genre.to_ascii_lowercase();
+                g.contains("jazz")
+                    || g.contains("classical")
+                    || g.contains("vocal")
+                    || g.contains("acoustic")
+                    || g.contains("ambient")
+                    || g.contains("easy")
+                    || g.contains("blues")
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        rng.shuffle(&mut late_night);
+        let picked = pick_tracks(&late_night, &all_shuffled, &mut global_used);
+        out.push(GeneratedMixOutput {
+            id: "roopmix_10".into(),
+            name: "roopmix_10".into(),
+            artist_name: None,
+            subtitle: "深夜探索精選".to_string(),
             track_indices: picked,
         });
     }
@@ -1494,7 +1647,7 @@ mod tests {
         assert_eq!(daily_mixes.len(), 3);
 
         let roop_mixes = generate_monthly_roop_mixes(&catalog, &signals);
-        assert_eq!(roop_mixes.len(), 5);
+        assert_eq!(roop_mixes.len(), 10);
         assert!(roop_mixes.iter().all(|m| !m.track_indices.is_empty()));
 
         let daily_recs = generate_daily_recommended_albums(&catalog, &signals, 5);

@@ -1428,15 +1428,21 @@ pub async fn dlna_play_live_url(
         Some(sample_rate.unwrap_or(44100).max(44100))
     };
 
-    let app_icon_url = if let Some(rest) = stream_url.strip_prefix("http://") {
-        let origin = rest.split('/').next().unwrap_or("127.0.0.1:39840");
-        format!("http://{}/app-icon.jpg", origin)
+    let origin = if let Some(rest) = stream_url.strip_prefix("http://") {
+        rest.split('/').next().unwrap_or("127.0.0.1:39840")
     } else {
-        "http://127.0.0.1:39840/app-icon.jpg".to_string()
+        "127.0.0.1:39840"
     };
-    let final_cover = cover_url
-        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
-        .unwrap_or(app_icon_url);
+    let app_icon_url = format!("http://{}/app-icon.jpg", origin);
+    let final_cover = match cover_url.filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
+        Some(remote_url) => {
+            // Proxy remote HTTPS/HTTP cover art (e.g. Spotify i.scdn.co) through local HTTP /cover/<token>/cover.jpg
+            // so hardware DLNA renderers that cannot handle external HTTPS TLS still display artwork reliably.
+            roo_streamer::register_cover_for_token(&live_token, Some(remote_url), None);
+            format!("http://{}/cover/{}/cover.jpg", origin, live_token)
+        }
+        None => app_icon_url,
+    };
 
     manager
         .play(
