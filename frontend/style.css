@@ -9862,6 +9862,26 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 /* Album Grid Size Modes */
+.album-grid.cover-size-xsmall {
+  grid-template-columns: repeat(auto-fill, minmax(85px, 1fr)) !important;
+  gap: 10px !important;
+}
+.album-grid.cover-size-xsmall .album-card {
+  padding: 5px !important;
+  border-radius: 2px !important;
+}
+.album-grid.cover-size-xsmall .album-title {
+  font-size: 11px !important;
+  margin-bottom: 1px !important;
+}
+.album-grid.cover-size-xsmall .album-artist {
+  font-size: 10px !important;
+}
+.album-grid.cover-size-xsmall .album-quality-tag {
+  font-size: 7.5px !important;
+  padding: 1px 4px !important;
+}
+
 .album-grid.cover-size-small {
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)) !important;
   gap: 14px !important;
@@ -9999,6 +10019,11 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
   flex-shrink: 0;
   transition: width 0.25s cubic-bezier(0.16, 1, 0.3, 1), height 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.album-detail-art-box.size-xsmall {
+  width: 104px !important;
+  height: 104px !important;
 }
 
 .album-detail-art-box.size-small {
@@ -18948,24 +18973,24 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   cursor: not-allowed;
 }
 
-/* Spotify Connect Floating Mini-Player Widget (bottom-left) */
+/* Spotify Connect Floating Mini-Player Widget (bottom-left, compact 75% scale) */
 .spotify-floating-widget {
   position: fixed;
-  left: 16px;
-  bottom: 96px;
+  left: 14px;
+  bottom: 92px;
   z-index: 1200;
-  width: 312px;
-  padding: 10px 12px 10px;
-  border-radius: 4px;
+  width: 234px;
+  padding: 7px 9px 7px;
+  border-radius: 2px;
   background: rgba(18, 20, 26, 0.78);
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   border: 1px solid rgba(255, 255, 255, 0.11);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
   color: var(--text-main, #f4f4f5);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   user-select: none;
   animation: spotifyWidgetFadeIn 160ms ease-out;
 }
@@ -18973,7 +18998,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 @keyframes spotifyWidgetFadeIn {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -18985,32 +19010,31 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .spotify-widget-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
+  gap: 5px;
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: #1ed760;
 }
 
 .spotify-widget-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: #1ed760;
-  box-shadow: 0 0 6px rgba(30, 215, 96, 0.75);
 }
 
 .spotify-widget-close {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border: none;
-  border-radius: 3px;
+  border-radius: 2px;
   background: transparent;
   color: rgba(255, 255, 255, 0.62);
   display: inline-flex;
@@ -19021,6 +19045,11 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   transition: background 120ms ease, color 120ms ease;
 }
 
+.spotify-widget-close svg {
+  width: 11px;
+  height: 11px;
+}
+
 .spotify-widget-close:hover {
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
@@ -19029,14 +19058,14 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .spotify-widget-body {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
 .spotify-widget-cover {
-  width: 56px;
-  height: 56px;
-  border-radius: 3px;
+  width: 42px;
+  height: 42px;
+  border-radius: 2px;
   object-fit: cover;
   flex-shrink: 0;
   background: rgba(255, 255, 255, 0.06);
@@ -19045,13 +19074,13 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .spotify-widget-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   flex: 1;
 }
 
 .spotify-widget-title {
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 600;
   color: #ffffff;
   white-space: nowrap;
@@ -19060,7 +19089,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .spotify-widget-artist {
-  font-size: 12px;
+  font-size: 10px;
   color: rgba(255, 255, 255, 0.78);
   white-space: nowrap;
   overflow: hidden;
@@ -19068,7 +19097,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .spotify-widget-album {
-  font-size: 11px;
+  font-size: 9.5px;
   color: rgba(255, 255, 255, 0.54);
   white-space: nowrap;
   overflow: hidden;
@@ -19078,13 +19107,13 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .spotify-widget-progress-wrap {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .spotify-widget-progress-bar {
   position: relative;
   width: 100%;
-  height: 4px;
+  height: 3px;
   border-radius: 2px;
   background: rgba(255, 255, 255, 0.16);
   cursor: pointer;
@@ -19092,7 +19121,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .spotify-widget-progress-bar:hover {
-  height: 5px;
+  height: 4px;
 }
 
 .spotify-widget-progress-fill {
@@ -19106,7 +19135,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .spotify-widget-times {
   display: flex;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 9px;
   font-variant-numeric: tabular-nums;
   color: rgba(255, 255, 255, 0.58);
 }
@@ -19115,14 +19144,14 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 10px;
 }
 
 .spotify-widget-btn {
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
   border: none;
-  border-radius: 4px;
+  border-radius: 2px;
   background: transparent;
   color: rgba(255, 255, 255, 0.85);
   display: inline-flex;
@@ -19133,14 +19162,19 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   transition: background 120ms ease, color 120ms ease;
 }
 
+.spotify-widget-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
 .spotify-widget-btn:hover {
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
 
 .spotify-widget-btn-primary {
-  width: 34px;
-  height: 34px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
@@ -19214,4 +19248,582 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 [data-theme="light"] .spotify-widget-btn-primary:hover {
   background: #16a34a;
   color: #ffffff;
+}
+
+/* ==========================================================================
+   Tonal Studio Global Alignment — Block 1: Streaming Views & Album Edit Modal
+   ========================================================================== */
+.streaming-unified-view .kkbox-playlist-header-card,
+.streaming-unified-view .kkbox-detail-banner,
+.streaming-unified-view .tidal-detail-banner,
+.streaming-unified-view .tidal-not-connected-banner,
+.streaming-unified-view .tidal-fav-albums-toolbar,
+.streaming-unified-view .kkbox-playlist-card {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: none !important;
+}
+
+.streaming-unified-view .kkbox-playlist-card:hover {
+  background: var(--overview-tonal-hover) !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+
+.streaming-unified-view .kkbox-track-row,
+.streaming-unified-view .tidal-track-row {
+  border-radius: 2px !important;
+  border: none !important;
+  background: transparent !important;
+}
+
+.streaming-unified-view .kkbox-track-row:hover,
+.streaming-unified-view .tidal-track-row:hover {
+  background: var(--overview-tonal-hover) !important;
+  border: none !important;
+}
+
+.streaming-unified-view .kkbox-search-box,
+.streaming-unified-view .tidal-search-box,
+.streaming-unified-view .btn-kkbox-search,
+.streaming-unified-view .btn-tidal-account,
+.streaming-unified-view .tidal-chip-btn,
+.streaming-unified-view .kkbox-cat-chip,
+.streaming-unified-view .btn-sub-tab {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: none !important;
+}
+
+.streaming-unified-view .tidal-chip-btn:hover,
+.streaming-unified-view .kkbox-cat-chip:hover,
+.streaming-unified-view .btn-sub-tab:hover,
+.streaming-unified-view .btn-tidal-account:hover {
+  background: var(--overview-tonal-hover) !important;
+}
+
+.streaming-unified-view .tidal-chip-btn.active,
+.streaming-unified-view .kkbox-cat-chip.active,
+.streaming-unified-view .btn-sub-tab.active {
+  background: var(--overview-tonal-hover) !important;
+  color: var(--text-main) !important;
+  box-shadow: inset 0 -1.5px 0 var(--text-main) !important;
+}
+
+.kkbox-detail-cover,
+.tidal-detail-cover,
+.streaming-unified-view .kkbox-playlist-cover,
+.streaming-unified-view .tidal-playlist-cover {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.streaming-unified-view .kkbox-badge-name,
+.streaming-unified-view .tidal-badge-name {
+  font-size: 24px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+}
+
+.streaming-unified-view .kkbox-section-title-wrap h2,
+.streaming-unified-view .tidal-section-title-wrap h2 {
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em !important;
+}
+
+.streaming-unified-view .kkbox-subnav-bar,
+.streaming-unified-view .tidal-subnav-bar {
+  border-bottom: none !important;
+}
+
+/* Album Edit Modal (#albumEditModal) */
+.album-edit-modal-card {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42) !important;
+}
+
+.album-edit-cover-dropzone,
+.album-edit-cand-card,
+.album-edit-input,
+.album-edit-cand-thumb,
+.album-edit-readonly-badge,
+.album-edit-cover-chip {
+  border-radius: 2px !important;
+}
+
+.album-edit-cover-dropzone,
+.album-edit-cand-card,
+.album-edit-input {
+  border: none !important;
+  background: var(--bg-main) !important;
+  box-shadow: none !important;
+}
+
+.album-edit-cand-card:hover {
+  background: var(--overview-tonal-hover) !important;
+}
+
+/* ==========================================================================
+   Tonal Studio Global Alignment — Block 2: MUSE DSP & Settings
+   ========================================================================== */
+.muse-top-bar {
+  border-bottom: none !important;
+  background: var(--overview-tonal) !important;
+}
+
+.muse-sidebar {
+  border-right: none !important;
+  background: var(--overview-tonal) !important;
+}
+
+.muse-sublogo {
+  display: none !important;
+}
+
+.muse-zone-card,
+.muse-chain-card,
+.muse-graph-card,
+.dsp-sox-body.roon-src-card,
+.uf-manage-row,
+#ufPreviewCanvas {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: none !important;
+}
+
+.muse-chain-card:hover {
+  background: var(--overview-tonal-hover) !important;
+}
+
+.muse-chain-card.active {
+  background: var(--overview-tonal-hover) !important;
+  border: none !important;
+  box-shadow: inset 2px 0 0 var(--album-accent) !important;
+}
+
+.muse-preset-menu,
+.muse-eq-preset-menu {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42) !important;
+}
+
+.muse-number-input,
+.muse-select-clean,
+.muse-preset-btn,
+.muse-remove-filter-btn,
+.dsp-pill,
+.uf-form-col .form-control,
+.uf-seg-btn,
+.uf-save-btn,
+.uf-delete-btn,
+.uf-mini-btn,
+.rg-radio-pill {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.dsp-pill {
+  background: var(--overview-tonal) !important;
+}
+
+.dsp-pill:hover {
+  background: var(--overview-tonal-hover) !important;
+}
+
+.dsp-pill.active,
+.dsp-pill.pill-dsd.active {
+  background: var(--album-accent) !important;
+  color: var(--album-accent-fg) !important;
+  box-shadow: none !important;
+}
+
+.dsp-guide-link:hover {
+  box-shadow: none !important;
+}
+
+.muse-slot-section {
+  border-top: none !important;
+}
+
+.muse-filter-circle-icon,
+.muse-panel-header-icon {
+  border: none !important;
+  background: var(--bg-main) !important;
+}
+
+/* Settings Page (#viewSettings) */
+.roo-settings-nav {
+  border-right: none !important;
+}
+
+.roo-settings-tab,
+.roo-settings-select,
+.capture-refresh-btn,
+.roo-subsonic-url-code,
+.roo-subsonic-input,
+.roo-settings-action-btn,
+.roo-settings-refresh-btn,
+.roo-settings-input,
+.roo-display-action-btn,
+.about-nav-link,
+.meta-badge {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: none !important;
+}
+
+.roo-settings-tab:hover,
+.roo-settings-action-btn:hover,
+.roo-settings-refresh-btn:hover,
+.roo-display-action-btn:hover,
+.about-nav-link:hover {
+  background: var(--overview-tonal-hover) !important;
+}
+
+.roo-settings-tab.active {
+  background: var(--overview-tonal-hover) !important;
+  box-shadow: inset 2px 0 0 var(--album-accent) !important;
+}
+
+.roo-settings-core-card,
+.roo-device-manage-row,
+.supported-device-card,
+.about-card {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: none !important;
+}
+
+.roo-settings-core-icon,
+.about-app-logo {
+  border-radius: 2px !important;
+  box-shadow: none !important;
+}
+
+.roo-device-manage-row .roo-device-action-btn,
+.roo-device-manage-row .roo-device-menu-btn {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--bg-main) !important;
+}
+
+.roo-device-manage-menu {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42) !important;
+}
+
+/* ==========================================================================
+   Tonal Studio Global Alignment — Block 3: Browse, Detail & Playlists
+   ========================================================================== */
+.view-header {
+  border-bottom: none !important;
+  padding-bottom: 8px !important;
+}
+
+.page-title {
+  font-size: 24px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+}
+
+.section-header h2 {
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em !important;
+}
+
+.album-card,
+.cover-size-large .album-card {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 2px !important;
+  box-shadow: none !important;
+}
+
+.album-card:hover {
+  background: var(--overview-tonal-hover) !important;
+  border: none !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+.album-card .album-cover,
+.album-card .album-cover-wrap,
+.album-card img {
+  border-radius: 2px !important;
+  box-shadow: none !important;
+}
+
+.artist-card,
+.cover-size-large .artist-card {
+  border: none !important;
+  border-radius: 2px !important;
+  background: transparent !important;
+}
+
+.artist-card:hover {
+  background: var(--overview-tonal-hover) !important;
+  border: none !important;
+  transform: none !important;
+}
+
+.artist-avatar,
+.artist-detail-avatar-box {
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.pill-group,
+.size-pill-group,
+.select-dropdown,
+.search-results-summary-bar {
+  border: none !important;
+  border-radius: 2px !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: none !important;
+}
+
+.pill,
+.size-pill-group .pill {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.pill.active,
+.size-pill-group .pill.active {
+  box-shadow: none !important;
+  border: none !important;
+}
+
+.btn,
+.btn-primary,
+.btn-secondary {
+  border-radius: 2px !important;
+  box-shadow: none !important;
+}
+
+.btn-primary:hover,
+.btn-secondary:hover {
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+.btn-secondary {
+  border: none !important;
+  background: var(--overview-tonal) !important;
+}
+
+.btn-secondary:hover {
+  background: var(--overview-tonal-hover) !important;
+}
+
+.tracklist-table-container {
+  border-radius: 2px !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.track-play-badge {
+  border-radius: 2px !important;
+}
+
+.empty-hint,
+.roo-ll-empty {
+  border: none !important;
+  border-radius: 2px !important;
+  background: var(--overview-tonal) !important;
+}
+
+.roo-ll-remove {
+  border-radius: 2px !important;
+}
+
+.tag-tidal,
+.tag-tidal-hires,
+.data-source-badge,
+.recommend-reason-badge,
+.stat-pill,
+.genre-chip {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.stat-pill,
+.genre-chip {
+  background: var(--overview-tonal) !important;
+}
+
+/* Album Detail & Artist Detail */
+.album-detail-art-box {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.detail-title {
+  font-size: 26px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+}
+
+.artist-detail-name {
+  font-size: 26px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+}
+
+.album-detail-tabbar {
+  border-block-end: none !important;
+}
+
+.album-detail-tab {
+  font-size: 13.5px !important;
+  font-weight: 500 !important;
+  border-bottom: 1.5px solid transparent !important;
+}
+
+.album-detail-tab.active {
+  color: var(--text-main) !important;
+  border-bottom-color: var(--text-main) !important;
+}
+
+.credit-role-tab {
+  border-radius: 2px !important;
+  border-bottom: 1.5px solid transparent !important;
+}
+
+.credit-role-tab.active {
+  border-bottom-color: var(--text-main) !important;
+}
+
+.detail-actions .btn,
+.detail-actions button,
+.artist-detail-actions .btn,
+.artist-detail-actions button {
+  box-shadow: none !important;
+}
+
+.album-recommendations-section {
+  border-top: none !important;
+}
+
+/* ==========================================================================
+   Tonal Studio Global Alignment — Block 4: Modals, Popovers & Player Bar
+   ========================================================================== */
+.modal-overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(8, 9, 14, 0.72) !important;
+}
+
+.modal-content,
+.modal-card {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42) !important;
+}
+
+.roo-output-popover,
+.roo-volume-popover,
+.roo-signal-path-popover {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42) !important;
+}
+
+.roo-volume-popover .line-out,
+.roo-volume-popover .exclusive {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.signal-popover-dot {
+  box-shadow: none !important;
+}
+
+/* Now Playing Modal (#nowPlayingModal) */
+.np-roon-close-btn,
+.np-roon-font-pill,
+.np-roon-motion-pill,
+.np-roon-view-pill,
+.np-roon-format-badge {
+  border-radius: 2px !important;
+  border: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(15, 16, 24, 0.74) !important;
+  box-shadow: none !important;
+}
+
+.lyrics-font-btn,
+.np-roon-view-btn,
+.np-roon-float-cover {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+/* Spotify Floating Widget: preserve subtle translucency while matching Tonal Studio 2px borderless aesthetic */
+.spotify-floating-widget {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34) !important;
+}
+
+.spotify-widget-dot {
+  box-shadow: none !important;
+}
+
+.spotify-widget-cover,
+.spotify-widget-close,
+.spotify-widget-btn {
+  border-radius: 2px !important;
+}
+
+/* Bottom Player Bar (#playerBar) */
+#playerBar {
+  border-top: none !important;
+  box-shadow: none !important;
+}
+
+[data-theme="light"] #playerBar {
+  border-top: 1px solid var(--border-color) !important;
+}
+
+.player-cover-box {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.roo-bottom-btn,
+.btn-airplay-rx-icon {
+  border-radius: 2px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.roo-bottom-btn.active {
+  background: var(--overview-tonal-hover) !important;
+  border: none !important;
 }

@@ -657,4 +657,6 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['斷開 Spotify 連線（保持監聽）', 'Disconnect Spotify (keep listening)'],
   ['斷開 Spotify 連線', 'Disconnect Spotify'],
   ['已斷開 Spotify 連線（保持監聽中）', 'Disconnected from Spotify (still listening)'],
+  ['最小', 'XS'],
+  ['最小尺寸封面', 'Extra small cover'],
 ];

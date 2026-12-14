@@ -696,6 +696,8 @@ async fn main() {
             spotify_connect_pick_binary,
             spotify_connect_start,
             spotify_connect_stop,
+            spotify_connect_begin_stream,
+            spotify_connect_end_stream,
             spotify_connect_status,
             spotify_connect_now_playing,
             spotify_connect_ctl,

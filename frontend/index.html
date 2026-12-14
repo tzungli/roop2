@@ -832,6 +832,7 @@
             <div class="cover-size-control" id="albumCoverSizeControl">
               <span class="size-control-label">封面尺寸：</span>
               <div class="pill-group size-pill-group" id="albumCoverSizePills">
+                <button class="pill size-pill" data-cover-size="xsmall" title="最小尺寸封面">最小</button>
                 <button class="pill size-pill active" data-cover-size="small" title="小尺寸封面 (預設)">小</button>
                 <button class="pill size-pill" data-cover-size="medium" title="中尺寸封面">中</button>
                 <button class="pill size-pill" data-cover-size="large" title="大尺寸封面">大</button>
@@ -931,6 +932,7 @@
               <div class="detail-cover-size-bar">
                 <span class="detail-size-label">封面尺寸：</span>
                 <div class="pill-group detail-size-pills" id="detailCoverSizePills">
+                  <button class="pill size-pill" data-detail-size="xsmall" title="最小尺寸封面">最小</button>
                   <button class="pill size-pill active" data-detail-size="small" title="小尺寸封面 (預設)">小</button>
                   <button class="pill size-pill" data-detail-size="medium" title="中尺寸封面">中</button>
                   <button class="pill size-pill" data-detail-size="large" title="大尺寸封面">大</button>
@@ -1173,7 +1175,7 @@
               <div id="artistDetailAvatarPlaceholder" class="artist-detail-avatar-placeholder"><svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"></circle><path d="M5 20a7 7 0 0 1 14 0"></path></svg></div>
             </div>
             <div class="artist-detail-info">
-              <div class="artist-detail-tag">ARTIST PROFILE • 藝術家與音樂人總覽</div>
+              <div class="artist-detail-tag">藝術家</div>
               <h1 class="artist-detail-name" id="artistDetailName">Artist Name</h1>
               <div class="artist-detail-genres" id="artistDetailGenres">
                 <!-- Genre chips -->
@@ -1241,7 +1243,7 @@
         <!-- 2-2. 最近播放的專輯 -->
         <div class="artist-section-block">
           <div class="section-header">
-            <h2>⏱️ 最近播放的專輯</h2>
+            <h2>最近播放的專輯</h2>
             <span class="section-count-badge" id="artistRecentAlbumsCount">0 張</span>
           </div>
           <div class="album-grid" id="artistRecentAlbumsGrid">
@@ -1819,9 +1821,7 @@
           <!-- Injected via JS -->
         </div>
         <div class="empty-hint" id="favArtistsEmptyHint" style="display: none; padding: 48px; text-align: center;">
-          <div style="font-size: 36px; margin-bottom: 12px;">⭐</div>
           <div style="font-size: 15px; font-weight: 600; color: var(--text-main);">尚未收藏任何最愛藝術家</div>
-          <div style="font-size: 12px; color: var(--text-muted); margin-top: 6px;">在藝術家介紹頁面或藝術家卡片上點擊 ⭐ 即可加入最愛藝術家。</div>
         </div>
       </section>
 
@@ -2028,6 +2028,7 @@
             <div class="cover-size-control tidal-cover-size-control" id="tidalCoverSizeControl">
               <span class="size-control-label">封面尺寸：</span>
               <div class="pill-group size-pill-group" id="tidalCoverSizePills">
+                <button class="pill size-pill" data-tidal-cover-size="xsmall" title="最小尺寸封面">最小</button>
                 <button class="pill size-pill active" data-tidal-cover-size="small" title="小尺寸封面 (預設)">小</button>
                 <button class="pill size-pill" data-tidal-cover-size="medium" title="中尺寸封面">中</button>
                 <button class="pill size-pill" data-tidal-cover-size="large" title="大尺寸封面">大</button>
@@ -2533,7 +2534,6 @@
                 <div class="roo-settings-row">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">網頁顯示器</div>
-                    <div class="roo-settings-row-desc">在支援的網頁瀏覽器中啟用一個 rooPlayer 網頁版音樂資訊顯示頁面，於區網內的電腦、平板或電視全螢幕顯示專輯封面、播放進度與同步歌詞。</div>
                   </div>
                   <label class="roo-switch-wrap">
                     <input type="checkbox" id="toggleWebDisplayEnabled" class="roo-switch-input" checked>
@@ -2563,7 +2563,6 @@
                     <span>在瀏覽器開啟</span>
                   </button>
                 </div>
-                <div class="roo-display-url-hint">請確保手機、平板或電視與此電腦連線至相同的區網 (Wi-Fi / LAN)。於網頁內點擊右下角按鈕或按 F 鍵即可切換全螢幕。</div>
               </div>
             </div>
 
@@ -3982,7 +3981,6 @@
                         <button class="uf-mini-btn" id="ufCloseManage">收合 ✕</button>
                       </div>
                       <div id="ufManageList" class="uf-manage-list"></div>
-                      <div class="uf-manage-hint">自訂濾波器以純參數儲存，引擎自動做安全驗證與夾限。</div>
                     </div>
                   </div>
                 </div>
@@ -3997,7 +3995,6 @@
                     </span>
                     <div>
                       <h2 class="muse-panel-title">動態範圍餘量管理</h2>
-                      <div class="muse-panel-desc">防止 DSP 等化、升頻插值與濾波產生的幀間峰值（Inter-sample Overs）導致數位削頂破音失真</div>
                     </div>
                   </div>
                 </div>
@@ -4068,13 +4065,6 @@
                         <output class="rg-param-output" id="museLoudnessVal">-15 dB</output>
                       </div>
                     </div>
-                  </div>
-
-                  <div class="muse-headroom-info-card" style="margin-top: 20px; padding: 16px; border-radius: 8px; background: rgba(148, 163, 184, 0.08); border: 1px solid rgba(148, 163, 184, 0.15);">
-                    <div style="font-weight: 600; margin-bottom: 8px;">為什麼需要動態餘量管理？</div>
-                    <p style="font-size: 13px; line-height: 1.6; margin: 0; color: var(--text-muted);">
-                      在數位升頻 (Upsampling) 或 PEQ 增益處理時，波形重構後的峰值可能會超越 0 dBFS，造成 DAC 解碼晶片內部的運放發生硬性數位削頂。設定 -3.0 dB 至 -4.0 dB 的動態範圍餘量，可徹底避免削頂失真，呈現最純淨的微動態層次。
-                    </p>
                   </div>
                 </div>
               </div>
@@ -4158,7 +4148,6 @@
                     </span>
                     <div>
                       <h2 class="muse-panel-title">Crossfeed</h2>
-                      <div class="muse-panel-desc">模擬兩聲道雙耳互饋音場，消除耳機極端左右分離度所造成的「腦中效應」與聽覺疲勞</div>
                     </div>
                   </div>
                 </div>
@@ -4195,7 +4184,6 @@
                     </span>
                     <div>
                       <h2 class="muse-panel-title">卷積濾波器 (IR)</h2>
-                      <div class="muse-panel-desc">載入脈衝響應 WAV 做分割式頻域卷積（房間校正 FIR / 喇叭・耳機校正）</div>
                     </div>
                   </div>
                 </div>
@@ -4205,8 +4193,7 @@
                     <button class="dsp-pill" id="convPickIr">載入 IR 檔案…</button>
                     <button class="dsp-pill" id="convRemoveIr" style="display: none;">移除 IR</button>
                   </div>
-                  <div class="conv-info" id="convInfo" style="margin-top: 14px;">尚未載入 IR。請選擇 16/24/32-bit WAV 脈衝響應檔（單聲道自動套用到左右聲道）。</div>
-                  <div class="conv-hint" style="margin-top: 10px;">DSD 來源自動經 88.2k 降頻路徑套用卷積 ・ 引擎 DSD 模式下 DSF 直通優先（不套卷積） ・ 設定即時套用到播放中的曲目</div>
+                  <div class="conv-info" id="convInfo" style="margin-top: 14px;">尚未載入 IR。</div>
                 </div>
               </div>
             </div>

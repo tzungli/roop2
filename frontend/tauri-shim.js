@@ -707,6 +707,10 @@
         dspConfig: dspConfig || null,
       }),
     spotifyConnectStop: () => invoke('spotify_connect_stop'),
+    spotifyConnectBeginStream: (dspConfig) =>
+      invoke('spotify_connect_begin_stream', { dspConfig: dspConfig || null }),
+    spotifyConnectEndStream: (deactivate) =>
+      invoke('spotify_connect_end_stream', { deactivate: deactivate !== false }),
     spotifyConnectStatus: () => invoke('spotify_connect_status'),
     spotifyConnectNowPlaying: () => invoke('spotify_connect_now_playing'),
     spotifyConnectCtl: (command, arg) => invoke('spotify_connect_ctl', {

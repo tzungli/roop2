@@ -5507,7 +5507,7 @@ function renderRecentPlayedAlbums() {
 
   grid.innerHTML = '';
   const curSize = state.albumCoverSize || 'small';
-  grid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+  grid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
   grid.classList.add(`cover-size-${curSize}`);
 
   const recentAlbums = getRecentlyPlayedAlbums(5);
@@ -9564,11 +9564,13 @@ function setupAlbumsGridDelegation() {
 
 function measureAlbumGridMetrics() {
   const curSize = state.albumCoverSize || 'medium';
-  const fallback = curSize === 'small'
-    ? { minW: 130, gap: 14, h: 196 }
-    : curSize === 'large'
-      ? { minW: 260, gap: 26, h: 350 }
-      : { minW: 185, gap: 22, h: 262 };
+  const fallback = curSize === 'xsmall'
+    ? { minW: 85, gap: 10, h: 142 }
+    : curSize === 'small'
+      ? { minW: 130, gap: 14, h: 196 }
+      : curSize === 'large'
+        ? { minW: 260, gap: 26, h: 350 }
+        : { minW: 185, gap: 22, h: 262 };
 
   const isVisible = allAlbumsGrid && allAlbumsGrid.offsetParent !== null && allAlbumsGrid.clientWidth > 0;
   let cols = 0;
@@ -9728,7 +9730,7 @@ function setupAlbumsScrollListener() {
 function renderAlbumsGridList(filtered, seq) {
   allAlbumsGrid.innerHTML = '';
   const curSize = state.albumCoverSize || 'small';
-  allAlbumsGrid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+  allAlbumsGrid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
   allAlbumsGrid.classList.add(`cover-size-${curSize}`);
 
   const bannerBox = document.getElementById('genreFilterBannerBox');
@@ -27104,8 +27106,8 @@ function openStreamingPlatform(platformId, query, customUrl = null) {
 // ----------------- Album Cover Size Switcher (Grid & Detail) -----------------
 function applyAlbumCoverSizeClass(grid, size = state.albumCoverSize || 'small') {
   if (!grid) return;
-  const normalizedSize = (size === 'medium' || size === 'large') ? size : 'small';
-  grid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+  const normalizedSize = (size === 'xsmall' || size === 'medium' || size === 'large') ? size : 'small';
+  grid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
   grid.classList.add(`cover-size-${normalizedSize}`);
 }
 
@@ -27162,7 +27164,7 @@ function applyDetailCoverSize(size) {
 
   const box = document.getElementById('detailCoverArtBox');
   if (box) {
-    box.classList.remove('size-small', 'size-medium', 'size-large');
+    box.classList.remove('size-xsmall', 'size-small', 'size-medium', 'size-large');
     box.classList.add(`size-${size}`);
   }
 }
@@ -27238,7 +27240,7 @@ function applyTidalCoverSize(size) {
 
   grids.forEach(grid => {
     if (!grid) return;
-    grid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+    grid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
     grid.classList.add(`cover-size-${size}`);
   });
 }
@@ -27454,7 +27456,7 @@ function renderLocalSearchAlbumsGrid(matchedAlbums, q, searchSeq, searchStatText
   if (!searchLocalAlbumsGrid) return;
   searchLocalAlbumsGrid.innerHTML = '';
   const curSize = state.albumCoverSize || 'small';
-  searchLocalAlbumsGrid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+  searchLocalAlbumsGrid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
   searchLocalAlbumsGrid.classList.add(`cover-size-${curSize}`);
 
   if (matchedAlbums.length === 0) {
@@ -29875,7 +29877,7 @@ function buildZoneCardElement({ zoneId, name, iconKind, device, tooltip, isActiv
   const volBadge = formatZoneVolumeBadge(zoneId, isAirPlayZone);
   const hasTrack = !!info.track;
 
-  const blockedBySpotify = !!(typeof _spotifyConnectActive !== 'undefined' && _spotifyConnectActive && typeof isSpotifyAllowedZoneId === 'function' && !isSpotifyAllowedZoneId(zoneId));
+  const blockedBySpotify = !!(typeof _spotifyConnectStreaming !== 'undefined' && _spotifyConnectStreaming && typeof isSpotifyAllowedZoneId === 'function' && !isSpotifyAllowedZoneId(zoneId));
   const card = document.createElement('div');
   card.className = `roon-zone-card ${isActive ? 'active' : ''} ${info.isPlaying ? 'is-playing' : ''} ${blockedBySpotify ? 'roon-zone-card-disabled' : ''}`;
   card.setAttribute('data-device-id', zoneId);
@@ -30182,11 +30184,11 @@ async function yieldExternalSources(except = null) {
       await window.electronAPI.dlnaReceiverDisconnectClient().catch(() => {});
     }
   }
-  if (except !== 'spotify' && _spotifyConnectActive) {
+  if (except !== 'spotify' && _spotifyConnectStreaming) {
     yielded = true;
-    await setSpotifyConnectEnabled(false, false, false);
+    await stopSpotifyConnectStreaming(true, false);
   }
-  if (except !== 'capture' && _audioCaptureActiveStreamId !== 0 && !_spotifyConnectActive) {
+  if (except !== 'capture' && _audioCaptureActiveStreamId !== 0 && !_spotifyConnectStreaming) {
     yielded = true;
     await setAudioCaptureEnabled(false, false, false);
   }
@@ -30931,6 +30933,7 @@ async function setDlnaReceiverEnabledPref(enabled, showFeedback = false) {
 const AUDIO_CAPTURE_DEVICE_KEY = 'rooplayer_audio_capture_device';
 const SPOTIFY_SOLOIST_PATH_KEY = 'rooplayer_spotify_soloist_path';
 const SPOTIFY_API_KEY_STORAGE_KEY = 'rooplayer_spotify_api_key';
+const SPOTIFY_CONNECT_ENABLED_KEY = 'rooplayer_spotify_connect_enabled';
 let _audioCaptureDevices = [];
 let _audioCaptureActiveStreamId = 0;
 let _audioCaptureLastStatus = null;
@@ -30938,7 +30941,9 @@ let _audioCaptureUsingExclusive = false;
 let _audioCaptureActiveDlnaDeviceId = null;
 let _audioCaptureActiveAirplayDeviceId = null;
 let _audioCaptureEventsBound = false;
-let _spotifyConnectActive = false;
+let _spotifyConnectListening = false;
+let _spotifyConnectStreaming = false;
+let _spotifyConnectStreamBusy = false;
 let _spotifyConnectDeviceName = 'rooPlayer';
 let _spotifyConnectPollTimer = null;
 let _spotifyConnectSaveTimer = null;
@@ -31057,7 +31062,7 @@ async function refreshCaptureDevicesList(showFeedback = false) {
 }
 
 function updateAudioCaptureStatusUI(status) {
-  if (_spotifyConnectActive) {
+  if (_spotifyConnectStreaming) {
     updateSpotifyConnectStatusUI(status);
     const capStatusEl = document.getElementById('audioCaptureStatusText');
     if (capStatusEl) {
@@ -31135,7 +31140,7 @@ async function startAudioCapturePlayback(status, options = {}) {
   if (!status || !status.running) return;
 
   if (!options.skipYield) {
-    await yieldExternalSources(_spotifyConnectActive ? 'spotify' : 'capture');
+    await yieldExternalSources(_spotifyConnectStreaming ? 'spotify' : 'capture');
   }
 
   const sid = Number(status.streamId) || 1;
@@ -31153,7 +31158,7 @@ async function startAudioCapturePlayback(status, options = {}) {
   const isDlna = isActiveZoneDlnaTarget();
   const dsdRate = Number(status.dsdRate) || 0;
   const isDsdOut = isDlna && dsdRate >= 2822400;
-  const isSpotify = _spotifyConnectActive;
+  const isSpotify = _spotifyConnectStreaming;
   const srcName = isSpotify ? (_spotifyConnectDeviceName || 'rooPlayer') : (status.deviceName || '音訊輸入');
   const displayTitle = isSpotify ? `Spotify Connect · ${srcName}` : `外部輸入 · ${srcName}`;
   const inKhz = ((Number(status.inputRate) || 48000) / 1000).toFixed((Number(status.inputRate) || 48000) % 1000 === 0 ? 0 : 1);
@@ -31163,8 +31168,10 @@ async function startAudioCapturePlayback(status, options = {}) {
   const btnStop = document.getElementById('btnAudioCaptureStop');
   const btnSpStop = document.getElementById('btnSpotifyRxStop');
   if (btnStop) btnStop.style.display = isSpotify ? 'none' : 'inline-flex';
-  if (btnSpStop) btnSpStop.style.display = isSpotify ? 'inline-flex' : 'none';
-  if (!isSpotify) {
+  if (btnSpStop) btnSpStop.style.display = 'none';
+  if (isSpotify) {
+    clearExternalSourceInfoUI();
+  } else {
     const outDesc = isAirplay
       ? `${inKhz}kHz → 44.1kHz ALAC (${state.activeDlnaDevice?.name || 'AirPlay'})`
       : (isDsdOut
@@ -31484,7 +31491,7 @@ function updateSpotifyFloatingWidget(np) {
   const widget = document.getElementById('spotifyFloatingWidget');
   if (!widget) return;
 
-  if (!_spotifyConnectActive || !np || !np.title) {
+  if (!_spotifyConnectStreaming || !np || !np.title) {
     hideSpotifyFloatingWidget();
     return;
   }
@@ -31547,12 +31554,83 @@ function updateSpotifyFloatingWidget(np) {
   }
 }
 
+async function startSpotifyConnectStreaming(np) {
+  if (!_spotifyConnectListening || _spotifyConnectStreaming || _spotifyConnectStreamBusy) return;
+
+  if (!isActiveZoneSpotifyAllowed()) {
+    _spotifyWidgetDismissedUntil = Date.now() + 3000;
+    showToast('⚠️ 避免音訊回授：使用 Spotify Connect 時請先選擇 DLNA 或 ASIO 設備');
+    if (window.electronAPI && typeof window.electronAPI.spotifyConnectCtl === 'function') {
+      window.electronAPI.spotifyConnectCtl('deactivate').catch(() => {});
+    }
+    return;
+  }
+
+  _spotifyConnectStreamBusy = true;
+  try {
+    await yieldExternalSources('spotify');
+    const dspCfg = buildAudioCaptureDspConfig(48000);
+    const st = await window.electronAPI.spotifyConnectBeginStream(dspCfg);
+    if (!_spotifyConnectListening) {
+      if (window.electronAPI && typeof window.electronAPI.spotifyConnectEndStream === 'function') {
+        await window.electronAPI.spotifyConnectEndStream(true).catch(() => {});
+      }
+      return;
+    }
+    _spotifyConnectStreaming = true;
+    _spotifyConnectNowPlaying = np;
+    _spotifyConnectDlnaMetaKey = '';
+    if (st && st.captureStatus) {
+      _audioCaptureLastStatus = st.captureStatus;
+      await startAudioCapturePlayback(st.captureStatus, { skipYield: true });
+    }
+    if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
+    updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
+    updateSpotifyFloatingWidget(np);
+  } catch (err) {
+    console.warn('[SpotifyConnect] begin stream failed:', err);
+    _spotifyConnectStreaming = false;
+    _spotifyConnectNowPlaying = null;
+    _spotifyConnectDlnaMetaKey = '';
+    hideSpotifyFloatingWidget();
+    stopAudioCapturePlayback(true);
+    _audioCaptureLastStatus = null;
+    if (window.electronAPI && typeof window.electronAPI.spotifyConnectEndStream === 'function') {
+      await window.electronAPI.spotifyConnectEndStream(true).catch(() => {});
+    }
+    if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
+    updateSpotifyConnectStatusUI(null);
+    showToast(`Spotify Connect 播放啟動失敗：${err?.message || err}`);
+  } finally {
+    _spotifyConnectStreamBusy = false;
+  }
+}
+
+async function stopSpotifyConnectStreaming(deactivate = true, restorePlayerUi = true) {
+  _spotifyWidgetDismissedUntil = Date.now() + 2500;
+  hideSpotifyFloatingWidget();
+  const wasStreaming = _spotifyConnectStreaming;
+  _spotifyConnectStreaming = false;
+  _spotifyConnectNowPlaying = null;
+  _spotifyConnectDlnaMetaKey = '';
+  _spotifyConnectDlnaSyncInFlight = false;
+  if (wasStreaming || _audioCaptureActiveStreamId !== 0) {
+    stopAudioCapturePlayback(restorePlayerUi);
+  }
+  _audioCaptureLastStatus = null;
+  if (window.electronAPI && typeof window.electronAPI.spotifyConnectEndStream === 'function') {
+    await window.electronAPI.spotifyConnectEndStream(deactivate).catch(() => {});
+  }
+  if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
+  updateSpotifyConnectStatusUI(null);
+}
+
 async function pollSpotifyNowPlaying(checkStatus = false) {
-  if (!_spotifyConnectActive || !window.electronAPI) {
+  if (!_spotifyConnectListening || !window.electronAPI) {
     stopSpotifyConnectPolling();
     return;
   }
-  if (_spotifyConnectPollInFlight) return;
+  if (_spotifyConnectPollInFlight || _spotifyConnectStreamBusy) return;
   _spotifyConnectPollInFlight = true;
   try {
     if (checkStatus && typeof window.electronAPI.spotifyConnectStatus === 'function') {
@@ -31563,7 +31641,9 @@ async function pollSpotifyNowPlaying(checkStatus = false) {
         if (errMsg) showToast(errMsg);
         return;
       }
-      if (st.captureStatus) _audioCaptureLastStatus = st.captureStatus;
+      if (st.streaming && st.captureStatus) {
+        _audioCaptureLastStatus = st.captureStatus;
+      }
     }
     if (Date.now() < _spotifyWidgetDismissedUntil) {
       hideSpotifyFloatingWidget();
@@ -31571,13 +31651,23 @@ async function pollSpotifyNowPlaying(checkStatus = false) {
     }
     if (typeof window.electronAPI.spotifyConnectNowPlaying === 'function') {
       const npRaw = await window.electronAPI.spotifyConnectNowPlaying();
-      if (!_spotifyConnectActive || Date.now() < _spotifyWidgetDismissedUntil) return;
+      if (!_spotifyConnectListening || Date.now() < _spotifyWidgetDismissedUntil) return;
       const parsed = extractSpotifyNowPlayingSummary(npRaw);
-      _spotifyConnectNowPlaying = parsed;
-      updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
-      updateSpotifyFloatingWidget(parsed);
-      if (parsed && parsed.title && parsed.isPlaying && isActiveZoneDlnaTarget() && _audioCaptureLastStatus && _audioCaptureLastStatus.running) {
-        await pushSpotifyMetadataToDlna(_audioCaptureLastStatus, parsed);
+      if (!_spotifyConnectStreaming) {
+        if (parsed && parsed.title && parsed.isPlaying) {
+          await startSpotifyConnectStreaming(parsed);
+        }
+      } else {
+        if (!parsed) {
+          await stopSpotifyConnectStreaming(false, true);
+          return;
+        }
+        _spotifyConnectNowPlaying = parsed;
+        updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
+        updateSpotifyFloatingWidget(parsed);
+        if (parsed.title && parsed.isPlaying && isActiveZoneDlnaTarget() && _audioCaptureLastStatus && _audioCaptureLastStatus.running) {
+          await pushSpotifyMetadataToDlna(_audioCaptureLastStatus, parsed);
+        }
       }
     }
   } catch (_) {
@@ -31603,7 +31693,7 @@ function buildSpotifyDlnaMetaKey(np) {
 }
 
 async function pushSpotifyMetadataToDlna(capStatus, np) {
-  if (!_spotifyConnectActive || !capStatus || !capStatus.running || !np || !np.title) return;
+  if (!_spotifyConnectStreaming || !capStatus || !capStatus.running || !np || !np.title) return;
   if (!isActiveZoneDlnaTarget()) return;
   if (!window.electronAPI || typeof window.electronAPI.dlnaPlayLiveUrl !== 'function') return;
   if (_spotifyConnectDlnaSyncInFlight) return;
@@ -31665,10 +31755,20 @@ function formatSpotifyRouteDesc(capStatus) {
 
 function updateSpotifyConnectStatusUI(capStatus) {
   const statusEl = document.getElementById('spotifyConnectStatusText');
+  const btnSpStop = document.getElementById('btnSpotifyRxStop');
+  if (btnSpStop) btnSpStop.style.display = 'none';
+  if (_spotifyConnectStreaming) {
+    clearExternalSourceInfoUI();
+  }
   if (!statusEl) return;
-  if (!_spotifyConnectActive || !capStatus || !capStatus.running) {
+  if (!_spotifyConnectListening) {
     statusEl.style.display = 'none';
     statusEl.textContent = '';
+    return;
+  }
+  if (!_spotifyConnectStreaming || !capStatus || !capStatus.running) {
+    statusEl.textContent = `監聽中 · ${_spotifyConnectDeviceName}`;
+    statusEl.style.display = 'block';
     return;
   }
   const routeDesc = formatSpotifyRouteDesc(capStatus);
@@ -31677,15 +31777,8 @@ function updateSpotifyConnectStatusUI(capStatus) {
     const metaParts = [np.artist, np.album].filter(Boolean).join(' · ');
     const trackText = metaParts ? `${np.title} — ${metaParts}` : np.title;
     statusEl.textContent = `${_spotifyConnectDeviceName} · ${trackText} · ${routeDesc}`;
-    setExternalSourceInfoUI(`Spotify · ${np.title}`, metaParts ? `${metaParts} · ${routeDesc}` : routeDesc);
-    if (np.coverUrl && typeof playerCoverImg !== 'undefined' && playerCoverImg) {
-      if (playerCoverImg.src !== np.coverUrl) {
-        playerCoverImg.src = np.coverUrl;
-      }
-    }
   } else {
     statusEl.textContent = `${_spotifyConnectDeviceName} · ${routeDesc}`;
-    setExternalSourceInfoUI(`Spotify Connect · ${_spotifyConnectDeviceName}`, routeDesc);
   }
   statusEl.style.display = 'block';
 }
@@ -31765,6 +31858,17 @@ async function loadSpotifyConnectConfig() {
       }
     } catch (_) {}
   }
+
+  // Auto-start standby listening on launch if user previously enabled Spotify Connect (like AirPlay Receiver)
+  let savedEnabled = false;
+  try {
+    savedEnabled = localStorage.getItem(SPOTIFY_CONNECT_ENABLED_KEY) === '1';
+  } catch (_) {}
+  const finalPath = String(pathEl ? pathEl.value : '').trim();
+  const finalKey = String(keyEl ? keyEl.value : '').trim();
+  if (savedEnabled && finalPath && finalKey && !_spotifyConnectListening) {
+    setSpotifyConnectEnabled(true, false).catch(() => {});
+  }
 }
 
 async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePlayerUi = true) {
@@ -31775,8 +31879,8 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
   const keyEl = document.getElementById('spotifyApiKeyInput');
 
   if (_spotifyConnectToggleBusy) {
-    if (cb) cb.checked = _spotifyConnectActive;
-    if (lbl) lbl.textContent = _spotifyConnectActive ? '是' : '否';
+    if (cb) cb.checked = _spotifyConnectListening;
+    if (lbl) lbl.textContent = _spotifyConnectListening ? '是' : '否';
     return;
   }
 
@@ -31784,16 +31888,21 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
   if (cb) cb.disabled = true;
   try {
     if (!val) {
+      try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '0'); } catch (_) {}
       stopSpotifyConnectPolling();
       hideSpotifyFloatingWidget();
-      _spotifyConnectActive = false;
+      const wasStreaming = _spotifyConnectStreaming;
+      _spotifyConnectListening = false;
+      _spotifyConnectStreaming = false;
       _spotifyConnectNowPlaying = null;
       _spotifyConnectDlnaMetaKey = '';
       _spotifyConnectDlnaSyncInFlight = false;
       _spotifyWidgetDismissedUntil = 0;
       if (cb) cb.checked = false;
       if (lbl) lbl.textContent = '否';
-      stopAudioCapturePlayback(restorePlayerUi);
+      if (wasStreaming || _audioCaptureActiveStreamId !== 0) {
+        stopAudioCapturePlayback(restorePlayerUi);
+      }
       _audioCaptureLastStatus = null;
       updateSpotifyConnectStatusUI(null);
       if (window.electronAPI && typeof window.electronAPI.spotifyConnectStop === 'function') {
@@ -31803,13 +31912,6 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
       }
       if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
       if (showFeedback) showToast('已停止 Spotify Connect');
-      return;
-    }
-
-    if (!isActiveZoneSpotifyAllowed()) {
-      if (cb) cb.checked = false;
-      if (lbl) lbl.textContent = '否';
-      if (showFeedback) showToast('⚠️ 避免音訊回授：使用 Spotify Connect 時請先選擇 DLNA 或 ASIO 設備');
       return;
     }
 
@@ -31831,38 +31933,34 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
     // Backend spotify_connect_start persists config to DB; sync local cache & dedup key only
     persistSpotifyConnectConfigLocal(soloistPath, apiKey);
     _spotifyLastSavedConfigKey = `${soloistPath}\0${apiKey}`;
+    try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '1'); } catch (_) {}
     if (cb) cb.checked = true;
     if (lbl) lbl.textContent = '是';
 
     if (window.electronAPI && typeof window.electronAPI.spotifyConnectStart === 'function') {
       try {
-        await yieldExternalSources('spotify');
-        const dspCfg = buildAudioCaptureDspConfig(48000);
-        const st = await window.electronAPI.spotifyConnectStart(soloistPath, apiKey, 'rooPlayer', dspCfg);
-        _spotifyConnectActive = true;
+        const st = await window.electronAPI.spotifyConnectStart(soloistPath, apiKey, 'rooPlayer', null);
+        _spotifyConnectListening = true;
+        _spotifyConnectStreaming = false;
         _spotifyConnectDeviceName = (st && st.deviceName) || 'rooPlayer';
         _spotifyConnectNowPlaying = null;
-        if (st && st.captureStatus) {
-          _audioCaptureLastStatus = st.captureStatus;
-          await startAudioCapturePlayback(st.captureStatus, { skipYield: true });
-        }
-        if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
+        updateSpotifyConnectStatusUI(null);
         startSpotifyConnectPolling();
-        if (showFeedback) showToast(`已啟動 Spotify Connect（裝置名稱：${_spotifyConnectDeviceName}）`);
+        if (showFeedback) showToast(`已啟動 Spotify Connect 監聽（裝置名稱：${_spotifyConnectDeviceName}）`);
       } catch (err) {
         console.warn('[SpotifyConnect] start failed:', err);
-        _spotifyConnectActive = false;
+        try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '0'); } catch (_) {}
+        _spotifyConnectListening = false;
+        _spotifyConnectStreaming = false;
         stopSpotifyConnectPolling();
         hideSpotifyFloatingWidget();
         if (cb) cb.checked = false;
         if (lbl) lbl.textContent = '否';
-        stopAudioCapturePlayback(true);
         _audioCaptureLastStatus = null;
         updateSpotifyConnectStatusUI(null);
         if (window.electronAPI && typeof window.electronAPI.spotifyConnectStop === 'function') {
           await window.electronAPI.spotifyConnectStop().catch(() => {});
         }
-        if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
         if (showFeedback) showToast(`Spotify Connect 啟動失敗：${err?.message || err}`);
       }
     }
@@ -31916,14 +32014,14 @@ function bindSpotifyConnectEvents() {
   const btnStop = document.getElementById('btnSpotifyRxStop');
   if (btnStop) {
     btnStop.addEventListener('click', () => {
-      setSpotifyConnectEnabled(false, true).catch(() => {});
+      stopSpotifyConnectStreaming(true, true).catch(() => {});
     });
   }
 
   const btnWidgetPrev = document.getElementById('btnSpotifyWidgetPrev');
   if (btnWidgetPrev) {
     btnWidgetPrev.addEventListener('click', async () => {
-      if (!_spotifyConnectActive || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
+      if (!_spotifyConnectStreaming || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
       try {
         await window.electronAPI.spotifyConnectCtl('prev');
         setTimeout(() => { refreshSpotifyNowPlayingOnce(); }, 350);
@@ -31936,7 +32034,7 @@ function bindSpotifyConnectEvents() {
   const btnWidgetPlayPause = document.getElementById('btnSpotifyWidgetPlayPause');
   if (btnWidgetPlayPause) {
     btnWidgetPlayPause.addEventListener('click', async () => {
-      if (!_spotifyConnectActive || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
+      if (!_spotifyConnectStreaming || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
       const cmd = _spotifyWidgetIsPlaying ? 'pause' : 'play';
       try {
         await window.electronAPI.spotifyConnectCtl(cmd);
@@ -31961,7 +32059,7 @@ function bindSpotifyConnectEvents() {
   const btnWidgetNext = document.getElementById('btnSpotifyWidgetNext');
   if (btnWidgetNext) {
     btnWidgetNext.addEventListener('click', async () => {
-      if (!_spotifyConnectActive || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
+      if (!_spotifyConnectStreaming || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
       try {
         await window.electronAPI.spotifyConnectCtl('next');
         setTimeout(() => { refreshSpotifyNowPlayingOnce(); }, 350);
@@ -31974,7 +32072,7 @@ function bindSpotifyConnectEvents() {
   const progressBar = document.getElementById('spotifyWidgetProgressBar');
   if (progressBar) {
     progressBar.addEventListener('click', async (e) => {
-      if (!_spotifyConnectActive || _spotifyWidgetDurMs <= 0) return;
+      if (!_spotifyConnectStreaming || _spotifyWidgetDurMs <= 0) return;
       if (!window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
       const rect = progressBar.getBoundingClientRect();
       if (!rect || rect.width <= 0) return;
@@ -31994,18 +32092,7 @@ function bindSpotifyConnectEvents() {
   const btnWidgetClose = document.getElementById('btnSpotifyWidgetClose');
   if (btnWidgetClose) {
     btnWidgetClose.addEventListener('click', async () => {
-      _spotifyWidgetDismissedUntil = Date.now() + 2500;
-      hideSpotifyFloatingWidget();
-      _spotifyConnectNowPlaying = null;
-      _spotifyConnectDlnaMetaKey = '';
-      if (window.electronAPI && typeof window.electronAPI.spotifyConnectCtl === 'function') {
-        try {
-          await window.electronAPI.spotifyConnectCtl('deactivate');
-        } catch (err) {
-          console.warn('[SpotifyConnect] deactivate failed:', err);
-        }
-      }
-      updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
+      await stopSpotifyConnectStreaming(true, true);
       showToast('已斷開 Spotify 連線（保持監聽中）');
     });
   }
@@ -33780,7 +33867,7 @@ let _zoneSwitchSeq = 0;
 
 async function switchAudioZone(target, options = {}) {
   const isAutoRestore = !!(options && options.isAutoRestore);
-  if (!isAutoRestore && typeof _spotifyConnectActive !== 'undefined' && _spotifyConnectActive && !isSpotifyAllowedZoneTarget(target)) {
+  if (!isAutoRestore && typeof _spotifyConnectStreaming !== 'undefined' && _spotifyConnectStreaming && !isSpotifyAllowedZoneTarget(target)) {
     showToast('⚠️ 避免音訊回授：Spotify Connect 執行中僅能選擇 DLNA 或 ASIO 設備');
     return;
   }
@@ -36106,7 +36193,7 @@ async function loadTidalFeatured(curatedTag = 'audiophile', force = false) {
   currentTidalCuratedChip = curatedTag;
   const grid = document.getElementById('tidalFeaturedGrid');
   if (!grid) return;
-  grid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+  grid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
   grid.classList.add(`cover-size-${state.tidalCoverSize || 'small'}`);
   if (!force && grid.children.length > 1 && !grid.querySelector('.tidal-loading-indicator')) return;
 
@@ -36131,7 +36218,7 @@ async function loadTidalFeatured(curatedTag = 'audiophile', force = false) {
 async function loadTidalNewReleases(force = false) {
   const grid = document.getElementById('tidalNewReleasesGrid');
   if (!grid) return;
-  grid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+  grid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
   grid.classList.add(`cover-size-${state.tidalCoverSize || 'small'}`);
   if (!force && grid.children.length > 1 && !grid.querySelector('.tidal-loading-indicator')) return;
 
@@ -36157,7 +36244,7 @@ async function loadTidalOfficialPlaylists(category = 'audiophile', force = false
   currentTidalOfficialPlaylistChip = category;
   const grid = document.getElementById('tidalOfficialPlaylistsGrid');
   if (!grid) return;
-  grid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+  grid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
   grid.classList.add(`cover-size-${state.tidalCoverSize || 'small'}`);
   if (!force && grid.children.length > 1 && !grid.querySelector('.tidal-loading-indicator')) return;
 
@@ -36203,7 +36290,7 @@ async function loadTidalCollection(force = false) {
       if (albumsBadge) albumsBadge.textContent = favAlbums.length;
 
       if (albumsGrid) {
-        albumsGrid.classList.remove('cover-size-small', 'cover-size-medium', 'cover-size-large');
+        albumsGrid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
         albumsGrid.classList.add(`cover-size-${state.tidalCoverSize || 'small'}`);
         albumsGrid.innerHTML = '';
         if (favAlbums.length === 0) {

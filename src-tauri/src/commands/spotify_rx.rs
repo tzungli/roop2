@@ -31,6 +31,7 @@ pub struct SpotifyConnectConfig {
 #[serde(rename_all = "camelCase")]
 pub struct SpotifyConnectStatus {
     pub running: bool,
+    pub streaming: bool,
     pub pid: Option<u32>,
     pub device_name: String,
     pub capture_status: Option<AudioCaptureStatus>,
@@ -58,6 +59,7 @@ struct RunningSoloist {
     device_name: String,
     capture_device_id: String,
     recent_stderr: Arc<Mutex<Vec<String>>>,
+    streaming: bool,
     mute_guard: Option<SystemOutputMuteGuard>,
 }
 
@@ -112,6 +114,7 @@ impl SpotifyConnectController {
         }
         SpotifyConnectStatus {
             running: false,
+            streaming: false,
             pid: None,
             device_name: "rooPlayer".to_string(),
             capture_status: capture_ctrl.map(|c| c.status()),
@@ -150,13 +153,19 @@ impl SpotifyConnectController {
                             } else {
                                 format!("soloist.exe 已結束（{}）：{}", exit_status, tail)
                             });
+                            if let Some(mut mg) = r.mute_guard.take() {
+                                mg.restore();
+                            }
                             should_stop_cap_id = Some(r.capture_device_id.clone());
                             *guard = None;
                             None
                         }
-                        Ok(None) => Some((r.pid, r.device_name.clone())),
+                        Ok(None) => Some((r.pid, r.device_name.clone(), r.streaming)),
                         Err(e) => {
                             exited_err = Some(format!("檢查 soloist.exe 狀態失敗：{}", e));
+                            if let Some(mut mg) = r.mute_guard.take() {
+                                mg.restore();
+                            }
                             should_stop_cap_id = Some(r.capture_device_id.clone());
                             *guard = None;
                             None
@@ -180,21 +189,27 @@ impl SpotifyConnectController {
             }
         }
 
-        let cap_status = capture_ctrl.status();
-        if let Some((pid, device_name)) = snapshot {
+        if let Some((pid, device_name, streaming)) = snapshot {
+            let cap_status = if streaming {
+                Some(capture_ctrl.status())
+            } else {
+                None
+            };
             SpotifyConnectStatus {
                 running: true,
+                streaming,
                 pid: Some(pid),
                 device_name,
-                capture_status: Some(cap_status),
+                capture_status: cap_status,
                 last_error: self.get_last_error(),
             }
         } else {
             SpotifyConnectStatus {
                 running: false,
+                streaming: false,
                 pid: None,
                 device_name: "rooPlayer".to_string(),
-                capture_status: Some(cap_status),
+                capture_status: None,
                 last_error: self.get_last_error(),
             }
         }
@@ -328,25 +343,8 @@ impl SpotifyConnectController {
                 }
             }
 
+            let _ = dsp_config;
             let cap_device_id = format!("process:{}", pid);
-            let cap_status = match capture_ctrl.start(cap_device_id.clone(), true, dsp_config) {
-                Ok(st) => st,
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let msg = format!("啟動 Windows Process Loopback 擷取失敗：{}", e);
-                    self.set_last_error(Some(msg.clone()));
-                    return Err(msg);
-                }
-            };
-
-            let mute_guard = match SystemOutputMuteGuard::mute_default() {
-                Ok(g) => Some(g),
-                Err(e) => {
-                    tracing::warn!("[SpotifyConnect] Failed to mute System Output: {}", e);
-                    None
-                }
-            };
 
             if let Ok(mut guard) = self.inner.lock() {
                 *guard = Some(RunningSoloist {
@@ -357,23 +355,172 @@ impl SpotifyConnectController {
                     device_name: dev_name.clone(),
                     capture_device_id: cap_device_id,
                     recent_stderr,
-                    mute_guard,
+                    streaming: false,
+                    mute_guard: None,
                 });
             }
 
             tracing::info!(
-                "[SpotifyConnect] started soloist PID {} as '{}' with Process Loopback",
+                "[SpotifyConnect] started soloist PID {} as '{}' in standby listening mode",
                 pid,
                 dev_name
             );
 
             Ok(SpotifyConnectStatus {
                 running: true,
+                streaming: false,
+                pid: Some(pid),
+                device_name: dev_name,
+                capture_status: None,
+                last_error: None,
+            })
+        }
+    }
+
+    pub fn begin_stream(
+        &self,
+        capture_ctrl: &AudioCaptureController,
+        dsp_config: Option<AudioCaptureDspConfig>,
+    ) -> Result<SpotifyConnectStatus, String> {
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (capture_ctrl, dsp_config);
+            return Err("Spotify Connect (Soloist + Process Loopback) 目前僅支援 Windows".to_string());
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let (pid, dev_name, cap_device_id, already_muted) = {
+                let mut guard = self.inner.lock().map_err(|_| "內部鎖定錯誤".to_string())?;
+                let Some(r) = guard.as_mut() else {
+                    return Err("Spotify Connect 尚未啟動監聽".to_string());
+                };
+                if let Ok(Some(exit_status)) = r.child.try_wait() {
+                    if let Some(mut mg) = r.mute_guard.take() {
+                        mg.restore();
+                    }
+                    *guard = None;
+                    return Err(format!("soloist.exe 已結束（{}）", exit_status));
+                }
+                (
+                    r.pid,
+                    r.device_name.clone(),
+                    r.capture_device_id.clone(),
+                    r.mute_guard.is_some(),
+                )
+            };
+
+            let cap_status = capture_ctrl
+                .start(cap_device_id.clone(), true, dsp_config)
+                .map_err(|e| format!("啟動 Windows Process Loopback 擷取失敗：{}", e))?;
+
+            let new_mute_guard = if already_muted {
+                None
+            } else {
+                match SystemOutputMuteGuard::mute_default() {
+                    Ok(g) => Some(g),
+                    Err(e) => {
+                        tracing::warn!("[SpotifyConnect] Failed to mute System Output: {}", e);
+                        None
+                    }
+                }
+            };
+
+            let mut attached = false;
+            if let Ok(mut guard) = self.inner.lock() {
+                if let Some(r) = guard.as_mut() {
+                    if r.pid == pid {
+                        r.streaming = true;
+                        if r.mute_guard.is_none() {
+                            r.mute_guard = new_mute_guard;
+                        } else if let Some(mut extra) = new_mute_guard {
+                            extra.restore();
+                        }
+                        attached = true;
+                    }
+                }
+            }
+
+            if !attached {
+                let st = capture_ctrl.status();
+                if st.running && st.device_id == cap_device_id {
+                    let _ = capture_ctrl.stop();
+                }
+                return Err("soloist.exe 已重新啟動或關閉".to_string());
+            }
+
+            tracing::info!(
+                "[SpotifyConnect] began Process Loopback streaming for soloist PID {}",
+                pid
+            );
+
+            Ok(SpotifyConnectStatus {
+                running: true,
+                streaming: true,
                 pid: Some(pid),
                 device_name: dev_name,
                 capture_status: Some(cap_status),
                 last_error: None,
             })
+        }
+    }
+
+    pub fn end_stream(
+        &self,
+        capture_ctrl: &AudioCaptureController,
+        deactivate: bool,
+    ) -> SpotifyConnectStatus {
+        if deactivate {
+            let _ = self.run_ctl(&["deactivate"]);
+        }
+
+        let mut expected_cap_id: Option<String> = None;
+        let mut snapshot: Option<(u32, String)> = None;
+
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(r) = guard.as_mut() {
+                r.streaming = false;
+                if let Some(mut mg) = r.mute_guard.take() {
+                    mg.restore();
+                }
+                expected_cap_id = Some(r.capture_device_id.clone());
+                if matches!(r.child.try_wait(), Ok(None)) {
+                    snapshot = Some((r.pid, r.device_name.clone()));
+                } else {
+                    *guard = None;
+                }
+            }
+        }
+
+        if let Some(cap_id) = expected_cap_id {
+            let st = capture_ctrl.status();
+            if st.running && st.device_id == cap_id {
+                let _ = capture_ctrl.stop();
+            }
+        }
+
+        if let Some((pid, device_name)) = snapshot {
+            tracing::info!(
+                "[SpotifyConnect] ended streaming; soloist PID {} remains in standby listening",
+                pid
+            );
+            SpotifyConnectStatus {
+                running: true,
+                streaming: false,
+                pid: Some(pid),
+                device_name,
+                capture_status: None,
+                last_error: self.get_last_error(),
+            }
+        } else {
+            SpotifyConnectStatus {
+                running: false,
+                streaming: false,
+                pid: None,
+                device_name: "rooPlayer".to_string(),
+                capture_status: None,
+                last_error: self.get_last_error(),
+            }
         }
     }
 
@@ -520,6 +667,33 @@ pub async fn spotify_connect_stop(
     let ctrl = ctrl.inner().clone();
     let cap = capture_ctrl.inner().clone();
     tokio::task::spawn_blocking(move || ctrl.stop(Some(&cap)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn spotify_connect_begin_stream(
+    ctrl: State<'_, SpotifyConnectController>,
+    capture_ctrl: State<'_, AudioCaptureController>,
+    dsp_config: Option<AudioCaptureDspConfig>,
+) -> Result<SpotifyConnectStatus, String> {
+    let ctrl = ctrl.inner().clone();
+    let cap = capture_ctrl.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.begin_stream(&cap, dsp_config))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn spotify_connect_end_stream(
+    ctrl: State<'_, SpotifyConnectController>,
+    capture_ctrl: State<'_, AudioCaptureController>,
+    deactivate: Option<bool>,
+) -> Result<SpotifyConnectStatus, String> {
+    let ctrl = ctrl.inner().clone();
+    let cap = capture_ctrl.inner().clone();
+    let do_deactivate = deactivate.unwrap_or(true);
+    tokio::task::spawn_blocking(move || ctrl.end_stream(&cap, do_deactivate))
         .await
         .map_err(|e| e.to_string())
 }
@@ -690,7 +864,11 @@ fn extract_is_playing(objs: &[&serde_json::Value]) -> bool {
         {
             return !paused;
         }
-        if let Some(st) = obj.get("state").and_then(|v| v.as_str()) {
+        if let Some(st) = obj
+            .get("status")
+            .or_else(|| obj.get("state"))
+            .and_then(|v| v.as_str())
+        {
             let low = st.trim().to_ascii_lowercase();
             if low == "playing" {
                 return true;
@@ -735,9 +913,45 @@ fn extract_u64_ms(objs: &[&serde_json::Value], ms_keys: &[&str], sec_keys: &[&st
     0
 }
 
+fn extract_soloist_v2_cover(dec: &serde_json::Value) -> String {
+    let Some(covers) = dec
+        .get("visual_identity")
+        .and_then(|v| v.get("cover"))
+        .and_then(|v| v.as_array())
+    else {
+        return String::new();
+    };
+    for preferred in &["xlarge", "large", "default", "small"] {
+        for c in covers {
+            let sz = c.get("size").and_then(|s| s.as_str()).unwrap_or("");
+            if sz.eq_ignore_ascii_case(preferred) {
+                if let Some(url) = c.get("url").and_then(|u| u.as_str()) {
+                    let norm = normalize_spotify_image_url(url);
+                    if !norm.is_empty() {
+                        return norm;
+                    }
+                }
+            }
+        }
+    }
+    for c in covers {
+        if let Some(url) = c.get("url").and_then(|u| u.as_str()) {
+            let norm = normalize_spotify_image_url(url);
+            if !norm.is_empty() {
+                return norm;
+            }
+        }
+    }
+    String::new()
+}
+
 fn parse_soloist_now_playing(val: &serde_json::Value) -> Option<SpotifyNowPlaying> {
+    if val.get("is_active").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+
     let mut objs: Vec<&serde_json::Value> = Vec::new();
-    for key in &["track", "item", "current", "playback", "metadata", "state"] {
+    for key in &["track", "item", "current", "playback", "metadata", "state", "position"] {
         if let Some(sub) = val.get(*key).filter(|v| v.is_object()) {
             objs.push(sub);
             if let Some(nested) = sub.get("metadata").filter(|v| v.is_object()) {
@@ -747,22 +961,93 @@ fn parse_soloist_now_playing(val: &serde_json::Value) -> Option<SpotifyNowPlayin
     }
     objs.push(val);
 
-    let title = first_non_empty_str(&objs, &["title", "name", "track_name", "trackName"]);
-    let artist = extract_artists(&objs);
-    let album = extract_album(&objs);
-    let cover_url = extract_cover_url(&objs);
+    // Soloist 2.0 nested decorations schema (`item.decorations.*`)
+    let dec = val
+        .get("item")
+        .and_then(|i| i.get("decorations"))
+        .filter(|v| v.is_object());
+
+    let mut title = dec
+        .and_then(|d| d.get("identity"))
+        .and_then(|id| id.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if title.is_empty() {
+        title = first_non_empty_str(&objs, &["title", "name", "track_name", "trackName"]);
+    }
+
+    let mut artist = dec
+        .and_then(|d| d.get("creators"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    c.get("entity")
+                        .and_then(|e| e.get("decorations"))
+                        .and_then(|ed| ed.get("identity"))
+                        .and_then(|id| id.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    if artist.is_empty() {
+        artist = extract_artists(&objs);
+    }
+
+    let mut album = dec
+        .and_then(|d| d.get("parent"))
+        .and_then(|p| p.get("entity"))
+        .and_then(|e| e.get("decorations"))
+        .and_then(|ed| ed.get("identity"))
+        .and_then(|id| id.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if album.is_empty() {
+        album = extract_album(&objs);
+    }
+
+    let mut cover_url = dec.map(extract_soloist_v2_cover).unwrap_or_default();
+    if cover_url.is_empty() {
+        cover_url = extract_cover_url(&objs);
+    }
+
     let uri = first_non_empty_str(&objs, &["uri", "track_uri", "trackUri", "entity_uri"]);
     let is_playing = extract_is_playing(&objs);
-    let position_ms = extract_u64_ms(
-        &objs,
-        &["position_ms", "positionMs", "progress_ms", "progressMs", "elapsed_ms"],
-        &["position", "progress", "elapsed"],
-    );
-    let duration_ms = extract_u64_ms(
-        &objs,
-        &["duration_ms", "durationMs", "length_ms", "lengthMs"],
-        &["duration", "length"],
-    );
+
+    let mut duration_ms = dec
+        .and_then(|d| d.get("playback"))
+        .and_then(|p| p.get("duration_ms"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if duration_ms == 0 {
+        duration_ms = extract_u64_ms(
+            &objs,
+            &["duration_ms", "durationMs", "length_ms", "lengthMs"],
+            &["duration", "length"],
+        );
+    }
+
+    let mut position_ms = val
+        .get("position")
+        .and_then(|p| p.get("position_ms"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if position_ms == 0 {
+        position_ms = extract_u64_ms(
+            &objs,
+            &["position_ms", "positionMs", "progress_ms", "progressMs", "elapsed_ms"],
+            &["position", "progress", "elapsed"],
+        );
+    }
+    if duration_ms > 0 && position_ms > duration_ms {
+        position_ms = duration_ms;
+    }
 
     if title.is_empty() && artist.is_empty() && uri.is_empty() {
         return None;
@@ -969,5 +1254,81 @@ mod tests {
         assert_eq!(np.album, "Kind of Blue");
         assert_eq!(np.cover_url, "https://i.scdn.co/image/testcover");
         assert!(np.is_playing);
+    }
+
+    #[test]
+    fn test_parse_soloist_v2_real_playback_state_json() {
+        let json = serde_json::json!({
+            "type": "playback_state",
+            "status": "playing",
+            "is_active": true,
+            "item": {
+                "uri": "spotify:track:1bkvGbgK4HU8B7Ue4k7O7I",
+                "entity_type": "track",
+                "decorations": {
+                    "identity": {
+                        "name": "光年之外 (電影 《Passengers》 中國區主題曲)"
+                    },
+                    "visual_identity": {
+                        "cover": [
+                            {"url": "https://i.scdn.co/image/small_id", "size": "small"},
+                            {"url": "https://i.scdn.co/image/default_id", "size": "default"},
+                            {"url": "https://i.scdn.co/image/large_id", "size": "large"},
+                            {"url": "https://i.scdn.co/image/xlarge_id", "size": "xlarge"}
+                        ]
+                    },
+                    "parent": {
+                        "entity": {
+                            "uri": "spotify:album:4eQDYF5DRwKtOCidoSe9HP",
+                            "entity_type": "album",
+                            "decorations": {
+                                "identity": {
+                                    "name": "光年之外 (電影 《Passengers》 中國區主題曲)"
+                                }
+                            }
+                        }
+                    },
+                    "creators": [
+                        {
+                            "entity": {
+                                "uri": "spotify:artist:7aRC4L63dBn3CiLDuWaLSI",
+                                "entity_type": "artist",
+                                "decorations": {
+                                    "identity": {
+                                        "name": "G.E.M."
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "playback": {
+                        "duration_ms": 235505,
+                        "content_ratings": []
+                    }
+                }
+            },
+            "position": {
+                "position_ms": 172751,
+                "timestamp_ms": 1797254042065u64,
+                "speed": 1
+            }
+        });
+        let np = parse_soloist_now_playing(&json).expect("should parse soloist v2");
+        assert_eq!(np.title, "光年之外 (電影 《Passengers》 中國區主題曲)");
+        assert_eq!(np.artist, "G.E.M.");
+        assert_eq!(np.album, "光年之外 (電影 《Passengers》 中國區主題曲)");
+        assert_eq!(np.cover_url, "https://i.scdn.co/image/xlarge_id");
+        assert_eq!(np.uri, "spotify:track:1bkvGbgK4HU8B7Ue4k7O7I");
+        assert!(np.is_playing);
+        assert_eq!(np.position_ms, 172751);
+        assert_eq!(np.duration_ms, 235505);
+
+        let inactive = serde_json::json!({
+            "type": "playback_state",
+            "status": "paused",
+            "is_active": false,
+            "item": json["item"].clone()
+        });
+        assert!(parse_soloist_now_playing(&inactive).is_none());
     }
 }
