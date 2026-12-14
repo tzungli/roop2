@@ -19432,19 +19432,67 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   box-shadow: none !important;
 }
 
-.dsp-pill {
+.dsp-pill,
+.rg-radio-pill span,
+[data-theme="light"] .rg-radio-pill span {
+  border-radius: 2px !important;
+  border: none !important;
   background: var(--overview-tonal) !important;
+  color: var(--text-main) !important;
+  box-shadow: none !important;
 }
 
-.dsp-pill:hover {
+.dsp-pill:hover,
+.rg-radio-pill:hover span,
+[data-theme="light"] .rg-radio-pill:hover span {
   background: var(--overview-tonal-hover) !important;
 }
 
 .dsp-pill.active,
-.dsp-pill.pill-dsd.active {
+.dsp-pill.pill-dsd.active,
+.rg-radio-pill input[type="radio"]:checked + span,
+[data-theme="light"] .rg-radio-pill input[type="radio"]:checked + span {
   background: var(--album-accent) !important;
   color: var(--album-accent-fg) !important;
   box-shadow: none !important;
+}
+
+.rg-param-output,
+[data-theme="light"] .rg-param-output {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--overview-tonal) !important;
+  color: var(--text-main) !important;
+}
+
+.muse-range-slider.rg-range-slider,
+[data-theme="light"] .muse-range-slider.rg-range-slider {
+  --rg-fill: var(--album-accent) !important;
+  --rg-track: var(--overview-tonal-hover) !important;
+  border-radius: 2px !important;
+}
+
+.muse-range-slider.rg-range-slider::-webkit-slider-runnable-track {
+  border-radius: 2px !important;
+}
+
+.muse-range-slider.rg-range-slider::-webkit-slider-thumb,
+[data-theme="light"] .muse-range-slider.rg-range-slider::-webkit-slider-thumb {
+  border-radius: 2px !important;
+  border: 2px solid var(--album-accent) !important;
+  background: var(--bg-main) !important;
+  box-shadow: none !important;
+}
+
+.muse-range-slider.rg-range-slider::-moz-range-thumb {
+  border-radius: 2px !important;
+  border: 2px solid var(--album-accent) !important;
+  background: var(--bg-main) !important;
+  box-shadow: none !important;
+}
+
+.muse-switch input:checked + .muse-slider {
+  background: var(--album-accent) !important;
 }
 
 .dsp-guide-link:hover {
@@ -19457,8 +19505,11 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .muse-filter-circle-icon,
 .muse-panel-header-icon {
+  border-radius: 2px !important;
   border: none !important;
-  background: var(--bg-main) !important;
+  background: var(--overview-tonal) !important;
+  color: var(--album-accent) !important;
+  box-shadow: none !important;
 }
 
 /* Settings Page (#viewSettings) */

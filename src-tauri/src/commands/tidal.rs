@@ -247,7 +247,12 @@ impl TidalState {
             guard.and_then(|until| until.checked_duration_since(Instant::now()))
         };
         if let Some(dur) = wait_dur {
-            tokio::time::sleep(dur).await;
+            let capped = if is_priority {
+                dur.min(Duration::from_secs(10))
+            } else {
+                dur.min(Duration::from_secs(30))
+            };
+            tokio::time::sleep(capped).await;
         }
     }
 

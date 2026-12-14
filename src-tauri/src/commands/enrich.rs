@@ -91,6 +91,30 @@ impl EnrichControlState {
     }
 }
 
+struct CreditsProgressGuard<'a> {
+    flag: &'a AtomicBool,
+    app: AppHandle,
+    is_silent: bool,
+    completed: bool,
+}
+
+impl<'a> Drop for CreditsProgressGuard<'a> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+        if !self.completed {
+            let _ = self.app.emit(
+                "library:creditsScanProgress",
+                serde_json::json!({
+                    "running": false,
+                    "message": "",
+                    "summary": serde_json::Value::Null,
+                    "silent": self.is_silent,
+                }),
+            );
+        }
+    }
+}
+
 struct FlagGuard<'a> {
     flag: &'a AtomicBool,
 }
@@ -627,7 +651,9 @@ async fn enrich_local_album_from_tidal_internal(
                 break;
             }
             Err(TidalBgApiError::AuthExpired) => {
-                return (Vec::new(), None, true, false);
+                // Treat expired token like rate_limited for batch backfill so we stop
+                // hammering TIDAL with 401s for every remaining album in the batch.
+                return (Vec::new(), None, true, true);
             }
             Err(_) => {
                 had_transient_err = true;
@@ -696,7 +722,7 @@ async fn enrich_local_album_from_tidal_internal(
                     }
                 }
             }
-            Err(TidalBgApiError::RateLimited(_)) => {
+            Err(TidalBgApiError::RateLimited(_)) | Err(TidalBgApiError::AuthExpired) => {
                 return (Vec::new(), None, true, true);
             }
             Err(_) => {
@@ -743,7 +769,9 @@ async fn enrich_local_album_from_tidal_internal(
     .await
     {
         Ok(c) => c,
-        Err(TidalBgApiError::RateLimited(_)) => return (Vec::new(), Some(best_hit), true, true),
+        Err(TidalBgApiError::RateLimited(_)) | Err(TidalBgApiError::AuthExpired) => {
+            return (Vec::new(), Some(best_hit), true, true)
+        }
         Err(_) => return (Vec::new(), Some(best_hit), true, false),
     };
 
@@ -868,7 +896,9 @@ async fn enrich_local_album_from_mb_internal(
             break;
         }
         if !resp.status().is_success() {
-            had_transient = true;
+            if !resp.status().is_client_error() {
+                had_transient = true;
+            }
             continue;
         }
         let Ok(json) = resp.json::<serde_json::Value>().await else {
@@ -986,7 +1016,9 @@ async fn enrich_local_album_from_mb_internal(
             return (Vec::new(), None, true, true);
         }
         if !resp.status().is_success() {
-            had_transient = true;
+            if !resp.status().is_client_error() {
+                had_transient = true;
+            }
             continue;
         }
         let Ok(rel_json) = resp.json::<serde_json::Value>().await else {
@@ -1243,6 +1275,44 @@ fn kv_upsert_batch_map(
     }
 }
 
+fn is_single_miss_fresh(
+    entry: Option<&serde_json::Value>,
+    provider: &str,
+    now_secs: u64,
+) -> bool {
+    let Some(ts) = entry
+        .and_then(|v| v.get(provider))
+        .and_then(|v| v.as_u64())
+    else {
+        return false;
+    };
+    now_secs.saturating_sub(ts) < CREDIT_MISS_TTL_SECS
+}
+
+fn upsert_single_miss_entry(
+    db: &LibraryDatabase,
+    album_key: &str,
+    provider: &str,
+    ts_secs: u64,
+) {
+    let mut obj = db
+        .kv_cache_get("credit_miss", album_key)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    obj.insert(provider.to_string(), serde_json::json!(ts_secs));
+    let val = serde_json::Value::Object(obj);
+    kv_upsert_entry(db, CREDIT_MISS_CACHE_KEY, album_key, &val, ts_secs as i64);
+}
+
+fn short_backoff_miss_ts(now_secs: u64) -> u64 {
+    // Expires in ~6 hours instead of full 14-day TTL so transient failures don't repeat on every launch
+    const BACKOFF_SECS: u64 = 6 * 3600;
+    now_secs.saturating_sub(CREDIT_MISS_TTL_SECS.saturating_sub(BACKOFF_SECS))
+}
+
 fn is_miss_fresh(
     miss_map: &serde_json::Map<String, serde_json::Value>,
     album_key: &str,
@@ -1259,6 +1329,7 @@ fn is_miss_fresh(
     now_secs.saturating_sub(ts) < CREDIT_MISS_TTL_SECS
 }
 
+#[allow(dead_code)]
 fn set_miss_entry(
     miss_map: &mut serde_json::Map<String, serde_json::Value>,
     album_key: &str,
@@ -1534,7 +1605,12 @@ pub(crate) async fn enrich_album_credits_core(
     }
 
     let now = now_unix_secs();
-    let miss_snapshot = load_json_cache_map(&lib_state.db, CREDIT_MISS_CACHE_KEY);
+    let miss_entry = lib_state
+        .db
+        .kv_cache_get("credit_miss", &album_key)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
     let is_cjk = has_cjk_str(&req.title) || has_cjk_str(effective_artist);
 
     let mut merged_hit: Option<MatchedAlbumHit> = None;
@@ -1545,7 +1621,7 @@ pub(crate) async fn enrich_album_credits_core(
     // Priority 1: TIDAL search + map
     if req.allow_tidal
         && tidal_state.has_auth_token().is_some()
-        && (req.force_refresh || (!has_tidal_deep && !is_miss_fresh(&miss_snapshot, &album_key, "tidal", now)))
+        && (req.force_refresh || (!has_tidal_deep && !is_single_miss_fresh(miss_entry.as_ref(), "tidal", now)))
     {
         if req.interactive {
             if let Some(app_h) = app {
@@ -1577,19 +1653,16 @@ pub(crate) async fn enrich_album_credits_core(
                     tidal_rate_limited, wiki_rate_limited, mb_rate_limited,
                 ).await;
             }
-            let mut misses = load_json_cache_map(&lib_state.db, CREDIT_MISS_CACHE_KEY);
-            let ts = now_unix_secs();
-            set_miss_entry(&mut misses, &album_key, "tidal", ts);
-            if let Some(v) = misses.get(&album_key) {
-                kv_upsert_entry(&lib_state.db, CREDIT_MISS_CACHE_KEY, &album_key, v, ts as i64);
-            }
+            upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", now_unix_secs());
+        } else if !req.interactive && !rl {
+            upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", short_backoff_miss_ts(now_unix_secs()));
         }
     }
 
     // Priority 2: ZH Wikipedia
     if req.allow_wiki
         && is_cjk
-        && (req.force_refresh || (!has_external_deep && !is_miss_fresh(&miss_snapshot, &album_key, "wiki", now)))
+        && (req.force_refresh || (!has_external_deep && !is_single_miss_fresh(miss_entry.as_ref(), "wiki", now)))
     {
         if req.interactive {
             if let Some(app_h) = app {
@@ -1621,18 +1694,15 @@ pub(crate) async fn enrich_album_credits_core(
                     tidal_rate_limited, wiki_rate_limited, mb_rate_limited,
                 ).await;
             }
-            let mut misses = load_json_cache_map(&lib_state.db, CREDIT_MISS_CACHE_KEY);
-            let ts = now_unix_secs();
-            set_miss_entry(&mut misses, &album_key, "wiki", ts);
-            if let Some(v) = misses.get(&album_key) {
-                kv_upsert_entry(&lib_state.db, CREDIT_MISS_CACHE_KEY, &album_key, v, ts as i64);
-            }
+            upsert_single_miss_entry(&lib_state.db, &album_key, "wiki", now_unix_secs());
+        } else if !req.interactive && !rl {
+            upsert_single_miss_entry(&lib_state.db, &album_key, "wiki", short_backoff_miss_ts(now_unix_secs()));
         }
     }
 
     // Priority 3: MusicBrainz
     if req.allow_musicbrainz
-        && (req.force_refresh || (!has_external_deep && !is_miss_fresh(&miss_snapshot, &album_key, "mb", now)))
+        && (req.force_refresh || (!has_external_deep && !is_single_miss_fresh(miss_entry.as_ref(), "mb", now)))
     {
         if req.interactive {
             if let Some(app_h) = app {
@@ -1664,18 +1734,15 @@ pub(crate) async fn enrich_album_credits_core(
                     tidal_rate_limited, wiki_rate_limited, mb_rate_limited,
                 ).await;
             }
-            let mut misses = load_json_cache_map(&lib_state.db, CREDIT_MISS_CACHE_KEY);
-            let ts = now_unix_secs();
-            set_miss_entry(&mut misses, &album_key, "mb", ts);
-            if let Some(v) = misses.get(&album_key) {
-                kv_upsert_entry(&lib_state.db, CREDIT_MISS_CACHE_KEY, &album_key, v, ts as i64);
-            }
+            upsert_single_miss_entry(&lib_state.db, &album_key, "mb", now_unix_secs());
+        } else if !req.interactive && !rl {
+            upsert_single_miss_entry(&lib_state.db, &album_key, "mb", short_backoff_miss_ts(now_unix_secs()));
         }
     }
 
     // Priority 4: Track-level compilation fallback
     if req.allow_track_fallback
-        && (req.force_refresh || (!has_external_deep && !is_miss_fresh(&miss_snapshot, &album_key, "trackcred", now)))
+        && (req.force_refresh || (!has_external_deep && !is_single_miss_fresh(miss_entry.as_ref(), "trackcred", now)))
     {
         if req.interactive {
             if let Some(app_h) = app {
@@ -1701,12 +1768,9 @@ pub(crate) async fn enrich_album_credits_core(
                     tidal_rate_limited, wiki_rate_limited, mb_rate_limited,
                 ).await;
             }
-            let mut misses = load_json_cache_map(&lib_state.db, CREDIT_MISS_CACHE_KEY);
-            let ts = now_unix_secs();
-            set_miss_entry(&mut misses, &album_key, "trackcred", ts);
-            if let Some(v) = misses.get(&album_key) {
-                kv_upsert_entry(&lib_state.db, CREDIT_MISS_CACHE_KEY, &album_key, v, ts as i64);
-            }
+            upsert_single_miss_entry(&lib_state.db, &album_key, "trackcred", now_unix_secs());
+        } else if !req.interactive && !rl {
+            upsert_single_miss_entry(&lib_state.db, &album_key, "trackcred", short_backoff_miss_ts(now_unix_secs()));
         }
     }
 
@@ -1852,8 +1916,11 @@ pub async fn library_start_credits_backfill(
     let is_silent = silent.unwrap_or(false);
 
     tokio::spawn(async move {
-        let _guard = FlagGuard {
+        let mut progress_guard = CreditsProgressGuard {
             flag: &enrich_ctrl.credits_backfill_running,
+            app: app_h.clone(),
+            is_silent,
+            completed: false,
         };
         let is_canceled = || {
             cancel.load(Ordering::SeqCst) || cred_gen.load(Ordering::SeqCst) != scan_gen
@@ -2063,23 +2130,60 @@ pub async fn library_start_credits_backfill(
                             if is_canceled() || (!allow_tidal && !allow_wiki && !allow_mb) {
                                 break;
                             }
-                            req.allow_tidal = allow_tidal && tidal.has_auth_token().is_some();
-                            req.allow_wiki = allow_wiki;
-                            req.allow_musicbrainz = allow_mb;
+                            let is_cjk_item = has_cjk_str(&req.title) || has_cjk_str(&req.artist);
+                            let eff_tidal = allow_tidal
+                                && tidal.has_auth_token().is_some()
+                                && !is_miss_fresh(&miss_snapshot, &req.album_key, "tidal", now);
+                            let eff_wiki = allow_wiki
+                                && is_cjk_item
+                                && !is_miss_fresh(&miss_snapshot, &req.album_key, "wiki", now);
+                            let eff_mb = allow_mb
+                                && !is_miss_fresh(&miss_snapshot, &req.album_key, "mb", now);
+                            if !eff_tidal && !eff_wiki && !eff_mb {
+                                continue;
+                            }
+                            req.allow_tidal = eff_tidal;
+                            req.allow_wiki = eff_wiki;
+                            req.allow_musicbrainz = eff_mb;
                             emit_progress(
                                 true,
                                 &format!("正在比對線上資料庫 ({}/{})...", idx + 1, batch_len),
                                 None,
                             );
-                            let res = enrich_album_credits_core(
-                                Some(&app_h),
-                                &lib_state_snap,
-                                &tidal,
-                                &enrich_ctrl,
-                                &req,
-                                None,
+                            let res = match tokio::time::timeout(
+                                Duration::from_secs(25),
+                                enrich_album_credits_core(
+                                    Some(&app_h),
+                                    &lib_state_snap,
+                                    &tidal,
+                                    &enrich_ctrl,
+                                    &req,
+                                    None,
+                                ),
                             )
-                            .await;
+                            .await
+                            {
+                                Ok(r) => r,
+                                Err(_) => {
+                                    tracing::warn!(
+                                        "[CreditsBackfill] Per-album timeout (25s) on '{}' ({}/{}); skipping with 6h backoff",
+                                        req.title,
+                                        idx + 1,
+                                        batch_len
+                                    );
+                                    let backoff_ts = short_backoff_miss_ts(now_unix_secs());
+                                    if eff_tidal {
+                                        upsert_single_miss_entry(&db, &req.album_key, "tidal", backoff_ts);
+                                    }
+                                    if eff_wiki {
+                                        upsert_single_miss_entry(&db, &req.album_key, "wiki", backoff_ts);
+                                    }
+                                    if eff_mb {
+                                        upsert_single_miss_entry(&db, &req.album_key, "mb", backoff_ts);
+                                    }
+                                    EnrichAlbumResponse::default()
+                                }
+                            };
                             match res.source.as_deref() {
                                 Some("tidal") if !res.credits.is_empty() => local_tidal_done += 1,
                                 Some("wikipedia") if !res.credits.is_empty() => local_wiki_done += 1,
@@ -2132,6 +2236,7 @@ pub async fn library_start_credits_backfill(
             None
         };
 
+        progress_guard.completed = true;
         emit_progress(false, "", summary);
     });
 
@@ -2740,4 +2845,19 @@ pub async fn library_start_ratings_backfill(
     });
 
     Ok(serde_json::json!({ "started": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_short_backoff_miss_ts_is_fresh_for_six_hours_only() {
+        let now = 2_000_000_000u64;
+        let ts = short_backoff_miss_ts(now);
+        let entry = serde_json::json!({ "mb": ts });
+        assert!(is_single_miss_fresh(Some(&entry), "mb", now));
+        assert!(is_single_miss_fresh(Some(&entry), "mb", now + 5 * 3600));
+        assert!(!is_single_miss_fresh(Some(&entry), "mb", now + 6 * 3600 + 1));
+    }
 }
