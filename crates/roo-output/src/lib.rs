@@ -4,6 +4,7 @@ pub mod mmcss;
 pub mod wasapi_exclusive;
 pub mod wasapi_shared;
 pub mod wasapi_capture;
+pub mod system_mute;
 pub mod probe;
 
 pub use asio::*;
@@ -11,6 +12,7 @@ pub use mmcss::*;
 pub use wasapi_exclusive::*;
 pub use wasapi_shared::*;
 pub use wasapi_capture::*;
+pub use system_mute::*;
 pub use probe::*;
 
 pub(crate) fn is_live_input_url(url: &str) -> bool {

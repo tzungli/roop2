@@ -7,6 +7,7 @@ use roo_output::AudioCaptureController;
 
 use crate::commands::library::LibraryState;
 use crate::commands::portrait_cache::PortraitCacheState;
+use crate::commands::spotify_rx::SpotifyConnectController;
 use crate::commands::tidal::TidalState;
 
 static PENDING_MAXIMIZE: AtomicBool = AtomicBool::new(false);
@@ -137,6 +138,9 @@ pub fn initiate_app_shutdown(window: Window) {
             )
             .await;
             roo_streamer::cancel_all_progressive_streams();
+            if let Some(sp) = win.try_state::<SpotifyConnectController>() {
+                sp.stop_process_only();
+            }
             if let Some(cap) = win.try_state::<AudioCaptureController>() {
                 cap.stop();
             }

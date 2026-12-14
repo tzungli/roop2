@@ -690,6 +690,30 @@
       }),
     onDlnaRxMute: (callback) => listen('dlna-rx:mute', callback),
 
+    // Spotify Connect (Soloist + Windows Process Loopback)
+    spotifyConnectGetConfig: () => invoke('spotify_connect_get_config'),
+    spotifyConnectSetConfig: (soloistPath, apiKey) =>
+      invoke('spotify_connect_set_config', {
+        soloistPath: soloistPath || '',
+        apiKey: apiKey || '',
+      }),
+    spotifyConnectPickBinary: (currentPath) =>
+      invoke('spotify_connect_pick_binary', { currentPath: currentPath || null }),
+    spotifyConnectStart: (soloistPath, apiKey, deviceName, dspConfig) =>
+      invoke('spotify_connect_start', {
+        soloistPath: soloistPath || '',
+        apiKey: apiKey || '',
+        deviceName: deviceName || null,
+        dspConfig: dspConfig || null,
+      }),
+    spotifyConnectStop: () => invoke('spotify_connect_stop'),
+    spotifyConnectStatus: () => invoke('spotify_connect_status'),
+    spotifyConnectNowPlaying: () => invoke('spotify_connect_now_playing'),
+    spotifyConnectCtl: (command, arg) => invoke('spotify_connect_ctl', {
+      command,
+      arg: arg !== undefined && arg !== null ? String(arg) : null,
+    }),
+
     // OpenSubsonic / Subsonic Media Server
     subsonicGetStatus: () => invoke('subsonic_get_status'),
     subsonicSetConfig: (enabled, username, password, useDsp) =>

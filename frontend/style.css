@@ -18903,3 +18903,315 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   border-color: #d6dce5;
   color: #0f172a;
 }
+
+.roo-settings-row-spotify-fields {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.roo-settings-spotify-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.roo-settings-spotify-label {
+  font-size: 12.5px;
+  color: var(--text-sub, #a1a1aa);
+  min-width: 112px;
+}
+
+.roo-settings-spotify-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 240px;
+}
+
+.roo-settings-spotify-input-row .roo-settings-input-wide {
+  width: 320px;
+  max-width: 100%;
+}
+
+.roon-zone-card.roon-zone-card-disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.roon-zone-card.roon-zone-card-disabled .roon-zone-card-main {
+  cursor: not-allowed;
+}
+
+/* Spotify Connect Floating Mini-Player Widget (bottom-left) */
+.spotify-floating-widget {
+  position: fixed;
+  left: 16px;
+  bottom: 96px;
+  z-index: 1200;
+  width: 312px;
+  padding: 10px 12px 10px;
+  border-radius: 4px;
+  background: rgba(18, 20, 26, 0.78);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  color: var(--text-main, #f4f4f5);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: none;
+  animation: spotifyWidgetFadeIn 160ms ease-out;
+}
+
+@keyframes spotifyWidgetFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.spotify-widget-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.spotify-widget-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #1ed760;
+}
+
+.spotify-widget-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #1ed760;
+  box-shadow: 0 0 6px rgba(30, 215, 96, 0.75);
+}
+
+.spotify-widget-close {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.62);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.spotify-widget-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.spotify-widget-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.spotify-widget-cover {
+  width: 56px;
+  height: 56px;
+  border-radius: 3px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.spotify-widget-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.spotify-widget-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spotify-widget-artist {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spotify-widget-album {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.54);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spotify-widget-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.spotify-widget-progress-bar {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.spotify-widget-progress-bar:hover {
+  height: 5px;
+}
+
+.spotify-widget-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: #1ed760;
+  border-radius: 2px;
+  transition: width 180ms linear;
+}
+
+.spotify-widget-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.58);
+}
+
+.spotify-widget-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.spotify-widget-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.85);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.spotify-widget-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.spotify-widget-btn-primary {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.spotify-widget-btn-primary:hover {
+  background: #1ed760;
+  color: #09130c;
+}
+
+[data-theme="light"] .spotify-floating-widget {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+  color: #0f172a;
+}
+
+[data-theme="light"] .spotify-widget-badge {
+  color: #15803d;
+}
+
+[data-theme="light"] .spotify-widget-dot {
+  background: #16a34a;
+  box-shadow: 0 0 6px rgba(22, 163, 74, 0.55);
+}
+
+[data-theme="light"] .spotify-widget-close {
+  color: rgba(15, 23, 42, 0.55);
+}
+
+[data-theme="light"] .spotify-widget-close:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+[data-theme="light"] .spotify-widget-title {
+  color: #0f172a;
+}
+
+[data-theme="light"] .spotify-widget-artist {
+  color: #334155;
+}
+
+[data-theme="light"] .spotify-widget-album,
+[data-theme="light"] .spotify-widget-times {
+  color: #64748b;
+}
+
+[data-theme="light"] .spotify-widget-progress-bar {
+  background: rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .spotify-widget-progress-fill {
+  background: #16a34a;
+}
+
+[data-theme="light"] .spotify-widget-btn {
+  color: #334155;
+}
+
+[data-theme="light"] .spotify-widget-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+[data-theme="light"] .spotify-widget-btn-primary {
+  background: rgba(15, 23, 42, 0.1);
+  color: #0f172a;
+}
+
+[data-theme="light"] .spotify-widget-btn-primary:hover {
+  background: #16a34a;
+  color: #ffffff;
+}

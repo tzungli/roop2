@@ -24,6 +24,7 @@ use commands::portrait_cache::*;
 use commands::airplay_rx::*;
 use commands::dlna_rx::*;
 use commands::capture_rx::*;
+use commands::spotify_rx::*;
 use commands::subsonic::*;
 use commands::enrich::*;
 
@@ -114,6 +115,7 @@ async fn main() {
     }));
     let setup_dlna_rx = dlna_receiver.clone();
     let audio_capture = AudioCaptureController::new();
+    let spotify_connect = SpotifyConnectController::new();
     roo_streamer::register_audio_capture_source(
         audio_capture.pcm_sender(),
         audio_capture.output_rate_atomic(),
@@ -298,6 +300,9 @@ async fn main() {
                                     dlna.stop_active(),
                                 ).await;
                                 roo_streamer::cancel_all_progressive_streams();
+                                if let Some(sp) = h.try_state::<SpotifyConnectController>() {
+                                    sp.stop_process_only();
+                                }
                                 if let Some(cap) = h.try_state::<AudioCaptureController>() {
                                     cap.stop();
                                 }
@@ -481,6 +486,7 @@ async fn main() {
         .manage(airplay_receiver)
         .manage(dlna_receiver)
         .manage(audio_capture)
+        .manage(spotify_connect)
         .manage(subsonic_state)
         .manage(tidal_state)
         .manage(portrait_cache_state)
@@ -684,6 +690,15 @@ async fn main() {
             audio_capture_status,
             audio_capture_update_dsp,
             audio_capture_route_airplay,
+            // Spotify Connect (Soloist + Process Loopback) commands
+            spotify_connect_get_config,
+            spotify_connect_set_config,
+            spotify_connect_pick_binary,
+            spotify_connect_start,
+            spotify_connect_stop,
+            spotify_connect_status,
+            spotify_connect_now_playing,
+            spotify_connect_ctl,
             // OpenSubsonic / Subsonic Media Server commands
             subsonic_get_status,
             subsonic_set_config,
@@ -696,6 +711,9 @@ async fn main() {
         .expect("error while building rooPlayer application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(sp) = app.try_state::<SpotifyConnectController>() {
+                    sp.stop_process_only();
+                }
                 if let Some(cap) = app.try_state::<AudioCaptureController>() {
                     cap.stop();
                 }
