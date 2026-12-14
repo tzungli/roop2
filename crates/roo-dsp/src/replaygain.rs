@@ -246,7 +246,7 @@ pub fn integrated_loudness_from_blocks(blocks: &[f64]) -> Option<f64> {
     let mut sum_rel = 0.0;
     let mut cnt_rel = 0usize;
     for &z in blocks {
-        if z.is_finite() && z > rel_gate_pwr {
+        if z.is_finite() && z > abs_gate_pwr && z > rel_gate_pwr {
             sum_rel += z;
             cnt_rel += 1;
         }

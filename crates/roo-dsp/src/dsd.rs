@@ -481,30 +481,47 @@ pub fn apply_ultrasonic_fir_zero_phase(
     const HALF: isize = 64;
     const TAPS: usize = 129;
     const BETA: f64 = 11.5;
-    let i0_beta = crate::fir::bessel_i0(BETA);
-    let norm_fc = fc / sample_rate;
-    let mut h = [0.0f64; TAPS];
-    let mut sum = 0.0f64;
-    for (idx, m) in (-HALF..=HALF).enumerate() {
-        let mf = m as f64;
-        let sinc = if m == 0 {
-            2.0 * norm_fc
+    let key = (sample_rate.round() as u32, fc.round() as u32);
+    static ULTRASONIC_FIR_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(u32, u32), [f64; TAPS]>>,
+    > = std::sync::OnceLock::new();
+    let cache = ULTRASONIC_FIR_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let h = {
+        let mut guard = cache.lock().unwrap();
+        if let Some(&cached) = guard.get(&key) {
+            cached
         } else {
-            let arg = 2.0 * PI * norm_fc * mf;
-            arg.sin() / (PI * mf)
-        };
-        let u = mf / (HALF as f64);
-        let w = crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
-        let v = sinc * w;
-        h[idx] = v;
-        sum += v;
-    }
-    if sum.abs() > 1e-12 {
-        let inv = 1.0 / sum;
-        for v in &mut h {
-            *v *= inv;
+            let i0_beta = crate::fir::bessel_i0(BETA);
+            let norm_fc = fc / sample_rate;
+            let mut taps = [0.0f64; TAPS];
+            let mut sum = 0.0f64;
+            for (idx, m) in (-HALF..=HALF).enumerate() {
+                let mf = m as f64;
+                let sinc = if m == 0 {
+                    2.0 * norm_fc
+                } else {
+                    let arg = 2.0 * PI * norm_fc * mf;
+                    arg.sin() / (PI * mf)
+                };
+                let u = mf / (HALF as f64);
+                let w = crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
+                let v = sinc * w;
+                taps[idx] = v;
+                sum += v;
+            }
+            if sum.abs() > 1e-12 {
+                let inv = 1.0 / sum;
+                for v in &mut taps {
+                    *v *= inv;
+                }
+            }
+            if guard.len() > 64 {
+                guard.clear();
+            }
+            guard.insert(key, taps);
+            taps
         }
-    }
+    };
 
     let src_l = left[..n].to_vec();
     let src_r = right[..n].to_vec();
@@ -648,7 +665,7 @@ fn soft_knee_dsd_msa(x: f64) -> f64 {
     } else {
         // C1-continuous adaptive MSA soft-knee above -3.74 dBFS PCM (+2.26 dB SACD):
         // 100% bit-transparent for all SACD 0 dB (-6 dBFS PCM) signals,
-        // smoothly bounding -3 dBFS..0 dBFS+ peaks within <= 0.715 (the exact 7th-order H_inf=1.75 MSA).
+        // smoothly bounding -3 dBFS..0 dBFS+ peaks within <= 0.715 (the exact 7th-order H_inf=1.75-1.90 MSA).
         let d = ax - 0.65;
         let out = 0.65 + (0.065 * d) / (0.065 + d);
         out.copysign(x)
@@ -2849,8 +2866,8 @@ unsafe fn modulate_channel5_ec_avx2(
         let abs1 = _mm256_andnot_pd(vsign_mask, vs1);
         let abs5 = _mm256_andnot_pd(vsign_mask, vs5);
         let ov = _mm256_or_pd(
-            _mm256_cmp_pd(abs1, vclamp_pos, _CMP_GT_OQ),
-            _mm256_cmp_pd(abs5, vclamp_pos, _CMP_GT_OQ),
+            _mm256_cmp_pd(abs1, vclamp_pos, _CMP_NLE_UQ),
+            _mm256_cmp_pd(abs5, vclamp_pos, _CMP_NLE_UQ),
         );
         if _mm256_movemask_pd(ov) != 0 {
             vs1 = _mm256_min_pd(_mm256_max_pd(vs1, vclamp_neg), vclamp_pos);
@@ -3084,8 +3101,8 @@ unsafe fn modulate_channel7_ec_avx2(
         let abs1 = _mm256_andnot_pd(vsign_mask, vs1);
         let abs7 = _mm256_andnot_pd(vsign_mask, vs7);
         let ov = _mm256_or_pd(
-            _mm256_cmp_pd(abs1, vclamp_pos, _CMP_GT_OQ),
-            _mm256_cmp_pd(abs7, vclamp_pos, _CMP_GT_OQ),
+            _mm256_cmp_pd(abs1, vclamp_pos, _CMP_NLE_UQ),
+            _mm256_cmp_pd(abs7, vclamp_pos, _CMP_NLE_UQ),
         );
         if _mm256_movemask_pd(ov) != 0 {
             vs1 = _mm256_min_pd(_mm256_max_pd(vs1, vclamp_neg), vclamp_pos);
@@ -3437,12 +3454,12 @@ unsafe fn modulate_channel7_trellis_m8_avx2(
 
         let ov = _mm256_or_pd(
             _mm256_or_pd(
-                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs1_a), vclamp_pos, _CMP_GT_OQ),
-                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs7_a), vclamp_pos, _CMP_GT_OQ),
+                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs1_a), vclamp_pos, _CMP_NLE_UQ),
+                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs7_a), vclamp_pos, _CMP_NLE_UQ),
             ),
             _mm256_or_pd(
-                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs1_b), vclamp_pos, _CMP_GT_OQ),
-                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs7_b), vclamp_pos, _CMP_GT_OQ),
+                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs1_b), vclamp_pos, _CMP_NLE_UQ),
+                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs7_b), vclamp_pos, _CMP_NLE_UQ),
             ),
         );
         if _mm256_movemask_pd(ov) != 0 {

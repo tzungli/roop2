@@ -99,7 +99,8 @@ fn build_stage2_rational_filter(fs_out: f64, s1_rate: f64) -> FirFilter {
     let beta = 0.1102 * (as_db - 8.7);
     let fc = (0.30 * s1_rate).min(0.47 * fs_out);
     let l_in = 96i32;
-    let l = (l_in as f64 * ratio).round().max(16.0) as i32;
+    // Keep at least 64 half-taps (129 total) so small non-integer ratios like 44.1k->48k maintain flat passband to 20kHz
+    let l = (l_in as f64 * ratio).round().max(64.0) as i32;
 
     let i0_beta = bessel_i0(beta);
     let half = l * s as i32;
@@ -262,10 +263,28 @@ impl SincLongPreset {
 
 struct CachedFftBlock {
     block_idx: usize,
-    src_ptr: usize,
+    left_ptr: usize,
+    right_ptr: usize,
     src_len: usize,
+    fingerprint: u64,
     out_l: Vec<f64>,
     out_r: Vec<f64>,
+}
+
+#[inline]
+fn stereo_slice_fingerprint(left: &[f64], right: &[f64], len: usize) -> u64 {
+    if len == 0 {
+        return 0;
+    }
+    let idxs = [0, len / 4, len / 2, (len * 3) / 4, len - 1];
+    let mut h: u64 = (len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    for idx in idxs {
+        h ^= left[idx].to_bits().wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h = h.rotate_left(27).wrapping_add(0x94d0_49bb_1331_11eb);
+        h ^= right[idx].to_bits().wrapping_mul(0x94d0_49bb_1331_11eb);
+        h = h.rotate_left(31);
+    }
+    h
 }
 
 struct SincMKernel {
@@ -448,7 +467,8 @@ impl SincMIntegerStage {
                 dst_slice[k] = Complex::new(l_slice[k], r_slice[k]);
             }
         }
-        self.kernel.fft_fwd.process(&mut x_buf);
+        let mut fwd_scratch = vec![Complex::new(0.0, 0.0); self.kernel.fft_fwd.get_inplace_scratch_len()];
+        self.kernel.fft_fwd.process_with_scratch(&mut x_buf, &mut fwd_scratch);
 
         let p = self.p;
         let valid_offset = 2 * half_in as usize;
@@ -524,8 +544,10 @@ impl SincMIntegerStage {
         let mut res_l = vec![0.0f64; count];
         let mut res_r = vec![0.0f64; count];
         let block_out_len = self.block_in * self.p;
-        let src_ptr = left.as_ptr() as usize;
+        let left_ptr = left.as_ptr() as usize;
+        let right_ptr = right.as_ptr() as usize;
         let src_len = left.len().min(right.len());
+        let fingerprint = stereo_slice_fingerprint(left, right, src_len);
 
         let first_block = start_out / block_out_len;
         let last_block = (end_out - 1) / block_out_len;
@@ -543,7 +565,12 @@ impl SincMIntegerStage {
             let mut hit = false;
             if let Ok(guard) = self.cache.lock() {
                 if let Some(cached) = guard.as_ref() {
-                    if cached.block_idx == blk && cached.src_ptr == src_ptr && cached.src_len == src_len {
+                    if cached.block_idx == blk
+                        && cached.left_ptr == left_ptr
+                        && cached.right_ptr == right_ptr
+                        && cached.src_len == src_len
+                        && cached.fingerprint == fingerprint
+                    {
                         res_l[dst_off..dst_off + copy_len].copy_from_slice(&cached.out_l[src_off..src_off + copy_len]);
                         res_r[dst_off..dst_off + copy_len].copy_from_slice(&cached.out_r[src_off..src_off + copy_len]);
                         hit = true;
@@ -558,8 +585,10 @@ impl SincMIntegerStage {
                 if let Ok(mut guard) = self.cache.lock() {
                     *guard = Some(CachedFftBlock {
                         block_idx: blk,
-                        src_ptr,
+                        left_ptr,
+                        right_ptr,
                         src_len,
+                        fingerprint,
                         out_l: blk_l,
                         out_r: blk_r,
                     });
@@ -662,12 +691,12 @@ impl SincMFftResampler {
             // We evaluate fir_sample using exact global-to-local shift via fractional index:
             let mut out_l = vec![0.0f64; count];
             let mut out_r = vec![0.0f64; count];
-            let s1_start_i32 = s1_start as i32;
+            let s1_start_i64 = s1_start as i64;
             if let Some(bank) = fir2.poly_phases.as_ref() {
                 for (dst_i, out_idx) in (start_out..end_out).enumerate() {
                     let phi = out_idx % bank.p;
                     let entry = &bank.entries[phi];
-                    let k_base = entry.k0 + (out_idx / bank.p) as i32 * bank.q as i32 - s1_start_i32;
+                    let k_base = entry.k0 as i64 + (out_idx / bank.p) as i64 * bank.q as i64 - s1_start_i64;
                     let t = entry.t;
                     if t > 0 && k_base >= 0 && (k_base as usize + t) <= s1_len {
                         let start = k_base as usize;

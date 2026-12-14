@@ -53,6 +53,7 @@ pub struct ChannelConv {
     pub out_len: usize,
     pub x_buf: Vec<Complex64>,
     pub y_buf: Vec<Complex64>,
+    pub fft_scratch: Vec<Complex64>,
 }
 
 impl ChannelConv {
@@ -73,6 +74,7 @@ impl ChannelConv {
             out_len: 0,
             x_buf: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE],
             y_buf: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE],
+            fft_scratch: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE],
         }
     }
 }
@@ -218,10 +220,14 @@ impl ConvolutionEngine {
         fft_fwd: &Arc<dyn rustfft::Fft<f64>>,
         fft_inv: &Arc<dyn rustfft::Fft<f64>>,
     ) {
+        let req_scratch = fft_fwd.get_inplace_scratch_len().max(fft_inv.get_inplace_scratch_len());
+        if ch.fft_scratch.len() < req_scratch {
+            ch.fft_scratch.resize(req_scratch, Complex64::new(0.0, 0.0));
+        }
         for i in 0..CONV_FFT_SIZE {
             ch.x_buf[i] = Complex64::new(ch.window[i], 0.0);
         }
-        fft_fwd.process(&mut ch.x_buf);
+        fft_fwd.process_with_scratch(&mut ch.x_buf, &mut ch.fft_scratch);
 
         ch.ring[ch.ring_pos].copy_from_slice(&ch.x_buf);
         ch.ring_pos = (ch.ring_pos + 1) % k_total;
@@ -244,7 +250,7 @@ impl ConvolutionEngine {
             ch.y_buf[CONV_FFT_SIZE - i] = ch.y_buf[i].conj();
         }
 
-        fft_inv.process(&mut ch.y_buf);
+        fft_inv.process_with_scratch(&mut ch.y_buf, &mut ch.fft_scratch);
 
         // Overlap-save: valid linear convolution is the second half (1/N already folded into H)
         for i in 0..CONV_BLOCK_SIZE {
@@ -446,35 +452,72 @@ impl TrueStereoConvolutionEngine {
     }
 
     fn process_block_matrix(&mut self) {
-        if self.k >= 4 {
-            let ll = &mut self.ll;
-            let lr = &mut self.lr;
-            let rl = &mut self.rl;
-            let rr = &mut self.rr;
-            let k = self.k;
-            let fwd = &self.fft_fwd;
-            let inv = &self.fft_inv;
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    ConvolutionEngine::process_channel_block(ll, k, fwd, inv);
-                });
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    ConvolutionEngine::process_channel_block(lr, k, fwd, inv);
-                });
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    ConvolutionEngine::process_channel_block(rl, k, fwd, inv);
-                });
-                ConvolutionEngine::process_channel_block(rr, k, fwd, inv);
-            });
-        } else {
-            ConvolutionEngine::process_channel_block(&mut self.ll, self.k, &self.fft_fwd, &self.fft_inv);
-            ConvolutionEngine::process_channel_block(&mut self.lr, self.k, &self.fft_fwd, &self.fft_inv);
-            ConvolutionEngine::process_channel_block(&mut self.rl, self.k, &self.fft_fwd, &self.fft_inv);
-            ConvolutionEngine::process_channel_block(&mut self.rr, self.k, &self.fft_fwd, &self.fft_inv);
+        // 2x Forward FFT + 4x Frequency-Domain MAC + 2x Inverse FFT (halves FFT work vs 4 independent ChannelConvs)
+        let k_total = self.k;
+        let req_scratch = self
+            .fft_fwd
+            .get_inplace_scratch_len()
+            .max(self.fft_inv.get_inplace_scratch_len());
+        if self.ll.fft_scratch.len() < req_scratch {
+            self.ll.fft_scratch.resize(req_scratch, Complex64::new(0.0, 0.0));
         }
+        if self.rr.fft_scratch.len() < req_scratch {
+            self.rr.fft_scratch.resize(req_scratch, Complex64::new(0.0, 0.0));
+        }
+
+        for i in 0..CONV_FFT_SIZE {
+            self.ll.x_buf[i] = Complex64::new(self.ll.window[i], 0.0);
+            self.rr.x_buf[i] = Complex64::new(self.rr.window[i], 0.0);
+        }
+        self.fft_fwd.process_with_scratch(&mut self.ll.x_buf, &mut self.ll.fft_scratch);
+        self.fft_fwd.process_with_scratch(&mut self.rr.x_buf, &mut self.rr.fft_scratch);
+
+        self.ll.ring[self.ll.ring_pos].copy_from_slice(&self.ll.x_buf);
+        self.rr.ring[self.rr.ring_pos].copy_from_slice(&self.rr.x_buf);
+        self.ll.ring_pos = (self.ll.ring_pos + 1) % k_total;
+        self.rr.ring_pos = (self.rr.ring_pos + 1) % k_total;
+
+        let half = CONV_FFT_SIZE / 2;
+        let bins = half + 1;
+        self.ll.y_buf[..bins].fill(Complex64::new(0.0, 0.0));
+        self.rr.y_buf[..bins].fill(Complex64::new(0.0, 0.0));
+
+        for k in 0..k_total {
+            let x_idx = (self.ll.ring_pos + 2 * k_total - 1 - k) % k_total;
+            let xl = &self.ll.ring[x_idx][..bins];
+            let xr = &self.rr.ring[x_idx][..bins];
+            // out_l = conv(in_l, ll) + conv(in_r, rl)
+            complex_mul_acc(xl, &self.ll.parts[k].h[..bins], &mut self.ll.y_buf[..bins]);
+            complex_mul_acc(xr, &self.rl.parts[k].h[..bins], &mut self.ll.y_buf[..bins]);
+            // out_r = conv(in_l, lr) + conv(in_r, rr)
+            complex_mul_acc(xl, &self.lr.parts[k].h[..bins], &mut self.rr.y_buf[..bins]);
+            complex_mul_acc(xr, &self.rr.parts[k].h[..bins], &mut self.rr.y_buf[..bins]);
+        }
+
+        for i in 1..half {
+            self.ll.y_buf[CONV_FFT_SIZE - i] = self.ll.y_buf[i].conj();
+            self.rr.y_buf[CONV_FFT_SIZE - i] = self.rr.y_buf[i].conj();
+        }
+
+        self.fft_inv.process_with_scratch(&mut self.ll.y_buf, &mut self.ll.fft_scratch);
+        self.fft_inv.process_with_scratch(&mut self.rr.y_buf, &mut self.rr.fft_scratch);
+
+        for i in 0..CONV_BLOCK_SIZE {
+            self.ll.out[i] = self.ll.y_buf[CONV_BLOCK_SIZE + i].re;
+            self.rr.out[i] = self.rr.y_buf[CONV_BLOCK_SIZE + i].re;
+        }
+        self.ll.out_pos = 0;
+        self.ll.out_len = CONV_BLOCK_SIZE;
+        self.rr.out_pos = 0;
+        self.rr.out_len = CONV_BLOCK_SIZE;
+        // Cross terms already summed in frequency domain
+        self.lr.out_pos = 0;
+        self.lr.out_len = 0;
+        self.rl.out_pos = 0;
+        self.rl.out_len = 0;
+
+        self.ll.window.copy_within(CONV_BLOCK_SIZE..CONV_FFT_SIZE, 0);
+        self.rr.window.copy_within(CONV_BLOCK_SIZE..CONV_FFT_SIZE, 0);
         self.ll.fill_count = 0;
         self.lr.fill_count = 0;
         self.rl.fill_count = 0;

@@ -52,7 +52,8 @@ pub fn interpolate_linear(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
 pub fn interpolate_minimum(p0: f64, p1: f64, p2: f64, _p3: f64, t: f64) -> f64 {
     let d0 = p1 - p0;
     let d1 = p2 - p1;
-    let y = p1 + t * d1 + 0.5 * t * (t - 1.0) * (0.85 * d0 + 0.15 * d1);
+    // Exact Newton backward quadratic interpolation using 2nd difference (d1 - d0)
+    let y = p1 + t * d1 + 0.5 * t * (t - 1.0) * (d1 - d0);
     y.clamp(-1.0, 1.0)
 }
 
@@ -69,7 +70,7 @@ pub fn interpolate_intermediate(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f
     let y_lin = h00 * p1 + h10 * m1 + h01 * p2 + h11 * m2;
     let d0 = p1 - p0;
     let d1 = p2 - p1;
-    let y_min = p1 + t * d1 + 0.5 * t * (t - 1.0) * (0.85 * d0 + 0.15 * d1);
+    let y_min = p1 + t * d1 + 0.5 * t * (t - 1.0) * (d1 - d0);
     let y = 0.35 * y_lin + 0.65 * y_min;
     y.clamp(-1.0, 1.0)
 }
@@ -615,12 +616,12 @@ fn fir_upsample_chunk_stereo(
 ) {
     if let Some(ph) = &gf.poly_phases {
         let p = ph.p;
-        let q = ph.q as i32;
+        let q = ph.q as i64;
         let mut phi = chunk_start % p;
-        let mut block = (chunk_start / p) as i32;
+        let mut block = (chunk_start / p) as i64;
         for i in 0..dst_l.len() {
             let entry = &ph.entries[phi];
-            let k_base = entry.k0 + block * q;
+            let k_base = entry.k0 as i64 + block * q;
             let t = entry.t;
             if k_base >= 0 && (k_base as usize + t) <= in_len {
                 let start = k_base as usize;
@@ -701,7 +702,7 @@ pub fn fir_sample(input: &[f64], in_len: usize, out_idx: usize, ratio: f64, gf: 
     if let Some(ph) = &gf.poly_phases {
         let phi = out_idx % ph.p;
         let entry = &ph.entries[phi];
-        let k_base = entry.k0 + (out_idx / ph.p) as i32 * ph.q as i32;
+        let k_base = entry.k0 as i64 + (out_idx / ph.p) as i64 * ph.q as i64;
         let t = entry.t;
         if k_base >= 0 && (k_base as usize + t) <= in_len {
             let start = k_base as usize;
@@ -711,16 +712,16 @@ pub fn fir_sample(input: &[f64], in_len: usize, out_idx: usize, ratio: f64, gf: 
 
     let h = &gf.h;
     let s = gf.s as f64;
-    let lo = gf.lo;
-    let hi = gf.hi;
+    let lo = gf.lo as i64;
+    let hi = gf.hi as i64;
 
-    let mut k_start = ((out_idx as f64 - hi as f64) / ratio).ceil() as i32;
-    let mut k_end = ((out_idx as f64 - lo as f64) / ratio).floor() as i32;
+    let mut k_start = ((out_idx as f64 - hi as f64) / ratio).ceil() as i64;
+    let mut k_end = ((out_idx as f64 - lo as f64) / ratio).floor() as i64;
     if k_start < 0 {
         k_start = 0;
     }
-    if k_end > in_len.saturating_sub(1) as i32 {
-        k_end = in_len.saturating_sub(1) as i32;
+    if k_end > in_len.saturating_sub(1) as i64 {
+        k_end = in_len.saturating_sub(1) as i64;
     }
     if k_start > k_end {
         return 0.0;
@@ -728,8 +729,8 @@ pub fn fir_sample(input: &[f64], in_len: usize, out_idx: usize, ratio: f64, gf: 
 
     let mut acc = 0.0;
     if gf.integer_ratio {
-        let r = ratio.round() as i32;
-        let mut m = out_idx as i32 - k_start * r - lo;
+        let r = ratio.round() as i64;
+        let mut m = out_idx as i64 - k_start * r - lo;
         for k in k_start..=k_end {
             if m >= 0 && (m as usize) < h.len() {
                 acc += input[k as usize] * h[m as usize];
@@ -1354,8 +1355,18 @@ pub fn windowed_sinc_fir_ext(
 }
 
 fn compute_halfband_coeffs(taps: usize) -> (usize, [f64; 32]) {
-    // Clamp to odd 4k+3 >= 15 and <= 127 (k_max = 31)
     let clamped_taps = taps.clamp(15, 127);
+    static HALFBAND_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<usize, (usize, [f64; 32])>>,
+    > = std::sync::OnceLock::new();
+    let cache = HALFBAND_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(&cached) = guard.get(&clamped_taps) {
+            return cached;
+        }
+    }
+
+    // Clamp to odd 4k+3 >= 15 and <= 127 (k_max = 31)
     let k_count = ((clamped_taps + 1) / 4).max(4); // number of symmetric odd pairs (47 -> 12, 23 -> 6)
     let half = 2 * k_count - 1; // 47 -> 23, 23 -> 11
     let beta = if clamped_taps >= 43 {
@@ -1387,7 +1398,11 @@ fn compute_halfband_coeffs(taps: usize) -> (usize, [f64; 32]) {
     for k in 0..k_count {
         coeffs[k] *= norm;
     }
-    (k_count, coeffs)
+    let result = (k_count, coeffs);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(clamped_taps, result);
+    }
+    result
 }
 
 /// Fast 2x Half-Band Polyphase FIR mono interpolator for Stage-1B+ DSD upsampling.

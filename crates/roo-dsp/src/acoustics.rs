@@ -169,11 +169,13 @@ fn apply_fractional_delay_channel(ch: &mut [f64], fs: f64, delay_ms: f64) {
     let delay_samples = (delay_ms * fs / 1000.0).max(0.0);
     let int_delay = delay_samples.floor() as usize;
     let frac = delay_samples - int_delay as f64;
-    let src = ch.to_vec();
 
     if frac <= 1e-5 {
-        for i in 0..n {
-            ch[i] = if i >= int_delay { src[i - int_delay] } else { 0.0 };
+        if int_delay >= n {
+            ch.fill(0.0);
+        } else if int_delay > 0 {
+            ch.copy_within(0..(n - int_delay), int_delay);
+            ch[..int_delay].fill(0.0);
         }
         return;
     }
@@ -209,7 +211,13 @@ fn apply_fractional_delay_channel(ch: &mut [f64], fs: f64, delay_ms: f64) {
         }
     }
 
+    // In-place O(int_delay + HALF) ring buffer instead of cloning the full channel buffer (~460 MB at 192 kHz)
+    let hist_len = int_delay + (HALF as usize) + 1;
+    let mut hist = vec![0.0f64; hist_len];
     for i in 0..n {
+        let orig_i = ch[i];
+        hist[i % hist_len] = orig_i;
+
         let center = i as isize - int_delay as isize;
         if center < -HALF {
             ch[i] = 0.0;
@@ -219,7 +227,13 @@ fn apply_fractional_delay_channel(ch: &mut [f64], fs: f64, delay_ms: f64) {
         for (idx, j) in (-HALF..=HALF).enumerate() {
             let s_idx = center - j;
             if s_idx >= 0 && (s_idx as usize) < n {
-                acc += src[s_idx as usize] * h[idx];
+                let su = s_idx as usize;
+                let sample = if su <= i {
+                    hist[su % hist_len]
+                } else {
+                    ch[su]
+                };
+                acc += sample * h[idx];
             }
         }
         ch[i] = acc;

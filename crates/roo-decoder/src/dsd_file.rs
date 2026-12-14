@@ -144,57 +144,60 @@ fn bessel_i0_decim(x: f64) -> f64 {
 /// Build a 257-tap Kaiser-windowed (`beta = 14.5`) linear-phase 4x decimation FIR
 /// with exact `1 / sinc^4(f / fs_cic)` CIC droop compensation over `0..24 kHz`.
 fn build_cic_comp_fir_4x() -> [f64; DECIM_FIR_TAPS] {
-    const N_GRID: usize = 2048;
-    const HALF: usize = DECIM_FIR_TAPS / 2; // 128
-    const BETA: f64 = 14.5;
+    static CIC_COMP_FIR_4X: std::sync::OnceLock<[f64; DECIM_FIR_TAPS]> = std::sync::OnceLock::new();
+    *CIC_COMP_FIR_4X.get_or_init(|| {
+        const N_GRID: usize = 2048;
+        const HALF: usize = DECIM_FIR_TAPS / 2; // 128
+        const BETA: f64 = 14.5;
 
-    let mut mag = [0.0f64; N_GRID / 2 + 1];
-    let pass_end = 0.066f64; // ~23.3 kHz at 352.8 kHz (keeps 0..20 kHz < 0.01 dB)
-    let stop_start = 0.097f64; // ~34.2 kHz (blocks DSD64 ultrasonic noise before 44.1 kHz Nyquist)
-    for k in 0..=(N_GRID / 2) {
-        let u = (k as f64) / (N_GRID as f64); // 0..0.5 of fs_cic
-        let droop_comp = if u < 1e-9 {
-            1.0
-        } else {
-            let x = std::f64::consts::PI * u;
-            (x / x.sin()).powi(4)
-        };
-        let lp = if u <= pass_end {
-            1.0
-        } else if u < stop_start {
-            let t = (u - pass_end) / (stop_start - pass_end);
-            0.5 * (1.0 + (std::f64::consts::PI * t).cos())
-        } else {
-            0.0
-        };
-        mag[k] = droop_comp * lp;
-    }
+        let mut mag = [0.0f64; N_GRID / 2 + 1];
+        let pass_end = 0.066f64; // ~23.3 kHz at 352.8 kHz (keeps 0..20 kHz < 0.01 dB)
+        let stop_start = 0.097f64; // ~34.2 kHz (blocks DSD64 ultrasonic noise before 44.1 kHz Nyquist)
+        for k in 0..=(N_GRID / 2) {
+            let u = (k as f64) / (N_GRID as f64); // 0..0.5 of fs_cic
+            let droop_comp = if u < 1e-9 {
+                1.0
+            } else {
+                let x = std::f64::consts::PI * u;
+                (x / x.sin()).powi(4)
+            };
+            let lp = if u <= pass_end {
+                1.0
+            } else if u < stop_start {
+                let t = (u - pass_end) / (stop_start - pass_end);
+                0.5 * (1.0 + (std::f64::consts::PI * t).cos())
+            } else {
+                0.0
+            };
+            mag[k] = droop_comp * lp;
+        }
 
-    let i0_beta = bessel_i0_decim(BETA);
-    let mut taps = [0.0f64; DECIM_FIR_TAPS];
-    let mut sum = 0.0f64;
-    for n in 0..DECIM_FIR_TAPS {
-        let m = (n as isize - HALF as isize) as f64;
-        // Exact real IDFT of even-symmetric real magnitude spectrum
-        let mut h = mag[0] + mag[N_GRID / 2] * (if (n as isize - HALF as isize) % 2 == 0 { 1.0 } else { -1.0 });
-        for k in 1..(N_GRID / 2) {
-            let ang = 2.0 * std::f64::consts::PI * (k as f64) * m / (N_GRID as f64);
-            h += 2.0 * mag[k] * ang.cos();
+        let i0_beta = bessel_i0_decim(BETA);
+        let mut taps = [0.0f64; DECIM_FIR_TAPS];
+        let mut sum = 0.0f64;
+        for n in 0..DECIM_FIR_TAPS {
+            let m = (n as isize - HALF as isize) as f64;
+            // Exact real IDFT of even-symmetric real magnitude spectrum
+            let mut h = mag[0] + mag[N_GRID / 2] * (if (n as isize - HALF as isize) % 2 == 0 { 1.0 } else { -1.0 });
+            for k in 1..(N_GRID / 2) {
+                let ang = 2.0 * std::f64::consts::PI * (k as f64) * m / (N_GRID as f64);
+                h += 2.0 * mag[k] * ang.cos();
+            }
+            h /= N_GRID as f64;
+            let u_win = m / (HALF as f64);
+            let w = bessel_i0_decim(BETA * (1.0 - u_win * u_win).max(0.0).sqrt()) / i0_beta;
+            let v = h * w;
+            taps[n] = v;
+            sum += v;
         }
-        h /= N_GRID as f64;
-        let u_win = m / (HALF as f64);
-        let w = bessel_i0_decim(BETA * (1.0 - u_win * u_win).max(0.0).sqrt()) / i0_beta;
-        let v = h * w;
-        taps[n] = v;
-        sum += v;
-    }
-    if sum.abs() > 1e-12 {
-        let inv = 1.0 / sum;
-        for v in &mut taps {
-            *v *= inv;
+        if sum.abs() > 1e-12 {
+            let inv = 1.0 / sum;
+            for v in &mut taps {
+                *v *= inv;
+            }
         }
-    }
-    taps
+        taps
+    })
 }
 
 #[derive(Clone)]
@@ -256,7 +259,9 @@ impl Cic4Channel {
                 idx = 0;
             }
         }
-        (acc * 1.4).clamp(-1.0, 1.0)
+        // Keep full floating-point headroom (SACD peaks can reach +3.1 dB) so downstream
+        // ReplayGain and True-Peak headroom can attenuate without premature hard-clipping.
+        acc * 1.4
     }
 }
 
@@ -315,6 +320,13 @@ impl DsdToPcmDecimator {
             }
         }
     }
+    pub fn flush_tail(&mut self, out_l: &mut Vec<f64>, out_r: &mut Vec<f64>) {
+        // Flush 257-tap FIR group delay (128 Stage-1 samples = 32 output frames) using DSD silence (0x69)
+        let silence_octets = ((DECIM_FIR_TAPS / 2) * self.r_cic + 7) / 8;
+        for _ in 0..silence_octets {
+            self.push_octet_pair(0x69, 0x69, true, out_l, out_r);
+        }
+    }
 }
 
 /// Decimate raw DSF bitstream to high-purity 88.2/96 kHz PCM arrays (Left, Right)
@@ -323,7 +335,8 @@ pub fn decimate_dsf_to_pcm(path: &str, start_sec: f64, max_duration_sec: f64) ->
     let info = parse_dsf(&mut file)?;
 
     let block_size = info.block_size;
-    let block_pair_size = block_size * 2;
+    let ch_count = (info.channels as usize).max(1);
+    let block_group_size = block_size * ch_count;
     let samples_per_block = block_size * 8;
     let msb_first = info.bits_per_sample == 8;
 
@@ -331,26 +344,29 @@ pub fn decimate_dsf_to_pcm(path: &str, start_sec: f64, max_duration_sec: f64) ->
     let total_decim = decim.r_cic * 4;
     let out_samples_per_block = samples_per_block / total_decim;
 
-    let total_blocks = info.sample_count as usize / samples_per_block;
+    let total_blocks = ((info.sample_count as usize) + samples_per_block - 1) / samples_per_block;
     let start_block = (total_blocks.saturating_sub(1)).min(((start_sec * info.dsd_rate as f64) / samples_per_block as f64).floor() as usize);
     let blocks_to_process = (total_blocks - start_block).min(((max_duration_sec * info.dsd_rate as f64) / samples_per_block as f64).ceil() as usize);
 
     let total_out_frames = blocks_to_process * out_samples_per_block;
-    let mut left = Vec::with_capacity(total_out_frames);
-    let mut right = Vec::with_capacity(total_out_frames);
+    let mut left = Vec::with_capacity(total_out_frames + 64);
+    let mut right = Vec::with_capacity(total_out_frames + 64);
 
-    let mut block_pair = vec![0u8; block_pair_size];
-    for b in 0..blocks_to_process {
-        let file_pos = info.data_offset + ((start_block + b) * block_pair_size) as u64;
-        file.seek(SeekFrom::Start(file_pos))?;
-        file.read_exact(&mut block_pair)?;
+    let start_file_pos = info.data_offset + (start_block * block_group_size) as u64;
+    file.seek(SeekFrom::Start(start_file_pos))?;
 
+    let mut block_group = vec![0u8; block_group_size];
+    for _ in 0..blocks_to_process {
+        if file.read_exact(&mut block_group).is_err() {
+            break;
+        }
         for i in 0..block_size {
-            let l_byte = block_pair[i];
-            let r_byte = if info.channels >= 2 { block_pair[block_size + i] } else { l_byte };
+            let l_byte = block_group[i];
+            let r_byte = if ch_count >= 2 { block_group[block_size + i] } else { l_byte };
             decim.push_octet_pair(l_byte, r_byte, msb_first, &mut left, &mut right);
         }
     }
+    decim.flush_tail(&mut left, &mut right);
 
     Ok((decim.out_rate, left, right))
 }
@@ -364,33 +380,44 @@ where
     let info = parse_dsf(&mut file)?;
 
     let block_size = info.block_size;
-    let block_pair_size = block_size * 2;
+    let ch_count = (info.channels as usize).max(1);
+    let block_group_size = block_size * ch_count;
     let samples_per_block = block_size * 8;
     let msb_first = info.bits_per_sample == 8;
-    let total_blocks = info.sample_count as usize / samples_per_block;
+    let total_blocks = ((info.sample_count as usize) + samples_per_block - 1) / samples_per_block;
 
     let mut decim = DsdToPcmDecimator::new(info.dsd_rate);
     let out_sample_rate = decim.out_rate;
     let out_samples_per_block = (samples_per_block / (decim.r_cic * 4)).max(1);
 
     file.seek(SeekFrom::Start(info.data_offset))?;
-    let mut block_pair = vec![0u8; block_pair_size];
+    let mut block_group = vec![0u8; block_group_size];
     let mut left = Vec::with_capacity(out_samples_per_block);
     let mut right = Vec::with_capacity(out_samples_per_block);
 
+    let mut cancelled = false;
     for _ in 0..total_blocks {
-        if file.read_exact(&mut block_pair).is_err() {
+        if file.read_exact(&mut block_group).is_err() {
             break;
         }
         left.clear();
         right.clear();
         for i in 0..block_size {
-            let l_byte = block_pair[i];
-            let r_byte = if info.channels >= 2 { block_pair[block_size + i] } else { l_byte };
+            let l_byte = block_group[i];
+            let r_byte = if ch_count >= 2 { block_group[block_size + i] } else { l_byte };
             decim.push_octet_pair(l_byte, r_byte, msb_first, &mut left, &mut right);
         }
         if !left.is_empty() && !on_chunk(out_sample_rate, &left, &right) {
+            cancelled = true;
             break;
+        }
+    }
+    if !cancelled {
+        left.clear();
+        right.clear();
+        decim.flush_tail(&mut left, &mut right);
+        if !left.is_empty() {
+            let _ = on_chunk(out_sample_rate, &left, &right);
         }
     }
 

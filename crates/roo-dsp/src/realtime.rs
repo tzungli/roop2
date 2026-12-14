@@ -167,6 +167,14 @@ impl StreamingHermiteResampler {
         let ir = in_rate.max(8000);
         let or = out_rate.max(8000);
         let base_step = ir as f64 / or as f64;
+        let table = if (base_step - 1.0).abs() < 1e-12 {
+            static UNITY_ASRC_TABLE: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+            UNITY_ASRC_TABLE
+                .get_or_init(|| Self::build_kaiser_sinc_table(1.0))
+                .clone()
+        } else {
+            Self::build_kaiser_sinc_table(base_step)
+        };
         Self {
             in_rate: ir,
             out_rate: or,
@@ -174,7 +182,7 @@ impl StreamingHermiteResampler {
             step: base_step,
             pos: ASRC_HALF_TAPS as f64,
             allow_fractional_at_unity: false,
-            table: Self::build_kaiser_sinc_table(base_step),
+            table,
             hist_l: vec![0.0; ASRC_TAPS],
             hist_r: vec![0.0; ASRC_TAPS],
         }
@@ -505,6 +513,7 @@ pub struct RealtimeDspPipeline {
     tp_limiter: crate::dither::StereoTruePeakLimiter,
     dc_blocker: StereoDcBlocker,
     dc_block_enabled: bool,
+    dsp_enabled: bool,
 }
 
 impl RealtimeDspPipeline {
@@ -517,6 +526,14 @@ impl RealtimeDspPipeline {
                 88_200
             } else {
                 44_100
+            }
+        } else if stage1_target == 384_000 {
+            if base_in >= 192_000 {
+                192_000
+            } else if base_in > 48_000 {
+                96_000
+            } else {
+                48_000
             }
         } else {
             44_100
@@ -635,6 +652,7 @@ impl RealtimeDspPipeline {
                 tp_limiter: crate::dither::StereoTruePeakLimiter::new(0.94406, output_rate as f64),
                 dc_blocker: StereoDcBlocker::new(base_in as f64),
                 dc_block_enabled: false,
+                dsp_enabled: cfg.enabled,
             };
         }
 
@@ -677,6 +695,7 @@ impl RealtimeDspPipeline {
             tp_limiter: crate::dither::StereoTruePeakLimiter::new(0.94406, output_rate as f64),
             dc_blocker: StereoDcBlocker::new(base_in as f64),
             dc_block_enabled: false,
+            dsp_enabled: cfg.enabled,
         }
     }
 
@@ -908,12 +927,19 @@ impl RealtimeDspPipeline {
         if !self.run_stage1(in_l, in_r, total_gain, false) {
             return;
         }
-        self.apply_true_peak_guard_s1();
+        let bit_perfect = !self.dsp_enabled
+            && self.factor <= 1
+            && self.pre_resampler.is_none()
+            && self.drift_resampler.is_none()
+            && (total_gain - 1.0).abs() < 1e-9;
+        if !bit_perfect {
+            self.apply_true_peak_guard_s1();
+        }
 
         self.pcm_dither.quantize_24bit_to_le_bytes(
             &self.scratch_s1_l,
             &self.scratch_s1_r,
-            DitherType::Shibata,
+            if bit_perfect { DitherType::None } else { DitherType::Shibata },
             out_bytes,
         );
     }
@@ -939,12 +965,19 @@ impl RealtimeDspPipeline {
         if !self.run_stage1(in_l, in_r, total_gain, false) {
             return;
         }
-        self.apply_true_peak_guard_s1();
+        let bit_perfect = !self.dsp_enabled
+            && self.factor <= 1
+            && self.pre_resampler.is_none()
+            && self.drift_resampler.is_none()
+            && (total_gain - 1.0).abs() < 1e-9;
+        if !bit_perfect {
+            self.apply_true_peak_guard_s1();
+        }
 
         self.pcm_dither.quantize_32bit_to_le_bytes(
             &self.scratch_s1_l,
             &self.scratch_s1_r,
-            DitherType::Shibata,
+            if bit_perfect { DitherType::None } else { DitherType::Shibata },
             out_bytes,
         );
     }

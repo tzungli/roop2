@@ -247,16 +247,30 @@ impl LiveByteReader for LiveAudioRingReader {
                 return Ok(0);
             }
             if !guard.buf.is_empty() {
-                let n = guard.buf.len().min(dst.len());
-                let (s1, s2) = guard.buf.as_slices();
-                let first = n.min(s1.len());
-                dst[..first].copy_from_slice(&s1[..first]);
-                if n > first {
-                    let second = n - first;
-                    dst[first..n].copy_from_slice(&s2[..second]);
+                let frame_bytes = if self.feed.bits_per_sample.load(Ordering::Relaxed) == 32 {
+                    8usize
+                } else {
+                    6usize
+                };
+                let avail = guard.buf.len().min(dst.len());
+                // Always drain whole stereo frames when dst can hold at least one frame so
+                // overflow drops in push_bytes can never split a 24-bit/32-bit stereo sample.
+                let n = if dst.len() >= frame_bytes {
+                    (avail / frame_bytes) * frame_bytes
+                } else {
+                    avail
+                };
+                if n > 0 {
+                    let (s1, s2) = guard.buf.as_slices();
+                    let first = n.min(s1.len());
+                    dst[..first].copy_from_slice(&s1[..first]);
+                    if n > first {
+                        let second = n - first;
+                        dst[first..n].copy_from_slice(&s2[..second]);
+                    }
+                    guard.buf.drain(..n);
+                    return Ok(n);
                 }
-                guard.buf.drain(..n);
-                return Ok(n);
             }
             let now = Instant::now();
             if now >= deadline {

@@ -295,11 +295,19 @@ impl PeqChain {
             return;
         }
 
-        const FFT_N: usize = 8192;
-        const TAPS: usize = 4097;
-        const CENTER: usize = TAPS / 2; // 2048
+        // Scale linear-phase FIR tap length with sample rate to keep low-frequency
+        // resolution consistent (~46 ms window) even at 192 kHz / 384 kHz.
+        let fft_n: usize = if self.fs >= 300_000.0 {
+            32768
+        } else if self.fs >= 150_000.0 {
+            16384
+        } else {
+            8192
+        };
+        let taps: usize = fft_n / 2 + 1;
+        let center: usize = taps / 2;
 
-        let mut spec = vec![rustfft::num_complex::Complex64::new(0.0, 0.0); FFT_N];
+        let mut spec = vec![rustfft::num_complex::Complex64::new(0.0, 0.0); fft_n];
         let eval_mag = |w: f64| -> f64 {
             let cw = w.cos();
             let sw = w.sin();
@@ -319,40 +327,40 @@ impl PeqChain {
         };
 
         spec[0].re = eval_mag(0.0);
-        spec[FFT_N / 2].re = eval_mag(PI);
-        for k in 1..(FFT_N / 2) {
-            let w = 2.0 * PI * (k as f64) / (FFT_N as f64);
+        spec[fft_n / 2].re = eval_mag(PI);
+        for k in 1..(fft_n / 2) {
+            let w = 2.0 * PI * (k as f64) / (fft_n as f64);
             let m = eval_mag(w);
             spec[k].re = m;
-            spec[FFT_N - k].re = m;
+            spec[fft_n - k].re = m;
         }
 
         let mut planner = rustfft::FftPlanner::<f64>::new();
-        let ifft = planner.plan_fft_inverse(FFT_N);
+        let ifft = planner.plan_fft_inverse(fft_n);
         ifft.process(&mut spec);
-        let inv_n = 1.0 / (FFT_N as f64);
+        let inv_n = 1.0 / (fft_n as f64);
 
-        let mut ir = vec![0.0f64; TAPS];
-        for i in 0..TAPS {
-            let raw_idx = (FFT_N + i - CENTER) % FFT_N;
-            let phase = 2.0 * PI * (i as f64) / ((TAPS - 1) as f64);
+        let mut ir = vec![0.0f64; taps];
+        for i in 0..taps {
+            let raw_idx = (fft_n + i - center) % fft_n;
+            let phase = 2.0 * PI * (i as f64) / ((taps - 1) as f64);
             let w_bh = 0.35875 - 0.48829 * phase.cos() + 0.14128 * (2.0 * phase).cos() - 0.01168 * (3.0 * phase).cos();
             ir[i] = spec[raw_idx].re * inv_n * w_bh;
         }
 
         if let Some(mut conv) = crate::convolution::ConvolutionEngine::new(self.fs, &ir, &ir) {
             let (out_l, out_r) = conv.apply_stereo_aligned(&left[..n], &right[..n]);
-            if n > CENTER {
-                let copy_len = n - CENTER;
-                left[..copy_len].copy_from_slice(&out_l[CENTER..]);
-                right[..copy_len].copy_from_slice(&out_r[CENTER..]);
-                for k in 0..CENTER {
+            if n > center {
+                let copy_len = n - center;
+                left[..copy_len].copy_from_slice(&out_l[center..]);
+                right[..copy_len].copy_from_slice(&out_r[center..]);
+                for k in 0..center {
                     let (tl, tr) = conv.process_pair(0.0, 0.0);
                     left[copy_len + k] = tl;
                     right[copy_len + k] = tr;
                 }
             } else {
-                let skip = CENTER - n;
+                let skip = center - n;
                 for _ in 0..skip {
                     let _ = conv.process_pair(0.0, 0.0);
                 }

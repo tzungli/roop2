@@ -480,11 +480,15 @@ fn render_pcm_range_helper(
     dither_type: roo_dsp::DitherType,
     ditherer: &mut roo_dsp::StereoPcmDitherer,
     mut post_limiter: Option<&mut roo_dsp::StereoTruePeakLimiter>,
+    post_ultrasonic: Option<&str>,
     buf: &mut [u8],
 ) {
     if target_rate != src_rate {
         if let Some(res) = resampler {
             let (mut up_l, mut up_r) = res.upsample_range_stereo(left, right, ratio, start_f, end_f);
+            if let Some(u_mode) = post_ultrasonic {
+                roo_dsp::apply_ultrasonic_fir_zero_phase(target_rate as f64, u_mode, &mut up_l, &mut up_r);
+            }
             if let Some(lim) = post_limiter.as_deref_mut() {
                 lim.process_block(&mut up_l, &mut up_r);
             }
@@ -592,7 +596,12 @@ fn has_active_dsp_or_gain(opts: &DspStreamOptions) -> bool {
         .map(|g| g.is_finite() && g.abs() >= 1e-4)
         .unwrap_or(false);
     let has_extra = parse_dsp_extra(opts).is_active();
-    has_peq || has_conv || has_gain || has_extra
+    let has_ultrasonic = opts
+        .ultrasonic_filter
+        .as_deref()
+        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "20k" | "30k" | "40k" | "50k"))
+        .unwrap_or(false);
+    has_peq || has_conv || has_gain || has_extra || has_ultrasonic
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1100,6 +1109,22 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let dac_bits = parse_dsp_extra(opts).dac_bits;
         let dither_type = resolve_pcm_dither(opts, out_bits, is_bit_perfect);
         let mut ditherer = roo_dsp::StereoPcmDitherer::with_sample_rate(target_rate as f64);
+        let post_ultrasonic: Option<String> = opts
+            .ultrasonic_filter
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|m| {
+                let fc = match m.as_str() {
+                    "20k" => 20_000.0,
+                    "30k" => 30_000.0,
+                    "40k" => 40_000.0,
+                    "50k" => 50_000.0,
+                    _ => return false,
+                };
+                // Only apply post-upsample when pre-upsample skipped it (fc >= 0.48 * src_rate)
+                // and target_rate can now represent the cutoff cleanly.
+                target_rate > src_rate && fc >= 0.48 * (src_rate as f64) && fc < 0.48 * (target_rate as f64)
+            });
         let initial_frames = out_frames.min(target_rate as usize * 3);
         let mut initial_bytes = vec![0u8; initial_frames * frame_bytes];
         if initial_frames > 0 {
@@ -1117,6 +1142,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 dither_type,
                 &mut ditherer,
                 post_limiter.as_mut(),
+                post_ultrasonic.as_deref(),
                 &mut initial_bytes,
             );
             use std::io::{Seek, SeekFrom, Write};
@@ -1191,6 +1217,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         dither_type,
                         &mut ditherer,
                         post_limiter.as_mut(),
+                        post_ultrasonic.as_deref(),
                         slice,
                     );
                     let chunk_offset = 44 + (curr_frame as u64 * frame_bytes_u64);

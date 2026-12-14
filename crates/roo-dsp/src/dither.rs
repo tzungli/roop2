@@ -604,6 +604,8 @@ pub fn design_pole_zero_shaper_tweeter_safe(sample_rate: f64) -> PoleZeroShaperC
 pub struct PcmChannelDither {
     pub rng: Xoshiro256PlusPlus,
     pub rng2: Xoshiro256PlusPlus,
+    avx_rng1: [Xoshiro256PlusPlus; 4],
+    avx_rng2: [Xoshiro256PlusPlus; 4],
     pub prev_tpdf: f64,
     pub err_history: [f64; NOISE_SHAPER_TAPS],
     pub shaper_coeffs: [f64; NOISE_SHAPER_TAPS],
@@ -632,8 +634,20 @@ impl PcmChannelDither {
         let sr = if sample_rate > 0.0 { sample_rate } else { 44100.0 };
         let rng = Xoshiro256PlusPlus::from_seed(seed1, seed2);
         let rng2 = rng.jumped();
+        let a1_0 = rng2.jumped();
+        let a1_1 = a1_0.jumped();
+        let a1_2 = a1_1.jumped();
+        let a1_3 = a1_2.jumped();
+        let a2_0 = a1_3.jumped();
+        let a2_1 = a2_0.jumped();
+        let a2_2 = a2_1.jumped();
+        let a2_3 = a2_2.jumped();
         let shaper_coeffs = design_psychoacoustic_shaper_15tap_with_gain(sr, 10.5, 14.5);
-        let shibata_fir_coeffs = design_psychoacoustic_shaper_15tap_with_gain(sr, 14.0, 14.5);
+        let shibata_fir_coeffs = if sr > 52_000.0 {
+            shaper_coeffs
+        } else {
+            design_psychoacoustic_shaper_15tap_with_gain(sr, 14.0, 14.5)
+        };
         let mut shaper_coeffs_16 = [0.0f64; 16];
         let mut shibata_fir_coeffs_16 = [0.0f64; 16];
         shaper_coeffs_16[..NOISE_SHAPER_TAPS].copy_from_slice(&shaper_coeffs);
@@ -641,6 +655,8 @@ impl PcmChannelDither {
         Self {
             rng,
             rng2,
+            avx_rng1: [a1_0, a1_1, a1_2, a1_3],
+            avx_rng2: [a2_0, a2_1, a2_2, a2_3],
             prev_tpdf: 0.0,
             err_history: [0.0; NOISE_SHAPER_TAPS],
             shaper_coeffs,
@@ -873,14 +889,8 @@ impl PcmChannelDither {
         let n = input.len().min(out.len());
         let n4 = n & !3;
         if n4 > 0 {
-            let r1a = self.rng;
-            let r1b = r1a.jumped();
-            let r1c = r1b.jumped();
-            let r1d = r1c.jumped();
-            let r2a = self.rng2;
-            let r2b = r2a.jumped();
-            let r2c = r2b.jumped();
-            let r2d = r2c.jumped();
+            let [r1a, r1b, r1c, r1d] = self.avx_rng1;
+            let [r2a, r2b, r2c, r2d] = self.avx_rng2;
 
             let mut s1 = [
                 _mm256_setr_epi64x(r1a.s[0] as i64, r1b.s[0] as i64, r1c.s[0] as i64, r1d.s[0] as i64),
@@ -936,8 +946,10 @@ impl PcmChannelDither {
             for k in 0..4 {
                 _mm256_storeu_si256(st1.as_mut_ptr() as *mut __m256i, s1[k]);
                 _mm256_storeu_si256(st2.as_mut_ptr() as *mut __m256i, s2[k]);
-                self.rng.s[k] = st1[0] as u64;
-                self.rng2.s[k] = st2[0] as u64;
+                for lane in 0..4 {
+                    self.avx_rng1[lane].s[k] = st1[lane] as u64;
+                    self.avx_rng2[lane].s[k] = st2[lane] as u64;
+                }
             }
         }
 
@@ -1221,9 +1233,17 @@ impl StereoPcmDitherer {
             sample_rate,
         );
         let mut right = left.clone();
-        // Exact 2^128-step jumps keep L/R streams mathematically orthogonal
-        right.rng = left.rng2.jumped();
+        // Exact 2^128-step jumps keep all L/R scalar & AVX2 lane streams mathematically orthogonal
+        right.rng = left.avx_rng2[3].jumped();
         right.rng2 = right.rng.jumped();
+        right.avx_rng1[0] = right.rng2.jumped();
+        right.avx_rng1[1] = right.avx_rng1[0].jumped();
+        right.avx_rng1[2] = right.avx_rng1[1].jumped();
+        right.avx_rng1[3] = right.avx_rng1[2].jumped();
+        right.avx_rng2[0] = right.avx_rng1[3].jumped();
+        right.avx_rng2[1] = right.avx_rng2[0].jumped();
+        right.avx_rng2[2] = right.avx_rng2[1].jumped();
+        right.avx_rng2[3] = right.avx_rng2[2].jumped();
         Self { left, right }
     }
 
@@ -1693,40 +1713,44 @@ pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
         return raw_peak;
     }
 
-    // Build 7 fractional phase kernels (k/8 for k=1..=7), 12 taps covering [-5 .. +6] relative to i
-    const HALF: isize = 6;
+    // Cached 7 fractional phase kernels (k/8 for k=1..=7), 12 taps covering [-5 .. +6] relative to i
     const TAPS: usize = 12;
-    const BETA: f64 = 6.5;
-    let i0_beta = crate::fir::bessel_i0(BETA);
-    let mut phases = [[0.0f64; TAPS]; 7];
-    for p in 0..7 {
-        let frac = (p + 1) as f64 / 8.0;
-        let mut sum = 0.0f64;
-        for (idx, m) in (-5isize..=6isize).enumerate() {
-            let x = frac - m as f64;
-            let s = if x.abs() < 1e-12 {
-                1.0
-            } else {
-                let arg = PI * x;
-                arg.sin() / arg
-            };
-            let u = x / (HALF as f64);
-            let w = if u.abs() >= 1.0 {
-                0.0
-            } else {
-                crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
-            };
-            let c = s * w;
-            phases[p][idx] = c;
-            sum += c;
-        }
-        if sum.abs() > 1e-12 {
-            let inv = 1.0 / sum;
-            for c in &mut phases[p] {
-                *c *= inv;
+    static TRUE_PEAK_8X_PHASES: std::sync::OnceLock<[[f64; TAPS]; 7]> = std::sync::OnceLock::new();
+    let phases = TRUE_PEAK_8X_PHASES.get_or_init(|| {
+        const HALF: isize = 6;
+        const BETA: f64 = 6.5;
+        let i0_beta = crate::fir::bessel_i0(BETA);
+        let mut out = [[0.0f64; TAPS]; 7];
+        for p in 0..7 {
+            let frac = (p + 1) as f64 / 8.0;
+            let mut sum = 0.0f64;
+            for (idx, m) in (-5isize..=6isize).enumerate() {
+                let x = frac - m as f64;
+                let s = if x.abs() < 1e-12 {
+                    1.0
+                } else {
+                    let arg = PI * x;
+                    arg.sin() / arg
+                };
+                let u = x / (HALF as f64);
+                let w = if u.abs() >= 1.0 {
+                    0.0
+                } else {
+                    crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
+                };
+                let c = s * w;
+                out[p][idx] = c;
+                sum += c;
+            }
+            if sum.abs() > 1e-12 {
+                let inv = 1.0 / sum;
+                for c in &mut out[p] {
+                    *c *= inv;
+                }
             }
         }
-    }
+        out
+    });
 
     let scan_channel = |ch: &[f64], mut peak: f64| -> f64 {
         for i in 5..(n - 7) {
@@ -1734,7 +1758,7 @@ pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
                 continue;
             }
             let win = &ch[i - 5..i + 7];
-            for k_row in &phases {
+            for k_row in phases {
                 let mut acc = 0.0f64;
                 for j in 0..TAPS {
                     acc += win[j] * k_row[j];
