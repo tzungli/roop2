@@ -692,10 +692,11 @@
 
     // Spotify Connect (Soloist + Windows Process Loopback)
     spotifyConnectGetConfig: () => invoke('spotify_connect_get_config'),
-    spotifyConnectSetConfig: (soloistPath, apiKey) =>
+    spotifyConnectSetConfig: (soloistPath, apiKey, enabled) =>
       invoke('spotify_connect_set_config', {
         soloistPath: soloistPath || '',
         apiKey: apiKey || '',
+        enabled: enabled === undefined ? null : !!enabled,
       }),
     spotifyConnectPickBinary: (currentPath) =>
       invoke('spotify_connect_pick_binary', { currentPath: currentPath || null }),
@@ -706,13 +707,15 @@
         deviceName: deviceName || null,
         dspConfig: dspConfig || null,
       }),
-    spotifyConnectStop: () => invoke('spotify_connect_stop'),
+    spotifyConnectStop: (persistDisabled = true) =>
+      invoke('spotify_connect_stop', { persistDisabled: persistDisabled !== false }),
     spotifyConnectBeginStream: (dspConfig) =>
       invoke('spotify_connect_begin_stream', { dspConfig: dspConfig || null }),
     spotifyConnectEndStream: (deactivate) =>
       invoke('spotify_connect_end_stream', { deactivate: deactivate !== false }),
     spotifyConnectStatus: () => invoke('spotify_connect_status'),
     spotifyConnectNowPlaying: () => invoke('spotify_connect_now_playing'),
+    onSpotifyConnectNowPlaying: (callback) => listen('spotify-connect:now-playing', callback),
     spotifyConnectCtl: (command, arg) => invoke('spotify_connect_ctl', {
       command,
       arg: arg !== undefined && arg !== null ? String(arg) : null,

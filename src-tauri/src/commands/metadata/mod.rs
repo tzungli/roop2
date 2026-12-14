@@ -139,16 +139,46 @@ pub(super) fn normalize_discogs_token(raw: &str) -> String {
     s.to_string()
 }
 
-const DEFAULT_DISCOGS_CONSUMER_KEY: &str = "ElgXJKARdkpIxaxnaPYg";
-const DEFAULT_DISCOGS_CONSUMER_SECRET: &str = "xdbAuKQDEWaBLwRgpZzPJkAbKcWBIFGj";
+include!(concat!(env!("OUT_DIR"), "/discogs_embedded.rs"));
+
+fn deobfuscate_bytes(data: &[u8], salt: u8) -> String {
+    let runtime_salt = std::hint::black_box(salt);
+    let bytes: Vec<u8> = data
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| {
+            let mask = runtime_salt
+                .wrapping_add((i as u8).wrapping_mul(37))
+                .wrapping_add(((i >> 3) as u8).wrapping_mul(13));
+            std::hint::black_box(b) ^ mask
+        })
+        .collect();
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+fn default_discogs_consumer_credentials() -> Option<&'static (String, String)> {
+    static CREDS: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
+    CREDS
+        .get_or_init(|| {
+            if DISCOGS_KEY_OBF.is_empty() || DISCOGS_SECRET_OBF.is_empty() {
+                return None;
+            }
+            let k = deobfuscate_bytes(DISCOGS_KEY_OBF, 0x5A);
+            let s = deobfuscate_bytes(DISCOGS_SECRET_OBF, 0xA7);
+            if k.is_empty() || s.is_empty() {
+                None
+            } else {
+                Some((k, s))
+            }
+        })
+        .as_ref()
+}
 
 pub(super) fn format_discogs_auth_header(token: &str) -> Option<String> {
     let t = normalize_discogs_token(token);
     if t.is_empty() {
-        Some(format!(
-            "Discogs key={}, secret={}",
-            DEFAULT_DISCOGS_CONSUMER_KEY, DEFAULT_DISCOGS_CONSUMER_SECRET
-        ))
+        default_discogs_consumer_credentials()
+            .map(|(k, s)| format!("Discogs key={}, secret={}", k, s))
     } else {
         Some(format!("Discogs token={}", t))
     }
@@ -1096,10 +1126,14 @@ mod tests {
             format_discogs_auth_header("Discogs token=demo_token").as_deref(),
             Some("Discogs token=demo_token")
         );
-        assert_eq!(
-            format_discogs_auth_header("").as_deref(),
-            Some("Discogs key=ElgXJKARdkpIxaxnaPYg, secret=xdbAuKQDEWaBLwRgpZzPJkAbKcWBIFGj")
-        );
+        if let Some((k, s)) = default_discogs_consumer_credentials() {
+            assert_eq!(
+                format_discogs_auth_header("").as_deref(),
+                Some(format!("Discogs key={}, secret={}", k, s).as_str())
+            );
+        } else {
+            assert_eq!(format_discogs_auth_header(""), None);
+        }
 
         let cands = parse_discogs_artist_candidates("張清芳* = Stella*");
         assert!(cands.iter().any(|c| c == "張清芳"));

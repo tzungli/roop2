@@ -18979,7 +18979,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   left: 14px;
   bottom: 92px;
   z-index: 1200;
-  width: 234px;
+  width: 199px;
   padding: 7px 9px 7px;
   border-radius: 2px;
   background: rgba(18, 20, 26, 0.78);

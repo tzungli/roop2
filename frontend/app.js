@@ -30952,6 +30952,8 @@ let _spotifyConnectEventsBound = false;
 let _spotifyConnectDlnaMetaKey = '';
 let _spotifyConnectDlnaSyncSeq = 0;
 let _spotifyConnectDlnaSyncInFlight = false;
+let _spotifyConnectPendingDlnaNp = null;
+let _spotifyConnectLastPushAt = 0;
 let _spotifyWidgetVisible = false;
 let _spotifyWidgetDismissedUntil = 0;
 let _spotifyWidgetPosMs = 0;
@@ -31614,6 +31616,7 @@ async function stopSpotifyConnectStreaming(deactivate = true, restorePlayerUi = 
   _spotifyConnectNowPlaying = null;
   _spotifyConnectDlnaMetaKey = '';
   _spotifyConnectDlnaSyncInFlight = false;
+  _spotifyConnectPendingDlnaNp = null;
   if (wasStreaming || _audioCaptureActiveStreamId !== 0) {
     stopAudioCapturePlayback(restorePlayerUi);
   }
@@ -31623,6 +31626,27 @@ async function stopSpotifyConnectStreaming(deactivate = true, restorePlayerUi = 
   }
   if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
   updateSpotifyConnectStatusUI(null);
+}
+
+async function handleSpotifyNowPlayingUpdate(npRaw) {
+  if (!_spotifyConnectListening || Date.now() < _spotifyWidgetDismissedUntil) return;
+  const parsed = extractSpotifyNowPlayingSummary(npRaw);
+  if (!_spotifyConnectStreaming) {
+    if (parsed && parsed.title && parsed.isPlaying) {
+      await startSpotifyConnectStreaming(parsed);
+    }
+  } else {
+    if (!parsed) {
+      await stopSpotifyConnectStreaming(false, true);
+      return;
+    }
+    _spotifyConnectNowPlaying = parsed;
+    updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
+    updateSpotifyFloatingWidget(parsed);
+    if (parsed.title && parsed.isPlaying && isActiveZoneDlnaTarget() && _audioCaptureLastStatus && _audioCaptureLastStatus.running) {
+      await pushSpotifyMetadataToDlna(_audioCaptureLastStatus, parsed);
+    }
+  }
 }
 
 async function pollSpotifyNowPlaying(checkStatus = false) {
@@ -31637,7 +31661,7 @@ async function pollSpotifyNowPlaying(checkStatus = false) {
       const st = await window.electronAPI.spotifyConnectStatus();
       if (!st || !st.running) {
         const errMsg = st && st.lastError ? st.lastError : '';
-        await setSpotifyConnectEnabled(false, false, true);
+        await setSpotifyConnectEnabled(false, false, true, { persistPref: false });
         if (errMsg) showToast(errMsg);
         return;
       }
@@ -31649,26 +31673,12 @@ async function pollSpotifyNowPlaying(checkStatus = false) {
       hideSpotifyFloatingWidget();
       return;
     }
-    if (typeof window.electronAPI.spotifyConnectNowPlaying === 'function') {
+    // Real-time soloist trace WS events drive track updates instantly;
+    // only fall back to ctl now --json if no push event was received recently.
+    const pushStale = !checkStatus || (Date.now() - _spotifyConnectLastPushAt > 8000);
+    if (pushStale && typeof window.electronAPI.spotifyConnectNowPlaying === 'function') {
       const npRaw = await window.electronAPI.spotifyConnectNowPlaying();
-      if (!_spotifyConnectListening || Date.now() < _spotifyWidgetDismissedUntil) return;
-      const parsed = extractSpotifyNowPlayingSummary(npRaw);
-      if (!_spotifyConnectStreaming) {
-        if (parsed && parsed.title && parsed.isPlaying) {
-          await startSpotifyConnectStreaming(parsed);
-        }
-      } else {
-        if (!parsed) {
-          await stopSpotifyConnectStreaming(false, true);
-          return;
-        }
-        _spotifyConnectNowPlaying = parsed;
-        updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
-        updateSpotifyFloatingWidget(parsed);
-        if (parsed.title && parsed.isPlaying && isActiveZoneDlnaTarget() && _audioCaptureLastStatus && _audioCaptureLastStatus.running) {
-          await pushSpotifyMetadataToDlna(_audioCaptureLastStatus, parsed);
-        }
-      }
+      await handleSpotifyNowPlayingUpdate(npRaw);
     }
   } catch (_) {
   } finally {
@@ -31696,7 +31706,10 @@ async function pushSpotifyMetadataToDlna(capStatus, np) {
   if (!_spotifyConnectStreaming || !capStatus || !capStatus.running || !np || !np.title) return;
   if (!isActiveZoneDlnaTarget()) return;
   if (!window.electronAPI || typeof window.electronAPI.dlnaPlayLiveUrl !== 'function') return;
-  if (_spotifyConnectDlnaSyncInFlight) return;
+  if (_spotifyConnectDlnaSyncInFlight) {
+    _spotifyConnectPendingDlnaNp = np;
+    return;
+  }
 
   const metaKey = buildSpotifyDlnaMetaKey(np);
   if (metaKey === _spotifyConnectDlnaMetaKey) return;
@@ -31729,6 +31742,13 @@ async function pushSpotifyMetadataToDlna(capStatus, np) {
     console.warn('[SpotifyConnect] Failed to push metadata/artwork to DLNA:', err);
   } finally {
     _spotifyConnectDlnaSyncInFlight = false;
+    if (_spotifyConnectPendingDlnaNp && _spotifyConnectStreaming) {
+      const nextNp = _spotifyConnectPendingDlnaNp;
+      _spotifyConnectPendingDlnaNp = null;
+      if (buildSpotifyDlnaMetaKey(nextNp) !== _spotifyConnectDlnaMetaKey && _audioCaptureLastStatus && _audioCaptureLastStatus.running) {
+        pushSpotifyMetadataToDlna(_audioCaptureLastStatus, nextNp).catch(() => {});
+      }
+    }
   }
 }
 
@@ -31794,7 +31814,7 @@ function startSpotifyConnectPolling() {
   stopSpotifyConnectPolling();
   _spotifyConnectPollTimer = setInterval(() => {
     pollSpotifyNowPlaying(true);
-  }, 1200);
+  }, 4000);
 }
 
 function persistSpotifyConnectConfigLocal(soloistPath, apiKey) {
@@ -31837,9 +31857,14 @@ function saveSpotifyConnectConfig(immediate = false) {
 async function loadSpotifyConnectConfig() {
   const pathEl = document.getElementById('spotifySoloistPathInput');
   const keyEl = document.getElementById('spotifyApiKeyInput');
+  const cb = document.getElementById('toggleSpotifyConnect');
+  const lbl = document.getElementById('toggleSpotifyConnectLabel');
+  let savedEnabled = null;
   try {
     const localPath = localStorage.getItem(SPOTIFY_SOLOIST_PATH_KEY) || '';
     const localKey = localStorage.getItem(SPOTIFY_API_KEY_STORAGE_KEY) || '';
+    const localEn = localStorage.getItem(SPOTIFY_CONNECT_ENABLED_KEY);
+    if (localEn === '1' || localEn === '0') savedEnabled = localEn === '1';
     if (pathEl && localPath) pathEl.value = localPath;
     if (keyEl && localKey) keyEl.value = localKey;
     _spotifyLastSavedConfigKey = `${localPath.trim()}\0${localKey.trim()}`;
@@ -31855,24 +31880,29 @@ async function loadSpotifyConnectConfig() {
         const k = String(keyEl ? keyEl.value : (cfg.apiKey || '')).trim();
         _spotifyLastSavedConfigKey = `${p}\0${k}`;
         persistSpotifyConnectConfigLocal(p, k);
+        if (typeof cfg.enabled === 'boolean') {
+          savedEnabled = cfg.enabled;
+          try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, savedEnabled ? '1' : '0'); } catch (_) {}
+        }
       }
     } catch (_) {}
   }
 
+  const shouldEnable = !!savedEnabled;
+  if (cb) cb.checked = shouldEnable;
+  if (lbl) lbl.textContent = shouldEnable ? '是' : '否';
+
   // Auto-start standby listening on launch if user previously enabled Spotify Connect (like AirPlay Receiver)
-  let savedEnabled = false;
-  try {
-    savedEnabled = localStorage.getItem(SPOTIFY_CONNECT_ENABLED_KEY) === '1';
-  } catch (_) {}
   const finalPath = String(pathEl ? pathEl.value : '').trim();
   const finalKey = String(keyEl ? keyEl.value : '').trim();
-  if (savedEnabled && finalPath && finalKey && !_spotifyConnectListening) {
+  if (shouldEnable && finalPath && finalKey && !_spotifyConnectListening) {
     setSpotifyConnectEnabled(true, false).catch(() => {});
   }
 }
 
-async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePlayerUi = true) {
+async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePlayerUi = true, options = {}) {
   const val = !!enabled;
+  const persistPref = options.persistPref !== false;
   const cb = document.getElementById('toggleSpotifyConnect');
   const lbl = document.getElementById('toggleSpotifyConnectLabel');
   const pathEl = document.getElementById('spotifySoloistPathInput');
@@ -31888,7 +31918,9 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
   if (cb) cb.disabled = true;
   try {
     if (!val) {
-      try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '0'); } catch (_) {}
+      if (persistPref) {
+        try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '0'); } catch (_) {}
+      }
       stopSpotifyConnectPolling();
       hideSpotifyFloatingWidget();
       const wasStreaming = _spotifyConnectStreaming;
@@ -31897,6 +31929,7 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
       _spotifyConnectNowPlaying = null;
       _spotifyConnectDlnaMetaKey = '';
       _spotifyConnectDlnaSyncInFlight = false;
+      _spotifyConnectPendingDlnaNp = null;
       _spotifyWidgetDismissedUntil = 0;
       if (cb) cb.checked = false;
       if (lbl) lbl.textContent = '否';
@@ -31907,7 +31940,7 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
       updateSpotifyConnectStatusUI(null);
       if (window.electronAPI && typeof window.electronAPI.spotifyConnectStop === 'function') {
         try {
-          await window.electronAPI.spotifyConnectStop();
+          await window.electronAPI.spotifyConnectStop(persistPref);
         } catch (_) {}
       }
       if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
@@ -31930,10 +31963,12 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
       return;
     }
 
-    // Backend spotify_connect_start persists config to DB; sync local cache & dedup key only
+    // Backend spotify_connect_start persists config + enabled=true to DB; sync local cache & dedup key
     persistSpotifyConnectConfigLocal(soloistPath, apiKey);
     _spotifyLastSavedConfigKey = `${soloistPath}\0${apiKey}`;
-    try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '1'); } catch (_) {}
+    if (persistPref) {
+      try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '1'); } catch (_) {}
+    }
     if (cb) cb.checked = true;
     if (lbl) lbl.textContent = '是';
 
@@ -31949,7 +31984,9 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
         if (showFeedback) showToast(`已啟動 Spotify Connect 監聽（裝置名稱：${_spotifyConnectDeviceName}）`);
       } catch (err) {
         console.warn('[SpotifyConnect] start failed:', err);
-        try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '0'); } catch (_) {}
+        if (persistPref) {
+          try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '0'); } catch (_) {}
+        }
         _spotifyConnectListening = false;
         _spotifyConnectStreaming = false;
         stopSpotifyConnectPolling();
@@ -31959,7 +31996,7 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
         _audioCaptureLastStatus = null;
         updateSpotifyConnectStatusUI(null);
         if (window.electronAPI && typeof window.electronAPI.spotifyConnectStop === 'function') {
-          await window.electronAPI.spotifyConnectStop().catch(() => {});
+          await window.electronAPI.spotifyConnectStop(persistPref).catch(() => {});
         }
         if (showFeedback) showToast(`Spotify Connect 啟動失敗：${err?.message || err}`);
       }
@@ -31973,6 +32010,13 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
 function bindSpotifyConnectEvents() {
   if (_spotifyConnectEventsBound) return;
   _spotifyConnectEventsBound = true;
+
+  if (window.electronAPI && typeof window.electronAPI.onSpotifyConnectNowPlaying === 'function') {
+    window.electronAPI.onSpotifyConnectNowPlaying((npRaw) => {
+      _spotifyConnectLastPushAt = Date.now();
+      handleSpotifyNowPlayingUpdate(npRaw).catch(() => {});
+    });
+  }
 
   const cb = document.getElementById('toggleSpotifyConnect');
   if (cb) {

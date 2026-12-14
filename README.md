@@ -28,7 +28,7 @@
   - 支援 SSDP / mDNS 區網探索與快取暖啟動（< 100 ms 迅速喚醒已知設備）、無縫預載（Gapless Queueing）、AirPlay 無損 ALAC 串流。
   - 各輸出區域支援獨立播放／暫停／上下曲控制與音量調節，並內建 **22 款 Hi-Fi 廠牌裝置 SVG 圖示**自動辨識（如 NAD、Nagra、MBL、ESOTERIC、TEAC、Yamaha、Dynaudio 等）。
 - **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、高碼率 DSD256／DSD512 啟動 16 MiB 無節流預填緩衝與 36 MiB 記憶體滑動視窗（消除首曲開頭緊湊頓挫），以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
-- **無線串流接收與外部音訊／應用程式音訊擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）與 Windows WASAPI 外部音訊輸入／System Loopback／**應用程式音訊擷取（Windows Process Loopback）**，可直接鎖定單一播放程式將音訊匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
+- **無線串流接收與外部音訊／應用程式音訊擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）、**Spotify Connect 接收器（Soloist + Windows Process Loopback）**（支援常駐背景監聽、即時 WebSocket 換曲同步、播放期間自動靜音系統輸出防回授、DLNA 封面與曲目資訊推送及左下角精簡懸浮播放控制視窗），以及 Windows WASAPI 外部音訊輸入／System Loopback／**應用程式音訊擷取（Windows Process Loopback）**，可直接鎖定單一播放程式將音訊匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
 
 ### 3. 外部顯示器：Roon 風格網頁顯示器（Web Display）
 - 於 **設定 → 外部顯示器** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），支援複製連結與直接在瀏覽器開啟。
@@ -37,7 +37,7 @@
 ### 4. Roon 風格音樂庫、21 大類曲風與線上串流整合 (`crates/roo-library` / `crates/roo-decoder`)
 - **原生無損解碼**：WAV（PCM 16/24/32-bit、IEEE Float 32/64-bit）、AIFF/AIFC、DSF/DFF（SACD DSD 原始位元流）、FLAC、MP3、AAC、M4A，並內建 TIDAL CMAF ISO-BMFF 無損解封器。
 - **本機與 NAS / SMB 曲庫**：多執行緒高速掃描本機資料夾與 Windows Samba / UNC 共享路徑，SQLite 本機資料庫持久化索引與 M3U/M3U8 播放清單；支援**僅更新本機資料庫（原始音訊完全唯讀、TIDAL 雲端專輯禁止更動）的專輯資料與封面編輯器**（支援本機選圖、拖曳／剪貼簿貼上、網址預覽與 iTunes / MusicBrainz 搜尋複製帶入），並提供完整 `.json` 資料庫匯出／匯入（包含我的最愛、播放清單、評分、製作人員狀態、手動編輯保護清單與 `custom_*` 自訂封面跨機還原）。
-- **TIDAL 與 KKBOX 線上整合與現代簡約總覽頁**：採用「Tonal Studio」無框線雙色帶總覽版面，支援瀏覽、收藏與串流播放；總覽頁提供每日精選（Daily Pick）、每日 3 組歌手合輯與每 3 天自動更新的 10 組個人化精選歌單（`roopmix_01`～`roopmix_10`）。
+- **TIDAL 與 KKBOX 線上整合與全站 Tonal Studio 現代簡約介面**：全站（總覽、瀏覽、詳情、TIDAL/KKBOX、MUSE DSP 與設定中心）採用統一的「Tonal Studio」無框線雙色帶設計，支援瀏覽、收藏、串流播放與多段專輯封面尺寸（「最小」至「大」）；總覽頁提供每日精選（Daily Pick）、每日 3 組歌手合輯與每 3 天自動更新的 10 組個人化精選歌單（`roopmix_01`～`roopmix_10`）。
 - **Roon 21 大類音樂類型專頁**：馬賽克曲風卡片與完整「音樂類型詳情頁」（曲風簡介、8 欄精簡專輯與藝術家列表、12 張新發行專輯），無對應本機專輯時自動由 TIDAL / KKBOX / iTunes 取得封面，並於背景自動透過 iTunes / MusicBrainz 補齊曲風標籤。
 - **多來源專輯元資料、藝術家肖像與同步歌詞**：整合 TIDAL / TiVo、KKBOX TW、iTunes TW、MusicBrainz / Discogs 專輯評分（支援於設定頁自訂 Discogs Personal Access Token 並保留預設回退查詢）、中文維基百科（含曲目表詞曲編曲解析）、維基百科與百度百科，並具備統一按來源限流防護與繁簡自動轉換；同步歌詞支援 LRCLIB 與多來源滾動歌詞及繁中翻譯。
 
@@ -50,12 +50,12 @@
 
 ## 下載與安裝
 
-請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.3`**）：
+請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.4`**）：
 
-- **`rooPlayer_0.3.3_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
-- **`rooPlayer_0.3.3_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
-- **`rooplayer-0.3.3-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
-- **`rooPlayer_0.3.3_macos_arm64.dmg`** / **`rooPlayer_0.3.3_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
+- **`rooPlayer_0.3.4_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
+- **`rooPlayer_0.3.4_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
+- **`rooplayer-0.3.4-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
+- **`rooPlayer_0.3.4_macos_arm64.dmg`** / **`rooPlayer_0.3.4_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
 - **`SHA256SUMS.txt`** — 各檔案 SHA-256 校驗碼
 
 ---

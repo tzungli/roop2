@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::State;
+use tauri::{Emitter, State};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -25,6 +26,8 @@ pub struct SpotifyConnectConfig {
     pub soloist_path: String,
     #[serde(default)]
     pub api_key: String,
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +64,8 @@ struct RunningSoloist {
     recent_stderr: Arc<Mutex<Vec<String>>>,
     streaming: bool,
     mute_guard: Option<SystemOutputMuteGuard>,
+    trace_stop: Arc<AtomicBool>,
+    trace_child: Arc<Mutex<Option<Child>>>,
 }
 
 #[derive(Clone, Default)]
@@ -99,6 +104,11 @@ impl SpotifyConnectController {
     pub fn stop(&self, capture_ctrl: Option<&AudioCaptureController>) -> SpotifyConnectStatus {
         let running = self.inner.lock().ok().and_then(|mut g| g.take());
         if let Some(mut r) = running {
+            r.trace_stop.store(true, Ordering::SeqCst);
+            if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
+                let _ = tc.kill();
+                let _ = tc.wait();
+            }
             let expected_cap_id = r.capture_device_id.clone();
             let _ = r.child.kill();
             let _ = r.child.wait();
@@ -125,6 +135,11 @@ impl SpotifyConnectController {
     pub fn stop_process_only(&self) {
         let running = self.inner.lock().ok().and_then(|mut g| g.take());
         if let Some(mut r) = running {
+            r.trace_stop.store(true, Ordering::SeqCst);
+            if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
+                let _ = tc.kill();
+                let _ = tc.wait();
+            }
             let _ = r.child.kill();
             let _ = r.child.wait();
             if let Some(mut guard) = r.mute_guard.take() {
@@ -153,6 +168,11 @@ impl SpotifyConnectController {
                             } else {
                                 format!("soloist.exe 已結束（{}）：{}", exit_status, tail)
                             });
+                            r.trace_stop.store(true, Ordering::SeqCst);
+                            if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
+                                let _ = tc.kill();
+                                let _ = tc.wait();
+                            }
                             if let Some(mut mg) = r.mute_guard.take() {
                                 mg.restore();
                             }
@@ -163,6 +183,11 @@ impl SpotifyConnectController {
                         Ok(None) => Some((r.pid, r.device_name.clone(), r.streaming)),
                         Err(e) => {
                             exited_err = Some(format!("檢查 soloist.exe 狀態失敗：{}", e));
+                            r.trace_stop.store(true, Ordering::SeqCst);
+                            if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
+                                let _ = tc.kill();
+                                let _ = tc.wait();
+                            }
                             if let Some(mut mg) = r.mute_guard.take() {
                                 mg.restore();
                             }
@@ -222,10 +247,11 @@ impl SpotifyConnectController {
         api_key: String,
         device_name: Option<String>,
         dsp_config: Option<AudioCaptureDspConfig>,
+        app_handle: Option<tauri::AppHandle>,
     ) -> Result<SpotifyConnectStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (capture_ctrl, soloist_path, api_key, device_name, dsp_config);
+            let _ = (capture_ctrl, soloist_path, api_key, device_name, dsp_config, app_handle);
             return Err("Spotify Connect (Soloist + Process Loopback) 目前僅支援 Windows".to_string());
         }
 
@@ -345,6 +371,27 @@ impl SpotifyConnectController {
 
             let _ = dsp_config;
             let cap_device_id = format!("process:{}", pid);
+            let trace_stop = Arc::new(AtomicBool::new(false));
+            let trace_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+
+            if let Some(app) = app_handle {
+                let watcher_exe = exe_path.clone();
+                let watcher_data_dir = data_dir.clone();
+                let watcher_stop = trace_stop.clone();
+                let watcher_child = trace_child.clone();
+                std::thread::Builder::new()
+                    .name("soloist-trace-watcher".to_string())
+                    .spawn(move || {
+                        run_soloist_trace_watcher(
+                            watcher_exe,
+                            watcher_data_dir,
+                            watcher_stop,
+                            watcher_child,
+                            app,
+                        );
+                    })
+                    .ok();
+            }
 
             if let Ok(mut guard) = self.inner.lock() {
                 *guard = Some(RunningSoloist {
@@ -357,6 +404,8 @@ impl SpotifyConnectController {
                     recent_stderr,
                     streaming: false,
                     mute_guard: None,
+                    trace_stop,
+                    trace_child,
                 });
             }
 
@@ -582,10 +631,11 @@ fn load_config_from_db(db: &roo_library::LibraryDatabase) -> SpotifyConnectConfi
         .unwrap_or_default()
 }
 
-fn normalize_config(soloist_path: String, api_key: String) -> SpotifyConnectConfig {
+fn normalize_config(soloist_path: String, api_key: String, enabled: bool) -> SpotifyConnectConfig {
     SpotifyConnectConfig {
         soloist_path: soloist_path.trim().trim_matches('"').to_string(),
         api_key: api_key.trim().to_string(),
+        enabled,
     }
 }
 
@@ -604,14 +654,17 @@ pub async fn spotify_connect_set_config(
     lib_state: State<'_, crate::commands::library::LibraryState>,
     soloist_path: String,
     api_key: String,
+    enabled: Option<bool>,
 ) -> Result<SpotifyConnectConfig, String> {
-    let cfg = normalize_config(soloist_path, api_key);
     let db = lib_state.db.clone();
-    let cfg_save = cfg.clone();
-    tokio::task::spawn_blocking(move || save_config_to_db(&db, &cfg_save))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok(cfg)
+    tokio::task::spawn_blocking(move || {
+        let prev = load_config_from_db(&db);
+        let cfg = normalize_config(soloist_path, api_key, enabled.unwrap_or(prev.enabled));
+        save_config_to_db(&db, &cfg)?;
+        Ok(cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -637,6 +690,7 @@ pub async fn spotify_connect_pick_binary(
 
 #[tauri::command]
 pub async fn spotify_connect_start(
+    app: tauri::AppHandle,
     ctrl: State<'_, SpotifyConnectController>,
     capture_ctrl: State<'_, AudioCaptureController>,
     lib_state: State<'_, crate::commands::library::LibraryState>,
@@ -645,25 +699,46 @@ pub async fn spotify_connect_start(
     device_name: Option<String>,
     dsp_config: Option<AudioCaptureDspConfig>,
 ) -> Result<SpotifyConnectStatus, String> {
-    let cfg = normalize_config(soloist_path, api_key);
+    let cfg = normalize_config(soloist_path, api_key, true);
     let db = lib_state.db.clone();
     let cfg_save = cfg.clone();
     let _ = tokio::task::spawn_blocking(move || save_config_to_db(&db, &cfg_save)).await;
 
     let ctrl = ctrl.inner().clone();
     let cap = capture_ctrl.inner().clone();
-    tokio::task::spawn_blocking(move || {
-        ctrl.start(&cap, cfg.soloist_path, cfg.api_key, device_name, dsp_config)
+    let res = tokio::task::spawn_blocking(move || {
+        ctrl.start(
+            &cap,
+            cfg.soloist_path,
+            cfg.api_key,
+            device_name,
+            dsp_config,
+            Some(app),
+        )
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    res
 }
 
 #[tauri::command]
 pub async fn spotify_connect_stop(
     ctrl: State<'_, SpotifyConnectController>,
     capture_ctrl: State<'_, AudioCaptureController>,
+    lib_state: State<'_, crate::commands::library::LibraryState>,
+    persist_disabled: Option<bool>,
 ) -> Result<SpotifyConnectStatus, String> {
+    if persist_disabled.unwrap_or(true) {
+        let db = lib_state.db.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut cfg = load_config_from_db(&db);
+            if cfg.enabled {
+                cfg.enabled = false;
+                let _ = save_config_to_db(&db, &cfg);
+            }
+        })
+        .await;
+    }
     let ctrl = ctrl.inner().clone();
     let cap = capture_ctrl.inner().clone();
     tokio::task::spawn_blocking(move || ctrl.stop(Some(&cap)))
@@ -1065,6 +1140,90 @@ fn parse_soloist_now_playing(val: &serde_json::Value) -> Option<SpotifyNowPlayin
     })
 }
 
+fn parse_soloist_trace_line(line: &str) -> Option<Option<SpotifyNowPlaying>> {
+    let start = line.find('{')?;
+    let val: serde_json::Value = serde_json::from_str(&line[start..]).ok()?;
+    let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match ev_type {
+        "playback_state" => Some(parse_soloist_now_playing(&val)),
+        "auth_state" => {
+            if val.get("is_active").and_then(|v| v.as_bool()) == Some(false) {
+                Some(None)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_soloist_trace_watcher(
+    exe_path: PathBuf,
+    data_dir: PathBuf,
+    stop_flag: Arc<AtomicBool>,
+    child_slot: Arc<Mutex<Option<Child>>>,
+    app: tauri::AppHandle,
+) {
+    while !stop_flag.load(Ordering::SeqCst) {
+        let mut cmd = Command::new(&exe_path);
+        cmd.arg("ctl")
+            .arg("-D")
+            .arg(&data_dir)
+            .arg("trace")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+
+        let Ok(mut child) = cmd.spawn() else {
+            for _ in 0..10 {
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            continue;
+        };
+
+        let stdout = child.stdout.take();
+        if let Ok(mut slot) = child_slot.lock() {
+            *slot = Some(child);
+        }
+        if stop_flag.load(Ordering::SeqCst) {
+            if let Some(mut c) = child_slot.lock().ok().and_then(|mut g| g.take()) {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            return;
+        }
+
+        if let Some(out) = stdout {
+            let reader = BufReader::new(out);
+            for line in reader.lines().flatten() {
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Some(payload) = parse_soloist_trace_line(&line) {
+                    let _ = app.emit("spotify-connect:now-playing", payload);
+                }
+            }
+        }
+
+        if let Some(mut c) = child_slot.lock().ok().and_then(|mut g| g.take()) {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+
+        for _ in 0..8 {
+            if stop_flag.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
 fn spotify_uri_to_open_url(uri: &str) -> Option<String> {
     let u = uri.trim();
     if u.starts_with("https://open.spotify.com/") {
@@ -1202,9 +1361,19 @@ mod tests {
         let cfg = normalize_config(
             "  \"F:\\soloist\\soloist.exe\"  ".to_string(),
             "  sk_test_123  ".to_string(),
+            true,
         );
         assert_eq!(cfg.soloist_path, "F:\\soloist\\soloist.exe");
         assert_eq!(cfg.api_key, "sk_test_123");
+        assert!(cfg.enabled);
+
+        // Backward compatibility: legacy JSON without `enabled` defaults to false
+        let legacy: SpotifyConnectConfig =
+            serde_json::from_str(r#"{"soloistPath":"C:\\a\\soloist.exe","apiKey":"k"}"#)
+                .expect("legacy config json should deserialize");
+        assert_eq!(legacy.soloist_path, "C:\\a\\soloist.exe");
+        assert_eq!(legacy.api_key, "k");
+        assert!(!legacy.enabled);
     }
 
     #[test]
@@ -1330,5 +1499,26 @@ mod tests {
             "item": json["item"].clone()
         });
         assert!(parse_soloist_now_playing(&inactive).is_none());
+    }
+
+    #[test]
+    fn test_parse_soloist_trace_line() {
+        let auth_active = r#"1797256720450 {"type":"auth_state","logged_in":true,"is_active":true,"device_name":"rooPlayer"}"#;
+        assert!(parse_soloist_trace_line(auth_active).is_none());
+
+        let auth_inactive = r#"1797256720999 {"type":"auth_state","logged_in":true,"is_active":false,"device_name":"rooPlayer"}"#;
+        assert_eq!(parse_soloist_trace_line(auth_inactive), Some(None));
+
+        let playback = r#"1797256720451 {"type":"playback_state","status":"playing","is_active":true,"item":{"uri":"spotify:track:abc","decorations":{"identity":{"name":"Test Song"},"creators":[{"entity":{"decorations":{"identity":{"name":"Test Artist"}}}}],"parent":{"entity":{"decorations":{"identity":{"name":"Test Album"}}}},"visual_identity":{"cover":[{"url":"https://i.scdn.co/image/x","size":"xlarge"}]},"playback":{"duration_ms":200000}}},"position":{"position_ms":1200}}"#;
+        let parsed = parse_soloist_trace_line(playback)
+            .expect("should emit playback_state")
+            .expect("should have track");
+        assert_eq!(parsed.title, "Test Song");
+        assert_eq!(parsed.artist, "Test Artist");
+        assert_eq!(parsed.album, "Test Album");
+        assert_eq!(parsed.cover_url, "https://i.scdn.co/image/x");
+        assert!(parsed.is_playing);
+        assert_eq!(parsed.position_ms, 1200);
+        assert_eq!(parsed.duration_ms, 200000);
     }
 }
