@@ -19878,3 +19878,41 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   background: var(--overview-tonal-hover) !important;
   border: none !important;
 }
+
+/* ==========================================================================
+   UI Responsiveness & Compositor Optimization
+   ========================================================================== */
+/* Remove unnecessary GPU backdrop-filter layers on buttons/toasts/now-playing controls */
+.scroll-top-btn,
+.toast-msg,
+.np-roon-icon-btn,
+.np-roon-font-pill,
+.np-roon-view-pill,
+.np-roon-lyrics-tools,
+.np-roon-lyrics-panel,
+.np-roon-quality-badge {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Isolate layout/style/paint per card and row so scrolling & updates stay at 60fps */
+.album-card,
+.artist-card,
+.genre-card,
+.playlist-card,
+.roop-mix-card,
+.tidal-album-card,
+.kkbox-album-card,
+.track-row,
+.roo-device-manage-row,
+.supported-device-card {
+  contain: layout style paint;
+}
+
+/* Defer off-screen rendering for long non-virtualized grids/lists */
+.artist-grid .artist-card,
+.genre-grid .genre-card,
+.supported-devices-grid .supported-device-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}

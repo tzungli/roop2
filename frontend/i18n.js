@@ -1661,12 +1661,14 @@
   }
 
   let pending = false;
+  let pendingTimer = null;
   const pendingRoots = new Set();
   function scheduleTranslate(rootNode) {
     if (rootNode) pendingRoots.add(rootNode);
     if (pending) return;
     pending = true;
-    setTimeout(() => {
+    pendingTimer = setTimeout(() => {
+      pendingTimer = null;
       pending = false;
       const roots = Array.from(pendingRoots);
       pendingRoots.clear();
@@ -1687,10 +1689,27 @@
   }
 
   let observer = null;
+  function stopObserver() {
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+    pending = false;
+    pendingRoots.clear();
+    if (observer) {
+      try { observer.disconnect(); } catch (_) {}
+      observer = null;
+    }
+  }
+
   function startObserver() {
-    if (observer || typeof MutationObserver === 'undefined') return;
+    if (currentLang !== 'en') {
+      stopObserver();
+      return;
+    }
+    if (observer || typeof MutationObserver === 'undefined' || !document.body) return;
     observer = new MutationObserver((records) => {
-      if (currentLang === 'zh-TW' && !hasTranslatedToEn) return;
+      if (currentLang !== 'en') return;
       for (const rec of records) {
         if (rec.type === 'characterData') {
           const p = rec.target.parentElement;
@@ -1767,7 +1786,11 @@
     if (currentLang === 'en' || hasTranslatedToEn) {
       walk(document.body);
     }
-    startObserver();
+    if (currentLang === 'en') {
+      startObserver();
+    } else {
+      stopObserver();
+    }
     if (!options || options.notify !== false) {
       try {
         if (typeof window.onAppLanguageChanged === 'function') window.onAppLanguageChanged(currentLang);

@@ -416,9 +416,10 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
         return dlna_image_response(StatusCode::OK, "image/jpeg", FALLBACK_JPEG.to_vec());
     };
 
-    // If size == 0, serve original file directly
-    if target_size == 0 {
-        if let Ok(data) = std::fs::read(&p) {
+    // Offload blocking disk I/O and thumbnail downscaling off Tokio async worker threads
+    let thumb_res = tokio::task::spawn_blocking(move || -> Option<(&'static str, Vec<u8>)> {
+        if target_size == 0 {
+            let data = std::fs::read(&p).ok()?;
             let p_lower = p.to_string_lossy().to_lowercase();
             let mime = if p_lower.ends_with(".png") {
                 "image/png"
@@ -427,50 +428,51 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
             } else {
                 "image/jpeg"
             };
-            return dlna_image_response(StatusCode::OK, mime, data);
-        }
-        return dlna_image_response(StatusCode::OK, "image/jpeg", FALLBACK_JPEG.to_vec());
-    }
-
-    // Check if thumbnail already exists on disk (e.g. {stem}_thumb360.jpg)
-    let parent = p.parent().unwrap_or(&p);
-    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("thumb");
-    let thumb_name = format!("{}_thumb{}.jpg", stem, target_size);
-    let thumb_path = parent.join(thumb_name);
-
-    if thumb_path.exists() {
-        if let Ok(data) = std::fs::read(&thumb_path) {
-            return dlna_image_response(StatusCode::OK, "image/jpeg", data);
-        }
-    }
-
-    // Read original
-    let Ok(orig_data) = std::fs::read(&p) else {
-        return dlna_image_response(StatusCode::OK, "image/jpeg", FALLBACK_JPEG.to_vec());
-    };
-
-    // If original file is already very small (< 40 KB), serve directly
-    if orig_data.len() < 40 * 1024 {
-        return dlna_image_response(StatusCode::OK, "image/jpeg", orig_data);
-    }
-
-    // Downscale using image crate
-    if let Ok(img) = image::load_from_memory(&orig_data) {
-        let (w, h) = (img.width(), img.height());
-        if w <= target_size && h <= target_size {
-            return dlna_image_response(StatusCode::OK, "image/jpeg", orig_data);
+            return Some((mime, data));
         }
 
-        let thumb = img.thumbnail(target_size, target_size);
-        let mut out = Vec::new();
-        if thumb.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg).is_ok() {
-            let _ = std::fs::write(&thumb_path, &out);
-            return dlna_image_response(StatusCode::OK, "image/jpeg", out);
-        }
-    }
+        // Check if thumbnail already exists on disk (e.g. {stem}_thumb256.jpg / {stem}_thumb360.jpg)
+        let parent = p.parent().unwrap_or(&p);
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("thumb");
+        let thumb_name = format!("{}_thumb{}.jpg", stem, target_size);
+        let thumb_path = parent.join(thumb_name);
 
-    // Fallback: serve original
-    dlna_image_response(StatusCode::OK, "image/jpeg", orig_data)
+        if thumb_path.exists() {
+            if let Ok(data) = std::fs::read(&thumb_path) {
+                return Some(("image/jpeg", data));
+            }
+        }
+
+        let orig_data = std::fs::read(&p).ok()?;
+        if orig_data.len() < 40 * 1024 {
+            return Some(("image/jpeg", orig_data));
+        }
+
+        if let Ok(img) = image::load_from_memory(&orig_data) {
+            let (w, h) = (img.width(), img.height());
+            if w <= target_size && h <= target_size {
+                return Some(("image/jpeg", orig_data));
+            }
+            let thumb = img.thumbnail(target_size, target_size);
+            let mut out = Vec::new();
+            if thumb
+                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)
+                .is_ok()
+            {
+                let _ = std::fs::write(&thumb_path, &out);
+                return Some(("image/jpeg", out));
+            }
+        }
+        Some(("image/jpeg", orig_data))
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some((mime, data)) = thumb_res {
+        return dlna_image_response(StatusCode::OK, mime, data);
+    }
+    dlna_image_response(StatusCode::OK, "image/jpeg", FALLBACK_JPEG.to_vec())
 }
 
 async fn handle_stream_token(
