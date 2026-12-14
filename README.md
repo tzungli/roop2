@@ -5,7 +5,7 @@
 [![Built with](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-dea584)](#專案架構)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-**rooPlayer** 是一款以 **Rust + Tauri 2** 原生打造的發燒級高解析音樂管理與播放程式。結合 64-bit 浮點多相升頻與 DSD512 調變 DSP 核心、Windows WASAPI 獨佔位元完美輸出、多區域 DLNA / AirPlay 無損串流、Roon 風格 21 大類音樂庫與全螢幕區網網頁顯示器（Web Display），在極低記憶體佔用下提供純粹的 Hi-Res 聆聽體驗。
+**rooPlayer** 是一款以 **Rust + Tauri 2** 原生打造的發燒級高解析音樂管理與播放程式。結合 64-bit 浮點多相升頻與 DSD512 調變 DSP 核心、Windows WASAPI 獨佔位元完美輸出、多區域 DLNA / AirPlay 無損串流、21 大類曲風音樂庫與全螢幕區網網頁顯示器（Web Display），在極低記憶體佔用下提供純粹的 Hi-Res 聆聽體驗。
 
 ---
 
@@ -30,18 +30,18 @@
 - **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、高碼率 DSD256／DSD512 啟動 16 MiB 無節流預填緩衝與 36 MiB 記憶體滑動視窗（消除首曲開頭緊湊頓挫），以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
 - **無線串流接收與外部音訊／應用程式音訊擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）、**Spotify Connect 接收器（Soloist + Windows Process Loopback）**（支援常駐背景監聽、即時 WebSocket 換曲同步、播放期間自動靜音系統輸出防回授、DLNA 封面與曲目資訊推送及左下角精簡懸浮播放控制視窗），以及 Windows WASAPI 外部音訊輸入／System Loopback／**應用程式音訊擷取（Windows Process Loopback）**，可直接鎖定單一播放程式將音訊匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
 
-### 3. 外部顯示器：Roon 風格網頁顯示器（Web Display）
+### 3. 外部顯示器：全螢幕網頁顯示器（Web Display）
 - 於 **設定 → 外部顯示器** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），支援複製連結與直接在瀏覽器開啟。
 - 區網內任意電腦、平板或智慧電視瀏覽器皆可全螢幕顯示專輯封面、動態模糊背景、曲目／藝人／專輯／年份、播放區域與 Hi-Res 音質標籤、60 FPS 平滑進度條與即時同步滾動歌詞。
 
-### 4. Roon 風格音樂庫、21 大類曲風與線上串流整合 (`crates/roo-library` / `crates/roo-decoder`)
+### 4. 智慧音樂庫、21 大類曲風與線上串流整合 (`crates/roo-library` / `crates/roo-decoder`)
 - **原生無損解碼**：WAV（PCM 16/24/32-bit、IEEE Float 32/64-bit）、AIFF/AIFC、DSF/DFF（SACD DSD 原始位元流）、FLAC、MP3、AAC、M4A，並內建 TIDAL CMAF ISO-BMFF 無損解封器。
 - **本機與 NAS / SMB 曲庫**：多執行緒高速掃描本機資料夾與 Windows Samba / UNC 共享路徑，SQLite 本機資料庫持久化索引與 M3U/M3U8 播放清單；支援**僅更新本機資料庫（原始音訊完全唯讀、TIDAL 雲端專輯禁止更動）的專輯資料與封面編輯器**（支援本機選圖、拖曳／剪貼簿貼上、網址預覽與 iTunes / MusicBrainz 搜尋複製帶入），並提供完整 `.json` 資料庫匯出／匯入（包含我的最愛、播放清單、評分、製作人員狀態、手動編輯保護清單與 `custom_*` 自訂封面跨機還原）。
 - **TIDAL 與 KKBOX 線上整合與全站 Tonal Studio 現代簡約介面**：全站（總覽、瀏覽、詳情、TIDAL/KKBOX、MUSE DSP 與設定中心）採用統一的「Tonal Studio」無框線雙色帶設計，支援瀏覽、收藏、串流播放與多段專輯封面尺寸（「最小」至「大」）；總覽頁提供每日精選（Daily Pick）、每日 3 組歌手合輯與每 3 天自動更新的 10 組個人化精選歌單（`roopmix_01`～`roopmix_10`）。
-- **Roon 21 大類音樂類型專頁**：馬賽克曲風卡片與完整「音樂類型詳情頁」（曲風簡介、8 欄精簡專輯與藝術家列表、12 張新發行專輯），無對應本機專輯時自動由 TIDAL / KKBOX / iTunes 取得封面，並於背景自動透過 iTunes / MusicBrainz 補齊曲風標籤。
+- **21 大類音樂類型專頁**：馬賽克曲風卡片與完整「音樂類型詳情頁」（曲風簡介、8 欄精簡專輯與藝術家列表、12 張新發行專輯），無對應本機專輯時自動由 TIDAL / KKBOX / iTunes 取得封面，並於背景自動透過 iTunes / MusicBrainz 補齊曲風標籤。
 - **多來源專輯元資料、藝術家肖像與同步歌詞**：整合 TIDAL / TiVo、KKBOX TW、iTunes TW、MusicBrainz / Discogs 專輯評分（支援於設定頁自訂 Discogs Personal Access Token 並保留預設回退查詢）、中文維基百科（含曲目表詞曲編曲解析）、維基百科與百度百科，並具備統一按來源限流防護與繁簡自動轉換；同步歌詞支援 LRCLIB 與多來源滾動歌詞及繁中翻譯。
 
-### 5. Roon 風格設定中心、系統列與 Microsoft Store 合規
+### 5. 現代化設定中心、系統列與 Microsoft Store 合規
 - **設定頁面**：包含「一般」、「音訊裝置」（2 欄式裝置卡片一鍵啟用／停用）、「外部顯示器」、「支援裝置」與「關於」分頁。
 - **桌面體驗**：支援關閉視窗縮小至 Windows 系統狀態列（Close-to-Tray）、單一執行個體保護（Single Instance）、深色／淺色雙主題與繁體中文／英文介面切換。
 - **自動更新與安全驗證**：內建 GitHub Releases 版本檢查與 `SHA256SUMS.txt` 完整性校驗；透過 Microsoft Store（`\WindowsApps\`）安裝時自動停用程式內自更新並交由 Store 管理，NSIS 安裝包支援 `/S` 靜默安裝參數，完整符合 Microsoft Store 規範。
