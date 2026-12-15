@@ -3785,14 +3785,14 @@
                       <span class="roon-src-label-sub">Modulator Order</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspOrderSelector">
-                      <button class="dsp-pill pill-dsd active" data-order="5" title="5 階 CRFB 雙重諧振零點調變 (發燒高動態，噪聲外推至 100kHz)">5 階 (CRFB)</button>
-                      <button class="dsp-pill pill-dsd" data-order="7" title="7 階 CLANS 三重諧振零點調變 (極致微動態解析，極寬音場)">7 階 (CLANS)</button>
-                      <button class="dsp-pill pill-dsd" data-order="50" title="仿 HQPlayer ASDM5EC：5 階高 H∞=1.88 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +10~14 dB、超聲噪聲 -12~-13.5 dB">ASDM5EC</button>
-                      <button class="dsp-pill pill-dsd" data-order="78" title="仿 HQPlayer ASDM7EC-ul (Ultra-Light)：7 階超輕量 M=2 / L=16 Trellis 延伸補償調變器，大幅降低 CPU 負荷且極高穩定度，適合搭配超長階濾波器或 DSD512/DSD1024">ASDM7EC-ul</button>
-                      <button class="dsp-pill pill-dsd" data-order="70" title="仿 HQPlayer ASDM7EC：7 階高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +20~46 dB（DSD256 達 245.5 dB），極致純淨與立體堂音">ASDM7EC</button>
-                      <button class="dsp-pill pill-dsd" data-order="55" title="仿 HQPlayer ASDM5EC-super 512+fs：專為 DSD512+ 調校之雙頻段非對稱（14.5k/36kHz 諧振）5 階 H∞=1.82 AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS（較 ASDM5EC 再降 -7.87 dB）、1.66x 即時速度且更輕盈">ASDM5EC-super 512+fs</button>
-                      <button class="dsp-pill pill-dsd" data-order="75" title="仿 HQPlayer ASDM7EC-super 512+fs：專為 DSD512+ 調校之雙頻段非對稱（9.5k/18.5k/38kHz 諧振）7 階 AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS（推薦 DSD256 / DSD512）">ASDM7EC-super 512+fs</button>
-                      <button class="dsp-pill pill-dsd" data-order="79" title="Trellis7-M8：7 階高 H∞ 雙頻段非對稱諧振 + AVX2 雙組 M=8 / L=64 寬束 Trellis 調變器，較 ASDM7EC-super 512+fs 進一步提升帶內 SNR 並降低超聲底噪與切換率">Trellis7-M8</button>
+                      <button class="dsp-pill pill-dsd active" data-order="5" title="SDM-5：5 階 Σ-Δ 標準調變（CRFB 雙重諧振零點，發燒高動態、噪聲外推至 100kHz）">5 階標準</button>
+                      <button class="dsp-pill pill-dsd" data-order="7" title="SDM-7：7 階 Σ-Δ 標準調變（CLANS 三重諧振零點，極致微動態解析與寬廣音場）">7 階標準</button>
+                      <button class="dsp-pill pill-dsd" data-order="50" title="EC-5：5 階延伸補償調變（高 H∞=1.88 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +10~14 dB、超聲噪聲 -12~-13.5 dB）">5 階延伸補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="78" title="EC-7 Lite：7 階輕量延伸補償調變（超輕量 M=2 / L=16 Trellis，低 CPU 負荷與高穩定度，適合搭配超長階濾波器或 DSD512）">7 階輕量補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="70" title="EC-7：7 階延伸補償調變（高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，DSD256 SNR 達 245.5 dB，極致純淨與立體堂音）">7 階延伸補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="55" title="EC-5 Ultra：5 階超淨補償調變（雙頻段非對稱 14.5k/36kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS）">5 階超淨補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="75" title="EC-7 Ultra：7 階超淨補償調變（雙頻段非對稱 9.5k/18.5k/38kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS）">7 階超淨補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="79" title="Trellis-7 M8：7 階 8 路徑網格前瞻搜尋調變（AVX2 雙組 M=8 / L=64 寬束 Trellis，支援 DSD64～DSD256，極致帶內 SNR 與更低切換率）">7 階網格前瞻</button>
                     </div>
                   </div>
                   <!-- DSD Transport Mode Selection -->
@@ -3847,13 +3847,13 @@
                       <span class="roon-src-label-sub">Quantization Dither</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDitherSelector">
-                      <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動 (錄音室標準，絕對線性)">TPDF</button>
-                      <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高頻加權三角形抖動 (降低人耳敏感區底噪 ~3.5dB)">HP-TPDF</button>
-                      <button class="dsp-pill" data-dither="shaped" title="Noise-Shaped (LNS15)：取樣率自適應 15 階 Terhardt / ISO-226 心理聲學噪聲整形 + 超聲保護階梯">Noise-Shaped</button>
-                      <button class="dsp-pill" data-dither="shibata" title="Shibata / Pole-Zero：44.1/48k 使用高解析 15 階心理聲學整形；>=88.2k 啟用旗艦 6/8 階 Chebyshev-Butterworth 極零點共振整形 (可聽帶噪底狂降 >25–89 dB) 與防飽和保護">Shibata</button>
-                      <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體與靜電系統更友善">Pole-Zero Safe</button>
-                      <button class="dsp-pill" data-dither="gauss" title="Gauss (HP-Gauss)：256-bit Xoshiro256++ 高通高斯分佈抖動 (徹底打散 DSD 極限環與閒置雜音並壓低音頻噪底)">Gauss</button>
-                      <button class="dsp-pill" data-dither="none" title="關閉抖動 (直通截斷)">關閉</button>
+                      <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動（錄音室標準，絕對線性）">三角分佈</button>
+                      <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高通塑形三角抖動（降低人耳敏感區底噪 ~3.5dB）">高通三角分佈</button>
+                      <button class="dsp-pill" data-dither="shaped" title="NS-15：取樣率自適應 15 階高階心理聲學噪聲整形（Terhardt / ISO-226）＋超聲保護階梯">15 階極致整形</button>
+                      <button class="dsp-pill" data-dither="shibata" title="Pole-Zero：44.1/48k 使用 15 階心理聲學整形；>=88.2k 啟用 6/8 階極零點共振整形（可聽帶噪底狂降 >25–89 dB）與防飽和保護">極零點整形</button>
+                      <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體更友善">安全極零點整形</button>
+                      <button class="dsp-pill" data-dither="gauss" title="HP-Gauss：256-bit Xoshiro256++ 高通高斯分佈抖動（打散 DSD 極限環與閒置雜音並壓低音頻噪底）">高通高斯</button>
+                      <button class="dsp-pill" data-dither="none" title="Off：零抖動直出（直通截斷）">關閉</button>
                     </div>
                   </div>
 
@@ -5100,7 +5100,14 @@
       </button>
     </div>
     <div class="spotify-widget-body">
-      <img id="spotifyWidgetCover" class="spotify-widget-cover" src="icon.png" alt="">
+      <div class="spotify-widget-cover-wrap">
+        <img id="spotifyWidgetCover" class="spotify-widget-cover" src="icon.png" alt="">
+        <span class="spotify-widget-cover-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor">
+            <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm4.58 14.42a.75.75 0 0 1-1.03.25c-2.82-1.72-6.37-2.11-10.55-1.15a.75.75 0 0 1-.33-1.46c4.57-1.04 8.49-.6 11.66 1.33a.75.75 0 0 1 .25 1.03zm1.22-2.72a.94.94 0 0 1-1.29.31c-3.23-1.99-8.15-2.56-11.97-1.4a.94.94 0 1 1-.54-1.8c4.36-1.32 9.78-.68 13.49 1.6a.94.94 0 0 1 .31 1.29zm.11-2.83C14.04 8.57 7.66 8.36 3.96 9.48a1.12 1.12 0 1 1-.65-2.15c4.25-1.29 11.3-1.04 15.77 1.61a1.12 1.12 0 1 1-1.17 1.93z"/>
+          </svg>
+        </span>
+      </div>
       <div class="spotify-widget-info">
         <div id="spotifyWidgetTitle" class="spotify-widget-title"></div>
         <div id="spotifyWidgetArtist" class="spotify-widget-artist"></div>

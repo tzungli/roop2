@@ -333,17 +333,17 @@ function localDspActive(track = null) {
 // filter-plugins/ 放一個檔案，本檔不需要任何修改。IPC 不可用时退回內建清單。
 let filterPlugins = null;
 const FALLBACK_FILTER_PLUGINS = [
-  { id: 'precise-linear', label: '精準，線性相位', sound: '極陡峭滾降、-140dB 深度阻帶抑制，絕對零相位失真，最高保真度 (旗艦預設推薦)', kind: 'fir' },
-  { id: 'precise-min', label: '精準，最小相位', sound: '極陡峭滾降，無預響鈴 (Zero Pre-ringing)，打擊樂瞬態衝擊力極強、結像鮮明凝聚', kind: 'fir' },
-  { id: 'smooth-linear', label: '平滑，線性相位', sound: '高頻平緩平滑滾降，極低響鈴震盪，聲音寬鬆大氣、泛音自然流暢', kind: 'fir' },
-  { id: 'smooth-min', label: '平滑，最小相位', sound: '無預響鈴且極低後響鈴，最符合人耳聽覺物理掩蔽效應，類比黑膠般溫潤耐聽', kind: 'fir' },
-  { id: 'gauss-long', label: 'poly-sinc-gauss-long', sound: '仿 HQPlayer poly-sinc-gauss-long：20kHz 內極致平坦、奈奎斯特 -140dB 深度阻帶，純高斯包絡極低自然響鈴，音場寬鬆立體', kind: 'fir' },
-  { id: 'gauss-xla', label: 'poly-sinc-gauss-xla (apod)', sound: '仿 HQPlayer poly-sinc-gauss-xla：16,385 階 (4x) / 65,537 階 (16x) 純高斯超長階切趾 (Apodizing) 線性相位，21kHz 內零衰減、21.7kHz 提前深壓 -195dB（奈奎斯特 < -195dB），極致自然平滑響鈴並消除老 CD 母帶殘留毛躁', kind: 'fir' },
-  { id: 'gauss-hires-lp', label: 'poly-sinc-gauss-hires-lp', sound: '仿 HQPlayer poly-sinc-gauss-hires-lp：專為 88.2k/96k/192k 高解析母帶調校之短階純高斯線性相位，極短自然響鈴與寬鬆空氣感', kind: 'fir' },
-  { id: 'poly-ext2', label: 'poly-sinc-ext2', sound: '仿 HQPlayer poly-sinc-ext2：1281 階超陡峭磚牆，通帶延伸至 21kHz 零衰減、奈奎斯特 -170dB 徹底抑鏡，通透高密度微細節', kind: 'fir' },
-  { id: 'poly-ext3', label: 'poly-sinc-ext3 (apod)', sound: '仿 HQPlayer poly-sinc-ext3：16,385 階 (4x) / 65,537 階 (16x) 超長階切趾 (Apodizing) 磚牆，21kHz 零衰減、21.6kHz 提前直壓 -210dB（奈奎斯特 -229dB），徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁', kind: 'fir' },
-  { id: 'sinc-m', label: 'sinc-M', sound: '仿 HQPlayer sinc-M / M-Scaler：FFT 分段多相卷積百萬階極致磚牆，22kHz 零衰減、奈奎斯特 -175dB 垂直截止，極致空間解析力', kind: 'fir' },
-  { id: 'sinc-l', label: 'sinc-L', sound: '仿 HQPlayer sinc-L：FFT 分段多相卷積 131,070×倍率超長階磚牆（16x 達 210 萬階），22.02kHz 零衰減、奈奎斯特 -180dB 垂直截止，極致音場深度與空間解析', kind: 'fir' }
+  { id: 'precise-linear', label: '精準・線性相位', sound: 'Kaiser-Lin：Kaiser 窗線性相位 FIR，極陡峭滾降、-140dB 深度阻帶抑制，絕對零相位失真（旗艦預設推薦）', kind: 'fir' },
+  { id: 'precise-min', label: '精準・最小相位', sound: 'Kaiser-Min：Kaiser 窗最小相位 FIR，極陡峭滾降且零預響鈴，打擊樂瞬態衝擊力強、結像鮮明凝聚', kind: 'fir' },
+  { id: 'smooth-linear', label: '平滑・線性相位', sound: 'Spline-Lin：平滑滾降線性相位濾波，極低響鈴震盪，聲音寬鬆大氣、泛音自然流暢', kind: 'fir' },
+  { id: 'smooth-min', label: '平滑・最小相位', sound: 'Spline-Min：平滑滾降最小相位濾波，無預響鈴且極低後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽', kind: 'fir' },
+  { id: 'gauss-long', label: '高斯・長階', sound: 'Gauss-L：長階高精度高斯窗多相濾波，20kHz 內極致平坦、奈奎斯特 -140dB 深度阻帶，純高斯包絡極低自然響鈴，音場寬鬆立體', kind: 'fir' },
+  { id: 'gauss-xla', label: '高斯・極致長階', sound: 'Gauss-XL：超長階切趾高斯窗線性相位濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 內零衰減、21.7kHz 提前深壓 -195dB，自然平滑響鈴並消除老 CD 母帶殘留毛躁', kind: 'fir' },
+  { id: 'gauss-hires-lp', label: '高斯・短階', sound: 'Gauss-S：短暫態純高斯窗多相線性相位濾波，專為高解析母帶調校，極短自然響鈴與寬鬆空氣感', kind: 'fir' },
+  { id: 'poly-ext2', label: '切趾・均衡', sound: 'Apod-2：溫和切趾均衡濾波，1,281 階超陡峭磚牆，通帶延伸至 21kHz 零衰減、奈奎斯特 -170dB 徹底抑鏡，通透高密度微細節', kind: 'fir' },
+  { id: 'poly-ext3', label: '切趾・陡降', sound: 'Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁', kind: 'fir' },
+  { id: 'sinc-m', label: '百萬階 Sinc', sound: 'Sinc-1M：百萬階 FFT 分段多相卷積磚牆，22kHz 零衰減、奈奎斯特 -175dB 垂直截止，極致空間解析力', kind: 'fir' },
+  { id: 'sinc-l', label: '兩百萬階 Sinc', sound: 'Sinc-2M：兩百萬階 FFT 分段多相卷積超長階磚牆（16x 達 210 萬階），22.02kHz 零衰減、奈奎斯特 -180dB 垂直截止，極致音場深度與空間解析', kind: 'fir' }
 ];
 
 function filterPluginList() {
@@ -356,19 +356,24 @@ function isValidFilterPhaseId(id) {
 
 function dsdOrderLabel(order) {
   const n = parseInt(order, 10);
-  if (n === 50) return 'ASDM5EC';
-  if (n === 70) return 'ASDM7EC';
-  if (n === 75) return 'ASDM7EC-super 512+fs';
-  if (n === 78) return 'ASDM7EC-ul';
-  if (n === 79) return 'Trellis7-M8';
-  if (n === 55) return 'ASDM5EC-super 512+fs';
-  if (n === 7) return '7 階 (CLANS)';
-  return '5 階 (CRFB)';
+  const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
+  if (n === 50) return isEn ? 'EC-5' : '5 階延伸補償';
+  if (n === 70) return isEn ? 'EC-7' : '7 階延伸補償';
+  if (n === 75) return isEn ? 'EC-7 Ultra' : '7 階超淨補償';
+  if (n === 78) return isEn ? 'EC-7 Lite' : '7 階輕量補償';
+  if (n === 79) return isEn ? 'Trellis-7 M8' : '7 階網格前瞻';
+  if (n === 55) return isEn ? 'EC-5 Ultra' : '5 階超淨補償';
+  if (n === 7) return isEn ? 'SDM-7' : '7 階標準';
+  return isEn ? 'SDM-5' : '5 階標準';
 }
 
 function filterLabel(id) {
   const p = filterPluginList().find(x => x.id === id);
-  return p ? p.label : '精準，線性相位';
+  const raw = p ? p.label : '精準・線性相位';
+  if (window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish() && typeof window.I18N.translate === 'function') {
+    return window.I18N.translate(raw) || raw;
+  }
+  return raw;
 }
 
 // 由插件描述卡生成濾波器按鈕（含聲音特色提示）；active 依目前設定標示。
@@ -1270,6 +1275,11 @@ window.onAppLanguageChanged = function () {
   updateLanguageControlUI();
   try { Object.keys(viewDirtyState).forEach((k) => { viewDirtyState[k] = true; }); } catch (e) {}
   try { renderViewIfNeeded(state.currentView || 'overview'); } catch (e) {}
+  try {
+    if (state.currentView === 'genreDetail' && genreDetailState && genreDetailState.genre) {
+      refreshGenreDetailLocalizedUI();
+    }
+  } catch (e) {}
   try { renderQueue(); } catch (e) {}
   setTimeout(() => { try { window.I18N.refresh(); } catch (e) {} }, 80);
 };
@@ -12201,12 +12211,14 @@ function renderGenres() {
   const sortMode = state.genreSortBy || 'albums';
   const roonOrderIndex = new Map(CANONICAL_GENRES.map((g, i) => [g, i]));
 
+  const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
   const sortedGenres = genreList.slice().sort((a, b) => {
     const aAlbs = (albumsByGenre.get(a) || []).length;
     const bAlbs = (albumsByGenre.get(b) || []).length;
     const aTrks = (tracksByGenre.get(a) || []).length;
     const bTrks = (tracksByGenre.get(b) || []).length;
     if (sortMode === 'name') {
+      if (isEn) return a.localeCompare(b, 'en');
       return getGenreIllustrationInfo(a).zhName.localeCompare(getGenreIllustrationInfo(b).zhName, 'zh-Hant');
     }
     if (sortMode === 'tracks') {
@@ -12265,20 +12277,25 @@ function renderGenres() {
       }
     }
 
+    const dispName = isEn ? genreName : info.zhName;
     const tile = document.createElement('div');
     tile.className = `roon-genre-tile${isWide ? ' is-wide' : ''}${albumCount === 0 ? ' is-empty' : ''}`;
-    tile.title = chosenTitle
-      ? `${info.zhName}（${albumCount} 張專輯 • ${trackCount} 首曲目）\n封面：${chosenTitle}`
-      : `${info.zhName}（${albumCount} 張專輯 • ${trackCount} 首曲目）`;
+    tile.title = isEn
+      ? (chosenTitle
+        ? `${dispName} (${albumCount} albums • ${trackCount} tracks)\nCover: ${chosenTitle}`
+        : `${dispName} (${albumCount} albums • ${trackCount} tracks)`)
+      : (chosenTitle
+        ? `${dispName}（${albumCount} 張專輯 • ${trackCount} 首曲目）\n封面：${chosenTitle}`
+        : `${dispName}（${albumCount} 張專輯 • ${trackCount} 首曲目）`);
 
     tile.innerHTML = `
       ${chosenCover
-        ? `<img class="roon-genre-tile-bg" src="${escapeXml(chosenCover)}" alt="${escapeXml(info.zhName)}" loading="lazy" decoding="async">`
+        ? `<img class="roon-genre-tile-bg" src="${escapeXml(chosenCover)}" alt="${escapeXml(dispName)}" loading="lazy" decoding="async">`
         : `<div class="roon-genre-tile-placeholder"></div>`}
       <div class="roon-genre-tile-scrim"></div>
-      <div class="roon-genre-tile-label">${escapeXml(info.zhName)}</div>
-      <div class="roon-genre-tile-meta">${albumCount} 張專輯</div>
-      ${trackCount > 0 ? `<button type="button" class="roon-genre-tile-play" title="播放「${escapeXml(info.zhName)}」電台">▶</button>` : ''}
+      <div class="roon-genre-tile-label">${escapeXml(dispName)}</div>
+      <div class="roon-genre-tile-meta">${isEn ? `${albumCount} ${albumCount === 1 ? 'album' : 'albums'}` : `${albumCount} 張專輯`}</div>
+      ${trackCount > 0 ? `<button type="button" class="roon-genre-tile-play" title="${isEn ? `Play “${escapeXml(dispName)}” Radio` : `播放「${escapeXml(dispName)}」電台`}">▶</button>` : ''}
     `;
 
     const bgImg = tile.querySelector('.roon-genre-tile-bg');
@@ -12307,7 +12324,9 @@ function renderGenres() {
           ph.replaceWith(img);
         }
         if (onlineRes.title) {
-          tile.title = `${info.zhName}（${albumCount} 張專輯 • ${trackCount} 首曲目）\n封面：${onlineRes.title}`;
+          tile.title = isEn
+            ? `${dispName} (${albumCount} albums • ${trackCount} tracks)\nCover: ${onlineRes.title}`
+            : `${dispName}（${albumCount} 張專輯 • ${trackCount} 首曲目）\n封面：${onlineRes.title}`;
         }
       }).catch(() => {});
     }
@@ -12467,7 +12486,9 @@ function renderRgdLibAlbums() {
   if (nextBtn) nextBtn.disabled = genreDetailState.albumsPage >= maxPage;
 
   if (total === 0) {
-    grid.innerHTML = `<div class="rgd-empty-hint">目前資料庫中尚無「${escapeXml(genreDetailState.zhName)}」專輯</div>`;
+    const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
+    const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
+    grid.innerHTML = `<div class="rgd-empty-hint">${isEn ? `No “${escapeXml(gDisp)}” albums in your library yet` : `目前資料庫中尚無「${escapeXml(gDisp)}」專輯`}</div>`;
     return;
   }
 
@@ -12498,7 +12519,9 @@ function renderRgdLibArtists() {
   if (nextBtn) nextBtn.disabled = genreDetailState.artistsPage >= maxPage;
 
   if (total === 0) {
-    grid.innerHTML = `<div class="rgd-empty-hint">目前資料庫中尚無「${escapeXml(genreDetailState.zhName)}」藝術家</div>`;
+    const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
+    const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
+    grid.innerHTML = `<div class="rgd-empty-hint">${isEn ? `No “${escapeXml(gDisp)}” artists in your library yet` : `目前資料庫中尚無「${escapeXml(gDisp)}」藝術家`}</div>`;
     return;
   }
 
@@ -12566,7 +12589,9 @@ function renderRgdNewReleases() {
   if (nextBtn) nextBtn.disabled = genreDetailState.newPage >= maxPage;
 
   if (total === 0) {
-    grid.innerHTML = `<div class="rgd-empty-hint">正在探索「${escapeXml(genreDetailState.zhName)}」最新推薦作品...</div>`;
+    const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
+    const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
+    grid.innerHTML = `<div class="rgd-empty-hint">${isEn ? `Exploring latest “${escapeXml(gDisp)}” recommendations...` : `正在探索「${escapeXml(gDisp)}」最新推薦作品...`}</div>`;
     return;
   }
 
@@ -12630,7 +12655,9 @@ function renderRgdRecommended() {
   if (nextBtn) nextBtn.disabled = genreDetailState.recPage >= maxPage;
 
   if (total === 0) {
-    grid.innerHTML = `<div class="rgd-rec-empty">正在載入「${escapeXml(genreDetailState.zhName)}」推薦專輯...</div>`;
+    const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
+    const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
+    grid.innerHTML = `<div class="rgd-rec-empty">${isEn ? `Loading recommended “${escapeXml(gDisp)}” albums...` : `正在載入「${escapeXml(gDisp)}」推薦專輯...`}</div>`;
     return;
   }
 
@@ -12954,6 +12981,34 @@ function bindGenreDetailEventsOnce() {
   bindPager('btnRgdRecPrev', 'btnRgdRecNext', 'recPage', renderRgdRecommended);
 }
 
+function refreshGenreDetailLocalizedUI() {
+  const canon = genreDetailState.genre || 'Pop/Rock';
+  const zhName = genreDetailState.zhName || ((typeof getRoonGenreZhName === 'function') ? getRoonGenreZhName(canon) : canon);
+  const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
+  const titleEl = document.getElementById('rgdTitle');
+  const subEl = document.getElementById('rgdSubtitle');
+  const bioEl = document.getElementById('rgdBioText');
+  const newHead = document.getElementById('rgdNewReleasesHeading');
+
+  if (titleEl) titleEl.textContent = isEn ? canon : zhName;
+  if (subEl) {
+    subEl.textContent = canon;
+    subEl.style.display = isEn ? 'none' : '';
+  }
+  if (newHead) {
+    newHead.textContent = isEn ? `New Releases for ${canon} Fans` : `為 ${zhName} 粉絲推薦的新作品`;
+  }
+  if (bioEl) {
+    bioEl.textContent = (typeof getRoonGenreDescription === 'function')
+      ? getRoonGenreDescription(canon, isEn ? 'en' : 'zh-TW')
+      : '';
+  }
+  renderRgdLibAlbums();
+  renderRgdLibArtists();
+  renderRgdNewReleases();
+  renderRgdRecommended();
+}
+
 function openGenreDetail(genreName) {
   bindGenreDetailEventsOnce();
   const canon = canonicalizeGenre(genreName || 'Pop/Rock');
@@ -13009,22 +13064,12 @@ function openGenreDetail(genreName) {
   };
 
   // Populate Hero title, subtitle, bio
-  const titleEl = document.getElementById('rgdTitle');
-  const subEl = document.getElementById('rgdSubtitle');
   const bioEl = document.getElementById('rgdBioText');
   const bioToggle = document.getElementById('btnRgdBioToggle');
-  const newHead = document.getElementById('rgdNewReleasesHeading');
   const heroBg = document.getElementById('rgdHeroBg');
 
-  if (titleEl) titleEl.textContent = zhName;
-  if (subEl) subEl.textContent = canon;
-  if (newHead) newHead.textContent = `為 ${zhName} 粉絲推薦的新作品`;
-  if (bioEl) {
-    bioEl.textContent = (typeof getRoonGenreDescription === 'function')
-      ? getRoonGenreDescription(canon)
-      : '';
-    bioEl.classList.add('is-clamped');
-  }
+  refreshGenreDetailLocalizedUI();
+  if (bioEl) bioEl.classList.add('is-clamped');
   if (bioToggle) bioToggle.classList.remove('is-expanded');
 
   // Set immediate Hero background from featured artist cached portrait, album cover, or cached online genre cover
@@ -13049,11 +13094,6 @@ function openGenreDetail(genreName) {
       }
     }).catch(() => {});
   }
-
-  renderRgdLibAlbums();
-  renderRgdLibArtists();
-  renderRgdNewReleases();
-  renderRgdRecommended();
 
   navigateTo('genreDetail');
   const mainContentEl = document.getElementById('mainContent');

@@ -18980,7 +18980,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   bottom: 92px;
   z-index: 1200;
   width: 199px;
-  padding: 7px 9px 7px;
+  padding: 8px 9px 9px;
   border-radius: 2px;
   background: rgba(18, 20, 26, 0.78);
   backdrop-filter: blur(18px) saturate(140%);
@@ -18990,7 +18990,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   color: var(--text-main, #f4f4f5);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   user-select: none;
   animation: spotifyWidgetFadeIn 160ms ease-out;
 }
@@ -19057,30 +19057,60 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .spotify-widget-body {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
   min-width: 0;
 }
 
+.spotify-widget-cover-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+}
+
 .spotify-widget-cover {
-  width: 42px;
-  height: 42px;
+  width: 100%;
+  height: 100%;
   border-radius: 2px;
   object-fit: cover;
-  flex-shrink: 0;
+  display: block;
   background: rgba(255, 255, 255, 0.06);
+}
+
+.spotify-widget-cover-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #1ed760;
+  color: #09130c;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
 }
 
 .spotify-widget-info {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  align-items: center;
+  text-align: center;
+  gap: 2px;
   min-width: 0;
-  flex: 1;
+  width: 100%;
+  padding: 0 2px;
 }
 
 .spotify-widget-title {
-  font-size: 11px;
+  width: 100%;
+  font-size: 12.5px;
   font-weight: 600;
   color: #ffffff;
   white-space: nowrap;
@@ -19089,7 +19119,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .spotify-widget-artist {
-  font-size: 10px;
+  width: 100%;
+  font-size: 10.5px;
   color: rgba(255, 255, 255, 0.78);
   white-space: nowrap;
   overflow: hidden;
@@ -19097,6 +19128,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .spotify-widget-album {
+  width: 100%;
   font-size: 9.5px;
   color: rgba(255, 255, 255, 0.54);
   white-space: nowrap;
@@ -19141,15 +19173,16 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .spotify-widget-controls {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1fr;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
+  gap: 6px;
+  margin-top: 1px;
 }
 
 .spotify-widget-btn {
-  width: 24px;
-  height: 24px;
+  width: 100%;
+  height: 28px;
   border: none;
   border-radius: 2px;
   background: transparent;
@@ -19163,8 +19196,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .spotify-widget-btn svg {
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
 }
 
 .spotify-widget-btn:hover {
@@ -19173,9 +19206,9 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .spotify-widget-btn-primary {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
+  width: 100%;
+  height: 28px;
+  border-radius: 2px;
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
 }
@@ -19510,6 +19543,151 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   background: var(--overview-tonal) !important;
   color: var(--album-accent) !important;
   box-shadow: none !important;
+}
+
+/* Custom Filters / User Filter Editor (.uf-*) Tonal Studio Alignment */
+.uf-panel,
+[data-theme="light"] .uf-panel,
+.uf-preview-col,
+[data-theme="light"] .uf-preview-col {
+  border-top: none !important;
+}
+
+.uf-mini-btn,
+[data-theme="light"] .uf-mini-btn,
+.roon-src-uf-row .uf-mini-btn,
+[data-theme="light"] .roon-src-uf-row .uf-mini-btn {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--bg-main) !important;
+  color: var(--text-main) !important;
+  box-shadow: none !important;
+}
+
+.uf-mini-btn:hover,
+[data-theme="light"] .uf-mini-btn:hover,
+.roon-src-uf-row .uf-mini-btn:hover,
+[data-theme="light"] .roon-src-uf-row .uf-mini-btn:hover {
+  background: var(--overview-tonal-hover) !important;
+}
+
+.uf-form-col .form-control,
+[data-theme="light"] .uf-form-col .form-control {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--bg-main) !important;
+  color: var(--text-main) !important;
+  box-shadow: none !important;
+}
+
+.uf-form-col .form-control:focus,
+[data-theme="light"] .uf-form-col .form-control:focus {
+  border: none !important;
+  box-shadow: inset 0 0 0 1px var(--album-accent) !important;
+}
+
+.uf-seg-btn,
+[data-theme="light"] .uf-seg-btn {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--bg-main) !important;
+  color: var(--text-main) !important;
+  box-shadow: none !important;
+}
+
+.uf-seg-btn:hover,
+[data-theme="light"] .uf-seg-btn:hover {
+  background: var(--overview-tonal-hover) !important;
+  color: var(--text-main) !important;
+}
+
+.uf-seg-btn.active,
+[data-theme="light"] .uf-seg-btn.active,
+.dsp-pill[data-phase^="uf-"].active,
+[data-theme="light"] .dsp-pill[data-phase^="uf-"].active,
+.uf-chip.active {
+  background: var(--album-accent) !important;
+  color: var(--album-accent-fg) !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+}
+
+.uf-chip {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--bg-main) !important;
+  color: var(--text-main) !important;
+}
+
+.uf-chip:hover {
+  background: var(--overview-tonal-hover) !important;
+}
+
+.uf-val,
+[data-theme="light"] .uf-val {
+  color: var(--album-accent) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.uf-form-col input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--overview-tonal-hover);
+  accent-color: var(--album-accent);
+  outline: none;
+}
+
+.uf-form-col input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  border: 2px solid var(--album-accent);
+  background: var(--bg-main);
+  cursor: pointer;
+}
+
+.uf-form-col input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  border: 2px solid var(--album-accent);
+  background: var(--bg-main);
+  cursor: pointer;
+}
+
+.roon-src-uf-row .uf-mini-btn.uf-save-btn,
+[data-theme="light"] .roon-src-uf-row .uf-mini-btn.uf-save-btn,
+.uf-mini-btn.uf-save-btn {
+  border-radius: 2px !important;
+  border: none !important;
+  background: var(--album-accent) !important;
+  color: var(--album-accent-fg) !important;
+  font-weight: 600 !important;
+}
+
+.roon-src-uf-row .uf-mini-btn.uf-save-btn:hover,
+[data-theme="light"] .roon-src-uf-row .uf-mini-btn.uf-save-btn:hover,
+.uf-mini-btn.uf-save-btn:hover {
+  filter: brightness(1.08);
+}
+
+.roon-src-uf-row .uf-mini-btn.uf-delete-btn,
+[data-theme="light"] .roon-src-uf-row .uf-mini-btn.uf-delete-btn,
+.uf-mini-btn.uf-delete-btn {
+  border-radius: 2px !important;
+  border: none !important;
+  background: rgba(220, 38, 38, 0.12) !important;
+  color: #dc2626 !important;
+}
+
+.roon-src-uf-row .uf-mini-btn.uf-delete-btn:hover,
+[data-theme="light"] .roon-src-uf-row .uf-mini-btn.uf-delete-btn:hover,
+.uf-mini-btn.uf-delete-btn:hover {
+  background: rgba(220, 38, 38, 0.2) !important;
 }
 
 /* Settings Page (#viewSettings) */

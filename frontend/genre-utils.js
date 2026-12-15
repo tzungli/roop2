@@ -76,6 +76,30 @@ const ROON_GENRE_DESCRIPTIONS = {
   'Comedy/Spoken': '喜劇與口說藝術涵蓋脫口秀、相聲、詩詞朗誦與有聲書作品，聚焦於語調節奏、現場互動與文字表現力，帶來音樂之外的純粹語言魅力。'
 };
 
+const ROON_GENRE_DESCRIPTIONS_EN = {
+  'Pop/Rock': 'Pop and Rock represent the most inclusive and ever-evolving idioms in modern music. Born from the raw energy of country and blues, this vast lineage spans classic rock guitar interplay, Beatles-esque harmonies, East Asian pop ballads, indie rock, Britpop, and heavy metal—balancing finely crafted songwriting with bold sonic exploration.',
+  'Classical': 'Spanning Baroque, Classical, Romantic, and modern chamber and symphonic masterworks, Classical music is celebrated for its architectural form, rich orchestration, and vast dynamic range. From the intimate breath of solo piano and string quartets to the sweeping soundstage and natural hall decay of a full orchestra, it remains the ultimate benchmark for audio resolution and micro-dynamics.',
+  'Jazz': 'Born at the crossroads of improvisation, swing, and blues tonality, Jazz evolved from New Orleans traditions, big-band swing, bebop, and cool jazz to fusion and bossa nova. Real-time dialogue among saxophone, trumpet, piano, and double bass highlights acoustic space, nuanced touch, and spontaneous live interplay.',
+  'R&B': 'R&B and Soul center on deep rhythmic grooves, expressive vocal melisma, and heartfelt emotional intensity. From the golden era of Motown and classic soul to contemporary neo-soul and funk, warm vocal texture and silky pocket grooves create an intimate, infectious listening experience.',
+  'Stage & Screen': 'Stage & Screen gathers film scores, Broadway musicals, anime soundtracks, and orchestral video game music. Composers weave leitmotifs, full orchestral palettes, and modern electronic soundscapes to transform visual storytelling into vivid, standalone musical drama.',
+  'International': 'International and World music brings together traditional instruments, regional scales, and vocal heritage from across the globe—from Japanese enka, Celtic folk, French chanson, and Portuguese fado to guzheng, erhu, pipa, and West African percussion—celebrating diverse cultural timbres.',
+  'Vocal': 'Audiophile vocal recordings place the singer’s tone, breath detail, and articulation front and center. Paired with transparent, intimate accompaniment—whether jazz standards, a cappella ensembles, or reference hi-res sessions—Vocal albums showcase lifelike imaging and lush midrange density.',
+  'Country': 'Rooted in the folk storytelling traditions of the American South and Appalachia, Country blends acoustic guitar, banjo, pedal steel, and fiddle into a warm, earthy sound. Honest stories of everyday life and singable melodies give Country its enduring emotional resonance.',
+  'Folk': 'Folk and singer-songwriter music highlights the natural timbre of acoustic instruments and poetic lyricism. From traditional ballads to modern indie folk, unadorned fingerpicked guitar, harmonica, and sincere vocals deliver understated, deeply personal storytelling.',
+  'Latin': 'Latin music fuses the rich rhythmic heritage of the Caribbean, Latin America, and the Iberian Peninsula—spanning salsa, tango, flamenco, samba, and bolero. Syncopated percussion, nylon-string guitar, and vibrant horn arrangements radiate color and kinetic energy.',
+  'Blues': 'The shared root of modern pop, rock, and jazz, Blues channels melancholy, resilience, and longing through twelve-bar progressions, slide guitar, and gritty, soulful vocals. From acoustic Delta blues to electric Chicago classics, every note speaks with raw honesty.',
+  'New Age': 'New Age and Ambient music weaves expansive soundscapes from gentle synthesizers and acoustic instruments, softening rigid beats to create a tranquil, meditative space ideal for deep relaxation, focus, or late-night listening.',
+  'Easy Listening': 'Easy Listening and audiophile demonstration recordings emphasize relaxed instrumental phrasing, meticulous engineering, and effortless tonal balance—spanning classic lounge arrangements, lyrical instrumentals, and reference test discs designed for fatigue-free enjoyment.',
+  'Holiday': 'Holiday music brings together Christmas carols, winter jazz, New Year concert classics, and festive arrangements performed by orchestras, choirs, and acoustic ensembles to evoke warmth and seasonal celebration.',
+  'Electronic': 'Electronic music shapes boundless sonic textures through synthesizers, samplers, and digital signal design—spanning house, techno, trance, downtempo, synthwave, and club tracks defined by taut low-end pulse and expansive stereo imaging.',
+  "Children's": "Children's music features beloved nursery rhymes, lullabies, sing-alongs, and family story soundtracks, pairing bright, joyful melodies with gentle arrangements for young listeners.",
+  'Rap': 'Rap and Hip-Hop revolve around punchy sampled beats, weighty low end, and rhythmically intricate lyricism. From golden-era boom bap to contemporary styles, the genre showcases vibrant street culture and vocal rhythmic artistry.',
+  'Avant-Garde': 'Avant-Garde and experimental music challenges conventional harmony, rhythm, and instrumentation—spanning minimalism, free jazz, musique concrète, and cross-disciplinary sound art for adventurous listeners seeking new sonic frontiers.',
+  'Religious': 'Religious and sacred music spans Gregorian chant, Baroque masses, gospel choirs, hymns, and Eastern meditative traditions, offering serene harmonies and resonant acoustic spaces that bring comfort and reflection.',
+  'Reggae': 'Born in Jamaica, Reggae is unmistakable for its offbeat guitar skank, deep elastic basslines, and laid-back groove—branching into dub and ska while carrying a timeless spirit of sunshine, freedom, and unity.',
+  'Comedy/Spoken': 'Comedy and Spoken Word encompass stand-up performances, storytelling, poetry readings, and audiobooks, spotlighting timing, vocal nuance, and live audience rapport beyond traditional musical form.'
+};
+
 const ROON_GENRE_QUERY_TERMS = {
   'Pop/Rock': 'Pop Rock',
   'Classical': 'Classical Orchestra Symphony',
@@ -295,8 +319,15 @@ function getRoonGenreZhName(genreName) {
   return ROON_GENRE_ZH_MAP[canon] || genreName;
 }
 
-function getRoonGenreDescription(genreName) {
+function getRoonGenreDescription(genreName, lang) {
   const canon = canonicalizeGenre(genreName);
+  const effectiveLang = lang
+    || (typeof window !== 'undefined' && window.I18N && typeof window.I18N.getLanguage === 'function'
+      ? window.I18N.getLanguage()
+      : 'zh-TW');
+  if (effectiveLang === 'en') {
+    return ROON_GENRE_DESCRIPTIONS_EN[canon] || ROON_GENRE_DESCRIPTIONS_EN['Pop/Rock'];
+  }
   return ROON_GENRE_DESCRIPTIONS[canon] || ROON_GENRE_DESCRIPTIONS['Pop/Rock'];
 }
 
@@ -310,6 +341,7 @@ if (typeof window !== 'undefined') {
   window.CANONICAL_GENRES = CANONICAL_GENRES;
   window.ROON_GENRE_ZH_MAP = ROON_GENRE_ZH_MAP;
   window.ROON_GENRE_DESCRIPTIONS = ROON_GENRE_DESCRIPTIONS;
+  window.ROON_GENRE_DESCRIPTIONS_EN = ROON_GENRE_DESCRIPTIONS_EN;
   window.canonicalizeGenre = canonicalizeGenre;
   window.getRoonGenreZhName = getRoonGenreZhName;
   window.getRoonGenreDescription = getRoonGenreDescription;
@@ -318,5 +350,5 @@ if (typeof window !== 'undefined') {
 
 // Node.js (main process / CLI scripts) exposure
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { CANONICAL_GENRES, ROON_GENRE_ZH_MAP, ROON_GENRE_DESCRIPTIONS, canonicalizeGenre, getRoonGenreZhName, getRoonGenreDescription, getRoonGenreQueryTerm };
+  module.exports = { CANONICAL_GENRES, ROON_GENRE_ZH_MAP, ROON_GENRE_DESCRIPTIONS, ROON_GENRE_DESCRIPTIONS_EN, canonicalizeGenre, getRoonGenreZhName, getRoonGenreDescription, getRoonGenreQueryTerm };
 }
