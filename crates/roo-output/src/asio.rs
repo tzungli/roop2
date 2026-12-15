@@ -338,6 +338,35 @@ pub(crate) unsafe fn pack_split_slices_to_asio(
 
     let pack_one = |src: &[u8], f_req: usize, out_frame_off: usize| {
         if dsd_native {
+            if !dst_l.is_null() && !dst_r.is_null() && sample_type_l == sample_type_r
+                && (sample_type_l == ASIO_ST_DSD_INT8_MSB1 || sample_type_l == ASIO_ST_DSD_INT8_LSB1)
+            {
+                let dl = dst_l.add(out_frame_off);
+                let dr = dst_r.add(out_frame_off);
+                let avail = src.len() / 2;
+                let count = f_req.min(avail);
+                let dst_msb = sample_type_l == ASIO_ST_DSD_INT8_MSB1;
+                let flip = dsd_src_msb != dst_msb;
+                if flip {
+                    for i in 0..count {
+                        let s = i * 2;
+                        *dl.add(i) = src[s].reverse_bits();
+                        *dr.add(i) = src[s + 1].reverse_bits();
+                    }
+                } else {
+                    for i in 0..count {
+                        let s = i * 2;
+                        *dl.add(i) = src[s];
+                        *dr.add(i) = src[s + 1];
+                    }
+                }
+                if count < f_req {
+                    let rem = f_req - count;
+                    std::ptr::write_bytes(dl.add(count), 0x69, rem);
+                    std::ptr::write_bytes(dr.add(count), 0x69, rem);
+                }
+                return;
+            }
             if !dst_l.is_null() {
                 pack_dsd_to_asio_channel(
                     src,
@@ -359,6 +388,23 @@ pub(crate) unsafe fn pack_split_slices_to_asio(
                 );
             }
         } else if pcm_bits == 32 {
+            if !dst_l.is_null() && !dst_r.is_null() && sample_type_l == ASIO_ST_INT32_LSB && sample_type_r == ASIO_ST_INT32_LSB {
+                let dl = dst_l.add(out_frame_off * 4);
+                let dr = dst_r.add(out_frame_off * 4);
+                let avail = src.len() / 8;
+                let count = f_req.min(avail);
+                let sp = src.as_ptr();
+                for i in 0..count {
+                    std::ptr::copy_nonoverlapping(sp.add(i * 8), dl.add(i * 4), 4);
+                    std::ptr::copy_nonoverlapping(sp.add(i * 8 + 4), dr.add(i * 4), 4);
+                }
+                if count < f_req {
+                    let rem = (f_req - count) * 4;
+                    std::ptr::write_bytes(dl.add(count * 4), 0, rem);
+                    std::ptr::write_bytes(dr.add(count * 4), 0, rem);
+                }
+                return;
+            }
             if !dst_l.is_null() {
                 pack_pcm32_to_asio_channel(src, f_req, 0, sample_type_l, dst_l.add(out_frame_off * bps_l));
             }
@@ -366,6 +412,30 @@ pub(crate) unsafe fn pack_split_slices_to_asio(
                 pack_pcm32_to_asio_channel(src, f_req, 4, sample_type_r, dst_r.add(out_frame_off * bps_r));
             }
         } else {
+            if !dst_l.is_null() && !dst_r.is_null() && sample_type_l == ASIO_ST_INT32_LSB && sample_type_r == ASIO_ST_INT32_LSB {
+                let dl = dst_l.add(out_frame_off * 4);
+                let dr = dst_r.add(out_frame_off * 4);
+                let avail = src.len() / 6;
+                let count = f_req.min(avail);
+                for i in 0..count {
+                    let s = i * 6;
+                    let d = i * 4;
+                    *dl.add(d) = 0;
+                    *dl.add(d + 1) = src[s];
+                    *dl.add(d + 2) = src[s + 1];
+                    *dl.add(d + 3) = src[s + 2];
+                    *dr.add(d) = 0;
+                    *dr.add(d + 1) = src[s + 3];
+                    *dr.add(d + 2) = src[s + 4];
+                    *dr.add(d + 3) = src[s + 5];
+                }
+                if count < f_req {
+                    let rem = (f_req - count) * 4;
+                    std::ptr::write_bytes(dl.add(count * 4), 0, rem);
+                    std::ptr::write_bytes(dr.add(count * 4), 0, rem);
+                }
+                return;
+            }
             if !dst_l.is_null() {
                 pack_pcm24_to_asio_channel(src, f_req, 0, sample_type_l, dst_l.add(out_frame_off * bps_l));
             }

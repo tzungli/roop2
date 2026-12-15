@@ -86,6 +86,7 @@ pub struct ConvolutionEngine {
     pub right: ChannelConv,
     fft_fwd: Arc<dyn rustfft::Fft<f64>>,
     fft_inv: Arc<dyn rustfft::Fft<f64>>,
+    worker: Option<crate::CompanionWorker>,
 }
 
 const _: () = assert!(std::mem::size_of::<Complex64>() == 16);
@@ -182,6 +183,12 @@ impl ConvolutionEngine {
         let left = ChannelConv::new(parts_l, k);
         let right = ChannelConv::new(parts_r, k);
 
+        let worker = if k >= 4 {
+            Some(crate::CompanionWorker::new("roo-conv-worker"))
+        } else {
+            None
+        };
+
         Some(Self {
             fs,
             k,
@@ -189,6 +196,7 @@ impl ConvolutionEngine {
             right,
             fft_fwd,
             fft_inv,
+            worker,
         })
     }
 
@@ -265,19 +273,16 @@ impl ConvolutionEngine {
 
     #[inline]
     fn process_block_stereo(&mut self) {
-        if self.k >= 4 {
+        if let Some(ref worker) = self.worker {
             let left = &mut self.left;
             let right = &mut self.right;
             let k = self.k;
             let fwd = &self.fft_fwd;
             let inv = &self.fft_inv;
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    Self::process_channel_block(left, k, fwd, inv);
-                });
-                Self::process_channel_block(right, k, fwd, inv);
-            });
+            worker.join(
+                || Self::process_channel_block(left, k, fwd, inv),
+                || Self::process_channel_block(right, k, fwd, inv),
+            );
         } else {
             Self::process_channel_block(&mut self.left, self.k, &self.fft_fwd, &self.fft_inv);
             Self::process_channel_block(&mut self.right, self.k, &self.fft_fwd, &self.fft_inv);
@@ -406,8 +411,8 @@ pub struct TrueStereoConvolutionEngine {
     pub fs: f64,
     pub k: usize,
     pub ll: ChannelConv,
-    pub lr: ChannelConv,
-    pub rl: ChannelConv,
+    pub parts_lr: Vec<ConvPartition>,
+    pub parts_rl: Vec<ConvPartition>,
     pub rr: ChannelConv,
     fft_fwd: Arc<dyn rustfft::Fft<f64>>,
     fft_inv: Arc<dyn rustfft::Fft<f64>>,
@@ -434,17 +439,23 @@ impl TrueStereoConvolutionEngine {
         let fft_inv = planner.plan_fft_inverse(CONV_FFT_SIZE);
 
         let p_ll = ConvolutionEngine::build_partitions(ir_ll, &fft_fwd)?;
-        let p_lr = ConvolutionEngine::build_partitions(ir_lr, &fft_fwd)?;
-        let p_rl = ConvolutionEngine::build_partitions(ir_rl, &fft_fwd)?;
+        let mut p_lr = ConvolutionEngine::build_partitions(ir_lr, &fft_fwd)?;
+        let mut p_rl = ConvolutionEngine::build_partitions(ir_rl, &fft_fwd)?;
         let p_rr = ConvolutionEngine::build_partitions(ir_rr, &fft_fwd)?;
         let k = p_ll.len().max(p_lr.len()).max(p_rl.len()).max(p_rr.len());
+        while p_lr.len() < k {
+            p_lr.push(ConvPartition { h: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE] });
+        }
+        while p_rl.len() < k {
+            p_rl.push(ConvPartition { h: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE] });
+        }
 
         Some(Self {
             fs,
             k,
             ll: ChannelConv::new(p_ll, k),
-            lr: ChannelConv::new(p_lr, k),
-            rl: ChannelConv::new(p_rl, k),
+            parts_lr: p_lr,
+            parts_rl: p_rl,
             rr: ChannelConv::new(p_rr, k),
             fft_fwd,
             fft_inv,
@@ -488,9 +499,9 @@ impl TrueStereoConvolutionEngine {
             let xr = &self.rr.ring[x_idx][..bins];
             // out_l = conv(in_l, ll) + conv(in_r, rl)
             complex_mul_acc(xl, &self.ll.parts[k].h[..bins], &mut self.ll.y_buf[..bins]);
-            complex_mul_acc(xr, &self.rl.parts[k].h[..bins], &mut self.ll.y_buf[..bins]);
+            complex_mul_acc(xr, &self.parts_rl[k].h[..bins], &mut self.ll.y_buf[..bins]);
             // out_r = conv(in_l, lr) + conv(in_r, rr)
-            complex_mul_acc(xl, &self.lr.parts[k].h[..bins], &mut self.rr.y_buf[..bins]);
+            complex_mul_acc(xl, &self.parts_lr[k].h[..bins], &mut self.rr.y_buf[..bins]);
             complex_mul_acc(xr, &self.rr.parts[k].h[..bins], &mut self.rr.y_buf[..bins]);
         }
 
@@ -510,17 +521,10 @@ impl TrueStereoConvolutionEngine {
         self.ll.out_len = CONV_BLOCK_SIZE;
         self.rr.out_pos = 0;
         self.rr.out_len = CONV_BLOCK_SIZE;
-        // Cross terms already summed in frequency domain
-        self.lr.out_pos = 0;
-        self.lr.out_len = 0;
-        self.rl.out_pos = 0;
-        self.rl.out_len = 0;
 
         self.ll.window.copy_within(CONV_BLOCK_SIZE..CONV_FFT_SIZE, 0);
         self.rr.window.copy_within(CONV_BLOCK_SIZE..CONV_FFT_SIZE, 0);
         self.ll.fill_count = 0;
-        self.lr.fill_count = 0;
-        self.rl.fill_count = 0;
         self.rr.fill_count = 0;
     }
 
@@ -528,36 +532,28 @@ impl TrueStereoConvolutionEngine {
         let b = CONV_BLOCK_SIZE;
         let fc = self.ll.fill_count;
         self.ll.window[b + fc] = x_l;
-        self.lr.window[b + fc] = x_l;
-        self.rl.window[b + fc] = x_r;
         self.rr.window[b + fc] = x_r;
         self.ll.fill_count = fc + 1;
-        self.lr.fill_count = fc + 1;
-        self.rl.fill_count = fc + 1;
         self.rr.fill_count = fc + 1;
 
         if self.ll.fill_count == b {
             self.process_block_matrix();
         }
 
-        let mut o_l = 0.0;
-        let mut o_r = 0.0;
-        if self.ll.out_pos < self.ll.out_len {
-            o_l += self.ll.out[self.ll.out_pos];
+        let o_l = if self.ll.out_pos < self.ll.out_len {
+            let v = self.ll.out[self.ll.out_pos];
             self.ll.out_pos += 1;
-        }
-        if self.rl.out_pos < self.rl.out_len {
-            o_l += self.rl.out[self.rl.out_pos];
-            self.rl.out_pos += 1;
-        }
-        if self.lr.out_pos < self.lr.out_len {
-            o_r += self.lr.out[self.lr.out_pos];
-            self.lr.out_pos += 1;
-        }
-        if self.rr.out_pos < self.rr.out_len {
-            o_r += self.rr.out[self.rr.out_pos];
+            v
+        } else {
+            0.0
+        };
+        let o_r = if self.rr.out_pos < self.rr.out_len {
+            let v = self.rr.out[self.rr.out_pos];
             self.rr.out_pos += 1;
-        }
+            v
+        } else {
+            0.0
+        };
         (o_l, o_r)
     }
 

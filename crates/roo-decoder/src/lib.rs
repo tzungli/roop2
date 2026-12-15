@@ -24,19 +24,23 @@ pub fn read_pcm_samples(path: &str, start_sec: f64, max_duration_sec: f64) -> Re
         "dsf" => decimate_dsf_to_pcm(path, start_sec, max_duration_sec),
         "dff" => decimate_dff_to_pcm(path, start_sec, max_duration_sec),
         "flac" => {
-            // Check if it's TIDAL CMAF ISO-BMFF encapsulated
-            if let Ok(data) = fs::read(path) {
-                if is_isobmff(&data) {
+            // Single-open 16-byte sniff for TIDAL CMAF ISO-BMFF encapsulation;
+            // standard FLAC files rewind and reuse the same File handle directly.
+            use std::io::{Read, Seek, SeekFrom};
+            let mut file = fs::File::open(path)?;
+            let mut head = [0u8; 16];
+            let is_cmaf = file.read_exact(&mut head).map(|_| is_isobmff(&head)).unwrap_or(false);
+            if is_cmaf {
+                drop(file);
+                if let Ok(data) = fs::read(path) {
                     if let Some(raw_flac) = extract_flac_from_isobmff(&data) {
-                        let temp_path = std::env::temp_dir().join("roo_temp_demuxed.flac");
-                        fs::write(&temp_path, raw_flac)?;
-                        let res = read_flac_pcm(&temp_path.to_string_lossy(), start_sec, max_duration_sec);
-                        let _ = fs::remove_file(temp_path);
-                        return res;
+                        return read_flac_pcm_from_bytes(raw_flac, Some("flac"), start_sec, max_duration_sec);
                     }
                 }
+                return read_flac_pcm(path, start_sec, max_duration_sec);
             }
-            read_flac_pcm(path, start_sec, max_duration_sec)
+            file.seek(SeekFrom::Start(0))?;
+            read_flac_pcm_from_file(file, path, start_sec, max_duration_sec)
         }
         _ => read_flac_pcm(path, start_sec, max_duration_sec),
     }

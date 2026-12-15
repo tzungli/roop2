@@ -1,12 +1,37 @@
 use serde::{Deserialize, Serialize};
-use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use lofty::file::AudioFile;
-use roo_decoder::{parse_wav, read_wav_pcm_multichannel};
+use roo_decoder::read_wav_pcm_multichannel;
 use roo_dsp::ir_response_peak;
 
 static AUDIO_STREAM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_LOCAL_STREAM_TOKENS: LazyLock<Mutex<(Option<String>, Option<String>)>> =
+    LazyLock::new(|| Mutex::new((None, None)));
+
+fn register_local_stream_token(token: &str, is_gapless_preload: bool) {
+    let to_cancel: Vec<String> = {
+        let mut guard = ACTIVE_LOCAL_STREAM_TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut old = Vec::new();
+        if is_gapless_preload {
+            if let Some(prev_next) = guard.1.replace(token.to_string()) {
+                old.push(prev_next);
+            }
+        } else {
+            if let Some(prev_cur) = guard.0.replace(token.to_string()) {
+                old.push(prev_cur);
+            }
+            if let Some(prev_next) = guard.1.take() {
+                old.push(prev_next);
+            }
+        }
+        old
+    };
+    for tok in to_cancel {
+        roo_streamer::cancel_progressive_stream(&tok);
+    }
+}
 
 fn next_audio_stream_token(prefix: &str) -> String {
     let seq = AUDIO_STREAM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -85,6 +110,7 @@ pub async fn audio_get_dsd_stream_url(
         && start <= 0.01
     {
         let token = next_audio_stream_token(if is_raw_dff { "dffraw" } else { "dsfraw" });
+        register_local_stream_token(&token, gapless.unwrap_or(false));
         let fp = file_path.clone();
         let tok_c = token.clone();
         let mime = if is_raw_dff { "audio/x-dff" } else { "audio/x-dsf" };
@@ -160,6 +186,7 @@ pub async fn audio_get_sox_stream_url(
     let is_dsd_raw = !dsd_m.trim().is_empty() && !dop.unwrap_or(false);
     if progressive.unwrap_or(false) || is_dsd_raw || rate >= 352_800 {
         let token = next_audio_stream_token("exprog");
+        register_local_stream_token(&token, gapless.unwrap_or(false));
         let opts = roo_streamer::DspStreamOptions {
             file_path: file_path.clone(),
             start_sec: start,
@@ -234,8 +261,6 @@ pub async fn audio_get_duration(file_path: String) -> Result<f64, String> {
 
 #[tauri::command]
 pub async fn conv_get_ir_info(ir_path: String) -> Result<IrInfo, String> {
-    let mut f = File::open(&ir_path).map_err(|e| format!("無法開啟檔案: {}", e))?;
-    let header = parse_wav(&mut f).map_err(|e| e.to_string())?;
     let (sr, chs) = read_wav_pcm_multichannel(&ir_path, 0.0, 30.0).map_err(|e| e.to_string())?;
     let taps = chs.first().map(|c| c.len()).unwrap_or(0);
     let duration_ms = if sr > 0 { (taps as f64 / sr as f64) * 1000.0 } else { 0.0 };
@@ -258,7 +283,7 @@ pub async fn conv_get_ir_info(ir_path: String) -> Result<IrInfo, String> {
         path: ir_path,
         taps,
         sample_rate: sr,
-        channels: header.channels as usize,
+        channels: chs.len(),
         duration_ms,
         response_peak: peak_lin,
         peak_gain_lin: peak_lin,

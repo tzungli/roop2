@@ -123,6 +123,9 @@ function buildDspExtraPayload(dspOverride = null) {
   const validDacBits = [0, 16, 18, 20, 24, 32];
   const dacBitsRaw = parseInt(cfg.dacBits, 10);
   const dacBits = validDacBits.includes(dacBitsRaw) ? dacBitsRaw : 0;
+  const radioEnhance = ['light', 'medium', 'strong'].includes(String(cfg.radioEnhance || '').toLowerCase())
+    ? String(cfg.radioEnhance).toLowerCase()
+    : 'off';
   return {
     dsdHeadroomDb,
     declip: !!cfg.declip,
@@ -136,7 +139,8 @@ function buildDspExtraPayload(dspOverride = null) {
     crossfeedEnabled: !!cfg.crossfeedEnabled,
     crossfeedPreset: ['chumoy', 'bauer', 'meier'].includes(cfg.crossfeedPreset) ? cfg.crossfeedPreset : 'chumoy',
     crossfeedLevel: parseCrossfeedLevelNum(cfg.crossfeedLevel),
-    dacBits
+    dacBits,
+    radioEnhance
   };
 }
 
@@ -150,7 +154,8 @@ function hasActiveDspExtra(dspOverride = null) {
     || e.invertR
     || (e.loudnessEnabled && e.loudnessAttenuationDb < -0.5)
     || e.crossfeedEnabled
-    || e.dacBits >= 8;
+    || e.dacBits >= 8
+    || (e.radioEnhance && e.radioEnhance !== 'off');
 }
 
 function dspExtraPayloadJson(dspOverride = null) {
@@ -506,6 +511,7 @@ const state = {
         dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(saved.dacBits, 10)) ? parseInt(saved.dacBits, 10) : 0,
         dsdHeadroomDb: [-6, -3, -0.5].includes(Number(saved.dsdHeadroomDb)) ? Number(saved.dsdHeadroomDb) : -3,
         declip: saved.declip === true,
+        radioEnhance: ['light', 'medium', 'strong'].includes(String(saved.radioEnhance || '').toLowerCase()) ? String(saved.radioEnhance).toLowerCase() : 'off',
         delayLMs: Number.isFinite(Number(saved.delayLMs)) ? Math.max(0, Math.min(20, Number(saved.delayLMs))) : 0,
         delayRMs: Number.isFinite(Number(saved.delayRMs)) ? Math.max(0, Math.min(20, Number(saved.delayRMs))) : 0,
         balanceDb: Number.isFinite(Number(saved.balanceDb)) ? Math.max(-6, Math.min(6, Number(saved.balanceDb))) : 0,
@@ -521,7 +527,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, radioEnhance: 'off', delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -18881,6 +18887,10 @@ function updateSignalPathUI(track = null) {
   });
   const declipBtn = document.getElementById('toggleDspDeclip');
   if (declipBtn) declipBtn.classList.toggle('active', !!state.dsp.declip);
+  const curRadioEnh = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase()) ? String(state.dsp.radioEnhance).toLowerCase() : 'off';
+  document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-radio-enhance') === curRadioEnh);
+  });
 
   // PEQ editor state (modal open / live sync)
   syncPeqModalUI();
@@ -22355,6 +22365,21 @@ function initDspControls() {
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       if (dspActivePhaseHint) dspActivePhaseHint.textContent = btn.textContent;
       renderUserFilterChips();
+      triggerLiveDspUpdate();
+    });
+  }
+
+  // 電台音質強化 (off / light / medium / strong)
+  const dspRadioEnhanceSelector = document.getElementById('dspRadioEnhanceSelector');
+  if (dspRadioEnhanceSelector) {
+    dspRadioEnhanceSelector.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-pill[data-radio-enhance]');
+      if (!btn) return;
+      const mode = btn.getAttribute('data-radio-enhance') || 'off';
+      state.dsp.radioEnhance = ['light', 'medium', 'strong'].includes(mode) ? mode : 'off';
+      dspRadioEnhanceSelector.querySelectorAll('.dsp-pill[data-radio-enhance]').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       triggerLiveDspUpdate();
     });
   }
@@ -29499,6 +29524,7 @@ function cloneDspConfig(dspObj) {
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
     dsdHeadroomDb: [-6, -3, -0.5].includes(Number(src.dsdHeadroomDb)) ? Number(src.dsdHeadroomDb) : -3,
     declip: !!src.declip,
+    radioEnhance: ['light', 'medium', 'strong'].includes(String(src.radioEnhance || '').toLowerCase()) ? String(src.radioEnhance).toLowerCase() : 'off',
     delayLMs: Number.isFinite(Number(src.delayLMs)) ? Number(src.delayLMs) : 0,
     delayRMs: Number.isFinite(Number(src.delayRMs)) ? Number(src.delayRMs) : 0,
     balanceDb: Number.isFinite(Number(src.balanceDb)) ? Number(src.balanceDb) : 0,
@@ -29676,6 +29702,10 @@ function syncDspControlsFromState() {
   });
   const declipBtn = document.getElementById('toggleDspDeclip');
   if (declipBtn) declipBtn.classList.toggle('active', !!state.dsp.declip);
+  const curRadioEnh = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase()) ? String(state.dsp.radioEnhance).toLowerCase() : 'off';
+  document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-radio-enhance') === curRadioEnh);
+  });
 
   if (typeof renderUserFilterChips === 'function') renderUserFilterChips();
   if (typeof updateLocalDsdNotice === 'function') updateLocalDsdNotice();
@@ -30354,6 +30384,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     dsdOrder,
     dsd48k: !!(dsp.dsd48k && dsp.dsdTransport !== 'dop'),
     pcmBits,
+    radioEnhance: ['light', 'medium', 'strong'].includes(String(dsp.radioEnhance || '').toLowerCase()) ? String(dsp.radioEnhance).toLowerCase() : 'off',
   };
 }
 

@@ -297,6 +297,9 @@ impl LiveByteReader for ProgressiveSessionReader {
 
 static PROGRESSIVE_SESSIONS: LazyLock<RwLock<HashMap<String, Arc<ProgressiveSession>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+static PROGRESSIVE_SESSION_ORDER: LazyLock<Mutex<VecDeque<String>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+const MAX_PROGRESSIVE_SESSIONS: usize = 6;
 
 static REGISTER_STREAM_BRIDGE: Once = Once::new();
 
@@ -323,10 +326,34 @@ fn ensure_stream_bridge_registered() {
 
 fn insert_progressive_session(token: &str, session: Arc<ProgressiveSession>) {
     ensure_stream_bridge_registered();
-    PROGRESSIVE_SESSIONS
-        .write()
-        .unwrap()
-        .insert(token.to_string(), session);
+    let evicted: Vec<Arc<ProgressiveSession>> = {
+        let mut sessions = PROGRESSIVE_SESSIONS.write().unwrap();
+        let mut order = PROGRESSIVE_SESSION_ORDER.lock().unwrap_or_else(|e| e.into_inner());
+        let mut removed = Vec::new();
+        if let Some(prev) = sessions.insert(token.to_string(), session) {
+            removed.push(prev);
+        }
+        order.retain(|t| t != token);
+        order.push_back(token.to_string());
+        while sessions.len() > MAX_PROGRESSIVE_SESSIONS {
+            if let Some(oldest) = order.pop_front() {
+                if oldest == token {
+                    order.push_back(oldest);
+                    break;
+                }
+                if let Some(old_sess) = sessions.remove(&oldest) {
+                    removed.push(old_sess);
+                }
+            } else {
+                break;
+            }
+        }
+        removed
+    };
+    for old in evicted {
+        old.is_cancelled.store(true, Ordering::Relaxed);
+        old.notify_all_waiters();
+    }
 }
 
 pub fn get_progressive_session(token: &str) -> Option<Arc<ProgressiveSession>> {
@@ -340,6 +367,9 @@ pub fn cancel_all_progressive_streams() {
         session.notify_all_waiters();
     }
     write.clear();
+    if let Ok(mut order) = PROGRESSIVE_SESSION_ORDER.lock() {
+        order.clear();
+    }
 }
 
 pub fn cancel_progressive_stream(token: &str) {
@@ -347,6 +377,9 @@ pub fn cancel_progressive_stream(token: &str) {
     if let Some(session) = write.remove(token) {
         session.is_cancelled.store(true, Ordering::Relaxed);
         session.notify_all_waiters();
+    }
+    if let Ok(mut order) = PROGRESSIVE_SESSION_ORDER.lock() {
+        order.retain(|t| t != token);
     }
 }
 
@@ -712,23 +745,107 @@ fn pack_dsd_blocks_to_dop_pcm(
     written
 }
 
+static LAST_CACHE_CLEANUP_SECS: AtomicU64 = AtomicU64::new(0);
+
+struct DecodedPcmCacheEntry {
+    file_path: String,
+    file_len: u64,
+    mtime_ms: u128,
+    sample_rate: u32,
+    left: Arc<Vec<f64>>,
+    right: Arc<Vec<f64>>,
+}
+
+static DECODED_PCM_CACHE: LazyLock<Mutex<Option<DecodedPcmCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn read_pcm_samples_cached(path: &str, start_sec: f64, max_duration_sec: f64) -> Result<(u32, Vec<f64>, Vec<f64>)> {
+    let meta = std::fs::metadata(path).ok();
+    let (file_len, mtime_ms) = meta
+        .as_ref()
+        .map(|m| {
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            (m.len(), mt)
+        })
+        .unwrap_or((0, 0));
+
+    if file_len > 0 {
+        if let Ok(guard) = DECODED_PCM_CACHE.lock() {
+            if let Some(ref entry) = *guard {
+                if entry.file_path == path && entry.file_len == file_len && entry.mtime_ms == mtime_ms {
+                    let sr = entry.sample_rate;
+                    let start_frame = ((start_sec.max(0.0)) * sr as f64).round() as usize;
+                    let max_frames = ((max_duration_sec.max(0.0)) * sr as f64).round() as usize;
+                    if start_frame < entry.left.len() {
+                        let end_frame = (start_frame.saturating_add(max_frames)).min(entry.left.len());
+                        return Ok((
+                            sr,
+                            entry.left[start_frame..end_frame].to_vec(),
+                            entry.right[start_frame..end_frame].to_vec(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let (sr, left, right) = read_pcm_samples(path, start_sec, max_duration_sec)?;
+    // Cache full-track decodes (start_sec == 0) up to ~20 min stereo f64 (~180 MB cap)
+    if start_sec <= 0.01 && file_len > 0 && left.len() <= 12_000_000 {
+        if let Ok(mut guard) = DECODED_PCM_CACHE.lock() {
+            *guard = Some(DecodedPcmCacheEntry {
+                file_path: path.to_string(),
+                file_len,
+                mtime_ms,
+                sample_rate: sr,
+                left: Arc::new(left.clone()),
+                right: Arc::new(right.clone()),
+            });
+        }
+    }
+    Ok((sr, left, right))
+}
+
 pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<Arc<ProgressiveSession>> {
     cancel_progressive_stream(token);
 
     let cache_dir = std::env::temp_dir().join("rooplayer_dsp_cache");
     let _ = std::fs::create_dir_all(&cache_dir);
 
-    // Clean up older cache files (> 1 hour)
-    if let Ok(entries) = std::fs::read_dir(&cache_dir) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if let Ok(elapsed) = meta.modified().and_then(|m| m.elapsed().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))) {
-                    if elapsed.as_secs() > 3600 {
-                        let _ = std::fs::remove_file(entry.path());
+    // Clean up older cache files (> 1 hour) asynchronously at most once every 5 minutes
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let prev = LAST_CACHE_CLEANUP_SECS.load(Ordering::Relaxed);
+    if now_secs.saturating_sub(prev) >= 300
+        && LAST_CACHE_CLEANUP_SECS
+            .compare_exchange(prev, now_secs, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        let cleanup_dir = cache_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("roo-cache-cleanup".to_string())
+            .spawn(move || {
+                if let Ok(entries) = std::fs::read_dir(&cleanup_dir) {
+                    for entry in entries.flatten() {
+                        if let Ok(meta) = entry.metadata() {
+                            if let Ok(elapsed) = meta.modified().and_then(|m| {
+                                m.elapsed().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+                            }) {
+                                if elapsed.as_secs() > 3600 {
+                                    let _ = std::fs::remove_file(entry.path());
+                                }
+                            }
+                        }
                     }
                 }
-            }
-        }
+            });
     }
 
     // Fast path: Bit-exact Native DSD64 (.dsf) -> DoP v1.1 (176.4 kHz / 24-bit WAV) without PCM decimation
@@ -765,8 +882,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         }
     }
 
-    // 1. Read input audio PCM samples
-    let (src_rate, mut left, mut right) = read_pcm_samples(&opts.file_path, opts.start_sec, 3600.0)?;
+    // 1. Read input audio PCM samples (reusing cached full-track decode on same-track Seek / live DSP change)
+    let (src_rate, mut left, mut right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, 3600.0)?;
     if left.is_empty() {
         bail!("No audio samples read from file: {}", opts.file_path);
     }
@@ -799,12 +916,14 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     );
     let lead_in_frames = (lead_in_sec * src_rate as f64).round() as usize;
     if lead_in_frames > 0 {
-        let mut padded_l = vec![0.0f64; left.len() + lead_in_frames];
-        let mut padded_r = vec![0.0f64; right.len() + lead_in_frames];
-        padded_l[lead_in_frames..].copy_from_slice(&left);
-        padded_r[lead_in_frames..].copy_from_slice(&right);
-        left = padded_l;
-        right = padded_r;
+        let orig_l = left.len();
+        let orig_r = right.len();
+        left.resize(orig_l + lead_in_frames, 0.0);
+        left.copy_within(0..orig_l, lead_in_frames);
+        left[..lead_in_frames].fill(0.0);
+        right.resize(orig_r + lead_in_frames, 0.0);
+        right.copy_within(0..orig_r, lead_in_frames);
+        right[..lead_in_frames].fill(0.0);
     }
 
     // 3-4. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
@@ -1429,6 +1548,8 @@ pub struct DspExtraConfig {
     pub crossfeed_level: f64,
     #[serde(alias = "dacBits", alias = "dac_bits", default)]
     pub dac_bits: u8,
+    #[serde(alias = "radio_enhance", default)]
+    pub radio_enhance: String,
 }
 
 impl DspExtraConfig {
@@ -1442,6 +1563,7 @@ impl DspExtraConfig {
             || (self.loudness_enabled && self.loudness_attenuation_db < -0.5)
             || self.crossfeed_enabled
             || self.dac_bits >= 8
+            || roo_dsp::RadioEnhancerMode::from_str_lossy(&self.radio_enhance).is_active()
     }
 }
 
@@ -1478,6 +1600,13 @@ fn apply_pre_upsample_dsp(
     right: &mut Vec<f64>,
 ) {
     let extra = parse_dsp_extra(opts);
+
+    // 0. Radio / Lo-Fi Audio Enhancer (FM pilot notch, adaptive de-hiss, harmonic BWE, micro-dynamic expansion)
+    let radio_mode = roo_dsp::RadioEnhancerMode::from_str_lossy(&extra.radio_enhance);
+    if radio_mode.is_active() {
+        let mut enh = roo_dsp::RadioEnhancer::new(src_rate as f64, radio_mode);
+        enh.process_in_place(left, right);
+    }
 
     // 1. Parametric EQ (Cramp-Free matched IIR or 4097-tap zero-phase Linear-Phase FIR)
     // (Hermite De-Clipper runs earlier on raw PCM before ReplayGain/gain attenuation.)
@@ -1707,8 +1836,8 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         }
     }
 
-    // 1. Read input audio PCM samples
-    let (src_rate, mut left, mut right) = read_pcm_samples(&opts.file_path, opts.start_sec, 3600.0)?;
+    // 1. Read input audio PCM samples (reusing cached full-track decode on same-track Seek / live DSP change)
+    let (src_rate, mut left, mut right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, 3600.0)?;
     if left.is_empty() {
         bail!("No audio samples read from file");
     }

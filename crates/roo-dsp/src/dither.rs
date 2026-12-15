@@ -193,30 +193,6 @@ impl Xoshiro256PlusPlus {
     }
 }
 
-/// Fast, lock-free 64-bit SplitMix64 Pseudo-Random Number Generator
-/// Eliminates low-bit linear correlation of XorShift across both PCM and 4-way DSD Gauss slicing.
-#[inline(always)]
-pub fn xorshift64(state: &mut u64) -> u64 {
-    let s = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    *state = s;
-    let mut z = s;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-/// Uniform floating point in [0, 1) with 53 bits of precision
-#[inline(always)]
-pub fn rand_u01(state: &mut u64) -> f64 {
-    (xorshift64(state) >> 11) as f64 * (1.0 / 9007199254740992.0)
-}
-
-/// Uniform floating point in (-1, 1)
-#[inline(always)]
-pub fn rand_sym(state: &mut u64) -> f64 {
-    rand_u01(state) * 2.0 - 1.0
-}
-
 pub const NOISE_SHAPER_TAPS: usize = 15;
 pub const PZ_MAX_ORDER: usize = 8;
 
@@ -383,12 +359,6 @@ fn design_psychoacoustic_shaper_15tap_with_gain(
 /// is strictly minimum-phase and bounded in total unweighted noise power gain `1 + sum(c_k^2)`.
 pub fn design_psychoacoustic_shaper_15tap(sample_rate: f64) -> [f64; NOISE_SHAPER_TAPS] {
     design_psychoacoustic_shaper_15tap_with_gain(sample_rate, 10.5, 14.5)
-}
-
-/// Backward-compatible alias returning the 15-tap LNS15 psychoacoustic noise shaper.
-#[inline]
-pub fn design_psychoacoustic_shaper_9tap(sample_rate: f64) -> [f64; NOISE_SHAPER_TAPS] {
-    design_psychoacoustic_shaper_15tap(sample_rate)
 }
 
 /// Coefficients for the IIR Pole-Zero Resonator Error-Feedback Shaper (`NTF(z) = B(z) / A(z)`):
@@ -616,8 +586,6 @@ pub struct PcmChannelDither {
     err_pos: usize,
     pub pz_coeffs: PoleZeroShaperCoeffs,
     pub pz_safe_coeffs: PoleZeroShaperCoeffs,
-    pub pz_e_hist: [f64; PZ_MAX_ORDER],
-    pub pz_f_hist: [f64; PZ_MAX_ORDER],
     pz_e_ring: [f64; 16],
     pz_f_ring: [f64; 16],
     pz_pos: usize,
@@ -631,7 +599,53 @@ impl PcmChannelDither {
     }
 
     pub fn with_sample_rate(seed1: u64, seed2: u64, sample_rate: f64) -> Self {
+        #[derive(Clone, Copy)]
+        struct CachedDitherCoeffs {
+            shaper_coeffs: [f64; NOISE_SHAPER_TAPS],
+            shibata_fir_coeffs: [f64; NOISE_SHAPER_TAPS],
+            shaper_coeffs_16: [f64; 16],
+            shibata_fir_coeffs_16: [f64; 16],
+            pz_coeffs: PoleZeroShaperCoeffs,
+            pz_safe_coeffs: PoleZeroShaperCoeffs,
+        }
+        static DITHER_COEFFS_CACHE: std::sync::LazyLock<
+            std::sync::RwLock<std::collections::HashMap<u32, CachedDitherCoeffs>>,
+        > = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+
         let sr = if sample_rate > 0.0 { sample_rate } else { 44100.0 };
+        let sr_key = sr.round() as u32;
+        let cached = DITHER_COEFFS_CACHE
+            .read()
+            .ok()
+            .and_then(|r| r.get(&sr_key).copied())
+            .unwrap_or_else(|| {
+                let shaper_coeffs = design_psychoacoustic_shaper_15tap_with_gain(sr, 10.5, 14.5);
+                let shibata_fir_coeffs = if sr > 52_000.0 {
+                    shaper_coeffs
+                } else {
+                    design_psychoacoustic_shaper_15tap_with_gain(sr, 14.0, 14.5)
+                };
+                let mut shaper_coeffs_16 = [0.0f64; 16];
+                let mut shibata_fir_coeffs_16 = [0.0f64; 16];
+                shaper_coeffs_16[..NOISE_SHAPER_TAPS].copy_from_slice(&shaper_coeffs);
+                shibata_fir_coeffs_16[..NOISE_SHAPER_TAPS].copy_from_slice(&shibata_fir_coeffs);
+                let built = CachedDitherCoeffs {
+                    shaper_coeffs,
+                    shibata_fir_coeffs,
+                    shaper_coeffs_16,
+                    shibata_fir_coeffs_16,
+                    pz_coeffs: design_pole_zero_shaper(sr),
+                    pz_safe_coeffs: design_pole_zero_shaper_tweeter_safe(sr),
+                };
+                if let Ok(mut w) = DITHER_COEFFS_CACHE.write() {
+                    if w.len() >= 32 {
+                        w.clear();
+                    }
+                    w.insert(sr_key, built);
+                }
+                built
+            });
+
         let rng = Xoshiro256PlusPlus::from_seed(seed1, seed2);
         let rng2 = rng.jumped();
         let a1_0 = rng2.jumped();
@@ -642,16 +656,6 @@ impl PcmChannelDither {
         let a2_1 = a2_0.jumped();
         let a2_2 = a2_1.jumped();
         let a2_3 = a2_2.jumped();
-        let shaper_coeffs = design_psychoacoustic_shaper_15tap_with_gain(sr, 10.5, 14.5);
-        let shibata_fir_coeffs = if sr > 52_000.0 {
-            shaper_coeffs
-        } else {
-            design_psychoacoustic_shaper_15tap_with_gain(sr, 14.0, 14.5)
-        };
-        let mut shaper_coeffs_16 = [0.0f64; 16];
-        let mut shibata_fir_coeffs_16 = [0.0f64; 16];
-        shaper_coeffs_16[..NOISE_SHAPER_TAPS].copy_from_slice(&shaper_coeffs);
-        shibata_fir_coeffs_16[..NOISE_SHAPER_TAPS].copy_from_slice(&shibata_fir_coeffs);
         Self {
             rng,
             rng2,
@@ -659,16 +663,14 @@ impl PcmChannelDither {
             avx_rng2: [a2_0, a2_1, a2_2, a2_3],
             prev_tpdf: 0.0,
             err_history: [0.0; NOISE_SHAPER_TAPS],
-            shaper_coeffs,
-            shibata_fir_coeffs,
-            shaper_coeffs_16,
-            shibata_fir_coeffs_16,
+            shaper_coeffs: cached.shaper_coeffs,
+            shibata_fir_coeffs: cached.shibata_fir_coeffs,
+            shaper_coeffs_16: cached.shaper_coeffs_16,
+            shibata_fir_coeffs_16: cached.shibata_fir_coeffs_16,
             err_ring: [0.0; 32],
             err_pos: 0,
-            pz_coeffs: design_pole_zero_shaper(sr),
-            pz_safe_coeffs: design_pole_zero_shaper_tweeter_safe(sr),
-            pz_e_hist: [0.0; PZ_MAX_ORDER],
-            pz_f_hist: [0.0; PZ_MAX_ORDER],
+            pz_coeffs: cached.pz_coeffs,
+            pz_safe_coeffs: cached.pz_safe_coeffs,
             pz_e_ring: [0.0; 16],
             pz_f_ring: [0.0; 16],
             pz_pos: 0,
@@ -682,8 +684,6 @@ impl PcmChannelDither {
         self.err_history = [0.0; NOISE_SHAPER_TAPS];
         self.err_ring = [0.0; 32];
         self.err_pos = 0;
-        self.pz_e_hist = [0.0; PZ_MAX_ORDER];
-        self.pz_f_hist = [0.0; PZ_MAX_ORDER];
         self.pz_e_ring = [0.0; 16];
         self.pz_f_ring = [0.0; 16];
         self.pz_pos = 0;
@@ -1542,8 +1542,6 @@ impl StereoPcmDitherer {
 /// Single-channel DSD Modulator Ditherer State (allows lock-free parallel L/R modulation)
 #[derive(Debug, Clone)]
 pub struct DsdChannelDither {
-    pub prng1: u64,
-    pub prng2: u64,
     pub rng: Xoshiro256PlusPlus,
     pub rng2: Xoshiro256PlusPlus,
     pub prev_tpdf: f64,
@@ -1556,8 +1554,6 @@ impl DsdChannelDither {
         let rng = Xoshiro256PlusPlus::from_seed(seed1, seed2);
         let rng2 = rng.jumped();
         Self {
-            prng1: seed1,
-            prng2: seed2,
             rng,
             rng2,
             prev_tpdf: 0.0,
@@ -1782,6 +1778,7 @@ pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
 #[derive(Debug, Clone)]
 pub struct StereoTruePeakLimiter {
     ceiling: f64,
+    sample_rate: f64,
     current_gain: f64,
     release_coeff: f64,
 }
@@ -1791,6 +1788,7 @@ impl StereoTruePeakLimiter {
         let fs = sample_rate.max(8000.0);
         Self {
             ceiling: ceiling.clamp(0.1, 1.0),
+            sample_rate: fs,
             current_gain: 1.0,
             release_coeff: (-1.0 / (0.080 * fs)).exp(),
         }
@@ -1809,7 +1807,20 @@ impl StereoTruePeakLimiter {
         if n == 0 {
             return;
         }
-        let tp = estimate_stereo_true_peak_8x(&left[..n], &right[..n]);
+        // At >= 352.8 kHz the signal is already >= 8x oversampled relative to 44.1/48 kHz;
+        // direct sample peak is accurate without redundant 3+ MHz 8x FIR interpolation.
+        let tp = if self.sample_rate >= 352_800.0 {
+            let mut p = 0.0f64;
+            for i in 0..n {
+                let al = left[i].abs();
+                let ar = right[i].abs();
+                if al > p { p = al; }
+                if ar > p { p = ar; }
+            }
+            p
+        } else {
+            estimate_stereo_true_peak_8x(&left[..n], &right[..n])
+        };
         let target_gain = if tp > self.ceiling && tp.is_finite() {
             (self.ceiling / tp).clamp(0.05, 1.0)
         } else {

@@ -104,6 +104,8 @@ pub struct AudioCaptureDspConfig {
     pub pcm_bits: u16,
     #[serde(default)]
     pub exclusive: bool,
+    #[serde(default)]
+    pub radio_enhance: String,
 }
 
 impl Default for AudioCaptureDspConfig {
@@ -118,6 +120,7 @@ impl Default for AudioCaptureDspConfig {
             dsd_48k: false,
             pcm_bits: 0,
             exclusive: false,
+            radio_enhance: String::new(),
         }
     }
 }
@@ -228,6 +231,7 @@ impl From<&AudioCaptureDspConfig> for RealtimeDspConfig {
             dsd_order: cfg.dsd_order,
             dsd_48k: cfg.dsd_48k,
             pcm_bits: cfg.pcm_bits,
+            radio_enhance: cfg.radio_enhance.clone(),
         }
     }
 }
@@ -992,41 +996,80 @@ unsafe fn decode_wasapi_packet_to_stereo_f64(
         WasapiSampleFormat::Pcm16 => 2,
     };
 
-    let read_sample = |offset: usize| -> f64 {
-        match sample_fmt {
-            WasapiSampleFormat::Float32 => {
-                f32::from_le_bytes([raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]]) as f64
-            }
-            WasapiSampleFormat::Pcm16 => {
-                i16::from_le_bytes([raw[offset], raw[offset + 1]]) as f64 / 32768.0
-            }
-            WasapiSampleFormat::Pcm24Packed => {
-                let s = ((raw[offset] as i32)
-                    | ((raw[offset + 1] as i32) << 8)
-                    | ((raw[offset + 2] as i8 as i32) << 16)) as f64;
-                s / 8_388_608.0
-            }
-            WasapiSampleFormat::Pcm24In32 => {
-                let v = i32::from_le_bytes([raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]]) >> 8;
-                v as f64 / 8_388_608.0
-            }
-            WasapiSampleFormat::Pcm32 => {
-                i32::from_le_bytes([raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]]) as f64
-                    / 2_147_483_648.0
+    let has_stereo = ch >= 2 && (2 * bps) <= block_align;
+    match sample_fmt {
+        WasapiSampleFormat::Float32 => {
+            if has_stereo {
+                for f in 0..nf {
+                    let b = f * block_align;
+                    out_l.push(f32::from_le_bytes([raw[b], raw[b + 1], raw[b + 2], raw[b + 3]]) as f64);
+                    out_r.push(f32::from_le_bytes([raw[b + 4], raw[b + 5], raw[b + 6], raw[b + 7]]) as f64);
+                }
+            } else {
+                for f in 0..nf {
+                    let b = f * block_align;
+                    let s = f32::from_le_bytes([raw[b], raw[b + 1], raw[b + 2], raw[b + 3]]) as f64;
+                    out_l.push(s);
+                    out_r.push(s);
+                }
             }
         }
-    };
-
-    for f in 0..nf {
-        let base = f * block_align;
-        let sl = read_sample(base);
-        let sr = if ch >= 2 && (base + 2 * bps) <= raw.len() {
-            read_sample(base + bps)
-        } else {
-            sl
-        };
-        out_l.push(sl);
-        out_r.push(sr);
+        WasapiSampleFormat::Pcm16 => {
+            const INV_16: f64 = 1.0 / 32768.0;
+            for f in 0..nf {
+                let b = f * block_align;
+                let sl = i16::from_le_bytes([raw[b], raw[b + 1]]) as f64 * INV_16;
+                let sr = if has_stereo {
+                    i16::from_le_bytes([raw[b + 2], raw[b + 3]]) as f64 * INV_16
+                } else {
+                    sl
+                };
+                out_l.push(sl);
+                out_r.push(sr);
+            }
+        }
+        WasapiSampleFormat::Pcm24Packed => {
+            const INV_24: f64 = 1.0 / 8_388_608.0;
+            for f in 0..nf {
+                let b = f * block_align;
+                let sl = ((raw[b] as i32) | ((raw[b + 1] as i32) << 8) | ((raw[b + 2] as i8 as i32) << 16)) as f64 * INV_24;
+                let sr = if has_stereo {
+                    ((raw[b + 3] as i32) | ((raw[b + 4] as i32) << 8) | ((raw[b + 5] as i8 as i32) << 16)) as f64 * INV_24
+                } else {
+                    sl
+                };
+                out_l.push(sl);
+                out_r.push(sr);
+            }
+        }
+        WasapiSampleFormat::Pcm24In32 => {
+            const INV_24: f64 = 1.0 / 8_388_608.0;
+            for f in 0..nf {
+                let b = f * block_align;
+                let sl = (i32::from_le_bytes([raw[b], raw[b + 1], raw[b + 2], raw[b + 3]]) >> 8) as f64 * INV_24;
+                let sr = if has_stereo {
+                    (i32::from_le_bytes([raw[b + 4], raw[b + 5], raw[b + 6], raw[b + 7]]) >> 8) as f64 * INV_24
+                } else {
+                    sl
+                };
+                out_l.push(sl);
+                out_r.push(sr);
+            }
+        }
+        WasapiSampleFormat::Pcm32 => {
+            const INV_32: f64 = 1.0 / 2_147_483_648.0;
+            for f in 0..nf {
+                let b = f * block_align;
+                let sl = i32::from_le_bytes([raw[b], raw[b + 1], raw[b + 2], raw[b + 3]]) as f64 * INV_32;
+                let sr = if has_stereo {
+                    i32::from_le_bytes([raw[b + 4], raw[b + 5], raw[b + 6], raw[b + 7]]) as f64 * INV_32
+                } else {
+                    sl
+                };
+                out_l.push(sl);
+                out_r.push(sr);
+            }
+        }
     }
 }
 
@@ -1337,7 +1380,8 @@ fn run_wasapi_capture_loop(
             pcm_bits_arc.store(d.pcm_bits(), Ordering::Release);
             d
         };
-        let mut airplay_resampler = AirPlay44kResampler::new(in_rate);
+        // Lazy-init AirPlay 44.1 kHz resampler only when an AirPlay subscriber is actually connected
+        let mut airplay_resampler: Option<AirPlay44kResampler> = None;
 
         let mut in_l = Vec::with_capacity(4096);
         let mut in_r = Vec::with_capacity(4096);
@@ -1367,6 +1411,7 @@ fn run_wasapi_capture_loop(
 
             in_l.clear();
             in_r.clear();
+            let has_subscribers = pcm_tx.receiver_count() > 0 || airplay_tx.receiver_count() > 0;
             loop {
                 let pkt_len = capture_client.GetNextPacketSize().unwrap_or(0);
                 if pkt_len == 0 {
@@ -1382,17 +1427,19 @@ fn run_wasapi_capture_loop(
                     break;
                 }
 
-                let is_silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0;
-                decode_wasapi_packet_to_stereo_f64(
-                    data_ptr,
-                    num_frames,
-                    channels,
-                    block_align,
-                    sample_fmt,
-                    is_silent,
-                    &mut in_l,
-                    &mut in_r,
-                );
+                if has_subscribers {
+                    let is_silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0;
+                    decode_wasapi_packet_to_stereo_f64(
+                        data_ptr,
+                        num_frames,
+                        channels,
+                        block_align,
+                        sample_fmt,
+                        is_silent,
+                        &mut in_l,
+                        &mut in_r,
+                    );
+                }
                 let _ = capture_client.ReleaseBuffer(num_frames);
             }
 
@@ -1406,13 +1453,13 @@ fn run_wasapi_capture_loop(
                     }
                 }
                 if airplay_tx.receiver_count() > 0 {
-                    let i16_samples =
-                        airplay_resampler.process(&in_l, &in_r, dsp.headroom_gain());
+                    let rs = airplay_resampler.get_or_insert_with(|| AirPlay44kResampler::new(in_rate));
+                    let i16_samples = rs.process(&in_l, &in_r, dsp.headroom_gain());
                     if !i16_samples.is_empty() {
                         let _ = airplay_tx.send(i16_samples);
                     }
                 }
-            } else {
+            } else if has_subscribers {
                 if !idle_mode && last_audio_at.elapsed() >= idle_threshold {
                     idle_mode = true;
                     last_keepalive_at = Instant::now();
@@ -1420,17 +1467,20 @@ fn run_wasapi_capture_loop(
                 if idle_mode && last_keepalive_at.elapsed() >= Duration::from_millis(20) {
                     last_keepalive_at = Instant::now();
                     if pcm_tx.receiver_count() > 0 {
-                        let out_bytes = dsp.process_to_output(&silence_l, &silence_r, 1.0);
-                        if !out_bytes.is_empty() {
-                            let _ = pcm_tx.send(out_bytes);
+                        if dsp.dsd_rate() > 0 {
+                            let out_bytes = dsp.process_to_output(&silence_l, &silence_r, 1.0);
+                            if !out_bytes.is_empty() {
+                                let _ = pcm_tx.send(out_bytes);
+                            }
+                        } else {
+                            let out_frames = (dsp.output_rate() as usize / 50).max(64);
+                            let bpf = if dsp.pcm_bits() == 32 { 8 } else { 6 };
+                            let _ = pcm_tx.send(vec![0u8; out_frames * bpf]);
                         }
                     }
                     if airplay_tx.receiver_count() > 0 {
-                        let i16_samples =
-                            airplay_resampler.process(&silence_l, &silence_r, dsp.headroom_gain());
-                        if !i16_samples.is_empty() {
-                            let _ = airplay_tx.send(i16_samples);
-                        }
+                        // 20ms of stereo 44.1 kHz silence (882 frames * 2 channels = 1764 i16 zeros)
+                        let _ = airplay_tx.send(vec![0i16; 1764]);
                     }
                 }
             }
@@ -1466,6 +1516,7 @@ mod tests {
             dsd_48k: false,
             pcm_bits: 0,
             exclusive: false,
+            ..Default::default()
         };
         let mut dsp = RealtimeCaptureDsp::new(48_000, &cfg);
         assert_eq!(dsp.input_rate(), 48_000);
@@ -1491,6 +1542,7 @@ mod tests {
             dsd_48k: false,
             pcm_bits: 0,
             exclusive: false,
+            ..Default::default()
         };
         let mut dsp = RealtimeCaptureDsp::new(44_100, &cfg);
         assert_eq!(dsp.output_rate(), 176_400);
@@ -1512,6 +1564,7 @@ mod tests {
             dsd_48k: false,
             pcm_bits: 0,
             exclusive: false,
+            ..Default::default()
         };
         let mut dsp = RealtimeCaptureDsp::new(48_000, &cfg);
         assert_eq!(dsp.output_rate(), 352_800);

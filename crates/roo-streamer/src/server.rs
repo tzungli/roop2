@@ -98,49 +98,6 @@ pub fn register_cover_for_token(token: &str, cover_path: Option<String>, file_pa
     write.insert(token.to_string(), (cover_path, file_path));
 }
 
-pub fn prewarm_stream(opts: &DspStreamOptions) -> Result<Arc<GeneratedStream>> {
-    let cache_key = opts.cache_key();
-
-    {
-        let read = STREAM_CACHE.read().unwrap();
-        if let Some(s) = read.get(&cache_key) {
-            return Ok(s.clone());
-        }
-    }
-
-    let gen = generate_audio_stream(opts)?;
-    let arc_s = Arc::new(gen);
-    let mut write = STREAM_CACHE.write().unwrap();
-    if write.len() > 6 {
-        write.clear();
-    }
-    write.insert(cache_key, arc_s.clone());
-    Ok(arc_s)
-}
-
-pub fn prewarm_stream_with_token(opts: &DspStreamOptions, token: &str) -> Result<Arc<GeneratedStream>> {
-    let cache_key = opts.cache_key();
-
-    {
-        let read = STREAM_CACHE.read().unwrap();
-        if let Some(s) = read.get(&cache_key) {
-            let mut write = STREAM_CACHE.write().unwrap();
-            write.insert(token.to_string(), s.clone());
-            return Ok(s.clone());
-        }
-    }
-
-    let gen = generate_audio_stream(opts)?;
-    let arc_s = Arc::new(gen);
-    let mut write = STREAM_CACHE.write().unwrap();
-    if write.len() > 6 {
-        write.clear();
-    }
-    write.insert(cache_key, arc_s.clone());
-    write.insert(token.to_string(), arc_s.clone());
-    Ok(arc_s)
-}
-
 pub struct StreamServerState;
 
 pub struct StreamServer {
@@ -555,7 +512,8 @@ pub(crate) async fn serve_progressive_stream(
     struct ReaderState {
         session: Arc<ProgressiveSession>,
         file_path: std::path::PathBuf,
-        file: Option<Arc<std::sync::Mutex<std::fs::File>>>,
+        file: Option<tokio::fs::File>,
+        file_pos: u64,
         current_pos: u64,
         end_pos: u64,
         total_len: u64,
@@ -571,6 +529,7 @@ pub(crate) async fn serve_progressive_stream(
         session: Arc::clone(session),
         file_path: session.temp_file_path.clone(),
         file: None,
+        file_pos: u64::MAX,
         current_pos: start,
         end_pos: end,
         total_len,
@@ -592,11 +551,12 @@ pub(crate) async fn serve_progressive_stream(
 
         // After initial renderer pre-fill burst (16 MiB for Native DSD / 4 MiB for PCM/DoP),
         // smooth traffic to 64 KiB paced chunks so DLNA FIFOs fill immediately without LAN spikes.
-        let prefill_burst_bytes: u64 = if state.session.mime_type == "audio/x-dsf" {
-            16 * 1024 * 1024
-        } else {
-            4 * 1024 * 1024
-        };
+        let prefill_burst_bytes: u64 =
+            if state.session.mime_type == "audio/x-dsf" || state.session.mime_type == "audio/x-dff" {
+                16 * 1024 * 1024
+            } else {
+                4 * 1024 * 1024
+            };
         const PACED_MAX_BPS: u64 = 20 * 1024 * 1024;
         if !is_tail_probe && state.bytes_sent > prefill_burst_bytes {
             let sent_after_prefill = state.bytes_sent - prefill_burst_bytes;
@@ -659,41 +619,41 @@ pub(crate) async fn serve_progressive_stream(
             }
         }
 
-        let p = state.file_path.clone();
-        let existing_file = state.file.clone();
-
-        let read_res = tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<u8>, Arc<std::sync::Mutex<std::fs::File>>)> {
-            use std::io::{Read, Seek, SeekFrom};
-            let file_arc = match existing_file {
-                Some(f) => f,
-                None => Arc::new(std::sync::Mutex::new(std::fs::File::open(&p)?)),
-            };
-            let mut buf = vec![0u8; to_read];
-            {
-                let mut f = file_arc.lock().unwrap();
-                f.seek(SeekFrom::Start(curr_pos))?;
-                f.read_exact(&mut buf)?;
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        if state.file.is_none() {
+            match tokio::fs::File::open(&state.file_path).await {
+                Ok(f) => {
+                    state.file = Some(f);
+                    state.file_pos = 0;
+                }
+                Err(e) => {
+                    tracing::warn!("Progressive stream open error at pos {}: {}", curr_pos, e);
+                    return None;
+                }
             }
-            Ok((buf, file_arc))
-        }).await;
-
-        match read_res {
-            Ok(Ok((bytes, file_arc))) => {
-                state.file = Some(file_arc);
-                let bytes_len = bytes.len() as u64;
+        }
+        let f = state.file.as_mut().unwrap();
+        if state.file_pos != curr_pos {
+            if let Err(e) = f.seek(std::io::SeekFrom::Start(curr_pos)).await {
+                tracing::warn!("Progressive stream seek error at pos {}: {}", curr_pos, e);
+                return None;
+            }
+            state.file_pos = curr_pos;
+        }
+        let mut buf = vec![0u8; to_read];
+        match f.read_exact(&mut buf).await {
+            Ok(_) => {
+                let bytes_len = buf.len() as u64;
+                state.file_pos += bytes_len;
                 state.current_pos += bytes_len;
                 state.bytes_sent += bytes_len;
                 if !is_tail_probe {
                     state.session.record_external_read(state.current_pos);
                 }
-                Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(bytes)), state))
-            }
-            Ok(Err(e)) => {
-                tracing::warn!("Progressive stream read error at pos {}: {}", curr_pos, e);
-                None
+                Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(buf)), state))
             }
             Err(e) => {
-                tracing::warn!("Progressive stream spawn_blocking error at pos {}: {}", curr_pos, e);
+                tracing::warn!("Progressive stream read error at pos {}: {}", curr_pos, e);
                 None
             }
         }

@@ -152,6 +152,9 @@ pub struct AirPlayReceiverDspConfig {
     /// Output PCM bit depth (`24` default, or `32` for 32-bit local exclusive/ASIO).
     #[serde(default)]
     pub pcm_bits: u16,
+    /// Radio / Lo-Fi audio enhancer mode (`"off"`, `"light"`, `"medium"`, `"strong"`).
+    #[serde(default)]
+    pub radio_enhance: String,
 }
 
 impl Default for AirPlayReceiverDspConfig {
@@ -165,6 +168,7 @@ impl Default for AirPlayReceiverDspConfig {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            radio_enhance: String::new(),
         }
     }
 }
@@ -290,6 +294,7 @@ impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
             dsd_order: cfg.dsd_order,
             dsd_48k: cfg.dsd_48k,
             pcm_bits: cfg.pcm_bits,
+            radio_enhance: cfg.radio_enhance.clone(),
         }
     }
 }
@@ -1887,6 +1892,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         assert_eq!(cfg.effective_output_rate(), 176400);
         let mut dsp = RealtimeAirPlayDsp::new(&cfg);
@@ -1910,6 +1916,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         assert_eq!(cfg.effective_dsd_rate(), 11_289_600);
         assert_eq!(cfg.effective_output_rate(), 352_800);

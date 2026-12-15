@@ -6,76 +6,55 @@
 pub const RAOP_FRAMES_PER_PACKET: usize = 352;
 pub const RAOP_SAMPLE_RATE: u32 = 44100;
 
-struct BitWriter {
-    buf: Vec<u8>,
-    cur: u8,
-    bits_used: u8,
-}
+/// Encode up to 352 stereo `i16` PCM frames into a valid lossless ALAC verbatim packet,
+/// writing directly into `out` using byte-shifted packing (zero bit-by-bit loop).
+pub fn encode_alac_verbatim_stereo_into(left: &[i16], right: &[i16], out: &mut Vec<u8>) {
+    let n = left.len().min(right.len()).min(RAOP_FRAMES_PER_PACKET);
+    let has_size = n != RAOP_FRAMES_PER_PACKET;
+    out.clear();
+    out.reserve(n * 4 + 8);
 
-impl BitWriter {
-    fn with_capacity(cap: usize) -> Self {
-        Self {
-            buf: Vec::with_capacity(cap),
-            cur: 0,
-            bits_used: 0,
-        }
+    // ALAC Channel Pair Element (CPE) 23-bit header:
+    //   bits  0..3 : 001 (ID_CPE)
+    //   bits  3..7 : 0000 (instance tag)
+    //   bits  7..19: 0..0 (unused)
+    //   bit  19    : hasSize
+    //   bits 20..22: 00 (unusedBytes)
+    //   bit  22    : 1 (isNotCompressed = verbatim 16-bit big-endian PCM)
+    out.push(0x20);
+    out.push(0x00);
+
+    let mut carry: u8 = if has_size {
+        let sz = (n as u32).to_be_bytes();
+        out.push(0x12 | (sz[0] >> 7));
+        out.push((sz[0] << 1) | (sz[1] >> 7));
+        out.push((sz[1] << 1) | (sz[2] >> 7));
+        out.push((sz[2] << 1) | (sz[3] >> 7));
+        sz[3] << 1
+    } else {
+        0x02
+    };
+
+    for i in 0..n {
+        let l = (left[i] as u16).to_be_bytes();
+        let r = (right[i] as u16).to_be_bytes();
+        out.push(carry | (l[0] >> 7));
+        out.push((l[0] << 1) | (l[1] >> 7));
+        out.push((l[1] << 1) | (r[0] >> 7));
+        out.push((r[0] << 1) | (r[1] >> 7));
+        carry = r[1] << 1;
     }
 
-    #[inline]
-    fn write_bits(&mut self, value: u32, num_bits: u8) {
-        for shift in (0..num_bits).rev() {
-            let bit = ((value >> shift) & 1) as u8;
-            self.cur = (self.cur << 1) | bit;
-            self.bits_used += 1;
-            if self.bits_used == 8 {
-                self.buf.push(self.cur);
-                self.cur = 0;
-                self.bits_used = 0;
-            }
-        }
-    }
-
-    fn finish(mut self) -> Vec<u8> {
-        if self.bits_used > 0 {
-            self.cur <<= 8 - self.bits_used;
-            self.buf.push(self.cur);
-        }
-        self.buf
-    }
+    // 3 bits: ID_END = 7 (0b111), remaining 6 bits zero-padded
+    out.push(carry | 0x01);
+    out.push(0xC0);
 }
 
 /// Encode up to 352 stereo `i16` PCM frames into a valid lossless ALAC verbatim packet.
 pub fn encode_alac_verbatim_stereo(left: &[i16], right: &[i16]) -> Vec<u8> {
-    let n = left.len().min(right.len()).min(RAOP_FRAMES_PER_PACKET);
-    let has_size = n != RAOP_FRAMES_PER_PACKET;
-    let mut bw = BitWriter::with_capacity(n * 4 + 12);
-
-    // ALAC Channel Pair Element (CPE) header:
-    // - 3 bits: element tag = 1 (ID_CPE, stereo)
-    // - 4 bits: element instance tag = 0
-    // - 12 bits: unused = 0
-    // - 1 bit: hasSize (1 if frame count != default 352)
-    // - 2 bits: unusedBytes = 0
-    // - 1 bit: isNotCompressed = 1 (verbatim 16-bit big-endian PCM)
-    bw.write_bits(1, 3);
-    bw.write_bits(0, 4);
-    bw.write_bits(0, 12);
-    bw.write_bits(if has_size { 1 } else { 0 }, 1);
-    bw.write_bits(0, 2);
-    bw.write_bits(1, 1);
-
-    if has_size {
-        bw.write_bits(n as u32, 32);
-    }
-
-    for i in 0..n {
-        bw.write_bits(left[i] as u16 as u32, 16);
-        bw.write_bits(right[i] as u16 as u32, 16);
-    }
-
-    // 3 bits: ID_END = 7
-    bw.write_bits(7, 3);
-    bw.finish()
+    let mut out = Vec::with_capacity(RAOP_FRAMES_PER_PACKET * 4 + 8);
+    encode_alac_verbatim_stereo_into(left, right, &mut out);
+    out
 }
 
 #[cfg(test)]

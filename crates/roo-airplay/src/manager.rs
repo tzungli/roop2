@@ -411,7 +411,14 @@ pub(crate) fn process_airplay_pcm_pipeline(
         let ratio = RAOP_SAMPLE_RATE as f64 / src_rate as f64;
         let in_len = left.len().min(right.len());
         let out_len = ((in_len as f64) * ratio).round() as usize;
-        let gf = build_hq_poly_sinc_gauss_long_filter(RAOP_SAMPLE_RATE as f64, src_rate as f64);
+        let gf = roo_dsp::REGISTRY
+            .build_filter_arc(RAOP_SAMPLE_RATE as f64, src_rate as f64, "gauss-long")
+            .unwrap_or_else(|| {
+                std::sync::Arc::new(build_hq_poly_sinc_gauss_long_filter(
+                    RAOP_SAMPLE_RATE as f64,
+                    src_rate as f64,
+                ))
+            });
         let (rl, rr) = fir_upsample_range_stereo(&left, &right, &gf, ratio, 0, out_len);
         left = rl;
         right = rr;
@@ -432,15 +439,11 @@ pub(crate) fn process_airplay_pcm_pipeline(
         }
     }
 
-    // 6. 9th-order Shibata psychoacoustic noise-shaping 16-bit quantization
+    // 6. 9th-order Shibata psychoacoustic noise-shaping 16-bit quantization (AVX2+FMA batch)
     let mut dither = StereoPcmDitherer::with_sample_rate(RAOP_SAMPLE_RATE as f64);
-    let mut left_i16 = Vec::with_capacity(n);
-    let mut right_i16 = Vec::with_capacity(n);
-    for i in 0..n {
-        let (sl, sr) = dither.quantize_16bit(left[i], right[i], DitherType::Shibata);
-        left_i16.push(sl);
-        right_i16.push(sr);
-    }
+    let mut left_i16 = vec![0i16; n];
+    let mut right_i16 = vec![0i16; n];
+    dither.quantize_16bit_slice(&left[..n], &right[..n], &mut left_i16, &mut right_i16, DitherType::Shibata);
 
     (left_i16, right_i16)
 }

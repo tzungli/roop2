@@ -811,8 +811,18 @@ pub async fn dlna_play_track(
             let dsd_m = opts.get("dsdMode").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let dsd_o = opts.get("dsdOrder").and_then(|v| v.as_u64()).unwrap_or(5) as u8;
             let phase = opts.get("filterPhase").and_then(|v| v.as_str()).unwrap_or("linear").to_string();
-            let peq = opts.get("peq").map(|v| v.to_string()).unwrap_or_default();
-            let conv = opts.get("conv").map(|v| v.to_string()).unwrap_or_default();
+            let peq = opts
+                .get("peq")
+                .filter(|v| !v.is_null())
+                .map(|v| if let Some(s) = v.as_str() { s.trim().to_string() } else { v.to_string() })
+                .filter(|s| !s.is_empty() && s != "null" && s.contains("\"enabled\":true"))
+                .unwrap_or_default();
+            let conv = opts
+                .get("conv")
+                .filter(|v| !v.is_null())
+                .map(|v| if let Some(s) = v.as_str() { s.trim().to_string() } else { v.to_string() })
+                .filter(|s| !s.is_empty() && s != "null" && s.contains("\"enabled\":true"))
+                .unwrap_or_default();
             let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("30k").to_string();
             let dith = opts.get("dither").and_then(|v| v.as_str()).map(|s| s.to_string());
             let dop_flag = opts.get("dop").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1149,8 +1159,18 @@ pub async fn dlna_queue_next_track(
             let dsd_m = opts.get("dsdMode").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let dsd_o = opts.get("dsdOrder").and_then(|v| v.as_u64()).unwrap_or(5) as u8;
             let phase = opts.get("filterPhase").and_then(|v| v.as_str()).unwrap_or("linear").to_string();
-            let peq = opts.get("peq").map(|v| v.to_string()).unwrap_or_default();
-            let conv = opts.get("conv").map(|v| v.to_string()).unwrap_or_default();
+            let peq = opts
+                .get("peq")
+                .filter(|v| !v.is_null())
+                .map(|v| if let Some(s) = v.as_str() { s.trim().to_string() } else { v.to_string() })
+                .filter(|s| !s.is_empty() && s != "null" && s.contains("\"enabled\":true"))
+                .unwrap_or_default();
+            let conv = opts
+                .get("conv")
+                .filter(|v| !v.is_null())
+                .map(|v| if let Some(s) = v.as_str() { s.trim().to_string() } else { v.to_string() })
+                .filter(|s| !s.is_empty() && s != "null" && s.contains("\"enabled\":true"))
+                .unwrap_or_default();
             let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("30k").to_string();
             let dith = opts.get("dither").and_then(|v| v.as_str()).map(|s| s.to_string());
             let dop_flag = opts.get("dop").and_then(|v| v.as_bool()).unwrap_or(false);

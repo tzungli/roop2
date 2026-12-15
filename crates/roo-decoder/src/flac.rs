@@ -1,19 +1,45 @@
 use std::fs::File;
+use std::io::Cursor;
 use std::path::Path;
 use anyhow::{bail, Context, Result};
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{SampleBuffer, SignalSpec};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+use symphonia::core::units::Time;
 
 pub fn read_flac_pcm(path: &str, start_sec: f64, max_duration_sec: f64) -> Result<(u32, Vec<f64>, Vec<f64>)> {
     let file = File::open(path).with_context(|| format!("Failed to open file: {}", path))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    read_flac_pcm_from_file(file, path, start_sec, max_duration_sec)
+}
 
+pub fn read_flac_pcm_from_file(file: File, path: &str, start_sec: f64, max_duration_sec: f64) -> Result<(u32, Vec<f64>, Vec<f64>)> {
+    let mss = MediaSourceStream::new(
+        Box::new(file),
+        MediaSourceStreamOptions { buffer_len: 262_144 },
+    );
+    let ext = Path::new(path).extension().and_then(|s| s.to_str());
+    read_flac_pcm_from_mss(mss, ext, start_sec, max_duration_sec)
+}
+
+pub fn read_flac_pcm_from_bytes(bytes: Vec<u8>, ext: Option<&str>, start_sec: f64, max_duration_sec: f64) -> Result<(u32, Vec<f64>, Vec<f64>)> {
+    let mss = MediaSourceStream::new(
+        Box::new(Cursor::new(bytes)),
+        MediaSourceStreamOptions { buffer_len: 262_144 },
+    );
+    read_flac_pcm_from_mss(mss, ext, start_sec, max_duration_sec)
+}
+
+fn read_flac_pcm_from_mss(
+    mss: MediaSourceStream,
+    ext: Option<&str>,
+    start_sec: f64,
+    max_duration_sec: f64,
+) -> Result<(u32, Vec<f64>, Vec<f64>)> {
     let mut hint = Hint::new();
-    if let Some(ext) = Path::new(path).extension().and_then(|s| s.to_str()) {
+    if let Some(ext) = ext {
         hint.with_extension(ext);
     }
 
@@ -31,17 +57,42 @@ pub fn read_flac_pcm(path: &str, start_sec: f64, max_duration_sec: f64) -> Resul
     let sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
     let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(2);
     let track_id = track.id;
+    let time_base = track.codec_params.time_base;
+    let n_frames_hint = track.codec_params.n_frames;
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .context("Failed to create codec decoder")?;
 
-    let start_frame = (start_sec * sample_rate as f64).round() as u64;
-    let max_frames = (max_duration_sec * sample_rate as f64).round() as u64;
+    let start_frame = (start_sec.max(0.0) * sample_rate as f64).round() as u64;
+    let max_frames = (max_duration_sec.max(0.0) * sample_rate as f64).round() as u64;
 
-    let mut left = Vec::new();
-    let mut right = Vec::new();
     let mut current_frame = 0u64;
+    if start_sec > 0.0 {
+        if let Ok(seeked) = format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time: Time::from(start_sec),
+                track_id: Some(track_id),
+            },
+        ) {
+            decoder.reset();
+            current_frame = if let Some(tb) = time_base {
+                let t = tb.calc_time(seeked.actual_ts);
+                ((t.seconds as f64 + t.frac) * sample_rate as f64).round() as u64
+            } else {
+                seeked.actual_ts
+            };
+        }
+    }
+
+    let cap_frames = n_frames_hint
+        .map(|nf| nf.saturating_sub(start_frame).min(max_frames))
+        .unwrap_or(0)
+        .min(sample_rate as u64 * 600) as usize;
+    let mut left = Vec::with_capacity(cap_frames);
+    let mut right = Vec::with_capacity(cap_frames);
+    let mut sample_buf: Option<(SampleBuffer<f64>, SignalSpec)> = None;
 
     while let Ok(packet) = format.next_packet() {
         if packet.track_id() != track_id {
@@ -58,9 +109,17 @@ pub fn read_flac_pcm(path: &str, start_sec: f64, max_duration_sec: f64) -> Resul
                     continue;
                 }
 
-                let mut sample_buf = SampleBuffer::<f64>::new(decoded.capacity() as u64, *decoded.spec());
-                sample_buf.copy_interleaved_ref(decoded);
-                let samples = sample_buf.samples();
+                let dec_spec = *decoded.spec();
+                let need_new = match &sample_buf {
+                    Some((sb, sp)) => sb.capacity() < decoded.capacity() || *sp != dec_spec,
+                    None => true,
+                };
+                if need_new {
+                    sample_buf = Some((SampleBuffer::<f64>::new(decoded.capacity() as u64, dec_spec), dec_spec));
+                }
+                let (sb, _) = sample_buf.as_mut().unwrap();
+                sb.copy_interleaved_ref(decoded);
+                let samples = sb.samples();
 
                 let frame_start = if current_frame < start_frame {
                     (start_frame - current_frame) as usize

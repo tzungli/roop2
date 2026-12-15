@@ -1354,18 +1354,7 @@ pub fn windowed_sinc_fir_ext(
     filter
 }
 
-fn compute_halfband_coeffs(taps: usize) -> (usize, [f64; 32]) {
-    let clamped_taps = taps.clamp(15, 127);
-    static HALFBAND_CACHE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<usize, (usize, [f64; 32])>>,
-    > = std::sync::OnceLock::new();
-    let cache = HALFBAND_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(&cached) = guard.get(&clamped_taps) {
-            return cached;
-        }
-    }
-
+fn compute_halfband_coeffs_uncached(clamped_taps: usize) -> (usize, [f64; 32]) {
     // Clamp to odd 4k+3 >= 15 and <= 127 (k_max = 31)
     let k_count = ((clamped_taps + 1) / 4).max(4); // number of symmetric odd pairs (47 -> 12, 23 -> 6)
     let half = 2 * k_count - 1; // 47 -> 23, 23 -> 11
@@ -1398,21 +1387,45 @@ fn compute_halfband_coeffs(taps: usize) -> (usize, [f64; 32]) {
     for k in 0..k_count {
         coeffs[k] *= norm;
     }
-    let result = (k_count, coeffs);
+    (k_count, coeffs)
+}
+
+fn compute_halfband_coeffs(taps: usize) -> (usize, [f64; 32]) {
+    let clamped_taps = taps.clamp(15, 127);
+    // Lock-free fast paths for the two standard Stage-1B / Stage-1.5 tap counts
+    if clamped_taps == 47 {
+        static HB47: std::sync::OnceLock<(usize, [f64; 32])> = std::sync::OnceLock::new();
+        return *HB47.get_or_init(|| compute_halfband_coeffs_uncached(47));
+    }
+    if clamped_taps == 23 {
+        static HB23: std::sync::OnceLock<(usize, [f64; 32])> = std::sync::OnceLock::new();
+        return *HB23.get_or_init(|| compute_halfband_coeffs_uncached(23));
+    }
+    static HALFBAND_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<usize, (usize, [f64; 32])>>,
+    > = std::sync::OnceLock::new();
+    let cache = HALFBAND_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(&cached) = guard.get(&clamped_taps) {
+            return cached;
+        }
+    }
+    let result = compute_halfband_coeffs_uncached(clamped_taps);
     if let Ok(mut guard) = cache.lock() {
         guard.insert(clamped_taps, result);
     }
     result
 }
 
-/// Fast 2x Half-Band Polyphase FIR mono interpolator for Stage-1B+ DSD upsampling.
-pub fn upsample_halfband_2x_mono(pcm: &[f64], taps: usize) -> Vec<f64> {
+/// Fast 2x Half-Band Polyphase FIR mono interpolator writing into a caller-provided buffer.
+pub fn upsample_halfband_2x_mono_into(pcm: &[f64], taps: usize, out: &mut Vec<f64>) {
     let n = pcm.len();
+    out.clear();
     if n == 0 {
-        return Vec::new();
+        return;
     }
     let (k_count, coeffs) = compute_halfband_coeffs(taps);
-    let mut out = vec![0.0f64; n * 2];
+    out.resize(n * 2, 0.0);
     let last = n - 1;
     let interior_start = k_count - 1;
     let interior_end = n.saturating_sub(k_count + 1);
@@ -1434,23 +1447,34 @@ pub fn upsample_halfband_2x_mono(pcm: &[f64], taps: usize) -> Vec<f64> {
         }
         out[i * 2 + 1] = acc;
     }
+}
+
+/// Fast 2x Half-Band Polyphase FIR mono interpolator for Stage-1B+ DSD upsampling.
+pub fn upsample_halfband_2x_mono(pcm: &[f64], taps: usize) -> Vec<f64> {
+    let mut out = Vec::new();
+    upsample_halfband_2x_mono_into(pcm, taps, &mut out);
     out
 }
 
-/// Fast 2x Half-Band Polyphase FIR stereo interpolator for Stage 1.5 DSD upsampling.
-/// Exact `2*i` samples pass through untouched (`h[0] = 1.0`), while `2*i + 1` samples
-/// evaluate only the symmetric non-zero odd-offset Kaiser-windowed sinc taps.
-/// Supported odd `4k + 3` tap counts (`47` -> beta 11.5, `23` -> beta 9.0; other values clamped).
-pub fn upsample_halfband_2x_stereo(in_l: &[f64], in_r: &[f64], taps: usize) -> (Vec<f64>, Vec<f64>) {
+/// Fast 2x Half-Band Polyphase FIR stereo interpolator writing into caller-provided buffers.
+pub fn upsample_halfband_2x_stereo_into(
+    in_l: &[f64],
+    in_r: &[f64],
+    taps: usize,
+    out_l: &mut Vec<f64>,
+    out_r: &mut Vec<f64>,
+) {
     let n = in_l.len().min(in_r.len());
+    out_l.clear();
+    out_r.clear();
     if n == 0 {
-        return (Vec::new(), Vec::new());
+        return;
     }
 
     let (k_count, coeffs) = compute_halfband_coeffs(taps);
 
-    let mut out_l = vec![0.0f64; n * 2];
-    let mut out_r = vec![0.0f64; n * 2];
+    out_l.resize(n * 2, 0.0);
+    out_r.resize(n * 2, 0.0);
     let last = n - 1;
 
     let interior_start = k_count - 1;
@@ -1487,7 +1511,16 @@ pub fn upsample_halfband_2x_stereo(in_l: &[f64], in_r: &[f64], taps: usize) -> (
             out_r[i * 2 + 1] = acc_r;
         }
     }
+}
 
+/// Fast 2x Half-Band Polyphase FIR stereo interpolator for Stage 1.5 DSD upsampling.
+/// Exact `2*i` samples pass through untouched (`h[0] = 1.0`), while `2*i + 1` samples
+/// evaluate only the symmetric non-zero odd-offset Kaiser-windowed sinc taps.
+/// Supported odd `4k + 3` tap counts (`47` -> beta 11.5, `23` -> beta 9.0; other values clamped).
+pub fn upsample_halfband_2x_stereo(in_l: &[f64], in_r: &[f64], taps: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut out_l = Vec::new();
+    let mut out_r = Vec::new();
+    upsample_halfband_2x_stereo_into(in_l, in_r, taps, &mut out_l, &mut out_r);
     (out_l, out_r)
 }
 

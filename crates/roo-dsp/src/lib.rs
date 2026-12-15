@@ -10,6 +10,7 @@ pub mod replaygain;
 pub mod realtime;
 pub mod live_bridge;
 pub mod acoustics;
+pub mod radio_enhancer;
 
 pub use fir::*;
 pub use phase::*;
@@ -23,6 +24,7 @@ pub use replaygain::*;
 pub use realtime::*;
 pub use live_bridge::*;
 pub use acoustics::*;
+pub use radio_enhancer::*;
 
 /// On macOS Apple Silicon, promotes the calling real-time DSP worker thread to
 /// `QOS_CLASS_USER_INITIATED` so the OS scheduler places it on Performance cores (P-cores)
@@ -42,6 +44,124 @@ pub fn set_macos_dsp_thread_qos() {
 #[cfg(not(target_os = "macos"))]
 #[inline]
 pub fn set_macos_dsp_thread_qos() {}
+
+/// Lightweight persistent 1-thread companion worker for stereo L/R parallel DSP blocks
+/// (DSD modulation, partitioned convolution), eliminating per-block OS thread spawn/join overhead.
+pub(crate) struct CompanionWorker {
+    state: std::sync::Arc<(std::sync::Mutex<CompanionWorkerState>, std::sync::Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+struct CompanionWorkerState {
+    job: Option<(unsafe fn(*mut ()), usize)>,
+    done: bool,
+    panic_payload: Option<Box<dyn std::any::Any + Send>>,
+    shutdown: bool,
+}
+
+impl CompanionWorker {
+    pub(crate) fn new(name: &str) -> Self {
+        let state = std::sync::Arc::new((
+            std::sync::Mutex::new(CompanionWorkerState {
+                job: None,
+                done: false,
+                panic_payload: None,
+                shutdown: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let st = std::sync::Arc::clone(&state);
+        let handle = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                set_macos_dsp_thread_qos();
+                let (lock, cvar) = &*st;
+                loop {
+                    let job = {
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if guard.shutdown {
+                                return;
+                            }
+                            if let Some(j) = guard.job.take() {
+                                break j;
+                            }
+                            guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                        (job.0)(job.1 as *mut ());
+                    }));
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Err(payload) = res {
+                        guard.panic_payload = Some(payload);
+                    }
+                    guard.done = true;
+                    cvar.notify_all();
+                }
+            })
+            .ok();
+        Self { state, handle }
+    }
+
+    /// Run `f_worker` on the persistent companion thread in parallel with `f_main` on the
+    /// calling thread, blocking until both complete before returning.
+    pub(crate) fn join<F1, F2>(&self, f_worker: F1, f_main: F2)
+    where
+        F1: FnOnce() + Send,
+        F2: FnOnce(),
+    {
+        if self.handle.is_none() {
+            f_worker();
+            f_main();
+            return;
+        }
+        unsafe fn trampoline<F: FnOnce()>(ptr: *mut ()) {
+            let opt = &mut *(ptr as *mut Option<F>);
+            if let Some(f) = opt.take() {
+                f();
+            }
+        }
+        let mut slot = Some(f_worker);
+        let raw_ptr = (&mut slot as *mut Option<F1>) as *mut () as usize;
+        let (lock, cvar) = &*self.state;
+        {
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.done = false;
+            guard.panic_payload = None;
+            guard.job = Some((trampoline::<F1>, raw_ptr));
+            cvar.notify_one();
+        }
+        let main_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f_main));
+        let worker_panic = {
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !guard.done {
+                guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            guard.panic_payload.take()
+        };
+        if let Err(p) = main_res {
+            std::panic::resume_unwind(p);
+        }
+        if let Some(p) = worker_panic {
+            std::panic::resume_unwind(p);
+        }
+    }
+}
+
+impl Drop for CompanionWorker {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        {
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            cvar.notify_all();
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1632,6 +1752,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         assert_eq!(RealtimeDspPipeline::compute_rates(96_000, &cfg_44), (352_800, 5_644_800, 4, true));
         assert_eq!(RealtimeDspPipeline::compute_rates(192_000, &cfg_44), (352_800, 5_644_800, 2, true));
@@ -1645,6 +1766,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: true,
             pcm_bits: 0,
+            ..Default::default()
         };
         assert_eq!(RealtimeDspPipeline::compute_rates(48_000, &cfg_48k), (384_000, 12_288_000, 8, false));
         assert_eq!(RealtimeDspPipeline::compute_rates(96_000, &cfg_48k), (384_000, 12_288_000, 4, false));

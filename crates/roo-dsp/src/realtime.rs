@@ -88,6 +88,9 @@ pub struct RealtimeDspConfig {
     pub dsd_48k: bool,
     #[serde(default)]
     pub pcm_bits: u16,
+    /// Radio / Lo-Fi audio enhancer mode (`"off"`, `"light"`, `"medium"`, `"strong"`).
+    #[serde(default)]
+    pub radio_enhance: String,
 }
 
 impl Default for RealtimeDspConfig {
@@ -101,6 +104,7 @@ impl Default for RealtimeDspConfig {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            radio_enhance: String::new(),
         }
     }
 }
@@ -113,7 +117,7 @@ pub struct StreamingHermiteResampler {
     step: f64,
     pos: f64,
     allow_fractional_at_unity: bool,
-    table: Vec<f64>,
+    table: Arc<[f64]>,
     hist_l: Vec<f64>,
     hist_r: Vec<f64>,
 }
@@ -167,13 +171,26 @@ impl StreamingHermiteResampler {
         let ir = in_rate.max(8000);
         let or = out_rate.max(8000);
         let base_step = ir as f64 / or as f64;
-        let table = if (base_step - 1.0).abs() < 1e-12 {
-            static UNITY_ASRC_TABLE: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
-            UNITY_ASRC_TABLE
-                .get_or_init(|| Self::build_kaiser_sinc_table(1.0))
-                .clone()
+        let table: Arc<[f64]> = if (base_step - 1.0).abs() < 1e-12 {
+            static UNITY_ASRC_TABLE: std::sync::OnceLock<Arc<[f64]>> = std::sync::OnceLock::new();
+            Arc::clone(UNITY_ASRC_TABLE.get_or_init(|| Arc::from(Self::build_kaiser_sinc_table(1.0))))
         } else {
-            Self::build_kaiser_sinc_table(base_step)
+            static ASRC_TABLE_CACHE: std::sync::LazyLock<
+                std::sync::RwLock<std::collections::HashMap<(u32, u32), Arc<[f64]>>>,
+            > = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+            let key = (ir, or);
+            if let Some(cached) = ASRC_TABLE_CACHE.read().ok().and_then(|r| r.get(&key).cloned()) {
+                cached
+            } else {
+                let built: Arc<[f64]> = Arc::from(Self::build_kaiser_sinc_table(base_step));
+                if let Ok(mut w) = ASRC_TABLE_CACHE.write() {
+                    if w.len() >= 16 {
+                        w.clear();
+                    }
+                    w.insert(key, Arc::clone(&built));
+                }
+                built
+            }
         };
         Self {
             in_rate: ir,
@@ -506,6 +523,8 @@ pub struct RealtimeDspPipeline {
     scratch_pad_r: Vec<f64>,
     scratch_s1_l: Vec<f64>,
     scratch_s1_r: Vec<f64>,
+    scratch_hb_l: Vec<f64>,
+    scratch_hb_r: Vec<f64>,
     scratch_worker_out_l: Vec<f64>,
     stereo_worker: Option<StereoConvolveWorker>,
     pcm_bits: u16,
@@ -513,6 +532,7 @@ pub struct RealtimeDspPipeline {
     tp_limiter: crate::dither::StereoTruePeakLimiter,
     dc_blocker: StereoDcBlocker,
     dc_block_enabled: bool,
+    radio_enhancer: crate::radio_enhancer::RadioEnhancer,
     dsp_enabled: bool,
 }
 
@@ -645,6 +665,8 @@ impl RealtimeDspPipeline {
                 scratch_pad_r: Vec::new(),
                 scratch_s1_l: Vec::with_capacity(2048),
                 scratch_s1_r: Vec::with_capacity(2048),
+                scratch_hb_l: Vec::new(),
+                scratch_hb_r: Vec::new(),
                 scratch_worker_out_l: Vec::new(),
                 stereo_worker: None,
                 pcm_bits: if cfg.pcm_bits == 32 { 32 } else { 24 },
@@ -652,6 +674,10 @@ impl RealtimeDspPipeline {
                 tp_limiter: crate::dither::StereoTruePeakLimiter::new(0.94406, output_rate as f64),
                 dc_blocker: StereoDcBlocker::new(base_in as f64),
                 dc_block_enabled: false,
+                radio_enhancer: crate::radio_enhancer::RadioEnhancer::new(
+                    base_in as f64,
+                    crate::radio_enhancer::RadioEnhancerMode::from_str_lossy(&cfg.radio_enhance),
+                ),
                 dsp_enabled: cfg.enabled,
             };
         }
@@ -688,6 +714,8 @@ impl RealtimeDspPipeline {
             scratch_pad_r: Vec::with_capacity(max_taps + 2048),
             scratch_s1_l: Vec::with_capacity(if dsd_rate == 0 { 4096 } else { 0 }),
             scratch_s1_r: Vec::with_capacity(if dsd_rate == 0 { 4096 } else { 0 }),
+            scratch_hb_l: Vec::new(),
+            scratch_hb_r: Vec::new(),
             scratch_worker_out_l: Vec::with_capacity(if dsd_rate == 0 { 4096 } else { 4096 }),
             stereo_worker: None,
             pcm_bits: if cfg.pcm_bits == 32 { 32 } else { 24 },
@@ -695,6 +723,10 @@ impl RealtimeDspPipeline {
             tp_limiter: crate::dither::StereoTruePeakLimiter::new(0.94406, output_rate as f64),
             dc_blocker: StereoDcBlocker::new(base_in as f64),
             dc_block_enabled: false,
+            radio_enhancer: crate::radio_enhancer::RadioEnhancer::new(
+                base_in as f64,
+                crate::radio_enhancer::RadioEnhancerMode::from_str_lossy(&cfg.radio_enhance),
+            ),
             dsp_enabled: cfg.enabled,
         }
     }
@@ -758,6 +790,7 @@ impl RealtimeDspPipeline {
         self.pcm_dither.reset();
         self.tp_limiter.reset();
         self.dc_blocker.reset();
+        self.radio_enhancer.reset();
         if let Some(pre) = self.pre_resampler.as_mut() {
             pre.reset();
         }
@@ -778,17 +811,24 @@ impl RealtimeDspPipeline {
         if n == 0 {
             return false;
         }
-        let (clean_l, clean_r): (&[f64], &[f64]) = if self.dc_block_enabled {
-            self.scratch_dc_l.clear();
-            self.scratch_dc_r.clear();
-            self.scratch_dc_l.extend_from_slice(&in_l[..n]);
-            self.scratch_dc_r.extend_from_slice(&in_r[..n]);
-            self.dc_blocker
-                .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
-            (&self.scratch_dc_l, &self.scratch_dc_r)
-        } else {
-            (&in_l[..n], &in_r[..n])
-        };
+        let (clean_l, clean_r): (&[f64], &[f64]) =
+            if self.dc_block_enabled || self.radio_enhancer.is_active() {
+                self.scratch_dc_l.clear();
+                self.scratch_dc_r.clear();
+                self.scratch_dc_l.extend_from_slice(&in_l[..n]);
+                self.scratch_dc_r.extend_from_slice(&in_r[..n]);
+                if self.dc_block_enabled {
+                    self.dc_blocker
+                        .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+                }
+                if self.radio_enhancer.is_active() {
+                    self.radio_enhancer
+                        .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+                }
+                (&self.scratch_dc_l, &self.scratch_dc_r)
+            } else {
+                (&in_l[..n], &in_r[..n])
+            };
 
         let resampler = self.pre_resampler.as_mut().or(self.drift_resampler.as_mut());
         let (stage_l, stage_r): (&[f64], &[f64]) = if let Some(r) = resampler {
@@ -864,17 +904,25 @@ impl RealtimeDspPipeline {
             return;
         }
 
+        let consumed = n_blocks * self.dsd_samples_per_block;
+        let needed_s1 = (DSD_LEAD_PAD + consumed + DSD_TAIL_PAD).min(self.s1_buf_l.len());
         out_bytes.resize(n_blocks * 8192, 0);
         let s2_ratio = self.dsd_stage2_ratio;
         if let Some(m) = self.dsd_mod.as_mut() {
             if s2_ratio >= 16 && s2_ratio % 2 == 0 {
-                let (hb_l, hb_r) = crate::fir::upsample_halfband_2x_stereo(&self.s1_buf_l, &self.s1_buf_r, 47);
+                crate::fir::upsample_halfband_2x_stereo_into(
+                    &self.s1_buf_l[..needed_s1],
+                    &self.s1_buf_r[..needed_s1],
+                    47,
+                    &mut self.scratch_hb_l,
+                    &mut self.scratch_hb_r,
+                );
                 let s2_eff = s2_ratio / 2;
                 let inv_ratio = 1.0 / s2_eff as f64;
                 m.run_blocks(
-                    &hb_l,
-                    &hb_r,
-                    hb_l.len(),
+                    &self.scratch_hb_l,
+                    &self.scratch_hb_r,
+                    self.scratch_hb_l.len(),
                     DSD_LEAD_PAD * s2_ratio,
                     n_blocks,
                     inv_ratio,
@@ -883,9 +931,9 @@ impl RealtimeDspPipeline {
             } else {
                 let inv_ratio = 1.0 / s2_ratio as f64;
                 m.run_blocks(
-                    &self.s1_buf_l,
-                    &self.s1_buf_r,
-                    self.s1_buf_l.len(),
+                    &self.s1_buf_l[..needed_s1],
+                    &self.s1_buf_r[..needed_s1],
+                    needed_s1,
                     DSD_LEAD_PAD * s2_ratio,
                     n_blocks,
                     inv_ratio,
@@ -893,7 +941,6 @@ impl RealtimeDspPipeline {
                 );
             }
         }
-        let consumed = n_blocks * self.dsd_samples_per_block;
         self.s1_buf_l.drain(..consumed);
         self.s1_buf_r.drain(..consumed);
     }
@@ -1094,22 +1141,28 @@ fn upsample_stage1_f64(
         }
     }
 
-    convolve_channel(poly_bank, factor, pad, n, total_gain, pad_l, out_l);
-    convolve_channel(poly_bank, factor, pad, n, total_gain, pad_r, out_r);
+    // Single-threaded fused stereo pass: loads filter taps `&entry.g` once for both L and R
+    out_l.reserve(n * factor);
+    out_r.reserve(n * factor);
+    for i in 0..n {
+        let base_idx = pad + i;
+        for ph in 0..factor {
+            let entry = &poly_bank.entries[ph];
+            let t = entry.t;
+            let start = base_idx + 1 - t;
+            let (l, r) = crate::fir::polyphase_dot_product_stereo(
+                &pad_l[start..start + t],
+                &pad_r[start..start + t],
+                &entry.g,
+            );
+            out_l.push(l * total_gain);
+            out_r.push(r * total_gain);
+        }
+    }
 
     let keep_start = pad_l.len() - pad;
     hist_l.copy_from_slice(&pad_l[keep_start..]);
     hist_r.copy_from_slice(&pad_r[keep_start..]);
-}
-
-#[inline(always)]
-pub fn push_pcm24_sample(out: &mut Vec<u8>, v: f64) {
-    let clamped = v.clamp(-1.0, 0.99999988);
-    let q = (clamped * 8_388_607.0).round() as i32;
-    let b = q.to_le_bytes();
-    out.push(b[0]);
-    out.push(b[1]);
-    out.push(b[2]);
 }
 
 #[cfg(test)]
@@ -1127,6 +1180,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         let mut dsp = RealtimeDspPipeline::new(44_100, &cfg);
         assert_eq!(dsp.input_rate(), 44_100);
@@ -1151,6 +1205,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
         assert_eq!(dsp.input_rate(), 48_000);
@@ -1172,6 +1227,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
         assert_eq!(dsp.output_rate(), 352_800);
@@ -1199,6 +1255,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         let mut dsp = RealtimeDspPipeline::new(44_100, &cfg);
         assert_eq!(dsp.dsd_rate(), 11_289_600);
@@ -1244,6 +1301,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         let mut dsp = RealtimeDspPipeline::new(44_100, &cfg);
         assert!(dsp.max_taps() >= 128);
@@ -1284,6 +1342,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         let in_sig: Vec<f64> = (0..4410)
             .map(|i| 0.3 * (2.0 * std::f64::consts::PI * 440.0 * i as f64 / 44_100.0).sin())
@@ -1353,6 +1412,7 @@ mod tests {
             dsd_order: 5,
             dsd_48k: false,
             pcm_bits: 0,
+            ..Default::default()
         };
         let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
         dsp.set_dc_blocker(true);

@@ -645,6 +645,11 @@ pub struct DsdModulator {
     beam7_ul_r: [TrellisPath7; EC_UL_BEAM_WIDTH],
     beam7_m8_l: [TrellisPath7; TRELLIS7_M8_BEAM_WIDTH],
     beam7_m8_r: [TrellisPath7; TRELLIS7_M8_BEAM_WIDTH],
+
+    // Reusable per-channel output buffers and lazy persistent companion worker (zero per-call alloc/spawn)
+    scratch_left_out: Vec<u8>,
+    scratch_right_out: Vec<u8>,
+    worker: Option<crate::CompanionWorker>,
 }
 
 #[derive(Clone, Copy)]
@@ -1485,6 +1490,9 @@ impl DsdModulator {
             beam7_ul_r: TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>(),
             beam7_m8_l: TrellisPath7::init_beam_m8(),
             beam7_m8_r: TrellisPath7::init_beam_m8(),
+            scratch_left_out: Vec::new(),
+            scratch_right_out: Vec::new(),
+            worker: None,
         }
     }
 
@@ -1556,8 +1564,11 @@ impl DsdModulator {
         let mut st_r = ChanState5 { s1: self.s1_r, s2: self.s2_r, s3: self.s3_r, s4: self.s4_r, s5: self.s5_r, y: self.y_r };
 
         let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
-        let mut left_out = vec![0u8; ch_bytes];
-        let mut right_out = vec![0u8; ch_bytes];
+        self.scratch_left_out.resize(ch_bytes, 0);
+        self.scratch_right_out.resize(ch_bytes, 0);
+        if num_blocks >= 4 && self.worker.is_none() {
+            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
+        }
 
         let dither_type = self.dither_type;
         let gf = self.gf.as_ref();
@@ -1565,33 +1576,38 @@ impl DsdModulator {
         let phase_name = self.phase_name.as_str();
         let dither_l = &mut self.dsd_ditherer.left;
         let dither_r = &mut self.dsd_ditherer.right;
+        let left_out = &mut self.scratch_left_out[..ch_bytes];
+        let right_out = &mut self.scratch_right_out[..ch_bytes];
 
         if num_blocks >= 4 {
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    modulate_channel5(
-                        left, in_len, start_bit, num_blocks, inv_ratio, p,
-                        dither_type, dither_l, gf, poly_phases, phase_name,
-                        w_period, &mut st_l, &mut left_out,
-                    );
-                });
-                modulate_channel5(
-                    right, in_len, start_bit, num_blocks, inv_ratio, p,
-                    dither_type, dither_r, gf, poly_phases, phase_name,
-                    w_period, &mut st_r, &mut right_out,
+            if let Some(ref worker) = self.worker {
+                worker.join(
+                    || {
+                        modulate_channel5(
+                            left, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_l, gf, poly_phases, phase_name,
+                            w_period, &mut st_l, left_out,
+                        );
+                    },
+                    || {
+                        modulate_channel5(
+                            right, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_r, gf, poly_phases, phase_name,
+                            w_period, &mut st_r, right_out,
+                        );
+                    },
                 );
-            });
+            }
         } else {
             modulate_channel5(
                 left, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_l, gf, poly_phases, phase_name,
-                w_period, &mut st_l, &mut left_out,
+                w_period, &mut st_l, left_out,
             );
             modulate_channel5(
                 right, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_r, gf, poly_phases, phase_name,
-                w_period, &mut st_r, &mut right_out,
+                w_period, &mut st_r, right_out,
             );
         }
 
@@ -1633,8 +1649,11 @@ impl DsdModulator {
         };
 
         let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
-        let mut left_out = vec![0u8; ch_bytes];
-        let mut right_out = vec![0u8; ch_bytes];
+        self.scratch_left_out.resize(ch_bytes, 0);
+        self.scratch_right_out.resize(ch_bytes, 0);
+        if num_blocks >= 4 && self.worker.is_none() {
+            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
+        }
 
         let dither_type = self.dither_type;
         let gf = self.gf.as_ref();
@@ -1642,33 +1661,38 @@ impl DsdModulator {
         let phase_name = self.phase_name.as_str();
         let dither_l = &mut self.dsd_ditherer.left;
         let dither_r = &mut self.dsd_ditherer.right;
+        let left_out = &mut self.scratch_left_out[..ch_bytes];
+        let right_out = &mut self.scratch_right_out[..ch_bytes];
 
         if num_blocks >= 4 {
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    modulate_channel7(
-                        left, in_len, start_bit, num_blocks, inv_ratio, p,
-                        dither_type, dither_l, gf, poly_phases, phase_name,
-                        w_period, &mut st_l, &mut left_out,
-                    );
-                });
-                modulate_channel7(
-                    right, in_len, start_bit, num_blocks, inv_ratio, p,
-                    dither_type, dither_r, gf, poly_phases, phase_name,
-                    w_period, &mut st_r, &mut right_out,
+            if let Some(ref worker) = self.worker {
+                worker.join(
+                    || {
+                        modulate_channel7(
+                            left, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_l, gf, poly_phases, phase_name,
+                            w_period, &mut st_l, left_out,
+                        );
+                    },
+                    || {
+                        modulate_channel7(
+                            right, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_r, gf, poly_phases, phase_name,
+                            w_period, &mut st_r, right_out,
+                        );
+                    },
                 );
-            });
+            }
         } else {
             modulate_channel7(
                 left, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_l, gf, poly_phases, phase_name,
-                w_period, &mut st_l, &mut left_out,
+                w_period, &mut st_l, left_out,
             );
             modulate_channel7(
                 right, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_r, gf, poly_phases, phase_name,
-                w_period, &mut st_r, &mut right_out,
+                w_period, &mut st_r, right_out,
             );
         }
 
@@ -1711,8 +1735,11 @@ impl DsdModulator {
         let mut beam_r = self.beam5_r;
 
         let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
-        let mut left_out = vec![0u8; ch_bytes];
-        let mut right_out = vec![0u8; ch_bytes];
+        self.scratch_left_out.resize(ch_bytes, 0);
+        self.scratch_right_out.resize(ch_bytes, 0);
+        if num_blocks >= 2 && self.worker.is_none() {
+            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
+        }
 
         let dither_type = self.dither_type;
         let gf = self.gf.as_ref();
@@ -1720,33 +1747,38 @@ impl DsdModulator {
         let phase_name = self.phase_name.as_str();
         let dither_l = &mut self.dsd_ditherer.left;
         let dither_r = &mut self.dsd_ditherer.right;
+        let left_out = &mut self.scratch_left_out[..ch_bytes];
+        let right_out = &mut self.scratch_right_out[..ch_bytes];
 
         if num_blocks >= 2 {
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    modulate_channel5_ec(
-                        left, in_len, start_bit, num_blocks, inv_ratio, p,
-                        dither_type, dither_l, gf, poly_phases, phase_name,
-                        w_period, &mut beam_l, &mut left_out,
-                    );
-                });
-                modulate_channel5_ec(
-                    right, in_len, start_bit, num_blocks, inv_ratio, p,
-                    dither_type, dither_r, gf, poly_phases, phase_name,
-                    w_period, &mut beam_r, &mut right_out,
+            if let Some(ref worker) = self.worker {
+                worker.join(
+                    || {
+                        modulate_channel5_ec(
+                            left, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_l, gf, poly_phases, phase_name,
+                            w_period, &mut beam_l, left_out,
+                        );
+                    },
+                    || {
+                        modulate_channel5_ec(
+                            right, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_r, gf, poly_phases, phase_name,
+                            w_period, &mut beam_r, right_out,
+                        );
+                    },
                 );
-            });
+            }
         } else {
             modulate_channel5_ec(
                 left, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_l, gf, poly_phases, phase_name,
-                w_period, &mut beam_l, &mut left_out,
+                w_period, &mut beam_l, left_out,
             );
             modulate_channel5_ec(
                 right, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_r, gf, poly_phases, phase_name,
-                w_period, &mut beam_r, &mut right_out,
+                w_period, &mut beam_r, right_out,
             );
         }
 
@@ -1790,8 +1822,11 @@ impl DsdModulator {
         let mut beam_r = self.beam7_r;
 
         let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
-        let mut left_out = vec![0u8; ch_bytes];
-        let mut right_out = vec![0u8; ch_bytes];
+        self.scratch_left_out.resize(ch_bytes, 0);
+        self.scratch_right_out.resize(ch_bytes, 0);
+        if num_blocks >= 2 && self.worker.is_none() {
+            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
+        }
 
         let dither_type = self.dither_type;
         let gf = self.gf.as_ref();
@@ -1799,33 +1834,38 @@ impl DsdModulator {
         let phase_name = self.phase_name.as_str();
         let dither_l = &mut self.dsd_ditherer.left;
         let dither_r = &mut self.dsd_ditherer.right;
+        let left_out = &mut self.scratch_left_out[..ch_bytes];
+        let right_out = &mut self.scratch_right_out[..ch_bytes];
 
         if num_blocks >= 2 {
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    modulate_channel7_ec(
-                        left, in_len, start_bit, num_blocks, inv_ratio, p,
-                        dither_type, dither_l, gf, poly_phases, phase_name,
-                        w_period, &mut beam_l, &mut left_out,
-                    );
-                });
-                modulate_channel7_ec(
-                    right, in_len, start_bit, num_blocks, inv_ratio, p,
-                    dither_type, dither_r, gf, poly_phases, phase_name,
-                    w_period, &mut beam_r, &mut right_out,
+            if let Some(ref worker) = self.worker {
+                worker.join(
+                    || {
+                        modulate_channel7_ec(
+                            left, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_l, gf, poly_phases, phase_name,
+                            w_period, &mut beam_l, left_out,
+                        );
+                    },
+                    || {
+                        modulate_channel7_ec(
+                            right, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_r, gf, poly_phases, phase_name,
+                            w_period, &mut beam_r, right_out,
+                        );
+                    },
                 );
-            });
+            }
         } else {
             modulate_channel7_ec(
                 left, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_l, gf, poly_phases, phase_name,
-                w_period, &mut beam_l, &mut left_out,
+                w_period, &mut beam_l, left_out,
             );
             modulate_channel7_ec(
                 right, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_r, gf, poly_phases, phase_name,
-                w_period, &mut beam_r, &mut right_out,
+                w_period, &mut beam_r, right_out,
             );
         }
 
@@ -1863,8 +1903,11 @@ impl DsdModulator {
         let mut beam_l = self.beam7_ul_l;
         let mut beam_r = self.beam7_ul_r;
         let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
-        let mut left_out = vec![0u8; ch_bytes];
-        let mut right_out = vec![0u8; ch_bytes];
+        self.scratch_left_out.resize(ch_bytes, 0);
+        self.scratch_right_out.resize(ch_bytes, 0);
+        if num_blocks >= 2 && self.worker.is_none() {
+            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
+        }
 
         let dither_type = self.dither_type;
         let gf = self.gf.as_ref();
@@ -1872,33 +1915,38 @@ impl DsdModulator {
         let phase_name = self.phase_name.as_str();
         let dither_l = &mut self.dsd_ditherer.left;
         let dither_r = &mut self.dsd_ditherer.right;
+        let left_out = &mut self.scratch_left_out[..ch_bytes];
+        let right_out = &mut self.scratch_right_out[..ch_bytes];
 
         if num_blocks >= 2 {
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
-                        left, in_len, start_bit, num_blocks, inv_ratio, p,
-                        dither_type, dither_l, gf, poly_phases, phase_name,
-                        w_period, &mut beam_l, &mut left_out,
-                    );
-                });
-                modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
-                    right, in_len, start_bit, num_blocks, inv_ratio, p,
-                    dither_type, dither_r, gf, poly_phases, phase_name,
-                    w_period, &mut beam_r, &mut right_out,
+            if let Some(ref worker) = self.worker {
+                worker.join(
+                    || {
+                        modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
+                            left, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_l, gf, poly_phases, phase_name,
+                            w_period, &mut beam_l, left_out,
+                        );
+                    },
+                    || {
+                        modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
+                            right, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_r, gf, poly_phases, phase_name,
+                            w_period, &mut beam_r, right_out,
+                        );
+                    },
                 );
-            });
+            }
         } else {
             modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
                 left, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_l, gf, poly_phases, phase_name,
-                w_period, &mut beam_l, &mut left_out,
+                w_period, &mut beam_l, left_out,
             );
             modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
                 right, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_r, gf, poly_phases, phase_name,
-                w_period, &mut beam_r, &mut right_out,
+                w_period, &mut beam_r, right_out,
             );
         }
 
@@ -1936,8 +1984,11 @@ impl DsdModulator {
         let mut beam_l = self.beam7_m8_l;
         let mut beam_r = self.beam7_m8_r;
         let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
-        let mut left_out = vec![0u8; ch_bytes];
-        let mut right_out = vec![0u8; ch_bytes];
+        self.scratch_left_out.resize(ch_bytes, 0);
+        self.scratch_right_out.resize(ch_bytes, 0);
+        if num_blocks >= 2 && self.worker.is_none() {
+            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
+        }
 
         let dither_type = self.dither_type;
         let gf = self.gf.as_ref();
@@ -1945,33 +1996,38 @@ impl DsdModulator {
         let phase_name = self.phase_name.as_str();
         let dither_l = &mut self.dsd_ditherer.left;
         let dither_r = &mut self.dsd_ditherer.right;
+        let left_out = &mut self.scratch_left_out[..ch_bytes];
+        let right_out = &mut self.scratch_right_out[..ch_bytes];
 
         if num_blocks >= 2 {
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    crate::set_macos_dsp_thread_qos();
-                    modulate_channel7_trellis_m8(
-                        left, in_len, start_bit, num_blocks, inv_ratio, p,
-                        dither_type, dither_l, gf, poly_phases, phase_name,
-                        w_period, &mut beam_l, &mut left_out,
-                    );
-                });
-                modulate_channel7_trellis_m8(
-                    right, in_len, start_bit, num_blocks, inv_ratio, p,
-                    dither_type, dither_r, gf, poly_phases, phase_name,
-                    w_period, &mut beam_r, &mut right_out,
+            if let Some(ref worker) = self.worker {
+                worker.join(
+                    || {
+                        modulate_channel7_trellis_m8(
+                            left, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_l, gf, poly_phases, phase_name,
+                            w_period, &mut beam_l, left_out,
+                        );
+                    },
+                    || {
+                        modulate_channel7_trellis_m8(
+                            right, in_len, start_bit, num_blocks, inv_ratio, p,
+                            dither_type, dither_r, gf, poly_phases, phase_name,
+                            w_period, &mut beam_r, right_out,
+                        );
+                    },
                 );
-            });
+            }
         } else {
             modulate_channel7_trellis_m8(
                 left, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_l, gf, poly_phases, phase_name,
-                w_period, &mut beam_l, &mut left_out,
+                w_period, &mut beam_l, left_out,
             );
             modulate_channel7_trellis_m8(
                 right, in_len, start_bit, num_blocks, inv_ratio, p,
                 dither_type, dither_r, gf, poly_phases, phase_name,
-                w_period, &mut beam_r, &mut right_out,
+                w_period, &mut beam_r, right_out,
             );
         }
 

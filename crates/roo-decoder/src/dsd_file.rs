@@ -245,7 +245,10 @@ impl Cic4Channel {
         self.d4 = c3;
         let y_cic = (c4 as f64) * cic_inv_gain;
         self.fir_hist[self.fir_pos] = y_cic;
-        self.fir_pos = (self.fir_pos + 1) % DECIM_FIR_TAPS;
+        self.fir_pos += 1;
+        if self.fir_pos == DECIM_FIR_TAPS {
+            self.fir_pos = 0;
+        }
     }
 
     #[inline(always)]
@@ -301,11 +304,15 @@ impl DsdToPcmDecimator {
     }
 
     pub fn push_octet_pair(&mut self, l_byte: u8, r_byte: u8, msb_first: bool, out_l: &mut Vec<f64>, out_r: &mut Vec<f64>) {
+        // Normalize MSB-first vs LSB-first once per octet instead of branching 16x per pair
+        let (lb, rb) = if msb_first {
+            (l_byte.reverse_bits(), r_byte.reverse_bits())
+        } else {
+            (l_byte, r_byte)
+        };
         for bit in 0..8 {
-            let l_one = if msb_first { ((l_byte >> (7 - bit)) & 1) != 0 } else { ((l_byte >> bit) & 1) != 0 };
-            let r_one = if msb_first { ((r_byte >> (7 - bit)) & 1) != 0 } else { ((r_byte >> bit) & 1) != 0 };
-            self.left.push_bit(l_one);
-            self.right.push_bit(r_one);
+            self.left.push_bit(((lb >> bit) & 1) != 0);
+            self.right.push_bit(((rb >> bit) & 1) != 0);
             self.bit_in_cic += 1;
             if self.bit_in_cic == self.r_cic {
                 self.bit_in_cic = 0;

@@ -111,20 +111,41 @@ pub fn read_aiff_pcm(path: &str, start_sec: f64, max_duration_sec: f64) -> Resul
     let mut left = Vec::with_capacity(frames_to_read);
     let mut right = Vec::with_capacity(frames_to_read);
 
-    let mut buf = vec![0u8; frames_to_read * frame_size];
-    let bytes_read = file.read(&mut buf)?;
-    let actual_frames = bytes_read / frame_size;
+    const CHUNK_TARGET_BYTES: usize = 262_144;
+    let chunk_frames = (CHUNK_TARGET_BYTES / frame_size).max(1);
+    let mut buf = vec![0u8; chunk_frames * frame_size];
+    let mut remaining_frames = frames_to_read;
+    let mut carry_len = 0usize;
 
-    for frame_idx in 0..actual_frames {
-        let base = frame_idx * frame_size;
-        let l_sample = parse_be_sample(&buf[base..base + bytes_per_sample], header.bits_per_sample);
-        let r_sample = if header.channels >= 2 {
-            parse_be_sample(&buf[base + bytes_per_sample..base + 2 * bytes_per_sample], header.bits_per_sample)
-        } else {
-            l_sample
-        };
-        left.push(l_sample);
-        right.push(r_sample);
+    while remaining_frames > 0 {
+        let want_bytes = remaining_frames.min(chunk_frames) * frame_size;
+        let to_read = want_bytes.saturating_sub(carry_len);
+        if to_read == 0 {
+            break;
+        }
+        let n = file.read(&mut buf[carry_len..carry_len + to_read])?;
+        if n == 0 {
+            break;
+        }
+        let total = carry_len + n;
+        let full_frames = (total / frame_size).min(remaining_frames);
+        for frame_idx in 0..full_frames {
+            let base = frame_idx * frame_size;
+            let l_sample = parse_be_sample(&buf[base..base + bytes_per_sample], header.bits_per_sample);
+            let r_sample = if header.channels >= 2 {
+                parse_be_sample(&buf[base + bytes_per_sample..base + 2 * bytes_per_sample], header.bits_per_sample)
+            } else {
+                l_sample
+            };
+            left.push(l_sample);
+            right.push(r_sample);
+        }
+        remaining_frames -= full_frames;
+        let consumed = full_frames * frame_size;
+        carry_len = total - consumed;
+        if carry_len > 0 {
+            buf.copy_within(consumed..total, 0);
+        }
     }
 
     Ok((sample_rate, left, right))

@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use roo_dsp::{
-    build_precise_linear_filter, estimate_stereo_true_peak_8x, fir_upsample_range_stereo, FirFilter,
+    build_precise_linear_filter, estimate_stereo_true_peak_8x, FirFilter,
     StereoTruePeakLimiter,
 };
 #[cfg(target_os = "windows")]
@@ -45,14 +45,21 @@ use crate::wasapi_exclusive::ExclusiveStartOptions;
 pub(crate) const SHARED_CAUDIO_LIMITER_CEILING: f64 = 0.94406;
 
 /// Convert interleaved 24-bit (6 bytes/frame) or 32-bit (8 bytes/frame) little-endian stereo PCM
-/// into normalized 64-bit float stereo channels `[-1.0, 1.0]`.
-pub(crate) fn pcm_bytes_to_f64_stereo(raw: &[u8], bytes_per_frame: usize) -> (Vec<f64>, Vec<f64>) {
+/// into normalized 64-bit float stereo channels `[-1.0, 1.0]`, reusing caller buffers.
+pub(crate) fn pcm_bytes_to_f64_stereo_into(
+    raw: &[u8],
+    bytes_per_frame: usize,
+    left: &mut Vec<f64>,
+    right: &mut Vec<f64>,
+) {
+    left.clear();
+    right.clear();
     if bytes_per_frame != 6 && bytes_per_frame != 8 {
-        return (Vec::new(), Vec::new());
+        return;
     }
     let frames = raw.len() / bytes_per_frame;
-    let mut left = Vec::with_capacity(frames);
-    let mut right = Vec::with_capacity(frames);
+    left.reserve(frames);
+    right.reserve(frames);
     if bytes_per_frame == 8 {
         const INV_I32: f64 = 1.0 / 2_147_483_648.0;
         for f in 0..frames {
@@ -73,6 +80,13 @@ pub(crate) fn pcm_bytes_to_f64_stereo(raw: &[u8], bytes_per_frame: usize) -> (Ve
             right.push(r as f64 * INV_I24_SHIFT8);
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn pcm_bytes_to_f64_stereo(raw: &[u8], bytes_per_frame: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    pcm_bytes_to_f64_stereo_into(raw, bytes_per_frame, &mut left, &mut right);
     (left, right)
 }
 
@@ -136,10 +150,11 @@ pub(crate) fn pack_f64_stereo_to_f32_bytes(
 }
 
 /// High-precision chunked resampler from `src_rate` to WASAPI Shared mix `dst_rate` using
-/// `roo-dsp` 140 dB Kaiser polyphase linear-phase FIR (`build_precise_linear_filter`).
+/// cached `roo-dsp` 140 dB Kaiser polyphase linear-phase FIR (`precise-linear`), with zero
+/// per-chunk thread spawning and reusable internal buffers.
 #[cfg(target_os = "windows")]
 struct SharedChunkResampler {
-    filter: FirFilter,
+    filter: Arc<FirFilter>,
     ratio: f64,
     out_cursor: f64,
     hist_l: Vec<f64>,
@@ -149,60 +164,80 @@ struct SharedChunkResampler {
 #[cfg(target_os = "windows")]
 impl SharedChunkResampler {
     fn new(src_rate: u32, dst_rate: u32) -> Self {
-        let filter = build_precise_linear_filter(dst_rate as f64, src_rate as f64);
+        let filter = roo_dsp::REGISTRY
+            .build_filter_arc(dst_rate as f64, src_rate as f64, "precise-linear")
+            .unwrap_or_else(|| Arc::new(build_precise_linear_filter(dst_rate as f64, src_rate as f64)));
         let ratio = dst_rate as f64 / src_rate as f64;
         Self {
             filter,
             ratio,
             out_cursor: 0.0,
-            hist_l: Vec::new(),
-            hist_r: Vec::new(),
+            hist_l: Vec::with_capacity(8192),
+            hist_r: Vec::with_capacity(8192),
         }
     }
 
-    fn process(&mut self, in_l: &[f64], in_r: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    fn process_into(&mut self, in_l: &[f64], in_r: &[f64], out_l: &mut Vec<f64>, out_r: &mut Vec<f64>) {
+        out_l.clear();
+        out_r.clear();
         if in_l.is_empty() || in_r.is_empty() {
-            return (Vec::new(), Vec::new());
+            return;
         }
         let guard_pad = ((-self.filter.lo).max(self.filter.hi) as f64 / self.ratio.max(0.1)).ceil()
             as usize
             + 64;
-        let prev_len = self.hist_l.len();
-        let mut combined_l = Vec::with_capacity(prev_len + in_l.len());
-        let mut combined_r = Vec::with_capacity(prev_len + in_r.len());
-        combined_l.extend_from_slice(&self.hist_l);
-        combined_l.extend_from_slice(in_l);
-        combined_r.extend_from_slice(&self.hist_r);
-        combined_r.extend_from_slice(in_r);
+        self.hist_l.extend_from_slice(in_l);
+        self.hist_r.extend_from_slice(in_r);
 
-        let safe_in_end = combined_l.len().saturating_sub(guard_pad);
-        let start_out = (self.out_cursor.floor() as usize).max(0);
+        let total_len = self.hist_l.len();
+        let safe_in_end = total_len.saturating_sub(guard_pad);
+        let start_out = self.out_cursor.floor() as usize;
         let target_out = ((safe_in_end as f64) * self.ratio).floor() as usize;
 
-        let res = if target_out > start_out {
-            let (ol, or) = fir_upsample_range_stereo(
-                &combined_l,
-                &combined_r,
-                &self.filter,
-                self.ratio,
-                start_out,
-                target_out,
-            );
-            let consumed_in = ((target_out - start_out) as f64 / self.ratio).floor() as usize;
-            let keep_from = (prev_len + in_l.len()).saturating_sub(guard_pad * 2);
-            let advance_in = keep_from.min(consumed_in.max(prev_len));
-            self.hist_l = combined_l[keep_from..].to_vec();
-            self.hist_r = combined_r[keep_from..].to_vec();
+        if target_out > start_out {
+            let n_out = target_out - start_out;
+            out_l.resize(n_out, 0.0);
+            out_r.resize(n_out, 0.0);
+            // Single-threaded polyphase evaluation (zero OS thread spawn per 4096-frame chunk)
+            let in_len = total_len;
+            if let Some(ref phases) = self.filter.poly_phases {
+                let p = phases.p;
+                let q = phases.q;
+                for i in 0..n_out {
+                    let out_idx = start_out + i;
+                    let phi = out_idx % p;
+                    let entry = &phases.entries[phi];
+                    let k_base = entry.k0 + (out_idx / p) as i32 * q as i32;
+                    let t = entry.t;
+                    if k_base >= 0 && (k_base as usize + t) <= in_len {
+                        let start = k_base as usize;
+                        let (l, r) = roo_dsp::fir::polyphase_dot_product_stereo(
+                            &self.hist_l[start..start + t],
+                            &self.hist_r[start..start + t],
+                            &entry.g,
+                        );
+                        out_l[i] = l;
+                        out_r[i] = r;
+                    } else {
+                        out_l[i] = roo_dsp::fir::fir_sample(&self.hist_l, in_len, out_idx, self.ratio, &self.filter);
+                        out_r[i] = roo_dsp::fir::fir_sample(&self.hist_r, in_len, out_idx, self.ratio, &self.filter);
+                    }
+                }
+            } else {
+                for i in 0..n_out {
+                    let out_idx = start_out + i;
+                    out_l[i] = roo_dsp::fir::fir_sample(&self.hist_l, in_len, out_idx, self.ratio, &self.filter);
+                    out_r[i] = roo_dsp::fir::fir_sample(&self.hist_r, in_len, out_idx, self.ratio, &self.filter);
+                }
+            }
+            let keep_from = total_len.saturating_sub(guard_pad * 2);
+            if keep_from > 0 {
+                self.hist_l.drain(..keep_from);
+                self.hist_r.drain(..keep_from);
+            }
             let next_cursor = (target_out as f64) - (keep_from as f64 * self.ratio);
             self.out_cursor = next_cursor.max(0.0);
-            let _ = advance_in;
-            (ol, or)
-        } else {
-            self.hist_l = combined_l;
-            self.hist_r = combined_r;
-            (Vec::new(), Vec::new())
-        };
-        res
+        }
     }
 }
 
@@ -477,6 +512,10 @@ where
                     None
                 };
                 let mut limiter = StereoTruePeakLimiter::new(SHARED_CAUDIO_LIMITER_CEILING, mix_rate as f64);
+                let mut src_l = Vec::with_capacity(4096);
+                let mut src_r = Vec::with_capacity(4096);
+                let mut rs_l = Vec::with_capacity(4096);
+                let mut rs_r = Vec::with_capacity(4096);
                 let mut out_bytes = Vec::new();
 
                 while !r_stop.load(Ordering::Relaxed) {
@@ -496,25 +535,26 @@ where
                             if aligned == 0 {
                                 continue;
                             }
-                            let (src_l, src_r) = pcm_bytes_to_f64_stereo(&carry[..aligned], detected_bpf);
+                            pcm_bytes_to_f64_stereo_into(&carry[..aligned], detected_bpf, &mut src_l, &mut src_r);
                             carry.drain(..aligned);
 
-                            let (mut out_l, mut out_r) = if let Some(ref mut rs) = resampler {
-                                rs.process(&src_l, &src_r)
+                            let (out_l, out_r): (&mut Vec<f64>, &mut Vec<f64>) = if let Some(ref mut rs) = resampler {
+                                rs.process_into(&src_l, &src_r, &mut rs_l, &mut rs_r);
+                                (&mut rs_l, &mut rs_r)
                             } else {
-                                (src_l, src_r)
+                                (&mut src_l, &mut src_r)
                             };
                             if out_l.is_empty() {
                                 continue;
                             }
-                            limiter.process_block(&mut out_l, &mut out_r);
+                            limiter.process_block(out_l, out_r);
                             let need_b = out_l.len() * (out_bpf as usize);
                             if out_bytes.len() < need_b {
                                 out_bytes.resize(need_b, 0);
                             }
                             let packed_frames = pack_f64_stereo_to_f32_bytes(
-                                &out_l,
-                                &out_r,
+                                out_l,
+                                out_r,
                                 mix_channels,
                                 &mut out_bytes[..need_b],
                             );
