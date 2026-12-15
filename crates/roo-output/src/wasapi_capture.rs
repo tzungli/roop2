@@ -106,6 +106,16 @@ pub struct AudioCaptureDspConfig {
     pub exclusive: bool,
     #[serde(default)]
     pub radio_enhance: String,
+    #[serde(default)]
+    pub analog_mode: String,
+    #[serde(default = "default_capture_analog_amount")]
+    pub analog_amount: f64,
+    #[serde(default)]
+    pub analog_texture: bool,
+}
+
+fn default_capture_analog_amount() -> f64 {
+    0.65
 }
 
 impl Default for AudioCaptureDspConfig {
@@ -121,6 +131,9 @@ impl Default for AudioCaptureDspConfig {
             pcm_bits: 0,
             exclusive: false,
             radio_enhance: String::new(),
+            analog_mode: String::new(),
+            analog_amount: 0.65,
+            analog_texture: false,
         }
     }
 }
@@ -232,6 +245,9 @@ impl From<&AudioCaptureDspConfig> for RealtimeDspConfig {
             dsd_48k: cfg.dsd_48k,
             pcm_bits: cfg.pcm_bits,
             radio_enhance: cfg.radio_enhance.clone(),
+            analog_mode: cfg.analog_mode.clone(),
+            analog_amount: cfg.analog_amount,
+            analog_texture: cfg.analog_texture,
         }
     }
 }

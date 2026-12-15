@@ -155,6 +155,19 @@ pub struct AirPlayReceiverDspConfig {
     /// Radio / Lo-Fi audio enhancer mode (`"off"`, `"light"`, `"medium"`, `"strong"`).
     #[serde(default)]
     pub radio_enhance: String,
+    /// Analog character mode (`"off"`, `"vinyl"`, `"tape"`, `"cassette"`).
+    #[serde(default)]
+    pub analog_mode: String,
+    /// Analog character intensity (`0.0..=1.0`, default `0.65`).
+    #[serde(default = "default_airplay_analog_amount")]
+    pub analog_amount: f64,
+    /// Optional physical texture (surface noise / crackle / tape hiss / wow & flutter).
+    #[serde(default)]
+    pub analog_texture: bool,
+}
+
+fn default_airplay_analog_amount() -> f64 {
+    0.65
 }
 
 impl Default for AirPlayReceiverDspConfig {
@@ -169,6 +182,9 @@ impl Default for AirPlayReceiverDspConfig {
             dsd_48k: false,
             pcm_bits: 0,
             radio_enhance: String::new(),
+            analog_mode: String::new(),
+            analog_amount: 0.65,
+            analog_texture: false,
         }
     }
 }
@@ -295,6 +311,9 @@ impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
             dsd_48k: cfg.dsd_48k,
             pcm_bits: cfg.pcm_bits,
             radio_enhance: cfg.radio_enhance.clone(),
+            analog_mode: cfg.analog_mode.clone(),
+            analog_amount: cfg.analog_amount,
+            analog_texture: cfg.analog_texture,
         }
     }
 }

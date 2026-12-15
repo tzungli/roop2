@@ -344,8 +344,8 @@ async function pushSpotifyMetadataToDlna(capStatus, np) {
     const lanHost = capStatus.localIp || '127.0.0.1';
     const spSeq = ++_spotifyConnectDlnaSyncSeq;
     const liveUrl = isDsdOut
-      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}&sp=${spSeq}`
-      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}&sp=${spSeq}`;
+      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}&sp=${spSeq}&preroll_ms=1300`
+      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}&sp=${spSeq}&preroll_ms=1300`;
 
     await window.electronAPI.dlnaPlayLiveUrl({
       deviceId: state.activeAudioZone,
@@ -658,6 +658,19 @@ function bindSpotifyConnectEvents() {
     keyEl.addEventListener('input', () => saveSpotifyConnectConfig(false));
     keyEl.addEventListener('change', () => saveSpotifyConnectConfig(true));
     keyEl.addEventListener('blur', () => saveSpotifyConnectConfig(true));
+  }
+
+  const linkSoloistApply = document.getElementById('linkSpotifySoloistApply');
+  if (linkSoloistApply) {
+    linkSoloistApply.addEventListener('click', (e) => {
+      e.preventDefault();
+      const url = 'https://developer.spotify.com/personal/documentation/soloist';
+      if (window.electronAPI && typeof window.electronAPI.openExternal === 'function') {
+        window.electronAPI.openExternal(url);
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    });
   }
 
   const btnBrowse = document.getElementById('btnBrowseSoloistPath');

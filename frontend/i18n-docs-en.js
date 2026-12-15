@@ -220,16 +220,16 @@
                 <span class="spec-value">FLAC (24/192), WAV (32-bit Float), AIFF, DSF (DSD64/128/256/512), DFF, MP3, M4A, AAC, OGG</span>`,
 
     'about.tech.s2': `<span class="spec-label">PCM Upsampling Engine</span>
-                <span class="spec-value">Proprietary 64-bit floating polyphase FIR kernel: 2x/4x integer upsampling, 96k/192k/384k DXD; 8 filter phases including Pure-Flat, Linear/Min-Phase, Gaussian, PS-EXT2 (stopband down to -180dB)</span>`,
+                <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 11 filters including Sinc-2M, Sinc-1M, Apod-3, Gauss-XL, and Gauss-L (stopband down to -229 dB)</span>`,
 
     'about.tech.s3': `<span class="spec-label">DSD Modulator</span>
-                <span class="spec-value">2nd/5th/7th-order resonant noise-shaping 1-bit Delta-Sigma modulators (DSD64 to DSD512); parallel multi-core modulation with seamless segment stitching</span>`,
+                <span class="spec-value">8 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, EC-7 Lite, EC-5/7 Ultra, and Trellis-7 M8 (DSD64 to DSD512, in-band SNR up to 254.3 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
-                <span class="spec-value">Headroom management (-24dB to 0dB), Crossfeed, 6-band PEQ with 6 user preset slots, Convolution (IR), 30k/50k ultrasonic safety filters</span>`,
+                <span class="spec-value">Headroom management (-24dB to 0dB), Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), 30k/50k ultrasonic safety filters</span>`,
 
     'about.tech.s5': `<span class="spec-label">Audio Output Architecture</span>
-                <span class="spec-value">WASAPI Exclusive Mode (Bit-Perfect direct DAC access), DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through)</span>`,
+                <span class="spec-value">WASAPI Exclusive Mode, native ASIO output, DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay &amp; Spotify Connect receiver streaming</span>`,
 
     'about.tech.s6': `<span class="spec-label">Local Database</span>
                 <span class="spec-value">High-speed JSON index cache, multi-level path/metadata de-duplication, full favorites and play-count synchronization</span>`,
@@ -726,6 +726,19 @@
                 <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k / 40k</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
                 <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra / Trellis-7 M8</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
                 <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>40k / 50k / Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with dual-band 7th-order Trellis (254.26 dB SNR, -222.68 dBFS ultrasonic floor) for holographic 3D soundstage depth.</li>
+              </ul>
+
+              <!-- Section 6: Radio Enhancer & Analog Character Modules -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">6. Radio Enhancer &amp; Analog Character Modules</h4>
+              <p style="font-size: 12.5px; margin-bottom: 8px;">
+                Available in real time across local playback, WASAPI Exclusive, ASIO, DLNA, AirPlay Receiver, Spotify Connect, and external audio capture (bit-exact zero-cost bypass when Off):
+              </p>
+              <ul>
+                <li><strong>Radio Enhancer</strong>: Four-stage time-domain restoration chain tailored for FM broadcasts, internet radio, and low-bitrate streams (48–128 kbps), combining a <strong>19 kHz FM pilot notch</strong>, <strong>adaptive HF de-hiss</strong>, <strong>12–20 kHz harmonic bandwidth extension (BWE)</strong>, and <strong>micro-dynamic expansion</strong>. Offers <code>Light</code> (gentle air restoration), <code>Medium</code> (balanced harmonics and punch), and <code>Strong</code> (rescues dull 48–64 kbps streams).</li>
+                <li><strong>Analog Character — Vinyl</strong>: Side-channel elliptical high-pass filter below 140 Hz (focused mono bass), warm phono low-mid body, 2x oversampled asymmetric even-harmonic saturation, and smooth cartridge HF roll-off. <strong>Sonic Character</strong>: Tight, centered bass and rich, dense vocals free of digital glare.</li>
+                <li><strong>Analog Character — Open-Reel (15 ips)</strong>: Classic 78 Hz tape head bump, dynamic high-frequency flux compression, and symmetric magnetic hysteresis saturation. <strong>Sonic Character</strong>: Crisp at low levels while naturally taming hot treble transients for effortless studio-master glue.</li>
+                <li><strong>Analog Character — Cassette</strong>: Warm 105 Hz low-mid focus, 52 Hz sub-cut, vintage ~11.5 kHz roll-off, richer magnetic saturation, and subtle narrow-track stereo crosstalk. <strong>Sonic Character</strong>: Nostalgic, warm, fatigue-free midrange charm.</li>
+                <li><strong>Independent Depth &amp; Physical Texture</strong>: Adjust <strong>Depth (10%–100%)</strong> per mode and toggle <strong>Noise / Wow</strong> independently (off by default; when enabled, adds 33⅓ RPM eccentricity wow, pink surface noise, and sparse dust crackle for Vinyl, or wow/flutter and tape hiss for Open-Reel/Cassette, fading smoothly during digital silence).</li>
               </ul>
             </div>`,
   };

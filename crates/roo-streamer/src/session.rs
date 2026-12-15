@@ -1554,6 +1554,16 @@ pub struct DspExtraConfig {
     pub dac_bits: u8,
     #[serde(alias = "radio_enhance", default)]
     pub radio_enhance: String,
+    #[serde(alias = "analog_mode", default)]
+    pub analog_mode: String,
+    #[serde(alias = "analog_amount", default = "default_analog_amount")]
+    pub analog_amount: f64,
+    #[serde(alias = "analog_texture", default)]
+    pub analog_texture: bool,
+}
+
+fn default_analog_amount() -> f64 {
+    0.65
 }
 
 impl DspExtraConfig {
@@ -1568,6 +1578,8 @@ impl DspExtraConfig {
             || self.crossfeed_enabled
             || self.dac_bits >= 8
             || roo_dsp::RadioEnhancerMode::from_str_lossy(&self.radio_enhance).is_active()
+            || (roo_dsp::AnalogMode::from_str_lossy(&self.analog_mode).is_active()
+                && self.analog_amount > 1e-4)
     }
 }
 
@@ -1610,6 +1622,18 @@ fn apply_pre_upsample_dsp(
     if radio_mode.is_active() {
         let mut enh = roo_dsp::RadioEnhancer::new(src_rate as f64, radio_mode);
         enh.process_in_place(left, right);
+    }
+
+    // 0b. Analog Character Simulator (Vinyl / Open-Reel Tape / Cassette + optional physical texture)
+    let analog_mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
+    if analog_mode.is_active() && extra.analog_amount > 1e-4 {
+        let mut analog = roo_dsp::AnalogCharacter::new(
+            src_rate as f64,
+            analog_mode,
+            extra.analog_amount,
+            extra.analog_texture,
+        );
+        analog.process_in_place(left, right);
     }
 
     // 1. Parametric EQ (Cramp-Free matched IIR or 4097-tap zero-phase Linear-Phase FIR)

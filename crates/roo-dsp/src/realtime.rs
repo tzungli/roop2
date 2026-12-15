@@ -72,6 +72,10 @@ fn default_dsd_order() -> u8 {
     5
 }
 
+fn default_analog_amount() -> f64 {
+    0.65
+}
+
 /// Shared configuration for real-time streaming DSP (AirPlay receiver, WASAPI capture, etc.).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +95,15 @@ pub struct RealtimeDspConfig {
     /// Radio / Lo-Fi audio enhancer mode (`"off"`, `"light"`, `"medium"`, `"strong"`).
     #[serde(default)]
     pub radio_enhance: String,
+    /// Analog character mode (`"off"`, `"vinyl"`, `"tape"`, `"cassette"`).
+    #[serde(default)]
+    pub analog_mode: String,
+    /// Analog character intensity (`0.0..=1.0`, default `0.65`).
+    #[serde(default = "default_analog_amount")]
+    pub analog_amount: f64,
+    /// Optional physical texture (surface noise / crackle / tape hiss / wow & flutter).
+    #[serde(default)]
+    pub analog_texture: bool,
 }
 
 impl Default for RealtimeDspConfig {
@@ -105,6 +118,9 @@ impl Default for RealtimeDspConfig {
             dsd_48k: false,
             pcm_bits: 0,
             radio_enhance: String::new(),
+            analog_mode: String::new(),
+            analog_amount: 0.65,
+            analog_texture: false,
         }
     }
 }
@@ -533,6 +549,7 @@ pub struct RealtimeDspPipeline {
     dc_blocker: StereoDcBlocker,
     dc_block_enabled: bool,
     radio_enhancer: crate::radio_enhancer::RadioEnhancer,
+    analog_character: crate::analog_character::AnalogCharacter,
     dsp_enabled: bool,
 }
 
@@ -678,6 +695,12 @@ impl RealtimeDspPipeline {
                     base_in as f64,
                     crate::radio_enhancer::RadioEnhancerMode::from_str_lossy(&cfg.radio_enhance),
                 ),
+                analog_character: crate::analog_character::AnalogCharacter::new(
+                    base_in as f64,
+                    crate::analog_character::AnalogMode::from_str_lossy(&cfg.analog_mode),
+                    cfg.analog_amount,
+                    cfg.analog_texture,
+                ),
                 dsp_enabled: cfg.enabled,
             };
         }
@@ -726,6 +749,12 @@ impl RealtimeDspPipeline {
             radio_enhancer: crate::radio_enhancer::RadioEnhancer::new(
                 base_in as f64,
                 crate::radio_enhancer::RadioEnhancerMode::from_str_lossy(&cfg.radio_enhance),
+            ),
+            analog_character: crate::analog_character::AnalogCharacter::new(
+                base_in as f64,
+                crate::analog_character::AnalogMode::from_str_lossy(&cfg.analog_mode),
+                cfg.analog_amount,
+                cfg.analog_texture,
             ),
             dsp_enabled: cfg.enabled,
         }
@@ -791,6 +820,7 @@ impl RealtimeDspPipeline {
         self.tp_limiter.reset();
         self.dc_blocker.reset();
         self.radio_enhancer.reset();
+        self.analog_character.reset();
         if let Some(pre) = self.pre_resampler.as_mut() {
             pre.reset();
         }
@@ -811,24 +841,30 @@ impl RealtimeDspPipeline {
         if n == 0 {
             return false;
         }
-        let (clean_l, clean_r): (&[f64], &[f64]) =
-            if self.dc_block_enabled || self.radio_enhancer.is_active() {
-                self.scratch_dc_l.clear();
-                self.scratch_dc_r.clear();
-                self.scratch_dc_l.extend_from_slice(&in_l[..n]);
-                self.scratch_dc_r.extend_from_slice(&in_r[..n]);
-                if self.dc_block_enabled {
-                    self.dc_blocker
-                        .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
-                }
-                if self.radio_enhancer.is_active() {
-                    self.radio_enhancer
-                        .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
-                }
-                (&self.scratch_dc_l, &self.scratch_dc_r)
-            } else {
-                (&in_l[..n], &in_r[..n])
-            };
+        let (clean_l, clean_r): (&[f64], &[f64]) = if self.dc_block_enabled
+            || self.radio_enhancer.is_active()
+            || self.analog_character.is_active()
+        {
+            self.scratch_dc_l.clear();
+            self.scratch_dc_r.clear();
+            self.scratch_dc_l.extend_from_slice(&in_l[..n]);
+            self.scratch_dc_r.extend_from_slice(&in_r[..n]);
+            if self.dc_block_enabled {
+                self.dc_blocker
+                    .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
+            if self.radio_enhancer.is_active() {
+                self.radio_enhancer
+                    .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
+            if self.analog_character.is_active() {
+                self.analog_character
+                    .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
+            (&self.scratch_dc_l, &self.scratch_dc_r)
+        } else {
+            (&in_l[..n], &in_r[..n])
+        };
 
         let resampler = self.pre_resampler.as_mut().or(self.drift_resampler.as_mut());
         let (stage_l, stage_r): (&[f64], &[f64]) = if let Some(r) = resampler {

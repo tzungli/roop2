@@ -57,8 +57,8 @@ lto = "thin"
 strip = "symbols"
 
 # Full-LTO single-CGU distribution profile for maximum DSP throughput (+10-25% on heavy DSD/FIR)
+# Keep default unwind panic strategy so tokio tasks and catch_unwind guards never fastfail-abort the app.
 [profile.dist]
 inherits = "release"
 lto = "fat"
 codegen-units = 1
-panic = "abort"

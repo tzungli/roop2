@@ -126,6 +126,11 @@ function buildDspExtraPayload(dspOverride = null) {
   const radioEnhance = ['light', 'medium', 'strong'].includes(String(cfg.radioEnhance || '').toLowerCase())
     ? String(cfg.radioEnhance).toLowerCase()
     : 'off';
+  const analogMode = ['vinyl', 'tape', 'cassette'].includes(String(cfg.analogMode || '').toLowerCase())
+    ? String(cfg.analogMode).toLowerCase()
+    : 'off';
+  const analogAmount = numClamp(cfg.analogAmount, 0.65, 0.1, 1.0);
+  const analogTexture = !!cfg.analogTexture;
   return {
     dsdHeadroomDb,
     declip: !!cfg.declip,
@@ -140,8 +145,31 @@ function buildDspExtraPayload(dspOverride = null) {
     crossfeedPreset: ['chumoy', 'bauer', 'meier'].includes(cfg.crossfeedPreset) ? cfg.crossfeedPreset : 'chumoy',
     crossfeedLevel: parseCrossfeedLevelNum(cfg.crossfeedLevel),
     dacBits,
-    radioEnhance
+    radioEnhance,
+    analogMode,
+    analogAmount,
+    analogTexture
   };
+}
+
+function syncAnalogCharacterUI() {
+  const curMode = ['vinyl', 'tape', 'cassette'].includes(String(state.dsp.analogMode || '').toLowerCase())
+    ? String(state.dsp.analogMode).toLowerCase()
+    : 'off';
+  document.querySelectorAll('#dspAnalogModeSelector .dsp-pill[data-analog-mode]').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-analog-mode') === curMode);
+  });
+  const subRow = document.getElementById('dspAnalogSubRow');
+  if (subRow) subRow.style.display = curMode === 'off' ? 'none' : 'flex';
+  const pct = Math.round(
+    (Number.isFinite(Number(state.dsp.analogAmount)) ? Math.max(0.1, Math.min(1.0, Number(state.dsp.analogAmount))) : 0.65) * 100
+  );
+  const slider = document.getElementById('dspAnalogAmountSlider');
+  if (slider) slider.value = String(pct);
+  const valEl = document.getElementById('dspAnalogAmountVal');
+  if (valEl) valEl.textContent = `${pct}%`;
+  const texBtn = document.getElementById('toggleDspAnalogTexture');
+  if (texBtn) texBtn.classList.toggle('active', !!state.dsp.analogTexture);
 }
 
 function hasActiveDspExtra(dspOverride = null) {
@@ -155,7 +183,8 @@ function hasActiveDspExtra(dspOverride = null) {
     || (e.loudnessEnabled && e.loudnessAttenuationDb < -0.5)
     || e.crossfeedEnabled
     || e.dacBits >= 8
-    || (e.radioEnhance && e.radioEnhance !== 'off');
+    || (e.radioEnhance && e.radioEnhance !== 'off')
+    || (e.analogMode && e.analogMode !== 'off' && e.analogAmount > 1e-4);
 }
 
 function dspExtraPayloadJson(dspOverride = null) {
@@ -512,6 +541,9 @@ const state = {
         dsdHeadroomDb: [-6, -3, -0.5].includes(Number(saved.dsdHeadroomDb)) ? Number(saved.dsdHeadroomDb) : -3,
         declip: saved.declip === true,
         radioEnhance: ['light', 'medium', 'strong'].includes(String(saved.radioEnhance || '').toLowerCase()) ? String(saved.radioEnhance).toLowerCase() : 'off',
+        analogMode: ['vinyl', 'tape', 'cassette'].includes(String(saved.analogMode || '').toLowerCase()) ? String(saved.analogMode).toLowerCase() : 'off',
+        analogAmount: Number.isFinite(Number(saved.analogAmount)) ? Math.max(0.1, Math.min(1.0, Number(saved.analogAmount))) : 0.65,
+        analogTexture: saved.analogTexture === true,
         delayLMs: Number.isFinite(Number(saved.delayLMs)) ? Math.max(0, Math.min(20, Number(saved.delayLMs))) : 0,
         delayRMs: Number.isFinite(Number(saved.delayRMs)) ? Math.max(0, Math.min(20, Number(saved.delayRMs))) : 0,
         balanceDb: Number.isFinite(Number(saved.balanceDb)) ? Math.max(-6, Math.min(6, Number(saved.balanceDb))) : 0,
@@ -527,7 +559,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, radioEnhance: 'off', delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogTexture: false, delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -18891,6 +18923,7 @@ function updateSignalPathUI(track = null) {
   document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-radio-enhance') === curRadioEnh);
   });
+  syncAnalogCharacterUI();
 
   // PEQ editor state (modal open / live sync)
   syncPeqModalUI();
@@ -22392,6 +22425,44 @@ function initDspControls() {
       state.dsp.radioEnhance = ['light', 'medium', 'strong'].includes(mode) ? mode : 'off';
       dspRadioEnhanceSelector.querySelectorAll('.dsp-pill[data-radio-enhance]').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
+      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      triggerLiveDspUpdate();
+    });
+  }
+
+  // 類比模擬 (off / vinyl / tape / cassette) + 強度 + 底噪／抖晃開關
+  const dspAnalogModeSelector = document.getElementById('dspAnalogModeSelector');
+  if (dspAnalogModeSelector) {
+    dspAnalogModeSelector.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-pill[data-analog-mode]');
+      if (!btn) return;
+      const mode = btn.getAttribute('data-analog-mode') || 'off';
+      state.dsp.analogMode = ['vinyl', 'tape', 'cassette'].includes(mode) ? mode : 'off';
+      syncAnalogCharacterUI();
+      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      triggerLiveDspUpdate();
+    });
+  }
+  const dspAnalogAmountSlider = document.getElementById('dspAnalogAmountSlider');
+  if (dspAnalogAmountSlider) {
+    dspAnalogAmountSlider.addEventListener('input', () => {
+      const pct = Math.max(10, Math.min(100, parseInt(dspAnalogAmountSlider.value, 10) || 65));
+      state.dsp.analogAmount = pct / 100;
+      const valEl = document.getElementById('dspAnalogAmountVal');
+      if (valEl) valEl.textContent = `${pct}%`;
+    });
+    dspAnalogAmountSlider.addEventListener('change', () => {
+      const pct = Math.max(10, Math.min(100, parseInt(dspAnalogAmountSlider.value, 10) || 65));
+      state.dsp.analogAmount = pct / 100;
+      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      triggerLiveDspUpdate();
+    });
+  }
+  const toggleDspAnalogTexture = document.getElementById('toggleDspAnalogTexture');
+  if (toggleDspAnalogTexture) {
+    toggleDspAnalogTexture.addEventListener('click', () => {
+      state.dsp.analogTexture = !state.dsp.analogTexture;
+      toggleDspAnalogTexture.classList.toggle('active', !!state.dsp.analogTexture);
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       triggerLiveDspUpdate();
     });
@@ -29570,6 +29641,9 @@ function cloneDspConfig(dspObj) {
     dsdHeadroomDb: [-6, -3, -0.5].includes(Number(src.dsdHeadroomDb)) ? Number(src.dsdHeadroomDb) : -3,
     declip: !!src.declip,
     radioEnhance: ['light', 'medium', 'strong'].includes(String(src.radioEnhance || '').toLowerCase()) ? String(src.radioEnhance).toLowerCase() : 'off',
+    analogMode: ['vinyl', 'tape', 'cassette'].includes(String(src.analogMode || '').toLowerCase()) ? String(src.analogMode).toLowerCase() : 'off',
+    analogAmount: Number.isFinite(Number(src.analogAmount)) ? Math.max(0.1, Math.min(1.0, Number(src.analogAmount))) : 0.65,
+    analogTexture: !!src.analogTexture,
     delayLMs: Number.isFinite(Number(src.delayLMs)) ? Number(src.delayLMs) : 0,
     delayRMs: Number.isFinite(Number(src.delayRMs)) ? Number(src.delayRMs) : 0,
     balanceDb: Number.isFinite(Number(src.balanceDb)) ? Number(src.balanceDb) : 0,
@@ -29751,6 +29825,7 @@ function syncDspControlsFromState() {
   document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-radio-enhance') === curRadioEnh);
   });
+  syncAnalogCharacterUI();
 
   if (typeof renderUserFilterChips === 'function') renderUserFilterChips();
   if (typeof updateLocalDsdNotice === 'function') updateLocalDsdNotice();
@@ -30090,26 +30165,30 @@ function buildZoneCardElement({ zoneId, name, iconKind, device, tooltip, isActiv
       <div class="roon-zone-meta">
         <div class="roon-zone-title-line">
           <span class="roon-zone-name">${escapeXml(name)}</span>
-          <span class="roon-zone-dsp-pill">${escapeXml(dspTag)}</span>
-          ${volBadge ? `<span class="roon-zone-vol-pill ${volBadge.cls}" title="${escapeXml(volBadge.title)}" aria-label="${escapeXml(volBadge.title)}">${volBadge.svg}</span>` : ''}
-        </div>
-        ${hasTrack ? `
-          <div class="roon-zone-track-line">
-            <img class="roon-zone-mini-cover" src="${escapeXml(miniCoverSrc)}" alt="">
-            <span class="roon-zone-now-playing">${info.isPlaying ? '▶ ' : '⏸ '}${escapeXml(info.track.title || info.track.album || '')}</span>
+          <div class="roon-zone-badges">
+            <span class="roon-zone-dsp-pill">${escapeXml(dspTag)}</span>
+            ${volBadge ? `<span class="roon-zone-vol-pill ${volBadge.cls}" title="${escapeXml(volBadge.title)}" aria-label="${escapeXml(volBadge.title)}">${volBadge.svg}</span>` : ''}
           </div>
-        ` : `<div class="roon-zone-idle-label">待命中</div>`}
-      </div>
-      <div class="roon-zone-transport">
-        <button type="button" class="roon-zone-inline-nav roon-zone-inline-prev" ${disabledAttr} title="此區域上一首" aria-label="此區域上一首">
-          ${prevSvg}
-        </button>
-        <button type="button" class="roon-zone-inline-play ${info.isPlaying ? 'playing' : ''}" ${disabledAttr} title="${info.isPlaying ? '暫停此區域' : '繼續播放此區域'}" aria-label="${info.isPlaying ? '暫停此區域' : '繼續播放此區域'}">
-          ${info.isPlaying ? pauseSvg : playSvg}
-        </button>
-        <button type="button" class="roon-zone-inline-nav roon-zone-inline-next" ${disabledAttr} title="此區域下一首" aria-label="此區域下一首">
-          ${nextSvg}
-        </button>
+        </div>
+        <div class="roon-zone-bottom-line">
+          ${hasTrack ? `
+            <div class="roon-zone-track-line">
+              <img class="roon-zone-mini-cover" src="${escapeXml(miniCoverSrc)}" alt="">
+              <span class="roon-zone-now-playing">${info.isPlaying ? '▶ ' : '⏸ '}${escapeXml(info.track.title || info.track.album || '')}</span>
+            </div>
+          ` : `<div class="roon-zone-idle-label">待命中</div>`}
+          <div class="roon-zone-transport">
+            <button type="button" class="roon-zone-inline-nav roon-zone-inline-prev" ${disabledAttr} title="此區域上一首" aria-label="此區域上一首">
+              ${prevSvg}
+            </button>
+            <button type="button" class="roon-zone-inline-play ${info.isPlaying ? 'playing' : ''}" ${disabledAttr} title="${info.isPlaying ? '暫停此區域' : '繼續播放此區域'}" aria-label="${info.isPlaying ? '暫停此區域' : '繼續播放此區域'}">
+              ${info.isPlaying ? pauseSvg : playSvg}
+            </button>
+            <button type="button" class="roon-zone-inline-nav roon-zone-inline-next" ${disabledAttr} title="此區域下一首" aria-label="此區域下一首">
+              ${nextSvg}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   `;
@@ -30430,6 +30509,9 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     dsd48k: !!(dsp.dsd48k && dsp.dsdTransport !== 'dop'),
     pcmBits,
     radioEnhance: ['light', 'medium', 'strong'].includes(String(dsp.radioEnhance || '').toLowerCase()) ? String(dsp.radioEnhance).toLowerCase() : 'off',
+    analogMode: ['vinyl', 'tape', 'cassette'].includes(String(dsp.analogMode || '').toLowerCase()) ? String(dsp.analogMode).toLowerCase() : 'off',
+    analogAmount: Number.isFinite(Number(dsp.analogAmount)) ? Math.max(0.1, Math.min(1.0, Number(dsp.analogAmount))) : 0.65,
+    analogTexture: !!dsp.analogTexture,
   };
 }
 

@@ -512,21 +512,12 @@ h1, h2, h3, h4, h5, h6 {
 .roo-overview-header {
   display: flex;
   align-items: flex-end;
-  justify-content: space-between;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 16px 32px;
   padding-bottom: 8px;
   margin-bottom: 32px;
   border-bottom: none;
-}
-
-.roo-greeting {
-  font-size: 24px;
-  font-weight: 600;
-  margin: 0;
-  color: var(--text-main);
-  letter-spacing: -0.02em;
-  line-height: 1.2;
 }
 
 .roo-stats-grid {
@@ -570,7 +561,7 @@ h1, h2, h3, h4, h5, h6 {
 .stat-info {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 2px;
   min-width: 0;
 }
@@ -7237,20 +7228,20 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   box-shadow: 0 14px 38px rgba(0, 0, 0, 0.12);
 }
 
-/* Floating Output Popover Card (Roon-style clean zone picker) */
+/* Floating Output Popover Card (Tonal Studio Zone Picker) */
 .roo-output-popover {
   position: fixed;
   bottom: 92px;
   right: 76px;
   z-index: 1000;
-  width: 392px;
+  width: 416px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 120px);
-  background: var(--popover-bg, #181a24);
-  background-color: var(--popover-bg, #181a24);
-  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
-  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.55);
+  background: var(--overview-tonal, #181a24);
+  background-color: var(--overview-tonal, #181a24);
+  border: none;
+  border-radius: 2px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
   padding: 0;
   overflow: hidden;
   box-sizing: border-box;
@@ -7262,8 +7253,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 [data-theme="light"] .roo-output-popover {
   background: #ffffff;
   background-color: #ffffff;
-  border: 1px solid rgba(15, 23, 42, 0.1);
-  box-shadow: 0 12px 34px rgba(15, 23, 42, 0.14);
+  border: none;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
 }
 
 .roo-bottom-icon-wrap {
@@ -7277,10 +7268,11 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .roon-zone-list-wrap {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   overflow-y: auto;
   flex: 1 1 auto;
   max-height: calc(100vh - 190px);
-  padding: 8px 8px 2px 8px;
+  padding: 8px;
 }
 
 .roon-zone-list-wrap::-webkit-scrollbar {
@@ -7350,10 +7342,10 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .roon-zone-name {
-  font-size: 17px;
-  font-weight: 400;
-  color: var(--text-color, #f1f5f9);
-  letter-spacing: 0.15px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-main, #f1f5f9);
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -7361,7 +7353,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 [data-theme="light"] .roon-zone-name {
-  color: #1e2330;
+  color: #181b25;
 }
 
 .roon-zone-footer {
@@ -7369,59 +7361,60 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 18px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: transparent;
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.02);
 }
 
 [data-theme="light"] .roon-zone-footer {
-  border-top: 1px solid rgba(15, 23, 42, 0.09);
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+  background: #f8f9fc;
 }
 
 .roon-zone-footer-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 6px;
 }
 
 .roon-zone-footer-btn {
   background: transparent;
   border: none;
-  padding: 4px 4px;
+  padding: 5px 8px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 400;
-  color: rgba(255, 255, 255, 0.45);
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.5);
   cursor: pointer;
-  border-radius: 5px;
-  transition: color 0.15s ease, background-color 0.15s ease;
+  border-radius: 2px;
+  transition: color 0.14s ease, background-color 0.14s ease;
   white-space: nowrap;
 }
 
 [data-theme="light"] .roon-zone-footer-btn {
-  color: #8b92a1;
+  color: #6b7280;
 }
 
 .roon-zone-footer-btn.is-active,
 .roon-zone-footer-action {
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, 0.82);
 }
 
 [data-theme="light"] .roon-zone-footer-btn.is-active,
 [data-theme="light"] .roon-zone-footer-action {
-  color: #4b5563;
+  color: #374151;
 }
 
 .roon-zone-footer-btn:hover {
   color: #ffffff;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.07);
 }
 
 [data-theme="light"] .roon-zone-footer-btn:hover {
   color: #111827;
-  background: rgba(15, 23, 42, 0.045);
+  background: rgba(15, 23, 42, 0.055);
 }
 
 .roon-scan-svg.spinning {
@@ -15326,80 +15319,91 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .roon-zone-meta {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   min-width: 0;
   flex: 1;
+  gap: 5px;
 }
 
 .roon-zone-now-playing {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--accent-purple);
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 190px;
-  margin-top: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* =========================================================================
-   Multi-Zone Phase 2: Roon-style Rich Zone Picker Cards
+   Multi-Zone Picker Cards — Tonal Studio Aligned
    ========================================================================= */
 .roon-zone-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
+  border-radius: 2px;
+  border: none;
   background: rgba(255, 255, 255, 0.03);
-  transition: border-color 0.16s ease, background 0.16s ease;
-  margin-bottom: 6px;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease;
+  margin-bottom: 0;
 }
 
 .roon-zone-card:hover {
-  border-color: rgba(124, 92, 255, 0.35);
-  background: rgba(124, 92, 255, 0.06);
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .roon-zone-card.active {
-  border-color: rgba(124, 92, 255, 0.55);
-  background: rgba(124, 92, 255, 0.11);
+  background: rgba(124, 92, 255, 0.13);
+  box-shadow: inset 2px 0 0 var(--accent-purple);
 }
 
 .roon-zone-card-main {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   cursor: pointer;
 }
 
 .roon-zone-title-line {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   width: 100%;
   min-width: 0;
 }
 
 .roon-zone-title-line .roon-zone-name {
-  flex: 0 1 auto;
-  min-width: 64px;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.roon-zone-badges {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
 .roon-zone-dsp-pill {
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--accent-purple);
-  background: rgba(124, 92, 255, 0.12);
-  border: 1px solid rgba(124, 92, 255, 0.28);
-  padding: 1px 6px;
-  border-radius: 999px;
+  background: rgba(124, 92, 255, 0.14);
+  border: none;
+  padding: 2px 6px;
+  border-radius: 2px;
   white-space: nowrap;
   flex-shrink: 0;
+  line-height: 1.3;
 }
 
 .roon-zone-vol-pill {
@@ -15409,9 +15413,9 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   width: 20px;
   height: 20px;
   padding: 0;
-  border-radius: 999px;
+  border-radius: 2px;
   flex-shrink: 0;
-  border: 1px solid transparent;
+  border: none;
   line-height: 1;
 }
 
@@ -15430,67 +15434,75 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .roon-zone-vol-pill.vol-sync {
   color: #34d399;
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.3);
+  background: rgba(16, 185, 129, 0.14);
 }
 
 .roon-zone-vol-pill.vol-fixed {
   color: #f87171;
-  background: rgba(239, 68, 68, 0.1);
-  border-color: rgba(239, 68, 68, 0.26);
+  background: rgba(239, 68, 68, 0.13);
 }
 
 .roon-zone-vol-pill.vol-pending {
   color: var(--text-muted);
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+[data-theme="light"] .roon-zone-dsp-pill {
+  color: #5b46e8;
+  background: rgba(124, 92, 255, 0.11);
 }
 
 [data-theme="light"] .roon-zone-vol-pill.vol-sync {
   color: #047857;
-  background: rgba(16, 185, 129, 0.1);
-  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.12);
 }
 
 [data-theme="light"] .roon-zone-vol-pill.vol-fixed {
   color: #b91c1c;
-  background: rgba(239, 68, 68, 0.08);
-  border-color: rgba(239, 68, 68, 0.24);
+  background: rgba(239, 68, 68, 0.1);
 }
 
 [data-theme="light"] .roon-zone-vol-pill.vol-pending {
   color: #64748b;
-  background: rgba(15, 23, 42, 0.05);
-  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.roon-zone-bottom-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
 }
 
 .roon-zone-track-line {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 4px;
   min-width: 0;
-  max-width: 100%;
+  flex: 1 1 auto;
 }
 
 .roon-zone-mini-cover {
   width: 22px;
   height: 22px;
-  border-radius: 4px;
+  border-radius: 2px;
   object-fit: cover;
   flex-shrink: 0;
 }
 
 .roon-zone-idle-label {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  margin-top: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .roon-zone-transport {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
 }
 
@@ -15498,8 +15510,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   width: 24px;
   height: 24px;
   min-width: 24px;
-  border-radius: 50%;
-  border: 1px solid transparent;
+  border-radius: 2px;
+  border: none;
   background: transparent;
   color: var(--text-sub);
   display: inline-flex;
@@ -15508,22 +15520,21 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   cursor: pointer;
   flex-shrink: 0;
   padding: 0;
-  transition: all 0.16s ease;
+  transition: color 0.14s ease, background-color 0.14s ease;
 }
 
 .roon-zone-inline-nav:hover:not(:disabled) {
   background: rgba(124, 92, 255, 0.14);
   color: var(--accent-purple);
-  border-color: rgba(124, 92, 255, 0.3);
 }
 
 .roon-zone-inline-play {
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  border-radius: 50%;
-  border: 1px solid rgba(124, 92, 255, 0.38);
-  background: rgba(124, 92, 255, 0.12);
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-radius: 2px;
+  border: none;
+  background: rgba(124, 92, 255, 0.15);
   color: var(--accent-purple);
   display: inline-flex;
   align-items: center;
@@ -15531,31 +15542,37 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   cursor: pointer;
   flex-shrink: 0;
   padding: 0;
-  transition: all 0.16s ease;
+  transition: color 0.14s ease, background-color 0.14s ease;
 }
 
 .roon-zone-inline-play:hover:not(:disabled),
 .roon-zone-inline-play.playing:not(:disabled) {
   background: var(--accent-purple);
   color: #ffffff;
-  border-color: var(--accent-purple);
 }
 
 .roon-zone-inline-nav:disabled,
 .roon-zone-inline-play:disabled {
-  opacity: 0.32;
+  opacity: 0.3;
   cursor: default;
   pointer-events: none;
 }
 
 [data-theme="light"] .roon-zone-card {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.09);
+  background: #f5f6fa;
+}
+
+[data-theme="light"] .roon-zone-card:hover {
+  background: #eceef6;
 }
 
 [data-theme="light"] .roon-zone-card.active {
-  background: #f5f3ff;
-  border-color: rgba(124, 92, 255, 0.45);
+  background: rgba(124, 92, 255, 0.09);
+  box-shadow: inset 2px 0 0 var(--accent-purple);
+}
+
+[data-theme="light"] .roon-zone-inline-play {
+  background: rgba(124, 92, 255, 0.12);
 }
 
 /* =========================================================================
@@ -20094,6 +20111,42 @@ body.roo-window-hidden *::after {
 .roo-device-manage-row,
 .supported-device-card {
   contain: layout style paint;
+}
+
+/* Analog Character inline sub-controls (Tonal Studio aligned) */
+.dsp-analog-controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dsp-analog-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dsp-analog-sub-lbl {
+  font-size: 12px;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+.dsp-analog-slider {
+  width: 140px;
+  accent-color: var(--accent-purple);
+  cursor: pointer;
+}
+
+.dsp-analog-sub-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  min-width: 34px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Defer off-screen rendering for long non-virtualized grids/lists */

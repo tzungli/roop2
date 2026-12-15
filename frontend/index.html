@@ -332,9 +332,8 @@
 
       <!-- 1. OVERVIEW VIEW (FLAGSHIP REPLICATION) -->
       <section id="viewOverview" class="content-view active">
-        <!-- 1.1 Greeting & Library Stats Header -->
+        <!-- 1.1 Library Stats Header -->
         <div class="roo-overview-header">
-          <h1 class="roo-greeting" id="rooGreetingTitle">HELLO !</h1>
           <div class="roo-stats-grid">
             <div class="roo-stat-card" id="statCardArtists" role="button" title="檢視藝術家">
               <div class="stat-icon-wrap">
@@ -2398,6 +2397,9 @@
                       <button type="button" class="btn btn-secondary btn-compact" id="btnBrowseSoloistPath">瀏覽</button>
                     </div>
                   </div>
+                  <div class="roo-settings-spotify-field" style="justify-content: flex-start;">
+                    <a href="https://developer.spotify.com/personal/documentation/soloist" id="linkSpotifySoloistApply" class="roo-settings-ext-link" style="font-size: 12.5px; color: var(--accent-primary, #5b6cf9); text-decoration: none; word-break: break-all;" title="開啟 Spotify Soloist 官方申請與下載頁面">https://developer.spotify.com/personal/documentation/soloist ↗</a>
+                  </div>
                   <div class="roo-settings-spotify-field">
                     <label class="roo-settings-spotify-label" for="spotifyApiKeyInput">API Key</label>
                     <div class="roo-settings-spotify-input-row">
@@ -3322,6 +3324,19 @@
                     <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM 或 DSD256</code> ➔ <code>15 階極致整形 (NS-15) / 高通高斯 (HP-Gauss)</code> ➔ <code>關閉 / 40k</code>。Partitioned FFT 百萬階多相卷積提供 242 dB 重建精度與針點結像。</li>
                     <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>40k / 50k / 關閉</code>。262k-pt FFT 兩百萬階磚牆結合雙頻段非對稱 7 階 Trellis（DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
                   </ul>
+
+                  <!-- 區塊六：電台音質強化與類比模擬模組 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">六、電台音質強化與類比模擬模組 (Radio Enhancer &amp; Analog Character)</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">
+                    本機播放、WASAPI 獨占、ASIO、DLNA、AirPlay 接收、Spotify Connect 與外部音訊擷取皆支援即時串接以下前級音色處理模組（關閉時為位元精確零運算直通）：
+                  </p>
+                  <ul>
+                    <li><strong>電台音質強化 (Radio Enhancer)</strong>：專為 FM 廣播、網路電台與低碼率串流（48–128 kbps）設計的四段純時域處理鏈，整合 <strong>19 kHz FM 導頻陷波</strong>、<strong>自適應高頻去嘶聲</strong>、<strong>12–20 kHz 諧波頻寬重建 (BWE)</strong> 與 <strong>微動態擴展</strong>。提供 <code>輕度</code>（溫和補氣）、<code>標準</code>（平衡還原泛音與打擊動態）、<code>強力</code>（拯救悶濁低碼率串流）三段檔位。</li>
+                    <li><strong>類比模擬 — 黑膠 (Vinyl)</strong>：140 Hz 以下 Side 聲道高通橢圓濾波（低頻單聲道凝聚）、唱放溫暖中低頻塑形、2x 過採樣非對稱偶次諧波飽和與柔順高頻滾降。<strong>聲音特性</strong>：低頻結實集中、人聲厚實有密度，消除數位冷硬毛刺。</li>
+                    <li><strong>類比模擬 — 盤帶 (Open-Reel 15 ips)</strong>：經典 78 Hz 磁頭低頻隆起（Head Bump）、動態高頻磁通壓縮與對稱磁滯軟飽和。<strong>聲音特性</strong>：小聲清澈、大聲時高頻自然收斂不刺耳，重現錄音室母帶寬鬆滑順的黏著感。</li>
+                    <li><strong>類比模擬 — 卡帶 (Cassette)</strong>：105 Hz 溫厚中低頻、52 Hz 次低頻修剪、約 11.5 kHz 經典復古滾降、較濃郁磁帶飽和與輕微窄軌串音。<strong>聲音特性</strong>：濃厚復古氛圍、中頻飽滿溫暖、久聽放鬆。</li>
+                    <li><strong>強度與物理紋理獨立控制</strong>：啟用任一類比模式後可自由調整 <strong>強度 (10%–100%)</strong>；並獨立提供 <strong>底噪／抖晃</strong> 開關（預設關閉，開啟後黑膠加入 33⅓ 轉偏心微抖晃、粉紅底噪與細微爆豆聲，盤帶／卡帶加入抖晃與磁帶嘶聲，且於靜音段落自動平滑淡出）。</li>
+                  </ul>
                 </div>
               </div>
 
@@ -3346,11 +3361,11 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s4">
                     <span class="spec-label">專屬 rooDSP</span>
-                    <span class="spec-value">動態餘量管理 (-24dB~0dB)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、30k/50k 超音波安全防護</span>
+                    <span class="spec-value">動態餘量管理 (-24dB~0dB)、電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、30k/50k 超音波安全防護</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s5">
                     <span class="spec-label">音訊輸出架構</span>
-                    <span class="spec-value">WASAPI Exclusive 獨佔模式 (位元完美直通)、DLNA / UPnP MediaRenderer (漸進式 HTTP 串流，支援 DSF 原生直通)</span>
+                    <span class="spec-value">WASAPI Exclusive 獨佔模式、ASIO 原生輸出、DLNA / UPnP MediaRenderer (漸進式 HTTP 串流與 DSF 原生直通)、AirPlay 與 Spotify Connect 接收串流</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s6">
                     <span class="spec-label">本地資料庫</span>
@@ -3826,6 +3841,28 @@
                       <button class="dsp-pill" data-radio-enhance="light" title="輕度：溫和補回高頻空氣感與微動態，同時抑制 FM 19 kHz 導頻與底噪嘶聲">輕度</button>
                       <button class="dsp-pill" data-radio-enhance="medium" title="標準：針對 FM 廣播與 96–128 kbps 網路電台，平衡重建 12–20 kHz 泛音與打擊動態">標準</button>
                       <button class="dsp-pill" data-radio-enhance="strong" title="強力：針對 48–64 kbps 低碼率串流或悶濁廣播，加強高頻諧波重建與動態拉開">強力</button>
+                    </div>
+                  </div>
+
+                  <!-- Analog Character Simulator (Vinyl / Open-Reel Tape / Cassette) -->
+                  <div class="dsp-option-group roon-src-row" id="dspAnalogCharGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">類比模擬</span>
+                      <span class="roon-src-label-sub">Analog Character</span>
+                    </div>
+                    <div class="dsp-analog-controls-col">
+                      <div class="dsp-pill-selector" id="dspAnalogModeSelector">
+                        <button class="dsp-pill active" data-analog-mode="off" title="關閉類比模擬（原始訊號直通）">關閉</button>
+                        <button class="dsp-pill" data-analog-mode="vinyl" title="黑膠唱放：偶次諧波溫暖感、140 Hz 以下單聲道凝聚、柔順唱頭高頻滾降">黑膠</button>
+                        <button class="dsp-pill" data-analog-mode="tape" title="盤帶 15 ips：78 Hz 磁頭低頻隆起、動態高頻磁通壓縮與寬鬆母帶飽和">盤帶</button>
+                        <button class="dsp-pill" data-analog-mode="cassette" title="懷舊卡帶：105 Hz 溫厚中低頻、11.5 kHz 復古滾降、濃郁磁帶飽和與輕微串音">卡帶</button>
+                      </div>
+                      <div class="dsp-analog-sub-row" id="dspAnalogSubRow" style="display: none;">
+                        <span class="dsp-analog-sub-lbl">強度</span>
+                        <input type="range" id="dspAnalogAmountSlider" class="dsp-analog-slider" min="10" max="100" step="5" value="65">
+                        <span class="dsp-analog-sub-val" id="dspAnalogAmountVal">65%</span>
+                        <button class="dsp-pill" id="toggleDspAnalogTexture" type="button" title="開啟物理紋理：黑膠加入 33⅓ 轉微抖晃、底噪與細微爆豆聲；盤帶／卡帶加入抖晃與磁帶嘶聲">底噪／抖晃</button>
+                      </div>
                     </div>
                   </div>
 

@@ -38,6 +38,135 @@ struct AirPlayRxLiveSource {
     output_rate: Arc<std::sync::atomic::AtomicU32>,
     dsd_rate: Arc<std::sync::atomic::AtomicU32>,
     pcm_bits: Arc<std::sync::atomic::AtomicU16>,
+    preroll: Arc<std::sync::Mutex<LivePrerollRing>>,
+    active_clients: Arc<std::sync::atomic::AtomicUsize>,
+    tap_running: Arc<std::sync::atomic::AtomicBool>,
+}
+
+const PREROLL_MAX_AGE_MS: u64 = 2500;
+const PREROLL_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+struct LivePrerollRing {
+    format_sig: (u32, u32, u16),
+    total_bytes: usize,
+    chunks: std::collections::VecDeque<(std::time::Instant, Vec<u8>)>,
+}
+
+impl LivePrerollRing {
+    fn new() -> Self {
+        Self {
+            format_sig: (0, 0, 0),
+            total_bytes: 0,
+            chunks: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn push(&mut self, format_sig: (u32, u32, u16), data: Vec<u8>, now: std::time::Instant) {
+        if data.is_empty() {
+            return;
+        }
+        if self.format_sig != format_sig {
+            self.chunks.clear();
+            self.total_bytes = 0;
+            self.format_sig = format_sig;
+        }
+        self.total_bytes += data.len();
+        self.chunks.push_back((now, data));
+        while let Some((ts, _)) = self.chunks.front() {
+            let expired = now.duration_since(*ts).as_millis() as u64 > PREROLL_MAX_AGE_MS;
+            if expired || self.total_bytes > PREROLL_MAX_BYTES {
+                if let Some((_, old)) = self.chunks.pop_front() {
+                    self.total_bytes = self.total_bytes.saturating_sub(old.len());
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn snapshot_aligned(
+        &self,
+        format_sig: (u32, u32, u16),
+        preroll_ms: u64,
+        align: usize,
+        now: std::time::Instant,
+    ) -> Vec<u8> {
+        if preroll_ms == 0 || self.format_sig != format_sig || self.chunks.is_empty() {
+            return Vec::new();
+        }
+        let max_age = std::time::Duration::from_millis(preroll_ms.min(PREROLL_MAX_AGE_MS));
+        let mut out = Vec::new();
+        for (ts, chunk) in &self.chunks {
+            if now.duration_since(*ts) <= max_age && align > 0 && chunk.len() % align == 0 {
+                out.extend_from_slice(chunk);
+            }
+        }
+        out
+    }
+}
+
+fn ensure_capture_preroll_tap(src: &AirPlayRxLiveSource) {
+    if src
+        .tap_running
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        return;
+    }
+    let mut rx = src.pcm_tx.subscribe();
+    let preroll = Arc::clone(&src.preroll);
+    let output_rate = Arc::clone(&src.output_rate);
+    let dsd_rate = Arc::clone(&src.dsd_rate);
+    let pcm_bits = Arc::clone(&src.pcm_bits);
+    let active_clients = Arc::clone(&src.active_clients);
+    let tap_running = Arc::clone(&src.tap_running);
+
+    tokio::spawn(async move {
+        let mut idle_since: Option<std::time::Instant> = None;
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await {
+                Ok(Ok(chunk)) => {
+                    if !chunk.is_empty() {
+                        let sig = (
+                            output_rate.load(std::sync::atomic::Ordering::Relaxed),
+                            dsd_rate.load(std::sync::atomic::Ordering::Relaxed),
+                            pcm_bits.load(std::sync::atomic::Ordering::Relaxed),
+                        );
+                        if let Ok(mut guard) = preroll.lock() {
+                            guard.push(sig, chunk, std::time::Instant::now());
+                        }
+                    }
+                    if active_clients.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                        idle_since = None;
+                    } else if let Some(since) = idle_since {
+                        if since.elapsed() >= std::time::Duration::from_secs(10) {
+                            break;
+                        }
+                    } else {
+                        idle_since = Some(std::time::Instant::now());
+                    }
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                Err(_) => {
+                    if active_clients.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                        idle_since = None;
+                    } else {
+                        let since = idle_since.get_or_insert_with(std::time::Instant::now);
+                        if since.elapsed() >= std::time::Duration::from_secs(10) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        tap_running.store(false, std::sync::atomic::Ordering::Release);
+    });
 }
 
 static AIRPLAY_RX_SOURCE: std::sync::LazyLock<RwLock<Option<AirPlayRxLiveSource>>> =
@@ -55,6 +184,9 @@ pub fn register_airplay_receiver_source(
             output_rate,
             dsd_rate,
             pcm_bits,
+            preroll: Arc::new(std::sync::Mutex::new(LivePrerollRing::new())),
+            active_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tap_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
     }
 }
@@ -74,6 +206,9 @@ pub fn register_audio_capture_source(
             output_rate,
             dsd_rate,
             pcm_bits,
+            preroll: Arc::new(std::sync::Mutex::new(LivePrerollRing::new())),
+            active_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tap_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
     }
 }
@@ -853,6 +988,8 @@ struct AirPlayLiveQuery {
     rate: Option<u32>,
     #[serde(default)]
     bits: Option<u16>,
+    #[serde(default)]
+    preroll_ms: Option<u64>,
 }
 
 fn build_streaming_wav24_header(sample_rate: u32) -> Vec<u8> {
@@ -863,16 +1000,32 @@ fn build_streaming_wav32_header(sample_rate: u32) -> Vec<u8> {
     roo_dsp::live_bridge::build_streaming_wav32_header(sample_rate).to_vec()
 }
 
+struct LiveClientGuard(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for LiveClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn build_airplay_live_stream_response(
     header: bytes::Bytes,
+    preroll_bytes: Option<bytes::Bytes>,
     rx: tokio::sync::broadcast::Receiver<Vec<u8>>,
+    active_clients: Arc<std::sync::atomic::AtomicUsize>,
     content_type: &'static str,
 ) -> Response {
+    active_clients.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let client_guard = LiveClientGuard(active_clients);
     let stream = futures_util::stream::unfold(
-        (Some(header), rx),
-        |(mut pending_header, mut rx)| async move {
+        (Some(header), preroll_bytes, rx, client_guard),
+        |(mut pending_header, mut pending_preroll, mut rx, guard)| async move {
             if let Some(h) = pending_header.take() {
-                return Some((Ok::<bytes::Bytes, std::io::Error>(h), (None, rx)));
+                return Some((Ok::<bytes::Bytes, std::io::Error>(h), (None, pending_preroll, rx, guard)));
+            }
+            if let Some(pre) = pending_preroll.take() {
+                if !pre.is_empty() {
+                    return Some((Ok::<bytes::Bytes, std::io::Error>(pre), (None, None, rx, guard)));
+                }
             }
             loop {
                 match rx.recv().await {
@@ -893,7 +1046,7 @@ fn build_airplay_live_stream_response(
                                 Err(_) => break,
                             }
                         }
-                        return Some((Ok(bytes::Bytes::from(chunk)), (None, rx)));
+                        return Some((Ok(bytes::Bytes::from(chunk)), (None, None, rx, guard)));
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
@@ -942,8 +1095,27 @@ fn serve_live_wav(
     } else {
         build_streaming_wav24_header(sample_rate)
     });
+    ensure_capture_preroll_tap(&src);
+    let preroll_ms = q.preroll_ms.unwrap_or(0).min(PREROLL_MAX_AGE_MS);
+    let align = if bits == 32 { 8usize } else { 6usize };
+    let preroll_bytes = if preroll_ms > 0 {
+        let sig = (
+            src.output_rate.load(std::sync::atomic::Ordering::Relaxed),
+            src.dsd_rate.load(std::sync::atomic::Ordering::Relaxed),
+            src.pcm_bits.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let snap = src
+            .preroll
+            .lock()
+            .ok()
+            .map(|g| g.snapshot_aligned(sig, preroll_ms, align, std::time::Instant::now()))
+            .unwrap_or_default();
+        if snap.is_empty() { None } else { Some(bytes::Bytes::from(snap)) }
+    } else {
+        None
+    };
     let rx = src.pcm_tx.subscribe();
-    build_airplay_live_stream_response(header, rx, "audio/wav")
+    build_airplay_live_stream_response(header, preroll_bytes, rx, Arc::clone(&src.active_clients), "audio/wav")
 }
 
 fn serve_live_dsf(
@@ -972,8 +1144,26 @@ fn serve_live_dsf(
         total_samples_per_ch,
         4096,
     ));
+    ensure_capture_preroll_tap(&src);
+    let preroll_ms = q.preroll_ms.unwrap_or(0).min(PREROLL_MAX_AGE_MS);
+    let preroll_bytes = if preroll_ms > 0 {
+        let sig = (
+            src.output_rate.load(std::sync::atomic::Ordering::Relaxed),
+            src.dsd_rate.load(std::sync::atomic::Ordering::Relaxed),
+            src.pcm_bits.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let snap = src
+            .preroll
+            .lock()
+            .ok()
+            .map(|g| g.snapshot_aligned(sig, preroll_ms, 8192, std::time::Instant::now()))
+            .unwrap_or_default();
+        if snap.is_empty() { None } else { Some(bytes::Bytes::from(snap)) }
+    } else {
+        None
+    };
     let rx = src.pcm_tx.subscribe();
-    build_airplay_live_stream_response(header, rx, "audio/x-dsf")
+    build_airplay_live_stream_response(header, preroll_bytes, rx, Arc::clone(&src.active_clients), "audio/x-dsf")
 }
 
 async fn handle_airplay_receiver_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
@@ -1240,6 +1430,32 @@ mod tests {
         assert_eq!(u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]), 352_800 * 8);
         assert_eq!(u16::from_le_bytes([hdr[32], hdr[33]]), 8);
         assert_eq!(u16::from_le_bytes([hdr[34], hdr[35]]), 32);
+    }
+
+    #[test]
+    fn test_live_preroll_ring_alignment_and_format_reset() {
+        let mut ring = LivePrerollRing::new();
+        let now = std::time::Instant::now();
+        let sig_pcm = (192_000, 0, 24);
+        // Push 2 aligned 24-bit stereo chunks (600 bytes each) and 1 misaligned chunk (5 bytes)
+        ring.push(sig_pcm, vec![1u8; 600], now);
+        ring.push(sig_pcm, vec![2u8; 5], now);
+        ring.push(sig_pcm, vec![3u8; 600], now);
+
+        let snap = ring.snapshot_aligned(sig_pcm, 1300, 6, now);
+        assert_eq!(snap.len(), 1200);
+        assert_eq!(snap[0], 1);
+        assert_eq!(snap[600], 3);
+
+        // Format mismatch must return empty
+        assert!(ring.snapshot_aligned((352_800, 11_289_600, 24), 1300, 8192, now).is_empty());
+
+        // Pushing a new format clears old chunks cleanly
+        let sig_dsd = (352_800, 11_289_600, 24);
+        ring.push(sig_dsd, vec![0x69u8; 8192], now);
+        let dsd_snap = ring.snapshot_aligned(sig_dsd, 1300, 8192, now);
+        assert_eq!(dsd_snap.len(), 8192);
+        assert!(ring.snapshot_aligned(sig_pcm, 1300, 6, now).is_empty());
     }
 }
 
