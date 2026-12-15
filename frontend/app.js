@@ -23043,6 +23043,7 @@ function renderSyncedLyrics(lines, translatedLines = null) {
 }
 
 function updateNowPlayingPlaybackProgress() {
+  if (document.hidden) return;
   const modal = document.getElementById('nowPlayingModal');
   if (!modal || modal.style.display === 'none') return;
   const track = state.queue[state.currentTrackIndex];
@@ -24261,38 +24262,35 @@ nativeAudio.addEventListener('timeupdate', () => {
   }
 
   // Throttle DOM updates with requestAnimationFrame so window drag and UI animations stay 60+ FPS
-  if (!timeUpdateRaf) {
+  if (!timeUpdateRaf && !document.hidden) {
     timeUpdateRaf = requestAnimationFrame(() => {
       timeUpdateRaf = null;
+      if (document.hidden) return;
       if (isCurrentDsd) {
         const current = currentDsdOffset + nativeAudio.currentTime;
         const total = track.duration || 300;
         setScrubberFillPercent((current / total) * 100);
-        currentTimeLabel.textContent = formatDuration(current);
-        totalTimeLabel.textContent = formatDuration(total);
+        setPlayerTimeLabels(current, total);
       } else if (isCurrentSox) {
         const current = currentSoxOffset + nativeAudio.currentTime;
         const total = track.duration || 300;
         setScrubberFillPercent((current / total) * 100);
-        currentTimeLabel.textContent = formatDuration(current);
-        totalTimeLabel.textContent = formatDuration(total);
+        setPlayerTimeLabels(current, total);
       } else {
         const current = nativeAudio.currentTime;
         const total = (track.duration && track.duration > 0) ? track.duration : (nativeAudio.duration || 0);
         if (total > 0 && total !== Infinity && !isNaN(total)) {
           setScrubberFillPercent((current / total) * 100);
-          currentTimeLabel.textContent = formatDuration(current);
-          totalTimeLabel.textContent = formatDuration(total);
+          setPlayerTimeLabels(current, total);
           if (current >= total) {
             onTrackEnded();
             return;
           }
         } else if (nativeAudio.duration && nativeAudio.duration !== Infinity && !isNaN(nativeAudio.duration)) {
           setScrubberFillPercent((current / nativeAudio.duration) * 100);
-          currentTimeLabel.textContent = formatDuration(current);
-          totalTimeLabel.textContent = formatDuration(nativeAudio.duration);
+          setPlayerTimeLabels(current, nativeAudio.duration);
         } else {
-          currentTimeLabel.textContent = formatDuration(current);
+          setPlayerTimeLabels(current, null);
         }
       }
       updateNowPlayingPlaybackProgress();
@@ -25298,9 +25296,36 @@ function applyExclusiveGaplessAdvanceUI() {
   setScrubberFillPercent(0);
 }
 
+let _lastCurTimeText = '';
+let _lastTotalTimeText = '';
+function setPlayerTimeLabels(curSec, totalSec) {
+  if (currentTimeLabel) {
+    const curStr = formatDuration(curSec);
+    if (curStr !== _lastCurTimeText) {
+      _lastCurTimeText = curStr;
+      currentTimeLabel.textContent = curStr;
+    }
+  }
+  if (totalTimeLabel && totalSec !== null && totalSec !== undefined) {
+    const totStr = formatDuration(totalSec);
+    if (totStr !== _lastTotalTimeText) {
+      _lastTotalTimeText = totStr;
+      totalTimeLabel.textContent = totStr;
+    }
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.body) {
+      document.body.classList.toggle('roo-window-hidden', !!document.hidden);
+    }
+  });
+}
+
 let _lastScrubberPctKey = -1;
 function setScrubberFillPercent(pct) {
-  if (!scrubberFill) return;
+  if (!scrubberFill || document.hidden) return;
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
   const rounded = Math.round(clamped * 20) / 20;
   if (rounded === _lastScrubberPctKey) return;
@@ -25309,14 +25334,14 @@ function setScrubberFillPercent(pct) {
 }
 
 function renderExclusiveProgress() {
+  if (document.hidden) return;
   const track = state.queue[state.currentTrackIndex];
   if (!track) return;
   const total = (track.duration && track.duration > 0) ? track.duration : 0;
   const current = Math.max(0, exclusiveSmoothedPosSec());
-  currentTimeLabel.textContent = formatDuration(current);
+  setPlayerTimeLabels(current, total > 0 ? total : null);
   if (total > 0) {
     setScrubberFillPercent((current / total) * 100);
-    totalTimeLabel.textContent = formatDuration(total);
   }
   updateNowPlayingPlaybackProgress();
 }
@@ -31593,6 +31618,7 @@ function stopSpotifyWidgetProgressTimer() {
 }
 
 function renderSpotifyWidgetProgress() {
+  if (document.hidden) return;
   const fillEl = document.getElementById('spotifyWidgetProgressFill');
   const barEl = document.getElementById('spotifyWidgetProgressBar');
   const curEl = document.getElementById('spotifyWidgetTimeCur');
@@ -31606,12 +31632,25 @@ function renderSpotifyWidgetProgress() {
   const cur = dur > 0
     ? Math.min(dur, _spotifyWidgetPosMs + elapsed)
     : (_spotifyWidgetPosMs + elapsed);
-  const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+  const ratio = dur > 0 ? Math.min(1, Math.max(0, cur / dur)) : 0;
+  const pct = ratio * 100;
 
-  if (fillEl) fillEl.style.width = `${pct.toFixed(2)}%`;
+  if (fillEl) fillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
   if (barEl) barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
-  if (curEl) curEl.textContent = formatSpotifyMs(cur);
-  if (durEl) durEl.textContent = formatSpotifyMs(dur);
+  if (curEl) {
+    const curTxt = formatSpotifyMs(cur);
+    if (curEl._lastTxt !== curTxt) {
+      curEl._lastTxt = curTxt;
+      curEl.textContent = curTxt;
+    }
+  }
+  if (durEl) {
+    const durTxt = formatSpotifyMs(dur);
+    if (durEl._lastTxt !== durTxt) {
+      durEl._lastTxt = durTxt;
+      durEl.textContent = durTxt;
+    }
+  }
 }
 
 function hideSpotifyFloatingWidget() {

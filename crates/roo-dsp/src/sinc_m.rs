@@ -293,6 +293,82 @@ struct SincMKernel {
     fft_inv: Arc<dyn Fft<f64>>,
 }
 
+const SINC_DISK_CACHE_MAGIC: &[u8; 8] = b"ROOSINC1";
+
+fn sinc_disk_cache_path(preset: SincLongPreset, p: usize) -> Option<std::path::PathBuf> {
+    let tag = match preset {
+        SincLongPreset::SincM => "sinc_m",
+        SincLongPreset::SincL => "sinc_l",
+        // Ext3 / GaussXla are fast (<50ms) to build in RAM; only persist million-tap SincM / SincL
+        _ => return None,
+    };
+    Some(
+        std::env::temp_dir()
+            .join("rooplayer_sinc_cache")
+            .join(format!("v1_{}_p{}.bin", tag, p)),
+    )
+}
+
+fn load_sinc_kernel_disk_cache(
+    preset: SincLongPreset,
+    p: usize,
+    fft_size: usize,
+) -> Option<Vec<Vec<Complex<f64>>>> {
+    let path = sinc_disk_cache_path(preset, p)?;
+    let bytes = std::fs::read(&path).ok()?;
+    let expected_len = 16 + p.checked_mul(fft_size)?.checked_mul(16)?;
+    if bytes.len() != expected_len || &bytes[0..8] != SINC_DISK_CACHE_MAGIC {
+        return None;
+    }
+    let stored_p = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+    let stored_fft = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+    if stored_p != p || stored_fft != fft_size {
+        return None;
+    }
+    let mut spectra = Vec::with_capacity(p);
+    let mut off = 16usize;
+    for _ in 0..p {
+        let mut spec = Vec::with_capacity(fft_size);
+        for _ in 0..fft_size {
+            let re = f64::from_le_bytes(bytes[off..off + 8].try_into().ok()?);
+            let im = f64::from_le_bytes(bytes[off + 8..off + 16].try_into().ok()?);
+            spec.push(Complex::new(re, im));
+            off += 16;
+        }
+        spectra.push(spec);
+    }
+    Some(spectra)
+}
+
+fn save_sinc_kernel_disk_cache(
+    preset: SincLongPreset,
+    p: usize,
+    fft_size: usize,
+    phase_spectra: &[Vec<Complex<f64>>],
+) {
+    let Some(path) = sinc_disk_cache_path(preset, p) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let total_bytes = 16 + p * fft_size * 16;
+    let mut buf = Vec::with_capacity(total_bytes);
+    buf.extend_from_slice(SINC_DISK_CACHE_MAGIC);
+    buf.extend_from_slice(&(p as u32).to_le_bytes());
+    buf.extend_from_slice(&(fft_size as u32).to_le_bytes());
+    for spec in phase_spectra {
+        for c in spec {
+            buf.extend_from_slice(&c.re.to_le_bytes());
+            buf.extend_from_slice(&c.im.to_le_bytes());
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, &buf).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 static SINC_M_KERNEL_CACHE: LazyLock<RwLock<HashMap<(SincLongPreset, usize), Arc<SincMKernel>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
@@ -334,86 +410,91 @@ impl SincMIntegerStage {
             }
         }
 
-        let as_db = preset.as_db();
-        let fc_ratio = preset.fc_ratio();
-        let gauss_sigma_ratio = preset.gauss_sigma_ratio();
-
         let mut planner = FftPlanner::<f64>::new();
         let fft_fwd = planner.plan_fft_forward(fft_size);
         let fft_inv = planner.plan_fft_inverse(fft_size);
 
-        let beta = 0.1102 * (as_db - 8.7);
-        let i0_beta = bessel_i0(beta);
-        let l = half_in as f64 * p as f64;
-        let inv_fft_n = 1.0 / fft_size as f64;
+        let phase_spectra = if let Some(disk_spectra) = load_sinc_kernel_disk_cache(preset, p, fft_size) {
+            disk_spectra
+        } else {
+            let as_db = preset.as_db();
+            let fc_ratio = preset.fc_ratio();
+            let gauss_sigma_ratio = preset.gauss_sigma_ratio();
+            let beta = 0.1102 * (as_db - 8.7);
+            let i0_beta = bessel_i0(beta);
+            let l = half_in as f64 * p as f64;
+            let inv_fft_n = 1.0 / fft_size as f64;
 
-        let num_workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(1, p);
-        let chunk_size = (p + num_workers - 1) / num_workers;
-        let scratch_len = fft_fwd.get_inplace_scratch_len();
+            let num_workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, p);
+            let chunk_size = (p + num_workers - 1) / num_workers;
+            let scratch_len = fft_fwd.get_inplace_scratch_len();
 
-        let mut phase_spectra: Vec<Vec<Complex<f64>>> = vec![Vec::new(); p];
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(num_workers);
-            for w_idx in 0..num_workers {
-                let phi_start = w_idx * chunk_size;
-                if phi_start >= p {
-                    break;
-                }
-                let phi_end = (phi_start + chunk_size).min(p);
-                let fft_fwd_ref = &fft_fwd;
-                handles.push(s.spawn(move || {
-                    let mut taps = vec![0.0f64; taps_per_phase];
-                    let mut scratch = vec![Complex::new(0.0, 0.0); scratch_len];
-                    let mut local = Vec::with_capacity(phi_end - phi_start);
-                    for phi in phi_start..phi_end {
-                        let mut sum = 0.0f64;
-                        for r in 0..taps_per_phase {
-                            let k = r as i32 - half_in;
-                            let t = (k * p as i32 + phi as i32) as f64;
-                            let u = t / l;
-                            let in_support = if gauss_sigma_ratio.is_some() {
-                                u.abs() <= 1.0
-                            } else {
-                                u.abs() < 1.0
-                            };
-                            if in_support {
-                                let x = 2.0 * fc_ratio * t / p as f64;
-                                let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
-                                let w = if let Some(sigma_ratio) = gauss_sigma_ratio {
-                                    let g_u = t / (sigma_ratio * l);
-                                    (-0.5 * g_u * g_u).exp()
-                                } else {
-                                    bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
-                                };
-                                let v = (2.0 * fc_ratio) * sinc * w;
-                                taps[r] = v;
-                                sum += v;
-                            } else {
-                                taps[r] = 0.0;
-                            }
-                        }
-
-                        // Normalize each phase to exact unity DC gain and fold 1/N IFFT scaling into H_phi
-                        let scale = if sum.abs() > 1e-12 { inv_fft_n / sum } else { inv_fft_n };
-                        let mut spec = vec![Complex::new(0.0, 0.0); fft_size];
-                        for r in 0..taps_per_phase {
-                            spec[r].re = taps[r] * scale;
-                        }
-                        fft_fwd_ref.process_with_scratch(&mut spec, &mut scratch);
-                        local.push((phi, spec));
+            let mut built: Vec<Vec<Complex<f64>>> = vec![Vec::new(); p];
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(num_workers);
+                for w_idx in 0..num_workers {
+                    let phi_start = w_idx * chunk_size;
+                    if phi_start >= p {
+                        break;
                     }
-                    local
-                }));
-            }
-            for h in handles {
-                for (phi, spec) in h.join().unwrap() {
-                    phase_spectra[phi] = spec;
+                    let phi_end = (phi_start + chunk_size).min(p);
+                    let fft_fwd_ref = &fft_fwd;
+                    handles.push(s.spawn(move || {
+                        let mut taps = vec![0.0f64; taps_per_phase];
+                        let mut scratch = vec![Complex::new(0.0, 0.0); scratch_len];
+                        let mut local = Vec::with_capacity(phi_end - phi_start);
+                        for phi in phi_start..phi_end {
+                            let mut sum = 0.0f64;
+                            for r in 0..taps_per_phase {
+                                let k = r as i32 - half_in;
+                                let t = (k * p as i32 + phi as i32) as f64;
+                                let u = t / l;
+                                let in_support = if gauss_sigma_ratio.is_some() {
+                                    u.abs() <= 1.0
+                                } else {
+                                    u.abs() < 1.0
+                                };
+                                if in_support {
+                                    let x = 2.0 * fc_ratio * t / p as f64;
+                                    let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
+                                    let w = if let Some(sigma_ratio) = gauss_sigma_ratio {
+                                        let g_u = t / (sigma_ratio * l);
+                                        (-0.5 * g_u * g_u).exp()
+                                    } else {
+                                        bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
+                                    };
+                                    let v = (2.0 * fc_ratio) * sinc * w;
+                                    taps[r] = v;
+                                    sum += v;
+                                } else {
+                                    taps[r] = 0.0;
+                                }
+                            }
+
+                            // Normalize each phase to exact unity DC gain and fold 1/N IFFT scaling into H_phi
+                            let scale = if sum.abs() > 1e-12 { inv_fft_n / sum } else { inv_fft_n };
+                            let mut spec = vec![Complex::new(0.0, 0.0); fft_size];
+                            for r in 0..taps_per_phase {
+                                spec[r].re = taps[r] * scale;
+                            }
+                            fft_fwd_ref.process_with_scratch(&mut spec, &mut scratch);
+                            local.push((phi, spec));
+                        }
+                        local
+                    }));
                 }
-            }
-        });
+                for h in handles {
+                    for (phi, spec) in h.join().unwrap() {
+                        built[phi] = spec;
+                    }
+                }
+            });
+            save_sinc_kernel_disk_cache(preset, p, fft_size, &built);
+            built
+        };
 
         let kernel = Arc::new(SincMKernel {
             phase_spectra,

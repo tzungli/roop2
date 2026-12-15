@@ -19,7 +19,7 @@ use roo_library::{
 use crate::commands::http::shared_http_client;
 use crate::commands::library::{run_local_credits_backfill_batch, LibraryState};
 use crate::commands::metadata::{
-    discogs_is_cooling_down, mb_acquire, mb_is_cooling_down, mb_trigger_cooldown,
+    discogs_is_cooling_down, mb_acquire_with_priority, mb_is_cooling_down, mb_trigger_cooldown,
     metadata_fetch_album_rating, metadata_fetch_compilation_track_credits,
     metadata_fetch_online_genre, metadata_fetch_wiki_album_credits, metadata_find_artist_by_album,
     wiki_is_cooling_down, CompilationTrackCreditsRequest, TrackStubForCredits,
@@ -867,7 +867,7 @@ async fn enrich_local_album_from_mb_internal(
     let mut succeeded_queries = 0usize;
 
     for lq in lucene_queries.iter().take(3) {
-        if !mb_acquire().await {
+        if !mb_acquire_with_priority(!req.interactive).await {
             rate_limited = true;
             had_transient = true;
             break;
@@ -989,7 +989,7 @@ async fn enrich_local_album_from_mb_internal(
         if !sc.artist_matched && sc.title_score < 88 {
             continue;
         }
-        if !mb_acquire().await {
+        if !mb_acquire_with_priority(!req.interactive).await {
             rate_limited = true;
             had_transient = true;
             break;
@@ -1354,26 +1354,6 @@ fn set_miss_entry(
     }
 }
 
-fn clear_miss_entry(
-    miss_map: &mut serde_json::Map<String, serde_json::Value>,
-    album_key: &str,
-    provider: Option<&str>,
-) {
-    match provider {
-        Some(p) => {
-            if let Some(obj) = miss_map.get_mut(album_key).and_then(|v| v.as_object_mut()) {
-                obj.remove(p);
-                if obj.is_empty() {
-                    miss_map.remove(album_key);
-                }
-            }
-        }
-        None => {
-            miss_map.remove(album_key);
-        }
-    }
-}
-
 fn patch_tracks_year_if_missing(
     db: &LibraryDatabase,
     tracks: &[EnrichTrackInput],
@@ -1449,18 +1429,29 @@ async fn finalize_enriched_credits(
         }
     }
     {
-        let mut misses = load_json_cache_map(&lib_state.db, CREDIT_MISS_CACHE_KEY);
-        clear_miss_entry(&mut misses, album_key, Some(provider_key));
-        if let Some(updated_val) = misses.get(album_key) {
-            kv_upsert_entry(
-                &lib_state.db,
-                CREDIT_MISS_CACHE_KEY,
-                album_key,
-                updated_val,
-                now_unix_secs() as i64,
-            );
-        } else {
-            let _ = lib_state.db.kv_cache_delete("credit_miss", album_key);
+        // Single-key kv_cache update (avoids full credit_miss namespace scan)
+        if let Ok(Some(raw)) = lib_state.db.kv_cache_get("credit_miss", album_key) {
+            if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let should_delete = if let Some(obj) = parsed.as_object_mut() {
+                    obj.remove(provider_key);
+                    obj.is_empty()
+                } else {
+                    true
+                };
+                if should_delete {
+                    let _ = lib_state.db.kv_cache_delete("credit_miss", album_key);
+                } else {
+                    kv_upsert_entry(
+                        &lib_state.db,
+                        CREDIT_MISS_CACHE_KEY,
+                        album_key,
+                        &parsed,
+                        now_unix_secs() as i64,
+                    );
+                }
+            } else {
+                let _ = lib_state.db.kv_cache_delete("credit_miss", album_key);
+            }
         }
     }
     if saved {
@@ -1618,11 +1609,72 @@ pub(crate) async fn enrich_album_credits_core(
     let mut wiki_rate_limited = false;
     let mut mb_rate_limited = false;
 
-    // Priority 1: TIDAL search + map
-    if req.allow_tidal
+    let want_tidal = req.allow_tidal
         && tidal_state.has_auth_token().is_some()
-        && (req.force_refresh || (!has_tidal_deep && !is_single_miss_fresh(miss_entry.as_ref(), "tidal", now)))
-    {
+        && (req.force_refresh || (!has_tidal_deep && !is_single_miss_fresh(miss_entry.as_ref(), "tidal", now)));
+    let want_wiki = req.allow_wiki
+        && is_cjk
+        && (req.force_refresh || (!has_external_deep && !is_single_miss_fresh(miss_entry.as_ref(), "wiki", now)));
+
+    // Priority 1 & 2: Run TIDAL and ZH Wikipedia concurrently when both are eligible
+    // (neither consumes MusicBrainz quota; halves foreground wait on CJK albums).
+    if want_tidal && want_wiki {
+        if req.interactive {
+            if let Some(app_h) = app {
+                let _ = app_h.emit(
+                    "library:albumEnrichStage",
+                    serde_json::json!({ "albumKey": album_key, "stage": "tidal" }),
+                );
+            }
+        }
+        let (tidal_res, wiki_res) = tokio::join!(
+            enrich_local_album_from_tidal_internal(req, &album_key, tidal_state),
+            enrich_local_album_from_wiki_internal(req, &album_key),
+        );
+        if check_aborted() {
+            return EnrichAlbumResponse {
+                aborted: true,
+                ..Default::default()
+            };
+        }
+        let (t_credits, t_hit, t_transient, t_rl) = tidal_res;
+        let (w_credits, w_hit, w_transient, w_rl) = wiki_res;
+        if t_rl {
+            tidal_rate_limited = true;
+        }
+        if w_rl {
+            wiki_rate_limited = true;
+        }
+        if t_hit.is_some() {
+            merged_hit = t_hit;
+        } else if w_hit.is_some() {
+            merged_hit = w_hit;
+        }
+        if !t_transient && !t_rl && has_deep_credit_role(&t_credits) {
+            return finalize_enriched_credits(
+                app, lib_state, enrich_state, req, &album_key, effective_artist,
+                "tidal", t_credits, merged_hit, "tidal",
+                tidal_rate_limited, wiki_rate_limited, mb_rate_limited,
+            ).await;
+        }
+        if !t_transient && !t_rl {
+            upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", now_unix_secs());
+        } else if !req.interactive && !t_rl {
+            upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", short_backoff_miss_ts(now_unix_secs()));
+        }
+        if !w_transient && !w_rl && has_deep_credit_role(&w_credits) {
+            return finalize_enriched_credits(
+                app, lib_state, enrich_state, req, &album_key, effective_artist,
+                "wikipedia", w_credits, merged_hit, "wiki",
+                tidal_rate_limited, wiki_rate_limited, mb_rate_limited,
+            ).await;
+        }
+        if !w_transient && !w_rl {
+            upsert_single_miss_entry(&lib_state.db, &album_key, "wiki", now_unix_secs());
+        } else if !req.interactive && !w_rl {
+            upsert_single_miss_entry(&lib_state.db, &album_key, "wiki", short_backoff_miss_ts(now_unix_secs()));
+        }
+    } else if want_tidal {
         if req.interactive {
             if let Some(app_h) = app {
                 let _ = app_h.emit(
@@ -1657,13 +1709,7 @@ pub(crate) async fn enrich_album_credits_core(
         } else if !req.interactive && !rl {
             upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", short_backoff_miss_ts(now_unix_secs()));
         }
-    }
-
-    // Priority 2: ZH Wikipedia
-    if req.allow_wiki
-        && is_cjk
-        && (req.force_refresh || (!has_external_deep && !is_single_miss_fresh(miss_entry.as_ref(), "wiki", now)))
-    {
+    } else if want_wiki {
         if req.interactive {
             if let Some(app_h) = app {
                 let _ = app_h.emit(
@@ -2045,6 +2091,7 @@ pub async fn library_start_credits_backfill(
                 credits_scan_generation: cred_gen.clone(),
                 folder_scan: crate::commands::library::FolderScanControl::new(),
                 catalog_cache,
+                tracks_cache: Arc::new(std::sync::RwLock::new(None)),
                 boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
             };
             if let Ok(catalog) = lib_state_snap.get_or_build_catalog().await {
@@ -2291,6 +2338,7 @@ pub async fn library_start_genre_backfill(
             credits_scan_generation: cred_gen,
             folder_scan: crate::commands::library::FolderScanControl::new(),
             catalog_cache,
+            tracks_cache: Arc::new(std::sync::RwLock::new(None)),
             boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
         };
         let Ok(catalog) = lib_snap.get_or_build_catalog().await else {
@@ -2535,6 +2583,7 @@ pub async fn library_start_artist_resolve_backfill(
             credits_scan_generation: cred_gen,
             folder_scan: crate::commands::library::FolderScanControl::new(),
             catalog_cache,
+            tracks_cache: Arc::new(std::sync::RwLock::new(None)),
             boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
         };
         let Ok(catalog) = lib_snap.get_or_build_catalog().await else {
@@ -2693,6 +2742,7 @@ pub async fn library_start_ratings_backfill(
             credits_scan_generation: cred_gen,
             folder_scan: crate::commands::library::FolderScanControl::new(),
             catalog_cache,
+            tracks_cache: Arc::new(std::sync::RwLock::new(None)),
             boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
         };
         let Ok(catalog) = lib_snap.get_or_build_catalog().await else {

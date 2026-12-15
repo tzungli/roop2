@@ -296,69 +296,95 @@
     cancelScanFolder: () => invoke('library_cancel_scan'),
     onScanProgress: (callback) => listen('library:scanProgress', callback),
     loadSavedLibrary: async () => {
-      const res = await invoke('library_load_saved');
-      if (res && res.tracksSchema === 'col_v1' && Array.isArray(res.tracksCols)) {
-        const rows = res.tracksCols;
-        const decoded = new Array(rows.length);
-        for (let i = 0; i < rows.length; i++) {
-          const r = rows[i];
-          const p = r[1] || '';
-          const c = r[14] || '';
-          const f = r[13] || 'PCM';
-          const rawAdded = Number(r[15] || 0);
-          const addedMs = (Number.isFinite(rawAdded) && rawAdded > 0)
-            ? (rawAdded < 1e12 ? rawAdded * 1000 : rawAdded)
-            : 0;
-          const isTidal = !!r[16] || p.startsWith('tidal://');
-          let tidalId = r[17] || null;
-          if (isTidal && !tidalId && p.startsWith('tidal://track/')) {
-            tidalId = p.slice('tidal://track/'.length);
-          }
-          const tidalAlbumId = r[18] || null;
-          const t = {
-            id: r[0] || '',
-            filePath: p,
-            path: p,
-            title: r[2] || 'Unknown',
-            artist: r[3] || 'Unknown',
-            albumArtist: r[4] || '',
-            album: r[5] || 'Unknown',
-            year: r[6] ?? null,
-            genre: r[7] || 'Unknown',
-            trackNumber: r[8] ?? null,
-            diskNumber: r[9] ?? null,
-            duration: r[10] || 0,
-            sampleRate: r[11] || 44100,
-            bitsPerSample: r[12] || 16,
-            formatName: f,
-            format: f,
-            cover: c,
-            coverPath: c,
-            addedAt: addedMs,
-            dateAdded: addedMs,
-            isTidal,
-            tidalId,
-            tidalAlbumId,
-            audioQuality: r[19] || null,
-            rgSource: r[24] || null,
-          };
-          if (isTidal && tidalAlbumId) t.albumId = tidalAlbumId;
-          const tg = r[20];
-          const tp = r[21];
-          const ag = r[22];
-          const ap = r[23];
-          if (tg !== null && tg !== undefined && Number.isFinite(Number(tg))) t.rgTrackGain = Number(tg);
-          if (tp !== null && tp !== undefined && Number.isFinite(Number(tp)) && Number(tp) > 0) t.rgTrackPeak = Number(tp);
-          if (ag !== null && ag !== undefined && Number.isFinite(Number(ag))) t.rgAlbumGain = Number(ag);
-          if (ap !== null && ap !== undefined && Number.isFinite(Number(ap)) && Number(ap) > 0) t.rgAlbumPeak = Number(ap);
-          decoded[i] = t;
+      const decodeRow = (r, pool) => {
+        const s = (v) => (pool ? ((typeof v === 'number' && v > 0 && v < pool.length) ? pool[v] : '') : (v || ''));
+        const p = r[1] || '';
+        const c = s(r[14]);
+        const f = s(r[13]) || 'PCM';
+        const rawAdded = Number(r[15] || 0);
+        const addedMs = (Number.isFinite(rawAdded) && rawAdded > 0)
+          ? (rawAdded < 1e12 ? rawAdded * 1000 : rawAdded)
+          : 0;
+        const isTidal = !!r[16] || p.startsWith('tidal://');
+        let tidalId = r[17] || null;
+        if (isTidal && !tidalId && p.startsWith('tidal://track/')) {
+          tidalId = p.slice('tidal://track/'.length);
         }
-        res.tracks = decoded;
-        delete res.tracksCols;
-      } else if (res && Array.isArray(res.tracks)) {
-        res.tracks.forEach(normalizeShimTrack);
-      }
-      return res;
+        const tidalAlbumId = r[18] || null;
+        const aq = s(r[19]) || null;
+        const rgs = s(r[24]) || null;
+        const t = {
+          id: r[0] || '',
+          filePath: p,
+          path: p,
+          title: r[2] || 'Unknown',
+          artist: s(r[3]) || 'Unknown',
+          albumArtist: s(r[4]),
+          album: s(r[5]) || 'Unknown',
+          year: r[6] ?? null,
+          genre: s(r[7]) || 'Unknown',
+          trackNumber: r[8] ?? null,
+          diskNumber: r[9] ?? null,
+          duration: r[10] || 0,
+          sampleRate: r[11] || 44100,
+          bitsPerSample: r[12] || 16,
+          formatName: f,
+          format: f,
+          cover: c,
+          coverPath: c,
+          addedAt: addedMs,
+          dateAdded: addedMs,
+          isTidal,
+          tidalId,
+          tidalAlbumId,
+          audioQuality: aq,
+          rgSource: rgs,
+        };
+        if (isTidal && tidalAlbumId) t.albumId = tidalAlbumId;
+        const tg = r[20];
+        const tp = r[21];
+        const ag = r[22];
+        const ap = r[23];
+        if (tg !== null && tg !== undefined && Number.isFinite(Number(tg))) t.rgTrackGain = Number(tg);
+        if (tp !== null && tp !== undefined && Number.isFinite(Number(tp)) && Number(tp) > 0) t.rgTrackPeak = Number(tp);
+        if (ag !== null && ag !== undefined && Number.isFinite(Number(ag))) t.rgAlbumGain = Number(ag);
+        if (ap !== null && ap !== undefined && Number.isFinite(Number(ap)) && Number(ap) > 0) t.rgAlbumPeak = Number(ap);
+        return t;
+      };
+      const hydrateColumnarPayload = async (res) => {
+        if (!res) return res;
+        if ((res.tracksSchema === 'col_v2' || res.tracksSchema === 'col_v1') && Array.isArray(res.tracksCols)) {
+          const isV2 = res.tracksSchema === 'col_v2';
+          const total = Number(res.totalTracks) || res.tracksCols.length;
+          const decoded = new Array(total);
+          let cursor = 0;
+          const firstPool = isV2 && Array.isArray(res.tracksStrPool) ? res.tracksStrPool : null;
+          for (let i = 0; i < res.tracksCols.length; i++) {
+            decoded[cursor++] = decodeRow(res.tracksCols[i], firstPool);
+          }
+          let hasMore = !!res.hasMoreTracks;
+          while (hasMore && cursor < total) {
+            await new Promise(r => setTimeout(r, 0));
+            const chunk = await invoke('library_load_tracks_chunk', { offset: cursor, limit: 4000 });
+            if (!chunk || !Array.isArray(chunk.tracksCols) || chunk.tracksCols.length === 0) break;
+            const cPool = chunk.tracksSchema === 'col_v2' && Array.isArray(chunk.tracksStrPool) ? chunk.tracksStrPool : null;
+            for (let i = 0; i < chunk.tracksCols.length && cursor < total; i++) {
+              decoded[cursor++] = decodeRow(chunk.tracksCols[i], cPool);
+            }
+            hasMore = !!chunk.hasMoreTracks;
+          }
+          if (cursor < decoded.length) decoded.length = cursor;
+          res.tracks = decoded;
+          delete res.tracksCols;
+          delete res.tracksStrPool;
+        } else if (Array.isArray(res.tracks)) {
+          res.tracks.forEach(normalizeShimTrack);
+        }
+        return res;
+      };
+      window.__rooHydrateColumnarPayload = hydrateColumnarPayload;
+      const res = await invoke('library_load_saved');
+      return hydrateColumnarPayload(res);
     },
     saveLibraryTracks: (tracks) => {
       if (Array.isArray(tracks)) {
@@ -376,6 +402,9 @@
       invoke('library_update_tracks_partial', { patches: Array.isArray(patches) ? patches : [] }),
     getLibraryCatalog: async () => {
       const res = await invoke('library_get_catalog');
+      if (typeof window.__rooHydrateColumnarPayload === 'function') {
+        return window.__rooHydrateColumnarPayload(res);
+      }
       if (res && Array.isArray(res.tracks)) {
         res.tracks.forEach(normalizeShimTrack);
       }

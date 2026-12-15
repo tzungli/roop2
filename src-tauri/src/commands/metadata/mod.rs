@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::LazyLock;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{watch, Mutex, Notify};
 use crate::commands::http::shared_http_client;
 
 pub(super) fn limiter_now_ms() -> u64 {
@@ -16,6 +16,8 @@ pub(super) struct HostRateLimiter {
     min_interval_ms: u64,
     cooldown_until_ms: AtomicU64,
     last_req_ms: Mutex<u64>,
+    fg_waiters: AtomicUsize,
+    fg_done: Notify,
 }
 
 impl HostRateLimiter {
@@ -24,6 +26,8 @@ impl HostRateLimiter {
             min_interval_ms,
             cooldown_until_ms: AtomicU64::new(0),
             last_req_ms: Mutex::new(0),
+            fg_waiters: AtomicUsize::new(0),
+            fg_done: Notify::new(),
         }
     }
 
@@ -41,9 +45,39 @@ impl HostRateLimiter {
     }
 
     async fn acquire(&self) -> bool {
+        self.acquire_with_priority(false).await
+    }
+
+    async fn acquire_with_priority(&self, is_background: bool) -> bool {
         if self.is_cooling_down() {
             return false;
         }
+        struct FgGuard<'a>(&'a HostRateLimiter);
+        impl Drop for FgGuard<'_> {
+            fn drop(&mut self) {
+                if self.0.fg_waiters.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    self.0.fg_done.notify_waiters();
+                }
+            }
+        }
+        let _fg_guard = if !is_background {
+            self.fg_waiters.fetch_add(1, Ordering::AcqRel);
+            Some(FgGuard(self))
+        } else {
+            // Yield to any foreground interactive album queries before acquiring the host lock
+            while self.fg_waiters.load(Ordering::Acquire) > 0 {
+                if self.is_cooling_down() {
+                    return false;
+                }
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(250),
+                    self.fg_done.notified(),
+                )
+                .await;
+            }
+            None
+        };
+
         let mut last = self.last_req_ms.lock().await;
         if self.is_cooling_down() {
             return false;
@@ -67,8 +101,8 @@ pub(super) static WIKI_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| Hos
 pub(super) static MB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1150));
 pub(super) static DISCOGS_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
 
-pub(crate) async fn mb_acquire() -> bool {
-    MB_LIMITER.acquire().await
+pub(crate) async fn mb_acquire_with_priority(is_background: bool) -> bool {
+    MB_LIMITER.acquire_with_priority(is_background).await
 }
 
 pub(crate) fn mb_trigger_cooldown(ms: u64) {

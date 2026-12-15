@@ -124,28 +124,50 @@ pub async fn audio_get_dsd_stream_url(
         return Ok(format!("http://127.0.0.1:39840/stream/{}/native.{}", token, ext));
     }
 
-    let peq = peq_json.unwrap_or_default();
-    let conv = conv_json.unwrap_or_default();
-    let mut url = format!(
-        "http://127.0.0.1:39840/dsd-stream?file_path={}&start_sec={}&peq_json={}&conv_json={}",
-        urlencoding::encode(&file_path),
-        start,
-        urlencoding::encode(&peq),
-        urlencoding::encode(&conv)
-    );
-    if let Some(g) = gain_db.filter(|v| v.is_finite() && v.abs() >= 1e-4) {
-        url.push_str(&format!("&gain_db={:.4}", g));
-    }
-    if dop.unwrap_or(false) {
-        url.push_str("&dop=true");
-    }
-    if gapless.unwrap_or(false) {
-        url.push_str("&gapless=true");
-    }
-    if let Some(extra) = dsp_extra_json.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "null") {
-        url.push_str(&format!("&dsp_extra_json={}", urlencoding::encode(extra)));
-    }
-    Ok(url)
+    // Non-passthrough DSD (DoP, DSP edits, or non-zero seek): use Progressive streaming instead of
+    // legacy blocking /dsd-stream so playback starts immediately after 1s-1.5s pre-render.
+    let token = next_audio_stream_token("dsdprog");
+    register_local_stream_token(&token, gapless.unwrap_or(false));
+    let use_dop = dop.unwrap_or(false);
+    let peq_clean = peq_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "null")
+        .map(str::to_string);
+    let conv_clean = conv_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "null")
+        .map(str::to_string);
+    let extra_clean = dsp_extra_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "null")
+        .map(str::to_string);
+    let opts = roo_streamer::DspStreamOptions {
+        file_path: file_path.clone(),
+        start_sec: start,
+        target_rate: if use_dop { 176_400 } else { 0 },
+        dsd_mode: if use_dop { Some("dsd64".to_string()) } else { None },
+        dsd_order: 5,
+        filter_phase: "precise-linear".to_string(),
+        peq_json: peq_clean,
+        conv_json: conv_clean,
+        ultrasonic_filter: Some("30k".to_string()),
+        dop: Some(use_dop),
+        dsd_48k: Some(false),
+        dither: Some("tpdf".to_string()),
+        gain_db,
+        pcm_bits: None,
+        gapless,
+        dsp_extra_json: extra_clean,
+    };
+    let tok_c = token.clone();
+    tokio::task::spawn_blocking(move || roo_streamer::start_progressive_stream(&opts, &tok_c))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(format!("http://127.0.0.1:39840/stream/{}/audio.wav", token))
 }
 
 #[tauri::command]
@@ -183,71 +205,39 @@ pub async fn audio_get_sox_stream_url(
         .filter(|s| !s.is_empty() && *s != "null")
         .map(str::to_string);
 
+    // Always route local playback (Shared, Exclusive, ASIO, DSD) through Progressive streaming
+    // instead of legacy blocking /sox-stream so track start & DSP switches begin within ~1s.
+    let _ = progressive;
     let is_dsd_raw = !dsd_m.trim().is_empty() && !dop.unwrap_or(false);
-    if progressive.unwrap_or(false) || is_dsd_raw || rate >= 352_800 {
-        let token = next_audio_stream_token("exprog");
-        register_local_stream_token(&token, gapless.unwrap_or(false));
-        let opts = roo_streamer::DspStreamOptions {
-            file_path: file_path.clone(),
-            start_sec: start,
-            target_rate: if is_dsd_raw { 0 } else { rate },
-            dsd_mode: if dsd_m.trim().is_empty() { None } else { Some(dsd_m.clone()) },
-            dsd_order: dsd_o,
-            filter_phase: phase.clone(),
-            peq_json: if peq.trim().is_empty() { None } else { Some(peq.clone()) },
-            conv_json: if conv.trim().is_empty() { None } else { Some(conv.clone()) },
-            ultrasonic_filter: if ultra.trim().is_empty() { None } else { Some(ultra.clone()) },
-            dop,
-            dsd_48k,
-            dither: if dith.trim().is_empty() { None } else { Some(dith.clone()) },
-            gain_db,
-            pcm_bits: bits,
-            gapless,
-            dsp_extra_json: extra_clean,
-        };
-        let tok_c = token.clone();
-        tokio::task::spawn_blocking(move || {
-            roo_streamer::start_progressive_stream(&opts, &tok_c)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-        let ext = if is_dsd_raw { "dsf" } else { "wav" };
-        return Ok(format!("http://127.0.0.1:39840/stream/{}/audio.{}", token, ext));
-    }
-
-    let mut url = format!(
-        "http://127.0.0.1:39840/sox-stream?file_path={}&start_sec={}&target_rate={}&dsd_mode={}&dsd_order={}&filter_phase={}&peq_json={}&conv_json={}&ultrasonic_filter={}&dither={}",
-        urlencoding::encode(&file_path),
-        start,
-        rate,
-        urlencoding::encode(&dsd_m),
-        dsd_o,
-        urlencoding::encode(&phase),
-        urlencoding::encode(&peq),
-        urlencoding::encode(&conv),
-        urlencoding::encode(&ultra),
-        urlencoding::encode(&dith)
-    );
-    if let Some(g) = gain_db.filter(|v| v.is_finite() && v.abs() >= 1e-4) {
-        url.push_str(&format!("&gain_db={:.4}", g));
-    }
-    if dop.unwrap_or(false) {
-        url.push_str("&dop=true");
-    }
-    if dsd_48k.unwrap_or(false) {
-        url.push_str("&dsd_48k=true");
-    }
-    if let Some(b) = bits.filter(|&b| b == 32) {
-        url.push_str(&format!("&bits={}", b));
-    }
-    if gapless.unwrap_or(false) {
-        url.push_str("&gapless=true");
-    }
-    if let Some(extra) = extra_clean.as_deref() {
-        url.push_str(&format!("&dsp_extra_json={}", urlencoding::encode(extra)));
-    }
-    Ok(url)
+    let token = next_audio_stream_token("exprog");
+    register_local_stream_token(&token, gapless.unwrap_or(false));
+    let opts = roo_streamer::DspStreamOptions {
+        file_path: file_path.clone(),
+        start_sec: start,
+        target_rate: if is_dsd_raw { 0 } else { rate },
+        dsd_mode: if dsd_m.trim().is_empty() { None } else { Some(dsd_m.clone()) },
+        dsd_order: dsd_o,
+        filter_phase: phase.clone(),
+        peq_json: if peq.trim().is_empty() || peq.trim() == "null" { None } else { Some(peq.clone()) },
+        conv_json: if conv.trim().is_empty() || conv.trim() == "null" { None } else { Some(conv.clone()) },
+        ultrasonic_filter: if ultra.trim().is_empty() { None } else { Some(ultra.clone()) },
+        dop,
+        dsd_48k,
+        dither: if dith.trim().is_empty() { None } else { Some(dith.clone()) },
+        gain_db,
+        pcm_bits: bits,
+        gapless,
+        dsp_extra_json: extra_clean,
+    };
+    let tok_c = token.clone();
+    tokio::task::spawn_blocking(move || {
+        roo_streamer::start_progressive_stream(&opts, &tok_c)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let ext = if is_dsd_raw { "dsf" } else { "wav" };
+    Ok(format!("http://127.0.0.1:39840/stream/{}/audio.{}", token, ext))
 }
 
 #[tauri::command]

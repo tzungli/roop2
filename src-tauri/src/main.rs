@@ -93,6 +93,7 @@ async fn main() {
         credits_scan_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         folder_scan: commands::library::FolderScanControl::new(),
         catalog_cache: Arc::new(std::sync::RwLock::new(None)),
+        tracks_cache: Arc::new(std::sync::RwLock::new(None)),
         boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
     };
     library_state.start_boot_preload();
@@ -559,6 +560,7 @@ async fn main() {
             library_scan_folder,
             library_cancel_scan,
             library_load_saved,
+            library_load_tracks_chunk,
             library_save_tracks,
             library_add_tracks,
             library_update_tracks_partial,

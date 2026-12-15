@@ -1000,8 +1000,10 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, dither_type, None);
         modulator.set_dsd_rate(dsd_rate);
 
-        let target_initial_blocks = ((5.0 * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
-        let initial_blocks = num_blocks.min(target_initial_blocks.max(32));
+        // Shorten initial synchronous pre-render to 1.5s (min 16 blocks) so first-sound latency
+        // drops ~3.3x while background worker immediately renders ahead up to 25s.
+        let target_initial_blocks = ((1.5 * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
+        let initial_blocks = num_blocks.min(target_initial_blocks.max(16));
         let mut initial_data = vec![0u8; initial_blocks * 8192];
         let mut initial_dop_frames = 0usize;
         let mut initial_payload_ram = Vec::new();
@@ -1244,7 +1246,9 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 // and target_rate can now represent the cutoff cleanly.
                 target_rate > src_rate && fc >= 0.48 * (src_rate as f64) && fc < 0.48 * (target_rate as f64)
             });
-        let initial_frames = out_frames.min(target_rate as usize * 3);
+        // Shorten initial synchronous PCM pre-render from 3s to 1s (~3x faster track start)
+        // while the background thread immediately fills ahead up to 25s.
+        let initial_frames = out_frames.min(target_rate as usize);
         let mut initial_bytes = vec![0u8; initial_frames * frame_bytes];
         if initial_frames > 0 {
             render_pcm_range_helper(

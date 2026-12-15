@@ -1381,7 +1381,47 @@ pub async fn metadata_fetch_album_rating(
     let mut dg_misses: Vec<RatingFetchHttpOutcome<(f64, u64)>> = Vec::new();
     let mb_miss: Option<RatingFetchHttpOutcome<(f64, u64)>>;
 
-    if is_prefer_dg {
+    if !is_bg {
+        // Foreground interactive album view: query Discogs and MusicBrainz concurrently
+        // (~2x faster response) while preserving `prefer_discogs` priority order.
+        let (dg_res, (mb_res, discogs_hint)) = tokio::join!(
+            try_fetch_discogs_search_rating(client, ua, &pq, false),
+            try_fetch_musicbrainz_rating(client, ua, &pq),
+        );
+        if is_prefer_dg {
+            if let RatingFetchHttpOutcome::Hit((avg, cnt)) = dg_res {
+                return Ok(rating_hit_json(avg, cnt, "Discogs"));
+            }
+            dg_misses.push(dg_res);
+            if let Some((is_master, api_url)) = discogs_hint {
+                let hint_res = fetch_discogs_rating_from_api_url(client, ua, is_master, &api_url, false).await;
+                if let RatingFetchHttpOutcome::Hit((avg, cnt)) = hint_res {
+                    return Ok(rating_hit_json(avg, cnt, "Discogs"));
+                }
+                dg_misses.push(hint_res);
+            }
+            if let RatingFetchHttpOutcome::Hit((avg, cnt)) = mb_res {
+                return Ok(rating_hit_json(avg, cnt, "MusicBrainz"));
+            }
+            mb_miss = Some(mb_res);
+        } else {
+            if let RatingFetchHttpOutcome::Hit((avg, cnt)) = mb_res {
+                return Ok(rating_hit_json(avg, cnt, "MusicBrainz"));
+            }
+            mb_miss = Some(mb_res);
+            if let RatingFetchHttpOutcome::Hit((avg, cnt)) = dg_res {
+                return Ok(rating_hit_json(avg, cnt, "Discogs"));
+            }
+            dg_misses.push(dg_res);
+            if let Some((is_master, api_url)) = discogs_hint {
+                let hint_res = fetch_discogs_rating_from_api_url(client, ua, is_master, &api_url, false).await;
+                if let RatingFetchHttpOutcome::Hit((avg, cnt)) = hint_res {
+                    return Ok(rating_hit_json(avg, cnt, "Discogs"));
+                }
+                dg_misses.push(hint_res);
+            }
+        }
+    } else if is_prefer_dg {
         let dg_res = try_fetch_discogs_search_rating(client, ua, &pq, is_bg).await;
         if let RatingFetchHttpOutcome::Hit((avg, cnt)) = dg_res {
             return Ok(rating_hit_json(avg, cnt, "Discogs"));

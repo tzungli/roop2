@@ -19152,16 +19152,25 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   overflow: hidden;
 }
 
+body.roo-window-hidden *,
+body.roo-window-hidden *::before,
+body.roo-window-hidden *::after {
+  animation-play-state: paused !important;
+}
+
 .spotify-widget-progress-bar:hover {
   height: 4px;
 }
 
 .spotify-widget-progress-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
   background: #1ed760;
   border-radius: 2px;
-  transition: width 180ms linear;
+  transition: transform 180ms linear;
 }
 
 .spotify-widget-times {
