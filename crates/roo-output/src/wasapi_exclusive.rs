@@ -71,7 +71,9 @@ pub struct ExclusiveController {
     frame_bytes: Arc<Mutex<u16>>,
     dsd_native: Arc<AtomicBool>,
     next_track: Arc<Mutex<Option<ExclusiveGaplessNext>>>,
-    stop_signal: Arc<AtomicBool>,
+    stream_id: Arc<AtomicU64>,
+    active_stop: Mutex<Option<Arc<AtomicBool>>>,
+    active_done: Mutex<Option<Arc<(Mutex<bool>, std::sync::Condvar)>>>,
 }
 
 impl Default for ExclusiveController {
@@ -90,7 +92,9 @@ impl ExclusiveController {
             frame_bytes: Arc::new(Mutex::new(6)),
             dsd_native: Arc::new(AtomicBool::new(false)),
             next_track: Arc::new(Mutex::new(None)),
-            stop_signal: Arc::new(AtomicBool::new(false)),
+            stream_id: Arc::new(AtomicU64::new(0)),
+            active_stop: Mutex::new(None),
+            active_done: Mutex::new(None),
         }
     }
 
@@ -159,7 +163,10 @@ impl ExclusiveController {
     }
 
     pub fn stop(&self) {
-        self.stop_signal.store(true, Ordering::SeqCst);
+        self.stream_id.fetch_add(1, Ordering::SeqCst);
+        if let Some(prev_stop) = self.active_stop.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            prev_stop.store(true, Ordering::SeqCst);
+        }
         self.running.store(false, Ordering::SeqCst);
         self.paused.store(false, Ordering::SeqCst);
         *self.current_rate.lock().unwrap() = 0;
@@ -172,6 +179,19 @@ impl ExclusiveController {
     {
         self.stop();
 
+        // Wait briefly for the previous WASAPI/ASIO worker thread to release the exclusive device handle
+        if let Some(prev_done) = self.active_done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let (lock, cvar) = &*prev_done;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !*guard {
+                let _ = cvar.wait_timeout_while(
+                    guard,
+                    std::time::Duration::from_millis(600),
+                    |done| !*done,
+                );
+            }
+        }
+
         let is_dsd_native = opts.dsd_native || opts.rate >= 2_822_400;
         let init_bpf: u16 = if opts.pcm_bits == Some(32) || opts.url.contains("bits=32") {
             8
@@ -179,9 +199,14 @@ impl ExclusiveController {
             6
         };
 
+        let my_stream_id = self.stream_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let my_stop = Arc::new(AtomicBool::new(false));
+        let my_done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        *self.active_stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(my_stop.clone());
+        *self.active_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(my_done.clone());
+
         self.running.store(true, Ordering::SeqCst);
         self.paused.store(false, Ordering::SeqCst);
-        self.stop_signal.store(false, Ordering::SeqCst);
         self.dsd_native.store(is_dsd_native, Ordering::SeqCst);
         *self.current_rate.lock().unwrap() = opts.rate;
         *self.frame_bytes.lock().unwrap() = init_bpf;
@@ -190,21 +215,42 @@ impl ExclusiveController {
         let running = self.running.clone();
         let paused = self.paused.clone();
         let seek_byte = self.seek_byte.clone();
-        let stop_signal = self.stop_signal.clone();
         let frame_bytes = self.frame_bytes.clone();
         let next_track = self.next_track.clone();
+        let stream_id_ref = self.stream_id.clone();
 
         thread::spawn(move || {
+            struct DoneGuard(Arc<(Mutex<bool>, std::sync::Condvar)>);
+            impl Drop for DoneGuard {
+                fn drop(&mut self) {
+                    let (lock, cvar) = &*self.0;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    cvar.notify_all();
+                }
+            }
+            let _done_guard = DoneGuard(my_done);
+
+            let stream_id_for_emit = stream_id_ref.clone();
+            let gen_emit = move |mut ev: serde_json::Value| {
+                if stream_id_for_emit.load(Ordering::Acquire) != my_stream_id {
+                    return;
+                }
+                if let Some(obj) = ev.as_object_mut() {
+                    obj.insert("streamId".to_string(), serde_json::json!(my_stream_id));
+                }
+                emit_event(ev);
+            };
+
             let res = if opts.device_id.starts_with("asio:") {
                 crate::asio::run_asio_playback_loop(
                     &opts,
                     &running,
                     &paused,
                     &seek_byte,
-                    &stop_signal,
+                    &my_stop,
                     &frame_bytes,
                     &next_track,
-                    &emit_event,
+                    &gen_emit,
                 )
             } else {
                 run_wasapi_playback_loop(
@@ -212,19 +258,21 @@ impl ExclusiveController {
                     &running,
                     &paused,
                     &seek_byte,
-                    &stop_signal,
+                    &my_stop,
                     &frame_bytes,
                     &next_track,
-                    &emit_event,
+                    &gen_emit,
                 )
             };
-            running.store(false, Ordering::SeqCst);
-            if let Err(e) = res {
-                emit_event(serde_json::json!({
-                    "ev": "fail",
-                    "code": "RP-WASAPI-ERR",
-                    "msg": e
-                }));
+            if stream_id_ref.load(Ordering::Acquire) == my_stream_id {
+                running.store(false, Ordering::SeqCst);
+                if let Err(e) = res {
+                    gen_emit(serde_json::json!({
+                        "ev": "fail",
+                        "code": "RP-WASAPI-ERR",
+                        "msg": e
+                    }));
+                }
             }
         });
 

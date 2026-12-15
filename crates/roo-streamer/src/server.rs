@@ -332,35 +332,45 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
                 }
             }
 
-            let tp = std::path::Path::new(track_path_str);
-            if let Some(parent) = tp.parent() {
-                let candidates = ["cover.jpg", "folder.jpg", "front.jpg", "Cover.jpg", "Folder.jpg", "cover.png", "folder.png"];
-                for c in candidates {
-                    let cand_path = parent.join(c);
-                    if cand_path.exists() && cand_path.is_file() {
-                        resolved_image_path = Some(cand_path);
-                        break;
-                    }
-                }
-            }
-
-            // Embedded picture fallback via lofty
-            if resolved_image_path.is_none() && tp.exists() && tp.is_file() {
-                use lofty::file::TaggedFileExt;
-                if let Ok(tagged_file) = lofty::probe::Probe::open(tp).and_then(|pr| pr.read().map_err(Into::into)) {
-                    let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
-                    if let Some(t) = tag {
-                        if let Some(pic) = t.pictures().first() {
-                            let data = pic.data().to_vec();
-                            if let Ok(mut cache_write) = EMBEDDED_COVER_CACHE.write() {
-                                if cache_write.len() >= 32 {
-                                    cache_write.clear();
-                                }
-                                cache_write.insert(track_path_str.to_string(), data.clone());
-                            }
-                            return dlna_image_response(StatusCode::OK, "image/jpeg", data);
+            // Offload folder cover stat + lofty embedded cover extraction to blocking pool
+            // so Tokio async HTTP threads never stall on local or NAS/SMB disk I/O.
+            let tp_owned = track_path_str.to_string();
+            let probed = tokio::task::spawn_blocking(move || -> (Option<std::path::PathBuf>, Option<Vec<u8>>) {
+                let tp = std::path::Path::new(&tp_owned);
+                if let Some(parent) = tp.parent() {
+                    let candidates = ["cover.jpg", "folder.jpg", "front.jpg", "Cover.jpg", "Folder.jpg", "cover.png", "folder.png"];
+                    for c in candidates {
+                        let cand_path = parent.join(c);
+                        if cand_path.exists() && cand_path.is_file() {
+                            return (Some(cand_path), None);
                         }
                     }
+                }
+                if tp.exists() && tp.is_file() {
+                    use lofty::file::TaggedFileExt;
+                    if let Ok(tagged_file) = lofty::probe::Probe::open(tp).and_then(|pr| pr.read().map_err(Into::into)) {
+                        let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
+                        if let Some(t) = tag {
+                            if let Some(pic) = t.pictures().first() {
+                                return (None, Some(pic.data().to_vec()));
+                            }
+                        }
+                    }
+                }
+                (None, None)
+            }).await.ok();
+
+            if let Some((cand_opt, embedded_opt)) = probed {
+                if let Some(cand_path) = cand_opt {
+                    resolved_image_path = Some(cand_path);
+                } else if let Some(data) = embedded_opt {
+                    if let Ok(mut cache_write) = EMBEDDED_COVER_CACHE.write() {
+                        if cache_write.len() >= 32 {
+                            cache_write.clear();
+                        }
+                        cache_write.insert(track_path_str.to_string(), data.clone());
+                    }
+                    return dlna_image_response(StatusCode::OK, "image/jpeg", data);
                 }
             }
         }
