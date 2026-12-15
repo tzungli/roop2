@@ -876,6 +876,7 @@
     'DSD 傳輸方式': 'DSD Transport',
     'DSD 餘裕 / 修復': 'DSD Headroom / De-Clip',
     '電台音質強化': 'Radio Enhancer',
+    '類比處理': 'Analog Processing',
     '類比模擬': 'Analog Character',
     '黑膠': 'Vinyl',
     '盤帶': 'Open-Reel',

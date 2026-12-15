@@ -123,10 +123,14 @@ function buildDspExtraPayload(dspOverride = null) {
   const validDacBits = [0, 16, 18, 20, 24, 32];
   const dacBitsRaw = parseInt(cfg.dacBits, 10);
   const dacBits = validDacBits.includes(dacBitsRaw) ? dacBitsRaw : 0;
-  const radioEnhance = ['light', 'medium', 'strong'].includes(String(cfg.radioEnhance || '').toLowerCase())
+  const analogProcOn = cfg.analogProcessingEnabled !== undefined
+    ? !!cfg.analogProcessingEnabled
+    : (['light', 'medium', 'strong'].includes(String(cfg.radioEnhance || '').toLowerCase())
+      || ['vinyl', 'tape', 'cassette'].includes(String(cfg.analogMode || '').toLowerCase()));
+  const radioEnhance = (analogProcOn && ['light', 'medium', 'strong'].includes(String(cfg.radioEnhance || '').toLowerCase()))
     ? String(cfg.radioEnhance).toLowerCase()
     : 'off';
-  const analogMode = ['vinyl', 'tape', 'cassette'].includes(String(cfg.analogMode || '').toLowerCase())
+  const analogMode = (analogProcOn && ['vinyl', 'tape', 'cassette'].includes(String(cfg.analogMode || '').toLowerCase()))
     ? String(cfg.analogMode).toLowerCase()
     : 'off';
   const analogAmount = numClamp(cfg.analogAmount, 0.65, 0.1, 1.0);
@@ -153,6 +157,12 @@ function buildDspExtraPayload(dspOverride = null) {
 }
 
 function syncAnalogCharacterUI() {
+  const analogProcOn = !!(state.dsp && state.dsp.analogProcessingEnabled);
+  const toggleMuseAnalog = document.getElementById('toggleMuseAnalog');
+  if (toggleMuseAnalog) toggleMuseAnalog.checked = analogProcOn;
+  const museAnalogStatus = document.getElementById('museAnalogStatus');
+  if (museAnalogStatus) museAnalogStatus.textContent = analogProcOn ? '啟用' : '停用';
+
   const curMode = ['vinyl', 'tape', 'cassette'].includes(String(state.dsp.analogMode || '').toLowerCase())
     ? String(state.dsp.analogMode).toLowerCase()
     : 'off';
@@ -165,7 +175,11 @@ function syncAnalogCharacterUI() {
     (Number.isFinite(Number(state.dsp.analogAmount)) ? Math.max(0.1, Math.min(1.0, Number(state.dsp.analogAmount))) : 0.65) * 100
   );
   const slider = document.getElementById('dspAnalogAmountSlider');
-  if (slider) slider.value = String(pct);
+  if (slider) {
+    slider.value = String(pct);
+    const fillPct = ((pct - 10) / 90) * 100;
+    slider.style.setProperty('--analog-pct', `${fillPct.toFixed(1)}%`);
+  }
   const valEl = document.getElementById('dspAnalogAmountVal');
   if (valEl) valEl.textContent = `${pct}%`;
   const texBtn = document.getElementById('toggleDspAnalogTexture');
@@ -541,6 +555,10 @@ const state = {
         dsdHeadroomDb: [-6, -3, -0.5].includes(Number(saved.dsdHeadroomDb)) ? Number(saved.dsdHeadroomDb) : -3,
         declip: saved.declip === true,
         radioEnhance: ['light', 'medium', 'strong'].includes(String(saved.radioEnhance || '').toLowerCase()) ? String(saved.radioEnhance).toLowerCase() : 'off',
+        analogProcessingEnabled: saved.analogProcessingEnabled !== undefined
+          ? saved.analogProcessingEnabled === true
+          : (['light', 'medium', 'strong'].includes(String(saved.radioEnhance || '').toLowerCase())
+            || ['vinyl', 'tape', 'cassette'].includes(String(saved.analogMode || '').toLowerCase())),
         analogMode: ['vinyl', 'tape', 'cassette'].includes(String(saved.analogMode || '').toLowerCase()) ? String(saved.analogMode).toLowerCase() : 'off',
         analogAmount: Number.isFinite(Number(saved.analogAmount)) ? Math.max(0.1, Math.min(1.0, Number(saved.analogAmount))) : 0.65,
         analogTexture: saved.analogTexture === true,
@@ -559,7 +577,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogTexture: false, delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogTexture: false, delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -19222,15 +19240,26 @@ function updateSignalPathUI(track = null) {
     const convOn = !!buildConvPayload();
     const rgInfoPop = computeReplayGainInfo(track);
     const rgOnPop = rgInfoPop.active && rgInfoPop.hasGainOffset;
+    const headroomOn = !!(state.dsp && state.dsp.headroomEnabled && Number(state.dsp.headroomDb || 0) < 0);
+    const crossfeedOn = !!(state.dsp && state.dsp.crossfeedEnabled);
+    const dspExtraPop = buildDspExtraPayload();
+    const radioModePop = dspExtraPop.radioEnhance && dspExtraPop.radioEnhance !== 'off' ? dspExtraPop.radioEnhance : '';
+    const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
+    const analogProcActive = !!(radioModePop || analogModePop);
+
     const procParts = [];
+    if (headroomOn) procParts.push('餘量管理');
+    if (radioModePop) procParts.push('電台強化');
+    if (analogModePop) procParts.push({ vinyl: '黑膠', tape: '盤帶', cassette: '卡帶' }[analogModePop] || '類比模擬');
     if (rgOnPop) procParts.push('音量平衡');
+    if (crossfeedOn) procParts.push('Crossfeed');
     if (peqOn) procParts.push('PEQ');
     if (convOn) procParts.push('卷積 IR');
     const procLabel = procParts.join(' + ');
 
     const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
     const isLocalExclusive = !isDlna && !!state.exclusive;
-    const isDsp = (state.dsp && state.dsp.enabled) || peqOn || convOn || rgOnPop || (isNativeDsd && !isDlna);
+    const isDsp = (state.dsp && state.dsp.enabled) || headroomOn || analogProcActive || crossfeedOn || peqOn || convOn || rgOnPop || (isNativeDsd && !isDlna);
 
     let qualityTitle = '訊號路徑: 高音質';
     let dotColor = 'green';
@@ -19306,7 +19335,48 @@ function updateSignalPathUI(track = null) {
       timelineSourceDesc.textContent = `${srcPrefix} ${circleFmt} ${srcKhz} ${bitDepthStr} 2ch`;
     }
 
-    // Node 1b: Optional ReplayGain
+    // Node 1a: Optional Headroom Management
+    const timelineStepHeadroom = document.getElementById('timelineStepHeadroom');
+    const timelineHeadroomDesc = document.getElementById('timelineHeadroomDesc');
+    if (timelineStepHeadroom) {
+      if (headroomOn) {
+        timelineStepHeadroom.style.display = 'flex';
+        if (timelineHeadroomDesc) {
+          const hrDb = Number(state.dsp.headroomDb || -3);
+          timelineHeadroomDesc.textContent = `64-bit 浮點動態餘量調整 ${hrDb.toFixed(1)} dB`;
+        }
+      } else {
+        timelineStepHeadroom.style.display = 'none';
+      }
+    }
+
+    // Node 1b: Optional Analog Processing (Radio Enhancer / Analog Character)
+    const timelineStepAnalog = document.getElementById('timelineStepAnalog');
+    const timelineAnalogCircle = document.getElementById('timelineAnalogCircle');
+    const timelineAnalogTitle = document.getElementById('timelineAnalogTitle');
+    const timelineAnalogDesc = document.getElementById('timelineAnalogDesc');
+    if (timelineStepAnalog) {
+      if (analogProcActive) {
+        timelineStepAnalog.style.display = 'flex';
+        if (radioModePop) {
+          const radioNames = { light: '輕度', medium: '標準', strong: '強力' };
+          if (timelineAnalogCircle) timelineAnalogCircle.textContent = 'FM';
+          if (timelineAnalogTitle) timelineAnalogTitle.textContent = '類比處理 • 電台音質強化';
+          if (timelineAnalogDesc) timelineAnalogDesc.textContent = `模式：${radioNames[radioModePop] || radioModePop}（FM 19kHz 導頻陷波 • 高頻諧波重建 • 微動態擴展）`;
+        } else {
+          const analogNames = { vinyl: '黑膠唱放', tape: '盤帶 15 ips', cassette: '懷舊卡帶' };
+          const pct = Math.round((Number(dspExtraPop.analogAmount) || 0.65) * 100);
+          const texTag = dspExtraPop.analogTexture ? ' • 底噪／抖晃' : '';
+          if (timelineAnalogCircle) timelineAnalogCircle.textContent = 'ANL';
+          if (timelineAnalogTitle) timelineAnalogTitle.textContent = '類比處理 • 類比模擬';
+          if (timelineAnalogDesc) timelineAnalogDesc.textContent = `${analogNames[analogModePop] || analogModePop}（強度 ${pct}%${texTag}）`;
+        }
+      } else {
+        timelineStepAnalog.style.display = 'none';
+      }
+    }
+
+    // Node 1c: Optional ReplayGain
     const timelineStepRg = document.getElementById('timelineStepRg');
     const timelineRgDesc = document.getElementById('timelineRgDesc');
     if (timelineStepRg) {
@@ -19325,18 +19395,65 @@ function updateSignalPathUI(track = null) {
       }
     }
 
-    // Node 2: Optional DSP
+    // Node 1d: Optional Crossfeed
+    const timelineStepCrossfeed = document.getElementById('timelineStepCrossfeed');
+    const timelineCrossfeedDesc = document.getElementById('timelineCrossfeedDesc');
+    if (timelineStepCrossfeed) {
+      if (crossfeedOn) {
+        timelineStepCrossfeed.style.display = 'flex';
+        if (timelineCrossfeedDesc) {
+          const cfPresetMap = { chumoy: 'Chu Moy', bauer: 'Bauer (BS2B)', meier: 'Jan Meier' };
+          const pName = cfPresetMap[state.dsp.crossfeedPreset] || 'Chu Moy';
+          const lv = parseCrossfeedLevelNum(state.dsp.crossfeedLevel);
+          timelineCrossfeedDesc.textContent = `${pName} • 強度 ${lv}`;
+        }
+      } else {
+        timelineStepCrossfeed.style.display = 'none';
+      }
+    }
+
+    // Node 1e: Optional PEQ
+    const timelineStepPeq = document.getElementById('timelineStepPeq');
+    const timelinePeqDesc = document.getElementById('timelinePeqDesc');
+    if (timelineStepPeq) {
+      if (peqOn) {
+        timelineStepPeq.style.display = 'flex';
+        if (timelinePeqDesc) {
+          const linTag = state.dsp.peq && state.dsp.peq.linearPhase ? ' • 線性相位 FIR' : '';
+          timelinePeqDesc.textContent = `${peqN} 段啟用（預降 ${peqHeadroomDb().toFixed(1)} dB${linTag}）`;
+        }
+      } else {
+        timelineStepPeq.style.display = 'none';
+      }
+    }
+
+    // Node 1f: Optional Convolution (IR)
+    const timelineStepConv = document.getElementById('timelineStepConv');
+    const timelineConvDesc = document.getElementById('timelineConvDesc');
+    if (timelineStepConv) {
+      if (convOn) {
+        timelineStepConv.style.display = 'flex';
+        if (timelineConvDesc) {
+          const irName = (state.dsp.conv && state.dsp.conv.irPath ? state.dsp.conv.irPath : '').replace(/\\/g, '/').split('/').pop() || 'IR';
+          timelineConvDesc.textContent = `分割式頻域卷積（${irName}）`;
+        }
+      } else {
+        timelineStepConv.style.display = 'none';
+      }
+    }
+
+    // Node 2: Optional SRC / Upsampling
     const timelineStepDsp = document.getElementById('timelineStepDsp');
     const timelineDspCircle = document.getElementById('timelineDspCircle');
     const timelineDspTitle = document.getElementById('timelineDspTitle');
     const timelineDspDesc = document.getElementById('timelineDspDesc');
     const isDsdDsp = isDspActive && isDsdRateMode(curRateMode);
-    const hasEngineOrFilterDsp = isDspActive || peqOn || convOn || (isNativeDsd && !isDlna);
+    const hasSrcStage = isDspActive || (isNativeDsd && !isDlna);
     if (timelineStepDsp) {
-      if (hasEngineOrFilterDsp) {
+      if (hasSrcStage) {
         timelineStepDsp.style.display = 'flex';
-        if (timelineDspCircle) timelineDspCircle.textContent = isDsdDsp ? 'DSD' : (peqOn && !isDspActive ? 'PEQ' : 'DSP');
-        if (timelineDspTitle) timelineDspTitle.textContent = isDspActive ? '升頻處理' : 'DSP 音訊處理';
+        if (timelineDspCircle) timelineDspCircle.textContent = isDsdDsp ? 'DSD' : 'PCM';
+        if (timelineDspTitle) timelineDspTitle.textContent = isDspActive ? '取樣率轉換' : 'DSD 降採樣轉換';
         if (timelineDspDesc) {
           if (isDspActive) {
             const phaseName = filterLabel(curPhase);
@@ -19351,10 +19468,8 @@ function updateSignalPathUI(track = null) {
               const outBitsLabel = (exclusiveActive && !exclusiveDsdNative) ? exclusiveBits : 24;
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣升頻 ➔ ${formatKhz(tgtRate)} ${outBitsLabel}bit (${phaseName})`;
             }
-          } else if (isNativeDsd && !isDlna) {
-            timelineDspDesc.textContent = '64-bit 浮點降採樣 (Decimation Filter) ➔ 24-bit 88.2kHz';
           } else {
-            timelineDspDesc.textContent = `64-bit 浮點原生率即時處理（${procLabel}）`;
+            timelineDspDesc.textContent = '64-bit 浮點降採樣 (Decimation Filter) ➔ 24-bit 88.2kHz';
           }
         }
       } else {
@@ -19766,6 +19881,7 @@ function switchMuseTab(tabName) {
 
   const panelMap = {
     peq: 'musePanelPeq',
+    analog: 'musePanelAnalog',
     src: 'musePanelSrc',
     headroom: 'musePanelHeadroom',
     replaygain: 'musePanelReplayGain',
@@ -20183,6 +20299,18 @@ function initMuseControls() {
       rg.preventClipping = toggleRgPreventClip.checked;
       state.dsp.replayGain = rg;
       renderReplayGainReadoutOnly();
+      peqScheduleReapply();
+    });
+  }
+
+  const toggleMuseAnalog = document.getElementById('toggleMuseAnalog');
+  if (toggleMuseAnalog) {
+    toggleMuseAnalog.addEventListener('change', () => {
+      state.dsp.analogProcessingEnabled = toggleMuseAnalog.checked;
+      const statusEl = document.getElementById('museAnalogStatus');
+      if (statusEl) statusEl.textContent = toggleMuseAnalog.checked ? '啟用' : '停用';
+      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      updateSignalPathUI();
       peqScheduleReapply();
     });
   }
@@ -20613,6 +20741,7 @@ function renderDspView() {
     ? state.activeAsioDevice
     : (state.activeAudioZone !== 'local' && state.activeDlnaDevice ? state.activeDlnaDevice : 'local');
   updateLocalDsdNotice();
+  if (typeof syncDspInteractionConstraints === 'function') syncDspInteractionConstraints();
   if (typeof updateBottomZoneIcon === 'function') {
     updateBottomZoneIcon(activeTarget);
   } else {
@@ -20627,6 +20756,13 @@ function renderDspView() {
     toggleMuseHeadroom.checked = !!state.dsp.headroomEnabled;
     const statusEl = document.getElementById('museHeadroomStatus');
     if (statusEl) statusEl.textContent = toggleMuseHeadroom.checked ? '啟用' : '停用';
+  }
+
+  const toggleMuseAnalog = document.getElementById('toggleMuseAnalog');
+  if (toggleMuseAnalog) {
+    toggleMuseAnalog.checked = !!(state.dsp && state.dsp.analogProcessingEnabled);
+    const statusEl = document.getElementById('museAnalogStatus');
+    if (statusEl) statusEl.textContent = toggleMuseAnalog.checked ? '啟用' : '停用';
   }
 
   const toggleMuseSrc = document.getElementById('toggleMuseSrc');
@@ -22186,36 +22322,189 @@ function initUserFilterControls() {
   refreshUserFilterSlots();
 }
 
-function enforceDsdOrderRateConstraints() {
-  if (!state.dsp) return false;
-  const isTrellisM8 = Number(state.dsp.dsdOrder) === 79;
-  const dsd512Btn = document.querySelector('#dspDsdRateSelector .dsp-pill[data-rate-mode="dsd512"]');
-  if (dsd512Btn) {
-    dsd512Btn.disabled = isTrellisM8;
-  }
-  let downgraded = false;
-  if (isTrellisM8 && String(state.dsp.rateMode || '').toLowerCase() === 'dsd512') {
-    state.dsp.rateMode = 'dsd256';
-    downgraded = true;
-    try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (_) {}
-    document.querySelectorAll('#dspRateSelector .dsp-pill, #dspDsdRateSelector .dsp-pill').forEach(p => p.classList.remove('active'));
-    const dsd256Btn = document.querySelector('#dspDsdRateSelector .dsp-pill[data-rate-mode="dsd256"]');
-    if (dsd256Btn) {
-      dsd256Btn.classList.add('active');
-      const dsdHint = document.getElementById('dspActiveDsdHint');
-      const rateHint = document.getElementById('dspActiveRateHint');
-      if (dsdHint) dsdHint.textContent = `${dsd256Btn.textContent} (已生效)`;
-      if (rateHint) rateHint.textContent = '使用 DSD 調變中';
+function setDspPillDisabled(el, disabled, reason = '') {
+  if (!el) return;
+  if (disabled) {
+    if (!el.hasAttribute('data-orig-title')) {
+      el.setAttribute('data-orig-title', el.getAttribute('title') || '');
     }
+    el.disabled = true;
+    if (reason) el.title = reason;
+  } else {
+    el.disabled = false;
+    if (el.hasAttribute('data-orig-title')) {
+      el.title = el.getAttribute('data-orig-title') || '';
+    }
+  }
+}
+
+function syncDspInteractionConstraints() {
+  if (!state.dsp) return false;
+  let changed = false;
+  const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en';
+  const msg = (zh, en) => (isEn ? en : zh);
+
+  const rateMode = String(state.dsp.rateMode || '4x').toLowerCase();
+  const isDsd = isDsdRateMode(rateMode);
+  const isDop = state.dsp.dsdTransport === 'dop';
+  const isTrellisM8 = Number(state.dsp.dsdOrder) === 79;
+  const dacBits = Number(state.dsp.dacBits || 0);
+
+  // 1. PCM vs DSD exclusive parameter groups
+  const orderGroup = document.getElementById('dspOrderGroup');
+  if (orderGroup) orderGroup.classList.toggle('is-dsp-locked', !isDsd);
+  document.querySelectorAll('#dspOrderSelector .dsp-pill').forEach(p => {
+    setDspPillDisabled(p, !isDsd, msg('PCM 升頻模式不使用 1-bit DSD 調變器', '1-bit DSD modulator is inactive in PCM upsampling mode'));
+  });
+
+  const transportGroup = document.getElementById('dspDsdTransportGroup');
+  if (transportGroup) transportGroup.classList.toggle('is-dsp-locked', !isDsd);
+  document.querySelectorAll('#dspDsdTransportSelector .dsp-pill[data-dsd-transport]').forEach(p => {
+    setDspPillDisabled(p, !isDsd, msg('僅 DSD 升頻模式適用', 'Applies to DSD upsampling mode only'));
+  });
+  const toggle48k = document.getElementById('dspDsd48kToggle');
+  if (toggle48k) {
+    const lock48k = !isDsd || isDop;
+    setDspPillDisabled(
+      toggle48k,
+      lock48k,
+      !isDsd
+        ? msg('僅 DSD 升頻模式適用', 'Applies to DSD upsampling mode only')
+        : msg('DoP 模式固定使用 44.1k 家族 176.4 kHz 封裝', 'DoP uses 44.1k-family 176.4 kHz framing only')
+    );
+    if (isDop && state.dsp.dsd48k) {
+      state.dsp.dsd48k = false;
+      changed = true;
+    }
+    toggle48k.classList.toggle('active', !!(state.dsp.dsd48k && !lock48k));
+  }
+
+  // DSD Headroom buttons (-3 / -6 / -0.5 dB) apply to DSD only; De-Clip stays enabled in both PCM & DSD
+  document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
+    setDspPillDisabled(p, !isDsd, msg('DSD 餘裕僅套用於 1-bit DSD 調變', 'DSD headroom applies to 1-bit DSD modulation only'));
+  });
+
+  // 2. DSD rate constraints: DoP supports DSD64 only; Trellis-7 M8 supports up to DSD256
+  document.querySelectorAll('#dspDsdRateSelector .dsp-pill[data-rate-mode]').forEach(p => {
+    const rm = String(p.getAttribute('data-rate-mode') || '').toLowerCase();
+    if (isDsd && isDop && rm !== 'dsd64') {
+      setDspPillDisabled(p, true, msg('DoP 176.4 kHz 傳輸僅支援 DSD64', 'DoP 176.4 kHz transport supports DSD64 only'));
+    } else if (isTrellisM8 && rm === 'dsd512') {
+      setDspPillDisabled(p, true, msg('Trellis-7 M8 調變器最高支援 DSD256', 'Trellis-7 M8 modulator supports up to DSD256'));
+    } else {
+      setDspPillDisabled(p, false);
+    }
+  });
+
+  if (isDsd && isDop && rateMode !== 'dsd64') {
+    state.dsp.rateMode = 'dsd64';
+    changed = true;
+  } else if (isDsd && isTrellisM8 && rateMode === 'dsd512') {
+    state.dsp.rateMode = 'dsd256';
+    changed = true;
+  }
+  if (changed) {
+    const activeRate = String(state.dsp.rateMode || '4x').toLowerCase();
+    document.querySelectorAll('#dspRateSelector .dsp-pill, #dspDsdRateSelector .dsp-pill').forEach(p => {
+      p.classList.toggle('active', String(p.getAttribute('data-rate-mode') || '').toLowerCase() === activeRate);
+    });
+    const dsdBtn = document.querySelector(`#dspDsdRateSelector .dsp-pill[data-rate-mode="${activeRate}"]`);
+    const dsdHint = document.getElementById('dspActiveDsdHint');
+    const rateHint = document.getElementById('dspActiveRateHint');
+    if (dsdBtn && dsdHint) dsdHint.textContent = `${dsdBtn.textContent} (已生效)`;
+    if (dsdBtn && rateHint) rateHint.textContent = '使用 DSD 調變中';
     if (typeof updateLocalDsdNotice === 'function') updateLocalDsdNotice();
   }
-  return downgraded;
+
+  // 3. DAC Bit Depth (PCM R2R quantization) disabled in 1-bit DSD mode
+  const dacBitsGroup = document.getElementById('dspDacBitsGroup');
+  if (dacBitsGroup) dacBitsGroup.classList.toggle('is-dsp-locked', isDsd);
+  document.querySelectorAll('#dspDacBitsSelector .dsp-pill[data-dac-bits]').forEach(p => {
+    setDspPillDisabled(p, isDsd, msg('DSD 為 1-bit 串流，不適用 PCM 位元深度量化', 'DSD is 1-bit; PCM bit-depth quantization does not apply'));
+  });
+
+  // 4. Quantization Dither vs DSD & 32-bit PCM
+  const pcmOnlyShapers = ['shaped', 'shibata', 'shibata-safe'];
+  const lockAllNonNoneDither = !isDsd && dacBits === 32;
+  document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
+    const dm = String(p.getAttribute('data-dither') || '');
+    if (isDsd && pcmOnlyShapers.includes(dm)) {
+      setDspPillDisabled(p, true, msg('DSD 模式停用高階 PCM 噪聲整形，避免超聲噪聲灌入調變器失真', 'High-order PCM noise shaping is disabled in DSD mode to prevent modulator overload'));
+    } else if (lockAllNonNoneDither && dm !== 'none') {
+      setDspPillDisabled(p, true, msg('32-bit 原生輸出無需額外量化抖動', '32-bit native output requires no quantization dither'));
+    } else {
+      setDspPillDisabled(p, false);
+    }
+  });
+  if (isDsd && pcmOnlyShapers.includes(String(state.dsp.dither || ''))) {
+    state.dsp.dither = 'gauss';
+    changed = true;
+  } else if (lockAllNonNoneDither && state.dsp.dither !== 'none') {
+    state.dsp.dither = 'none';
+    changed = true;
+  }
+  document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-dither') === String(state.dsp.dither || 'tpdf'));
+  });
+
+  // 5. Ultrasonic 50 kHz filter exceeds Nyquist for <= 96 kHz PCM modes
+  const isLowRatePcm = !isDsd && (rateMode === '2x' || rateMode === '96k');
+  const us50kBtn = document.querySelector('#dspUltrasonicSelector .dsp-pill[data-ultrasonic="50k"]');
+  if (us50kBtn) {
+    setDspPillDisabled(us50kBtn, isLowRatePcm, msg('2x / 96 kHz PCM 奈奎斯特頻率低於 50 kHz，此選項無效', '50 kHz ultrasonic filter exceeds the Nyquist limit of 2x / 96 kHz PCM'));
+  }
+  if (isLowRatePcm && state.dsp.ultrasonicFilter === '50k') {
+    state.dsp.ultrasonicFilter = '30k';
+    changed = true;
+    document.querySelectorAll('#dspUltrasonicSelector .dsp-pill[data-ultrasonic]').forEach(p => {
+      p.classList.toggle('active', p.getAttribute('data-ultrasonic') === '30k');
+    });
+  }
+
+  // 6. Mutual exclusion: Radio Enhancer <-> Analog Character (prevents conflicting HF restoration vs roll-off & double saturation)
+  const radioOn = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase());
+  const analogOn = ['vinyl', 'tape', 'cassette'].includes(String(state.dsp.analogMode || '').toLowerCase());
+  if (radioOn && analogOn) {
+    // Safety fallback if corrupted saved state had both enabled
+    state.dsp.analogMode = 'off';
+    changed = true;
+  }
+  const finalRadioOn = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase());
+  const finalAnalogOn = ['vinyl', 'tape', 'cassette'].includes(String(state.dsp.analogMode || '').toLowerCase());
+
+  document.querySelectorAll('#dspAnalogModeSelector .dsp-pill[data-analog-mode]').forEach(p => {
+    const m = p.getAttribute('data-analog-mode');
+    setDspPillDisabled(
+      p,
+      finalRadioOn && m !== 'off',
+      msg('已啟用電台音質強化，為避免高頻重建與類比滾降互相抵消，請先關閉電台音質強化', 'Disabled while Radio Enhancer is active to prevent conflicting HF processing')
+    );
+  });
+  document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
+    const m = p.getAttribute('data-radio-enhance');
+    setDspPillDisabled(
+      p,
+      finalAnalogOn && m !== 'off',
+      msg('已啟用類比模擬，為避免雙重飽和與高頻互相抵消，請先關閉類比模擬', 'Disabled while Analog Character is active to prevent double saturation')
+    );
+  });
+  if (typeof syncAnalogCharacterUI === 'function') syncAnalogCharacterUI();
+
+  if (changed) {
+    try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (_) {}
+  }
+  return changed;
+}
+
+function enforceDsdOrderRateConstraints() {
+  return syncDspInteractionConstraints();
 }
 
 let _liveDspRestartTimer = null;
 let _liveDspRestartGen = 0;
 
 function triggerLiveDspUpdate(options = {}) {
+  syncDspInteractionConstraints();
   if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
   updateSignalPathUI();
   // 升頻倍率／格式一換，預覽脈絡（源 ➔ 輸出取樣率）就跟著變；編輯器開著就要重算。
@@ -22320,6 +22609,7 @@ function initDspControls() {
       if (dspActiveRateHint) dspActiveRateHint.textContent = btn.textContent;
       if (dspActiveDsdHint) dspActiveDsdHint.textContent = '可選 DSD 格式';
       updateLocalDsdNotice();
+  if (typeof syncDspInteractionConstraints === 'function') syncDspInteractionConstraints();
       triggerLiveDspUpdate();
     });
   }
@@ -22341,6 +22631,7 @@ function initDspControls() {
       if (dspActiveDsdHint) dspActiveDsdHint.textContent = `${btn.textContent} (已生效)`;
       if (dspActiveRateHint) dspActiveRateHint.textContent = '使用 DSD 調變中';
       updateLocalDsdNotice();
+  if (typeof syncDspInteractionConstraints === 'function') syncDspInteractionConstraints();
       triggerLiveDspUpdate();
     });
   }
@@ -22349,7 +22640,7 @@ function initDspControls() {
   if (dspOrderSelector) {
     dspOrderSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const order = parseInt(btn.getAttribute('data-order') || '5', 10);
       if (!order) return;
 
@@ -22379,18 +22670,15 @@ function initDspControls() {
         return;
       }
       const btn = e.target.closest('.dsp-pill[data-dsd-transport]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const transport = btn.getAttribute('data-dsd-transport') === 'dop' ? 'dop' : 'native';
       dspDsdTransportSelector.querySelectorAll('.dsp-pill[data-dsd-transport]').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
       state.dsp.dsdTransport = transport;
-      const toggle48k = document.getElementById('dspDsd48kToggle');
-      if (toggle48k) {
-        toggle48k.disabled = transport === 'dop';
-        toggle48k.classList.toggle('active', !!(state.dsp.dsd48k && transport !== 'dop'));
-      }
+      syncDspInteractionConstraints();
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       updateLocalDsdNotice();
+  if (typeof syncDspInteractionConstraints === 'function') syncDspInteractionConstraints();
       updateSignalPathUI();
       triggerLiveDspUpdate({ forceNativeDsdRestart: true });
     });
@@ -22400,7 +22688,7 @@ function initDspControls() {
   if (dspPhaseSelector) {
     dspPhaseSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const phase = btn.getAttribute('data-phase');
       if (!phase) return;
 
@@ -22420,13 +22708,18 @@ function initDspControls() {
   if (dspRadioEnhanceSelector) {
     dspRadioEnhanceSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill[data-radio-enhance]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const mode = btn.getAttribute('data-radio-enhance') || 'off';
       state.dsp.radioEnhance = ['light', 'medium', 'strong'].includes(mode) ? mode : 'off';
+      if (state.dsp.radioEnhance !== 'off') {
+        state.dsp.analogMode = 'off';
+        state.dsp.analogProcessingEnabled = true;
+      }
       dspRadioEnhanceSelector.querySelectorAll('.dsp-pill[data-radio-enhance]').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
+      syncDspInteractionConstraints();
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      triggerLiveDspUpdate();
+      peqScheduleReapply();
     });
   }
 
@@ -22435,12 +22728,19 @@ function initDspControls() {
   if (dspAnalogModeSelector) {
     dspAnalogModeSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill[data-analog-mode]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const mode = btn.getAttribute('data-analog-mode') || 'off';
       state.dsp.analogMode = ['vinyl', 'tape', 'cassette'].includes(mode) ? mode : 'off';
-      syncAnalogCharacterUI();
+      if (state.dsp.analogMode !== 'off') {
+        state.dsp.radioEnhance = 'off';
+        state.dsp.analogProcessingEnabled = true;
+        document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
+          p.classList.toggle('active', p.getAttribute('data-radio-enhance') === 'off');
+        });
+      }
+      syncDspInteractionConstraints();
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      triggerLiveDspUpdate();
+      peqScheduleReapply();
     });
   }
   const dspAnalogAmountSlider = document.getElementById('dspAnalogAmountSlider');
@@ -22448,6 +22748,8 @@ function initDspControls() {
     dspAnalogAmountSlider.addEventListener('input', () => {
       const pct = Math.max(10, Math.min(100, parseInt(dspAnalogAmountSlider.value, 10) || 65));
       state.dsp.analogAmount = pct / 100;
+      const fillPct = ((pct - 10) / 90) * 100;
+      dspAnalogAmountSlider.style.setProperty('--analog-pct', `${fillPct.toFixed(1)}%`);
       const valEl = document.getElementById('dspAnalogAmountVal');
       if (valEl) valEl.textContent = `${pct}%`;
     });
@@ -22455,7 +22757,7 @@ function initDspControls() {
       const pct = Math.max(10, Math.min(100, parseInt(dspAnalogAmountSlider.value, 10) || 65));
       state.dsp.analogAmount = pct / 100;
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      triggerLiveDspUpdate();
+      peqScheduleReapply();
     });
   }
   const toggleDspAnalogTexture = document.getElementById('toggleDspAnalogTexture');
@@ -22464,7 +22766,7 @@ function initDspControls() {
       state.dsp.analogTexture = !state.dsp.analogTexture;
       toggleDspAnalogTexture.classList.toggle('active', !!state.dsp.analogTexture);
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      triggerLiveDspUpdate();
+      peqScheduleReapply();
     });
   }
 
@@ -22474,6 +22776,7 @@ function initDspControls() {
     dspDsdHeadroomSelector.addEventListener('click', (e) => {
       const declipBtn = e.target.closest('#toggleDspDeclip');
       if (declipBtn) {
+        if (declipBtn.disabled) return;
         state.dsp.declip = !state.dsp.declip;
         declipBtn.classList.toggle('active', !!state.dsp.declip);
         localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
@@ -22481,7 +22784,7 @@ function initDspControls() {
         return;
       }
       const btn = e.target.closest('.dsp-pill[data-dsd-headroom]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const val = Number(btn.getAttribute('data-dsd-headroom'));
       state.dsp.dsdHeadroomDb = [-6, -3, -0.5].includes(val) ? val : -3;
       dspDsdHeadroomSelector.querySelectorAll('.dsp-pill[data-dsd-headroom]').forEach(p => p.classList.remove('active'));
@@ -22497,7 +22800,7 @@ function initDspControls() {
   if (dspUltrasonicSelector) {
     dspUltrasonicSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const mode = btn.getAttribute('data-ultrasonic') || '30k';
 
       dspUltrasonicSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
@@ -22516,7 +22819,7 @@ function initDspControls() {
   if (dspDitherSelector) {
     dspDitherSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const ditherMode = btn.getAttribute('data-dither') || 'tpdf';
 
       dspDitherSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
@@ -22533,11 +22836,12 @@ function initDspControls() {
   if (dspDacBitsSelector) {
     dspDacBitsSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill[data-dac-bits]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const bitsVal = parseInt(btn.getAttribute('data-dac-bits') || '0', 10);
       dspDacBitsSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
       state.dsp.dacBits = [0, 16, 18, 20, 24, 32].includes(bitsVal) ? bitsVal : 0;
+      syncDspInteractionConstraints();
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       triggerLiveDspUpdate();
     });
@@ -29640,6 +29944,10 @@ function cloneDspConfig(dspObj) {
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
     dsdHeadroomDb: [-6, -3, -0.5].includes(Number(src.dsdHeadroomDb)) ? Number(src.dsdHeadroomDb) : -3,
     declip: !!src.declip,
+    analogProcessingEnabled: src.analogProcessingEnabled !== undefined
+      ? !!src.analogProcessingEnabled
+      : (['light', 'medium', 'strong'].includes(String(src.radioEnhance || '').toLowerCase())
+        || ['vinyl', 'tape', 'cassette'].includes(String(src.analogMode || '').toLowerCase())),
     radioEnhance: ['light', 'medium', 'strong'].includes(String(src.radioEnhance || '').toLowerCase()) ? String(src.radioEnhance).toLowerCase() : 'off',
     analogMode: ['vinyl', 'tape', 'cassette'].includes(String(src.analogMode || '').toLowerCase()) ? String(src.analogMode).toLowerCase() : 'off',
     analogAmount: Number.isFinite(Number(src.analogAmount)) ? Math.max(0.1, Math.min(1.0, Number(src.analogAmount))) : 0.65,
@@ -30508,8 +30816,8 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     dsdOrder,
     dsd48k: !!(dsp.dsd48k && dsp.dsdTransport !== 'dop'),
     pcmBits,
-    radioEnhance: ['light', 'medium', 'strong'].includes(String(dsp.radioEnhance || '').toLowerCase()) ? String(dsp.radioEnhance).toLowerCase() : 'off',
-    analogMode: ['vinyl', 'tape', 'cassette'].includes(String(dsp.analogMode || '').toLowerCase()) ? String(dsp.analogMode).toLowerCase() : 'off',
+    radioEnhance: (dsp.analogProcessingEnabled !== false && ['light', 'medium', 'strong'].includes(String(dsp.radioEnhance || '').toLowerCase())) ? String(dsp.radioEnhance).toLowerCase() : 'off',
+    analogMode: (dsp.analogProcessingEnabled !== false && ['vinyl', 'tape', 'cassette'].includes(String(dsp.analogMode || '').toLowerCase())) ? String(dsp.analogMode).toLowerCase() : 'off',
     analogAmount: Number.isFinite(Number(dsp.analogAmount)) ? Math.max(0.1, Math.min(1.0, Number(dsp.analogAmount))) : 0.65,
     analogTexture: !!dsp.analogTexture,
   };
@@ -33625,6 +33933,7 @@ async function switchAudioZone(target, options = {}) {
 
   if (typeof updateLocalDsdNotice === 'function') {
     updateLocalDsdNotice();
+  if (typeof syncDspInteractionConstraints === 'function') syncDspInteractionConstraints();
   }
 
   // Seamlessly route active AirPlay RX live stream to newly selected zone using its DSP config

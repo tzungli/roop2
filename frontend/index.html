@@ -3490,7 +3490,22 @@
                 <button class="muse-chevron-btn" type="button">›</button>
               </div>
 
-              <!-- Fixed Processing Block 2: Sample Rate Conversion -->
+              <!-- Fixed Processing Block 2: Analog Processing (Radio Enhancer & Analog Character) -->
+              <div class="muse-chain-card" data-tab="analog" id="museCardAnalog">
+                <div class="muse-card-body">
+                  <div class="muse-card-title">類比處理</div>
+                  <div class="muse-card-toggle-wrap">
+                    <label class="muse-switch" onclick="event.stopPropagation()">
+                      <input type="checkbox" id="toggleMuseAnalog">
+                      <span class="muse-slider"></span>
+                    </label>
+                    <span class="muse-toggle-text" id="museAnalogStatus">停用</span>
+                  </div>
+                </div>
+                <button class="muse-chevron-btn" type="button">›</button>
+              </div>
+
+              <!-- Fixed Processing Block 3: Sample Rate Conversion -->
               <div class="muse-chain-card" data-tab="src" id="museCardSrc">
                 <div class="muse-card-body">
                   <div class="muse-card-title">取樣率轉換</div>
@@ -3747,7 +3762,64 @@
                 </div>
               </div>
 
-              <!-- Panel 2: 取樣率轉換 (Sample Rate Conversion / Sox & DSD) -->
+              <!-- Panel 2: 類比處理 (Analog Processing: Radio Enhancer & Analog Character) -->
+              <div class="muse-panel" id="musePanelAnalog" style="display: none;">
+                <div class="muse-panel-header roon-src-header">
+                  <div class="muse-panel-title-wrap">
+                    <span class="roon-src-header-icon">
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="9"/>
+                        <circle cx="12" cy="12" r="3"/>
+                        <path d="M12 3a9 9 0 0 1 6.36 2.64"/>
+                      </svg>
+                    </span>
+                    <div>
+                      <h2 class="muse-panel-title">類比處理</h2>
+                      <div class="roon-src-subtitle">Analog Processing</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="dsp-sox-body roon-src-card" id="dspAnalogBody">
+                  <!-- 1. Radio / Lo-Fi Audio Enhancer -->
+                  <div class="dsp-option-group roon-src-row" id="dspRadioEnhanceGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">電台音質強化</span>
+                      <span class="roon-src-label-sub">Radio Enhancer</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspRadioEnhanceSelector">
+                      <button class="dsp-pill active" data-radio-enhance="off" title="關閉電台音質強化（原始訊號直通）">關閉</button>
+                      <button class="dsp-pill" data-radio-enhance="light" title="輕度：溫和補回高頻空氣感與微動態，同時抑制 FM 19 kHz 導頻與底噪嘶聲">輕度</button>
+                      <button class="dsp-pill" data-radio-enhance="medium" title="標準：針對 FM 廣播與 96–128 kbps 網路電台，平衡重建 12–20 kHz 泛音與打擊動態">標準</button>
+                      <button class="dsp-pill" data-radio-enhance="strong" title="強力：針對 48–64 kbps 低碼率串流或悶濁廣播，加強高頻諧波重建與動態拉開">強力</button>
+                    </div>
+                  </div>
+
+                  <!-- 2. Analog Character Simulator (Vinyl / Open-Reel Tape / Cassette) -->
+                  <div class="dsp-option-group roon-src-row" id="dspAnalogCharGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">類比模擬</span>
+                      <span class="roon-src-label-sub">Analog Character</span>
+                    </div>
+                    <div class="dsp-analog-controls-col">
+                      <div class="dsp-pill-selector" id="dspAnalogModeSelector">
+                        <button class="dsp-pill active" data-analog-mode="off" title="關閉類比模擬（原始訊號直通）">關閉</button>
+                        <button class="dsp-pill" data-analog-mode="vinyl" title="黑膠唱放：偶次諧波溫暖感、140 Hz 以下單聲道凝聚、柔順唱頭高頻滾降">黑膠</button>
+                        <button class="dsp-pill" data-analog-mode="tape" title="盤帶 15 ips：78 Hz 磁頭低頻隆起、動態高頻磁通壓縮與寬鬆母帶飽和">盤帶</button>
+                        <button class="dsp-pill" data-analog-mode="cassette" title="懷舊卡帶：105 Hz 溫厚中低頻、11.5 kHz 復古滾降、濃郁磁帶飽和與輕微串音">卡帶</button>
+                      </div>
+                      <div class="dsp-analog-sub-row" id="dspAnalogSubRow" style="display: none;">
+                        <span class="dsp-analog-sub-lbl">強度</span>
+                        <input type="range" id="dspAnalogAmountSlider" class="dsp-analog-slider" min="10" max="100" step="5" value="65">
+                        <span class="dsp-analog-sub-val" id="dspAnalogAmountVal">65%</span>
+                        <button class="dsp-pill" id="toggleDspAnalogTexture" type="button" title="開啟物理紋理：黑膠加入 33⅓ 轉微抖晃、底噪與細微爆豆聲；盤帶／卡帶加入抖晃與磁帶嘶聲">底噪／抖晃</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Panel 3: 取樣率轉換 (Sample Rate Conversion / Sox & DSD) -->
               <div class="muse-panel" id="musePanelSrc" style="display: none;">
                 <div class="muse-panel-header roon-src-header">
                   <div class="muse-panel-title-wrap">
@@ -3769,7 +3841,7 @@
                 </div>
 
                 <div class="dsp-sox-body roon-src-card" id="dspSoxBody">
-                  <!-- Target Sample Rate Selection (PCM) -->
+                  <!-- 1. Target Sample Rate Selection (PCM) -->
                   <div class="dsp-option-group roon-src-row">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">PCM 升頻</span>
@@ -3786,7 +3858,7 @@
                     </div>
                   </div>
 
-                  <!-- Target DSD Modulation Selection -->
+                  <!-- 4. Target DSD Modulation Selection -->
                   <div class="dsp-option-group roon-src-row">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">DSD 升頻</span>
@@ -3799,139 +3871,11 @@
                       <button class="dsp-pill pill-dsd" data-rate-mode="dsd512" title="PCM ➔ DSD512 (1-bit / 22.5792 MHz)">DSD512</button>
                     </div>
                   </div>
-
-                  <!-- DSD Modulator Order Selection -->
-                  <div class="dsp-option-group roon-src-row" id="dspOrderGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">調變器階數</span>
-                      <span class="roon-src-label-sub">Modulator Order</span>
-                    </div>
-                    <div class="dsp-pill-selector" id="dspOrderSelector">
-                      <button class="dsp-pill pill-dsd active" data-order="5" title="SDM-5：5 階 Σ-Δ 標準調變（CRFB 雙重諧振零點，發燒高動態、噪聲外推至 100kHz）">5 階標準</button>
-                      <button class="dsp-pill pill-dsd" data-order="7" title="SDM-7：7 階 Σ-Δ 標準調變（CLANS 三重諧振零點，極致微動態解析與寬廣音場）">7 階標準</button>
-                      <button class="dsp-pill pill-dsd" data-order="50" title="EC-5：5 階延伸補償調變（高 H∞=1.88 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +10~14 dB、超聲噪聲 -12~-13.5 dB）">5 階延伸補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="78" title="EC-7 Lite：7 階輕量延伸補償調變（超輕量 M=2 / L=16 Trellis，低 CPU 負荷與高穩定度，適合搭配超長階濾波器或 DSD512）">7 階輕量補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="70" title="EC-7：7 階延伸補償調變（高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，DSD256 SNR 達 245.5 dB，極致純淨與立體堂音）">7 階延伸補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="55" title="EC-5 Ultra：5 階超淨補償調變（雙頻段非對稱 14.5k/36kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS）">5 階超淨補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="75" title="EC-7 Ultra：7 階超淨補償調變（雙頻段非對稱 9.5k/18.5k/38kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS）">7 階超淨補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="79" title="Trellis-7 M8：7 階 8 路徑網格前瞻搜尋調變（AVX2 雙組 M=8 / L=64 寬束 Trellis，支援 DSD64～DSD256，極致帶內 SNR 與更低切換率）">7 階網格前瞻</button>
-                    </div>
-                  </div>
-                  <!-- DSD Transport Mode Selection -->
-                  <div class="dsp-option-group roon-src-row" id="dspDsdTransportGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">DSD 傳輸方式</span>
-                      <span class="roon-src-label-sub">DSD Transport</span>
-                    </div>
-                    <div class="dsp-pill-selector" id="dspDsdTransportSelector">
-                      <button class="dsp-pill pill-dsd active" data-dsd-transport="native" title="原生 DSF 串流（DLNA 原生支援 DSD64～DSD512）">Native DSD</button>
-                      <button class="dsp-pill pill-dsd" data-dsd-transport="dop" title="DoP v1.1 封裝於 176.4kHz / 24-bit 無損 PCM（適用僅支援 DoP 之 DAC 與 WASAPI 獨佔模式）">DSD64 DoP</button>
-                      <button class="dsp-pill pill-dsd" id="dspDsd48kToggle" type="button" title="48k/96k/192k 啟用原生整數倍 48k 家族 DSD (3.072–24.576 MHz，需 DAC 支援)">48k DSD</button>
-                    </div>
-                  </div>
-
-                  <!-- Radio / Lo-Fi Audio Enhancer -->
-                  <div class="dsp-option-group roon-src-row" id="dspRadioEnhanceGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">電台音質強化</span>
-                      <span class="roon-src-label-sub">Radio Enhancer</span>
-                    </div>
-                    <div class="dsp-pill-selector" id="dspRadioEnhanceSelector">
-                      <button class="dsp-pill active" data-radio-enhance="off" title="關閉電台音質強化（原始訊號直通）">關閉</button>
-                      <button class="dsp-pill" data-radio-enhance="light" title="輕度：溫和補回高頻空氣感與微動態，同時抑制 FM 19 kHz 導頻與底噪嘶聲">輕度</button>
-                      <button class="dsp-pill" data-radio-enhance="medium" title="標準：針對 FM 廣播與 96–128 kbps 網路電台，平衡重建 12–20 kHz 泛音與打擊動態">標準</button>
-                      <button class="dsp-pill" data-radio-enhance="strong" title="強力：針對 48–64 kbps 低碼率串流或悶濁廣播，加強高頻諧波重建與動態拉開">強力</button>
-                    </div>
-                  </div>
-
-                  <!-- Analog Character Simulator (Vinyl / Open-Reel Tape / Cassette) -->
-                  <div class="dsp-option-group roon-src-row" id="dspAnalogCharGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">類比模擬</span>
-                      <span class="roon-src-label-sub">Analog Character</span>
-                    </div>
-                    <div class="dsp-analog-controls-col">
-                      <div class="dsp-pill-selector" id="dspAnalogModeSelector">
-                        <button class="dsp-pill active" data-analog-mode="off" title="關閉類比模擬（原始訊號直通）">關閉</button>
-                        <button class="dsp-pill" data-analog-mode="vinyl" title="黑膠唱放：偶次諧波溫暖感、140 Hz 以下單聲道凝聚、柔順唱頭高頻滾降">黑膠</button>
-                        <button class="dsp-pill" data-analog-mode="tape" title="盤帶 15 ips：78 Hz 磁頭低頻隆起、動態高頻磁通壓縮與寬鬆母帶飽和">盤帶</button>
-                        <button class="dsp-pill" data-analog-mode="cassette" title="懷舊卡帶：105 Hz 溫厚中低頻、11.5 kHz 復古滾降、濃郁磁帶飽和與輕微串音">卡帶</button>
-                      </div>
-                      <div class="dsp-analog-sub-row" id="dspAnalogSubRow" style="display: none;">
-                        <span class="dsp-analog-sub-lbl">強度</span>
-                        <input type="range" id="dspAnalogAmountSlider" class="dsp-analog-slider" min="10" max="100" step="5" value="65">
-                        <span class="dsp-analog-sub-val" id="dspAnalogAmountVal">65%</span>
-                        <button class="dsp-pill" id="toggleDspAnalogTexture" type="button" title="開啟物理紋理：黑膠加入 33⅓ 轉微抖晃、底噪與細微爆豆聲；盤帶／卡帶加入抖晃與磁帶嘶聲">底噪／抖晃</button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- DSD Headroom & De-Clipper -->
-                  <div class="dsp-option-group roon-src-row" id="dspDsdHeadroomGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">DSD 餘裕 / 修復</span>
-                      <span class="roon-src-label-sub">Headroom &amp; De-Clip</span>
-                    </div>
-                    <div class="dsp-pill-selector" id="dspDsdHeadroomSelector">
-                      <button class="dsp-pill pill-dsd active" data-dsd-headroom="-3" title="SACD 標準 -3.0 dBTP 餘裕">-3 dB</button>
-                      <button class="dsp-pill pill-dsd" data-dsd-headroom="-6" title="寬鬆 -6.0 dBTP 餘裕">-6 dB</button>
-                      <button class="dsp-pill pill-dsd" data-dsd-headroom="-0.5" title="高電平 -0.5 dBTP 餘裕">-0.5 dB</button>
-                      <button class="dsp-pill pill-dsd" id="toggleDspDeclip" type="button" title="Hermite 平頂削波重建">削波修復</button>
-                    </div>
-                  </div>
                   <div id="dspLocalDsdNotice" class="dsp-local-dsd-notice" style="display: none;">
                     目前為本機輸出（System Output），播放時將自動以 2x PCM（最高 96kHz，獨佔模式可達 4x）升頻並保留所選濾波器；原生 DSD 升頻於 DLNA 設備生效。
                   </div>
 
-                  <!-- Ultrasonic Noise Protection Filter -->
-                  <div class="dsp-option-group roon-src-row" id="dspUltrasonicGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">超音波防護</span>
-                      <span class="roon-src-label-sub">Ultrasonic Filter</span>
-                    </div>
-                    <div class="dsp-pill-selector" id="dspUltrasonicSelector">
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="20k" title="20 kHz 截止：強效防護，適合敏感型 DAC">20 kHz</button>
-                      <button class="dsp-pill pill-dsd active" data-ultrasonic="30k" title="30 kHz 截止 (預設推薦)：兼具空氣感與超音波噪聲阻隔">30 kHz</button>
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="40k" title="40 kHz 截止：寬廣高頻延伸">40 kHz</button>
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="50k" title="50 kHz 截止：極限解析保留">50 kHz</button>
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="none" title="關閉超音波防護 (無濾波)">關閉</button>
-                    </div>
-                  </div>
-
-                  <!-- Quantization Dither Selection -->
-                  <div class="dsp-option-group roon-src-row" id="dspDitherGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">量化抖動</span>
-                      <span class="roon-src-label-sub">Quantization Dither</span>
-                    </div>
-                    <div class="dsp-pill-selector" id="dspDitherSelector">
-                      <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動（錄音室標準，絕對線性）">三角分佈</button>
-                      <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高通塑形三角抖動（降低人耳敏感區底噪 ~3.5dB）">高通三角分佈</button>
-                      <button class="dsp-pill" data-dither="shaped" title="NS-15：取樣率自適應 15 階高階心理聲學噪聲整形（Terhardt / ISO-226）＋超聲保護階梯">15 階極致整形</button>
-                      <button class="dsp-pill" data-dither="shibata" title="Pole-Zero：44.1/48k 使用 15 階心理聲學整形；>=88.2k 啟用 6/8 階極零點共振整形（可聽帶噪底狂降 >25–89 dB）與防飽和保護">極零點整形</button>
-                      <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體更友善">安全極零點整形</button>
-                      <button class="dsp-pill" data-dither="gauss" title="HP-Gauss：256-bit Xoshiro256++ 高通高斯分佈抖動（打散 DSD 極限環與閒置雜音並壓低音頻噪底）">高通高斯</button>
-                      <button class="dsp-pill" data-dither="none" title="Off：零抖動直出（直通截斷）">關閉</button>
-                    </div>
-                  </div>
-
-                  <!-- Target DAC Bit Depth (R2R / NOS Mode) -->
-                  <div class="dsp-option-group roon-src-row" id="dspDacBitsGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">DAC 位元深度</span>
-                      <span class="roon-src-label-sub">DAC Bits (R2R)</span>
-                    </div>
-                    <div class="dsp-pill-selector" id="dspDacBitsSelector">
-                      <button class="dsp-pill active" data-dac-bits="0" title="自動依輸出裝置與串流協定決定原生位元深度">自動</button>
-                      <button class="dsp-pill" data-dac-bits="16" title="鎖定 16-bit 量化搭配高階噪聲整形 (適用經典 16-bit R2R DAC)">16-bit</button>
-                      <button class="dsp-pill" data-dac-bits="18" title="鎖定 18-bit 量化搭配高階噪聲整形 (適用 R2R 18-bit DAC)">18-bit</button>
-                      <button class="dsp-pill" data-dac-bits="20" title="鎖定 20-bit 量化搭配高階噪聲整形 (適用高精度 R2R 20-bit DAC)">20-bit</button>
-                      <button class="dsp-pill" data-dac-bits="24" title="鎖定 24-bit 量化輸出">24-bit</button>
-                      <button class="dsp-pill" data-dac-bits="32" title="依 32-bit 串流原生輸出 (不額外截斷)">32-bit</button>
-                    </div>
-                  </div>
-
-                  <!-- Filter Phase Selection -->
+                  <!-- 5. Filter Phase Selection -->
                   <div class="dsp-option-group roon-src-row" id="dspPhaseGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">轉換濾波器</span>
@@ -3940,7 +3884,7 @@
                     <div class="dsp-pill-selector" id="dspPhaseSelector"></div>
                   </div>
 
-                  <!-- User Filter Toolbox -->
+                  <!-- 6. User Filter Toolbox -->
                   <div class="user-filter-strip roon-src-uf-row" id="userFilterStrip">
                     <div class="user-filter-strip-head">
                       <div class="roon-src-uf-title-group">
@@ -4039,6 +3983,99 @@
                         <button class="uf-mini-btn" id="ufCloseManage">收合 ✕</button>
                       </div>
                       <div id="ufManageList" class="uf-manage-list"></div>
+                    </div>
+                  </div>
+
+                  <!-- 7. DSD Modulator Order Selection -->
+                  <div class="dsp-option-group roon-src-row" id="dspOrderGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">調變器階數</span>
+                      <span class="roon-src-label-sub">Modulator Order</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspOrderSelector">
+                      <button class="dsp-pill pill-dsd active" data-order="5" title="SDM-5：5 階 Σ-Δ 標準調變（CRFB 雙重諧振零點，發燒高動態、噪聲外推至 100kHz）">5 階標準</button>
+                      <button class="dsp-pill pill-dsd" data-order="7" title="SDM-7：7 階 Σ-Δ 標準調變（CLANS 三重諧振零點，極致微動態解析與寬廣音場）">7 階標準</button>
+                      <button class="dsp-pill pill-dsd" data-order="50" title="EC-5：5 階延伸補償調變（高 H∞=1.88 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +10~14 dB、超聲噪聲 -12~-13.5 dB）">5 階延伸補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="78" title="EC-7 Lite：7 階輕量延伸補償調變（超輕量 M=2 / L=16 Trellis，低 CPU 負荷與高穩定度，適合搭配超長階濾波器或 DSD512）">7 階輕量補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="70" title="EC-7：7 階延伸補償調變（高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，DSD256 SNR 達 245.5 dB，極致純淨與立體堂音）">7 階延伸補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="55" title="EC-5 Ultra：5 階超淨補償調變（雙頻段非對稱 14.5k/36kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS）">5 階超淨補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="75" title="EC-7 Ultra：7 階超淨補償調變（雙頻段非對稱 9.5k/18.5k/38kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS）">7 階超淨補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="79" title="Trellis-7 M8：7 階 8 路徑網格前瞻搜尋調變（AVX2 雙組 M=8 / L=64 寬束 Trellis，支援 DSD64～DSD256，極致帶內 SNR 與更低切換率）">7 階網格前瞻</button>
+                    </div>
+                  </div>
+
+                  <!-- 8. DSD Headroom & De-Clipper -->
+                  <div class="dsp-option-group roon-src-row" id="dspDsdHeadroomGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">DSD 餘裕 / 修復</span>
+                      <span class="roon-src-label-sub">Headroom &amp; De-Clip</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDsdHeadroomSelector">
+                      <button class="dsp-pill pill-dsd active" data-dsd-headroom="-3" title="SACD 標準 -3.0 dBTP 餘裕">-3 dB</button>
+                      <button class="dsp-pill pill-dsd" data-dsd-headroom="-6" title="寬鬆 -6.0 dBTP 餘裕">-6 dB</button>
+                      <button class="dsp-pill pill-dsd" data-dsd-headroom="-0.5" title="高電平 -0.5 dBTP 餘裕">-0.5 dB</button>
+                      <button class="dsp-pill pill-dsd" id="toggleDspDeclip" type="button" title="Hermite 平頂削波重建">削波修復</button>
+                    </div>
+                  </div>
+
+                  <!-- 9. DSD Transport Mode Selection -->
+                  <div class="dsp-option-group roon-src-row" id="dspDsdTransportGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">DSD 傳輸方式</span>
+                      <span class="roon-src-label-sub">DSD Transport</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDsdTransportSelector">
+                      <button class="dsp-pill pill-dsd active" data-dsd-transport="native" title="原生 DSF 串流（DLNA 原生支援 DSD64～DSD512）">Native DSD</button>
+                      <button class="dsp-pill pill-dsd" data-dsd-transport="dop" title="DoP v1.1 封裝於 176.4kHz / 24-bit 無損 PCM（適用僅支援 DoP 之 DAC 與 WASAPI 獨佔模式）">DSD64 DoP</button>
+                      <button class="dsp-pill pill-dsd" id="dspDsd48kToggle" type="button" title="48k/96k/192k 啟用原生整數倍 48k 家族 DSD (3.072–24.576 MHz，需 DAC 支援)">48k DSD</button>
+                    </div>
+                  </div>
+
+                  <!-- 10. Target DAC Bit Depth (R2R / NOS Mode) -->
+                  <div class="dsp-option-group roon-src-row" id="dspDacBitsGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">DAC 位元深度</span>
+                      <span class="roon-src-label-sub">DAC Bits (R2R)</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDacBitsSelector">
+                      <button class="dsp-pill active" data-dac-bits="0" title="自動依輸出裝置與串流協定決定原生位元深度">自動</button>
+                      <button class="dsp-pill" data-dac-bits="16" title="鎖定 16-bit 量化搭配高階噪聲整形 (適用經典 16-bit R2R DAC)">16-bit</button>
+                      <button class="dsp-pill" data-dac-bits="18" title="鎖定 18-bit 量化搭配高階噪聲整形 (適用 R2R 18-bit DAC)">18-bit</button>
+                      <button class="dsp-pill" data-dac-bits="20" title="鎖定 20-bit 量化搭配高階噪聲整形 (適用高精度 R2R 20-bit DAC)">20-bit</button>
+                      <button class="dsp-pill" data-dac-bits="24" title="鎖定 24-bit 量化輸出">24-bit</button>
+                      <button class="dsp-pill" data-dac-bits="32" title="依 32-bit 串流原生輸出 (不額外截斷)">32-bit</button>
+                    </div>
+                  </div>
+
+                  <!-- 11. Quantization Dither Selection -->
+                  <div class="dsp-option-group roon-src-row" id="dspDitherGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">量化抖動</span>
+                      <span class="roon-src-label-sub">Quantization Dither</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDitherSelector">
+                      <button class="dsp-pill" data-dither="none" title="Off：零抖動直出（直通截斷）">關閉</button>
+                      <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動（錄音室標準，絕對線性）">三角分佈</button>
+                      <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高通塑形三角抖動（降低人耳敏感區底噪 ~3.5dB）">高通三角分佈</button>
+                      <button class="dsp-pill" data-dither="shaped" title="NS-15：取樣率自適應 15 階高階心理聲學噪聲整形（Terhardt / ISO-226）＋超聲保護階梯">15 階極致整形</button>
+                      <button class="dsp-pill" data-dither="shibata" title="Pole-Zero：44.1/48k 使用 15 階心理聲學整形；>=88.2k 啟用 6/8 階極零點共振整形（可聽帶噪底狂降 >25–89 dB）與防飽和保護">極零點整形</button>
+                      <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體更友善">安全極零點整形</button>
+                      <button class="dsp-pill" data-dither="gauss" title="HP-Gauss：256-bit Xoshiro256++ 高通高斯分佈抖動（打散 DSD 極限環與閒置雜音並壓低音頻噪底）">高通高斯</button>
+                    </div>
+                  </div>
+
+                  <!-- 12. Ultrasonic Noise Protection Filter -->
+                  <div class="dsp-option-group roon-src-row" id="dspUltrasonicGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">超音波防護</span>
+                      <span class="roon-src-label-sub">Ultrasonic Filter</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspUltrasonicSelector">
+                      <button class="dsp-pill pill-dsd" data-ultrasonic="none" title="關閉超音波防護 (無濾波)">關閉</button>
+                      <button class="dsp-pill pill-dsd" data-ultrasonic="20k" title="20 kHz 截止：強效防護，適合敏感型 DAC">20 kHz</button>
+                      <button class="dsp-pill pill-dsd active" data-ultrasonic="30k" title="30 kHz 截止 (預設推薦)：兼具空氣感與超音波噪聲阻隔">30 kHz</button>
+                      <button class="dsp-pill pill-dsd" data-ultrasonic="40k" title="40 kHz 截止：寬廣高頻延伸">40 kHz</button>
+                      <button class="dsp-pill pill-dsd" data-ultrasonic="50k" title="50 kHz 截止：極限解析保留">50 kHz</button>
                     </div>
                   </div>
                 </div>
@@ -4915,7 +4952,41 @@
           </div>
         </div>
 
-        <!-- Node 1b (Optional DSP): ReplayGain 音量平衡 -->
+        <!-- Node 1a (Optional DSP): 動態範圍餘量管理 -->
+        <div class="timeline-step" id="timelineStepHeadroom" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle" id="timelineHeadroomCircle">HR</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span id="timelineHeadroomTitle">動態範圍餘量管理</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelineHeadroomDesc">-3.0 dB</div>
+          </div>
+        </div>
+
+        <!-- Node 1b (Optional DSP): 類比處理 (電台音質強化 / 類比模擬) -->
+        <div class="timeline-step" id="timelineStepAnalog" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle" id="timelineAnalogCircle">ANL</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span id="timelineAnalogTitle">類比處理</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelineAnalogDesc">類比模擬</div>
+          </div>
+        </div>
+
+        <!-- Node 1c (Optional DSP): ReplayGain 音量平衡 -->
         <div class="timeline-step" id="timelineStepRg" style="display: none;">
           <div class="timeline-node-col">
             <div class="timeline-node-circle" id="timelineRgCircle">RG</div>
@@ -4932,7 +5003,58 @@
           </div>
         </div>
 
-        <!-- Node 2 (Optional DSP): 升頻處理 / PEQ / IR -->
+        <!-- Node 1d (Optional DSP): Crossfeed -->
+        <div class="timeline-step" id="timelineStepCrossfeed" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle" id="timelineCrossfeedCircle">XF</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span id="timelineCrossfeedTitle">Crossfeed</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelineCrossfeedDesc">耳機立體聲自然互饋</div>
+          </div>
+        </div>
+
+        <!-- Node 1e (Optional DSP): 參數等化器 (PEQ) -->
+        <div class="timeline-step" id="timelineStepPeq" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle" id="timelinePeqCircle">PEQ</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span id="timelinePeqTitle">參數等化器</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelinePeqDesc">64-bit 浮點參數等化器</div>
+          </div>
+        </div>
+
+        <!-- Node 1f (Optional DSP): 卷積濾波器 (IR) -->
+        <div class="timeline-step" id="timelineStepConv" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle" id="timelineConvCircle">IR</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span id="timelineConvTitle">卷積濾波器 (IR)</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelineConvDesc">分割式頻域卷積處理</div>
+          </div>
+        </div>
+
+        <!-- Node 2 (Optional DSP): 取樣率轉換 / 升頻處理 -->
         <div class="timeline-step" id="timelineStepDsp" style="display: none;">
           <div class="timeline-node-col">
             <div class="timeline-node-circle" id="timelineDspCircle">DSP</div>

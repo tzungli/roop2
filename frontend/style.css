@@ -4980,8 +4980,14 @@ body.table-col-resizing * {
 
 .dsp-pill:disabled,
 .dsp-pill.pill-dsd:disabled {
-  opacity: 0.38;
+  opacity: 0.32;
   cursor: not-allowed;
+  box-shadow: none !important;
+}
+
+.dsp-option-group.is-dsp-locked .roon-src-label-main,
+.dsp-option-group.is-dsp-locked .roon-src-label-sub {
+  opacity: 0.48;
 }
 
 .dsp-pill.active {
@@ -20117,7 +20123,7 @@ body.roo-window-hidden *::after {
 .dsp-analog-controls-col {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
   flex: 1;
 }
@@ -20125,27 +20131,65 @@ body.roo-window-hidden *::after {
 .dsp-analog-sub-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .dsp-analog-sub-lbl {
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--text-sub);
   white-space: nowrap;
 }
 
 .dsp-analog-slider {
-  width: 140px;
-  accent-color: var(--accent-purple);
+  -webkit-appearance: none;
+  appearance: none;
+  width: 156px;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--album-accent) 0%,
+    var(--album-accent) var(--analog-pct, 61%),
+    var(--overview-tonal-hover) var(--analog-pct, 61%),
+    var(--overview-tonal-hover) 100%
+  );
+  accent-color: var(--album-accent);
+  outline: none;
+  cursor: pointer;
+}
+
+.dsp-analog-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  border: 2px solid var(--album-accent);
+  background: var(--bg-main);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.dsp-analog-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+.dsp-analog-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  border: 2px solid var(--album-accent);
+  background: var(--bg-main);
   cursor: pointer;
 }
 
 .dsp-analog-sub-val {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-main);
-  min-width: 34px;
+  color: var(--album-accent);
+  min-width: 36px;
   font-variant-numeric: tabular-nums;
 }
 
