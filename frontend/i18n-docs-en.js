@@ -249,19 +249,21 @@
                 <br>• <strong>Third Line of Defense (Ultrasonic Protection Filter)</strong>: Applies a 2nd-order Butterworth low-pass filter to attenuate ultrasonic energy before analog amplification, protecting amplifiers and tweeters from RF intermodulation distortion (IMD) and overheating.
               </p>
 
-              <!-- Section 1: 9 Sample Rate Conversion (SRC) Filters: Principles & Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">1. 9 Core Sample Rate Conversion (SRC) Filters: Principles &amp; Benchmarks</h4>
+              <!-- Section 1: 11 Core rooUpscaler SRC Filters: Principles, Sonic Character & Benchmarks -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">1. rooUpscaler 11 Core Sample Rate Conversion (SRC) Filters: Principles, Sonic Character &amp; Benchmarks</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                Modeled after flagship high-end DSP architectures, combining four foundational orthogonal profiles (<strong>Frequency Roll-off</strong> &times; <strong>Phase Profile</strong>) with five reference long-tap linear-phase filters:
-                <br>• <strong>Precise</strong>: Employs Kaiser window polyphase FIR (&beta; &approx; 14.47, A<sub>s</sub> &ge; 140 dB), flat passband (0~20kHz with 0.000 dB loss), and brickwall Nyquist attenuation.
-                <br>• <strong>Smooth</strong>: Employs Gaussian-window sinc slow roll-off FIR, beginning a gentle slope at 18kHz to eliminate digital glare, reducing time-domain ringing duration by &gt;55%.
-                <br>• <strong>Linear Phase</strong>: Symmetric impulse response with strictly constant group delay and <strong>absolute zero phase distortion</strong>.
-                <br>• <strong>Minimum Phase</strong>: Employs complex cepstrum Hilbert spectral factorization to reflect zeros inside the unit circle, achieving <strong>strictly zero pre-ringing (0.00% Pre-ringing)</strong>, aligning perfectly with psychoacoustic pre-masking.
-                <br>• <strong>poly-sinc-gauss-long</strong>: Inspired by HQPlayer <code>poly-sinc-gauss-long</code>; pure Gaussian window (&sigma; = 0.17L, edge attenuation &lt; -150 dB) with 449 input taps, dead-flat through 20 kHz, -166.6 dB at Nyquist, and ultra-smooth natural Gaussian ringing envelope.
-                <br>• <strong>Ext2 (Extended Brickwall)</strong>: Inspired by HQPlayer <code>poly-sinc-ext2</code>; 1,281 input-tap Kaiser brickwall (A<sub>s</sub> = 175 dB), flat passband extended to 20.8 kHz (0.000 dB) and -183.0 dB suppression right at Nyquist.
-                <br>• <strong>Ext3 Apodizing (poly-sinc-ext3)</strong>: Inspired by HQPlayer <code>poly-sinc-ext3</code>; 4,097 taps/phase (<strong>16,385 taps</strong> at 4x, <strong>65,537 taps</strong> at 16x, A<sub>s</sub> = 195 dB) with 16k-pt Partitioned FFT acceleration (<strong>7.65 ms/s at 4x, ~131x real-time</strong>). Flat to <strong>21.00 kHz (0.0000 dB)</strong>, plunging to <strong>-210.42 dB by 21.60 kHz (450 Hz before Nyquist)</strong> and <strong>-229.08 dB at 22.05 kHz</strong> to completely erase early 1980s/1990s ADC Nyquist ringing.
-                <br>• <strong>Sinc-M (Million-Tap FFT)</strong>: Inspired by HQPlayer <code>sinc-M</code> / Chord M-Scaler; <strong>Partitioned FFT Polyphase Convolution</strong> with stereo complex packing (L+iR, 2x throughput), 65,535 taps per phase (<strong>1,048,545 prototype taps</strong> at 16x), flat to 21.95 kHz, -205.3 dB first-image suppression at 22.15 kHz, 242.5 dB 1 kHz SNR, and 17.0 ms per stereo second at 4x (~59x real-time).
-                <br>• <strong>Sinc-L (2.1M-Tap Adaptive FFT)</strong>: Inspired by HQPlayer <code>sinc-L</code>; 262,144-pt <strong>Partitioned FFT Overlap-Save Polyphase Convolution</strong> with <strong>131,071 taps per phase</strong> (<code>131,070 &times; ratio + 1</code> total taps: <strong>524,281 taps</strong> at 4x, <strong>2,097,121 taps</strong> at 16x), dead-flat to <strong>22.00 kHz (0.0000 dB)</strong>, <strong>-209.97 dB</strong> mirror image rejection at 22.10 kHz, 238.17 dB 1 kHz SNR, and <strong>14.0 ms per stereo second at 4x (~71x real-time)</strong>.
+                <code>rooUpscaler</code> combines four foundational orthogonal profiles (<strong>Frequency Roll-off</strong> &times; <strong>Phase Profile</strong>) with seven flagship long-tap linear-phase filters, each tuned with a distinct sonic signature:
+                <br>• <strong>Kaiser-Lin</strong>: Kaiser-window linear-phase FIR (&beta; &approx; 14.47, A<sub>s</sub> &ge; 140 dB), dead-flat 0–20 kHz with absolute zero phase distortion. <strong>Sonic Character</strong>: Neutral, transparent, wide soundstage with surgical imaging—ideal for reference monitoring and orchestral works.
+                <br>• <strong>Kaiser-Min</strong>: Kaiser-window minimum-phase FIR with strictly zero pre-ringing (0.00%). <strong>Sonic Character</strong>: Explosive transient snap on drums and plucked strings, tight punchy bass, and focused front-to-back impact.
+                <br>• <strong>Spline-Lin</strong>: Smooth Gaussian-roll-off linear-phase FIR cutting ringing duration by &gt;55%. <strong>Sonic Character</strong>: Silky treble, relaxed natural harmonics, zero digital glare, and an airy, effortless hall presence.
+                <br>• <strong>Spline-Min</strong>: Zero pre-ringing plus ultra-short post-ringing aligned with psychoacoustic masking. <strong>Sonic Character</strong>: Warm, organic, fatigue-free analog character reminiscent of classic vinyl—superb for vocals and jazz.
+                <br>• <strong>Gauss-S</strong>: Short-transient pure Gaussian polyphase linear-phase filter tailored for 88.2/96/192 kHz hi-res masters. <strong>Sonic Character</strong>: Ultra-short natural ringing, agile micro-dynamics, and light, open airiness.
+                <br>• <strong>Gauss-L</strong>: Pure Gaussian window (&sigma; = 0.17L) with 449 input taps, flat through 20 kHz, -166.6 dB at Nyquist, and smooth ringing envelope with no sharp truncation edges. <strong>Sonic Character</strong>: Versatile all-rounder balancing high resolution with lush vocals and a spacious 3D stage.
+                <br>• <strong>Gauss-XL</strong>: Ultra-long apodizing Gaussian linear-phase filter (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x), flat to 21 kHz and -195 dB by 21.7 kHz. <strong>Sonic Character</strong>: Pairs Gaussian smoothness with deep apodizing cleanup of early-CD harshness for a refined, velvety presentation.
+                <br>• <strong>Apod-2</strong>: 1,281-tap extended apodizing brickwall (A<sub>s</sub> = 175 dB), flat to 20.8 kHz (0.000 dB) and -183.0 dB right at Nyquist. <strong>Sonic Character</strong>: High micro-detail density, crisp articulation, and crystal-clear spatial layering.
+                <br>• <strong>Apod-3</strong>: Ultra-long steep apodizing brickwall (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x, A<sub>s</sub> = 195 dB) via 16k-pt Partitioned FFT (<strong>7.65 ms/s at 4x</strong>). Flat to <strong>21.00 kHz</strong>, plunging to <strong>-210.42 dB by 21.60 kHz</strong> (-229.08 dB at 22.05 kHz). <strong>Sonic Character</strong>: Rescues 1980s/1990s CD masters by erasing legacy ADC pre-ringing and digital grain for a silky, pitch-black background.
+                <br>• <strong>Sinc-1M</strong>: <strong>Partitioned FFT Polyphase Convolution</strong> with 65,535 taps/phase (<strong>1,048,545 taps</strong> at 16x), flat to 21.95 kHz, -205.3 dB first-image rejection at 22.15 kHz, and 242.5 dB 1 kHz SNR (17.0 ms/s at 4x). <strong>Sonic Character</strong>: Pinpoint imaging, cavernous hall decay, and dramatic instrument separation.
+                <br>• <strong>Sinc-2M</strong>: 262,144-pt <strong>Partitioned FFT Overlap-Save Polyphase Convolution</strong> with <strong>131,071 taps/phase</strong> (<strong>2,097,121 taps</strong> at 16x), flat to <strong>22.00 kHz (0.0000 dB)</strong> and <strong>-209.97 dB</strong> rejection at 22.10 kHz (14.0 ms/s at 4x). <strong>Sonic Character</strong>: Flagship reference brickwall delivering holographic 3D soundstage depth and lifelike room envelopment.
               </p>
 
               <!-- Table 1-1: Frequency Response Attenuation Benchmark -->
@@ -281,7 +283,7 @@
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">Precise, Linear Phase</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">Kaiser-Lin</td>
                       <td style="padding: 8px 10px; color: #34d399;">-0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
@@ -290,7 +292,7 @@
                       <td style="padding: 8px 10px; color: #34d399;">-161.50 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">Precise, Minimum Phase</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">Kaiser-Min</td>
                       <td style="padding: 8px 10px; color: #34d399;">-0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">-0.008 dB</td>
@@ -299,7 +301,7 @@
                       <td style="padding: 8px 10px; color: #34d399;">-165.14 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Smooth, Linear Phase</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Spline-Lin</td>
                       <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">-0.016 dB</td>
                       <td style="padding: 8px 10px; color: #fbbf24;">-7.902 dB</td>
@@ -308,7 +310,7 @@
                       <td style="padding: 8px 10px;">-83.73 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Smooth, Minimum Phase</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Spline-Min</td>
                       <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">-0.016 dB</td>
                       <td style="padding: 8px 10px; color: #fbbf24;">-7.902 dB</td>
@@ -317,7 +319,7 @@
                       <td style="padding: 8px 10px;">-85.96 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">poly-sinc-gauss-long</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">Gauss-L</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
@@ -326,7 +328,7 @@
                       <td style="padding: 8px 10px; color: #34d399;">-237.20 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">poly-sinc-ext2</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">Apod-2</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB (0dB @20.8k)</td>
@@ -335,7 +337,7 @@
                       <td style="padding: 8px 10px; color: #34d399;">-213.26 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">poly-sinc-ext3 (apod)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">Apod-3</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (0dB @21.0k)</td>
@@ -344,7 +346,7 @@
                       <td style="padding: 8px 10px; color: #34d399;">-234.67 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">sinc-M</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">Sinc-1M</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (0dB @21.95k)</td>
@@ -353,7 +355,7 @@
                       <td style="padding: 8px 10px; color: #34d399;">&lt; -210 dB</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">sinc-L</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">Sinc-2M</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
                       <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (0.0000dB @22.00k)</td>
@@ -382,7 +384,7 @@
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">Precise, Linear Phase</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">Kaiser-Lin</td>
                       <td style="padding: 8px 10px;">929</td>
                       <td style="padding: 8px 10px;">50.00%</td>
                       <td style="padding: 8px 10px;">50.00%</td>
@@ -391,7 +393,7 @@
                       <td style="padding: 8px 10px;"><strong>Master Monitoring Purity</strong>: Expansive pinpoint soundstage, surgical instrument separation.</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">Precise, Minimum Phase</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">Kaiser-Min</td>
                       <td style="padding: 8px 10px;">929</td>
                       <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.00% (Strictly Zero Pre-Ringing)</td>
                       <td style="padding: 8px 10px;">100.00%</td>
@@ -400,7 +402,7 @@
                       <td style="padding: 8px 10px;"><strong>Explosive Transient Punch</strong>: Energy concentrated at the leading edge, tight punchy bass and drum slam.</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Smooth, Linear Phase</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Spline-Lin</td>
                       <td style="padding: 8px 10px;">257</td>
                       <td style="padding: 8px 10px;">50.00%</td>
                       <td style="padding: 8px 10px;">50.00%</td>
@@ -409,7 +411,7 @@
                       <td style="padding: 8px 10px;"><strong>Lush &amp; Organic Staging</strong>: Ultra-short ringing, velvety smooth treble, lush natural harmonics.</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Smooth, Minimum Phase</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Spline-Min</td>
                       <td style="padding: 8px 10px;">257</td>
                       <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.00% (Strictly Zero Pre-Ringing)</td>
                       <td style="padding: 8px 10px;">100.00%</td>
@@ -418,7 +420,7 @@
                       <td style="padding: 8px 10px;"><strong>Audiophile Vinyl Warmth</strong>: Zero pre-ringing plus short decay, zero digital edge, fatigue-free musicality.</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">poly-sinc-gauss-long</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">Gauss-L</td>
                       <td style="padding: 8px 10px;">1,793 (4x)</td>
                       <td style="padding: 8px 10px;">50.00%</td>
                       <td style="padding: 8px 10px;">50.00%</td>
@@ -427,7 +429,7 @@
                       <td style="padding: 8px 10px;"><strong>All-Round Natural Staging</strong>: Zero truncation glare, spacious 3D soundstage with natural harmonics.</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">poly-sinc-ext2</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">Apod-2</td>
                       <td style="padding: 8px 10px;">5,121 (4x)</td>
                       <td style="padding: 8px 10px;">50.00%</td>
                       <td style="padding: 8px 10px;">50.00%</td>
@@ -436,7 +438,7 @@
                       <td style="padding: 8px 10px;"><strong>Ultra-Transparent Detail</strong>: Extended 20.8kHz flat passband, -183dB Nyquist rejection, crisp micro-detail.</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">poly-sinc-ext3 (apod)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">Apod-3</td>
                       <td style="padding: 8px 10px; font-weight: 600;">16,385 (4x)<br>65,537 (16x)</td>
                       <td style="padding: 8px 10px;">50.00%</td>
                       <td style="padding: 8px 10px;">50.00%</td>
@@ -445,7 +447,7 @@
                       <td style="padding: 8px 10px;"><strong>Early CD Master Cure</strong>: Cuts -210dB before 22.05kHz to erase vintage ADC Nyquist ringing, silky smooth clarity.</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">sinc-M</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">Sinc-1M</td>
                       <td style="padding: 8px 10px; font-weight: 600;">262,137 (4x)<br>1,048,545 (16x)</td>
                       <td style="padding: 8px 10px;">50.00%</td>
                       <td style="padding: 8px 10px;">50.00%</td>
@@ -454,7 +456,7 @@
                       <td style="padding: 8px 10px;"><strong>Million-Tap Spatial Precision</strong>: Flat to 21.95kHz, -205dB image cut at 22.15kHz, deep hall ambiance.</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">sinc-L</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">Sinc-2M</td>
                       <td style="padding: 8px 10px; font-weight: 600;">524,281 (4x)<br>2,097,121 (16x)</td>
                       <td style="padding: 8px 10px;">50.00%</td>
                       <td style="padding: 8px 10px;">50.00%</td>
@@ -466,16 +468,18 @@
                 </table>
               </div>
 
-              <!-- Section 2: DSD 5th, 7th & ASDM5EC / ASDM7EC / ASDM5EC-super 512+fs / ASDM7EC-super 512+fs Modulators Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. DSD 5th/7th-Order &amp; ASDM5EC / ASDM7EC / ASDM5EC-super 512+fs / ASDM7EC-super 512+fs Modulator Benchmarks (DSD64 ~ DSD512)</h4>
+              <!-- Section 2: rooUpscaler 8 DSD Modulators: Sonic Character & Benchmarks -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 8 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                rooPlayer features a pure 64-bit floating-point <strong>Three-Stage Polyphase Anti-Imaging Sigma-Delta Architecture</strong>: <strong>Stage 1</strong> upsamples to 352.8 kHz via the selected flagship FIR / Partitioned FFT filter (&lt; -180 ~ -210 dB near-band rejection) &rarr; <strong>Stage 1B</strong> upsamples 4x to <strong>1.4112 MHz (32x)</strong> via an <strong>AVX2 4-phase transposed 16-tap Kaiser Polyphase Anti-Imaging FIR</strong> (<strong>0.00000 dB</strong> flat 0~50 kHz, <strong>-135.44 dB</strong> image suppression at 330.75 kHz / -319.44 dB at 352.8 kHz, costing only <strong>4.06 ms per stereo second</strong>) &rarr; <strong>Stage 2</strong> feeds register forward-differences into the parallel AVX2 modulator. Verified via coherent -6dBFS 1kHz sine 262,144-pt 7-term Blackman-Harris FFT spectral analysis:
-                <br>• <strong>5th-Order (CRFB)</strong>: Cascade of Resonators, Feedback Form (H<sub>&infin;</sub> = 1.55). Gentle noise rise, rich analog atmosphere, and ultra-low CPU load (3.7x real-time at DSD512).
-                <br>• <strong>7th-Order (CLANS)</strong>: Closed-Loop Asymptotic Noise Shaping (H<sub>&infin;</sub> = 1.50). Features a steep noise shaping slope of <strong>52.6 dB/oct</strong> for pitch-black audible backgrounds.
-                <br>• <strong>ASDM5EC</strong>: High-gain 5th-order NTF (<strong>H<sub>&infin;</sub> = 1.88</strong>) with <strong>AVX2+FMA M=4 / L=32 in-register Trellis</strong>, cutting ultrasonic noise by <strong>-12.1 ~ -13.5 dB</strong> at 283.2 ms/s for DSD256 (3.5x) and 573.3 ms/s for DSD512 (1.74x).
-                <br>• <strong>ASDM7EC</strong>: High-gain 7th-order NTF (<strong>H<sub>&infin;</sub> = 1.78</strong>) with <strong>AVX2+FMA 4-wide M=4 / L=32 in-register Trellis</strong> and C<sup>1</sup> adaptive MSA soft-knee, boosting SNR to <strong>156.66 dB (DSD64), 201.77 dB (DSD128), 245.48 dB (DSD256), and 244.30 dB (DSD512)</strong>.
-                <br>• <strong>ASDM5EC-super 512+fs</strong>: Dual-band asymmetric 5th-order Trellis (<strong>H<sub>&infin;</sub> = 1.82</strong>) tuned for <strong>DSD512+ (and DSD256)</strong> with <strong>14.5 kHz audible notch + 36.0 kHz ultrasonic notch</strong> (13.8 kHz + 28.0 kHz at DSD256), lowering DSD512 20-50kHz ultrasonic floor to <strong>-186.38 dBFS (-20.32 dB vs 5th-CRFB, -7.87 dB vs ASDM5EC)</strong> with <strong>198.12 dB SNR / -206.11 dB THD</strong>, 0.624 max state at 0 dBFS full scale, and <strong>602.9 ms/s (1.66x real-time)</strong>.
-                <br>• <strong>ASDM7EC-super 512+fs</strong>: Flagship dual-band asymmetric 7th-order Trellis tuned for <strong>DSD512+ (and DSD256)</strong> with <strong>9.5 kHz / 18.5 kHz audible notches + 38.0 kHz ultrasonic notch</strong>, achieving <strong>254.26 dB 0-20kHz SNR (+9.96 dB over ASDM7EC), -271.63 dB THD, and -222.68 dBFS 20-50kHz ultrasonic floor (-27.83 dB vs 7th-CLANS)</strong> at <strong>659.0 ms/s (1.52x real-time at DSD512)</strong> and 0.256 max state at 0 dBFS full scale.
+                rooPlayer features a pure 64-bit floating-point <strong>Three-Stage Polyphase Anti-Imaging Sigma-Delta Architecture</strong>: <strong>Stage 1</strong> upsamples to 352.8 kHz via the selected FIR / Partitioned FFT filter &rarr; <strong>Stage 1B</strong> upsamples 4x to <strong>1.4112 MHz</strong> via an <strong>AVX2 4-phase 16-tap Kaiser Anti-Imaging FIR</strong> (0.00000 dB flat 0–50 kHz, -135.44 dB image suppression) &rarr; <strong>Stage 2</strong> feeds parallel AVX2 modulators into native DSD rates:
+                <br>• <strong>SDM-5</strong>: 5th-order CRFB modulator (H<sub>&infin;</sub> = 1.55), ultra-low CPU load (3.7x real-time at DSD512). <strong>Sonic Character</strong>: Warm, full-bodied midrange with inviting analog musicality.
+                <br>• <strong>SDM-7</strong>: 7th-order CLANS modulator (H<sub>&infin;</sub> = 1.50, <strong>52.6 dB/oct</strong> noise-shaping slope). <strong>Sonic Character</strong>: Pitch-black background, crisp micro-dynamics, and expanded soundstage width.
+                <br>• <strong>EC-5</strong>: High-gain 5th-order NTF (H<sub>&infin;</sub> = 1.88) with AVX2 M=4 / L=32 Trellis error compensation (-12.1 to -13.5 dB lower ultrasonic noise). <strong>Sonic Character</strong>: Preserves 5th-order warmth while markedly improving treble clarity and tonal density.
+                <br>• <strong>EC-5 Ultra</strong>: Dual-band asymmetric 5th-order Trellis (H<sub>&infin;</sub> = 1.82, 14.5k/36kHz notches) tuned for DSD256/DSD512 (-186.38 dBFS ultrasonic floor, 1.66x real-time). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone paired with an ultra-clean ultrasonic floor friendly to sensitive tweeters.
+                <br>• <strong>EC-7 Lite</strong>: Lightweight M=2 / L=16 7th-order Trellis modulator. <strong>Sonic Character</strong>: Delivers 7th-order clarity and black backgrounds at much lower CPU usage—ideal for laptops or pairing with ultra-long filters and DSD512.
+                <br>• <strong>EC-7</strong>: High-gain 7th-order NTF (H<sub>&infin;</sub> = 1.78) with 4-wide AVX2 M=4 / L=32 Trellis (245.48 dB SNR at DSD256). <strong>Sonic Character</strong>: Ultra-pure transparency with lifelike room reverberation and micro-detail.
+                <br>• <strong>EC-7 Ultra</strong>: Flagship dual-band asymmetric 7th-order Trellis (9.5k/18.5k/38kHz notches), achieving <strong>254.26 dB SNR</strong> and <strong>-222.68 dBFS ultrasonic floor</strong> at DSD512 (1.52x real-time). <strong>Sonic Character</strong>: Maximum resolution, deepest soundstage, and cleanest ultrasonic spectrum for DSD256/DSD512.
+                <br>• <strong>Trellis-7 M8</strong>: 7th-order dual-band asymmetric resonator with AVX2 dual <strong>M=8 / L=64 8-path look-ahead Trellis</strong> (DSD64–DSD256). <strong>Sonic Character</strong>: Deepest look-ahead optimization for the lowest switching noise, supreme low-level linearity, and tactile, holographic air.
               </p>
 
               <!-- Table 2-1: DSD 5th vs 7th Order Benchmark Table -->
@@ -486,8 +490,8 @@
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
                       <th style="padding: 8px 10px;">Sample Rate</th>
                       <th style="padding: 8px 10px;">Measured Metric</th>
-                      <th style="padding: 8px 10px;">DSD 5th-Order (CRFB)</th>
-                      <th style="padding: 8px 10px;">DSD 7th-Order (CLANS)</th>
+                      <th style="padding: 8px 10px;">SDM-5</th>
+                      <th style="padding: 8px 10px;">SDM-7</th>
                       <th style="padding: 8px 10px;">Validation &amp; Acoustic Meaning</th>
                     </tr>
                   </thead>
@@ -545,21 +549,21 @@
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
                       <td style="padding: 8px 10px;">Ultrasonic Noise (20k - 50k)</td>
                       <td style="padding: 8px 10px; color: #34d399;">-118.60 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-120.21 dB (ASDM7EC-super: -172.95 dB)</td>
-                      <td style="padding: 8px 10px;">Ultrasonic noise suppressed past -120 dB (-172.95 dB with ASDM7EC-super).</td>
+                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-120.21 dB (EC-7 Ultra: -172.95 dB)</td>
+                      <td style="padding: 8px 10px;">Ultrasonic noise suppressed past -120 dB (-172.95 dB with EC-7 Ultra).</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
                       <td rowspan="2" style="padding: 8px 10px; font-weight: 600; color: #34d399; vertical-align: top;">DSD512<br>(22.5792 MHz)</td>
                       <td style="padding: 8px 10px;">Audio Band SNR (0 - 20k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">216.90 dB (ASDM5EC: 198.45 dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">244.30 dB ASDM7EC / 254.26 dB ASDM7EC-super</td>
+                      <td style="padding: 8px 10px; color: #34d399;">216.90 dB (EC-5: 198.45 dB)</td>
+                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">244.30 dB EC-7 / 254.26 dB EC-7 Ultra</td>
                       <td style="padding: 8px 10px;">254.26 dB SNR &amp; -271.63 dB THD at 1.52x real-time (659.0 ms/s).</td>
                     </tr>
                     <tr>
                       <td style="padding: 8px 10px;">Ultrasonic Noise (20k - 50k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-165.04 dB (ASDM5EC: -178.53 / super: -186.38 dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-194.85 dB (ASDM7EC: -213.17 / super: -222.68 dB)</td>
-                      <td style="padding: 8px 10px;">Ultrasonic band down to -186.38 dBFS (5EC-super) / -222.68 dBFS (7EC-super).</td>
+                      <td style="padding: 8px 10px; color: #34d399;">-165.04 dB (EC-5: -178.53 / Ultra: -186.38 dB)</td>
+                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-194.85 dB (EC-7: -213.17 / Ultra: -222.68 dB)</td>
+                      <td style="padding: 8px 10px;">Ultrasonic band down to -186.38 dBFS (EC-5 Ultra) / -222.68 dBFS (EC-7 Ultra).</td>
                     </tr>
                   </tbody>
                 </table>
@@ -637,10 +641,13 @@
                 When reducing 64-bit floating-point audio to 24-bit/16-bit PCM or feeding a 1-bit Delta-Sigma DSD modulator, wordlength reduction is required.
                 Without dither, quantization error correlates strongly with the input signal, creating severe harmonic distortion and audible harshness at low signal levels.
                 By Lipshitz &amp; Vanderkooy's Theorem, applying the correct Probability Density Function (PDF) completely decorrelates error from signal:
-                <br>• <strong>TPDF (Triangular PDF)</strong>: Two independent uniform distributions subtracted (2 LSB pk-pk). Error correlation $r \to 0.000$, harmonic distortion drops by 17.8 dB, representing the reference studio standard.
-                <br>• <strong>HP-TPDF (High-Pass TPDF)</strong>: $H(z) = 1 - z^{-1}$ high-pass differencing, depressing in-band noise in the ear's sensitive 1kHz~4kHz range by <strong>4.27 dB</strong>.
-                <br>• <strong>Noise-Shaped (F-Weighted)</strong>: 3rd-order error feedback loop with deep psychoacoustic notch at 3.5kHz~4kHz, depressing perceived sensitive-band noise by <strong>14.87 dB</strong> for an ultra-black background.
-                <br>• <strong>Gauss (Gaussian Dither)</strong>: Unbounded Box-Muller distribution that eliminates Delta-Sigma integrator limit cycles and audible DC idle tones.
+                <br>• <strong>Off</strong>: Zero-dither direct truncation; only for testing or 32-bit native pass-through.
+                <br>• <strong>TPDF</strong>: Standard 2 LSB triangular PDF dither (r &rarr; 0.000, 17.8 dB THD drop). <strong>Sonic Character</strong>: Neutral, uncolored studio linearity.
+                <br>• <strong>HP-TPDF</strong>: High-pass shaped triangular dither lowering sensitive 1–4 kHz noise by <strong>4.27 dB</strong>. <strong>Sonic Character</strong>: Quieter vocal midrange and finer treble texture.
+                <br>• <strong>NS-15</strong>: Sample-rate adaptive 15-tap Terhardt / ISO-226 psychoacoustic noise shaping with ultrasonic guard. <strong>Sonic Character</strong>: Inky-black audible background revealing room decay and micro-details.
+                <br>• <strong>Pole-Zero</strong>: 15-tap shaping at 44.1/48 kHz; 6th/8th-order Chebyshev-Butterworth pole-zero shaping at &ge;88.2 kHz (&gt;25–89 dB in-band reduction) with anti-windup. <strong>Sonic Character</strong>: Reference density and deep silence for high-rate PCM and 16/18/20-bit R2R DACs.
+                <br>• <strong>Pole-Zero Safe</strong>: Tweeter-safe dual-band pole-zero shaping keeping &gt;44–78 dB in-band reduction while suppressing 20–50 kHz energy. <strong>Sonic Character</strong>: Pitch-black background with gentle ultrasonic energy ideal for ribbon/electrostatic tweeters and tube amps.
+                <br>• <strong>HP-Gauss</strong>: 256-bit Xoshiro256++ high-pass Gaussian dither. <strong>Sonic Character</strong>: Breaks DSD limit cycles and idle tones cleanly for a warm, grain-free presentation.
               </p>
 
               <!-- Table 4-1: Low-Level Linearity & Distortion Table -->
@@ -660,7 +667,7 @@
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">None (Truncation)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">Off (Truncation)</td>
                       <td style="padding: 8px 10px; color: #ef4444;">6.28% (-24.0dB)</td>
                       <td style="padding: 8px 10px; color: #ef4444;">0.1682</td>
                       <td style="padding: 8px 10px; color: #ef4444; font-weight: 600;">26.79% (-11.4dB)</td>
@@ -687,7 +694,7 @@
                       <td style="padding: 8px 10px;">Sensitive band <strong>4.27dB quieter</strong></td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Noise-Shaped (F-Weight)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">NS-15</td>
                       <td style="padding: 8px 10px; color: #34d399;">1.37% (-37.3dB)</td>
                       <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0001</td>
                       <td style="padding: 8px 10px; color: #34d399;">3.45% (-29.2dB)</td>
@@ -696,7 +703,7 @@
                       <td style="padding: 8px 10px; color: #34d399;"><strong>14.87dB reduction</strong>, inky black background</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Gauss (Gaussian)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">HP-Gauss</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.95% (-40.4dB)</td>
                       <td style="padding: 8px 10px; color: #34d399;">0.0064</td>
                       <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">3.26% (-29.7dB)</td>
@@ -711,13 +718,14 @@
               <!-- Section 5: Audiophile Synergy Matching Guide -->
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">5. Full-Chain Audiophile Acoustic Synergy Matching Guide</h4>
               <ul>
-                <li><strong>Ultimate Master Monitoring (Flagship Recommended)</strong>: <code>Precise, Linear Phase</code> &rarr; <code>7th-Order (CLANS)</code> &rarr; <code>TPDF / Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k / 40k</code>. Absolute zero phase distortion, &gt;140dB stopband rejection, pitch-black background, surgical imaging. Perfect for orchestral works and master recordings.</li>
-                <li><strong>Inky Black Background &amp; Micro-Detail Retrieval</strong>: <code>Precise, Linear Phase</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>Noise-Shaped Dither</code> &rarr; <code>30k / 40k</code>. 3rd-order psychoacoustic shaping pushes sensitive-band noise to -114 dBFS, exposing delicate room acoustic decay and micro-details.</li>
-                <li><strong>Rhythmic Drive &amp; Explosive Percussion Attack</strong>: <code>Precise, Minimum Phase</code> &rarr; <code>7th-Order (CLANS)</code> &rarr; <code>HP-TPDF Dither</code> &rarr; <code>DSD128</code> &rarr; <code>30k</code>. Zero pre-ringing concentrates energy right at the transient onset. Tight, punchy bass, explosive dynamic slam, and cohesive rhythm.</li>
-                <li><strong>Lush Audiophile Vocals &amp; Acoustic Strings</strong>: <code>Smooth, Linear Phase</code> &rarr; <code>5th-Order (CRFB)</code> &rarr; <code>Gauss Dither</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k</code>. Ringing duration shortened by &gt;75%, velvety smooth treble, lush natural overtones without high-frequency digital hardness.</li>
-                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Smooth, Minimum Phase</code> &rarr; <code>5th-Order (CRFB)</code> &rarr; <code>Gauss Dither</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>20k / 30k</code>. Zero pre-ringing plus minimal post-decay eliminates digital harshness, recreating the organic, fatigue-free warmth of vintage vinyl and classic SACDs.</li>
-                <li><strong>Pure Direct PCM Oversampling</strong>: <code>Precise, Linear Phase</code> &rarr; <code>4x Integer Rate (176.4k / 192k)</code> &rarr; <code>TPDF Dither</code> &rarr; <code>None / 30k</code>. Direct polyphase FIR upsampling passed directly to DAC chips, delivering open clarity and spacious imaging.</li>
-                <li><strong>HQPlayer Flagship Reference Synergy (Sinc-L + ASDM7EC-super 512+fs)</strong>: <code>sinc-L</code> &rarr; <code>ASDM7EC-super 512+fs</code> &rarr; <code>Gauss Dither</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>40k / 50k / None</code>. 262k-pt FFT 2.1M-tap brickwall (flat to 22.00kHz, -210dB image rejection) paired with dual-band 7th-order Trellis (254.26 dB SNR, -222.68 dBFS ultrasonic floor at DSD512) for holographic 3D soundstage depth.</li>
+                <li><strong>Ultimate Master Monitoring (Flagship Default)</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>TPDF / HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k / 40k</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
+                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15 / Pole-Zero</code> &rarr; <code>30k / 40k</code>. High-order psychoacoustic and pole-zero shaping digs deep into the audible floor to expose delicate hall decay.</li>
+                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>HP-TPDF</code> &rarr; <code>DSD128</code> &rarr; <code>30k</code>. Zero pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
+                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k</code>. Velvety treble and natural harmonics without digital hardness.</li>
+                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>20k / 30k</code>. Zero pre-ringing plus minimal post-decay for organic, fatigue-free warmth.</li>
+                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k / 40k</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
+                <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra / Trellis-7 M8</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
+                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>40k / 50k / Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with dual-band 7th-order Trellis (254.26 dB SNR, -222.68 dBFS ultrasonic floor) for holographic 3D soundstage depth.</li>
               </ul>
             </div>`,
   };
