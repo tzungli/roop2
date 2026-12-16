@@ -12,6 +12,7 @@ pub mod live_bridge;
 pub mod acoustics;
 pub mod radio_enhancer;
 pub mod analog_character;
+pub mod vu_meter;
 
 pub use fir::*;
 pub use phase::*;

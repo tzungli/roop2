@@ -1125,7 +1125,27 @@ impl LibraryDatabase {
     pub fn remove_folder(&self, path: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM folders WHERE path = ?1", params![path])?;
-        conn.execute("DELETE FROM tracks WHERE path LIKE ?1", params![format!("{}%", path)])?;
+
+        // Escape SQLite LIKE wildcards with '!' and enforce a path separator boundary
+        // so removing `D:\Music` never matches sibling `D:\Music2`.
+        let trimmed = path.trim_end_matches(|c| c == '\\' || c == '/');
+        let escaped: String = trimmed
+            .chars()
+            .flat_map(|c| match c {
+                '!' | '%' | '_' => vec!['!', c],
+                _ => vec![c],
+            })
+            .collect();
+        let like_win = format!("{}\\%", escaped);
+        let like_posix = format!("{}/%", escaped);
+
+        conn.execute(
+            "DELETE FROM tracks
+             WHERE path = ?1
+                OR path LIKE ?2 ESCAPE '!'
+                OR path LIKE ?3 ESCAPE '!'",
+            params![trimmed, like_win, like_posix],
+        )?;
         let _ = conn.execute(
             "DELETE FROM track_credits
              WHERE source IN ('track_meta', 'local_tag')
@@ -4621,6 +4641,57 @@ mod tests {
         assert_eq!(db.merge_manual_edited_track_ids(&["t2".into(), " t3 ".into(), "".into()]).unwrap(), 1);
         let ids = db.get_manual_edited_track_ids().unwrap();
         assert_eq!(ids, vec!["t1".to_string(), "t2".to_string(), "t3".to_string()]);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_remove_folder_respects_path_boundary_and_wildcards() {
+        let dir = std::env::temp_dir().join(format!(
+            "roo_lib_rm_folder_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = LibraryDatabase::open(&dir.join("lib.sqlite")).unwrap();
+
+        db.add_folder("D:\\Music").unwrap();
+        db.add_folder("D:\\Music2").unwrap();
+        db.add_folder("D:\\Music_Jazz").unwrap();
+
+        let mk = |id: &str, p: &str| -> TrackRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "filePath": p,
+                "title": id,
+                "artist": "Artist",
+                "album": "Album",
+                "formatName": "FLAC"
+            }))
+            .unwrap()
+        };
+        db.bulk_upsert_tracks(&[
+            mk("t1", "D:\\Music\\Album\\song1.flac"),
+            mk("t2", "D:\\Music2\\Album\\song2.flac"),
+            mk("t3", "D:\\Music_Jazz\\Album\\song3.flac"),
+        ])
+        .unwrap();
+
+        db.remove_folder("D:\\Music").unwrap();
+
+        let remaining: Vec<String> = db
+            .get_all_tracks()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains(&"t2".to_string()));
+        assert!(remaining.contains(&"t3".to_string()));
+        assert!(!remaining.contains(&"t1".to_string()));
+
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

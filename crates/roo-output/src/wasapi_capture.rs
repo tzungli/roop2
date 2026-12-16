@@ -228,6 +228,7 @@ impl AirPlay44kResampler {
             }
         }
         self.tp_limiter.process_block(&mut self.buf_l, &mut self.buf_r);
+        roo_dsp::vu_meter::feed_stereo(&self.buf_l, &self.buf_r);
         self.dither
             .quantize_16bit_interleaved_vec(&self.buf_l, &self.buf_r, DitherType::Shibata)
     }

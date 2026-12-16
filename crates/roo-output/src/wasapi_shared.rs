@@ -548,6 +548,7 @@ where
                                 continue;
                             }
                             limiter.process_block(out_l, out_r);
+                            roo_dsp::vu_meter::feed_stereo(out_l, out_r);
                             let need_b = out_l.len() * (out_bpf as usize);
                             if out_bytes.len() < need_b {
                                 out_bytes.resize(need_b, 0);

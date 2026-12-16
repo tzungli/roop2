@@ -294,3 +294,13 @@ pub async fn conv_pick_ir_file() -> Result<Option<String>, String> {
 
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
 }
+
+#[tauri::command]
+pub fn audio_set_vu_meter_enabled(enabled: bool) {
+    roo_dsp::vu_meter::set_enabled(enabled);
+}
+
+#[tauri::command]
+pub fn audio_get_vu_meter(pos_ms: Option<f64>) -> roo_dsp::vu_meter::VuMeterSnapshot {
+    roo_dsp::vu_meter::snapshot_at(pos_ms)
+}

@@ -1089,6 +1089,7 @@ pub async fn library_remove_folder(
 ) -> Result<serde_json::Value, String> {
     let db = state.db.clone();
     let cache = state.catalog_cache.clone();
+    let tracks_cache = state.tracks_cache.clone();
     let (all_tracks, all_folders, catalog) = tokio::task::spawn_blocking(move || -> Result<_, String> {
         db.remove_folder(&folder_path).map_err(|e| e.to_string())?;
         let mut all_tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
@@ -1096,6 +1097,9 @@ pub async fn library_remove_folder(
         let catalog_payload = built.payload.clone();
         if let Ok(mut guard) = cache.write() {
             *guard = Some(built);
+        }
+        if let Ok(mut guard) = tracks_cache.write() {
+            *guard = Some(Arc::new(all_tracks.clone()));
         }
         let all_folders = db.get_folders().map_err(|e| e.to_string())?;
         Ok((all_tracks, all_folders, catalog_payload))
@@ -2019,131 +2023,144 @@ pub async fn library_export(
         None => return Ok(serde_json::json!({ "canceled": true })),
     };
 
-    let tracks = state.db.get_all_tracks().map_err(|e| e.to_string())?;
-    let folders = state.db.get_folders().map_err(|e| e.to_string())?;
-    let credits = state.db.get_all_credits().unwrap_or_default();
-    let album_credit_statuses = state.db.get_all_album_credit_statuses().unwrap_or_default();
-    let manual_edited_track_ids = state.db.get_manual_edited_track_ids().unwrap_or_default();
-    let db_ledger = state.db.get_listening_ledger().unwrap_or_else(|_| serde_json::json!({}));
-    let db_play_stats = state.db.get_play_stats_maps().unwrap_or_default();
-    let db_ratings = state.db.get_all_album_ratings().unwrap_or_default();
-    let kv_genres = state.db.kv_cache_get_all("online_genre").unwrap_or_default();
-    let kv_artists = state.db.kv_cache_get_all("resolved_artist").unwrap_or_default();
-    let kv_misses = state.db.kv_cache_get_all("credit_miss").unwrap_or_default();
+    let file_path = file.path().to_path_buf();
+    let file_path_str = file_path.to_string_lossy().to_string();
+    let db = state.db.clone();
+    let covers_dir = state.covers_dir.clone();
     let extra = extra_data.unwrap_or_else(|| serde_json::json!({}));
 
-    let mut custom_covers: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for cp in tracks
-        .iter()
-        .filter_map(|t| t.cover_path.as_deref())
-        .chain(album_credit_statuses.iter().filter_map(|s| s.cover_path.as_deref()))
-    {
-        let Some(fname) = extract_custom_cover_filename(cp) else {
-            continue;
-        };
-        if custom_covers.contains_key(&fname) {
-            continue;
-        }
-        let direct_path = PathBuf::from(cp);
-        let fallback_path = state.covers_dir.join(&fname);
-        let bytes = std::fs::read(&direct_path)
-            .or_else(|_| std::fs::read(&fallback_path))
-            .ok();
-        if let Some(b) = bytes {
-            if detect_album_cover_ext(&b).is_some() {
-                custom_covers.insert(fname, encode_base64_bytes(&b));
+    let summary = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+        let folders = db.get_folders().map_err(|e| e.to_string())?;
+        let credits = db.get_all_credits().unwrap_or_default();
+        let album_credit_statuses = db.get_all_album_credit_statuses().unwrap_or_default();
+        let manual_edited_track_ids = db.get_manual_edited_track_ids().unwrap_or_default();
+        let db_ledger = db.get_listening_ledger().unwrap_or_else(|_| serde_json::json!({}));
+        let db_play_stats = db.get_play_stats_maps().unwrap_or_default();
+        let db_ratings = db.get_all_album_ratings().unwrap_or_default();
+        let kv_genres = db.kv_cache_get_all("online_genre").unwrap_or_default();
+        let kv_artists = db.kv_cache_get_all("resolved_artist").unwrap_or_default();
+        let kv_misses = db.kv_cache_get_all("credit_miss").unwrap_or_default();
+        let kv_cover_accents = db.kv_cache_get_all("cover_accent_v1").unwrap_or_default();
+
+        let mut custom_covers: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        for cp in tracks
+            .iter()
+            .filter_map(|t| t.cover_path.as_deref())
+            .chain(album_credit_statuses.iter().filter_map(|s| s.cover_path.as_deref()))
+        {
+            let Some(fname) = extract_custom_cover_filename(cp) else {
+                continue;
+            };
+            if custom_covers.contains_key(&fname) {
+                continue;
+            }
+            let direct_path = PathBuf::from(cp);
+            let fallback_path = covers_dir.join(&fname);
+            let bytes = std::fs::read(&direct_path)
+                .or_else(|_| std::fs::read(&fallback_path))
+                .ok();
+            if let Some(b) = bytes {
+                if detect_album_cover_ext(&b).is_some() {
+                    custom_covers.insert(fname, encode_base64_bytes(&b));
+                }
             }
         }
-    }
 
-    let fav_albums = extra
-        .get("favorites")
-        .and_then(|f| f.get("albums"))
-        .and_then(|a| a.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let fav_tracks = extra
-        .get("favorites")
-        .and_then(|f| f.get("tracks"))
-        .and_then(|a| a.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let fav_artists = extra
-        .get("favorites")
-        .and_then(|f| f.get("artists"))
-        .and_then(|a| a.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let playlist_count = extra
-        .get("playlists")
-        .and_then(|p| p.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let net_folder_count = extra
-        .get("networkFolders")
-        .and_then(|n| n.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let history_count = extra
-        .get("playbackHistory")
-        .and_then(|h| h.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let rating_count = extra
-        .get("albumRatings")
-        .and_then(|r| r.as_object())
-        .map(|m| m.len())
-        .unwrap_or(0)
-        .max(db_ratings.personal.len());
-    let listen_later_count = extra
-        .get("listenLater")
-        .and_then(|l| l.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
+        let fav_albums = extra
+            .get("favorites")
+            .and_then(|f| f.get("albums"))
+            .and_then(|a| a.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let fav_tracks = extra
+            .get("favorites")
+            .and_then(|f| f.get("tracks"))
+            .and_then(|a| a.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let fav_artists = extra
+            .get("favorites")
+            .and_then(|f| f.get("artists"))
+            .and_then(|a| a.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let playlist_count = extra
+            .get("playlists")
+            .and_then(|p| p.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let net_folder_count = extra
+            .get("networkFolders")
+            .and_then(|n| n.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let history_count = extra
+            .get("playbackHistory")
+            .and_then(|h| h.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let rating_count = extra
+            .get("albumRatings")
+            .and_then(|r| r.as_object())
+            .map(|m| m.len())
+            .unwrap_or(0)
+            .max(db_ratings.personal.len());
+        let listen_later_count = extra
+            .get("listenLater")
+            .and_then(|l| l.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
 
-    let export_payload = serde_json::json!({
-        "app": "rooPlayer",
-        "version": env!("CARGO_PKG_VERSION"),
-        "schemaVersion": roo_library::CURRENT_SCHEMA_VERSION,
-        "exportedAt": now_secs,
-        "folders": folders,
-        "tracks": tracks,
-        "credits": credits,
-        "albumCreditStatus": album_credit_statuses,
-        "manualEditedTrackIds": manual_edited_track_ids,
-        "customCovers": custom_covers,
-        "listeningLedger": db_ledger,
-        "playStats": db_play_stats,
-        "albumRatings": db_ratings,
-        "metadataKv": {
-            "online_genre": kv_genres,
-            "resolved_artist": kv_artists,
-            "credit_miss": kv_misses,
-        },
-        "extra": extra
-    });
+        let folder_count = folders.len();
+        let track_count = tracks.len();
+        let export_payload = serde_json::json!({
+            "app": "rooPlayer",
+            "version": env!("CARGO_PKG_VERSION"),
+            "schemaVersion": roo_library::CURRENT_SCHEMA_VERSION,
+            "exportedAt": now_secs,
+            "folders": folders,
+            "tracks": tracks,
+            "credits": credits,
+            "albumCreditStatus": album_credit_statuses,
+            "manualEditedTrackIds": manual_edited_track_ids,
+            "customCovers": custom_covers,
+            "listeningLedger": db_ledger,
+            "playStats": db_play_stats,
+            "albumRatings": db_ratings,
+            "metadataKv": {
+                "online_genre": kv_genres,
+                "resolved_artist": kv_artists,
+                "credit_miss": kv_misses,
+                "cover_accent_v1": kv_cover_accents,
+            },
+            "extra": extra
+        });
 
-    let json_str = serde_json::to_string_pretty(&export_payload).map_err(|e| e.to_string())?;
-    std::fs::write(file.path(), json_str).map_err(|e| e.to_string())?;
+        let json_str = serde_json::to_string_pretty(&export_payload).map_err(|e| e.to_string())?;
+        std::fs::write(&file_path, json_str).map_err(|e| e.to_string())?;
 
-    let file_path_str = file.path().to_string_lossy().to_string();
+        Ok(serde_json::json!({
+            "success": true,
+            "filePath": file_path_str,
+            "folderCount": folder_count,
+            "trackCount": track_count,
+            "favoriteCounts": {
+                "albums": fav_albums,
+                "tracks": fav_tracks,
+                "artists": fav_artists
+            },
+            "playlistCount": playlist_count,
+            "networkFolderCount": net_folder_count,
+            "historyCount": history_count,
+            "ratingCount": rating_count,
+            "listenLaterCount": listen_later_count
+        }))
+    })
+    .await
+    .map_err(|e| format!("export join error: {}", e))??;
 
-    Ok(serde_json::json!({
-        "success": true,
-        "filePath": file_path_str,
-        "folderCount": folders.len(),
-        "trackCount": tracks.len(),
-        "favoriteCounts": {
-            "albums": fav_albums,
-            "tracks": fav_tracks,
-            "artists": fav_artists
-        },
-        "playlistCount": playlist_count,
-        "networkFolderCount": net_folder_count,
-        "historyCount": history_count,
-        "ratingCount": rating_count,
-        "listenLaterCount": listen_later_count
-    }))
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -2160,10 +2177,15 @@ pub async fn library_import(
         None => return Ok(serde_json::json!({ "canceled": true })),
     };
 
-    let content = std::fs::read_to_string(file.path())
-        .map_err(|e| format!("讀取檔案失敗: {}", e))?;
-    let json: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("JSON 解析失敗: {}", e))?;
+    let import_path = file.path().to_path_buf();
+    let json: serde_json::Value = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let content = std::fs::read_to_string(&import_path)
+            .map_err(|e| format!("讀取檔案失敗: {}", e))?;
+        serde_json::from_str(&content)
+            .map_err(|e| format!("JSON 解析失敗: {}", e))
+    })
+    .await
+    .map_err(|e| format!("import read join error: {}", e))??;
 
     let mut existing_folders: std::collections::HashSet<String> = state
         .db
@@ -2449,12 +2471,16 @@ pub async fn library_import(
     let (all_tracks, all_folders, catalog) = {
         let db = state.db.clone();
         let cache = state.catalog_cache.clone();
+        let tracks_cache = state.tracks_cache.clone();
         tokio::task::spawn_blocking(move || -> Result<_, String> {
             let mut all_tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
             let built = Arc::new(LibraryCatalog::build_from_tracks(&mut all_tracks));
             let catalog_payload = built.payload.clone();
             if let Ok(mut guard) = cache.write() {
                 *guard = Some(built);
+            }
+            if let Ok(mut guard) = tracks_cache.write() {
+                *guard = Some(Arc::new(all_tracks.clone()));
             }
             let all_folders = db.get_folders().map_err(|e| e.to_string())?;
             Ok((all_tracks, all_folders, catalog_payload))

@@ -18388,6 +18388,7 @@ async function playCurrentTrack() {
       clearDlnaPrepareUi();
       state.isPlaying = true;
       updatePlayPauseBtnUI();
+      if (window.RooZoneGroup) window.RooZoneGroup.onPlay(enrichedTrack, 0);
       window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, enrichedTrack, 0, dspOptions).then(res => {
         if (res && res.success) {
           clearDlnaPrepareUi();
@@ -18515,6 +18516,7 @@ async function playCurrentTrack() {
         if (cached) {
           track.filePath = cached;
           await playSoxTrack(track, 0);
+          if (window.RooZoneGroup) window.RooZoneGroup.onPlay(track, 0);
           playerArtist.textContent = `${track.artist} — ${track.title}`;
           if (track.duration) totalTimeLabel.textContent = formatDuration(track.duration);
           prefetchNextTidalTracks();
@@ -18596,12 +18598,14 @@ async function playCurrentTrack() {
     stopVirtualProgress();
     stopDemoSynth();
     playDsdTrack(track, 0);
+    if (window.RooZoneGroup) window.RooZoneGroup.onPlay(track, 0);
   } else if ((localDspActive(track) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk())) && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
     isCurrentDsd = false;
     currentDsdOffset = 0;
     stopVirtualProgress();
     stopDemoSynth();
     playSoxTrack(track, 0);
+    if (window.RooZoneGroup) window.RooZoneGroup.onPlay(track, 0);
   } else {
     isCurrentDsd = false;
     isCurrentSox = false;
@@ -18615,6 +18619,7 @@ async function playCurrentTrack() {
     nativeAudio.play().then(() => {
       state.isPlaying = true;
       updatePlayPauseBtnUI();
+      if (window.RooZoneGroup) window.RooZoneGroup.onPlay(track, 0);
     }).catch(err => {
       console.warn('Direct native audio play error, checking engine fallback:', err);
       if (window.electronAPI && window.electronAPI.getSoxStreamUrl && track.filePath) {
@@ -20455,6 +20460,7 @@ function initMuseControls() {
       const statusEl = document.getElementById('museAnalogStatus');
       if (statusEl) statusEl.textContent = toggleMuseAnalog.checked ? '啟用' : '停用';
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
       updateSignalPathUI();
       peqScheduleReapply();
     });
@@ -20469,6 +20475,7 @@ function initMuseControls() {
       const statusEl = document.getElementById('museSrcStatus');
       if (statusEl) statusEl.textContent = toggleMuseSrc.checked ? '啟用' : '停用';
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
       updateSignalPathUI();
       peqScheduleReapply();
     });
@@ -22885,6 +22892,7 @@ function initDspControls() {
       }
       syncDspInteractionConstraints();
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
       peqScheduleReapply();
     });
   }
@@ -23695,7 +23703,7 @@ function updatePlayPauseBtnUI() {
 
 const NP_VIEW_MODE_STORAGE_KEY = 'rooplayer_np_view_mode';
 const NP_TRACKLIST_OPEN_STORAGE_KEY = 'rooplayer_np_tracklist_open';
-const NP_MAIN_VIEW_MODES = ['lyrics', 'cover', 'info'];
+const NP_MAIN_VIEW_MODES = ['lyrics', 'cover', 'deck', 'info'];
 const NP_VALID_VIEW_MODES = ['lyrics', 'cover', 'info', 'tracklist'];
 let npTracklistOpen = (() => {
   try {
@@ -23758,6 +23766,7 @@ function applyNowPlayingStageState() {
   const stageMap = {
     lyrics: document.getElementById('npStageLyrics'),
     cover: document.getElementById('npStageCover'),
+    deck: document.getElementById('npStageDeck'),
     info: document.getElementById('npStageInfo'),
     tracklist: document.getElementById('npStageTracklist'),
   };
@@ -23766,6 +23775,12 @@ function applyNowPlayingStageState() {
     const isActive = key === 'tracklist' ? showTracklist : key === mainMode;
     el.classList.toggle('active', isActive);
   });
+
+  if (window.RooDeckVisualizer) {
+    const modal = document.getElementById('nowPlayingModal');
+    const modalOpen = !!(modal && modal.style.display !== 'none');
+    window.RooDeckVisualizer.setVisible(modalOpen && mainMode === 'deck');
+  }
 
   const fontControls = document.getElementById('npLyricsFontControls');
   if (fontControls) {
@@ -24237,6 +24252,9 @@ function updateNowPlayingModalContent() {
 
   // Update Time
   updateNowPlayingPlaybackProgress();
+  if (window.RooDeckVisualizer) {
+    window.RooDeckVisualizer.syncNowPlaying();
+  }
 }
 
 function openNowPlayingModal() {
@@ -24253,6 +24271,7 @@ function openNowPlayingModal() {
   if (!modal) return;
   modal.style.display = 'flex';
   updateNowPlayingModalContent();
+  applyNowPlayingStageState();
   if (npDynamicBackdropEnabled) {
     startNpBackdropAnimation();
   }
@@ -24267,6 +24286,9 @@ function openNowPlayingModal() {
 function closeNowPlayingModal() {
   const modal = document.getElementById('nowPlayingModal');
   if (!modal) return;
+  if (window.RooDeckVisualizer) {
+    window.RooDeckVisualizer.setVisible(false);
+  }
   stopNpBackdropAnimation(false);
   modal.style.display = 'none';
   if (nowPlayingSyncInterval) {
@@ -24390,9 +24412,11 @@ function togglePlayPause() {
           console.warn('DLNA pause error:', err);
         });
       }
+      if (window.RooZoneGroup) window.RooZoneGroup.onPause();
     } else {
       // If we were paused and have progress > 0, attempt resume first
       if (state.dlnaCurrentSec && state.dlnaCurrentSec > 0 && window.electronAPI && window.electronAPI.resumeDlna) {
+        if (window.RooZoneGroup) window.RooZoneGroup.onResume(currentTrack, state.dlnaCurrentSec);
         window.electronAPI.resumeDlna(state.activeDlnaDevice.id)
           .then(() => {
             state.isPlaying = true;
@@ -24423,6 +24447,7 @@ function togglePlayPause() {
     }
     state.isPlaying = false;
     updatePlayPauseBtnUI();
+    if (window.RooZoneGroup) window.RooZoneGroup.onPause();
   } else {
     if (currentTrack._restoredSession) {
       // Restored at startup but never played this session: start it through the full flow
@@ -24463,6 +24488,7 @@ function togglePlayPause() {
     }
     state.isPlaying = true;
     updatePlayPauseBtnUI();
+    if (window.RooZoneGroup) window.RooZoneGroup.onResume(currentTrack, getCurrentPlaybackTime());
   }
 }
 
@@ -24729,6 +24755,7 @@ function stopPlaybackAtEnd() {
     window.electronAPI.stopDlna(state.activeDlnaDevice.id).catch(() => {});
     clearDlnaPrepareUi();
   }
+  if (window.RooZoneGroup) window.RooZoneGroup.onStop();
   setScrubberFillPercent(100);
   currentTimeLabel.textContent = totalTimeLabel.textContent;
 }
@@ -24894,6 +24921,7 @@ scrubberBar.addEventListener('click', (e) => {
     if (window.electronAPI && window.electronAPI.seekDlna) {
       window.electronAPI.seekDlna(state.activeDlnaDevice.id, targetSec);
     }
+    if (window.RooZoneGroup) window.RooZoneGroup.onSeek(targetSec, track);
     dlnaSetAuthoritativePos(targetSec);
     currentTimeLabel.textContent = formatDuration(targetSec);
     setScrubberFillPercent(ratio * 100);
@@ -24902,15 +24930,19 @@ scrubberBar.addEventListener('click', (e) => {
 
   if (exclusiveActive) {
     const total = track.duration || 300;
-    exclusiveSeekTo(Math.max(0, Math.min(total, ratio * total)));
+    const seekSec = Math.max(0, Math.min(total, ratio * total));
+    exclusiveSeekTo(seekSec);
+    if (window.RooZoneGroup) window.RooZoneGroup.onSeek(seekSec, track);
     setScrubberFillPercent(ratio * 100);
-    currentTimeLabel.textContent = formatDuration(Math.max(0, Math.min(total, ratio * total)));
+    currentTimeLabel.textContent = formatDuration(seekSec);
   } else if (isCurrentDsd) {
     const targetSec = Math.floor(ratio * (track.duration || 300));
     playDsdTrack(track, targetSec);
+    if (window.RooZoneGroup) window.RooZoneGroup.onSeek(targetSec, track);
   } else if (isCurrentSox) {
     const targetSec = Math.floor(ratio * (track.duration || 300));
     playSoxTrack(track, targetSec);
+    if (window.RooZoneGroup) window.RooZoneGroup.onSeek(targetSec, track);
   } else if (track.isKkbox || track.isTidal) {
     const total = (track.duration && track.duration > 0) ? track.duration : (nativeAudio.duration || 0);
     if (total > 0 && (!nativeAudio.duration || nativeAudio.duration === Infinity)) {
@@ -29546,14 +29578,32 @@ function getDeviceIconKind(dev) {
 }
 
 function updateBottomZoneIcon(target) {
+  const grp = (window.RooZoneGroup && typeof window.RooZoneGroup.getActiveSummary === 'function')
+    ? window.RooZoneGroup.getActiveSummary()
+    : null;
+  const isGroupActive = !!(grp && grp.active);
+
   const isCustomTarget = target && target !== 'local' && !target.isLocal;
-  const svgHtml = getRoonDeviceIconSvg(isCustomTarget ? target : 'speaker', true);
-  const displayName = isCustomTarget
-    ? (target.name || (target.isAsio ? 'ASIO Output' : 'UPnP MediaRenderer'))
-    : 'System Output';
+  const svgHtml = isGroupActive
+    ? grp.iconSvg
+    : getRoonDeviceIconSvg(isCustomTarget ? target : 'speaker', true);
+  const displayName = isGroupActive
+    ? grp.displayName
+    : (isCustomTarget
+      ? (target.name || (target.isAsio ? 'ASIO Output' : 'UPnP MediaRenderer'))
+      : 'System Output');
+
+  const btnAudioOutput = document.getElementById('btnAudioOutput');
+  if (btnAudioOutput) {
+    btnAudioOutput.classList.toggle('is-group-mode', isGroupActive);
+    btnAudioOutput.title = isGroupActive ? `群組同步播放：${displayName}` : displayName;
+  }
 
   const iconWrap = document.getElementById('currentZoneIconWrap');
   if (iconWrap) iconWrap.innerHTML = svgHtml;
+
+  const currentZoneName = document.getElementById('currentZoneName');
+  if (currentZoneName) currentZoneName.textContent = displayName;
 
   // Also sync rooDSP sidebar zone header (icon + device name) immediately
   const museZoneIcon = document.getElementById('museZoneIcon');
@@ -29568,6 +29618,10 @@ function updateBottomZoneIcon(target) {
 
   const npZoneName = document.getElementById('npBottomZoneName');
   if (npZoneName) npZoneName.textContent = displayName;
+
+  if (window.RooDeckVisualizer) {
+    window.RooDeckVisualizer.syncNowPlaying();
+  }
 }
 
 function initAudioZones() {
@@ -33528,8 +33582,22 @@ function renderAudioDevicesList() {
 
   let renderedCount = 0;
 
-  // 1. Network Audio Streamers / DLNA Devices first
+  // 0. If a Multi-Room Zone Group is active, render ONE merged "群組" card for all grouped members
+  const groupedIds = (window.RooZoneGroup && typeof window.RooZoneGroup.getMembers === 'function')
+    ? window.RooZoneGroup.getMembers()
+    : [];
+  const groupedSet = new Set(groupedIds.length >= 2 ? groupedIds : []);
+  if (groupedSet.size >= 2 && window.RooZoneGroup && typeof window.RooZoneGroup.buildGroupCard === 'function') {
+    const groupCard = window.RooZoneGroup.buildGroupCard();
+    if (groupCard) {
+      listEl.appendChild(groupCard);
+      renderedCount++;
+    }
+  }
+
+  // 1. Network Audio Streamers / DLNA Devices first (skip devices already merged into the group card)
   dlnaList.forEach(dev => {
+    if (groupedSet.has(dev.id)) return;
     const isDevActive = state.activeAudioZone === dev.id;
     const kind = getDeviceIconKind(dev);
     const detailTooltip = [dev.model, dev.ip ? `IP: ${dev.ip}` : ''].filter(Boolean).join(' • ');
@@ -33546,8 +33614,8 @@ function renderAudioDevicesList() {
     renderedCount++;
   });
 
-  // 2. Local System Output row & Windows ASIO devices (only if not disabled in Device Management)
-  if (!isAudioDeviceDisabled('local')) {
+  // 2. Local System Output row & Windows ASIO devices (only if not disabled and not merged into group)
+  if (!isAudioDeviceDisabled('local') && !groupedSet.has('local')) {
     listEl.appendChild(buildZoneCardElement({
       zoneId: 'local',
       name: 'System Output',
@@ -33593,6 +33661,7 @@ function renderAudioDevicesList() {
   if (state.currentView === 'settings') {
     renderSettingsDevicesList();
   }
+  if (window.RooZoneGroup) window.RooZoneGroup.refreshUI();
 }
 
 // ----------------- Multi-Zone Independent Playback State (Phase 1) -----------------
@@ -35083,6 +35152,7 @@ function initKkboxStreaming() {
         const chip = document.createElement('button');
         chip.className = `kkbox-cat-chip ${idx === 0 ? 'active' : ''}`;
         chip.textContent = chart.title;
+        chip.title = chart.title;
         chip.addEventListener('click', () => {
           document.querySelectorAll('.kkbox-cat-chip').forEach(c => c.classList.remove('active'));
           chip.classList.add('active');
@@ -35127,7 +35197,7 @@ function initKkboxStreaming() {
             <p class="kkbox-header-card-desc">${escapeXml(chart.description || 'KKBOX 官方即時權威歌曲排行榜')}</p>
             <div class="kkbox-header-card-actions">
               <button class="btn btn-sm btn-primary" id="btnPlayWholeChart">▶ 立即播放整榜 (${formattedTracks.length} 首)</button>
-              <button class="btn btn-sm btn-secondary" id="btnImportWholeChart">📥 匯入至播放佇列</button>
+              <button class="btn btn-sm btn-secondary" id="btnImportWholeChart">匯入至播放佇列</button>
             </div>
           </div>
         `;

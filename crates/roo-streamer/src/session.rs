@@ -890,6 +890,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     // E1: Run Hermite declipper on untouched raw PCM before ReplayGain/gain scaling or padding
     apply_declipper_if_enabled(opts, &mut left, &mut right);
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
+    roo_dsp::vu_meter::set_timeline_from_stereo(&left, &right, src_rate, opts.start_sec);
 
     let is_dsd = opts.dsd_mode.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     let use_dop = opts.dop.unwrap_or(false);

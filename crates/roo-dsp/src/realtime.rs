@@ -903,6 +903,7 @@ impl RealtimeDspPipeline {
             out_l,
             out_r,
         );
+        crate::vu_meter::feed_stereo(out_l, out_r);
         true
     }
 

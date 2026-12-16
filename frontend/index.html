@@ -1852,12 +1852,6 @@
                 <input type="text" id="kkboxSearchInput" placeholder="搜尋 KKBOX 歌曲、藝術家、專輯..." class="kkbox-search-input">
                 <button class="btn btn-sm btn-kkbox-search" id="btnKkboxSearch">搜尋</button>
               </div>
-              <button class="btn btn-sm btn-kkbox-login" id="btnOpenKkboxLoginModal" title="KKBOX 帳號連線資訊">
-                KKBOX 帳號
-              </button>
-              <button class="btn btn-sm btn-kkbox-logout" id="btnKkboxLogout" style="display: none;" title="登出並清除已記住的 KKBOX 帳號">
-                登出
-              </button>
             </div>
           </div>
 
@@ -4474,6 +4468,14 @@
                   <polyline points="21 15 16 10 5 21"></polyline>
                 </svg>
               </button>
+              <button type="button" class="np-roon-view-btn" id="btnNpViewDeck" data-np-view="deck" title="音響模式（Deck / Visualiser）" aria-selected="false">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
+                  <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                  <circle cx="10.5" cy="12" r="5"></circle>
+                  <circle cx="10.5" cy="12" r="1.4"></circle>
+                  <path d="M18 7v6l-2.2 2.2"></path>
+                </svg>
+              </button>
               <button type="button" class="np-roon-view-btn" id="btnNpViewInfo" data-np-view="info" title="專輯資料" aria-selected="false">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
                   <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -4509,6 +4511,175 @@
           <div class="np-stage-panel np-stage-cover" id="npStageCover">
             <div class="np-stage-cover-wrap">
               <img id="nowPlayingLargeCoverImg" class="np-stage-large-cover" src="" alt="Album Cover" />
+            </div>
+          </div>
+
+          <!-- Mode 2.5: Hi-Fi Deck & VU Visualiser -->
+          <div class="np-stage-panel np-stage-deck" id="npStageDeck">
+            <div class="np-deck-layout">
+              <!-- Left: Hardware Deck Visual (Auto-switches Vinyl / Reel-to-Reel / Cassette) -->
+              <div class="np-deck-visual-col">
+                <div class="np-deck-chassis mode-vinyl" id="npDeckChassis" data-deck-mode="vinyl">
+                  <!-- 1. Vinyl Turntable Deck -->
+                  <div class="np-deck-face np-vinyl-deck" aria-label="黑膠唱盤">
+                    <div class="np-vinyl-adapter" aria-hidden="true"></div>
+                    <div class="np-vinyl-platter-well">
+                      <div class="np-vinyl-strobe-ring" aria-hidden="true"></div>
+                      <div class="np-vinyl-disc" id="npVinylDisc">
+                        <img id="npDeckVinylArt" class="np-vinyl-art" src="" alt="Album Cover" />
+                        <div class="np-vinyl-grooves" aria-hidden="true"></div>
+                        <div class="np-vinyl-sheen" aria-hidden="true"></div>
+                        <div class="np-vinyl-spindle-ring" aria-hidden="true">
+                          <div class="np-vinyl-spindle"></div>
+                        </div>
+                      </div>
+                    </div>
+                    <!-- S-Shaped Tonearm Assembly -->
+                    <div class="np-vinyl-arm-base" aria-hidden="true">
+                      <div class="np-vinyl-arm-gimbal"></div>
+                      <div class="np-vinyl-tonearm" id="npVinylTonearm">
+                        <div class="np-vinyl-counterweight"></div>
+                        <svg class="np-vinyl-arm-tube" viewBox="0 0 80 210" fill="none">
+                          <path d="M44 18 C44 68, 56 108, 36 146 C26 164, 18 176, 14 190" stroke="url(#npArmMetal)" stroke-width="5.5" stroke-linecap="round"/>
+                          <defs>
+                            <linearGradient id="npArmMetal" x1="0" y1="0" x2="1" y2="0">
+                              <stop offset="0%" stop-color="#6b7280"/>
+                              <stop offset="45%" stop-color="#e5e7eb"/>
+                              <stop offset="100%" stop-color="#4b5563"/>
+                            </linearGradient>
+                          </defs>
+                        </svg>
+                        <div class="np-vinyl-headshell"></div>
+                      </div>
+                    </div>
+                    <!-- Pitch Fader & Strobe -->
+                    <div class="np-vinyl-pitch-wrap" aria-hidden="true">
+                      <div class="np-vinyl-pitch-scale"></div>
+                      <div class="np-vinyl-pitch-led"></div>
+                      <div class="np-vinyl-pitch-knob"></div>
+                    </div>
+                    <div class="np-vinyl-power-knob" aria-hidden="true">
+                      <span class="np-vinyl-strobe-glow"></span>
+                    </div>
+                    <div class="np-vinyl-brand">ROO · DIRECT DRIVE</div>
+                  </div>
+
+                  <!-- 2. Open-Reel 15 IPS Master Tape Deck -->
+                  <div class="np-deck-face np-reel-deck" aria-label="開盤式盤帶機">
+                    <div class="np-reel-top-bay">
+                      <div class="np-reel-spool np-reel-left" id="npReelLeft">
+                        <div class="np-reel-tape-pack"></div>
+                        <svg class="np-reel-flange" viewBox="0 0 120 120">
+                          <circle cx="60" cy="60" r="56" fill="none" stroke="rgba(226,232,240,0.72)" stroke-width="4"/>
+                          <circle cx="60" cy="60" r="50" fill="rgba(203,213,225,0.14)"/>
+                          <path d="M60 12 L74 42 L46 42 Z" fill="rgba(15,23,42,0.82)"/>
+                          <path d="M102 84 L69 78 L83 54 Z" fill="rgba(15,23,42,0.82)"/>
+                          <path d="M18 84 L37 54 L51 78 Z" fill="rgba(15,23,42,0.82)"/>
+                          <circle cx="60" cy="60" r="16" fill="#1e2430" stroke="rgba(226,232,240,0.6)" stroke-width="2"/>
+                          <circle cx="60" cy="60" r="6" fill="#cbd5e1"/>
+                        </svg>
+                      </div>
+                      <div class="np-reel-spool np-reel-right" id="npReelRight">
+                        <div class="np-reel-tape-pack"></div>
+                        <svg class="np-reel-flange" viewBox="0 0 120 120">
+                          <circle cx="60" cy="60" r="56" fill="none" stroke="rgba(226,232,240,0.72)" stroke-width="4"/>
+                          <circle cx="60" cy="60" r="50" fill="rgba(203,213,225,0.14)"/>
+                          <path d="M60 12 L74 42 L46 42 Z" fill="rgba(15,23,42,0.82)"/>
+                          <path d="M102 84 L69 78 L83 54 Z" fill="rgba(15,23,42,0.82)"/>
+                          <path d="M18 84 L37 54 L51 78 Z" fill="rgba(15,23,42,0.82)"/>
+                          <circle cx="60" cy="60" r="16" fill="#1e2430" stroke="rgba(226,232,240,0.6)" stroke-width="2"/>
+                          <circle cx="60" cy="60" r="6" fill="#cbd5e1"/>
+                        </svg>
+                      </div>
+                    </div>
+                    <div class="np-reel-bridge">
+                      <span class="np-reel-roller"></span>
+                      <div class="np-reel-headblock">
+                        <img id="npDeckReelArt" class="np-reel-cover" src="" alt="Album Cover" />
+                        <div class="np-reel-head-meta">
+                          <span class="np-reel-badge">15 IPS · 2-TRACK MASTER</span>
+                          <span class="np-reel-led"></span>
+                        </div>
+                      </div>
+                      <span class="np-reel-roller"></span>
+                    </div>
+                  </div>
+
+                  <!-- 3. Hi-Fi Cassette Deck -->
+                  <div class="np-deck-face np-cassette-deck" aria-label="卡式錄音座">
+                    <div class="np-cassette-bay">
+                      <div class="np-cassette-shell">
+                        <div class="np-cassette-label-wrap">
+                          <img id="npDeckCassetteArt" class="np-cassette-art" src="" alt="Album Cover" />
+                          <div class="np-cassette-label-scrim"></div>
+                          <div class="np-cassette-label-top">
+                            <span class="np-cassette-side">A</span>
+                            <span class="np-cassette-type">TYPE II · CrO₂ · 70μs</span>
+                          </div>
+                        </div>
+                        <div class="np-cassette-window">
+                          <div class="np-cassette-hub np-cassette-hub-l" id="npCassetteHubL"></div>
+                          <div class="np-cassette-tape-bridge"></div>
+                          <div class="np-cassette-hub np-cassette-hub-r" id="npCassetteHubR"></div>
+                        </div>
+                        <div class="np-cassette-bottom-ridge" aria-hidden="true">
+                          <span></span><span></span><span></span><span></span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="np-cassette-footer">
+                      <span class="np-cassette-brand">ROO · STEREO CASSETTE DECK</span>
+                      <span class="np-cassette-dolby">DOLBY B · HX PRO</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Deck Appearance Switcher -->
+                <div class="np-deck-mode-bar" id="npDeckModeBar" role="group" aria-label="音響外觀模式">
+                  <button type="button" class="np-deck-mode-btn active" data-deck-select="auto" title="依類比模擬設定自動切換（未開啟時預設黑膠）">自動</button>
+                  <button type="button" class="np-deck-mode-btn" data-deck-select="vinyl" title="黑膠唱盤">黑膠</button>
+                  <button type="button" class="np-deck-mode-btn" data-deck-select="tape" title="開盤式盤帶機">盤帶</button>
+                  <button type="button" class="np-deck-mode-btn" data-deck-select="cassette" title="卡式錄音座">卡帶</button>
+                </div>
+              </div>
+
+              <!-- Right: Signal Spec, Track Info & Live VU Meter -->
+              <div class="np-deck-info-col">
+                <div class="np-deck-spec-row">
+                  <span class="np-deck-spec-badge" id="npDeckFormatBadge">FLAC 24-BIT / 96 kHz</span>
+                  <span class="np-deck-spec-meta" id="npDeckOutputMeta">System Output</span>
+                </div>
+
+                <h2 class="np-deck-title" id="npDeckTrackTitle">曲目名稱</h2>
+                <div class="np-deck-subtitle" id="npDeckTrackSubtitle">藝術家 · 專輯名稱</div>
+
+                <!-- Live VU Meter Housing -->
+                <div class="np-vu-housing">
+                  <canvas id="npVuCanvas" class="np-vu-canvas" width="680" height="176"></canvas>
+                </div>
+
+                <!-- VU Style Switcher -->
+                <div class="np-vu-switcher">
+                  <div class="np-vu-switcher-left">
+                    <button type="button" class="np-vu-nav-btn" id="btnNpVuPrev" title="上一種 VU 表" aria-label="上一種 VU 表">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                    </button>
+                    <span class="np-vu-mode-label" id="npVuModeLabel">Optical Linear VU</span>
+                    <button type="button" class="np-vu-nav-btn" id="btnNpVuNext" title="下一種 VU 表" aria-label="下一種 VU 表">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                    </button>
+                  </div>
+                  <div class="np-vu-dots" id="npVuDots" aria-hidden="true">
+                    <span class="np-vu-dot active" data-vu-idx="0"></span>
+                    <span class="np-vu-dot" data-vu-idx="1"></span>
+                    <span class="np-vu-dot" data-vu-idx="2"></span>
+                    <span class="np-vu-dot" data-vu-idx="3"></span>
+                    <span class="np-vu-dot" data-vu-idx="4"></span>
+                    <span class="np-vu-dot" data-vu-idx="5"></span>
+                    <span class="np-vu-dot" data-vu-idx="6"></span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -4874,6 +5045,19 @@
         <!-- Populated dynamically by renderAudioDevicesList() -->
       </div>
 
+      <!-- Collapsible Multi-Room Zone Group Drawer (DLNA + Local / Multi-DLNA) -->
+      <div class="roon-zone-group-drawer" id="roonZoneGroupDrawer" style="display: none;">
+        <div class="roon-zone-group-head">
+          <span class="roon-zone-group-title">多區群組同步</span>
+          <span class="roon-zone-group-badge" id="roonZoneGroupCountBadge">未群組</span>
+        </div>
+        <div class="roon-zone-group-list" id="roonZoneGroupList"></div>
+        <div class="roon-zone-group-actions">
+          <button type="button" class="roon-group-btn roon-group-btn-secondary" id="btnDissolveZoneGroup">解除群組</button>
+          <button type="button" class="roon-group-btn roon-group-btn-primary" id="btnApplyZoneGroup">套用群組</button>
+        </div>
+      </div>
+
       <!-- Optional Collapsible Direct IP Probe Drawer -->
       <div class="roon-direct-ip-drawer" id="roonDirectIpDrawer" style="display: none;">
         <div class="roon-direct-ip-row">
@@ -4903,6 +5087,14 @@
         </button>
 
         <div class="roon-zone-footer-right">
+          <button class="roon-zone-footer-btn roon-zone-footer-action" id="btnToggleZoneGroup" title="建立多區群組同步播放（DLNA＋本機／多台 DLNA）">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="8" height="16" rx="1"/>
+              <rect x="14" y="4" width="8" height="16" rx="1"/>
+              <line x1="10" y1="12" x2="14" y2="12"/>
+            </svg>
+            <span id="btnToggleZoneGroupLabel">群組</span>
+          </button>
           <button class="roon-zone-footer-btn roon-zone-footer-action" id="btnRefreshDevices" title="重新搜尋區網音響設備">
             <svg class="roon-scan-svg" id="deviceScanSpinner" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
@@ -5354,5 +5546,7 @@
   <script defer src="device-icons.js"></script>
   <script defer src="app.js"></script>
   <script defer src="spotify-connect.js"></script>
+  <script defer src="zone-group.js"></script>
+  <script defer src="deck-visualizer.js"></script>
 </body>
 </html>

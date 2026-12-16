@@ -512,6 +512,8 @@ async fn main() {
             audio_get_dsd_stream_url,
             audio_get_sox_stream_url,
             audio_get_duration,
+            audio_set_vu_meter_enabled,
+            audio_get_vu_meter,
             conv_get_ir_info,
             conv_pick_ir_file,
             // DSP commands
