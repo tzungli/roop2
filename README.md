@@ -51,11 +51,13 @@
 
 ## 下載與安裝
 
-請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.5`**）：
+請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.5`**，Windows 安裝包皆以 `--profile dist` 編譯並符合 Microsoft Store 規範）：
 
+- **`rooPlayer_0.3.5_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
+- **`rooPlayer_0.3.5_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
 - **`rooplayer-0.3.5-windows-x64-portable.exe`** — Windows x64 免安裝可攜版單一執行檔（`--profile dist` Full-LTO 極致效能編譯）
+- **`rooPlayer_0.3.5_macos_arm64.dmg`** / **`rooPlayer_0.3.5_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
 - **`SHA256SUMS.txt`** — 各檔案 SHA-256 校驗碼
-- 若需 Windows 安裝程式（NSIS / MSI）或 macOS 映像檔，可參考各版本 Release 附件或依下方步驟自行建置。
 
 ---
 
@@ -94,11 +96,11 @@ cargo build --release -p rooplayer
 cargo build --profile dist -p rooplayer
 ```
 
-### 建置 Windows 安裝程式（NSIS / MSI）
+### 建置 Windows 安裝程式（NSIS / MSI，符合 Microsoft Store 規範）
 ```bash
-npx --yes @tauri-apps/cli@2 build
+npx --yes @tauri-apps/cli@2 build -- --profile dist
 ```
-產物位於 `target/release/bundle/nsis/` 與 `target/release/bundle/msi/`。
+產物位於 `target/dist/bundle/nsis/` 與 `target/dist/bundle/msi/`。
 
 ---
 
