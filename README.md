@@ -18,21 +18,22 @@
 - **1-bit DSD64 ~ DSD512 調變引擎與進階量化抖動**：
   - 內建旗艦雙頻段 5 階與 7 階 Trellis 調變器 **`Trellis7-M8`**（AVX2 M=8/L=64 寬束 Trellis，支援 DSD64～DSD256）、**`ASDM5EC-super 512+fs`**、**`ASDM7EC-super 512+fs`** 與 **`ASDM7EC-ul`**（AVX2 FMA 向量化加速、Stage-1B 1.4112 MHz 抗鏡像多相 FIR、`Xoshiro256PlusPlus` + HP-Gauss 抖動、0 dBFS 軟限幅穩定防護）。
   - 另提供 5 階 / 7 階 CIFFR 調變器、15-tap Terhardt/ISO-226 LNS15、Pole-Zero / Tweeter-Safe Pole-Zero（`Pole-Zero Safe`）防飽和雜訊整形抖動、R2R `DAC 位元深度`（16/18/20/24/32-bit）量化與可調式 20 kHz – 50 kHz 超音波保護濾波器。
+- **類比處理與模擬（Analog Processing & Emulation）**：整合「電台音質強化（Radio Enhancer）」與「黑膠／盤帶／卡帶」類比音色模擬，採用高速 Padé 運算與漸進式串流游標熱更新技術，播放中切換參數零停頓即時生效，並同步支援本機、DLNA、TIDAL 與 Spotify Connect。
 - **參數化等化器（PEQ）與空間校正卷積（Convolution）**：
   - Direct Form II Transposed 雙二階濾波器（Peaking / Shelf / Highpass / Lowpass / Notch / Bandpass）。
   - 多段式 FFT 分割卷積引擎（Partitioned Overlap-Save），支援載入自訂空間校正脈衝響應（IR）WAV 檔。
 
 ### 2. 多區域獨立輸出與無損網路串流 (`crates/roo-output` / `roo-dlna` / `roo-airplay` / `roo-streamer`)
 - **原生 Windows ASIO 與 WASAPI 獨佔模式**：直接呼叫原生 ASIO 驅動程式與 Windows COM API（`IAudioClient` / `IAudioRenderClient`），支援 Native 1-bit DSD / DoP 與 44.1 kHz 至 768 kHz+ PCM Bit-Perfect 輸出，並具備依取樣率與 PCM／DSD 模式切換自動調整的硬體鎖相靜音 Pre-roll 與防起播截斷緩衝機制。
-- **DLNA / UPnP 與 AirPlay 串流**：
-  - 支援 SSDP / mDNS 區網探索與快取暖啟動（< 100 ms 迅速喚醒已知設備）、無縫預載（Gapless Queueing）、AirPlay 無損 ALAC 串流。
-  - 各輸出區域支援獨立播放／暫停／上下曲控制與音量調節，並內建 **22 款 Hi-Fi 廠牌裝置 SVG 圖示**自動辨識（如 NAD、Nagra、MBL、ESOTERIC、TEAC、Yamaha、Dynaudio 等）。
+- **DLNA / UPnP、AirPlay 串流與多房間群組同步播放**：
+  - 支援 SSDP / mDNS 區網探索與快取暖啟動（< 100 ms 迅速喚醒已知設備）、無縫預載（Gapless Queueing）、AirPlay 1 (RAOP) 無損 ALAC 串流（含封面推送與即時緩衝沖刷）。
+  - 支援**多房間群組同步播放（Zone Grouping）**，可將「本機 + DLNA」或「多台 DLNA」綁定為單一群組同步播放同一首曲目；各輸出區域與群組均支援獨立播控與音量調節，並內建 **22 款 Hi-Fi 廠牌裝置 SVG 圖示**自動辨識（如 NAD、Nagra、MBL、ESOTERIC、TEAC、Yamaha、Dynaudio 等）。
 - **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、高碼率 DSD256／DSD512 啟動 16 MiB 無節流預填緩衝與 36 MiB 記憶體滑動視窗（消除首曲開頭緊湊頓挫），以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
 - **無線串流接收與外部音訊／應用程式音訊擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）、**Spotify Connect 接收器（Soloist + Windows Process Loopback）**（支援常駐背景監聽、即時 WebSocket 換曲同步、播放期間自動靜音系統輸出防回授、DLNA 封面與曲目資訊推送及左下角精簡懸浮播放控制視窗），以及 Windows WASAPI 外部音訊輸入／System Loopback／**應用程式音訊擷取（Windows Process Loopback）**，可直接鎖定單一播放程式將音訊匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
 
-### 3. 外部顯示器：全螢幕網頁顯示器（Web Display）
-- 於 **設定 → 外部顯示器** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），支援複製連結與直接在瀏覽器開啟。
-- 區網內任意電腦、平板或智慧電視瀏覽器皆可全螢幕顯示專輯封面、動態模糊背景、曲目／藝人／專輯／年份、播放區域與 Hi-Res 音質標籤、60 FPS 平滑進度條與即時同步滾動歌詞。
+### 3. Hi-Fi 音響模式（Deck / Visualiser）與外部網頁顯示器（Web Display）
+- **擬真音響播放介面**：內建可隨時切換的「音響模式」分頁，提供 5 款擬真硬體播放器外觀（黑膠唱盤、15 IPS 盤帶機、卡帶機、SONY D-50、NEC PC Engine CD-ROM²）與 **12 款發燒級即時 VU 表頭**（涵蓋雙指針經典 VU、線性光學 VU、Luxman L-590AXII / L-509Z、McIntosh MA12000、Accuphase E-6000 與 T+A Symphonia 雙圓形錶頭等）。
+- **外部網頁顯示器（Web Display）**：於 **設定 → 外部顯示器** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），區網內任意電腦、平板或智慧電視瀏覽器皆可全螢幕顯示專輯封面、動態模糊背景、曲目／藝人／專輯／年份、播放區域與 Hi-Res 音質標籤、60 FPS 平滑進度條與即時同步滾動歌詞。
 
 ### 4. 智慧音樂庫、21 大類曲風與線上串流整合 (`crates/roo-library` / `crates/roo-decoder`)
 - **原生無損解碼**：WAV（PCM 16/24/32-bit、IEEE Float 32/64-bit）、AIFF/AIFC、DSF/DFF（SACD DSD 原始位元流）、FLAC、MP3、AAC、M4A，並內建 TIDAL CMAF ISO-BMFF 無損解封器。
@@ -50,13 +51,11 @@
 
 ## 下載與安裝
 
-請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.4`**）：
+請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.5`**）：
 
-- **`rooPlayer_0.3.4_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
-- **`rooPlayer_0.3.4_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
-- **`rooplayer-0.3.4-windows-x64-portable.exe`** — 免安裝可攜版單一執行檔
-- **`rooPlayer_0.3.4_macos_arm64.dmg`** / **`rooPlayer_0.3.4_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
+- **`rooplayer-0.3.5-windows-x64-portable.exe`** — Windows x64 免安裝可攜版單一執行檔（`--profile dist` Full-LTO 極致效能編譯）
 - **`SHA256SUMS.txt`** — 各檔案 SHA-256 校驗碼
+- 若需 Windows 安裝程式（NSIS / MSI）或 macOS 映像檔，可參考各版本 Release 附件或依下方步驟自行建置。
 
 ---
 
@@ -86,11 +85,14 @@ cargo run -p rooplayer
 ```
 或在專案根目錄雙擊執行 `啟動軟體.bat`。
 
-### 編譯獨立執行檔
+### 編譯獨立執行檔（Release / Dist 極致效能版）
 ```bash
+# 一般 Release 編譯（target/release/rooplayer.exe）
 cargo build --release -p rooplayer
+
+# Full-LTO 單一 CGU 發行版（target/dist/rooplayer.exe，重度 DSD/FIR 效能提升 10–25%）
+cargo build --profile dist -p rooplayer
 ```
-產物位於 `target/release/rooplayer.exe`。
 
 ### 建置 Windows 安裝程式（NSIS / MSI）
 ```bash

@@ -419,6 +419,45 @@ pub(crate) async fn resolve_cover_for_subsonic(
     .await
 }
 
+/// Resolve album artwork bytes & MIME type (`image/jpeg` or `image/png`) for AirPlay RAOP
+/// `SET_PARAMETER` artwork push. Supports remote URLs, local image files, folder covers,
+/// and embedded audio file tags.
+pub async fn resolve_cover_bytes(
+    cover_path: Option<String>,
+    file_path: Option<String>,
+    size: Option<u32>,
+) -> Option<(String, Vec<u8>)> {
+    let resp = resolve_cover_response(CoverQuery {
+        path: cover_path,
+        url: None,
+        file_path,
+        size,
+    })
+    .await;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let raw_mime = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_ascii_lowercase();
+    let mime = if raw_mime.contains("png") {
+        "image/png".to_string()
+    } else if raw_mime.contains("jpeg") || raw_mime.contains("jpg") {
+        "image/jpeg".to_string()
+    } else {
+        // AirPlay 1 receivers primarily accept image/jpeg or image/png; skip SVG placeholders
+        return None;
+    };
+    let body = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024).await.ok()?;
+    if body.is_empty() {
+        return None;
+    }
+    Some((mime, body.to_vec()))
+}
+
 async fn resolve_cover_response(q: CoverQuery) -> Response {
     let target_size = q.size.unwrap_or(360);
     let use_app_icon_fallback = q.path.as_deref() == Some("__rooplayer_app_icon__");

@@ -15,7 +15,123 @@
     { id: 'led', label: 'LED Studio Ladder' },
     { id: 'mirror', label: 'Mirror Center VU' },
     { id: 'scope', label: 'CRT Scope VU' },
+    { id: 'luxman590', label: 'Luxman L-590AXII' },
+    { id: 'ma12000', label: 'McIntosh MA12000' },
+    { id: 'accuphase6000', label: 'Accuphase E-6000' },
+    { id: 'luxman509z', label: 'LUXMAN L-509Z' },
+    { id: 'taSymphonia', label: 'T+A Symphonia' },
   ];
+
+  // Lazy-loaded Nano Banana photorealistic needle-free VU faceplates
+  const VU_PHOTO_SOURCES = {
+    luxman590: 'assets/vu/vu-luxman-590.jpg',
+    ma12000: 'assets/vu/vu-mcintosh-ma12000.jpg',
+    accuphase6000: 'assets/vu/vu-accuphase-e6000.jpg',
+    luxman509z: 'assets/vu/vu-luxman-509z.jpg',
+    taSymphonia: 'assets/vu/vu-ta-symphonia.jpg',
+  };
+  const vuPhotoCache = {};
+
+  function getVuPhoto(key) {
+    if (!VU_PHOTO_SOURCES[key]) return null;
+    if (!vuPhotoCache[key]) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = VU_PHOTO_SOURCES[key];
+      vuPhotoCache[key] = img;
+    }
+    const img = vuPhotoCache[key];
+    return (img && img.complete && img.naturalWidth > 0) ? img : null;
+  }
+
+  function drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, opts) {
+    const cx = x + w * 0.5;
+    const cy = y + h * 1.15;
+    const radius = Math.min(w * 0.65, h * 0.94);
+    const startAng = -Math.PI * 0.72;
+    const endAng = -Math.PI * 0.28;
+
+    // Channel tag (bottom-left)
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.max(8, Math.round(h * 0.072))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.fillStyle = opts.labelColor || 'rgba(255, 255, 255, 0.75)';
+    ctx.fillText(chLabel, x + 12, y + h - 12);
+
+    // Optional Peak / Power Guard LED (top-right)
+    const peakHot = peakDb >= (opts.peakThresh ?? -0.9);
+    if (opts.pgText) {
+      ctx.textAlign = 'right';
+      ctx.font = `700 ${Math.max(7, Math.round(h * 0.058))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+      ctx.fillStyle = peakHot ? opts.peakColor : 'rgba(148, 163, 184, 0.38)';
+      ctx.fillText(opts.pgText, x + w - 22, y + 14);
+    }
+    ctx.beginPath();
+    ctx.arc(x + w - 13, y + 14, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = peakHot ? (opts.peakColor || '#ef4444') : (opts.peakOffColor || 'rgba(0, 0, 0, 0.22)');
+    ctx.fill();
+    if (peakHot) {
+      ctx.shadowColor = opts.peakColor || '#ef4444';
+      ctx.shadowBlur = 10;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    // Precision damped needle + subtle drop shadow
+    const clampedPos = Math.max(0, Math.min(1, pos));
+    const needleAng = startAng + clampedPos * (endAng - startAng);
+    const cosN = Math.cos(needleAng);
+    const sinN = Math.sin(needleAng);
+    const needleLen = radius + 6;
+    const nx = cx + cosN * needleLen;
+    const ny = cy + sinN * needleLen;
+
+    // Drop shadow
+    ctx.beginPath();
+    ctx.moveTo(cx + 2, cy + 2);
+    ctx.lineTo(nx + 2, ny + 2);
+    ctx.strokeStyle = opts.shadowColor || 'rgba(0, 0, 0, 0.28)';
+    ctx.lineWidth = (opts.needleWidth || 2.0) + 0.5;
+    ctx.stroke();
+
+    // Main needle shaft
+    if (opts.needleGlow) {
+      ctx.shadowColor = opts.needleGlow;
+      ctx.shadowBlur = 7;
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    if (opts.tipColor) {
+      const tipStart = radius - 10;
+      ctx.lineTo(cx + cosN * tipStart, cy + sinN * tipStart);
+      ctx.strokeStyle = opts.needleColor || '#18100a';
+      ctx.lineWidth = opts.needleWidth || 2.0;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(cx + cosN * tipStart, cy + sinN * tipStart);
+      ctx.lineTo(nx, ny);
+      ctx.strokeStyle = opts.tipColor;
+      ctx.lineWidth = (opts.needleWidth || 2.0) + 0.1;
+      ctx.stroke();
+    } else {
+      ctx.lineTo(nx, ny);
+      ctx.strokeStyle = opts.needleColor || '#18100a';
+      ctx.lineWidth = opts.needleWidth || 2.0;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+
+    // Clean lower pivot bezel mask
+    ctx.beginPath();
+    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.fillStyle = opts.pivotColor || '#141518';
+    ctx.fill();
+    ctx.restore();
+  }
 
   // Optical Linear VU scale mapping (-20 dB .. +3 dB, non-linear like real VU)
   const VU_TICKS = [
@@ -57,7 +173,7 @@
   let deckPref = (() => {
     try {
       const saved = localStorage.getItem(DECK_PREF_KEY);
-      return ['auto', 'vinyl', 'tape', 'cassette'].includes(saved) ? saved : 'auto';
+      return ['auto', 'vinyl', 'tape', 'cassette', 'd50', 'pce'].includes(saved) ? saved : 'auto';
     } catch (_) {
       return 'auto';
     }
@@ -82,6 +198,7 @@
   let vinylAngle = 0;
   let reelAngle = 0;
   let cassetteAngle = 0;
+  let d50Angle = 0;
   let spinSpeed = 0; // 0..1
 
   // Latest raw meter targets (in dB, -60..+3)
@@ -183,7 +300,7 @@
     const chassis = document.getElementById('npDeckChassis');
     const resolved = resolveDeckMode();
     if (chassis) {
-      chassis.classList.remove('mode-vinyl', 'mode-tape', 'mode-cassette');
+      chassis.classList.remove('mode-vinyl', 'mode-tape', 'mode-cassette', 'mode-d50', 'mode-pce');
       chassis.classList.add(`mode-${resolved}`);
       chassis.dataset.deckMode = resolved;
     }
@@ -236,7 +353,7 @@
     }
 
     const artUrl = (coverSrc && coverSrc.getAttribute('src')) || 'default_cover.png';
-    ['npDeckVinylArt', 'npDeckReelArt', 'npDeckCassetteArt'].forEach((id) => {
+    ['npDeckVinylArt', 'npDeckReelArt', 'npDeckCassetteArt', 'npDeckD50Art', 'npDeckPceArt'].forEach((id) => {
       const img = document.getElementById(id);
       if (img && img.getAttribute('src') !== artUrl) {
         img.src = artUrl;
@@ -1028,6 +1145,933 @@
     ctx.fillText('CRT · DUAL TRACE', w - 10, 8);
   }
 
+  // ---- Canvas Renderer 8: Luxman L-590AXII Class-A Warm Amber Dual VU ----
+  function drawSingleLuxman590Meter(ctx, x, y, w, h, pos, peakDb, chLabel) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+
+    const photo = getVuPhoto('luxman590');
+    if (photo) {
+      ctx.drawImage(photo, x, y, w, h);
+      drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, {
+        needleColor: '#18100a',
+        needleWidth: 2.0,
+        labelColor: 'rgba(36, 20, 8, 0.8)',
+        peakColor: '#dc2626',
+        pivotColor: '#181410',
+      });
+      ctx.restore();
+      return;
+    }
+
+    // Signature Luxman Class-A rich warm amber-orange illumination
+    const cx = x + w * 0.5;
+    const cy = y + h * 1.18;
+    const glow = ctx.createRadialGradient(cx, y + h * 0.28, w * 0.05, cx, y + h * 0.52, w * 0.76);
+    glow.addColorStop(0, '#ffd478');
+    glow.addColorStop(0.42, '#f4a836');
+    glow.addColorStop(0.78, '#c86f18');
+    glow.addColorStop(1, '#6e3408');
+    ctx.fillStyle = glow;
+    ctx.fillRect(x, y, w, h);
+
+    // Subtle recessed chamfer frame
+    ctx.strokeStyle = 'rgba(35, 16, 4, 0.72)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.strokeStyle = 'rgba(255, 226, 150, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 4, y + 4, w - 8, h - 8);
+
+    const radius = Math.min(w * 0.67, h * 0.96);
+    const startAng = -Math.PI * 0.73;
+    const endAng = -Math.PI * 0.27;
+    const zeroAng = startAng + 0.78 * (endAng - startAng);
+
+    // Primary dB arc (dark espresso to 0 dB, crimson +1..+3 dB)
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, startAng, zeroAng);
+    ctx.strokeStyle = '#1c1208';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, zeroAng, endAng);
+    ctx.strokeStyle = '#b91c1c';
+    ctx.lineWidth = 3.4;
+    ctx.stroke();
+
+    // Secondary lower % arc (classic Luxman dual-scale detail)
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius - 11, startAng, zeroAng);
+    ctx.strokeStyle = 'rgba(28, 18, 8, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const luxTicks = [
+      { pos: 0.00, label: '-40', major: true },
+      { pos: 0.12, label: '-20', major: true },
+      { pos: 0.26, label: '-10', major: true },
+      { pos: 0.38, label: '-7',  major: true },
+      { pos: 0.48, label: '-5',  major: true },
+      { pos: 0.60, label: '-3',  major: true },
+      { pos: 0.70, label: '-1',  major: false },
+      { pos: 0.78, label: '0',   major: true },
+      { pos: 0.85, label: '+1',  major: false, red: true },
+      { pos: 0.925, label: '+2', major: false, red: true },
+      { pos: 1.00, label: '+3',  major: true, red: true },
+    ];
+    ctx.font = `700 ${Math.max(8.5, Math.round(h * 0.076))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    for (const tick of luxTicks) {
+      const ang = startAng + tick.pos * (endAng - startAng);
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      const rIn = radius - (tick.major ? 9 : 5);
+      const rOut = radius + (tick.major ? 3.5 : 1.5);
+      ctx.beginPath();
+      ctx.moveTo(cx + cos * rIn, cy + sin * rIn);
+      ctx.lineTo(cx + cos * rOut, cy + sin * rOut);
+      ctx.strokeStyle = tick.red ? '#b91c1c' : '#1c1208';
+      ctx.lineWidth = tick.major ? 1.5 : 1;
+      ctx.stroke();
+
+      if (tick.major) {
+        const rLbl = radius + 12.5;
+        ctx.fillStyle = tick.red ? '#991b1b' : '#241508';
+        ctx.fillText(tick.label, cx + cos * rLbl, cy + sin * rLbl);
+      }
+    }
+
+    // Classic LUXMAN editorial typography & model badge
+    ctx.font = `700 ${Math.max(10, Math.round(h * 0.092))}px Georgia, "Times New Roman", serif`;
+    ctx.fillStyle = 'rgba(28, 16, 6, 0.82)';
+    ctx.fillText('LUXMAN', cx, y + h * 0.56);
+
+    ctx.font = `600 ${Math.max(7.5, Math.round(h * 0.064))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.fillStyle = 'rgba(36, 20, 8, 0.68)';
+    ctx.fillText('L-590AXII · CLASS A', cx, y + h * 0.70);
+
+    ctx.textAlign = 'left';
+    ctx.fillText(chLabel, x + 12, y + h - 12);
+    ctx.textAlign = 'right';
+    ctx.fillText('dB', x + w - 12, y + h - 12);
+
+    // Subtle peak indicator dot
+    const peakHot = peakDb >= -1.0;
+    ctx.beginPath();
+    ctx.arc(x + w - 14, y + 14, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = peakHot ? '#dc2626' : 'rgba(60, 22, 8, 0.28)';
+    ctx.fill();
+
+    // Precision dark-stem needle with warm highlight
+    const clampedPos = Math.max(0, Math.min(1, pos));
+    const needleAng = startAng + clampedPos * (endAng - startAng);
+    const needleLen = radius + 6;
+    const nx = cx + Math.cos(needleAng) * needleLen;
+    const ny = cy + Math.sin(needleAng) * needleLen;
+
+    ctx.beginPath();
+    ctx.moveTo(cx + 2, cy + 2);
+    ctx.lineTo(nx + 2, ny + 2);
+    ctx.strokeStyle = 'rgba(30, 12, 2, 0.26)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(nx, ny);
+    ctx.strokeStyle = '#18100a';
+    ctx.lineWidth = 1.9;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Lower pivot bezel mask
+    ctx.beginPath();
+    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.fillStyle = '#1a1714';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawLuxmanL590AxiiVu(ctx, w, h, posL, posR) {
+    ctx.clearRect(0, 0, w, h);
+    // Hairline brushed champagne-dark faceplate around twin amber meters
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#1e1b18');
+    bg.addColorStop(0.5, '#141210');
+    bg.addColorStop(1, '#1b1815');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const pad = 8;
+    const gap = 12;
+    const meterW = Math.floor((w - pad * 2 - gap) / 2);
+    const meterH = h - pad * 2;
+    drawSingleLuxman590Meter(ctx, pad, pad, meterW, meterH, posL, targetPeakL, 'L');
+    drawSingleLuxman590Meter(ctx, pad + meterW + gap, pad, meterW, meterH, posR, targetPeakR, 'R');
+  }
+
+  // ---- Canvas Renderer 9: McIntosh MA12000 350W Power Guard Blue Watt Meters ----
+  function drawSingleMa12000Meter(ctx, x, y, w, h, pos, peakDb, chLabel) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+
+    const photo = getVuPhoto('ma12000');
+    if (photo) {
+      ctx.drawImage(photo, x, y, w, h);
+      drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, {
+        needleColor: '#ffffff',
+        needleGlow: 'rgba(125, 211, 252, 0.92)',
+        needleWidth: 2.1,
+        labelColor: 'rgba(186, 230, 253, 0.85)',
+        pgText: 'PG',
+        peakColor: '#f59e0b',
+        peakOffColor: 'rgba(15, 23, 42, 0.55)',
+        pivotColor: '#04060a',
+      });
+      ctx.restore();
+      return;
+    }
+
+    // Signature McIntosh MA12000 deep electric cobalt-blue backlit watt meter
+    const cx = x + w * 0.5;
+    const cy = y + h * 1.18;
+    const face = ctx.createRadialGradient(cx, y + h * 0.30, w * 0.04, cx, y + h * 0.54, w * 0.74);
+    face.addColorStop(0, '#0084ff');
+    face.addColorStop(0.48, '#0048c8');
+    face.addColorStop(0.84, '#00206b');
+    face.addColorStop(1, '#000c2c');
+    ctx.fillStyle = face;
+    ctx.fillRect(x, y, w, h);
+
+    // Chrome-silver hairline inner trim + obsidian glass border
+    ctx.strokeStyle = 'rgba(2, 6, 18, 0.88)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.32)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 3.5, y + 3.5, w - 7, h - 7);
+
+    const radius = Math.min(w * 0.66, h * 0.94);
+    const startAng = -Math.PI * 0.73;
+    const endAng = -Math.PI * 0.27;
+    const ratedAng = startAng + 0.84 * (endAng - startAng); // 350W rated output
+
+    // Upper Watt scale arc (white up to 350W, crimson 350..700W)
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, startAng, ratedAng);
+    ctx.strokeStyle = 'rgba(240, 249, 255, 0.92)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, ratedAng, endAng);
+    ctx.strokeStyle = '#ff3b5c';
+    ctx.lineWidth = 3.0;
+    ctx.stroke();
+
+    // Lower Decibel arc
+    const dbRadius = radius - 11;
+    ctx.beginPath();
+    ctx.arc(cx, cy, dbRadius, startAng, endAng);
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.58)';
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+
+    // Authentic MA12000 350W/ch calibrated Watt scale
+    const wattTicks = [
+      { pos: 0.00, watt: '.0035', db: '-50' },
+      { pos: 0.16, watt: '.035',  db: '-40' },
+      { pos: 0.34, watt: '.35',   db: '-30' },
+      { pos: 0.52, watt: '3.5',   db: '-20' },
+      { pos: 0.68, watt: '35',    db: '-10' },
+      { pos: 0.84, watt: '350',   db: '0' },
+      { pos: 1.00, watt: '700',   db: '+3', red: true },
+    ];
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (const tk of wattTicks) {
+      const ang = startAng + tk.pos * (endAng - startAng);
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      ctx.beginPath();
+      ctx.moveTo(cx + cos * (dbRadius - 2), cy + sin * (dbRadius - 2));
+      ctx.lineTo(cx + cos * (radius + 3.5), cy + sin * (radius + 3.5));
+      ctx.strokeStyle = tk.red ? '#ff4d6d' : 'rgba(240, 249, 255, 0.9)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Upper Watt numbers
+      ctx.font = `700 ${Math.max(8, Math.round(h * 0.072))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+      ctx.fillStyle = tk.red ? '#ff708d' : '#f0f9ff';
+      ctx.fillText(tk.watt, cx + cos * (radius + 12), cy + sin * (radius + 12));
+
+      // Lower dB numbers (skip dense ends on small widths)
+      if (['-40', '-20', '-10', '0'].includes(tk.db)) {
+        ctx.font = `600 ${Math.max(7.2, Math.round(h * 0.06))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.72)';
+        ctx.fillText(tk.db, cx + cos * (dbRadius - 9), cy + sin * (dbRadius - 9));
+      }
+    }
+
+    // McIntosh MA12000 Legends
+    ctx.font = `700 ${Math.max(9.5, Math.round(h * 0.084))}px system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.92)';
+    ctx.fillText('WATTS', cx, y + h * 0.56);
+
+    ctx.font = `600 ${Math.max(7.2, Math.round(h * 0.06))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.72)';
+    ctx.fillText('MA12000 · DECIBELS', cx, y + h * 0.69);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.78)';
+    ctx.fillText(chLabel, x + 11, y + h - 11);
+
+    // Signature McIntosh amber POWER GUARD indicator (top-right)
+    const pgActive = peakDb >= -0.8;
+    ctx.textAlign = 'right';
+    ctx.font = `700 ${Math.max(6.8, Math.round(h * 0.056))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.fillStyle = pgActive ? '#fbbf24' : 'rgba(148, 163, 184, 0.36)';
+    ctx.fillText('PG', x + w - 22, y + 14);
+
+    ctx.beginPath();
+    ctx.arc(x + w - 13, y + 14, 3.3, 0, Math.PI * 2);
+    ctx.fillStyle = pgActive ? '#f59e0b' : 'rgba(15, 23, 42, 0.6)';
+    ctx.fill();
+    if (pgActive) {
+      ctx.save();
+      ctx.shadowColor = '#f59e0b';
+      ctx.shadowBlur = 10;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Luminous pure-white McIntosh needle
+    const clampedPos = Math.max(0, Math.min(1, pos));
+    const needleAng = startAng + clampedPos * (endAng - startAng);
+    const needleLen = radius + 6;
+    const nx = cx + Math.cos(needleAng) * needleLen;
+    const ny = cy + Math.sin(needleAng) * needleLen;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(125, 211, 252, 0.9)';
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(nx, ny);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.1;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+
+    // Glossy black lower pivot cover
+    ctx.beginPath();
+    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.fillStyle = '#04060a';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawMcIntoshMa12000Vu(ctx, w, h, posL, posR) {
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#030508';
+    ctx.fillRect(0, 0, w, h);
+
+    const pad = 8;
+    const gap = 12;
+    const meterW = Math.floor((w - pad * 2 - gap) / 2);
+    const meterH = h - pad * 2;
+    drawSingleMa12000Meter(ctx, pad, pad, meterW, meterH, posL, targetPeakL, 'LEFT');
+    drawSingleMa12000Meter(ctx, pad + meterW + gap, pad, meterW, meterH, posR, targetPeakR, 'RIGHT');
+  }
+
+  // ---- Canvas Renderer 10: Accuphase E-6000 Champagne-Gold Peak Power Meters ----
+  function drawSingleAccuphaseMeter(ctx, x, y, w, h, pos, peakDb, chLabel) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+
+    const photo = getVuPhoto('accuphase6000');
+    if (photo) {
+      ctx.drawImage(photo, x, y, w, h);
+      drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, {
+        needleColor: '#1c150c',
+        tipColor: '#dc2626',
+        needleWidth: 2.0,
+        labelColor: 'rgba(35, 25, 11, 0.82)',
+        peakColor: '#dc2626',
+        pivotColor: '#1b1812',
+      });
+      ctx.restore();
+      return;
+    }
+
+    // Signature Accuphase warm champagne-amber backlit glass
+    const cx = x + w * 0.5;
+    const cy = y + h * 1.18;
+    const glow = ctx.createRadialGradient(cx, y + h * 0.30, w * 0.05, cx, y + h * 0.54, w * 0.76);
+    glow.addColorStop(0, '#fff0be');
+    glow.addColorStop(0.45, '#f2c55c');
+    glow.addColorStop(0.82, '#c88c24');
+    glow.addColorStop(1, '#784e0d');
+    ctx.fillStyle = glow;
+    ctx.fillRect(x, y, w, h);
+
+    // Recessed gold-trimmed inner frame
+    ctx.strokeStyle = 'rgba(24, 16, 4, 0.78)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.strokeStyle = 'rgba(255, 240, 190, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 4, y + 4, w - 8, h - 8);
+
+    const radius = Math.min(w * 0.67, h * 0.96);
+    const startAng = -Math.PI * 0.73;
+    const endAng = -Math.PI * 0.27;
+    const zeroAng = startAng + 0.78 * (endAng - startAng);
+
+    // Primary logarithmic dB arc
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, startAng, zeroAng);
+    ctx.strokeStyle = '#1b1409';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, zeroAng, endAng);
+    ctx.strokeStyle = '#c81e1e';
+    ctx.lineWidth = 3.4;
+    ctx.stroke();
+
+    // Lower % power arc
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius - 11, startAng, zeroAng);
+    ctx.strokeStyle = 'rgba(27, 20, 9, 0.52)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const accuTicks = [
+      { pos: 0.00, db: '-40', pct: '0.01' },
+      { pos: 0.16, db: '-30', pct: '0.1' },
+      { pos: 0.32, db: '-20', pct: '1' },
+      { pos: 0.50, db: '-10', pct: '10' },
+      { pos: 0.64, db: '-5',  pct: '' },
+      { pos: 0.78, db: '0',   pct: '100' },
+      { pos: 0.89, db: '+1',  pct: '', red: true },
+      { pos: 1.00, db: '+3',  pct: '', red: true },
+    ];
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const tk of accuTicks) {
+      const ang = startAng + tk.pos * (endAng - startAng);
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      ctx.beginPath();
+      ctx.moveTo(cx + cos * (radius - 10), cy + sin * (radius - 10));
+      ctx.lineTo(cx + cos * (radius + 3.5), cy + sin * (radius + 3.5));
+      ctx.strokeStyle = tk.red ? '#c81e1e' : '#1b1409';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.font = `700 ${Math.max(8.2, Math.round(h * 0.074))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+      ctx.fillStyle = tk.red ? '#b91c1c' : '#23190b';
+      ctx.fillText(tk.db, cx + cos * (radius + 12.5), cy + sin * (radius + 12.5));
+
+      if (tk.pct && ['1', '10', '100'].includes(tk.pct)) {
+        ctx.font = `600 ${Math.max(7, Math.round(h * 0.058))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+        ctx.fillStyle = 'rgba(35, 25, 11, 0.68)';
+        ctx.fillText(tk.pct, cx + cos * (radius - 18), cy + sin * (radius - 18));
+      }
+    }
+
+    // Accuphase classic italic serif wordmark + model legend
+    ctx.font = `italic 700 ${Math.max(10.5, Math.round(h * 0.095))}px Georgia, "Times New Roman", serif`;
+    ctx.fillStyle = '#0f5132'; // Signature Accuphase emerald-teal brand mark
+    ctx.fillText('Accuphase', cx, y + h * 0.56);
+
+    ctx.font = `600 ${Math.max(7.2, Math.round(h * 0.06))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.fillStyle = 'rgba(35, 25, 11, 0.72)';
+    ctx.fillText('E-6000 · PEAK POWER', cx, y + h * 0.69);
+
+    ctx.textAlign = 'left';
+    ctx.fillText(chLabel, x + 12, y + h - 11);
+    ctx.textAlign = 'right';
+    ctx.fillText('dB / %', x + w - 12, y + h - 11);
+
+    // Peak LED
+    const peakHot = peakDb >= -0.8;
+    ctx.beginPath();
+    ctx.arc(x + w - 14, y + 14, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = peakHot ? '#dc2626' : 'rgba(55, 32, 8, 0.28)';
+    ctx.fill();
+
+    // Precision Accuphase needle (dark bronze stem + crimson tip)
+    const clampedPos = Math.max(0, Math.min(1, pos));
+    const needleAng = startAng + clampedPos * (endAng - startAng);
+    const cosN = Math.cos(needleAng);
+    const sinN = Math.sin(needleAng);
+    const needleLen = radius + 6;
+    const tipStart = radius - 10;
+
+    ctx.beginPath();
+    ctx.moveTo(cx + 2, cy + 2);
+    ctx.lineTo(cx + cosN * needleLen + 2, cy + sinN * needleLen + 2);
+    ctx.strokeStyle = 'rgba(20, 12, 2, 0.24)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + cosN * tipStart, cy + sinN * tipStart);
+    ctx.strokeStyle = '#1c150c';
+    ctx.lineWidth = 1.9;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx + cosN * tipStart, cy + sinN * tipStart);
+    ctx.lineTo(cx + cosN * needleLen, cy + sinN * needleLen);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.fillStyle = '#1b1812';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawAccuphaseE6000Vu(ctx, w, h, posL, posR) {
+    ctx.clearRect(0, 0, w, h);
+    // Champagne-gold hairline metallic surround
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#30291c');
+    bg.addColorStop(0.5, '#1e1a12');
+    bg.addColorStop(1, '#2a2418');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const pad = 8;
+    const gap = 12;
+    const meterW = Math.floor((w - pad * 2 - gap) / 2);
+    const meterH = h - pad * 2;
+    drawSingleAccuphaseMeter(ctx, pad, pad, meterW, meterH, posL, targetPeakL, 'L');
+    drawSingleAccuphaseMeter(ctx, pad + meterW + gap, pad, meterW, meterH, posR, targetPeakR, 'R');
+  }
+
+  // ---- Canvas Renderer 11: LUXMAN L-509Z Pure-White LED Flagship Dual VU ----
+  function drawSingleLuxman509zMeter(ctx, x, y, w, h, pos, peakDb, chLabel) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+
+    const photo = getVuPhoto('luxman509z');
+    if (photo) {
+      ctx.drawImage(photo, x, y, w, h);
+      drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, {
+        needleColor: '#ea580c',
+        needleWidth: 2.0,
+        labelColor: '#334155',
+        peakColor: '#ef4444',
+        pivotColor: '#1e293b',
+      });
+      ctx.restore();
+      return;
+    }
+
+    // Signature LUXMAN L-509Z pure-white LED backlit studio meter faceplate
+    const cx = x + w * 0.5;
+    const cy = y + h * 1.18;
+    const glow = ctx.createRadialGradient(cx, y + h * 0.28, w * 0.05, cx, y + h * 0.55, w * 0.78);
+    glow.addColorStop(0, '#ffffff');
+    glow.addColorStop(0.52, '#edf2f7');
+    glow.addColorStop(0.84, '#cbd5e1');
+    glow.addColorStop(1, '#94a3b8');
+    ctx.fillStyle = glow;
+    ctx.fillRect(x, y, w, h);
+
+    // Precision silver-anodized inner bezel
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.58)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 4, y + 4, w - 8, h - 8);
+
+    const radius = Math.min(w * 0.67, h * 0.96);
+    const startAng = -Math.PI * 0.73;
+    const endAng = -Math.PI * 0.27;
+    const zeroAng = startAng + 0.78 * (endAng - startAng);
+
+    // Crisp jet-black dB scale arc + vivid scarlet overload arc
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, startAng, zeroAng);
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, zeroAng, endAng);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 3.4;
+    ctx.stroke();
+
+    // Fine lower arc
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius - 10, startAng, zeroAng);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const zTicks = [
+      { pos: 0.00, label: '-40', major: true },
+      { pos: 0.12, label: '-20', major: true },
+      { pos: 0.26, label: '-10', major: true },
+      { pos: 0.38, label: '-7',  major: true },
+      { pos: 0.48, label: '-5',  major: true },
+      { pos: 0.60, label: '-3',  major: true },
+      { pos: 0.70, label: '-1',  major: false },
+      { pos: 0.78, label: '0',   major: true },
+      { pos: 0.85, label: '+1',  major: false, red: true },
+      { pos: 0.925, label: '+2', major: false, red: true },
+      { pos: 1.00, label: '+3',  major: true, red: true },
+    ];
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.max(8.5, Math.round(h * 0.076))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    for (const tick of zTicks) {
+      const ang = startAng + tick.pos * (endAng - startAng);
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      const rIn = radius - (tick.major ? 9 : 5);
+      const rOut = radius + (tick.major ? 3.5 : 1.5);
+      ctx.beginPath();
+      ctx.moveTo(cx + cos * rIn, cy + sin * rIn);
+      ctx.lineTo(cx + cos * rOut, cy + sin * rOut);
+      ctx.strokeStyle = tick.red ? '#dc2626' : '#0f172a';
+      ctx.lineWidth = tick.major ? 1.5 : 1;
+      ctx.stroke();
+
+      if (tick.major) {
+        const rLbl = radius + 12.5;
+        ctx.fillStyle = tick.red ? '#dc2626' : '#0f172a';
+        ctx.fillText(tick.label, cx + cos * rLbl, cy + sin * rLbl);
+      }
+    }
+
+    // LUXMAN L-509Z LIFES markings
+    ctx.font = `700 ${Math.max(10, Math.round(h * 0.092))}px Georgia, "Times New Roman", serif`;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText('LUXMAN', cx, y + h * 0.56);
+
+    ctx.font = `600 ${Math.max(7.4, Math.round(h * 0.062))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.fillStyle = '#475569';
+    ctx.fillText('L-509Z · LIFES', cx, y + h * 0.69);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#334155';
+    ctx.fillText(chLabel, x + 12, y + h - 11);
+    ctx.textAlign = 'right';
+    ctx.fillText('dB', x + w - 12, y + h - 11);
+
+    // Subtle red peak dot
+    const peakHot = peakDb >= -0.8;
+    ctx.beginPath();
+    ctx.arc(x + w - 14, y + 14, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = peakHot ? '#ef4444' : 'rgba(15, 23, 42, 0.2)';
+    ctx.fill();
+
+    // Signature L-509Z vivid orange-red pointer needle
+    const clampedPos = Math.max(0, Math.min(1, pos));
+    const needleAng = startAng + clampedPos * (endAng - startAng);
+    const nx = cx + Math.cos(needleAng) * (radius + 6);
+    const ny = cy + Math.sin(needleAng) * (radius + 6);
+
+    ctx.beginPath();
+    ctx.moveTo(cx + 2, cy + 2);
+    ctx.lineTo(nx + 2, ny + 2);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.18)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(nx, ny);
+    ctx.strokeStyle = '#ea580c';
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawLuxmanL509zVu(ctx, w, h, posL, posR) {
+    ctx.clearRect(0, 0, w, h);
+    // Blasted-silver metallic surround frame
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#272c35');
+    bg.addColorStop(0.5, '#191d24');
+    bg.addColorStop(1, '#232830');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const pad = 8;
+    const gap = 12;
+    const meterW = Math.floor((w - pad * 2 - gap) / 2);
+    const meterH = h - pad * 2;
+    drawSingleLuxman509zMeter(ctx, pad, pad, meterW, meterH, posL, targetPeakL, 'L');
+    drawSingleLuxman509zMeter(ctx, pad + meterW + gap, pad, meterW, meterH, posR, targetPeakR, 'R');
+  }
+
+  // ---- Canvas Renderer 12: T+A Symphonia Authentic Circular Dual VU + Brushed Silver Faceplate ----
+  function drawSingleTaSymphoniaCircularMeter(ctx, cx, cy, r, pos, peakDb) {
+    ctx.save();
+
+    // Machined recessed chamfered circular bezel on silver aluminum faceplate
+    const bezelGrad = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    bezelGrad.addColorStop(0, '#7c828c');
+    bezelGrad.addColorStop(0.5, '#2b2f36');
+    bezelGrad.addColorStop(1, '#e2e6ec');
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = bezelGrad;
+    ctx.fill();
+
+    // Clip to circular dial interior
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Pure-white backlit upper dial face
+    const dialGrad = ctx.createRadialGradient(cx, cy - r * 0.25, r * 0.08, cx, cy, r * 1.05);
+    dialGrad.addColorStop(0, '#ffffff');
+    dialGrad.addColorStop(0.7, '#eef2f6');
+    dialGrad.addColorStop(1, '#cfd6df');
+    ctx.fillStyle = dialGrad;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+
+    // Subtle top inner shadow inside recessed glass
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 0.5, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Scale geometry (pivoted near bottom-center of circle)
+    const pivotY = cy + r * 0.62;
+    const arcR = r * 1.12;
+    const startAng = -Math.PI * 0.72;
+    const endAng = -Math.PI * 0.28;
+    const zeroAng = startAng + 0.76 * (endAng - startAng);
+
+    // Top micro-label "POWER OUTPUT"
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.max(5.5, Math.round(r * 0.115))}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillStyle = '#475569';
+    ctx.fillText('POWER OUTPUT', cx, cy - r * 0.66);
+
+    // Upper Watt arc (charcoal) + red overload segment
+    ctx.beginPath();
+    ctx.arc(cx, pivotY, arcR, startAng, zeroAng);
+    ctx.strokeStyle = '#18181b';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, pivotY, arcR, zeroAng, endAng);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+
+    // Authentic T+A Symphonia Watt ticks: 0.01, 0.1, 1, 10, 100, 200
+    const symTicks = [
+      { pos: 0.00, w: '0.01', db: '-40' },
+      { pos: 0.19, w: '0.1',  db: '-30' },
+      { pos: 0.39, w: '1',    db: '-20' },
+      { pos: 0.58, w: '10',   db: '-10' },
+      { pos: 0.78, w: '100',  db: '0' },
+      { pos: 1.00, w: '200',  db: '+3', red: true },
+    ];
+    for (const tk of symTicks) {
+      const ang = startAng + tk.pos * (endAng - startAng);
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      ctx.beginPath();
+      ctx.moveTo(cx + cos * (arcR - 5.5), pivotY + sin * (arcR - 5.5));
+      ctx.lineTo(cx + cos * (arcR + 2.5), pivotY + sin * (arcR + 2.5));
+      ctx.strokeStyle = tk.red ? '#dc2626' : '#18181b';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      ctx.font = `700 ${Math.max(5.5, Math.round(r * 0.125))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+      ctx.fillStyle = tk.red ? '#dc2626' : '#0f172a';
+      ctx.fillText(tk.w, cx + cos * (arcR + 9), pivotY + sin * (arcR + 9));
+
+      ctx.font = `600 ${Math.max(5, Math.round(r * 0.105))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+      ctx.fillStyle = tk.red ? '#dc2626' : '#64748b';
+      ctx.fillText(tk.db, cx + cos * (arcR - 11.5), pivotY + sin * (arcR - 11.5));
+    }
+
+    // Fine T+A mark inside upper white dial
+    ctx.font = `800 ${Math.max(6.5, Math.round(r * 0.15))}px "Segoe UI", Arial, sans-serif`;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText('T+A', cx, cy + r * 0.01);
+
+    // Signature vivid red razor-thin pointer needle
+    const clampedPos = Math.max(0, Math.min(1, pos));
+    const needleAng = startAng + clampedPos * (endAng - startAng);
+    const nx = cx + Math.cos(needleAng) * (arcR + 5);
+    const ny = pivotY + Math.sin(needleAng) * (arcR + 5);
+
+    ctx.beginPath();
+    ctx.moveTo(cx + 1.2, pivotY + 1.2);
+    ctx.lineTo(nx + 1.2, ny + 1.2);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.18)';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, pivotY);
+    ctx.lineTo(nx, ny);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Signature glossy jet-black lower semicircular mask with center dome
+    const maskY = cy + r * 0.18;
+    const blackGrad = ctx.createLinearGradient(cx, maskY, cx, cy + r);
+    blackGrad.addColorStop(0, '#181a1f');
+    blackGrad.addColorStop(0.45, '#090a0d');
+    blackGrad.addColorStop(1, '#14161b');
+    ctx.fillStyle = blackGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx - r - 2, maskY);
+    ctx.lineTo(cx - r * 0.34, maskY);
+    ctx.arc(cx, maskY + r * 0.04, r * 0.34, Math.PI, 0, false);
+    ctx.lineTo(cx + r + 2, maskY);
+    ctx.lineTo(cx + r + 2, cy + r + 2);
+    ctx.lineTo(cx - r - 2, cy + r + 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle peak dot inside lower black mask when hot
+    if (peakDb >= -0.8) {
+      ctx.beginPath();
+      ctx.arc(cx, cy + r * 0.56, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#ef4444';
+      ctx.shadowColor = '#ef4444';
+      ctx.shadowBlur = 8;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    ctx.restore();
+  }
+
+  function drawTaSymphoniaVu(ctx, w, h, posL, posR) {
+    ctx.clearRect(0, 0, w, h);
+
+    // Signature T+A Symphonia brushed silver-anodized aluminum faceplate
+    const plateGrad = ctx.createLinearGradient(0, 0, 0, h);
+    plateGrad.addColorStop(0, '#dfe3e8');
+    plateGrad.addColorStop(0.5, '#cbd0d7');
+    plateGrad.addColorStop(1, '#b8bec7');
+    ctx.fillStyle = plateGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle horizontal brushed-aluminum hairline grain
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(0, 0, w, 1.5);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+    ctx.fillRect(0, h - 1.5, w, 1.5);
+
+    // Left brand mark: T+A / Symphonia (matching real faceplate)
+    const leftPad = Math.max(18, Math.round(w * 0.045));
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${Math.max(15, Math.round(h * 0.155))}px "Segoe UI", Arial, sans-serif`;
+    ctx.fillStyle = '#111318';
+    ctx.fillText('T+A', leftPad, h * 0.43);
+
+    ctx.font = `500 ${Math.max(8.5, Math.round(h * 0.078))}px Georgia, "Times New Roman", serif`;
+    ctx.fillStyle = '#334155';
+    ctx.fillText('Symphonia', leftPad, h * 0.62);
+
+    // Twin iconic circular VU meters side-by-side
+    const meterR = Math.min(h * 0.39, w * 0.125);
+    const cy = h * 0.50;
+    const cx1 = Math.max(leftPad + 86 + meterR, w * 0.31);
+    const cx2 = cx1 + meterR * 2.42;
+    drawSingleTaSymphoniaCircularMeter(ctx, cx1, cy, meterR, posL, targetPeakL);
+    drawSingleTaSymphoniaCircularMeter(ctx, cx2, cy, meterR, posR, targetPeakR);
+
+    // Right-side recessed glossy-black OLED display window (matching real Symphonia faceplate!)
+    const oledX = Math.round(cx2 + meterR + Math.max(16, w * 0.035));
+    const oledW = Math.max(90, w - oledX - 18);
+    const oledH = Math.round(h * 0.62);
+    const oledY = Math.round((h - oledH) * 0.5);
+    if (oledW >= 95) {
+      ctx.save();
+      ctx.fillStyle = '#090b0f';
+      ctx.beginPath();
+      ctx.roundRect(oledX, oledY, oledW, oledH, 4);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      const fmtEl = document.getElementById('npDeckFormatBadge');
+      const fmtText = (fmtEl && fmtEl.textContent) ? fmtEl.textContent.trim() : 'PCM';
+      const dbLStr = dispDbL <= -55 ? '-∞' : `${dispDbL >= 0 ? '+' : ''}${dispDbL.toFixed(1)}`;
+      const dbRStr = dispDbR <= -55 ? '-∞' : `${dispDbR >= 0 ? '+' : ''}${dispDbR.toFixed(1)}`;
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.font = `600 ${Math.max(8, Math.round(oledH * 0.14))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
+      ctx.fillText(fmtText.slice(0, 22), oledX + 10, oledY + 8);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `600 ${Math.max(11, Math.round(oledH * 0.22))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(`L ${dbLStr}   R ${dbRStr} dB`, oledX + oledW * 0.5, oledY + oledH * 0.58);
+
+      // Subtle OLED level progress bar at bottom
+      const monoLevel = Math.max(dispPosL, dispPosR);
+      const barX = oledX + 12;
+      const barY = oledY + oledH - 12;
+      const barW = oledW - 24;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.fillRect(barX, barY, barW, 2);
+      ctx.fillStyle = monoLevel >= 0.78 ? '#ef4444' : '#f8fafc';
+      ctx.fillRect(barX, barY, barW * monoLevel, 2);
+      ctx.restore();
+    }
+  }
+
   // ---- Main 60 FPS Animation Loop ----
   function renderFrame(ts) {
     if (!isVisible) {
@@ -1053,6 +2097,7 @@
       vinylAngle = (vinylAngle + dt * 200 * spinSpeed) % 360;    // 33 1/3 RPM = 200 deg/s
       reelAngle = (reelAngle + dt * 135 * spinSpeed) % 360;
       cassetteAngle = (cassetteAngle + dt * 155 * spinSpeed) % 360;
+      d50Angle = (d50Angle + dt * 310 * spinSpeed) % 360;        // Brisk optical CD spin
 
       const disc = document.getElementById('npVinylDisc');
       if (disc) disc.style.transform = `rotate(${vinylAngle.toFixed(2)}deg)`;
@@ -1066,6 +2111,19 @@
       const hubR = document.getElementById('npCassetteHubR');
       if (hubL) hubL.style.transform = `rotate(${cassetteAngle.toFixed(2)}deg)`;
       if (hubR) hubR.style.transform = `rotate(${(cassetteAngle * 1.08).toFixed(2)}deg)`;
+
+      const d50Disc = document.getElementById('npD50Disc');
+      if (d50Disc) d50Disc.style.transform = `rotate(${d50Angle.toFixed(2)}deg)`;
+
+      const pceDisc = document.getElementById('npPceDisc');
+      if (pceDisc) pceDisc.style.transform = `rotate(${d50Angle.toFixed(2)}deg)`;
+    }
+
+    // Sync D-50 mini LCD clock text
+    const d50Lcd = document.getElementById('npD50LcdTime');
+    const curTimeEl = document.getElementById('nowPlayingCurTime');
+    if (d50Lcd && curTimeEl && d50Lcd.textContent !== curTimeEl.textContent) {
+      d50Lcd.textContent = curTimeEl.textContent || '0:00';
     }
 
     // 2. Sample audio levels (Rust atomic telemetry first, then WebAudio fallback)
@@ -1168,6 +2226,21 @@
             case 6:
               drawCrtScopeVu(ctx, rect.width, rect.height, dispPosL, dispPosR);
               break;
+            case 7:
+              drawLuxmanL590AxiiVu(ctx, rect.width, rect.height, dispPosL, dispPosR);
+              break;
+            case 8:
+              drawMcIntoshMa12000Vu(ctx, rect.width, rect.height, dispPosL, dispPosR);
+              break;
+            case 9:
+              drawAccuphaseE6000Vu(ctx, rect.width, rect.height, dispPosL, dispPosR);
+              break;
+            case 10:
+              drawLuxmanL509zVu(ctx, rect.width, rect.height, dispPosL, dispPosR);
+              break;
+            case 11:
+              drawTaSymphoniaVu(ctx, rect.width, rect.height, dispPosL, dispPosR);
+              break;
             default:
               drawOpticalLinearVu(ctx, rect.width, rect.height, dispPosL, dispPosR, dispDbMono);
               break;
@@ -1220,7 +2293,7 @@
         const btn = e.target.closest('.np-deck-mode-btn');
         if (!btn) return;
         const val = btn.dataset.deckSelect;
-        if (!['auto', 'vinyl', 'tape', 'cassette'].includes(val)) return;
+        if (!['auto', 'vinyl', 'tape', 'cassette', 'd50', 'pce'].includes(val)) return;
         deckPref = val;
         try { localStorage.setItem(DECK_PREF_KEY, deckPref); } catch (_) {}
         applyDeckModeUI();

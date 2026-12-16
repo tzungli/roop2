@@ -383,6 +383,123 @@ pub fn cancel_progressive_stream(token: &str) {
     }
 }
 
+#[derive(Debug, Clone)]
+struct LiveAnalogParams {
+    mode: roo_dsp::AnalogMode,
+    amount: f64,
+    texture: bool,
+}
+
+impl Default for LiveAnalogParams {
+    fn default() -> Self {
+        Self {
+            mode: roo_dsp::AnalogMode::Off,
+            amount: 0.65,
+            texture: false,
+        }
+    }
+}
+
+static LIVE_ANALOG_GEN: AtomicU64 = AtomicU64::new(1);
+static LIVE_ANALOG_PARAMS: std::sync::OnceLock<RwLock<LiveAnalogParams>> = std::sync::OnceLock::new();
+
+fn live_analog_lock() -> &'static RwLock<LiveAnalogParams> {
+    LIVE_ANALOG_PARAMS.get_or_init(|| RwLock::new(LiveAnalogParams::default()))
+}
+
+/// Hot-update live Analog Character parameters for any active Progressive PCM/DSD session.
+/// Returns `true` if at least one active (non-completed, non-cancelled) Progressive session
+/// is currently streaming and will pick up the new parameters seamlessly with zero pause.
+pub fn update_live_analog(mode: &str, amount: f64, texture: bool) -> bool {
+    let parsed_mode = roo_dsp::AnalogMode::from_str_lossy(mode);
+    let clamped_amount = if amount.is_finite() {
+        amount.clamp(0.1, 1.0)
+    } else {
+        0.65
+    };
+    if let Ok(mut guard) = live_analog_lock().write() {
+        guard.mode = parsed_mode;
+        guard.amount = clamped_amount;
+        guard.texture = texture;
+    }
+    LIVE_ANALOG_GEN.fetch_add(1, Ordering::Release);
+
+    let map = PROGRESSIVE_SESSIONS.read().unwrap();
+    map.values().any(|s| {
+        !s.is_cancelled.load(Ordering::Relaxed) && !s.is_completed.load(Ordering::Relaxed)
+    })
+}
+
+fn sync_live_analog_from_extra(extra: &DspExtraConfig) {
+    let parsed_mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
+    let clamped_amount = if extra.analog_amount.is_finite() {
+        extra.analog_amount.clamp(0.1, 1.0)
+    } else {
+        0.65
+    };
+    if let Ok(mut guard) = live_analog_lock().write() {
+        guard.mode = parsed_mode;
+        guard.amount = clamped_amount;
+        guard.texture = extra.analog_texture;
+    }
+    LIVE_ANALOG_GEN.fetch_add(1, Ordering::Release);
+}
+
+struct LiveAnalogCursor {
+    src_rate: f64,
+    processed_until: usize,
+    applied_gen: u64,
+    processor: roo_dsp::AnalogCharacter,
+}
+
+impl LiveAnalogCursor {
+    fn new(src_rate: u32) -> Self {
+        let gen = LIVE_ANALOG_GEN.load(Ordering::Acquire);
+        let p = live_analog_lock()
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let processor = roo_dsp::AnalogCharacter::new(src_rate as f64, p.mode, p.amount, p.texture);
+        Self {
+            src_rate: src_rate as f64,
+            processed_until: 0,
+            applied_gen: gen,
+            processor,
+        }
+    }
+
+    fn refresh_if_changed(&mut self) {
+        let cur_gen = LIVE_ANALOG_GEN.load(Ordering::Acquire);
+        if cur_gen == self.applied_gen {
+            return;
+        }
+        let p = live_analog_lock()
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        self.processor = roo_dsp::AnalogCharacter::new(self.src_rate, p.mode, p.amount, p.texture);
+        self.applied_gen = cur_gen;
+    }
+
+    /// Incrementally process `left[processed_until..need_end]` / `right[processed_until..need_end]`
+    /// with the latest live Analog Character settings (zero overlap, zero clicks, zero pause).
+    fn advance_to(&mut self, left: &mut [f64], right: &mut [f64], need_end: usize) {
+        self.refresh_if_changed();
+        let total = left.len().min(right.len());
+        let end = need_end.min(total);
+        if end <= self.processed_until {
+            return;
+        }
+        if self.processor.is_active() {
+            self.processor.process_in_place(
+                &mut left[self.processed_until..end],
+                &mut right[self.processed_until..end],
+            );
+        }
+        self.processed_until = end;
+    }
+}
+
 pub fn register_direct_file_stream(
     token: &str,
     file_path: &std::path::Path,
@@ -423,23 +540,33 @@ fn publish_progressive_chunk(session: &ProgressiveSession, offset: u64, bytes: &
 fn pace_background_writer(
     session: &ProgressiveSession,
     written_bytes: u64,
-    ahead_secs: f64,
+    written_secs: f64,
+    bg_start: std::time::Instant,
     limit_secs: f64,
+    min_reader_lead_bytes: u64,
     ahead_bytes_cap: u64,
-    sleep_ticks: usize,
 ) -> bool {
-    let ahead_bytes_exceeded = session.reader_active.load(Ordering::Relaxed)
-        && written_bytes.saturating_sub(session.reader_pos.load(Ordering::Relaxed))
-            > ahead_bytes_cap;
-    if ahead_secs > limit_secs || (ahead_secs > 10.0 && ahead_bytes_exceeded) {
-        for _ in 0..sleep_ticks {
-            if session.is_cancelled.load(Ordering::Relaxed) {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+    loop {
+        if session.is_cancelled.load(Ordering::Relaxed) {
+            return true;
         }
+        let reader_active = session.reader_active.load(Ordering::Relaxed);
+        let unread_bytes = if reader_active {
+            written_bytes.saturating_sub(session.reader_pos.load(Ordering::Relaxed))
+        } else {
+            0
+        };
+        // Never starve an active reader (e.g. DLNA/WebView2 burst prefetch or fast seek)
+        if reader_active && unread_bytes < min_reader_lead_bytes {
+            return false;
+        }
+        let ahead_secs = written_secs - bg_start.elapsed().as_secs_f64();
+        let ahead_bytes_exceeded = reader_active && ahead_secs > 10.0 && unread_bytes > ahead_bytes_cap;
+        if ahead_secs <= limit_secs && !ahead_bytes_exceeded {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    false
 }
 
 /// Stage-1 Polyphase FIR upsampler for Two-Stage DSD architecture (src_rate -> 352.8 kHz).
@@ -927,12 +1054,15 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         right[..lead_in_frames].fill(0.0);
     }
 
-    // 3-4. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
-    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right);
+    // 3-4. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter.
+    // Analog Character is applied incrementally per batch via LiveAnalogCursor so switching
+    // Vinyl/Tape/Cassette/Amount/Texture mid-song happens seamlessly with ZERO stream pause!
+    let extra_init = parse_dsp_extra(opts);
+    sync_live_analog_from_extra(&extra_init);
+    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false);
     apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
 
-    let left = Arc::new(left);
-    let right = Arc::new(right);
+    let mut live_analog = LiveAnalogCursor::new(src_rate);
 
     if is_dsd {
         let use_dsd_48k = opts.dsd_48k.unwrap_or(false) && !use_dop && (src_rate % 48_000 == 0);
@@ -974,7 +1104,6 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 .read(true)
                 .write(true)
                 .open(&temp_file_path)?;
-            file.set_len(total_file_bytes)?;
             file.seek(SeekFrom::Start(0))?;
             file.write_all(&header)?;
             file.flush()?;
@@ -1001,14 +1130,18 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, dither_type, None);
         modulator.set_dsd_rate(dsd_rate);
 
-        // Shorten initial synchronous pre-render to 1.5s (min 16 blocks) so first-sound latency
-        // drops ~3.3x while background worker immediately renders ahead up to 25s.
-        let target_initial_blocks = ((1.5 * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
+        // Shorten initial synchronous pre-render: 0.6s on mid-track DSP switches/seeks (start_sec > 0),
+        // 1.5s on cold track start, while background worker immediately renders ahead up to 25s.
+        let initial_dsd_secs = if opts.start_sec > 0.0 { 0.6 } else { 1.5 };
+        let target_initial_blocks = ((initial_dsd_secs * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
         let initial_blocks = num_blocks.min(target_initial_blocks.max(16));
         let mut initial_data = vec![0u8; initial_blocks * 8192];
         let mut initial_dop_frames = 0usize;
         let mut initial_payload_ram = Vec::new();
+        let src_margin = 4096usize;
         let initial_bytes_written: u64 = if initial_blocks > 0 {
+            let init_src_end = (((initial_blocks * samples_per_block) as f64) * inv_ratio).ceil() as usize + src_margin;
+            live_analog.advance_to(&mut left, &mut right, init_src_end);
             run_dsd_upsample_stage2_batch(
                 &mut modulator,
                 &left,
@@ -1072,10 +1205,11 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         if initial_blocks < num_blocks {
             let bg_session = session.clone();
             let bg_file_path = temp_file_path.clone();
-            let bg_left = left.clone();
-            let bg_right = right.clone();
+            let mut bg_left = left;
+            let mut bg_right = right;
             let bg_stage1_gf = stage1_gf.clone();
             let mut bg_modulator = modulator;
+            let mut bg_live_analog = live_analog;
 
             std::thread::spawn(move || {
                 roo_dsp::set_macos_dsp_thread_qos();
@@ -1105,6 +1239,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     }
                     let blocks_to_run = (num_blocks - curr_block).min(batch_blocks);
                     let slice = &mut batch_buf[..blocks_to_run * 8192];
+                    let need_src_end = ((((curr_block + blocks_to_run) * samples_per_block) as f64) * inv_ratio).ceil() as usize + src_margin;
+                    bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end);
                     run_dsd_upsample_stage2_batch(
                         &mut bg_modulator,
                         &bg_left,
@@ -1147,15 +1283,15 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     };
 
                     // Keep steady-state CPU low and memory window synced with active reader
+                    // so live Analog Character hot-swaps remain active throughout the entire track.
                     let written_secs = (curr_block * samples_per_block) as f64 / dsd_rate as f64;
-                    let ahead_secs = written_secs - bg_start.elapsed().as_secs_f64();
                     let dsd_bytes_per_sec = (dsd_rate as u64) / 4;
+                    let min_reader_lead = dsd_bytes_per_sec.saturating_mul(2);
                     let ahead_bytes_cap = dsd_bytes_per_sec
-                        .saturating_mul(16)
+                        .saturating_mul(12)
                         .max(PROGRESSIVE_WRITER_AHEAD_CAP_BYTES);
-                    let sleep_ticks = if dsd_multiplier >= 512 { 8 } else { 11 };
                     if curr_block < num_blocks
-                        && pace_background_writer(&bg_session, written_total, ahead_secs, 20.0, ahead_bytes_cap, sleep_ticks)
+                        && pace_background_writer(&bg_session, written_total, written_secs, bg_start, 3.5, min_reader_lead, ahead_bytes_cap)
                     {
                         return;
                     }
@@ -1206,7 +1342,6 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 .read(true)
                 .write(true)
                 .open(&temp_file_path)?;
-            file.set_len(total_file_bytes)?;
             file.seek(SeekFrom::Start(0))?;
             file.write_all(&header)?;
             file.flush()?;
@@ -1247,11 +1382,19 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 // and target_rate can now represent the cutoff cleanly.
                 target_rate > src_rate && fc >= 0.48 * (src_rate as f64) && fc < 0.48 * (target_rate as f64)
             });
-        // Shorten initial synchronous PCM pre-render from 3s to 1s (~3x faster track start)
-        // while the background thread immediately fills ahead up to 25s.
-        let initial_frames = out_frames.min(target_rate as usize);
+        // Shorten initial synchronous PCM pre-render: 0.5s on mid-track DSP switches/seeks (start_sec > 0),
+        // 1.0s on cold track start, while background thread immediately fills ahead up to 25s.
+        let initial_pcm_frames = if opts.start_sec > 0.0 {
+            (target_rate as usize / 2).max(16384)
+        } else {
+            target_rate as usize
+        };
+        let initial_frames = out_frames.min(initial_pcm_frames);
+        let src_margin = 4096usize;
         let mut initial_bytes = vec![0u8; initial_frames * frame_bytes];
         if initial_frames > 0 {
+            let init_src_end = ((initial_frames as f64) / ratio).ceil() as usize + src_margin;
+            live_analog.advance_to(&mut left, &mut right, init_src_end);
             render_pcm_range_helper(
                 &left,
                 &right,
@@ -1300,9 +1443,10 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         if initial_frames < out_frames {
             let bg_session = session.clone();
             let bg_file_path = temp_file_path.clone();
-            let bg_left = left.clone();
-            let bg_right = right.clone();
+            let mut bg_left = left;
+            let mut bg_right = right;
             let bg_gf = gf.clone();
+            let mut bg_live_analog = live_analog;
 
             std::thread::spawn(move || {
                 roo_dsp::set_macos_dsp_thread_qos();
@@ -1327,6 +1471,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     }
                     let frames_to_run = (out_frames - curr_frame).min(batch_frames);
                     let slice = &mut batch_buf[..frames_to_run * frame_bytes];
+                    let need_src_end = (((curr_frame + frames_to_run) as f64) / ratio).ceil() as usize + src_margin;
+                    bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end);
                     render_pcm_range_helper(
                         &bg_left,
                         &bg_right,
@@ -1352,15 +1498,16 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     let written_total = 44 + (curr_frame as u64 * frame_bytes_u64);
                     publish_progressive_chunk(&bg_session, chunk_offset, slice);
 
-                    // Gentle CPU pacing once we have >25s buffered ahead or RAM window approaches cap
+                    // True pacing (~3s ahead of real-time) so even lightweight 44.1 kHz PCM
+                    // stays live throughout the track for zero-pause Analog Character hot-swaps.
                     let written_secs = curr_frame as f64 / target_rate as f64;
-                    let ahead_secs = written_secs - bg_start.elapsed().as_secs_f64();
                     let pcm_bytes_per_sec = (target_rate as u64) * frame_bytes_u64;
+                    let min_reader_lead = pcm_bytes_per_sec.saturating_mul(2);
                     let ahead_bytes_cap = pcm_bytes_per_sec
-                        .saturating_mul(16)
+                        .saturating_mul(12)
                         .max(PROGRESSIVE_WRITER_AHEAD_CAP_BYTES);
                     if curr_frame < out_frames
-                        && pace_background_writer(&bg_session, written_total, ahead_secs, 25.0, ahead_bytes_cap, 8)
+                        && pace_background_writer(&bg_session, written_total, written_secs, bg_start, 3.0, min_reader_lead, ahead_bytes_cap)
                     {
                         return;
                     }
@@ -1615,6 +1762,7 @@ fn apply_pre_upsample_dsp(
     src_rate: u32,
     left: &mut Vec<f64>,
     right: &mut Vec<f64>,
+    apply_analog: bool,
 ) {
     let extra = parse_dsp_extra(opts);
 
@@ -1626,15 +1774,17 @@ fn apply_pre_upsample_dsp(
     }
 
     // 0b. Analog Character Simulator (Vinyl / Open-Reel Tape / Cassette + optional physical texture)
-    let analog_mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
-    if analog_mode.is_active() && extra.analog_amount > 1e-4 {
-        let mut analog = roo_dsp::AnalogCharacter::new(
-            src_rate as f64,
-            analog_mode,
-            extra.analog_amount,
-            extra.analog_texture,
-        );
-        analog.process_in_place(left, right);
+    if apply_analog {
+        let analog_mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
+        if analog_mode.is_active() && extra.analog_amount > 1e-4 {
+            let mut analog = roo_dsp::AnalogCharacter::new(
+                src_rate as f64,
+                analog_mode,
+                extra.analog_amount,
+                extra.analog_texture,
+            );
+            analog.process_in_place(left, right);
+        }
     }
 
     // 1. Parametric EQ (Cramp-Free matched IIR or 4097-tap zero-phase Linear-Phase FIR)
@@ -1875,7 +2025,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
     // 2. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
-    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right);
+    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, true);
     apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
 
     // 3. Check if DSD modulation requested
@@ -2609,7 +2759,7 @@ mod tests {
         );
         session.reader_active.store(true, Ordering::Relaxed);
         let t0 = std::time::Instant::now();
-        let cancelled = pace_background_writer(&session, 60_000_000, 5.0, 20.0, 18 * 1024 * 1024, 5);
+        let cancelled = pace_background_writer(&session, 60_000_000, 5.0, t0, 20.0, 2 * 1024 * 1024, 18 * 1024 * 1024);
         assert!(!cancelled);
         assert!(t0.elapsed() < std::time::Duration::from_millis(40), "must not sleep when ahead_secs <= 10s");
     }

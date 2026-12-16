@@ -532,6 +532,7 @@ const state = {
     artists: []
   },
   albumCoverSize: localStorage.getItem('rooplayer_album_cover_size') || 'small',
+  favAlbumCoverSize: localStorage.getItem('rooplayer_fav_album_cover_size') || localStorage.getItem('rooplayer_album_cover_size') || 'small',
   detailCoverSize: localStorage.getItem('rooplayer_detail_cover_size') || 'small',
   artistCardSize: localStorage.getItem('rooplayer_artist_card_size') || 'small',
   genreCardSize: localStorage.getItem('rooplayer_genre_card_size') || 'small',
@@ -19692,6 +19693,36 @@ function peqStageSummary() {
 }
 
 // Seamless live re-apply: restart the active stream from the current position with the new DSP / ReplayGain settings
+function scheduleLiveAnalogUpdate() {
+  if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
+  else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+  updatePeqHint();
+  updateSignalPathUI();
+
+  if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
+  if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
+
+  const extra = buildDspExtraPayload();
+  const mode = extra.analogMode || 'off';
+  const amount = Number.isFinite(Number(extra.analogAmount)) ? Number(extra.analogAmount) : 0.65;
+  const texture = !!extra.analogTexture;
+
+  if (window.electronAPI && typeof window.electronAPI.updateLiveAnalog === 'function') {
+    window.electronAPI.updateLiveAnalog(mode, amount, texture)
+      .then((handledLive) => {
+        // Zero-pause hot-swap succeeded inside active Progressive PCM/DSD session!
+        if (handledLive) return;
+        // Fallback only when no Progressive session is active (e.g., direct local Bit-Perfect <audio>)
+        if (state.isPlaying) peqScheduleReapply();
+      })
+      .catch(() => {
+        if (state.isPlaying) peqScheduleReapply();
+      });
+    return;
+  }
+  peqScheduleReapply();
+}
+
 function peqScheduleReapply() {
   if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
   else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
@@ -19700,9 +19731,11 @@ function peqScheduleReapply() {
   if (peqReapplyTimer) clearTimeout(peqReapplyTimer);
   peqReapplyTimer = setTimeout(() => {
     peqReapplyTimer = null;
+    if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
+    if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
     if (!state.isPlaying) return;
     restartCurrentStreamWithDsp();
-  }, 350);
+  }, 220);
 }
 
 // Preview biquad coefficients - identical formulas to dsp-kernel.js biquadCoeffs
@@ -20462,13 +20495,19 @@ function initMuseControls() {
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
       updateSignalPathUI();
-      peqScheduleReapply();
+      const radioSelected = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase());
+      if (radioSelected) peqScheduleReapply();
+      else scheduleLiveAnalogUpdate();
     });
   }
 
   const toggleMuseSrc = document.getElementById('toggleMuseSrc');
   if (toggleMuseSrc) {
     toggleMuseSrc.addEventListener('change', () => {
+      if (typeof isAirplayOutputZone === 'function' && isAirplayOutputZone()) {
+        toggleMuseSrc.checked = false;
+        return;
+      }
       state.dsp.enabled = toggleMuseSrc.checked;
       const toggleSoxDsp = document.getElementById('toggleSoxDsp');
       if (toggleSoxDsp) toggleSoxDsp.checked = state.dsp.enabled;
@@ -21411,9 +21450,10 @@ function renderConvInfo(info) {
 
 // Restart the active stream with the current DSP stage configuration (conv card controls).
 // Falls back to bit-perfect passthrough when nothing is active anymore.
-function restartCurrentStreamWithDsp() {
+async function restartCurrentStreamWithDsp() {
   const track = state.queue[state.currentTrackIndex];
-  if (!track || track.isDemo || !track.filePath || !state.isPlaying) return;
+  if (!track || track.isDemo || !state.isPlaying) return;
+  if (!track.filePath && !track.isTidal) return;
   const curSec = getCurrentPlaybackTime();
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(track), Math.floor(curSec), buildDspOptions(track));
@@ -21423,11 +21463,43 @@ function restartCurrentStreamWithDsp() {
   const isDsd = ext === 'DSF' || ext === 'DFF' || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
   if (isDsd) { playDsdTrack(track, Math.floor(curSec)); return; }
   const useEx = typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk();
-  if (localDspActive(track) || useEx) { playSoxTrack(track, Math.floor(curSec)); return; }
+  if (localDspActive(track) || useEx) {
+    if (track.isTidal && (!track.filePath || !String(track.filePath).endsWith('.flac'))) {
+      if (window.electronAPI && window.electronAPI.tidalCacheTrack) {
+        try {
+          let cached = await window.electronAPI.tidalCacheTrack(track.tidalId, track.streamUrl || undefined);
+          if (!cached && window.tidalService) {
+            const freshInfo = await window.tidalService.getTrackStreamUrl(track.tidalId, 'HI_RES_LOSSLESS');
+            if (freshInfo && freshInfo.url) {
+              if (typeof applyTidalStreamInfoToTrack === 'function') applyTidalStreamInfoToTrack(track, freshInfo);
+              const optInfo = freshInfo.manifest ? {
+                manifest: freshInfo.manifest,
+                manifestMimeType: freshInfo.manifestMimeType,
+                bitDepth: freshInfo.bitDepth,
+                sampleRate: freshInfo.sampleRate,
+                audioQuality: freshInfo.audioQuality,
+              } : undefined;
+              cached = await window.electronAPI.tidalCacheTrack(track.tidalId, freshInfo.url, optInfo);
+            }
+          }
+          if (cached) track.filePath = cached;
+        } catch (err) {
+          console.warn('[TIDAL] Mid-track DSP cache failed:', err);
+        }
+      }
+      if (!track.filePath) return;
+    }
+    const resumedSec = Math.floor(getCurrentPlaybackTime() || curSec);
+    playSoxTrack(track, resumedSec);
+    return;
+  }
   if (typeof exclusiveStopStream === 'function') exclusiveStopStream();
   isCurrentSox = false;
   currentSoxOffset = 0;
-  const mediaUrl = window.electronAPI ? window.electronAPI.getMediaUrl(track.filePath) : track.filePath;
+  const mediaUrl = track.filePath
+    ? (window.electronAPI ? window.electronAPI.getMediaUrl(track.filePath) : track.filePath)
+    : track.streamUrl;
+  if (!mediaUrl) return;
   nativeAudio.src = mediaUrl;
   nativeAudio.currentTime = Math.floor(curSec);
   nativeAudio.play().catch(e => console.error(e));
@@ -22490,11 +22562,24 @@ function setDspPillDisabled(el, disabled, reason = '') {
   }
 }
 
+function isAirplayOutputZone() {
+  return !!(
+    (state.activeAudioZone && String(state.activeAudioZone).startsWith('airplay:'))
+    || (state.activeDlnaDevice && state.activeDlnaDevice.protocol === 'airplay')
+  );
+}
+
 function syncDspInteractionConstraints() {
   if (!state.dsp) return false;
   let changed = false;
   const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en';
   const msg = (zh, en) => (isEn ? en : zh);
+
+  // Reset all SRC pills first so leaving AirPlay (or any prior locked state) never leaves pills stuck disabled
+  const musePanelSrcInit = document.getElementById('musePanelSrc');
+  if (musePanelSrcInit) {
+    musePanelSrcInit.querySelectorAll('.dsp-pill').forEach(p => setDspPillDisabled(p, false));
+  }
 
   const rateMode = String(state.dsp.rateMode || '4x').toLowerCase();
   const isDsd = isDsdRateMode(rateMode);
@@ -22641,6 +22726,43 @@ function syncDspInteractionConstraints() {
     );
   });
   if (typeof syncAnalogCharacterUI === 'function') syncAnalogCharacterUI();
+
+  // 5. AirPlay output zone: fixed 44.1 kHz / 16-bit ALAC — disable Sample Rate Conversion UI
+  const isAirplay = isAirplayOutputZone();
+  const airplaySrcReason = msg(
+    'AirPlay 輸出固定為 44.1 kHz / 16-bit ALAC，不支援取樣率轉換',
+    'AirPlay outputs fixed 44.1 kHz / 16-bit ALAC; sample rate conversion is disabled'
+  );
+  const toggleMuseSrcEl = document.getElementById('toggleMuseSrc');
+  const toggleSoxDspEl = document.getElementById('toggleSoxDsp');
+  const museSrcStatusEl = document.getElementById('museSrcStatus');
+  const museCardSrcEl = document.getElementById('museCardSrc');
+  const musePanelSrcEl = document.getElementById('musePanelSrc');
+
+  if (toggleMuseSrcEl) {
+    toggleMuseSrcEl.disabled = isAirplay;
+    toggleMuseSrcEl.checked = isAirplay ? false : !!(state.dsp && state.dsp.enabled);
+  }
+  if (toggleSoxDspEl) {
+    toggleSoxDspEl.disabled = isAirplay;
+    toggleSoxDspEl.checked = isAirplay ? false : !!(state.dsp && state.dsp.enabled);
+  }
+  if (museSrcStatusEl) {
+    museSrcStatusEl.textContent = (!isAirplay && state.dsp && state.dsp.enabled) ? '啟用' : '停用';
+  }
+  if (museCardSrcEl) {
+    museCardSrcEl.classList.toggle('is-dsp-locked', isAirplay);
+    if (isAirplay) museCardSrcEl.setAttribute('title', airplaySrcReason);
+    else museCardSrcEl.removeAttribute('title');
+  }
+  if (musePanelSrcEl) {
+    musePanelSrcEl.classList.toggle('is-dsp-locked', isAirplay);
+    if (isAirplay) {
+      musePanelSrcEl.querySelectorAll('.dsp-pill').forEach(p => {
+        setDspPillDisabled(p, true, airplaySrcReason);
+      });
+    }
+  }
 
   if (changed) {
     try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (_) {}
@@ -22893,7 +23015,7 @@ function initDspControls() {
       syncDspInteractionConstraints();
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
-      peqScheduleReapply();
+      scheduleLiveAnalogUpdate();
     });
   }
   const dspAnalogAmountSlider = document.getElementById('dspAnalogAmountSlider');
@@ -22910,7 +23032,7 @@ function initDspControls() {
       const pct = Math.max(10, Math.min(100, parseInt(dspAnalogAmountSlider.value, 10) || 65));
       state.dsp.analogAmount = pct / 100;
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      peqScheduleReapply();
+      scheduleLiveAnalogUpdate();
     });
   }
   const toggleDspAnalogTexture = document.getElementById('toggleDspAnalogTexture');
@@ -22919,7 +23041,7 @@ function initDspControls() {
       state.dsp.analogTexture = !state.dsp.analogTexture;
       toggleDspAnalogTexture.classList.toggle('active', !!state.dsp.analogTexture);
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      peqScheduleReapply();
+      scheduleLiveAnalogUpdate();
     });
   }
 
@@ -27841,14 +27963,13 @@ function applyAlbumCoverSize(size) {
     localStorage.setItem('rooplayer_album_cover_size', size);
   } catch (e) {}
 
-  document.querySelectorAll('#albumCoverSizePills .size-pill, #favAlbumCoverSizePills .size-pill').forEach(btn => {
+  document.querySelectorAll('#albumCoverSizePills .size-pill').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-cover-size') === size);
   });
 
   const gridIds = [
     'allAlbumsGrid',
     'searchLocalAlbumsGrid',
-    'favAlbumsGrid',
     'dailyRecommendGrid',
     'recentAlbumsGrid',
     'overviewGrid',
@@ -27874,6 +27995,19 @@ function applyAlbumCoverSize(size) {
       renderAlbumsVirtualWindow(true);
     }
   }
+}
+
+function applyFavAlbumCoverSize(size) {
+  state.favAlbumCoverSize = size;
+  try {
+    localStorage.setItem('rooplayer_fav_album_cover_size', size);
+  } catch (e) {}
+
+  document.querySelectorAll('#favAlbumCoverSizePills .size-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-cover-size') === size);
+  });
+
+  applyAlbumCoverSizeClass(document.getElementById('favAlbumsGrid'), size);
 }
 
 function applyDetailCoverSize(size) {
@@ -27970,13 +28104,23 @@ function applyTidalCoverSize(size) {
 }
 
 function setupCoverSizeControls() {
-  // 1. Album Library & Favorite Albums Grid Size Controls
-  const gridPills = document.querySelectorAll('#albumCoverSizePills .size-pill, #favAlbumCoverSizePills .size-pill');
+  // 1. Album Library Grid Size Controls
+  const gridPills = document.querySelectorAll('#albumCoverSizePills .size-pill');
   gridPills.forEach(pill => {
     pill.addEventListener('click', (e) => {
       e.stopPropagation();
       const size = pill.getAttribute('data-cover-size');
       applyAlbumCoverSize(size);
+    });
+  });
+
+  // 1b. Favorite Albums Grid Size Controls (independent setting)
+  const favGridPills = document.querySelectorAll('#favAlbumCoverSizePills .size-pill');
+  favGridPills.forEach(pill => {
+    pill.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const size = pill.getAttribute('data-cover-size');
+      applyFavAlbumCoverSize(size);
     });
   });
 
@@ -28022,6 +28166,7 @@ function setupCoverSizeControls() {
 
   // Apply initial saved sizes
   applyAlbumCoverSize(state.albumCoverSize || 'small');
+  applyFavAlbumCoverSize(state.favAlbumCoverSize || state.albumCoverSize || 'small');
   applyDetailCoverSize(state.detailCoverSize || 'small');
   applyArtistSize(state.artistCardSize || 'small');
   applyGenreSize(state.genreCardSize || 'small');

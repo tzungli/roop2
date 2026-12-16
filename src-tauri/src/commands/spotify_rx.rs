@@ -16,6 +16,121 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`:
+/// guarantees the OS kernel terminates every spawned `soloist.exe` (daemon + trace + descendants)
+/// the instant `rooplayer.exe` exits for ANY reason (normal close, tray exit, crash, or Task Manager).
+#[cfg(target_os = "windows")]
+mod soloist_job {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::OnceLock;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    struct JobHandle(usize);
+
+    static SOLOIST_JOB: OnceLock<Option<JobHandle>> = OnceLock::new();
+
+    fn get_job_handle() -> Option<*mut c_void> {
+        SOLOIST_JOB
+            .get_or_init(|| unsafe {
+                let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
+                info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    &info as *const _ as *const c_void,
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(JobHandle(job as usize))
+            })
+            .as_ref()
+            .map(|h| h.0 as *mut c_void)
+    }
+
+    pub fn assign_child(child: &Child) {
+        if let Some(job) = get_job_handle() {
+            unsafe {
+                let _ = AssignProcessToJobObject(job, child.as_raw_handle() as *mut c_void);
+            }
+        }
+    }
+
+    /// Force-terminate a PID and any descendant processes as belt-and-suspenders cleanup.
+    pub fn kill_process_tree(pid: u32) {
+        if pid == 0 {
+            return;
+        }
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(super::CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
 const KV_NAMESPACE: &str = "app";
 const KV_KEY: &str = "spotify_connect_config";
 
@@ -110,8 +225,11 @@ impl SpotifyConnectController {
                 let _ = tc.wait();
             }
             let expected_cap_id = r.capture_device_id.clone();
+            let pid = r.pid;
             let _ = r.child.kill();
             let _ = r.child.wait();
+            #[cfg(target_os = "windows")]
+            soloist_job::kill_process_tree(pid);
             if let Some(mut guard) = r.mute_guard.take() {
                 guard.restore();
             }
@@ -137,11 +255,17 @@ impl SpotifyConnectController {
         if let Some(mut r) = running {
             r.trace_stop.store(true, Ordering::SeqCst);
             if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
+                let tc_pid = tc.id();
                 let _ = tc.kill();
                 let _ = tc.wait();
+                #[cfg(target_os = "windows")]
+                soloist_job::kill_process_tree(tc_pid);
             }
+            let pid = r.pid;
             let _ = r.child.kill();
             let _ = r.child.wait();
+            #[cfg(target_os = "windows")]
+            soloist_job::kill_process_tree(pid);
             if let Some(mut guard) = r.mute_guard.take() {
                 guard.restore();
             }
@@ -315,6 +439,7 @@ impl SpotifyConnectController {
             let mut child = cmd
                 .spawn()
                 .map_err(|e| format!("啟動 soloist.exe 失敗：{}", e))?;
+            soloist_job::assign_child(&child);
             let pid = child.id();
 
             let recent_stderr: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -607,6 +732,12 @@ impl SpotifyConnectController {
                 stderr
             })
         }
+    }
+}
+
+impl Drop for SpotifyConnectController {
+    fn drop(&mut self) {
+        self.stop_process_only();
     }
 }
 
@@ -1185,6 +1316,7 @@ fn run_soloist_trace_watcher(
             }
             continue;
         };
+        soloist_job::assign_child(&child);
 
         let stdout = child.stdout.take();
         if let Ok(mut slot) = child_slot.lock() {

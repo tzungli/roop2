@@ -2276,7 +2276,7 @@
                   </div>
                   <div class="roo-settings-core-info">
                     <div class="roo-settings-core-name">此 電腦</div>
-                    <div class="roo-settings-core-sub">rooPlayer v0.3.4</div>
+                    <div class="roo-settings-core-sub">rooPlayer v0.3.5</div>
                   </div>
                 </div>
               </div>
@@ -2592,7 +2592,7 @@
                   <div class="app-info-titles">
                     <div class="app-title-row">
                       <h2>rooPlayer</h2>
-                      <span class="version-tag">v0.3.4</span>
+                      <span class="version-tag">v0.3.5</span>
                     </div>
                     <div class="app-meta-badges">
                       <span class="meta-badge">Rust Native Kernel</span>
@@ -4632,6 +4632,135 @@
                       <span class="np-cassette-dolby">DOLBY B · HX PRO</span>
                     </div>
                   </div>
+
+                  <!-- 4. SONY D-50 Portable Compact Disc Player (1984) -->
+                  <div class="np-deck-face np-d50-deck" aria-label="SONY D-50 CD 播放器">
+                    <div class="np-d50-top-deck">
+                      <span class="np-d50-sony-logo">SONY</span>
+
+                      <!-- Main circular CD lid with chrome ring -->
+                      <div class="np-d50-lid-ring">
+                        <!-- Top/Right opaque lid surface with iconic D-50 markings -->
+                        <div class="np-d50-lid-surface">
+                          <div class="np-d50-cd-label">
+                            <span class="np-d50-cd-blue">CD</span>
+                            <span class="np-d50-cd-sub">COMPACT PLAYER</span>
+                          </div>
+                          <div class="np-d50-disc-logo">
+                            <span class="np-d50-disc-top">COMPACT</span>
+                            <span class="np-d50-disc-main">disc</span>
+                            <span class="np-d50-disc-sub">DIGITAL AUDIO</span>
+                          </div>
+                        </div>
+
+                        <!-- Bottom-left 90-degree translucent quarter-circle window revealing spinning CD album art -->
+                        <div class="np-d50-quarter-window" aria-hidden="true">
+                          <div class="np-d50-disc-spinner" id="npD50Disc">
+                            <img id="npDeckD50Art" class="np-d50-disc-art" src="" alt="Album Cover" />
+                            <div class="np-d50-disc-iridescence"></div>
+                            <div class="np-d50-disc-hub"></div>
+                          </div>
+                          <div class="np-d50-window-tint"></div>
+                        </div>
+                      </div>
+
+                      <!-- Bottom-right triangular OPEN button -->
+                      <div class="np-d50-open-btn" aria-hidden="true">
+                        <span>OPEN</span>
+                      </div>
+                    </div>
+
+                    <!-- Iconic D-50 Front Control Fascia -->
+                    <div class="np-d50-fascia">
+                      <div class="np-d50-lcd-section">
+                        <div class="np-d50-lcd-labels">
+                          <span>TRACK</span>
+                          <span>TIME</span>
+                        </div>
+                        <div class="np-d50-lcd-screen">
+                          <span class="np-d50-lcd-time" id="npD50LcdTime">0:00</span>
+                        </div>
+                        <div class="np-d50-micro-btns" aria-hidden="true">
+                          <span><i></i>REMAIN</span>
+                          <span><i></i>MODE</span>
+                        </div>
+                      </div>
+                      <div class="np-d50-silver-controls" aria-hidden="true">
+                        <div class="np-d50-silver-play">▶ &nbsp;‖</div>
+                        <div class="np-d50-silver-right">
+                          <div class="np-d50-silver-skips">
+                            <span>⏮</span>
+                            <span>⏭</span>
+                          </div>
+                          <div class="np-d50-silver-stop">■</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 5. NEC PC Engine + CD-ROM² + Interface Unit (1988) -->
+                  <div class="np-deck-face np-pce-deck" aria-label="NEC PC Engine CD-ROM²">
+                    <!-- Top Slate-Grey Interface Unit -->
+                    <div class="np-pce-interface">
+                      <span class="np-pce-if-title">INTERFACE UNIT</span>
+                      <span class="np-pce-if-latch">PULL/EJECT</span>
+                      <div class="np-pce-if-right">
+                        <span class="np-pce-power-led"><i></i>POWER</span>
+                        <span class="np-pce-he-blue">HE<small>system</small></span>
+                      </div>
+                    </div>
+
+                    <!-- Lower Twin-Bay Deck (Left: CD-ROM², Right: PC Engine) -->
+                    <div class="np-pce-bays">
+                      <!-- Left: CD-ROM² Player -->
+                      <div class="np-pce-cd-unit">
+                        <span class="np-pce-nec">NEC</span>
+                        <span class="np-pce-he-gray">HE</span>
+                        <div class="np-pce-cd-lid">
+                          <div class="np-pce-cd-dome">
+                            <span class="np-pce-cdrom-logo">CD·ROM<sup>2</sup></span>
+                          </div>
+                          <!-- Bottom crescent translucent window showing spinning CD album art -->
+                          <div class="np-pce-crescent-window" aria-hidden="true">
+                            <div class="np-pce-disc-spinner" id="npPceDisc">
+                              <img id="npDeckPceArt" class="np-pce-disc-art" src="" alt="Album Cover" />
+                              <div class="np-pce-disc-iridescence"></div>
+                              <div class="np-pce-disc-hub"></div>
+                            </div>
+                            <div class="np-pce-window-overlay">
+                              <span class="np-pce-win-digital">DIGITAL</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="np-pce-cd-controls" aria-hidden="true">
+                          <span class="np-pce-ir-dot"></span>
+                          <span class="np-pce-ctrl-right">
+                            <span class="np-pce-skip-bar">⏮ ⏭</span>
+                            <span class="np-pce-play-btn">▶‖</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <!-- Right: PC Engine Core + Super System Card Ver.3.0 -->
+                      <div class="np-pce-core-unit">
+                        <span class="np-pce-nec">NEC</span>
+                        <div class="np-pce-core-arch">
+                          <div class="np-pce-logo-badge">
+                            <span>PC</span>
+                            <small>Engine</small>
+                          </div>
+                        </div>
+                        <div class="np-pce-hucard-slot">
+                          <div class="np-pce-hucard">
+                            <span class="np-pce-card-sub">CD-ROM²</span>
+                            <span class="np-pce-card-title">SUPER SYSTEM CARD</span>
+                            <div class="np-pce-card-art" aria-hidden="true"></div>
+                            <span class="np-pce-card-ver">Ver.3.0</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- Deck Appearance Switcher -->
@@ -4640,6 +4769,8 @@
                   <button type="button" class="np-deck-mode-btn" data-deck-select="vinyl" title="黑膠唱盤">黑膠</button>
                   <button type="button" class="np-deck-mode-btn" data-deck-select="tape" title="開盤式盤帶機">盤帶</button>
                   <button type="button" class="np-deck-mode-btn" data-deck-select="cassette" title="卡式錄音座">卡帶</button>
+                  <button type="button" class="np-deck-mode-btn" data-deck-select="d50" title="SONY D-50 經典 CD 播放器">D-50</button>
+                  <button type="button" class="np-deck-mode-btn" data-deck-select="pce" title="NEC PC Engine CD-ROM²">PC-E</button>
                 </div>
               </div>
 
@@ -4677,6 +4808,11 @@
                     <span class="np-vu-dot" data-vu-idx="4"></span>
                     <span class="np-vu-dot" data-vu-idx="5"></span>
                     <span class="np-vu-dot" data-vu-idx="6"></span>
+                    <span class="np-vu-dot" data-vu-idx="7"></span>
+                    <span class="np-vu-dot" data-vu-idx="8"></span>
+                    <span class="np-vu-dot" data-vu-idx="9"></span>
+                    <span class="np-vu-dot" data-vu-idx="10"></span>
+                    <span class="np-vu-dot" data-vu-idx="11"></span>
                   </div>
                 </div>
               </div>
@@ -4783,9 +4919,9 @@
         <div>
           <h3 class="update-modal-title">✨ 發現新版本 rooPlayer</h3>
           <div class="update-version-row">
-            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.3.4</span>
+            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.3.5</span>
             <span class="update-ver-arrow">➔</span>
-            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.3.4</span>
+            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.3.5</span>
             <span class="update-size-label" id="updateAssetSizeLabel"></span>
           </div>
         </div>

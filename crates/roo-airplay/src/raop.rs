@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const NTP_EPOCH_OFFSET: u64 = 2_208_988_800; // Seconds from 1900-01-01 to 1970-01-01
-const RAOP_LATENCY_FRAMES: u32 = 88200; // 2.0s standard AirPlay buffer latency
+pub(crate) const RAOP_LATENCY_FRAMES: u32 = 88200; // 2.0s standard AirPlay buffer latency
 
 #[cfg(target_os = "windows")]
 mod win_timer {
@@ -260,6 +260,26 @@ impl RtspClient {
         Ok(())
     }
 
+    pub fn set_artwork(&mut self, rtptime: u32, mime: &str, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let uri = self.rtsp_uri.clone();
+        let rtp_info = format!("rtptime={}", rtptime);
+        let content_type = if mime.eq_ignore_ascii_case("image/png") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        let _ = self.request(
+            "SET_PARAMETER",
+            &uri,
+            &[("RTP-Info", &rtp_info)],
+            Some((content_type, data)),
+        )?;
+        Ok(())
+    }
+
     pub fn set_progress(&mut self, start_rtp: u32, cur_rtp: u32, end_rtp: u32) -> Result<()> {
         let body = format!("progress: {}/{}/{}\r\n", start_rtp, cur_rtp, end_rtp);
         let uri = self.rtsp_uri.clone();
@@ -303,12 +323,14 @@ pub struct RaopQueuedTrack {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub artwork: Option<(String, Vec<u8>)>,
     pub on_started: Option<Arc<dyn Fn(f64) + Send + Sync>>,
 }
 
 pub struct RaopControlHandle {
     pub rtsp: Arc<Mutex<RtspClient>>,
     pub is_stopped: Arc<AtomicBool>,
+    pub teardown_sent: Arc<AtomicBool>,
     pub is_paused: Arc<AtomicBool>,
     pub seek_target_frame: Arc<AtomicU64>,
     pub seek_requested: Arc<AtomicBool>,
@@ -327,9 +349,28 @@ impl RaopControlHandle {
     pub fn clear_next_track(&self) {
         *self.next_track.lock().unwrap() = None;
     }
+
+    /// Immediately flush the AirPlay 1 receiver's 2-second hardware buffer and send TEARDOWN
+    /// so playback halts silently instead of draining queued audio.
+    pub fn flush_and_stop(&self) {
+        self.is_stopped.store(true, Ordering::Release);
+        if self.teardown_sent.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let seq = (self.current_seq.load(Ordering::Relaxed) as u16).wrapping_add(1);
+        let rtp = self
+            .current_rtptime
+            .load(Ordering::Relaxed)
+            .wrapping_add(RAOP_LATENCY_FRAMES);
+        if let Ok(mut rtsp) = self.rtsp.lock() {
+            let _ = rtsp.flush(seq, rtp);
+            rtsp.teardown();
+        }
+    }
 }
 
 /// Start an active RAOP streaming session to `(ip, port)` for the provided 44.1kHz stereo `i16` PCM buffer.
+#[allow(clippy::too_many_arguments)]
 pub fn start_raop_stream(
     ip: String,
     port: u16,
@@ -340,6 +381,7 @@ pub fn start_raop_stream(
     title: String,
     artist: String,
     album: String,
+    artwork: Option<(String, Vec<u8>)>,
     on_progress: Arc<dyn Fn(f64, f64, &str) + Send + Sync>,
     on_ended: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<Arc<RaopControlHandle>> {
@@ -423,9 +465,13 @@ pub fn start_raop_stream(
     let total_frames = left_i16.len().min(right_i16.len());
     let duration_sec = total_frames as f64 / RAOP_SAMPLE_RATE as f64;
     let _ = rtsp.set_metadata(init_rtptime, &title, &artist, &album);
+    if let Some((ref mime, ref bytes)) = artwork {
+        let _ = rtsp.set_artwork(init_rtptime, mime, bytes);
+    }
     let _ = rtsp.set_progress(init_rtptime, init_rtptime, init_rtptime.wrapping_add(total_frames as u32));
 
     let is_stopped = Arc::new(AtomicBool::new(false));
+    let teardown_sent = Arc::new(AtomicBool::new(false));
     let is_paused = Arc::new(AtomicBool::new(false));
     let seek_target_frame = Arc::new(AtomicU64::new(0));
     let seek_requested = Arc::new(AtomicBool::new(false));
@@ -439,6 +485,7 @@ pub fn start_raop_stream(
     let handle = Arc::new(RaopControlHandle {
         rtsp: rtsp_arc.clone(),
         is_stopped: is_stopped.clone(),
+        teardown_sent: teardown_sent.clone(),
         is_paused: is_paused.clone(),
         seek_target_frame: seek_target_frame.clone(),
         seek_requested: seek_requested.clone(),
@@ -584,6 +631,9 @@ pub fn start_raop_stream(
                     frame_pos = 0;
                     if let Ok(mut r) = rtsp_arc.lock() {
                         let _ = r.set_metadata(rtptime, &next.title, &next.artist, &next.album);
+                        if let Some((ref mime, ref bytes)) = next.artwork {
+                            let _ = r.set_artwork(rtptime, mime, bytes);
+                        }
                         let _ = r.set_progress(
                             rtptime,
                             rtptime,
@@ -656,8 +706,13 @@ pub fn start_raop_stream(
             pace_until(deadline);
         }
 
-        if let Ok(mut r) = rtsp_arc.lock() {
-            r.teardown();
+        if !teardown_sent.swap(true, Ordering::AcqRel) {
+            if let Ok(mut r) = rtsp_arc.lock() {
+                if is_stopped.load(Ordering::Relaxed) {
+                    let _ = r.flush(seq.wrapping_add(1), rtptime.wrapping_add(RAOP_LATENCY_FRAMES));
+                }
+                r.teardown();
+            }
         }
     });
 
@@ -748,6 +803,7 @@ pub fn start_raop_live_stream(
     let _ = rtsp.set_metadata(init_rtptime, &title, &artist, &album);
 
     let is_stopped = Arc::new(AtomicBool::new(false));
+    let teardown_sent = Arc::new(AtomicBool::new(false));
     let is_paused = Arc::new(AtomicBool::new(false));
     let seek_target_frame = Arc::new(AtomicU64::new(0));
     let seek_requested = Arc::new(AtomicBool::new(false));
@@ -761,6 +817,7 @@ pub fn start_raop_live_stream(
     let handle = Arc::new(RaopControlHandle {
         rtsp: rtsp_arc.clone(),
         is_stopped: is_stopped.clone(),
+        teardown_sent: teardown_sent.clone(),
         is_paused: is_paused.clone(),
         seek_target_frame: seek_target_frame.clone(),
         seek_requested: seek_requested.clone(),
@@ -941,8 +998,11 @@ pub fn start_raop_live_stream(
             pace_until(deadline);
         }
 
-        if let Ok(mut r) = rtsp_arc.lock() {
-            r.teardown();
+        if !teardown_sent.swap(true, Ordering::AcqRel) {
+            if let Ok(mut r) = rtsp_arc.lock() {
+                let _ = r.flush(seq.wrapping_add(1), rtptime.wrapping_add(RAOP_LATENCY_FRAMES));
+                r.teardown();
+            }
         }
     });
 

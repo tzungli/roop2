@@ -514,6 +514,7 @@ async fn main() {
             audio_get_duration,
             audio_set_vu_meter_enabled,
             audio_get_vu_meter,
+            audio_update_live_analog,
             conv_get_ir_info,
             conv_pick_ir_file,
             // DSP commands

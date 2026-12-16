@@ -1749,8 +1749,9 @@ pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
     });
 
     let scan_channel = |ch: &[f64], mut peak: f64| -> f64 {
+        let mut thresh = (peak * 0.62).max(0.45);
         for i in 5..(n - 7) {
-            if ch[i].abs() < 0.45 && ch[i + 1].abs() < 0.45 {
+            if ch[i].abs() < thresh && ch[i + 1].abs() < thresh {
                 continue;
             }
             let win = &ch[i - 5..i + 7];
@@ -1762,6 +1763,7 @@ pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
                 let a = acc.abs();
                 if a > peak {
                     peak = a;
+                    thresh = (peak * 0.62).max(0.45);
                 }
             }
         }

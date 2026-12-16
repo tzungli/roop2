@@ -612,6 +612,8 @@
     previewFilterSpec: (spec, srcRate, targetRate) => invoke('filters_preview', { spec, srcRate, targetRate }),
     captureStep: (n, info) => invoke('capture_step', { n, info }),
     getAudioDuration: (filePath) => invoke('audio_get_duration', { filePath }),
+    updateLiveAnalog: (analogMode, analogAmount, analogTexture) =>
+      invoke('audio_update_live_analog', { analogMode, analogAmount, analogTexture }),
     translateToZhTw: (text) => invoke('util_translate_to_zh_tw', { text }),
 
     // TIDAL Streaming Subsystem

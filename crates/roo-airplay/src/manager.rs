@@ -85,7 +85,7 @@ impl AirPlayManager {
 
     pub fn stop(&self, device_id: &str) {
         if let Some(handle) = self.sessions.write().unwrap().remove(device_id) {
-            handle.is_stopped.store(true, Ordering::Release);
+            handle.flush_and_stop();
         }
     }
 
@@ -95,15 +95,18 @@ impl AirPlayManager {
             map.drain().map(|(_, h)| h).collect()
         };
         for h in handles {
-            h.is_stopped.store(true, Ordering::Release);
+            h.flush_and_stop();
         }
     }
 
     pub fn pause(&self, device_id: &str) -> Result<()> {
         if let Some(handle) = self.sessions.read().unwrap().get(device_id).cloned() {
             handle.is_paused.store(true, Ordering::Release);
-            let seq = handle.current_seq.load(Ordering::Relaxed) as u16;
-            let rtp = handle.current_rtptime.load(Ordering::Relaxed);
+            let seq = (handle.current_seq.load(Ordering::Relaxed) as u16).wrapping_add(1);
+            let rtp = handle
+                .current_rtptime
+                .load(Ordering::Relaxed)
+                .wrapping_add(crate::raop::RAOP_LATENCY_FRAMES);
             if let Ok(mut rtsp) = handle.rtsp.lock() {
                 let _ = rtsp.flush(seq, rtp);
             }
@@ -163,6 +166,7 @@ impl AirPlayManager {
         title: &str,
         artist: &str,
         album: &str,
+        artwork: Option<(String, Vec<u8>)>,
         peq_json: Option<&str>,
         conv_json: Option<&str>,
         gain_db: Option<f64>,
@@ -198,6 +202,7 @@ impl AirPlayManager {
             title.to_string(),
             artist.to_string(),
             album.to_string(),
+            artwork,
             on_progress,
             on_ended,
         )?;
@@ -227,6 +232,7 @@ impl AirPlayManager {
         title: &str,
         artist: &str,
         album: &str,
+        artwork: Option<(String, Vec<u8>)>,
         peq_json: Option<&str>,
         conv_json: Option<&str>,
         gain_db: Option<f64>,
@@ -250,6 +256,7 @@ impl AirPlayManager {
             title: title.to_string(),
             artist: artist.to_string(),
             album: album.to_string(),
+            artwork,
             on_started,
         });
         Ok(true)

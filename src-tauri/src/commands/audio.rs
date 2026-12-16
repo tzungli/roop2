@@ -304,3 +304,8 @@ pub fn audio_set_vu_meter_enabled(enabled: bool) {
 pub fn audio_get_vu_meter(pos_ms: Option<f64>) -> roo_dsp::vu_meter::VuMeterSnapshot {
     roo_dsp::vu_meter::snapshot_at(pos_ms)
 }
+
+#[tauri::command]
+pub fn audio_update_live_analog(analog_mode: String, analog_amount: f64, analog_texture: bool) -> bool {
+    roo_streamer::update_live_analog(&analog_mode, analog_amount, analog_texture)
+}

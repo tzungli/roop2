@@ -877,6 +877,20 @@ pub async fn dlna_play_track(
             }));
         });
 
+        let raw_cover = track
+            .get("cover")
+            .or_else(|| track.get("coverPath"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let artwork = roo_streamer::resolve_cover_bytes(
+            raw_cover,
+            Some(file_path.clone()),
+            Some(500),
+        )
+        .await;
+
         let ap_clone = airplay.inner().clone();
         let dev_id_clone = device_id.clone();
         let title_owned = title.to_string();
@@ -890,6 +904,7 @@ pub async fn dlna_play_track(
                 &title_owned,
                 &artist_owned,
                 &album_owned,
+                artwork,
                 peq_json.as_deref(),
                 conv_json.as_deref(),
                 ap_gain_db,
