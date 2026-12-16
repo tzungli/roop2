@@ -13921,7 +13921,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .muse-band-editor {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
   max-width: 920px;
 }
 
@@ -13929,8 +13929,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
-  padding-bottom: 12px;
+  margin-bottom: 2px;
+  padding-bottom: 6px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -14017,14 +14017,15 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .muse-number-input {
   width: 62px;
-  height: 32px;
-  border-radius: 6px;
+  height: 26px;
+  border-radius: 2px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-main);
   color: var(--text-main);
   text-align: center;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   outline: none;
   transition: border-color 0.15s;
 }
@@ -14052,12 +14053,12 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   border: 1px solid var(--border-subtle);
   background: var(--bg-main);
   color: var(--text-main);
-  border-radius: 6px;
+  border-radius: 2px;
   font-weight: 600;
   font-size: 13px;
   cursor: pointer;
   outline: none;
-  padding: 6px 12px;
+  padding: 4px 10px;
   transition: border-color 0.15s;
 }
 
@@ -14066,8 +14067,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .muse-slot-section {
-  margin-top: 14px;
-  padding-top: 14px;
+  margin-top: 6px;
+  padding-top: 8px;
   border-top: 1px dashed var(--border-subtle);
 }
 

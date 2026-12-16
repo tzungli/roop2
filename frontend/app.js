@@ -813,10 +813,35 @@ async function updateAlbumAccentFromCover(coverSrc) {
   }
   const rgb = await extractDominantColorFromImage(coverSrc);
   if (token !== albumAccentUpdateToken) return;
-  if (rgb) albumAccentColorCache.set(coverSrc, rgb);
+  if (rgb) {
+    albumAccentColorCache.set(coverSrc, rgb);
+    if (window.electronAPI && typeof window.electronAPI.saveCoverAccentNative === 'function') {
+      window.electronAPI.saveCoverAccentNative(coverSrc, rgb.r, rgb.g, rgb.b).catch(() => {});
+    }
+  }
   currentAlbumAccentRgb = rgb;
   applyAlbumAccentRgb(rgb);
 }
+
+// Item 3: Preload persisted cover dominant colors from Rust SQLite metadata_kv_cache on boot
+(function preloadCoverAccentsFromRust() {
+  const run = () => {
+    if (!window.electronAPI || typeof window.electronAPI.loadCoverAccentsNative !== 'function') return;
+    window.electronAPI.loadCoverAccentsNative().then((map) => {
+      if (!map || typeof map !== 'object') return;
+      for (const [k, rgb] of Object.entries(map)) {
+        if (Array.isArray(rgb) && rgb.length === 3 && !albumAccentColorCache.has(k)) {
+          albumAccentColorCache.set(k, { r: rgb[0], g: rgb[1], b: rgb[2] });
+        }
+      }
+    }).catch(() => {});
+  };
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', run, { once: true });
+  } else {
+    setTimeout(run, 50);
+  }
+})();
 
 if (typeof MutationObserver !== 'undefined' && document.documentElement) {
   new MutationObserver(() => {
@@ -2307,6 +2332,33 @@ function buildPersistedQueuesPayload(maxTracks = MAX_PERSISTED_QUEUE_TRACKS) {
 let _lastPersistedQueuesSig = '';
 let _persistIdleHandle = null;
 
+// Item 5: Debounced async batch writer to Rust SQLite app_cache (avoids sync localStorage stalls)
+const _asyncAppCacheQueue = new Map();
+let _asyncAppCacheTimer = null;
+
+function flushAsyncAppCacheWrites() {
+  if (_asyncAppCacheTimer) {
+    clearTimeout(_asyncAppCacheTimer);
+    _asyncAppCacheTimer = null;
+  }
+  if (_asyncAppCacheQueue.size === 0) return;
+  if (!window.electronAPI || typeof window.electronAPI.setAppCachesBatchNative !== 'function') {
+    _asyncAppCacheQueue.clear();
+    return;
+  }
+  const entries = Array.from(_asyncAppCacheQueue.entries());
+  _asyncAppCacheQueue.clear();
+  window.electronAPI.setAppCachesBatchNative(entries).catch(() => {});
+}
+
+function scheduleAsyncAppCacheWrite(key, payloadStr, delayMs = 600) {
+  if (!key || typeof payloadStr !== 'string') return;
+  if (!window.electronAPI || typeof window.electronAPI.setAppCachesBatchNative !== 'function') return;
+  _asyncAppCacheQueue.set(key, payloadStr);
+  if (_asyncAppCacheTimer) clearTimeout(_asyncAppCacheTimer);
+  _asyncAppCacheTimer = setTimeout(flushAsyncAppCacheWrites, delayMs);
+}
+
 function flushPersistPlaybackState() {
   if (persistPlaybackStateTimer) {
     clearTimeout(persistPlaybackStateTimer);
@@ -2320,10 +2372,15 @@ function flushPersistPlaybackState() {
   if (!hasCompletedStartupRestore) return;
   try {
     const payload = buildPersistedQueuesPayload(MAX_PERSISTED_QUEUE_TRACKS);
+    const serialized = JSON.stringify(payload);
     const sig = `${payload.activeZoneId}|${JSON.stringify(payload.zones)}`;
     if (sig === _lastPersistedQueuesSig) return;
-    localStorage.setItem(SAVED_QUEUES_STORAGE_KEY, JSON.stringify(payload));
     _lastPersistedQueuesSig = sig;
+    // Mirror asynchronously to Rust SQLite app_cache; skip blocking localStorage if payload is huge (>64KB)
+    scheduleAsyncAppCacheWrite(SAVED_QUEUES_STORAGE_KEY, serialized, 250);
+    if (serialized.length <= 65536 || !window.electronAPI || typeof window.electronAPI.setAppCachesBatchNative !== 'function') {
+      localStorage.setItem(SAVED_QUEUES_STORAGE_KEY, serialized);
+    }
   } catch (err) {
     try {
       const compact = buildPersistedQueuesPayload(100);
@@ -2333,9 +2390,12 @@ function flushPersistPlaybackState() {
         updatedAt: compact.updatedAt,
         zones: { [compact.activeZoneId]: compact.zones[compact.activeZoneId] },
       };
-      localStorage.setItem(SAVED_QUEUES_STORAGE_KEY, JSON.stringify(activeOnly));
+      const compactStr = JSON.stringify(activeOnly);
+      scheduleAsyncAppCacheWrite(SAVED_QUEUES_STORAGE_KEY, compactStr, 100);
+      localStorage.setItem(SAVED_QUEUES_STORAGE_KEY, compactStr);
     } catch (_) {}
   }
+  flushAsyncAppCacheWrites();
 }
 
 function schedulePersistPlaybackState(delayMs = 1500) {
@@ -4452,6 +4512,9 @@ function resolveMergedAlbumArtist(tracks, fallbackArtist) {
 
 function hydrateLibraryFromRustCatalog(catalog) {
   libraryCollectionVersion++;
+  if (typeof prewarmRustLibraryIndexes === 'function') {
+    setTimeout(prewarmRustLibraryIndexes, 150);
+  }
   state._catalogSynced = true;
   state._rustAlbumOrders = catalog.albumOrders || null;
   state._rustTrackOrders = catalog.trackOrders || null;
@@ -4622,6 +4685,9 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
   _genreBucketsCache = null;
 
   libraryCollectionVersion++;
+  if (typeof prewarmRustLibraryIndexes === 'function') {
+    setTimeout(prewarmRustLibraryIndexes, 150);
+  }
   const albumMap = new Map();
   const artistMap = new Map();
   const genreSet = new Set();
@@ -12056,6 +12122,81 @@ function getGenreIllustrationInfo(genreName) {
 let _genreBucketsCacheVersion = -1;
 let _genreBucketsCache = null;
 
+// Items 1, 2, 4: Rust-prewarmed library indexes (version index, under-explored pools, fast query helpers)
+let _rustPerfCachesVersion = -1;
+let _rustVersionAlbumsMap = null; // Map<normalizedVersionKey, Album[]>
+let _rustUnderExploredCache = null;
+
+function prewarmRustLibraryIndexes() {
+  if (!window.electronAPI) return;
+  const ver = libraryCollectionVersion;
+  if (_rustPerfCachesVersion === ver) return;
+  _rustPerfCachesVersion = ver;
+
+  // Item 4: Prebuild O(1) album version index in Rust
+  if (typeof window.electronAPI.buildVersionIndexNative === 'function') {
+    window.electronAPI.buildVersionIndexNative().then((rawIdx) => {
+      if (ver !== libraryCollectionVersion || !rawIdx || typeof rawIdx !== 'object') return;
+      const byKey = new Map();
+      (state.albums || []).forEach(a => {
+        if (!a) return;
+        const k = `${String(a.title || '').toLowerCase()}|||${String(getVersionAlbumArtist(a) || '').toLowerCase()}`;
+        byKey.set(k, a);
+        if (a.albumKey) byKey.set(String(a.albumKey).toLowerCase(), a);
+      });
+      const vMap = new Map();
+      for (const [vKey, albumKeys] of Object.entries(rawIdx)) {
+        if (!Array.isArray(albumKeys) || albumKeys.length === 0) continue;
+        const matched = [];
+        for (const ak of albumKeys) {
+          const hit = byKey.get(String(ak).toLowerCase());
+          if (hit) matched.push(hit);
+        }
+        if (matched.length > 0) vMap.set(vKey, matched);
+      }
+      _rustVersionAlbumsMap = vMap;
+    }).catch(() => {});
+  }
+
+  // Item 2: Precompute under-explored discovery pools in Rust
+  if (typeof window.electronAPI.computeUnderExploredNative === 'function') {
+    window.electronAPI.computeUnderExploredNative(120).then((res) => {
+      if (ver === libraryCollectionVersion && res) _rustUnderExploredCache = res;
+    }).catch(() => {});
+  }
+}
+
+// Item 1: Fast Rust-backed library search / filter / sort helpers
+async function queryLibraryTracksFast(req) {
+  if (window.electronAPI && typeof window.electronAPI.queryTracksNative === 'function') {
+    try {
+      const res = await window.electronAPI.queryTracksNative(req);
+      if (res && Array.isArray(res.trackIds)) {
+        const byId = new Map((state.tracks || []).map(t => [String(t.id), t]));
+        const tracks = [];
+        for (const id of res.trackIds) {
+          const t = byId.get(String(id));
+          if (t) tracks.push(t);
+        }
+        return { total: res.total || tracks.length, tracks };
+      }
+    } catch (_) {}
+  }
+  return { total: (state.tracks || []).length, tracks: state.tracks || [] };
+}
+
+async function queryLibraryAlbumsFast(req) {
+  if (window.electronAPI && typeof window.electronAPI.queryAlbumsNative === 'function') {
+    try {
+      const res = await window.electronAPI.queryAlbumsNative(req);
+      if (res && Array.isArray(res.albumKeys)) {
+        return res;
+      }
+    } catch (_) {}
+  }
+  return { total: (state.albums || []).length, albumKeys: [] };
+}
+
 function buildGenreBuckets() {
   if (_genreBucketsCache && _genreBucketsCacheVersion === libraryCollectionVersion) {
     return _genreBucketsCache;
@@ -17431,7 +17572,11 @@ function renderAlbumVersionsDOM(currentAlbum, tidalOnlineAlbums = [], { loadingT
   const seenLibTidalIds = new Set(currentTidStr ? [currentTidStr] : []);
 
   if (titleNorm && artistNorm) {
-    (state.albums || []).forEach(alb => {
+    // Item 4: Use Rust-precomputed O(1) version index when available (avoids scanning all 2,500+ albums)
+    const candidateAlbums = (_rustVersionAlbumsMap && _rustPerfCachesVersion === libraryCollectionVersion)
+      ? (_rustVersionAlbumsMap.get(titleNorm) || [])
+      : (state.albums || []);
+    candidateAlbums.forEach(alb => {
       if (!alb) return;
       const albId = String(alb.id || '');
       const albTid = alb.tidalId ? String(alb.tidalId).replace(/^tidal_(?:album_)?/, '').trim() : '';
@@ -19361,14 +19506,14 @@ function updateSignalPathUI(track = null) {
         if (radioModePop) {
           const radioNames = { light: '輕度', medium: '標準', strong: '強力' };
           if (timelineAnalogCircle) timelineAnalogCircle.textContent = 'FM';
-          if (timelineAnalogTitle) timelineAnalogTitle.textContent = '類比處理 • 電台音質強化';
+          if (timelineAnalogTitle) timelineAnalogTitle.textContent = '類比處理與模擬 • 電台音質強化';
           if (timelineAnalogDesc) timelineAnalogDesc.textContent = `模式：${radioNames[radioModePop] || radioModePop}（FM 19kHz 導頻陷波 • 高頻諧波重建 • 微動態擴展）`;
         } else {
           const analogNames = { vinyl: '黑膠唱放', tape: '盤帶 15 ips', cassette: '懷舊卡帶' };
           const pct = Math.round((Number(dspExtraPop.analogAmount) || 0.65) * 100);
           const texTag = dspExtraPop.analogTexture ? ' • 底噪／抖晃' : '';
           if (timelineAnalogCircle) timelineAnalogCircle.textContent = 'ANL';
-          if (timelineAnalogTitle) timelineAnalogTitle.textContent = '類比處理 • 類比模擬';
+          if (timelineAnalogTitle) timelineAnalogTitle.textContent = '類比處理與模擬 • 類比模擬';
           if (timelineAnalogDesc) timelineAnalogDesc.textContent = `${analogNames[analogModePop] || analogModePop}（強度 ${pct}%${texTag}）`;
         }
       } else {
@@ -27664,7 +27809,7 @@ function applyAlbumCoverSize(size) {
     localStorage.setItem('rooplayer_album_cover_size', size);
   } catch (e) {}
 
-  document.querySelectorAll('#albumCoverSizePills .size-pill').forEach(btn => {
+  document.querySelectorAll('#albumCoverSizePills .size-pill, #favAlbumCoverSizePills .size-pill').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-cover-size') === size);
   });
 
@@ -27793,8 +27938,8 @@ function applyTidalCoverSize(size) {
 }
 
 function setupCoverSizeControls() {
-  // 1. Album Library Grid Size Controls
-  const gridPills = document.querySelectorAll('#albumCoverSizePills .size-pill');
+  // 1. Album Library & Favorite Albums Grid Size Controls
+  const gridPills = document.querySelectorAll('#albumCoverSizePills .size-pill, #favAlbumCoverSizePills .size-pill');
   gridPills.forEach(pill => {
     pill.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -30004,7 +30149,11 @@ function saveZoneDspProfile(zoneId, dspObj, deviceObj = null) {
     for (const k of keys) {
       all[k] = cloned;
     }
-    localStorage.setItem(ZONE_DSP_STORAGE_KEY, JSON.stringify(all));
+    const zoneDspJson = JSON.stringify(all);
+    localStorage.setItem(ZONE_DSP_STORAGE_KEY, zoneDspJson);
+    if (typeof scheduleAsyncAppCacheWrite === 'function') {
+      scheduleAsyncAppCacheWrite(ZONE_DSP_STORAGE_KEY, zoneDspJson, 800);
+    }
     if (state.zones && state.zones[zoneId]) {
       state.zones[zoneId].dsp = cloned;
     }

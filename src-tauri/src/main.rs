@@ -27,6 +27,7 @@ use commands::capture_rx::*;
 use commands::spotify_rx::*;
 use commands::subsonic::*;
 use commands::enrich::*;
+use commands::perf_offload::*;
 
 use roo_dlna::{DlnaManager, DlnaReceiverController, DlnaReceiverEvent};
 use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
@@ -592,6 +593,14 @@ async fn main() {
             library_load_app_caches,
             library_set_app_cache,
             library_set_app_caches_batch,
+            library_load_cover_accents,
+            library_save_cover_accent,
+            library_compute_genre_buckets,
+            library_compute_under_explored,
+            library_build_version_index,
+            library_get_album_versions,
+            library_fast_query_tracks,
+            library_fast_query_albums,
             library_remove_tidal_album,
             library_remove_folder,
             library_update_album_artist,

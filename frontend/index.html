@@ -1738,6 +1738,15 @@
               <option value="artist">依藝術家名稱</option>
               <option value="year">依發行年份 (最新)</option>
             </select>
+            <div class="cover-size-control" id="favAlbumCoverSizeControl">
+              <span class="size-control-label">封面尺寸：</span>
+              <div class="pill-group size-pill-group" id="favAlbumCoverSizePills">
+                <button class="pill size-pill" data-cover-size="xsmall" title="最小尺寸封面">最小</button>
+                <button class="pill size-pill active" data-cover-size="small" title="小尺寸封面 (預設)">小</button>
+                <button class="pill size-pill" data-cover-size="medium" title="中尺寸封面">中</button>
+                <button class="pill size-pill" data-cover-size="large" title="大尺寸封面">大</button>
+              </div>
+            </div>
             <button class="btn btn-secondary btn-sm" id="btnPlayAllFavAlbums">▶ 播放全部最愛專輯</button>
             <button class="btn btn-secondary btn-sm" id="btnShuffleFavAlbums">隨機播放</button>
           </div>
@@ -2332,7 +2341,7 @@
                     <div class="roo-settings-row-label">Discogs Personal Access Token</div>
                     <div class="roo-settings-row-desc" id="discogsKeyStatusText" style="display: none;"></div>
                     <div class="roo-settings-row-desc">
-                      <a id="discogsDeveloperUrlLink" class="roo-settings-link" href="https://www.discogs.com/settings/developers">https://www.discogs.com/settings/developers</a>
+                      <a id="discogsDeveloperUrlLink" class="roo-settings-ext-link" style="font-size: 12.5px; color: var(--accent-primary, #5b6cf9); text-decoration: none; word-break: break-all;" href="https://www.discogs.com/settings/developers">https://www.discogs.com/settings/developers ↗</a>
                     </div>
                   </div>
                   <div class="roo-settings-discogs-controls">
@@ -3493,7 +3502,7 @@
               <!-- Fixed Processing Block 2: Analog Processing (Radio Enhancer & Analog Character) -->
               <div class="muse-chain-card" data-tab="analog" id="museCardAnalog">
                 <div class="muse-card-body">
-                  <div class="muse-card-title">類比處理</div>
+                  <div class="muse-card-title">類比處理與模擬</div>
                   <div class="muse-card-toggle-wrap">
                     <label class="muse-switch" onclick="event.stopPropagation()">
                       <input type="checkbox" id="toggleMuseAnalog">
@@ -3774,8 +3783,8 @@
                       </svg>
                     </span>
                     <div>
-                      <h2 class="muse-panel-title">類比處理</h2>
-                      <div class="roon-src-subtitle">Analog Processing</div>
+                      <h2 class="muse-panel-title">類比處理與模擬</h2>
+                      <div class="roon-src-subtitle">Analog Processing &amp; Emulation</div>
                     </div>
                   </div>
                 </div>
@@ -3884,8 +3893,8 @@
                     <div class="dsp-pill-selector" id="dspPhaseSelector"></div>
                   </div>
 
-                  <!-- 6. User Filter Toolbox -->
-                  <div class="user-filter-strip roon-src-uf-row" id="userFilterStrip">
+                  <!-- 6. User Filter Toolbox (temporarily hidden from UI; code preserved for future use) -->
+                  <div class="user-filter-strip roon-src-uf-row" id="userFilterStrip" style="display: none;">
                     <div class="user-filter-strip-head">
                       <div class="roon-src-uf-title-group">
                         <span class="user-filter-strip-title">自訂濾波器</span>
@@ -4977,7 +4986,7 @@
           </div>
           <div class="timeline-content-col">
             <div class="timeline-step-title">
-              <span id="timelineAnalogTitle">類比處理</span>
+              <span id="timelineAnalogTitle">類比處理與模擬</span>
               <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
                 <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
               </svg>

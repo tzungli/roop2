@@ -471,6 +471,22 @@
       invoke('library_set_app_cache', { key: String(key || ''), payload: String(payload ?? '') }),
     setAppCachesBatchNative: (entries) =>
       invoke('library_set_app_caches_batch', { entries: Array.isArray(entries) ? entries : [] }),
+    loadCoverAccentsNative: () =>
+      invoke('library_load_cover_accents'),
+    saveCoverAccentNative: (key, r, g, b) =>
+      invoke('library_save_cover_accent', { key: String(key || ''), r: Number(r) | 0, g: Number(g) | 0, b: Number(b) | 0 }),
+    computeGenreBucketsNative: () =>
+      invoke('library_compute_genre_buckets'),
+    computeUnderExploredNative: (limit = 120) =>
+      invoke('library_compute_under_explored', { limit: Number(limit) || 120 }),
+    buildVersionIndexNative: () =>
+      invoke('library_build_version_index'),
+    getAlbumVersionsNative: (title, artist = null) =>
+      invoke('library_get_album_versions', { title: String(title || ''), artist: artist ? String(artist) : null }),
+    queryTracksNative: (req) =>
+      invoke('library_fast_query_tracks', { req: req || {} }),
+    queryAlbumsNative: (req) =>
+      invoke('library_fast_query_albums', { req: req || {} }),
     removeTidalAlbumFromDb: (tidalAlbumId) =>
       invoke('library_remove_tidal_album', { tidalAlbumId: String(tidalAlbumId || '') }),
     exportLibrary: (defaultFilename, extraData) => invoke('library_export', { defaultFilename, extraData }),

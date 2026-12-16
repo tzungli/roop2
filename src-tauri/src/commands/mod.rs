@@ -16,3 +16,4 @@ pub mod capture_rx;
 pub mod spotify_rx;
 pub mod subsonic;
 pub mod enrich;
+pub mod perf_offload;
