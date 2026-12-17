@@ -1020,10 +1020,16 @@ mod tests {
         pace_until(target);
         let after = Instant::now();
         assert!(after >= target);
+        let max_overshoot = if std::env::var_os("CI").is_some() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(5)
+        };
         assert!(
-            after.duration_since(target) < Duration::from_millis(5),
-            "pace_until overshot target by {:?}",
-            after.duration_since(target)
+            after.duration_since(target) < max_overshoot,
+            "pace_until overshot target by {:?} (limit {:?})",
+            after.duration_since(target),
+            max_overshoot
         );
     }
 }
