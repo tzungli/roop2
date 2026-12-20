@@ -98,7 +98,7 @@ impl HostRateLimiter {
 
 pub(super) static ITUNES_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(2600));
 pub(super) static WIKI_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(500));
-pub(super) static MB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1150));
+pub(super) static MB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
 pub(super) static DISCOGS_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
 
 pub(crate) async fn mb_acquire_with_priority(is_background: bool) -> bool {
@@ -173,46 +173,10 @@ pub(super) fn normalize_discogs_token(raw: &str) -> String {
     s.to_string()
 }
 
-include!(concat!(env!("OUT_DIR"), "/discogs_embedded.rs"));
-
-fn deobfuscate_bytes(data: &[u8], salt: u8) -> String {
-    let runtime_salt = std::hint::black_box(salt);
-    let bytes: Vec<u8> = data
-        .iter()
-        .enumerate()
-        .map(|(i, &b)| {
-            let mask = runtime_salt
-                .wrapping_add((i as u8).wrapping_mul(37))
-                .wrapping_add(((i >> 3) as u8).wrapping_mul(13));
-            std::hint::black_box(b) ^ mask
-        })
-        .collect();
-    String::from_utf8(bytes).unwrap_or_default()
-}
-
-fn default_discogs_consumer_credentials() -> Option<&'static (String, String)> {
-    static CREDS: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
-    CREDS
-        .get_or_init(|| {
-            if DISCOGS_KEY_OBF.is_empty() || DISCOGS_SECRET_OBF.is_empty() {
-                return None;
-            }
-            let k = deobfuscate_bytes(DISCOGS_KEY_OBF, 0x5A);
-            let s = deobfuscate_bytes(DISCOGS_SECRET_OBF, 0xA7);
-            if k.is_empty() || s.is_empty() {
-                None
-            } else {
-                Some((k, s))
-            }
-        })
-        .as_ref()
-}
-
 pub(super) fn format_discogs_auth_header(token: &str) -> Option<String> {
     let t = normalize_discogs_token(token);
     if t.is_empty() {
-        default_discogs_consumer_credentials()
-            .map(|(k, s)| format!("Discogs key={}, secret={}", k, s))
+        None
     } else {
         Some(format!("Discogs token={}", t))
     }
@@ -229,10 +193,10 @@ pub(crate) fn set_discogs_credentials_in_memory(token: &str) {
 }
 
 pub(super) fn discogs_auth_header_value() -> Option<String> {
-    if let Ok(guard) = DISCOGS_CREDENTIALS.read() {
-        return format_discogs_auth_header(&guard);
-    }
-    format_discogs_auth_header("")
+    DISCOGS_CREDENTIALS
+        .read()
+        .ok()
+        .and_then(|guard| format_discogs_auth_header(&guard))
 }
 
 pub(crate) fn has_discogs_credentials() -> bool {
@@ -1160,14 +1124,7 @@ mod tests {
             format_discogs_auth_header("Discogs token=demo_token").as_deref(),
             Some("Discogs token=demo_token")
         );
-        if let Some((k, s)) = default_discogs_consumer_credentials() {
-            assert_eq!(
-                format_discogs_auth_header("").as_deref(),
-                Some(format!("Discogs key={}, secret={}", k, s).as_str())
-            );
-        } else {
-            assert_eq!(format_discogs_auth_header(""), None);
-        }
+        assert_eq!(format_discogs_auth_header(""), None);
 
         let cands = parse_discogs_artist_candidates("張清芳* = Stella*");
         assert!(cands.iter().any(|c| c == "張清芳"));

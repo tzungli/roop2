@@ -737,7 +737,12 @@ impl SpotifyConnectController {
 
 impl Drop for SpotifyConnectController {
     fn drop(&mut self) {
-        self.stop_process_only();
+        // Only terminate soloist.exe when the LAST clone of SpotifyConnectController is dropped
+        // (app shutdown). Per-command `ctrl.inner().clone()` handles dropped at the end of
+        // `spawn_blocking` must NOT kill the running soloist daemon!
+        if Arc::strong_count(&self.inner) == 1 {
+            self.stop_process_only();
+        }
     }
 }
 

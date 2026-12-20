@@ -164,6 +164,18 @@ pub struct AirPlayReceiverDspConfig {
     /// Optional physical texture (surface noise / crackle / tape hiss / wow & flutter).
     #[serde(default)]
     pub analog_texture: bool,
+    #[serde(default)]
+    pub analog_core: Option<f64>,
+    #[serde(default)]
+    pub analog_harmonics: Option<f64>,
+    #[serde(default)]
+    pub analog_noise: Option<f64>,
+    #[serde(default)]
+    pub analog_wow: Option<f64>,
+    #[serde(default)]
+    pub analog_warmth: Option<f64>,
+    #[serde(default)]
+    pub analog_air: Option<f64>,
 }
 
 fn default_airplay_analog_amount() -> f64 {
@@ -185,6 +197,12 @@ impl Default for AirPlayReceiverDspConfig {
             analog_mode: String::new(),
             analog_amount: 0.65,
             analog_texture: false,
+            analog_core: None,
+            analog_harmonics: None,
+            analog_noise: None,
+            analog_wow: None,
+            analog_warmth: None,
+            analog_air: None,
         }
     }
 }
@@ -314,6 +332,12 @@ impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
             analog_mode: cfg.analog_mode.clone(),
             analog_amount: cfg.analog_amount,
             analog_texture: cfg.analog_texture,
+            analog_core: cfg.analog_core,
+            analog_harmonics: cfg.analog_harmonics,
+            analog_noise: cfg.analog_noise,
+            analog_wow: cfg.analog_wow,
+            analog_warmth: cfg.analog_warmth,
+            analog_air: cfg.analog_air,
         }
     }
 }

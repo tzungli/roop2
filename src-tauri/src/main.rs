@@ -28,6 +28,8 @@ use commands::spotify_rx::*;
 use commands::subsonic::*;
 use commands::enrich::*;
 use commands::perf_offload::*;
+use commands::radio::*;
+use commands::podcast::*;
 
 use roo_dlna::{DlnaManager, DlnaReceiverController, DlnaReceiverEvent};
 use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
@@ -493,6 +495,7 @@ async fn main() {
         .manage(tidal_state)
         .manage(portrait_cache_state)
         .manage(EnrichControlState::new())
+        .manage(RadioController::new())
         .invoke_handler(tauri::generate_handler![
             // Native HTTP request command
             native_http_request,
@@ -722,6 +725,23 @@ async fn main() {
             subsonic_update_dsp_profile,
             subsonic_tailscale_status,
             subsonic_tailscale_set_enabled,
+            // Internet Radio commands
+            radio_start,
+            radio_stop,
+            radio_status,
+            radio_update_dsp,
+            radio_route_airplay,
+            radio_search_stations,
+            radio_top_stations,
+            // Podcast commands
+            podcast_search,
+            podcast_top_charts,
+            podcast_fetch_feed,
+            podcast_import_opml,
+            podcast_export_opml,
+            podcast_download_episode,
+            podcast_delete_download,
+            podcast_list_downloads,
         ])
         .build(tauri::generate_context!())
         .expect("error while building rooPlayer application")
@@ -732,6 +752,9 @@ async fn main() {
                 }
                 if let Some(cap) = app.try_state::<AudioCaptureController>() {
                     cap.stop();
+                }
+                if let Some(rad) = app.try_state::<RadioController>() {
+                    rad.stop();
                 }
                 if let Some(rx) = app.try_state::<AirPlayReceiverController>() {
                     rx.stop();

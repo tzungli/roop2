@@ -387,7 +387,7 @@ pub fn cancel_progressive_stream(token: &str) {
 struct LiveAnalogParams {
     mode: roo_dsp::AnalogMode,
     amount: f64,
-    texture: bool,
+    tuning: roo_dsp::AnalogTuning,
 }
 
 impl Default for LiveAnalogParams {
@@ -395,7 +395,7 @@ impl Default for LiveAnalogParams {
         Self {
             mode: roo_dsp::AnalogMode::Off,
             amount: 0.65,
-            texture: false,
+            tuning: roo_dsp::AnalogTuning::default(),
         }
     }
 }
@@ -410,17 +410,42 @@ fn live_analog_lock() -> &'static RwLock<LiveAnalogParams> {
 /// Hot-update live Analog Character parameters for any active Progressive PCM/DSD session.
 /// Returns `true` if at least one active (non-completed, non-cancelled) Progressive session
 /// is currently streaming and will pick up the new parameters seamlessly with zero pause.
-pub fn update_live_analog(mode: &str, amount: f64, texture: bool) -> bool {
+pub fn update_live_analog(
+    mode: &str,
+    amount: f64,
+    texture: bool,
+    core_sat: Option<f64>,
+    harmonics: Option<f64>,
+    noise_level: Option<f64>,
+    wow_flutter: Option<f64>,
+    warmth: Option<f64>,
+    air_silk: Option<f64>,
+) -> bool {
     let parsed_mode = roo_dsp::AnalogMode::from_str_lossy(mode);
     let clamped_amount = if amount.is_finite() {
         amount.clamp(0.1, 1.0)
     } else {
         0.65
     };
+    let fb_tex = if texture { 0.65 } else { 0.0 };
+    let clamp_opt = |v: Option<f64>, fb: f64, lo: f64, hi: f64| -> f64 {
+        match v {
+            Some(x) if x.is_finite() => x.clamp(lo, hi),
+            _ => fb,
+        }
+    };
+    let tuning = roo_dsp::AnalogTuning {
+        core_sat: clamp_opt(core_sat, 0.65, 0.0, 1.0),
+        harmonics: clamp_opt(harmonics, 0.65, 0.0, 1.0),
+        noise_level: clamp_opt(noise_level, fb_tex, 0.0, 1.0),
+        wow_flutter: clamp_opt(wow_flutter, fb_tex, 0.0, 1.0),
+        warmth: clamp_opt(warmth, 0.65, 0.0, 1.0),
+        air_silk: clamp_opt(air_silk, 0.0, -1.0, 1.0),
+    };
     if let Ok(mut guard) = live_analog_lock().write() {
         guard.mode = parsed_mode;
         guard.amount = clamped_amount;
-        guard.texture = texture;
+        guard.tuning = tuning;
     }
     LIVE_ANALOG_GEN.fetch_add(1, Ordering::Release);
 
@@ -437,10 +462,11 @@ fn sync_live_analog_from_extra(extra: &DspExtraConfig) {
     } else {
         0.65
     };
+    let tuning = extra.analog_tuning();
     if let Ok(mut guard) = live_analog_lock().write() {
         guard.mode = parsed_mode;
         guard.amount = clamped_amount;
-        guard.texture = extra.analog_texture;
+        guard.tuning = tuning;
     }
     LIVE_ANALOG_GEN.fetch_add(1, Ordering::Release);
 }
@@ -450,21 +476,42 @@ struct LiveAnalogCursor {
     processed_until: usize,
     applied_gen: u64,
     processor: roo_dsp::AnalogCharacter,
+    prev_processor: Option<roo_dsp::AnalogCharacter>,
+    xfade_pos: usize,
+    xfade_len: usize,
+    peq_4x_cfg: Option<(f64, Vec<roo_dsp::PeqBand>)>,
 }
 
 impl LiveAnalogCursor {
-    fn new(src_rate: u32) -> Self {
+    fn build_processor(
+        src_rate: f64,
+        p: &LiveAnalogParams,
+        peq_4x_cfg: &Option<(f64, Vec<roo_dsp::PeqBand>)>,
+    ) -> roo_dsp::AnalogCharacter {
+        let proc = roo_dsp::AnalogCharacter::with_tuning(src_rate, p.mode, p.amount, p.tuning);
+        if let Some((pre_gain_db, bands)) = peq_4x_cfg.as_ref() {
+            proc.with_peq_4x(*pre_gain_db, bands)
+        } else {
+            proc
+        }
+    }
+
+    fn new(src_rate: u32, peq_4x_cfg: Option<(f64, Vec<roo_dsp::PeqBand>)>) -> Self {
         let gen = LIVE_ANALOG_GEN.load(Ordering::Acquire);
         let p = live_analog_lock()
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        let processor = roo_dsp::AnalogCharacter::new(src_rate as f64, p.mode, p.amount, p.texture);
+        let processor = Self::build_processor(src_rate as f64, &p, &peq_4x_cfg);
         Self {
             src_rate: src_rate as f64,
             processed_until: 0,
             applied_gen: gen,
             processor,
+            prev_processor: None,
+            xfade_pos: 0,
+            xfade_len: 0,
+            peq_4x_cfg,
         }
     }
 
@@ -477,12 +524,17 @@ impl LiveAnalogCursor {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        self.processor = roo_dsp::AnalogCharacter::new(self.src_rate, p.mode, p.amount, p.texture);
+        let next_proc = Self::build_processor(self.src_rate, &p, &self.peq_4x_cfg);
+        let old_proc = std::mem::replace(&mut self.processor, next_proc);
+        // Smooth 20 ms cosine crossfade from old state to new state to eliminate switching clicks
+        self.prev_processor = Some(old_proc);
+        self.xfade_pos = 0;
+        self.xfade_len = ((self.src_rate * 0.020) as usize).max(64);
         self.applied_gen = cur_gen;
     }
 
     /// Incrementally process `left[processed_until..need_end]` / `right[processed_until..need_end]`
-    /// with the latest live Analog Character settings (zero overlap, zero clicks, zero pause).
+    /// with the latest live Analog Character settings (20 ms clickless crossfade on live switches).
     fn advance_to(&mut self, left: &mut [f64], right: &mut [f64], need_end: usize) {
         self.refresh_if_changed();
         let total = left.len().min(right.len());
@@ -490,11 +542,43 @@ impl LiveAnalogCursor {
         if end <= self.processed_until {
             return;
         }
-        if self.processor.is_active() {
-            self.processor.process_in_place(
-                &mut left[self.processed_until..end],
-                &mut right[self.processed_until..end],
-            );
+
+        let mut cursor = self.processed_until;
+
+        // If a live parameter switch just occurred, smoothly crossfade over 20 ms
+        if let Some(mut old_proc) = self.prev_processor.take() {
+            let rem_fade = self.xfade_len.saturating_sub(self.xfade_pos);
+            let fade_n = (end - cursor).min(rem_fade);
+            if fade_n > 0 {
+                let mut old_l = left[cursor..cursor + fade_n].to_vec();
+                let mut old_r = right[cursor..cursor + fade_n].to_vec();
+                if old_proc.is_active() {
+                    old_proc.process_in_place(&mut old_l, &mut old_r);
+                }
+                if self.processor.is_active() {
+                    self.processor.process_in_place(
+                        &mut left[cursor..cursor + fade_n],
+                        &mut right[cursor..cursor + fade_n],
+                    );
+                }
+                let inv_len = 1.0 / (self.xfade_len.max(1) as f64);
+                for i in 0..fade_n {
+                    let t = ((self.xfade_pos + i + 1) as f64 * inv_len).min(1.0);
+                    let w_new = 0.5 * (1.0 - (std::f64::consts::PI * t).cos());
+                    let w_old = 1.0 - w_new;
+                    left[cursor + i] = old_l[i] * w_old + left[cursor + i] * w_new;
+                    right[cursor + i] = old_r[i] * w_old + right[cursor + i] * w_new;
+                }
+                self.xfade_pos += fade_n;
+                cursor += fade_n;
+            }
+            if self.xfade_pos < self.xfade_len {
+                self.prev_processor = Some(old_proc);
+            }
+        }
+
+        if cursor < end && self.processor.is_active() {
+            self.processor.process_in_place(&mut left[cursor..end], &mut right[cursor..end]);
         }
         self.processed_until = end;
     }
@@ -1057,12 +1141,38 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     // 3-4. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter.
     // Analog Character is applied incrementally per batch via LiveAnalogCursor so switching
     // Vinyl/Tape/Cassette/Amount/Texture mid-song happens seamlessly with ZERO stream pause!
+    //
+    // Native-PCM Analog Exclusive Path ONLY (never touches PCM->DSD or PCM->PCM upsampling!):
+    // When Analog Character is active at native PCM rate and PEQ is minimum-phase, execute
+    // Analog Source -> 4x Cramp-Free PEQ inside the same 4x oversampled domain with single
+    // post-stage true-peak safety (eliminating double headroom attenuation and PEQ->saturation coupling).
     let extra_init = parse_dsp_extra(opts);
     sync_live_analog_from_extra(&extra_init);
-    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false);
-    apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
+    let is_pcm_upsampling = opts.target_rate != 0 && opts.target_rate != src_rate;
+    let analog_init_active = roo_dsp::AnalogMode::from_str_lossy(&extra_init.analog_mode).is_active()
+        && extra_init.analog_amount > 1e-4;
+    let analog_4x_peq: Option<(f64, Vec<roo_dsp::PeqBand>)> = if !is_dsd
+        && !is_pcm_upsampling
+        && analog_init_active
+    {
+        opts.peq_json
+            .as_deref()
+            .filter(|s| !s.trim().is_empty() && *s != "null")
+            .and_then(|s| serde_json::from_str::<PeqConfig>(s).ok())
+            .filter(|c| c.enabled && !c.linear_phase && !c.bands.is_empty())
+            .map(|c| (c.pre_gain_db, c.bands))
+    } else {
+        None
+    };
 
-    let mut live_analog = LiveAnalogCursor::new(src_rate);
+    if analog_4x_peq.is_some() {
+        apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false, true);
+    } else {
+        apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false, false);
+        apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
+    }
+
+    let mut live_analog = LiveAnalogCursor::new(src_rate, analog_4x_peq);
 
     if is_dsd {
         let use_dsd_48k = opts.dsd_48k.unwrap_or(false) && !use_dop && (src_rate % 48_000 == 0);
@@ -1708,6 +1818,18 @@ pub struct DspExtraConfig {
     pub analog_amount: f64,
     #[serde(alias = "analog_texture", default)]
     pub analog_texture: bool,
+    #[serde(alias = "analog_core", default)]
+    pub analog_core: Option<f64>,
+    #[serde(alias = "analog_harmonics", default)]
+    pub analog_harmonics: Option<f64>,
+    #[serde(alias = "analog_noise", default)]
+    pub analog_noise: Option<f64>,
+    #[serde(alias = "analog_wow", default)]
+    pub analog_wow: Option<f64>,
+    #[serde(alias = "analog_warmth", default)]
+    pub analog_warmth: Option<f64>,
+    #[serde(alias = "analog_air", default)]
+    pub analog_air: Option<f64>,
 }
 
 fn default_analog_amount() -> f64 {
@@ -1715,6 +1837,23 @@ fn default_analog_amount() -> f64 {
 }
 
 impl DspExtraConfig {
+    pub fn analog_tuning(&self) -> roo_dsp::AnalogTuning {
+        let fb_tex = if self.analog_texture { 0.65 } else { 0.0 };
+        let clamp_opt = |v: Option<f64>, fb: f64, lo: f64, hi: f64| -> f64 {
+            match v {
+                Some(x) if x.is_finite() => x.clamp(lo, hi),
+                _ => fb,
+            }
+        };
+        roo_dsp::AnalogTuning {
+            core_sat: clamp_opt(self.analog_core, 0.65, 0.0, 1.0),
+            harmonics: clamp_opt(self.analog_harmonics, 0.65, 0.0, 1.0),
+            noise_level: clamp_opt(self.analog_noise, fb_tex, 0.0, 1.0),
+            wow_flutter: clamp_opt(self.analog_wow, fb_tex, 0.0, 1.0),
+            warmth: clamp_opt(self.analog_warmth, 0.65, 0.0, 1.0),
+            air_silk: clamp_opt(self.analog_air, 0.0, -1.0, 1.0),
+        }
+    }
     pub fn is_active(&self) -> bool {
         self.declip
             || self.delay_l_ms.abs() >= 1e-4
@@ -1763,6 +1902,7 @@ fn apply_pre_upsample_dsp(
     left: &mut Vec<f64>,
     right: &mut Vec<f64>,
     apply_analog: bool,
+    skip_peq: bool,
 ) {
     let extra = parse_dsp_extra(opts);
 
@@ -1777,11 +1917,11 @@ fn apply_pre_upsample_dsp(
     if apply_analog {
         let analog_mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
         if analog_mode.is_active() && extra.analog_amount > 1e-4 {
-            let mut analog = roo_dsp::AnalogCharacter::new(
+            let mut analog = roo_dsp::AnalogCharacter::with_tuning(
                 src_rate as f64,
                 analog_mode,
                 extra.analog_amount,
-                extra.analog_texture,
+                extra.analog_tuning(),
             );
             analog.process_in_place(left, right);
         }
@@ -1789,15 +1929,17 @@ fn apply_pre_upsample_dsp(
 
     // 1. Parametric EQ (Cramp-Free matched IIR or 4097-tap zero-phase Linear-Phase FIR)
     // (Hermite De-Clipper runs earlier on raw PCM before ReplayGain/gain attenuation.)
-    if let Some(peq_str) = &opts.peq_json {
-        if !peq_str.trim().is_empty() && peq_str != "null" {
-            if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
-                if peq_conf.enabled && !peq_conf.bands.is_empty() {
-                    let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
-                    if peq_conf.linear_phase {
-                        chain.apply_linear_phase_in_place(left, right);
-                    } else {
-                        chain.apply_in_place(left, right);
+    if !skip_peq {
+        if let Some(peq_str) = &opts.peq_json {
+            if !peq_str.trim().is_empty() && peq_str != "null" {
+                if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
+                    if peq_conf.enabled && !peq_conf.bands.is_empty() {
+                        let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
+                        if peq_conf.linear_phase {
+                            chain.apply_linear_phase_in_place(left, right);
+                        } else {
+                            chain.apply_in_place(left, right);
+                        }
                     }
                 }
             }
@@ -2025,7 +2167,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
     // 2. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
-    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, true);
+    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, true, false);
     apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
 
     // 3. Check if DSD modulation requested

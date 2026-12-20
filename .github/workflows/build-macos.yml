@@ -51,9 +51,6 @@ jobs:
           cargo test -p roo-airplay --lib
 
       - name: Build macOS .app bundle
-        env:
-          ROO_DISCOGS_CONSUMER_KEY: ${{ secrets.ROO_DISCOGS_CONSUMER_KEY }}
-          ROO_DISCOGS_CONSUMER_SECRET: ${{ secrets.ROO_DISCOGS_CONSUMER_SECRET }}
         run: |
           npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles app
 

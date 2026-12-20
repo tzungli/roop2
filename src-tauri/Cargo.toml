@@ -31,3 +31,7 @@ roo-streamer = { path = "../crates/roo-streamer" }
 roo-dlna = { path = "../crates/roo-dlna" }
 roo-airplay = { path = "../crates/roo-airplay" }
 roo-library = { path = "../crates/roo-library" }
+symphonia = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true }

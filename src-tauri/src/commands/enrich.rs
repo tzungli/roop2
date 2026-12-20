@@ -2097,9 +2097,16 @@ pub async fn library_start_credits_backfill(
             if let Ok(catalog) = lib_state_snap.get_or_build_catalog().await {
                 let now = now_unix_secs();
                 let miss_snapshot = load_json_cache_map(&db, CREDIT_MISS_CACHE_KEY);
-                let mut allow_tidal = tidal.has_auth_token().is_some();
-                let mut allow_wiki = !wiki_is_cooling_down();
-                let mut allow_mb = !mb_is_cooling_down();
+                let mut tidal_enabled = tidal.has_auth_token().is_some();
+                let mut wiki_enabled = true;
+                let mut mb_enabled = true;
+                let mut tidal_paused_until: u64 = 0;
+                let mut wiki_paused_until: u64 = if wiki_is_cooling_down() { now + 60 } else { 0 };
+                let mut mb_paused_until: u64 = if mb_is_cooling_down() { now + 45 } else { 0 };
+                let mut tidal_rl_hits: u32 = 0;
+                let mut wiki_rl_hits: u32 = 0;
+                let mut mb_rl_hits: u32 = 0;
+                const MAX_CONSECUTIVE_RL_HITS: u32 = 4;
 
                 let mut candidate_reqs: Vec<EnrichAlbumRequest> = Vec::new();
                 let mut flag_queries: Vec<AlbumCreditsLookupInput> = Vec::new();
@@ -2114,9 +2121,9 @@ pub async fn library_start_credits_backfill(
                     }
                     let a_key = canonical_album_key(false, None, &alb.title, &alb.artist);
                     let is_cjk = has_cjk_str(&alb.title) || has_cjk_str(&alb.artist);
-                    let need_tidal = allow_tidal && !is_miss_fresh(&miss_snapshot, &a_key, "tidal", now);
-                    let need_wiki = allow_wiki && is_cjk && !is_miss_fresh(&miss_snapshot, &a_key, "wiki", now);
-                    let need_mb = allow_mb && !is_miss_fresh(&miss_snapshot, &a_key, "mb", now);
+                    let need_tidal = tidal_enabled && !is_miss_fresh(&miss_snapshot, &a_key, "tidal", now);
+                    let need_wiki = wiki_enabled && is_cjk && !is_miss_fresh(&miss_snapshot, &a_key, "wiki", now);
+                    let need_mb = mb_enabled && !is_miss_fresh(&miss_snapshot, &a_key, "mb", now);
                     if !need_tidal && !need_wiki && !need_mb {
                         continue;
                     }
@@ -2173,22 +2180,67 @@ pub async fn library_start_credits_backfill(
                             .take(150)
                             .collect();
                         let batch_len = pending.len();
-                        for (idx, mut req) in pending.into_iter().enumerate() {
-                            if is_canceled() || (!allow_tidal && !allow_wiki && !allow_mb) {
+                        let mut idx = 0usize;
+                        let mut retried_current = false;
+                        while idx < batch_len {
+                            if is_canceled() || (!tidal_enabled && !wiki_enabled && !mb_enabled) {
                                 break;
                             }
-                            let is_cjk_item = has_cjk_str(&req.title) || has_cjk_str(&req.artist);
-                            let eff_tidal = allow_tidal
+                            let cur_now = now_unix_secs();
+                            let req_ref = &pending[idx];
+                            let is_cjk_item = has_cjk_str(&req_ref.title) || has_cjk_str(&req_ref.artist);
+
+                            let want_tidal_item = tidal_enabled
                                 && tidal.has_auth_token().is_some()
-                                && !is_miss_fresh(&miss_snapshot, &req.album_key, "tidal", now);
-                            let eff_wiki = allow_wiki
+                                && !is_miss_fresh(&miss_snapshot, &req_ref.album_key, "tidal", cur_now);
+                            let want_wiki_item = wiki_enabled
                                 && is_cjk_item
-                                && !is_miss_fresh(&miss_snapshot, &req.album_key, "wiki", now);
-                            let eff_mb = allow_mb
-                                && !is_miss_fresh(&miss_snapshot, &req.album_key, "mb", now);
-                            if !eff_tidal && !eff_wiki && !eff_mb {
+                                && !is_miss_fresh(&miss_snapshot, &req_ref.album_key, "wiki", cur_now);
+                            let want_mb_item = mb_enabled
+                                && !is_miss_fresh(&miss_snapshot, &req_ref.album_key, "mb", cur_now);
+
+                            if !want_tidal_item && !want_wiki_item && !want_mb_item {
+                                idx += 1;
+                                retried_current = false;
                                 continue;
                             }
+
+                            let eff_tidal = want_tidal_item && cur_now >= tidal_paused_until;
+                            let eff_wiki = want_wiki_item && cur_now >= wiki_paused_until;
+                            let eff_mb = want_mb_item && cur_now >= mb_paused_until;
+
+                            if !eff_tidal && !eff_wiki && !eff_mb {
+                                // All needed providers for this album are temporarily cooling down;
+                                // wait out the shortest cooldown instead of aborting the whole batch.
+                                let mut next_ready = u64::MAX;
+                                if want_tidal_item && tidal_paused_until > cur_now {
+                                    next_ready = next_ready.min(tidal_paused_until);
+                                }
+                                if want_wiki_item && wiki_paused_until > cur_now {
+                                    next_ready = next_ready.min(wiki_paused_until);
+                                }
+                                if want_mb_item && mb_paused_until > cur_now {
+                                    next_ready = next_ready.min(mb_paused_until);
+                                }
+                                if next_ready == u64::MAX {
+                                    break;
+                                }
+                                let wait_secs = next_ready.saturating_sub(cur_now).clamp(1, 70);
+                                for rem in (1..=wait_secs).rev() {
+                                    if is_canceled() {
+                                        break;
+                                    }
+                                    emit_progress(
+                                        true,
+                                        &format!("線上資料庫冷卻中，{} 秒後繼續 ({}/{})...", rem, idx + 1, batch_len),
+                                        None,
+                                    );
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                }
+                                continue;
+                            }
+
+                            let mut req = req_ref.clone();
                             req.allow_tidal = eff_tidal;
                             req.allow_wiki = eff_wiki;
                             req.allow_musicbrainz = eff_mb;
@@ -2237,18 +2289,67 @@ pub async fn library_start_credits_backfill(
                                 Some("musicbrainz") if !res.credits.is_empty() => local_mb_done += 1,
                                 _ => {}
                             }
+                            let after_now = now_unix_secs();
                             if res.tidal_rate_limited {
-                                allow_tidal = false;
+                                tidal_rl_hits += 1;
+                                if tidal_rl_hits >= MAX_CONSECUTIVE_RL_HITS || tidal.has_auth_token().is_none() {
+                                    tidal_enabled = false;
+                                } else {
+                                    tidal_paused_until = after_now + 45;
+                                }
+                            } else if eff_tidal {
+                                tidal_rl_hits = 0;
                             }
                             if res.wiki_rate_limited {
-                                allow_wiki = false;
+                                wiki_rl_hits += 1;
+                                if wiki_rl_hits >= MAX_CONSECUTIVE_RL_HITS {
+                                    wiki_enabled = false;
+                                } else {
+                                    wiki_paused_until = after_now + 62;
+                                }
+                            } else if eff_wiki {
+                                wiki_rl_hits = 0;
                             }
                             if res.mb_rate_limited {
-                                allow_mb = false;
+                                mb_rl_hits += 1;
+                                if mb_rl_hits >= MAX_CONSECUTIVE_RL_HITS {
+                                    mb_enabled = false;
+                                } else {
+                                    mb_paused_until = after_now + 48;
+                                }
+                            } else if eff_mb {
+                                mb_rl_hits = 0;
                             }
+
+                            let all_queried_rate_limited = res.source.is_none()
+                                && (!eff_tidal || res.tidal_rate_limited)
+                                && (!eff_wiki || res.wiki_rate_limited)
+                                && (!eff_mb || res.mb_rate_limited);
+                            if all_queried_rate_limited && !retried_current {
+                                // Retry this album once after cooldown completes instead of dropping it
+                                retried_current = true;
+                                continue;
+                            }
+                            if all_queried_rate_limited && retried_current {
+                                // Already retried once and still rate-limited: back off 6h so the batch progresses
+                                let backoff_ts = short_backoff_miss_ts(after_now);
+                                if eff_tidal {
+                                    upsert_single_miss_entry(&db, &req.album_key, "tidal", backoff_ts);
+                                }
+                                if eff_wiki {
+                                    upsert_single_miss_entry(&db, &req.album_key, "wiki", backoff_ts);
+                                }
+                                if eff_mb {
+                                    upsert_single_miss_entry(&db, &req.album_key, "mb", backoff_ts);
+                                }
+                            }
+
+                            idx += 1;
+                            retried_current = false;
                             let step_ms = match res.source.as_deref() {
                                 Some("wikipedia") => 500,
                                 Some("tidal") => 400,
+                                _ if eff_mb => 500,
                                 _ => 250,
                             };
                             tokio::time::sleep(Duration::from_millis(step_ms)).await;

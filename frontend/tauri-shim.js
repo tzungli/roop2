@@ -612,8 +612,18 @@
     previewFilterSpec: (spec, srcRate, targetRate) => invoke('filters_preview', { spec, srcRate, targetRate }),
     captureStep: (n, info) => invoke('capture_step', { n, info }),
     getAudioDuration: (filePath) => invoke('audio_get_duration', { filePath }),
-    updateLiveAnalog: (analogMode, analogAmount, analogTexture) =>
-      invoke('audio_update_live_analog', { analogMode, analogAmount, analogTexture }),
+    updateLiveAnalog: (analogMode, analogAmount, analogTexture, analogCore = null, analogHarmonics = null, analogNoise = null, analogWow = null, analogWarmth = null, analogAir = null) =>
+      invoke('audio_update_live_analog', {
+        analogMode,
+        analogAmount,
+        analogTexture,
+        analogCore,
+        analogHarmonics,
+        analogNoise,
+        analogWow,
+        analogWarmth,
+        analogAir,
+      }),
     translateToZhTw: (text) => invoke('util_translate_to_zh_tw', { text }),
 
     // TIDAL Streaming Subsystem
@@ -736,6 +746,67 @@
         artist: artist || null,
       }),
     onDlnaRxMute: (callback) => listen('dlna-rx:mute', callback),
+
+    // Internet Radio Streaming & Radio Browser Directory
+    radioStart: (url, stationName, stationCover, stationCodec, stationBitrate, dspConfig) =>
+      invoke('radio_start', {
+        url: url || '',
+        stationName: stationName || null,
+        stationCover: stationCover || null,
+        stationCodec: stationCodec || null,
+        stationBitrate: Number.isFinite(Number(stationBitrate)) ? Number(stationBitrate) : null,
+        dspConfig: dspConfig || null,
+      }),
+    radioStop: () => invoke('radio_stop'),
+    radioStatus: () => invoke('radio_status'),
+    radioUpdateDsp: (dspConfig) => invoke('radio_update_dsp', { dspConfig }),
+    radioRouteAirplay: (deviceId, title, artist) =>
+      invoke('radio_route_airplay', {
+        deviceId,
+        title: title || null,
+        artist: artist || null,
+      }),
+    radioSearchStations: (params = {}) =>
+      invoke('radio_search_stations', {
+        query: params.query || null,
+        country: params.country || null,
+        tag: params.tag || null,
+        codec: params.codec || null,
+        limit: Number.isFinite(Number(params.limit)) ? Number(params.limit) : null,
+        offset: Number.isFinite(Number(params.offset)) ? Number(params.offset) : null,
+      }),
+    radioTopStations: (category, limit) =>
+      invoke('radio_top_stations', {
+        category: category || 'featured',
+        limit: Number.isFinite(Number(limit)) ? Number(limit) : null,
+      }),
+    onRadioStatus: (callback) => listen('radio:status', callback),
+    onRadioMetadata: (callback) => listen('radio:metadata', callback),
+
+    // Podcast Directory, RSS, OPML & Offline Downloads
+    podcastSearch: (query, country, limit) =>
+      invoke('podcast_search', {
+        query: query || '',
+        country: country || 'TW',
+        limit: Number.isFinite(Number(limit)) ? Number(limit) : null,
+      }),
+    podcastTopCharts: (country, limit) =>
+      invoke('podcast_top_charts', {
+        country: country || 'tw',
+        limit: Number.isFinite(Number(limit)) ? Number(limit) : null,
+      }),
+    podcastFetchFeed: (feedUrl) => invoke('podcast_fetch_feed', { feedUrl }),
+    podcastImportOpml: () => invoke('podcast_import_opml'),
+    podcastExportOpml: (entries) => invoke('podcast_export_opml', { entries: Array.isArray(entries) ? entries : [] }),
+    podcastDownloadEpisode: (episodeKey, audioUrl, mimeType) =>
+      invoke('podcast_download_episode', {
+        episodeKey,
+        audioUrl,
+        mimeType: mimeType || null,
+      }),
+    podcastDeleteDownload: (episodeKey) => invoke('podcast_delete_download', { episodeKey }),
+    podcastListDownloads: () => invoke('podcast_list_downloads'),
+    onPodcastDownloadProgress: (callback) => listen('podcast:downloadProgress', callback),
 
     // Spotify Connect (Soloist + Windows Process Loopback)
     spotifyConnectGetConfig: () => invoke('spotify_connect_get_config'),

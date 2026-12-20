@@ -101,9 +101,22 @@ pub struct RealtimeDspConfig {
     /// Analog character intensity (`0.0..=1.0`, default `0.65`).
     #[serde(default = "default_analog_amount")]
     pub analog_amount: f64,
-    /// Optional physical texture (surface noise / crackle / tape hiss / wow & flutter).
+    /// Optional physical texture (legacy fallback when analog_noise/analog_wow are omitted).
     #[serde(default)]
     pub analog_texture: bool,
+    /// Optional zero-overlap analog fine-tuning (`0.0..=1.0`).
+    #[serde(default)]
+    pub analog_core: Option<f64>,
+    #[serde(default)]
+    pub analog_harmonics: Option<f64>,
+    #[serde(default)]
+    pub analog_noise: Option<f64>,
+    #[serde(default)]
+    pub analog_wow: Option<f64>,
+    #[serde(default)]
+    pub analog_warmth: Option<f64>,
+    #[serde(default)]
+    pub analog_air: Option<f64>,
 }
 
 impl Default for RealtimeDspConfig {
@@ -121,6 +134,26 @@ impl Default for RealtimeDspConfig {
             analog_mode: String::new(),
             analog_amount: 0.65,
             analog_texture: false,
+            analog_core: None,
+            analog_harmonics: None,
+            analog_noise: None,
+            analog_wow: None,
+            analog_warmth: None,
+            analog_air: None,
+        }
+    }
+}
+
+impl RealtimeDspConfig {
+    pub fn analog_tuning(&self) -> crate::analog_character::AnalogTuning {
+        let fb_tex = if self.analog_texture { 0.65 } else { 0.0 };
+        crate::analog_character::AnalogTuning {
+            core_sat: self.analog_core.unwrap_or(0.65).clamp(0.0, 1.0),
+            harmonics: self.analog_harmonics.unwrap_or(0.65).clamp(0.0, 1.0),
+            noise_level: self.analog_noise.unwrap_or(fb_tex).clamp(0.0, 1.0),
+            wow_flutter: self.analog_wow.unwrap_or(fb_tex).clamp(0.0, 1.0),
+            warmth: self.analog_warmth.unwrap_or(0.65).clamp(0.0, 1.0),
+            air_silk: self.analog_air.unwrap_or(0.0).clamp(-1.0, 1.0),
         }
     }
 }
@@ -695,11 +728,11 @@ impl RealtimeDspPipeline {
                     base_in as f64,
                     crate::radio_enhancer::RadioEnhancerMode::from_str_lossy(&cfg.radio_enhance),
                 ),
-                analog_character: crate::analog_character::AnalogCharacter::new(
+                analog_character: crate::analog_character::AnalogCharacter::with_tuning(
                     base_in as f64,
                     crate::analog_character::AnalogMode::from_str_lossy(&cfg.analog_mode),
                     cfg.analog_amount,
-                    cfg.analog_texture,
+                    cfg.analog_tuning(),
                 ),
                 dsp_enabled: cfg.enabled,
             };

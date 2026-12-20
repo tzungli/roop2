@@ -17,3 +17,6 @@ pub mod spotify_rx;
 pub mod subsonic;
 pub mod enrich;
 pub mod perf_offload;
+pub mod radio;
+pub mod radio_aac_mft;
+pub mod podcast;

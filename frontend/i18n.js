@@ -1428,6 +1428,7 @@
     [/^正在載入「(.+?)」推薦專輯\.\.\.$/, 'Loading recommended “$1” albums...'],
     [/^\[系統內錄\] (.+) \(([\d.]+)kHz\)$/, '[Loopback] $1 ($2kHz)'],
     [/^正在比對線上資料庫 \((\d+)\/(\d+)\)\.\.\.$/, 'Matching online databases ($1/$2)...'],
+    [/^線上資料庫冷卻中，(\d+) 秒後繼續 \((\d+)\/(\d+)\)\.\.\.$/, 'Online database cooling down, resuming in $1s ($2/$3)...'],
     [/^正在掃描本機檔案標籤（已處理 (\d+) 張專輯）\.\.\.$/, 'Scanning local file tags ($1 albums processed)...'],
     [/^正在掃描 TIDAL 專輯 \((\d+)\/(\d+)\)\.\.\.$/, 'Scanning TIDAL albums ($1/$2)...'],
     [/^正在於閒置時補抓本機專輯評分（剩餘 (\d+) 張）\.\.\.$/, 'Fetching community ratings while idle ($1 remaining)...'],

@@ -5024,14 +5024,21 @@ body.table-col-resizing * {
 .dsp-option-group.is-dsp-locked .roon-src-label-main,
 .dsp-option-group.is-dsp-locked .roon-src-label-sub,
 .muse-chain-card.is-dsp-locked .muse-chain-title,
+.muse-chain-card.is-dsp-locked .muse-card-title,
 .muse-chain-card.is-dsp-locked .muse-toggle-text,
 .muse-panel.is-dsp-locked .roon-src-label-main,
-.muse-panel.is-dsp-locked .roon-src-label-sub {
-  opacity: 0.45;
+.muse-panel.is-dsp-locked .roon-src-label-sub,
+.muse-panel.is-dsp-locked .muse-param-label,
+.muse-panel.is-dsp-locked input:disabled,
+.muse-panel.is-dsp-locked select:disabled,
+.muse-panel.is-dsp-locked button:disabled {
+  opacity: 0.42;
 }
 
-.muse-chain-card.is-dsp-locked .muse-switch {
-  opacity: 0.45;
+.muse-chain-card.is-dsp-locked .muse-switch,
+.muse-panel.is-dsp-locked input:disabled,
+.muse-panel.is-dsp-locked select:disabled,
+.muse-panel.is-dsp-locked button:disabled {
   cursor: not-allowed;
 }
 
@@ -20300,11 +20307,49 @@ body.roo-window-hidden *::after {
   flex: 1;
 }
 
+.dsp-analog-sub-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--overview-tonal);
+  border-radius: 2px;
+}
+
 .dsp-analog-sub-row {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.dsp-analog-tune-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 10px 18px;
+}
+
+.dsp-analog-tune-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.dsp-analog-tune-item .dsp-analog-sub-lbl {
+  min-width: 68px;
+}
+
+.dsp-analog-tune-item .dsp-analog-slider {
+  flex: 1;
+  width: auto;
+  min-width: 96px;
+}
+
+.dsp-analog-reset-btn {
+  margin-left: auto;
+  padding: 3px 10px;
+  font-size: 11.5px;
 }
 
 .dsp-analog-sub-lbl {
@@ -22378,4 +22423,822 @@ body.roo-window-hidden *::after {
     48.4% 97.5%, 43.4% 97.5%, 38.5% 96.4%, 33.5% 94.5%,
     28.6% 92.0%, 23.6% 88.7%, 18.7% 84.3%, 13.7% 77.7%
   );
+}
+
+
+/* ============================================================================
+   Internet Radio View (Tonal Studio Design System)
+   ============================================================================ */
+.radio-view-container {
+  padding: 20px 28px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.radio-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.radio-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.radio-header-live-pill,
+.radio-live-nav-badge {
+  background: var(--album-accent, #6366f1);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.radio-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.radio-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.radio-search-input,
+.radio-custom-input {
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.05));
+  color: var(--text-main);
+  border: none;
+  border-radius: 2px;
+  padding: 8px 12px;
+  font-size: 13px;
+  outline: none;
+  min-width: 220px;
+}
+
+.radio-search-input:focus,
+.radio-custom-input:focus {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.09));
+}
+
+.radio-custom-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.04));
+  border-radius: 2px;
+  flex-wrap: wrap;
+}
+
+.radio-custom-url {
+  flex: 1 1 320px;
+}
+
+.radio-btn {
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.06));
+  color: var(--text-main);
+  border: none;
+  border-radius: 2px;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+.radio-btn:hover {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.12));
+}
+
+.radio-btn-accent {
+  background: var(--album-accent, #6366f1);
+  color: #fff;
+}
+
+.radio-btn-accent:hover {
+  opacity: 0.9;
+  background: var(--album-accent, #6366f1);
+}
+
+.radio-btn-danger {
+  background: rgba(220, 38, 38, 0.18);
+  color: #f87171;
+}
+
+[data-theme="light"] .radio-btn-danger {
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+}
+
+.radio-btn-danger:hover {
+  background: rgba(220, 38, 38, 0.28);
+}
+
+.radio-now-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.05));
+  border-left: 3px solid var(--album-accent, #6366f1);
+  border-radius: 2px;
+}
+
+.radio-now-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.radio-now-art {
+  width: 44px;
+  height: 44px;
+  border-radius: 2px;
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.radio-now-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.radio-now-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.radio-now-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.radio-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--album-accent, #6366f1);
+  flex-shrink: 0;
+}
+
+.radio-now-station {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.radio-now-tech {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.radio-now-track {
+  font-size: 12.5px;
+  color: var(--text-secondary, var(--text-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.radio-now-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.radio-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.radio-tab {
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.04));
+  color: var(--text-muted);
+  border: none;
+  border-radius: 2px;
+  padding: 7px 13px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.radio-tab:hover {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.09));
+  color: var(--text-main);
+}
+
+.radio-tab.active {
+  background: var(--album-accent, #6366f1);
+  color: #fff;
+}
+
+.radio-fav-count {
+  font-variant-numeric: tabular-nums;
+  margin-left: 3px;
+  opacity: 0.85;
+}
+
+.radio-status-line {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 8px 2px;
+}
+
+.radio-station-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.radio-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.04));
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background 0.14s ease;
+  position: relative;
+  min-width: 0;
+}
+
+.radio-card:hover {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.09));
+}
+
+.radio-card.is-playing {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.1));
+  box-shadow: inset 3px 0 0 var(--album-accent, #6366f1);
+}
+
+.radio-card-art {
+  width: 44px;
+  height: 44px;
+  border-radius: 2px;
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.radio-card-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.radio-card-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.radio-card-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.radio-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.radio-card-codec {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-main);
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.radio-card-codec.is-lossless {
+  background: var(--album-accent, #6366f1);
+  color: #fff;
+}
+
+.radio-card-fav {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 6px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.radio-card-fav:hover {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text-main);
+}
+
+.radio-card-fav.is-fav {
+  color: var(--album-accent, #6366f1);
+}
+
+
+/* ============================================================================
+   Podcast View (Tonal Studio Design System)
+   ============================================================================ */
+.podcast-view-container {
+  padding: 20px 28px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.podcast-player-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.05));
+  border-left: 3px solid var(--album-accent, #6366f1);
+  border-radius: 2px;
+}
+
+.podcast-player-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.podcast-player-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.podcast-player-art {
+  width: 44px;
+  height: 44px;
+  border-radius: 2px;
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.podcast-player-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.podcast-player-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.podcast-player-ep {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.podcast-player-show {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.podcast-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.podcast-speed-select {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-main);
+  border: none;
+  border-radius: 2px;
+  padding: 7px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  outline: none;
+}
+
+.podcast-seek-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.podcast-time {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 44px;
+}
+
+.podcast-time:last-child {
+  text-align: right;
+}
+
+.podcast-seek-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--album-accent, #6366f1) 0%,
+    var(--album-accent, #6366f1) var(--pod-pct, 0%),
+    var(--overview-tonal-hover, rgba(255, 255, 255, 0.14)) var(--pod-pct, 0%),
+    var(--overview-tonal-hover, rgba(255, 255, 255, 0.14)) 100%
+  );
+  outline: none;
+  cursor: pointer;
+}
+
+.podcast-seek-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--album-accent, #6366f1);
+  cursor: pointer;
+}
+
+.podcast-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.podcast-cover-size-control {
+  margin-left: auto;
+}
+
+.podcast-show-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.podcast-show-grid.cover-size-xsmall {
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 10px;
+}
+.podcast-show-grid.cover-size-xsmall .podcast-card {
+  padding: 6px;
+  gap: 5px;
+}
+.podcast-show-grid.cover-size-xsmall .podcast-card-title {
+  font-size: 11px;
+}
+.podcast-show-grid.cover-size-xsmall .podcast-card-author {
+  font-size: 10px;
+}
+
+.podcast-show-grid.cover-size-small {
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 14px;
+}
+.podcast-show-grid.cover-size-small .podcast-card {
+  padding: 8px;
+  gap: 6px;
+}
+.podcast-show-grid.cover-size-small .podcast-card-title {
+  font-size: 12px;
+}
+.podcast-show-grid.cover-size-small .podcast-card-author {
+  font-size: 11px;
+}
+
+.podcast-show-grid.cover-size-medium {
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 20px;
+}
+.podcast-show-grid.cover-size-medium .podcast-card {
+  padding: 10px;
+  gap: 8px;
+}
+.podcast-show-grid.cover-size-medium .podcast-card-title {
+  font-size: 13.5px;
+}
+
+.podcast-show-grid.cover-size-large {
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 24px;
+}
+.podcast-show-grid.cover-size-large .podcast-card {
+  padding: 14px;
+  gap: 10px;
+}
+.podcast-show-grid.cover-size-large .podcast-card-title {
+  font-size: 15px;
+}
+.podcast-show-grid.cover-size-large .podcast-card-author {
+  font-size: 12.5px;
+}
+
+.podcast-card {
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.04));
+  border-radius: 2px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.podcast-card:hover {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.09));
+}
+
+.podcast-card-art {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 2px;
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.podcast-card-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.podcast-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+
+.podcast-card-author {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.podcast-detail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.podcast-detail-hero {
+  display: flex;
+  gap: 18px;
+  width: 100%;
+  padding: 16px;
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.04));
+  border-radius: 2px;
+}
+
+.podcast-detail-art {
+  width: 128px;
+  height: 128px;
+  border-radius: 2px;
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.podcast-detail-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.podcast-detail-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.podcast-detail-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.podcast-detail-author {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.podcast-detail-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary, var(--text-muted));
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.podcast-detail-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.podcast-episode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.podcast-ep-row {
+  background: var(--overview-tonal, rgba(255, 255, 255, 0.04));
+  border-radius: 2px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: background 0.14s ease;
+}
+
+.podcast-ep-row:hover {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
+}
+
+.podcast-ep-row.is-playing {
+  box-shadow: inset 3px 0 0 var(--album-accent, #6366f1);
+}
+
+.podcast-ep-row.is-played {
+  opacity: 0.65;
+}
+
+.podcast-ep-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.podcast-ep-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.podcast-ep-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.podcast-ep-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+
+.podcast-ep-badge {
+  background: var(--album-accent, #6366f1);
+  color: #fff;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.podcast-ep-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.podcast-ep-progress {
+  height: 3px;
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.1));
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.podcast-ep-progress-fill {
+  height: 100%;
+  background: var(--album-accent, #6366f1);
+}
+
+.podcast-ep-notes {
+  font-size: 12px;
+  color: var(--text-secondary, var(--text-muted));
+  line-height: 1.55;
+  white-space: pre-wrap;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="light"] .podcast-ep-notes {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+
+.podcast-ts-link {
+  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.1));
+  color: var(--album-accent, #6366f1);
+  border: none;
+  border-radius: 2px;
+  padding: 1px 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }

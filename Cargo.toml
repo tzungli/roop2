@@ -40,6 +40,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Devices_FunctionDiscovery",
     "Win32_System_Registry",
+    "Win32_Media_MediaFoundation",
 ] }
 tauri = { version = "2.2", features = ["tray-icon"] }
 tauri-build = { version = "2.2" }

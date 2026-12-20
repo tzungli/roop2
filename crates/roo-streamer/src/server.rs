@@ -213,6 +213,28 @@ pub fn register_audio_capture_source(
     }
 }
 
+static RADIO_RX_SOURCE: std::sync::LazyLock<RwLock<Option<AirPlayRxLiveSource>>> =
+    std::sync::LazyLock::new(|| RwLock::new(None));
+
+pub fn register_radio_live_source(
+    pcm_tx: tokio::sync::broadcast::Sender<Vec<u8>>,
+    output_rate: Arc<std::sync::atomic::AtomicU32>,
+    dsd_rate: Arc<std::sync::atomic::AtomicU32>,
+    pcm_bits: Arc<std::sync::atomic::AtomicU16>,
+) {
+    if let Ok(mut w) = RADIO_RX_SOURCE.write() {
+        *w = Some(AirPlayRxLiveSource {
+            pcm_tx,
+            output_rate,
+            dsd_rate,
+            pcm_bits,
+            preroll: Arc::new(std::sync::Mutex::new(LivePrerollRing::new())),
+            active_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tap_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+    }
+}
+
 pub type DlnaRxHttpHandler =
     Arc<dyn Fn(&str, Option<&str>, &str) -> (u16, &'static str, String) + Send + Sync>;
 
@@ -267,6 +289,8 @@ impl StreamServer {
             .route("/airplay-receiver/live.dsf", get(handle_airplay_receiver_live_dsf))
             .route("/capture-rx/live.wav", get(handle_capture_live_wav))
             .route("/capture-rx/live.dsf", get(handle_capture_live_dsf))
+            .route("/radio-rx/live.wav", get(handle_radio_live_wav))
+            .route("/radio-rx/live.dsf", get(handle_radio_live_dsf))
             .route("/dlna-rx/device.xml", get(handle_dlna_rx_device_xml))
             .route("/dlna-rx/scpd/:name", get(handle_dlna_rx_scpd))
             .route("/dlna-rx/control/:svc", post(handle_dlna_rx_control))
@@ -1219,6 +1243,14 @@ async fn handle_capture_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response 
 
 async fn handle_capture_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
     serve_live_dsf(&CAPTURE_RX_SOURCE, q, "Audio capture not initialized")
+}
+
+async fn handle_radio_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
+    serve_live_wav(&RADIO_RX_SOURCE, q, 8000, "Internet radio not initialized")
+}
+
+async fn handle_radio_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
+    serve_live_dsf(&RADIO_RX_SOURCE, q, "Internet radio not initialized")
 }
 
 fn dispatch_dlna_rx_http(path: &str, soap_action: Option<&str>, body: &str) -> Response {

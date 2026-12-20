@@ -279,6 +279,31 @@
             </svg>
           </span>
         </button>
+        <button class="nav-item" data-view="radio" id="navItemRadio">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"></path>
+              <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"></path>
+              <circle cx="12" cy="12" r="2"></circle>
+              <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"></path>
+              <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"></path>
+            </svg>
+          </span>
+          <span class="nav-label">網路電台</span>
+          <span class="badge radio-live-nav-badge" id="radioLiveNavBadge" style="display:none;">LIVE</span>
+        </button>
+        <button class="nav-item" data-view="podcast" id="navItemPodcast">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+              <line x1="8" y1="23" x2="16" y2="23"></line>
+            </svg>
+          </span>
+          <span class="nav-label">Podcast</span>
+          <span class="badge" id="podcastSubNavBadge" style="display:none;">0</span>
+        </button>
       </div>
 
       <div class="nav-group">
@@ -1983,6 +2008,174 @@
             </div>
           </div>
 
+        </div>
+      </section>
+
+      <!-- 10.45 INTERNET RADIO VIEW (Tonal Studio) -->
+      <section id="viewRadio" class="content-view">
+        <div class="radio-view-container streaming-unified-view">
+          <div class="radio-header-bar streaming-page-header">
+            <div class="radio-header-left">
+              <h1 class="page-title">網路電台</h1>
+              <span class="radio-header-live-pill" id="radioHeaderLivePill" style="display:none;">LIVE</span>
+            </div>
+            <div class="radio-header-right">
+              <div class="radio-search-wrap">
+                <input type="text" id="radioSearchInput" class="radio-search-input" placeholder="搜尋電台名稱、國家或曲風..." autocomplete="off">
+                <button class="radio-btn" id="btnRadioSearch">搜尋</button>
+              </div>
+              <button class="radio-btn radio-btn-accent" id="btnRadioAddCustom">+ 新增串流</button>
+            </div>
+          </div>
+
+          <!-- Active Now-Playing Live Strip -->
+          <div class="radio-now-bar" id="radioNowBar" style="display:none;">
+            <div class="radio-now-left">
+              <div class="radio-now-art" id="radioNowArt"></div>
+              <div class="radio-now-meta">
+                <div class="radio-now-title-row">
+                  <span class="radio-live-dot"></span>
+                  <span class="radio-now-station" id="radioNowStation"></span>
+                  <span class="radio-now-tech" id="radioNowTech"></span>
+                </div>
+                <div class="radio-now-track" id="radioNowTrack"></div>
+              </div>
+            </div>
+            <div class="radio-now-actions">
+              <button class="radio-btn" id="btnRadioOpenDsp" title="開啟電台音質強化設定">音質強化</button>
+              <button class="radio-btn radio-btn-danger" id="btnRadioStop">停止</button>
+            </div>
+          </div>
+
+          <!-- Custom URL Inline Drawer (hidden by default) -->
+          <div class="radio-custom-bar" id="radioCustomBar" style="display:none;">
+            <input type="text" id="radioCustomName" class="radio-custom-input" placeholder="電台名稱">
+            <input type="url" id="radioCustomUrl" class="radio-custom-input radio-custom-url" placeholder="https://... (.mp3 / .aac / .flac / .m3u / .pls / .m3u8)">
+            <button class="radio-btn radio-btn-accent" id="btnRadioCustomSave">加入並播放</button>
+            <button class="radio-btn" id="btnRadioCustomCancel">取消</button>
+          </div>
+
+          <!-- Category Tabs -->
+          <div class="radio-tabs" id="radioCategoryTabs">
+            <button class="radio-tab active" data-radio-cat="audiophile">發燒精選</button>
+            <button class="radio-tab" data-radio-cat="featured">精選熱門</button>
+            <button class="radio-tab" data-radio-cat="taiwan">台灣</button>
+            <button class="radio-tab" data-radio-cat="flac">無損 FLAC</button>
+            <button class="radio-tab" data-radio-cat="jazz">爵士</button>
+            <button class="radio-tab" data-radio-cat="classical">古典</button>
+            <button class="radio-tab" data-radio-cat="lofi">Lo-Fi</button>
+            <button class="radio-tab" data-radio-cat="japan">日本</button>
+            <button class="radio-tab" data-radio-cat="rock">搖滾</button>
+            <button class="radio-tab" data-radio-cat="favorites">我的收藏 <span class="radio-fav-count" id="radioFavCount">0</span></button>
+          </div>
+
+          <!-- Station Grid -->
+          <div class="radio-status-line" id="radioStatusLine" style="display:none;"></div>
+          <div class="radio-station-grid" id="radioStationGrid"></div>
+        </div>
+      </section>
+
+      <!-- 10.46 PODCAST VIEW (Tonal Studio) -->
+      <section id="viewPodcast" class="content-view">
+        <div class="podcast-view-container streaming-unified-view">
+          <div class="radio-header-bar streaming-page-header">
+            <div class="radio-header-left">
+              <h1 class="page-title">Podcast</h1>
+            </div>
+            <div class="radio-header-right">
+              <div class="radio-search-wrap">
+                <input type="text" id="podcastSearchInput" class="radio-search-input" placeholder="搜尋節目名稱或主持人..." autocomplete="off">
+                <button class="radio-btn" id="btnPodcastSearch">搜尋</button>
+              </div>
+              <button class="radio-btn" id="btnPodcastAddRss">+ RSS</button>
+              <button class="radio-btn" id="btnPodcastImportOpml">匯入 OPML</button>
+              <button class="radio-btn" id="btnPodcastExportOpml">匯出 OPML</button>
+            </div>
+          </div>
+
+          <!-- Active Podcast Player Strip -->
+          <div class="podcast-player-bar" id="podcastPlayerBar" style="display:none;">
+            <div class="podcast-player-top">
+              <div class="podcast-player-info">
+                <div class="podcast-player-art" id="podcastPlayerArt"></div>
+                <div class="podcast-player-meta">
+                  <div class="podcast-player-ep" id="podcastPlayerEp"></div>
+                  <div class="podcast-player-show" id="podcastPlayerShow"></div>
+                </div>
+              </div>
+              <div class="podcast-player-controls">
+                <button class="radio-btn" id="btnPodcastBack15" title="倒退 15 秒">-15s</button>
+                <button class="radio-btn radio-btn-accent" id="btnPodcastPlayPause">暫停</button>
+                <button class="radio-btn" id="btnPodcastFwd30" title="快轉 30 秒">+30s</button>
+                <select id="podcastSpeedSelect" class="podcast-speed-select" title="播放速度">
+                  <option value="0.75">0.75x</option>
+                  <option value="1" selected>1.0x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="1.75">1.75x</option>
+                  <option value="2">2.0x</option>
+                </select>
+                <button class="radio-btn radio-btn-danger" id="btnPodcastStop">停止</button>
+              </div>
+            </div>
+            <div class="podcast-seek-row">
+              <span class="podcast-time" id="podcastTimeCur">00:00</span>
+              <input type="range" id="podcastSeekSlider" class="podcast-seek-slider" min="0" max="1000" value="0" step="1">
+              <span class="podcast-time" id="podcastTimeDur">00:00</span>
+            </div>
+          </div>
+
+          <!-- Add RSS Inline Drawer -->
+          <div class="radio-custom-bar" id="podcastRssBar" style="display:none;">
+            <input type="url" id="podcastRssInput" class="radio-custom-input radio-custom-url" placeholder="https://... (RSS XML 訂閱網址)">
+            <button class="radio-btn radio-btn-accent" id="btnPodcastRssAdd">載入並訂閱</button>
+            <button class="radio-btn" id="btnPodcastRssCancel">取消</button>
+          </div>
+
+          <!-- Browse Mode -->
+          <div id="podcastBrowseWrap">
+            <div class="podcast-toolbar-row">
+              <div class="radio-tabs" id="podcastCategoryTabs">
+                <button class="radio-tab active" data-pod-cat="tw">台灣熱門</button>
+                <button class="radio-tab" data-pod-cat="us">美國熱門</button>
+                <button class="radio-tab" data-pod-cat="jp">日本熱門</button>
+                <button class="radio-tab" data-pod-cat="subscriptions">我的訂閱 <span class="radio-fav-count" id="podcastSubCount">0</span></button>
+                <button class="radio-tab" data-pod-cat="downloads">離線下載 <span class="radio-fav-count" id="podcastDlCount">0</span></button>
+              </div>
+              <div class="cover-size-control podcast-cover-size-control" id="podcastCoverSizeControl">
+                <span class="size-control-label">封面尺寸：</span>
+                <div class="pill-group size-pill-group" id="podcastCoverSizePills">
+                  <button class="pill size-pill" data-podcast-cover-size="xsmall" title="最小尺寸封面">最小</button>
+                  <button class="pill size-pill active" data-podcast-cover-size="small" title="小尺寸封面 (預設)">小</button>
+                  <button class="pill size-pill" data-podcast-cover-size="medium" title="中尺寸封面">中</button>
+                  <button class="pill size-pill" data-podcast-cover-size="large" title="大尺寸封面">大</button>
+                </div>
+              </div>
+            </div>
+            <div class="radio-status-line" id="podcastStatusLine" style="display:none;"></div>
+            <div class="podcast-show-grid cover-size-small" id="podcastShowGrid"></div>
+          </div>
+
+          <!-- Show Detail & Episodes Mode -->
+          <div id="podcastDetailWrap" style="display:none;">
+            <div class="podcast-detail-head">
+              <button class="radio-btn" id="btnPodcastBack">← 返回</button>
+              <div class="podcast-detail-hero">
+                <div class="podcast-detail-art" id="podcastDetailArt"></div>
+                <div class="podcast-detail-meta">
+                  <div class="podcast-detail-title" id="podcastDetailTitle"></div>
+                  <div class="podcast-detail-author" id="podcastDetailAuthor"></div>
+                  <div class="podcast-detail-desc" id="podcastDetailDesc"></div>
+                  <div class="podcast-detail-actions">
+                    <button class="radio-btn radio-btn-accent" id="btnPodcastToggleSub">訂閱</button>
+                    <button class="radio-btn" id="btnPodcastRefreshFeed">重新整理單集</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="radio-status-line" id="podcastDetailStatus" style="display:none;"></div>
+            <div class="podcast-episode-list" id="podcastEpisodeList"></div>
+          </div>
         </div>
       </section>
 
@@ -3811,11 +4004,45 @@
                         <button class="dsp-pill" data-analog-mode="tape" title="盤帶 15 ips：78 Hz 磁頭低頻隆起、動態高頻磁通壓縮與寬鬆母帶飽和">盤帶</button>
                         <button class="dsp-pill" data-analog-mode="cassette" title="懷舊卡帶：105 Hz 溫厚中低頻、11.5 kHz 復古滾降、濃郁磁帶飽和與輕微串音">卡帶</button>
                       </div>
-                      <div class="dsp-analog-sub-row" id="dspAnalogSubRow" style="display: none;">
-                        <span class="dsp-analog-sub-lbl">強度</span>
-                        <input type="range" id="dspAnalogAmountSlider" class="dsp-analog-slider" min="10" max="100" step="5" value="65">
-                        <span class="dsp-analog-sub-val" id="dspAnalogAmountVal">65%</span>
-                        <button class="dsp-pill" id="toggleDspAnalogTexture" type="button" title="開啟物理紋理：黑膠加入 33⅓ 轉微抖晃、底噪與細微爆豆聲；盤帶／卡帶加入抖晃與磁帶嘶聲">底噪／抖晃</button>
+                      <div class="dsp-analog-sub-panel" id="dspAnalogSubRow" style="display: none;">
+                        <div class="dsp-analog-sub-row">
+                          <span class="dsp-analog-sub-lbl">總強度</span>
+                          <input type="range" id="dspAnalogAmountSlider" class="dsp-analog-slider" min="10" max="100" step="5" value="65">
+                          <span class="dsp-analog-sub-val" id="dspAnalogAmountVal">65%</span>
+                          <button class="dsp-pill dsp-analog-reset-btn" id="btnDspAnalogReset" type="button" title="恢復此模式預設類比參數">重設</button>
+                        </div>
+                        <div class="dsp-analog-tune-grid">
+                          <div class="dsp-analog-tune-item">
+                            <span class="dsp-analog-sub-lbl" title="低頻與中低頻溫潤厚度（黑膠 165 Hz／盤帶 80 Hz 磁頭凸起／卡帶 105 Hz）">溫暖厚度</span>
+                            <input type="range" id="dspAnalogWarmthSlider" class="dsp-analog-slider" min="0" max="100" step="5" value="65">
+                            <span class="dsp-analog-sub-val" id="dspAnalogWarmthVal">65%</span>
+                          </div>
+                          <div class="dsp-analog-tune-item">
+                            <span class="dsp-analog-sub-lbl" title="負值柔和去銳利、正值釋放 10–18 kHz 絲滑空氣感">高頻空氣</span>
+                            <input type="range" id="dspAnalogAirSlider" class="dsp-analog-slider" min="-100" max="100" step="5" value="0">
+                            <span class="dsp-analog-sub-val" id="dspAnalogAirVal">0%</span>
+                          </div>
+                          <div class="dsp-analog-tune-item">
+                            <span class="dsp-analog-sub-lbl" title="240 Hz 以下變壓器／磁頭鐵芯飽和密度">低頻磁飽和</span>
+                            <input type="range" id="dspAnalogCoreSlider" class="dsp-analog-slider" min="0" max="100" step="5" value="65">
+                            <span class="dsp-analog-sub-val" id="dspAnalogCoreVal">65%</span>
+                          </div>
+                          <div class="dsp-analog-tune-item">
+                            <span class="dsp-analog-sub-lbl" title="偶次諧波光澤、Jiles-Atherton 磁滯黏著感與真空管動態偏壓">諧波／磁滯</span>
+                            <input type="range" id="dspAnalogHarmSlider" class="dsp-analog-slider" min="0" max="100" step="5" value="65">
+                            <span class="dsp-analog-sub-val" id="dspAnalogHarmVal">65%</span>
+                          </div>
+                          <div class="dsp-analog-tune-item">
+                            <span class="dsp-analog-sub-lbl" title="黑膠溝槽底噪與微爆豆聲；盤帶／卡帶嘶聲與調變微光暈">底噪質感</span>
+                            <input type="range" id="dspAnalogNoiseSlider" class="dsp-analog-slider" min="0" max="100" step="5" value="0">
+                            <span class="dsp-analog-sub-val" id="dspAnalogNoiseVal">0%</span>
+                          </div>
+                          <div class="dsp-analog-tune-item">
+                            <span class="dsp-analog-sub-lbl" title="轉盤／磁帶機微抖晃與卡帶方位角微飄移">機械抖晃</span>
+                            <input type="range" id="dspAnalogWowSlider" class="dsp-analog-slider" min="0" max="100" step="5" value="0">
+                            <span class="dsp-analog-sub-val" id="dspAnalogWowVal">0%</span>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>
