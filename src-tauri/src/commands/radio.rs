@@ -366,6 +366,20 @@ impl RadioFrontEndConditioner {
         }
     }
 
+    #[inline(always)]
+    fn soft_ceiling(x: f64) -> f64 {
+        const KNEE: f64 = 0.92;
+        const CEIL: f64 = 0.985;
+        const MARGIN: f64 = CEIL - KNEE;
+        let ax = x.abs();
+        if ax <= KNEE {
+            x
+        } else {
+            let d = (ax - KNEE) / MARGIN;
+            (KNEE + MARGIN * (d / (1.0 + d))).copysign(x)
+        }
+    }
+
     fn process_in_place(&mut self, l: &mut [f64], r: &mut [f64]) {
         if !self.enabled {
             return;
@@ -396,8 +410,8 @@ impl RadioFrontEndConditioner {
             }
 
             let g = self.level_gain * HEADROOM_GAIN;
-            l[i] = (dl * g).clamp(-0.985, 0.985);
-            r[i] = (dr * g).clamp(-0.985, 0.985);
+            l[i] = Self::soft_ceiling(dl * g);
+            r[i] = Self::soft_ceiling(dr * g);
         }
     }
 }
@@ -444,7 +458,7 @@ impl RadioPlaybackEngine {
         bitrate_kbps: u32,
     ) -> Self {
         let ir = input_rate.max(8_000);
-        let nr = normalize_radio_rate(ir);
+        let nr = effective_norm_rate(inner, ir, codec, bitrate_kbps);
         let is_lossless = is_lossless_codec(codec);
         let dsp_ver = inner.dsp_version.load(Ordering::Acquire);
         let pipeline = build_radio_dsp_pipeline(inner, app, sid, ir, nr, codec, bitrate_kbps);
@@ -494,7 +508,8 @@ impl RadioPlaybackEngine {
         if pkt_rate != self.input_rate || cur_ver != self.dsp_ver {
             let rate_changed = pkt_rate != self.input_rate;
             self.input_rate = pkt_rate.max(8_000);
-            self.norm_rate = normalize_radio_rate(self.input_rate);
+            self.norm_rate =
+                effective_norm_rate(inner, self.input_rate, &self.codec, self.bitrate_kbps);
             self.pre_rs = if self.input_rate != self.norm_rate {
                 Some(StreamingHermiteResampler::new(
                     self.input_rate,
@@ -565,15 +580,19 @@ impl RadioPlaybackEngine {
 
         // Run full RealtimeDspPipeline (includes Ultra 4x RadioEnhancer, Analog, PEQ, SRC, DSD)
         let proc_len = proc_l.len();
-        self.out_bytes.clear();
-        self.pipeline
-            .process_to_output_into(proc_l, proc_r, 1.0, &mut self.out_bytes);
-        if !self.out_bytes.is_empty() {
-            let _ = inner.pcm_tx.send(self.out_bytes.clone());
+        let has_pcm_subs = inner.pcm_tx.receiver_count() > 0;
+        let has_ap_subs = inner.airplay_tx.receiver_count() > 0 && self.pipeline.dsd_rate() == 0;
+        if has_pcm_subs || has_ap_subs {
+            self.out_bytes.clear();
+            self.pipeline
+                .process_to_output_into(proc_l, proc_r, 1.0, &mut self.out_bytes);
+            if has_pcm_subs && !self.out_bytes.is_empty() {
+                let _ = inner.pcm_tx.send(self.out_bytes.clone());
+            }
         }
 
         // AirPlay output: unpack post-DSP PCM -> Kaiser polyphase sinc to 44.1 kHz -> TPDF dither
-        if inner.airplay_tx.receiver_count() > 0 && self.pipeline.dsd_rate() == 0 {
+        if has_ap_subs {
             self.ap_in_l.clear();
             self.ap_in_r.clear();
             let bits = self.pipeline.pcm_bits();
@@ -983,6 +1002,33 @@ fn normalize_radio_rate(input_rate: u32) -> u32 {
     } else {
         44_100
     }
+}
+
+/// Avoid double-resampling when SRC is already enabled and upsampling >= 44.1 kHz in a single pass.
+fn effective_norm_rate(
+    inner: &Arc<RadioInner>,
+    input_rate: u32,
+    codec: &str,
+    bitrate_kbps: u32,
+) -> u32 {
+    if input_rate >= 44_100 {
+        return input_rate;
+    }
+    let mut cfg = inner
+        .dsp_config
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    apply_smart_radio_dsp_policy(&mut cfg, codec, bitrate_kbps);
+    let rt_cfg = RealtimeDspConfig::from(&cfg);
+    if rt_cfg.enabled {
+        let (out_rate, _, _, _) = RealtimeDspPipeline::compute_rates(input_rate, &rt_cfg);
+        if out_rate >= 44_100 {
+            // RealtimeDspPipeline will resample straight from input_rate -> out_rate in 1 pass!
+            return input_rate;
+        }
+    }
+    normalize_radio_rate(input_rate)
 }
 
 /// Codec & bitrate-aware smart DSP policy:

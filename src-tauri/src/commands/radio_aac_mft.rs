@@ -82,6 +82,7 @@ mod imp {
         out_buf_size: u32,
         mft_provides_samples: bool,
         buf: Vec<u8>,
+        frame_scratch: Vec<u8>,
     }
 
     impl AacMftDecoder {
@@ -141,6 +142,7 @@ mod imp {
                     out_buf_size: 65_536,
                     mft_provides_samples: false,
                     buf: Vec::with_capacity(32_768),
+                    frame_scratch: Vec::with_capacity(4096),
                 };
 
                 dec.select_float_output_type()?;
@@ -218,8 +220,12 @@ mod imp {
                     if consumed + hdr.frame_len > self.buf.len() {
                         break;
                     }
-                    let frame = self.buf[consumed..consumed + hdr.frame_len].to_vec();
-                    self.feed_and_drain(&frame, out_f32)?;
+                    let mut frame = std::mem::take(&mut self.frame_scratch);
+                    frame.clear();
+                    frame.extend_from_slice(&self.buf[consumed..consumed + hdr.frame_len]);
+                    let res = self.feed_and_drain(&frame, out_f32);
+                    self.frame_scratch = frame;
+                    res?;
                     consumed += hdr.frame_len;
                     fed_any = true;
                     if !out_f32.is_empty() {

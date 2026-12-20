@@ -19079,7 +19079,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
         showToast(`🎚️ 原生採樣率處理 (${formatKhz(targetRate)} 24-bit): ${proc.length > 0 ? proc.join(' + ') : '24-bit WAV 直出'}`);
       } else {
         const trkFmt = getAudioFormatFromPath(track.filePath || track.fileName, track.formatName || 'PCM').toUpperCase();
-        showToast(`🎛️ SoX 升頻: ${formatKhz(track.sampleRate || 44100)} ➔ ${formatKhz(targetRate)} (24-bit • ${phaseText} • ${trkFmt})`);
+        showToast(`🎛️ PCM 升頻: ${formatKhz(track.sampleRate || 44100)} ➔ ${formatKhz(targetRate)} (24-bit • ${phaseText} • ${trkFmt})`);
       }
     }).catch(err => {
       console.error('SoX play error:', err);
@@ -19525,6 +19525,192 @@ function updateSignalPathUI(track = null) {
 
   // ----------------- Signal Path & Badge Presentation -----------------
   try {
+    // 0a. Podcast active: show exact Podcast signal path instead of previous music track
+    if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta) {
+      const isOffline = !!(_podcastDownloadsMap && _podcastDownloadsMap[_podcastActiveEpKey]);
+      const speed = (_podcastAudioEl && _podcastAudioEl.playbackRate) || 1.0;
+      const hasSpeed = Math.abs(speed - 1.0) > 0.05;
+      const dotColor = hasSpeed ? 'blue' : 'green';
+      const qualityTitle = hasSpeed ? `訊號路徑: Podcast (${speed}x)` : '訊號路徑: Podcast';
+      const badgeText = `PODCAST ${isOffline ? '離線' : '串流'}${hasSpeed ? ` ${speed}x` : ''}`;
+
+      if (signalPathBadge) signalPathBadge.textContent = badgeText;
+      const sDot = document.getElementById('signalLightDot');
+      if (sDot) sDot.className = `signal-light-dot ${dotColor}`;
+      const sBtn = document.getElementById('btnSignalPath');
+      if (sBtn) sBtn.title = `音訊路徑 (Signal Path): ${badgeText}`;
+
+      const popTitle = document.getElementById('signalPopoverQualityTitle');
+      if (popTitle) popTitle.textContent = qualityTitle;
+      const popZone = document.getElementById('signalPopoverZoneName');
+      if (popZone) popZone.textContent = 'System Output';
+      const popDot = document.getElementById('signalPopoverZoneDot');
+      if (popDot) popDot.className = `signal-popover-dot ${dotColor}`;
+
+      const srcCircle = document.getElementById('timelineSourceCircle');
+      if (srcCircle) srcCircle.textContent = 'POD';
+      const srcDescEl = document.getElementById('timelineSourceDesc');
+      if (srcDescEl) {
+        srcDescEl.textContent = `${_podcastActiveEpMeta.showTitle || 'Podcast'} • ${isOffline ? '本機離線檔' : '線上串流'}`;
+      }
+
+      ['timelineStepHeadroom', 'timelineStepRg', 'timelineStepCrossfeed', 'timelineStepPeq', 'timelineStepConv', 'timelineStepDsp'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = 'none';
+      });
+      const stepAnalog = document.getElementById('timelineStepAnalog');
+      if (stepAnalog) {
+        if (hasSpeed) {
+          stepAnalog.style.display = 'flex';
+          const c = document.getElementById('timelineAnalogCircle');
+          const t = document.getElementById('timelineAnalogTitle');
+          const d = document.getElementById('timelineAnalogDesc');
+          if (c) c.textContent = `${speed}x`;
+          if (t) t.textContent = 'Podcast 倍速播放';
+          if (d) d.textContent = `即時時間伸縮（保留人聲音高 • ${speed}x）`;
+        } else {
+          stepAnalog.style.display = 'none';
+        }
+      }
+      const trDesc = document.getElementById('timelineTransportDesc');
+      if (trDesc) trDesc.textContent = 'rooPlayer';
+      const outTitle = document.getElementById('timelineOutputTitle');
+      if (outTitle) outTitle.textContent = 'System Output';
+      const outDot = document.getElementById('timelineOutputDot');
+      if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
+      const outDesc = document.getElementById('timelineOutputDesc');
+      if (outDesc) outDesc.textContent = '作業系統混音器 (OS Mixer)';
+      return;
+    }
+
+    // 0b. Internet Radio active: show exact live radio codec, Smart DSP & output zone
+    if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && _radioLastStatus && _radioLastStatus.active) {
+      const st = _radioLastStatus;
+      const codec = String(st.codec || 'STREAM').toUpperCase();
+      const isLosslessRadio = ['FLAC', 'WAV', 'ALAC', 'PCM'].includes(codec);
+      const inRate = Number(st.inputRate) || 44100;
+      const outRate = Number(st.outputRate) || inRate;
+      const br = Number(st.bitrateKbps) || 0;
+      const dsdRate = Number(st.dsdRate) || 0;
+      const isDsdOut = dsdRate > 0;
+      const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
+      const isAirPlayZone = isDlna && (state.activeDlnaDevice.protocol === 'airplay' || String(state.activeAudioZone || '').startsWith('airplay:'));
+      const analogLock = isAnalogExclusiveMode();
+      const dspExtraPop = buildDspExtraPayload();
+      const rawRadioMode = dspExtraPop.radioEnhance && dspExtraPop.radioEnhance !== 'off' ? dspExtraPop.radioEnhance : '';
+      const effRadioMode = isLosslessRadio
+        ? ''
+        : ((br >= 256 && (rawRadioMode === 'medium' || rawRadioMode === 'strong')) ? 'light' : rawRadioMode);
+      const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
+      const peqN = countActivePeqBands();
+      const peqOn = peqN > 0;
+      const convOn = !!buildConvPayload();
+      const headroomOn = !analogLock && !!(state.dsp && state.dsp.headroomEnabled && Number(state.dsp.headroomDb || 0) < 0);
+      const crossfeedOn = !analogLock && !!(state.dsp && state.dsp.crossfeedEnabled);
+      const srcChanged = isDsdOut || outRate !== inRate;
+      const isEnhanced = !isLosslessRadio || !!analogModePop || peqOn || convOn || headroomOn || crossfeedOn || srcChanged;
+      const dotColor = isEnhanced ? 'blue' : (isLosslessRadio ? 'purple' : 'green');
+      const qualityTitle = isEnhanced
+        ? '訊號路徑: 加強 (網路電台)'
+        : (isLosslessRadio ? '訊號路徑: 無損直通 (網路電台)' : '訊號路徑: 高音質 (網路電台)');
+      const badgeText = `RADIO ${codec}${br > 0 ? ` ${br}k` : ''} ${formatKhz(outRate)}`;
+
+      if (signalPathBadge) signalPathBadge.textContent = badgeText;
+      const sDot = document.getElementById('signalLightDot');
+      if (sDot) sDot.className = `signal-light-dot ${dotColor}`;
+      const sBtn = document.getElementById('btnSignalPath');
+      if (sBtn) sBtn.title = `音訊路徑 (Signal Path): ${badgeText}`;
+
+      const popTitle = document.getElementById('signalPopoverQualityTitle');
+      if (popTitle) popTitle.textContent = qualityTitle;
+      const popZone = document.getElementById('signalPopoverZoneName');
+      if (popZone) popZone.textContent = isDlna ? state.activeDlnaDevice.name : 'System Output';
+      const popDot = document.getElementById('signalPopoverZoneDot');
+      if (popDot) popDot.className = `signal-popover-dot ${dotColor}`;
+
+      const srcCircle = document.getElementById('timelineSourceCircle');
+      if (srcCircle) srcCircle.textContent = codec.slice(0, 4);
+      const srcDescEl = document.getElementById('timelineSourceDesc');
+      if (srcDescEl) {
+        srcDescEl.textContent = `網路電台 • ${st.stationName || 'LIVE'} (${codec}${br > 0 ? ` ${br}kbps` : ''} ${formatKhz(inRate)} 2ch)`;
+      }
+
+      const stepHr = document.getElementById('timelineStepHeadroom');
+      if (stepHr) stepHr.style.display = headroomOn ? 'flex' : 'none';
+      const stepRg = document.getElementById('timelineStepRg');
+      if (stepRg) {
+        if (!isLosslessRadio) {
+          stepRg.style.display = 'flex';
+          const rgD = document.getElementById('timelineRgDesc');
+          if (rgD) rgD.textContent = '廣播前端淨化（削波修圓 • 6秒慢速響度平衡 • -1.5 dB 餘裕）';
+        } else {
+          stepRg.style.display = 'none';
+        }
+      }
+      const stepAnalog = document.getElementById('timelineStepAnalog');
+      if (stepAnalog) {
+        const c = document.getElementById('timelineAnalogCircle');
+        const t = document.getElementById('timelineAnalogTitle');
+        const d = document.getElementById('timelineAnalogDesc');
+        if (effRadioMode) {
+          const rNames = { light: '輕度', medium: '標準', strong: '強力' };
+          stepAnalog.style.display = 'flex';
+          if (c) c.textContent = 'FM';
+          if (t) t.textContent = '4x 超取樣電台音質強化';
+          if (d) d.textContent = `模式：${rNames[effRadioMode] || effRadioMode}${br >= 256 && rawRadioMode !== effRadioMode ? '（高碼率自適應）' : ''}（零混疊雙頻段 SBR • 3 頻段微動態 • LR4 去嘶聲）`;
+        } else if (analogModePop) {
+          const aNames = { vinyl: '黑膠唱放', tape: '盤帶 15 ips', cassette: '懷舊卡帶' };
+          stepAnalog.style.display = 'flex';
+          if (c) c.textContent = 'ANL';
+          if (t) t.textContent = '類比處理與模擬 • 類比模擬';
+          if (d) d.textContent = `${aNames[analogModePop] || analogModePop}（4x 超取樣）`;
+        } else if (isLosslessRadio && rawRadioMode) {
+          stepAnalog.style.display = 'flex';
+          if (c) c.textContent = 'PURE';
+          if (t) t.textContent = '無損電台智慧直通';
+          if (d) d.textContent = '已自動旁通電台強化以維持 100% FLAC 無損純淨度';
+        } else {
+          stepAnalog.style.display = 'none';
+        }
+      }
+      const stepCf = document.getElementById('timelineStepCrossfeed');
+      if (stepCf) stepCf.style.display = crossfeedOn ? 'flex' : 'none';
+      const stepPeq = document.getElementById('timelineStepPeq');
+      if (stepPeq) stepPeq.style.display = peqOn ? 'flex' : 'none';
+      const stepConv = document.getElementById('timelineStepConv');
+      if (stepConv) stepConv.style.display = convOn ? 'flex' : 'none';
+      const stepDsp = document.getElementById('timelineStepDsp');
+      if (stepDsp) {
+        if (srcChanged) {
+          stepDsp.style.display = 'flex';
+          const c = document.getElementById('timelineDspCircle');
+          const t = document.getElementById('timelineDspTitle');
+          const d = document.getElementById('timelineDspDesc');
+          if (c) c.textContent = isDsdOut ? 'DSD' : 'PCM';
+          if (t) t.textContent = isDsdOut ? '即時 DSD 調變' : '取樣率正規化 / 升頻';
+          if (d) d.textContent = isDsdOut
+            ? `64-bit 浮點即時調變 ➔ ${(st.dsdMode || 'DSD').toUpperCase()}`
+            : `Kaiser 多相 Sinc ➔ ${formatKhz(outRate)} ${st.pcmBits || 24}bit`;
+        } else {
+          stepDsp.style.display = 'none';
+        }
+      }
+      const trDesc = document.getElementById('timelineTransportDesc');
+      if (trDesc) trDesc.textContent = 'rooPlayer';
+      const outTitle = document.getElementById('timelineOutputTitle');
+      if (outTitle) outTitle.textContent = isDlna ? state.activeDlnaDevice.name : 'System Output';
+      const outDot = document.getElementById('timelineOutputDot');
+      if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
+      const outDesc = document.getElementById('timelineOutputDesc');
+      if (outDesc) {
+        if (isAirPlayZone) outDesc.textContent = 'AirPlay 44.1kHz / 16-bit ALAC（Kaiser Sinc + TPDF Dither）';
+        else if (isDlna) outDesc.textContent = `DLNA / UPnP 即時串流 (${state.activeDlnaDevice.ip || ''})`;
+        else if (_radioUsingExclusive) outDesc.textContent = 'WASAPI Exclusive / ASIO 獨佔直出';
+        else outDesc.textContent = '作業系統混音器 (OS Mixer)';
+      }
+      return;
+    }
+
     let circleFmt = 'FLAC';
     let srcPrefix = '本機';
     if (track.isTidal) {
@@ -19904,6 +20090,8 @@ function peqScheduleReapply() {
     peqReapplyTimer = null;
     if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
     if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
+    if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0) return;
+    if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey) return;
     if (!state.isPlaying) return;
     restartCurrentStreamWithDsp();
   }, 220);
@@ -21042,6 +21230,48 @@ const PLAYER_RG_SCAN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill
 function updatePlayerReplayGainBadge(track = undefined) {
   const badge = document.getElementById('playerRgBadge');
   if (!badge) return;
+
+  // Podcast active: show offline badge if downloaded, else hide music ReplayGain badge
+  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta) {
+    const isOffline = !!(_podcastDownloadsMap && _podcastDownloadsMap[_podcastActiveEpKey]);
+    if (isOffline) {
+      badge.title = 'Podcast 本機離線單集（無需網路）';
+      badge.classList.add('is-tag');
+      badge.classList.remove('is-scan');
+      badge.innerHTML = PLAYER_RG_TAG_SVG;
+      badge.setAttribute('aria-hidden', 'false');
+      badge.style.display = '';
+    } else {
+      badge.style.display = 'none';
+      badge.classList.remove('is-tag', 'is-scan');
+      badge.innerHTML = '';
+      badge.removeAttribute('title');
+      badge.setAttribute('aria-hidden', 'true');
+    }
+    return;
+  }
+
+  // Internet Radio active: show broadcast auto-leveling badge for lossy radio, hide for lossless FLAC
+  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && _radioLastStatus && _radioLastStatus.active) {
+    const codec = String(_radioLastStatus.codec || '').toUpperCase();
+    const isLossless = ['FLAC', 'WAV', 'ALAC', 'PCM'].includes(codec);
+    if (!isLossless) {
+      badge.title = '廣播自動響度平衡 (-16 dBFS · 削波修圓 · -1.5 dB 餘裕)';
+      badge.classList.remove('is-tag');
+      badge.classList.add('is-scan');
+      badge.innerHTML = PLAYER_RG_SCAN_SVG;
+      badge.setAttribute('aria-hidden', 'false');
+      badge.style.display = '';
+    } else {
+      badge.style.display = 'none';
+      badge.classList.remove('is-tag', 'is-scan');
+      badge.innerHTML = '';
+      badge.removeAttribute('title');
+      badge.setAttribute('aria-hidden', 'true');
+    }
+    return;
+  }
+
   const trk = (track === null)
     ? null
     : (track || (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) || null);
@@ -23079,6 +23309,9 @@ function triggerLiveDspUpdate(options = {}) {
     if (ed && ed.style.display !== 'none') ufSchedulePreview();
   } catch (e) {}
   if (typeof syncSubsonicDspProfile === 'function') syncSubsonicDspProfile();
+  if (typeof syncRadioDsp === 'function') syncRadioDsp();
+  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0) return;
+  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey) return;
   if (!state.isPlaying) return;
   const track = state.queue[state.currentTrackIndex];
   if (!track || track.isDemo || !track.filePath) return;
@@ -24825,6 +25058,24 @@ if (window.electronAPI && window.electronAPI.onDlnaPrepareStatus) {
 }
 
 function togglePlayPause() {
+  // Bottom player bar integration: Podcast play/pause
+  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
+    if (_podcastAudioEl.paused) _podcastAudioEl.play().catch(() => {});
+    else _podcastAudioEl.pause();
+    return;
+  }
+  // Bottom player bar integration: Internet Radio stop / resume
+  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stopInternetRadio === 'function') {
+    if (_radioLastStation) _radioPausedStation = _radioLastStation;
+    stopInternetRadio(false);
+    return;
+  }
+  if (typeof _radioPausedStation === 'object' && _radioPausedStation && typeof playInternetRadioStation === 'function') {
+    const st = _radioPausedStation;
+    _radioPausedStation = null;
+    playInternetRadioStation(st);
+    return;
+  }
   if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
     yieldAirplayForAppPlayback().then(() => {
       if (state.currentTrackIndex >= 0 && state.currentTrackIndex < state.queue.length) {
@@ -25075,6 +25326,15 @@ function showToast(message) {
 }
 
 function playNextTrack(fromAutoEnd = false) {
+  if (!fromAutoEnd && typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
+    const dur = Number.isFinite(_podcastAudioEl.duration) ? _podcastAudioEl.duration : Infinity;
+    _podcastAudioEl.currentTime = Math.min(dur, (_podcastAudioEl.currentTime || 0) + 30);
+    return;
+  }
+  if (!fromAutoEnd && typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stepRadioStation === 'function') {
+    stepRadioStation(1);
+    return;
+  }
   if (!state.queue.length) return;
 
   if (state.isShuffle) {
@@ -25128,6 +25388,14 @@ function playNextTrack(fromAutoEnd = false) {
 }
 
 function playPrevTrack() {
+  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
+    _podcastAudioEl.currentTime = Math.max(0, (_podcastAudioEl.currentTime || 0) - 15);
+    return;
+  }
+  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stepRadioStation === 'function') {
+    stepRadioStation(-1);
+    return;
+  }
   if (!state.queue.length) return;
 
   const track = state.queue[state.currentTrackIndex];
@@ -25384,6 +25652,22 @@ scrubberBar.addEventListener('click', (e) => {
   const clickX = e.clientX - rect.left;
   const ratio = Math.max(0, Math.min(1, clickX / rect.width));
 
+  // Bottom player bar integration: Podcast seek / Radio live non-seekable
+  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
+    const dur = Number.isFinite(_podcastAudioEl.duration) && _podcastAudioEl.duration > 0
+      ? _podcastAudioEl.duration
+      : ((_podcastActiveEpMeta && _podcastActiveEpMeta.durationSecs) || 0);
+    if (dur > 0) {
+      const targetSec = Math.max(0, Math.min(dur, ratio * dur));
+      try { _podcastAudioEl.currentTime = targetSec; } catch (_) {}
+      updatePodcastSeekUI(targetSec, dur);
+    }
+    return;
+  }
+  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0) {
+    return;
+  }
+
   const track = state.queue[state.currentTrackIndex];
   if (!track) return;
 
@@ -25527,6 +25811,9 @@ function applyVolume(v) {
   const activeZ = state.activeAudioZone || 'local';
   if (activeZ === 'local') {
     nativeAudio.volume = v;
+  }
+  if (typeof _podcastAudioEl !== 'undefined' && _podcastAudioEl) {
+    _podcastAudioEl.volume = state.lineOut ? 1.0 : Math.max(0, Math.min(1, v));
   }
   if (!state.lineOut && typeof saveZoneVolume === 'function') {
     saveZoneVolume(activeZ, v);
@@ -29782,7 +30069,30 @@ function setupPlayerControls() {
   // Now Playing Modal (Bottom-Left Cover trigger)
   const playerCoverBox = document.getElementById('playerCoverBox');
   if (playerCoverBox) {
-    playerCoverBox.addEventListener('click', openNowPlayingModal);
+    playerCoverBox.addEventListener('click', () => {
+      if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0) {
+        if (typeof navigateTo === 'function') navigateTo('radio');
+        return;
+      }
+      if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey) {
+        if (typeof navigateTo === 'function') navigateTo('podcast');
+        return;
+      }
+      openNowPlayingModal();
+    });
+  }
+  const btnPlayerPodSpeed = document.getElementById('btnPlayerPodSpeed');
+  if (btnPlayerPodSpeed) {
+    btnPlayerPodSpeed.addEventListener('click', () => {
+      const speeds = [1.0, 1.25, 1.5, 1.75, 2.0, 0.75];
+      const cur = (_podcastAudioEl && _podcastAudioEl.playbackRate) || 1.0;
+      const idx = speeds.findIndex(s => Math.abs(s - cur) < 0.05);
+      const next = speeds[(idx + 1) % speeds.length];
+      if (_podcastAudioEl) _podcastAudioEl.playbackRate = next;
+      const sel = document.getElementById('podcastSpeedSelect');
+      if (sel) sel.value = String(next);
+      if (typeof updatePodcastPlayerBarState === 'function') updatePodcastPlayerBarState();
+    });
   }
   const btnCloseNP = document.getElementById('btnCloseNowPlaying');
   if (btnCloseNP) {
@@ -29922,6 +30232,29 @@ function setupPlayerControls() {
   if (playerHeartBtn) {
     playerHeartBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      // Podcast active: toggle subscription for active show
+      if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta && _podcastActiveEpMeta.feedUrl) {
+        const showObj = (_podcastActiveShow && _podcastActiveShow.feedUrl === _podcastActiveEpMeta.feedUrl)
+          ? _podcastActiveShow
+          : {
+              id: _podcastActiveEpMeta.feedUrl,
+              title: _podcastActiveEpMeta.showTitle || 'Podcast',
+              author: '',
+              feedUrl: _podcastActiveEpMeta.feedUrl,
+              artworkUrl: _podcastActiveEpMeta.artworkUrl || '',
+            };
+        const sub = togglePodcastSubscription(showObj);
+        if (typeof syncBottomPlayerHeartForRadioOrPodcast === 'function') syncBottomPlayerHeartForRadioOrPodcast();
+        showToast(sub ? `已訂閱 Podcast：${showObj.title}` : `已取消訂閱：${showObj.title}`);
+        return;
+      }
+      // Internet Radio active: toggle favorite for active station
+      if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && _radioLastStation) {
+        const fav = toggleRadioFavorite(_radioLastStation);
+        if (typeof syncBottomPlayerHeartForRadioOrPodcast === 'function') syncBottomPlayerHeartForRadioOrPodcast();
+        showToast(fav ? `已收藏電台：${_radioLastStation.name}` : `已移除電台收藏：${_radioLastStation.name}`);
+        return;
+      }
       if (state.currentTrackIndex !== -1 && state.queue[state.currentTrackIndex]) {
         toggleTrackFavorite(state.queue[state.currentTrackIndex], playerHeartBtn);
       } else {
@@ -31468,9 +31801,12 @@ async function yieldExternalSources(except = null) {
     yielded = true;
     await setAudioCaptureEnabled(false, false, false);
   }
-  if (except !== 'radio' && typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stopInternetRadio === 'function') {
-    yielded = true;
-    await stopInternetRadio(false);
+  if (except !== 'radio') {
+    if (typeof _radioPausedStation !== 'undefined') _radioPausedStation = null;
+    if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stopInternetRadio === 'function') {
+      yielded = true;
+      await stopInternetRadio(false);
+    }
   }
   if (except !== 'podcast' && typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && typeof stopPodcastPlayback === 'function') {
     yielded = true;
@@ -37985,6 +38321,8 @@ const RADIO_FAVORITES_STORAGE_KEY = 'rooplayer_radio_favorites_v1';
 let _radioUiBound = false;
 let _radioActiveSessionId = 0;
 let _radioLastStatus = null;
+let _radioLastStation = null;
+let _radioPausedStation = null;
 let _radioCurrentCategory = 'audiophile';
 let _radioCurrentStations = [];
 let _radioUsingExclusive = false;
@@ -38050,7 +38388,33 @@ function toggleRadioFavorite(st) {
   } else {
     renderRadioStationsGrid(_radioCurrentStations);
   }
+  if (typeof syncBottomPlayerHeartForRadioOrPodcast === 'function') syncBottomPlayerHeartForRadioOrPodcast();
   return added;
+}
+
+function syncBottomPlayerHeartForRadioOrPodcast() {
+  const playerHeartBtn = document.getElementById('btnPlayerHeart');
+  if (!playerHeartBtn) return;
+  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta && _podcastActiveEpMeta.feedUrl) {
+    const sub = isPodcastSubscribed(_podcastActiveEpMeta.feedUrl);
+    playerHeartBtn.classList.toggle('active', sub);
+    playerHeartBtn.innerHTML = getHeartSvg(sub, 16);
+    playerHeartBtn.title = sub ? '取消訂閱此 Podcast' : '訂閱此 Podcast';
+    return;
+  }
+  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && _radioLastStation) {
+    const fav = isRadioFavorite(_radioLastStation);
+    playerHeartBtn.classList.toggle('active', fav);
+    playerHeartBtn.innerHTML = getHeartSvg(fav, 16);
+    playerHeartBtn.title = fav ? '從電台收藏移除' : '加入電台收藏';
+    return;
+  }
+  if (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) {
+    const isFav = isTrackFavorite(state.queue[state.currentTrackIndex]);
+    playerHeartBtn.classList.toggle('active', isFav);
+    playerHeartBtn.innerHTML = getHeartSvg(isFav, 16);
+    playerHeartBtn.title = isFav ? '從最愛歌曲移除' : '加入最愛歌曲';
+  }
 }
 
 function updateRadioFavCountBadge() {
@@ -38162,15 +38526,60 @@ function updateRadioLiveUI(status) {
     // Mirror to bottom player bar
     const pTitle = document.getElementById('playerTitle');
     const pArtist = document.getElementById('playerArtist');
-    const pCover = document.getElementById('playerCover');
+    const pCover = document.getElementById('playerCoverImg');
+    const pPodSpeed = document.getElementById('btnPlayerPodSpeed');
     if (pTitle) pTitle.textContent = st.nowPlaying || name;
-    if (pArtist) pArtist.textContent = st.nowPlaying ? `${name} · LIVE` : `網路電台 · ${techText || 'LIVE'}`;
-    if (pCover && st.stationCover) pCover.src = st.stationCover;
+    if (pArtist) pArtist.textContent = st.nowPlaying ? `${name} · LIVE · ${techText}` : `網路電台 · ${techText || 'LIVE'}`;
+    if (pCover) pCover.src = st.stationCover || 'icon.png';
+    if (pPodSpeed) pPodSpeed.style.display = 'none';
+    if (typeof currentTimeLabel !== 'undefined' && currentTimeLabel) currentTimeLabel.textContent = 'LIVE';
+    if (typeof totalTimeLabel !== 'undefined' && totalTimeLabel) totalTimeLabel.textContent = codec || 'LIVE';
+    if (typeof setScrubberFillPercent === 'function') setScrubberFillPercent(100);
+    if (typeof btnPrev !== 'undefined' && btnPrev) btnPrev.title = '上一台電台';
+    if (typeof btnNext !== 'undefined' && btnNext) btnNext.title = '下一台電台';
+    state.isPlaying = true;
+    if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+    syncBottomPlayerHeartForRadioOrPodcast();
+    updatePlayerReplayGainBadge();
+    updateSignalPathUI();
+  } else if (!_podcastActiveEpKey) {
+    if (typeof btnPrev !== 'undefined' && btnPrev) btnPrev.title = '上一首';
+    if (typeof btnNext !== 'undefined' && btnNext) btnNext.title = '下一首';
+    state.isPlaying = false;
+    if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+    syncBottomPlayerHeartForRadioOrPodcast();
+    updatePlayerReplayGainBadge();
+    updateSignalPathUI();
   }
 
   if (state.currentView === 'radio') {
-    renderRadioStationsGrid(_radioCurrentStations);
+    syncRadioPlayingCardClass();
   }
+}
+
+function syncRadioPlayingCardClass() {
+  const grid = document.getElementById('radioStationGrid');
+  if (!grid) return;
+  const activeUrl = (_radioLastStatus && _radioLastStatus.active && _radioActiveSessionId !== 0)
+    ? String(_radioLastStatus.stationUrl || '').trim()
+    : '';
+  grid.querySelectorAll('.radio-card[data-radio-idx]').forEach(card => {
+    const idx = parseInt(card.getAttribute('data-radio-idx'), 10);
+    const st = _radioCurrentStations[idx];
+    const isPlaying = !!(activeUrl && st && getRadioStationUrl(st) === activeUrl);
+    card.classList.toggle('is-playing', isPlaying);
+  });
+}
+
+function stepRadioStation(delta) {
+  const list = (_radioCurrentStations && _radioCurrentStations.length > 0)
+    ? _radioCurrentStations
+    : loadRadioFavorites();
+  if (!list || list.length === 0) return;
+  const curUrl = _radioLastStatus ? String(_radioLastStatus.stationUrl || '').trim() : '';
+  const curIdx = list.findIndex(s => getRadioStationUrl(s) === curUrl);
+  const nextIdx = curIdx >= 0 ? (curIdx + delta + list.length) % list.length : 0;
+  playInternetRadioStation(list[nextIdx]);
 }
 
 async function routeRadioToActiveZone(status) {
@@ -38316,6 +38725,8 @@ async function playInternetRadioStation(station) {
     ? buildAudioCaptureDspConfig(44100)
     : null;
 
+  _radioLastStation = station;
+  _radioPausedStation = null;
   try {
     const status = await window.electronAPI.radioStart(
       url,
@@ -38588,6 +38999,7 @@ function bindRadioViewUIOnce() {
   if (dspBtn) {
     dspBtn.addEventListener('click', () => {
       if (typeof navigateTo === 'function') navigateTo('dsp');
+      if (typeof switchMuseTab === 'function') switchMuseTab('analog');
     });
   }
 }
@@ -38607,6 +39019,106 @@ const PODCAST_SUBS_KEY = 'rooplayer_podcast_subs_v1';
 const PODCAST_PROGRESS_KEY = 'rooplayer_podcast_progress_v1';
 const PODCAST_DL_META_KEY = 'rooplayer_podcast_downloads_meta_v1';
 const PODCAST_COVER_SIZE_KEY = 'rooplayer_podcast_cover_size';
+const PODCAST_VOICE_BOOST_KEY = 'rooplayer_podcast_voice_boost';
+const PODCAST_FEED_CACHE_TTL_MS = 5 * 60 * 1000;
+
+let _podcastFeedCache = new Map(); // feedUrl -> { ts, feed }
+let _podcastProgressCache = null;
+let _podcastProgressDirty = false;
+let _podcastLastFlushMs = 0;
+let _podcastActiveDlnaDeviceId = null;
+let _podcastVoiceCtx = null;
+let _podcastVoiceNodes = null;
+let _podcastAudioWebAudioAttached = false;
+
+function getPodcastVoiceBoostPref() {
+  try {
+    const v = localStorage.getItem(PODCAST_VOICE_BOOST_KEY);
+    return v === null ? true : v === '1';
+  } catch (_) {
+    return true;
+  }
+}
+
+function setPodcastVoiceBoostPref(enabled) {
+  const val = !!enabled;
+  try {
+    localStorage.setItem(PODCAST_VOICE_BOOST_KEY, val ? '1' : '0');
+  } catch (_) {}
+  applyPodcastVoiceChainState(val);
+  updatePodcastVoiceBoostBtnUI();
+}
+
+function updatePodcastVoiceBoostBtnUI() {
+  const btn = document.getElementById('btnPodcastVoiceBoost');
+  if (!btn) return;
+  const on = getPodcastVoiceBoostPref();
+  btn.classList.toggle('radio-btn-accent', on);
+  btn.title = on ? '人聲清晰與音量平衡：已啟用' : '人聲清晰與音量平衡：已停用';
+}
+
+function ensurePodcastVoiceChain(audioEl) {
+  if (_podcastAudioWebAudioAttached && _podcastVoiceNodes) {
+    applyPodcastVoiceChainState(getPodcastVoiceBoostPref());
+    return true;
+  }
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return false;
+    const ctx = _podcastVoiceCtx || new Ctx();
+    _podcastVoiceCtx = ctx;
+    const src = ctx.createMediaElementSource(audioEl);
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.value = 80;
+    hpf.Q.value = 0.707;
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 3000;
+    presence.Q.value = 1.1;
+    const deess = ctx.createBiquadFilter();
+    deess.type = 'peaking';
+    deess.frequency.value = 7500;
+    deess.Q.value = 2.0;
+    const comp = ctx.createDynamicsCompressor();
+    comp.knee.value = 12;
+    comp.attack.value = 0.01;
+    comp.release.value = 0.2;
+
+    src.connect(hpf);
+    hpf.connect(presence);
+    presence.connect(deess);
+    deess.connect(comp);
+    comp.connect(ctx.destination);
+
+    _podcastVoiceNodes = { src, hpf, presence, deess, comp };
+    _podcastAudioWebAudioAttached = true;
+    applyPodcastVoiceChainState(getPodcastVoiceBoostPref());
+    return true;
+  } catch (err) {
+    console.warn('[Podcast] WebAudio voice chain unavailable:', err);
+    return false;
+  }
+}
+
+function applyPodcastVoiceChainState(enabled) {
+  if (!_podcastVoiceNodes || !_podcastVoiceCtx) return;
+  const now = _podcastVoiceCtx.currentTime;
+  const { hpf, presence, deess, comp } = _podcastVoiceNodes;
+  if (enabled) {
+    hpf.frequency.setTargetAtTime(80, now, 0.02);
+    presence.gain.setTargetAtTime(2.2, now, 0.02);
+    deess.gain.setTargetAtTime(-1.2, now, 0.02);
+    comp.threshold.setTargetAtTime(-22, now, 0.02);
+    comp.ratio.setTargetAtTime(3.0, now, 0.02);
+  } else {
+    hpf.frequency.setTargetAtTime(10, now, 0.02);
+    presence.gain.setTargetAtTime(0.0, now, 0.02);
+    deess.gain.setTargetAtTime(0.0, now, 0.02);
+    comp.threshold.setTargetAtTime(0, now, 0.02);
+    comp.ratio.setTargetAtTime(1.0, now, 0.02);
+  }
+}
 
 function getPodcastCoverSize() {
   try {
@@ -38663,15 +39175,28 @@ function savePodcastSubs(list) {
 }
 
 function loadPodcastProgressMap() {
+  if (_podcastProgressCache) return _podcastProgressCache;
   try {
     const obj = JSON.parse(localStorage.getItem(PODCAST_PROGRESS_KEY) || '{}');
-    return (obj && typeof obj === 'object') ? obj : {};
+    _podcastProgressCache = (obj && typeof obj === 'object') ? obj : {};
   } catch (_) {
-    return {};
+    _podcastProgressCache = {};
   }
+  return _podcastProgressCache;
 }
 
-function savePodcastProgressEntry(epKey, posSec, durSec, played = false) {
+function flushPodcastProgressCache(force = false) {
+  if (!_podcastProgressCache || (!_podcastProgressDirty && !force)) return;
+  const now = Date.now();
+  if (!force && now - _podcastLastFlushMs < 10_000) return;
+  _podcastProgressDirty = false;
+  _podcastLastFlushMs = now;
+  try {
+    localStorage.setItem(PODCAST_PROGRESS_KEY, JSON.stringify(_podcastProgressCache));
+  } catch (_) {}
+}
+
+function savePodcastProgressEntry(epKey, posSec, durSec, played = false, immediateFlush = false) {
   if (!epKey) return;
   const map = loadPodcastProgressMap();
   map[epKey] = {
@@ -38680,9 +39205,8 @@ function savePodcastProgressEntry(epKey, posSec, durSec, played = false) {
     played: !!played,
     updatedAt: Date.now(),
   };
-  try {
-    localStorage.setItem(PODCAST_PROGRESS_KEY, JSON.stringify(map));
-  } catch (_) {}
+  _podcastProgressDirty = true;
+  flushPodcastProgressCache(immediateFlush);
 }
 
 function loadPodcastDlMetaMap() {
@@ -38787,6 +39311,7 @@ function togglePodcastSubscription(show) {
   }
   savePodcastSubs(subs);
   updatePodcastDetailSubBtn();
+  if (typeof syncBottomPlayerHeartForRadioOrPodcast === 'function') syncBottomPlayerHeartForRadioOrPodcast();
   return subscribed;
 }
 
@@ -38906,11 +39431,11 @@ function renderPodcastEpisodesList() {
 
     let dlBtnHtml = '';
     if (dlInfo) {
-      dlBtnHtml = `<button class="radio-btn" data-ep-del-dl="${idx}" title="刪除離線檔 (${formatBytesShort(dlInfo.fileSize)})">已下載 ✕</button>`;
+      dlBtnHtml = `<button class="radio-btn" data-ep-del-dl="${idx}" data-ep-dl-key="${escapeRadioHtml(key)}" title="刪除離線檔 (${formatBytesShort(dlInfo.fileSize)})">已下載 ✕</button>`;
     } else if (typeof dlPct === 'number') {
-      dlBtnHtml = `<button class="radio-btn" disabled>下載中 ${dlPct}%</button>`;
+      dlBtnHtml = `<button class="radio-btn" data-ep-dl-key="${escapeRadioHtml(key)}" disabled>下載中 ${dlPct}%</button>`;
     } else {
-      dlBtnHtml = `<button class="radio-btn" data-ep-dl="${idx}">下載</button>`;
+      dlBtnHtml = `<button class="radio-btn" data-ep-dl="${idx}" data-ep-dl-key="${escapeRadioHtml(key)}">下載</button>`;
     }
 
     return `
@@ -38976,9 +39501,31 @@ async function openPodcastShowDetail(show, forceRefresh = false) {
     return;
   }
 
+  const cached = !forceRefresh ? _podcastFeedCache.get(show.feedUrl) : null;
+  if (cached && (Date.now() - cached.ts) < PODCAST_FEED_CACHE_TTL_MS && cached.feed) {
+    const feed = cached.feed;
+    _podcastActiveShow = Object.assign({}, show, {
+      title: feed.title || show.title,
+      author: feed.author || show.author,
+      description: feed.description || show.description,
+      artworkUrl: feed.artworkUrl || show.artworkUrl,
+    });
+    if (titleEl) titleEl.textContent = _podcastActiveShow.title;
+    if (authorEl) authorEl.textContent = _podcastActiveShow.author;
+    if (descEl) descEl.textContent = _podcastActiveShow.description;
+    if (artEl && _podcastActiveShow.artworkUrl) {
+      artEl.innerHTML = `<img src="${escapeRadioHtml(_podcastActiveShow.artworkUrl)}" alt="" onerror="this.remove();">`;
+    }
+    _podcastActiveEpisodes = Array.isArray(feed.episodes) ? feed.episodes : [];
+    if (statusEl) statusEl.style.display = 'none';
+    renderPodcastEpisodesList();
+    return;
+  }
+
   try {
     const feed = await window.electronAPI.podcastFetchFeed(show.feedUrl);
     if (feed) {
+      _podcastFeedCache.set(show.feedUrl, { ts: Date.now(), feed });
       _podcastActiveShow = Object.assign({}, show, {
         title: feed.title || show.title,
         author: feed.author || show.author,
@@ -39026,11 +39573,14 @@ function ensurePodcastAudioElement() {
     updatePodcastSeekUI(el.currentTime || 0, dur);
   });
   el.addEventListener('play', () => updatePodcastPlayerBarState());
-  el.addEventListener('pause', () => updatePodcastPlayerBarState());
+  el.addEventListener('pause', () => {
+    flushPodcastProgressCache(true);
+    updatePodcastPlayerBarState();
+  });
   el.addEventListener('ended', () => {
     if (_podcastActiveEpKey) {
       const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-      savePodcastProgressEntry(_podcastActiveEpKey, dur, dur, true);
+      savePodcastProgressEntry(_podcastActiveEpKey, dur, dur, true, true);
     }
     updatePodcastPlayerBarState();
     renderPodcastEpisodesList();
@@ -39043,22 +39593,41 @@ function updatePodcastSeekUI(cur, dur) {
   const curEl = document.getElementById('podcastTimeCur');
   const durEl = document.getElementById('podcastTimeDur');
   const slider = document.getElementById('podcastSeekSlider');
+  const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
   if (curEl) curEl.textContent = formatPodcastTime(cur);
   if (durEl) durEl.textContent = formatPodcastTime(dur);
   if (slider && !_podcastSeekDragging) {
-    const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
     slider.value = String(Math.round(pct * 10));
     slider.style.setProperty('--pod-pct', `${pct.toFixed(1)}%`);
+  }
+  // Sync bottom player bar scrubber & timestamps
+  if (_podcastActiveEpKey) {
+    if (typeof currentTimeLabel !== 'undefined' && currentTimeLabel) currentTimeLabel.textContent = formatPodcastTime(cur);
+    if (typeof totalTimeLabel !== 'undefined' && totalTimeLabel) totalTimeLabel.textContent = formatPodcastTime(dur);
+    if (typeof setScrubberFillPercent === 'function') setScrubberFillPercent(pct);
   }
 }
 
 function updatePodcastPlayerBarState() {
   const bar = document.getElementById('podcastPlayerBar');
   const ppBtn = document.getElementById('btnPodcastPlayPause');
+  const pPodSpeed = document.getElementById('btnPlayerPodSpeed');
   if (!bar) return;
   const active = !!(_podcastActiveEpKey && _podcastActiveEpMeta);
   bar.style.display = active ? 'flex' : 'none';
-  if (!active) return;
+  if (!active) {
+    if (pPodSpeed) pPodSpeed.style.display = 'none';
+    if (!_radioActiveSessionId) {
+      if (typeof btnPrev !== 'undefined' && btnPrev) btnPrev.title = '上一首';
+      if (typeof btnNext !== 'undefined' && btnNext) btnNext.title = '下一首';
+      state.isPlaying = false;
+      if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+      syncBottomPlayerHeartForRadioOrPodcast();
+      updatePlayerReplayGainBadge();
+      updateSignalPathUI();
+    }
+    return;
+  }
 
   const epEl = document.getElementById('podcastPlayerEp');
   const showEl = document.getElementById('podcastPlayerShow');
@@ -39073,13 +39642,27 @@ function updatePodcastPlayerBarState() {
   const isPaused = !_podcastAudioEl || _podcastAudioEl.paused;
   if (ppBtn) ppBtn.textContent = isPaused ? '播放' : '暫停';
 
+  const speed = (_podcastAudioEl && _podcastAudioEl.playbackRate) || 1.0;
+  if (pPodSpeed) {
+    pPodSpeed.style.display = '';
+    pPodSpeed.textContent = `${speed}x`;
+    pPodSpeed.classList.toggle('is-fast', Math.abs(speed - 1.0) > 0.05);
+  }
+
   // Mirror to bottom player bar
   const pTitle = document.getElementById('playerTitle');
   const pArtist = document.getElementById('playerArtist');
-  const pCover = document.getElementById('playerCover');
+  const pCover = document.getElementById('playerCoverImg');
   if (pTitle) pTitle.textContent = _podcastActiveEpMeta.title || '';
   if (pArtist) pArtist.textContent = `${_podcastActiveEpMeta.showTitle || 'Podcast'} · Podcast`;
-  if (pCover && _podcastActiveEpMeta.artworkUrl) pCover.src = _podcastActiveEpMeta.artworkUrl;
+  if (pCover) pCover.src = _podcastActiveEpMeta.artworkUrl || 'icon.png';
+  if (typeof btnPrev !== 'undefined' && btnPrev) btnPrev.title = '倒退 15 秒';
+  if (typeof btnNext !== 'undefined' && btnNext) btnNext.title = '快轉 30 秒';
+  state.isPlaying = !isPaused;
+  if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
+  syncBottomPlayerHeartForRadioOrPodcast();
+  updatePlayerReplayGainBadge();
+  updateSignalPathUI();
 }
 
 async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null) {
@@ -39095,10 +39678,11 @@ async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null) {
     if (typeof exclusiveStop === 'function') await exclusiveStop().catch(() => {});
   } catch (_) {}
 
-  const el = ensurePodcastAudioElement();
   const dlInfo = _podcastDownloadsMap[key];
+  const isDlna = typeof isActiveZoneDlnaTarget === 'function' && isActiveZoneDlnaTarget();
   let playSrc = ep.audioUrl;
-  if (dlInfo && dlInfo.filePath) {
+  const isLocalOffline = !!(dlInfo && dlInfo.filePath);
+  if (isLocalOffline) {
     if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.convertFileSrc === 'function') {
       playSrc = window.__TAURI__.core.convertFileSrc(dlInfo.filePath);
     } else if (window.electronAPI && typeof window.electronAPI.getSoxStreamUrl === 'function') {
@@ -39117,6 +39701,31 @@ async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null) {
   };
   _podcastLastSavedSec = 0;
 
+  // Direct DLNA push when active zone is DLNA (zero transcoding, remote HTTP URL)
+  if (isDlna && /^https?:\/\//i.test(ep.audioUrl) && window.electronAPI && typeof window.electronAPI.dlnaPlayLiveUrl === 'function') {
+    try {
+      await window.electronAPI.dlnaPlayLiveUrl({
+        deviceId: state.activeAudioZone,
+        streamUrl: ep.audioUrl,
+        title: _podcastActiveEpMeta.title,
+        artist: _podcastActiveEpMeta.showTitle,
+        album: 'Podcast',
+        coverUrl: _podcastActiveEpMeta.artworkUrl || null,
+        sampleRate: 44100,
+        dsdHz: null,
+      });
+      _podcastActiveDlnaDeviceId = state.activeAudioZone;
+      updatePodcastPlayerBarState();
+      renderPodcastEpisodesList();
+      showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
+      return;
+    } catch (err) {
+      console.warn('[Podcast] DLNA direct push failed, falling back to local:', err);
+      _podcastActiveDlnaDeviceId = null;
+    }
+  }
+
+  const el = ensurePodcastAudioElement();
   const prog = loadPodcastProgressMap()[key];
   const startPos = seekToSec !== null
     ? Math.max(0, Number(seekToSec) || 0)
@@ -39125,8 +39734,24 @@ async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null) {
   const speedSel = document.getElementById('podcastSpeedSelect');
   const speed = speedSel ? (parseFloat(speedSel.value) || 1.0) : 1.0;
 
+  // Safe CORS-aware WebAudio Voice Clarity + Dynamics Leveling:
+  // Offline files are always same-origin (asset://), so attach WebAudio cleanly.
+  // For remote streams, only attach WebAudio if not yet attached and keep direct fallback on CORS error.
+  if (isLocalOffline && getPodcastVoiceBoostPref()) {
+    el.crossOrigin = 'anonymous';
+    ensurePodcastVoiceChain(el);
+    if (_podcastVoiceCtx && _podcastVoiceCtx.state === 'suspended') {
+      _podcastVoiceCtx.resume().catch(() => {});
+    }
+  } else if (!_podcastAudioWebAudioAttached) {
+    el.removeAttribute('crossorigin');
+  } else if (_podcastVoiceCtx && _podcastVoiceCtx.state === 'suspended') {
+    _podcastVoiceCtx.resume().catch(() => {});
+  }
+
   el.src = playSrc;
   el.playbackRate = speed;
+  el.volume = state.lineOut ? 1.0 : Math.max(0, Math.min(1, Number(state.volume) || 1.0));
   if (startPos > 0) {
     const onMeta = () => {
       try { el.currentTime = startPos; } catch (_) {}
@@ -39139,16 +39764,21 @@ async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null) {
     showToast(`無法播放單集：${err?.message || err}`);
   });
 
+  updatePodcastVoiceBoostBtnUI();
   updatePodcastPlayerBarState();
   renderPodcastEpisodesList();
   if (_podcastCurrentTab === 'downloads') renderPodcastDownloadsList();
 }
 
 function stopPodcastPlayback(showFeedback = false) {
+  if (_podcastActiveDlnaDeviceId && window.electronAPI && typeof window.electronAPI.dlnaStop === 'function') {
+    window.electronAPI.dlnaStop(_podcastActiveDlnaDeviceId).catch(() => {});
+  }
+  _podcastActiveDlnaDeviceId = null;
   if (_podcastAudioEl) {
     if (_podcastActiveEpKey && _podcastAudioEl.currentTime > 1) {
       const dur = Number.isFinite(_podcastAudioEl.duration) ? _podcastAudioEl.duration : 0;
-      savePodcastProgressEntry(_podcastActiveEpKey, _podcastAudioEl.currentTime, dur, dur > 30 && _podcastAudioEl.currentTime >= dur * 0.95);
+      savePodcastProgressEntry(_podcastActiveEpKey, _podcastAudioEl.currentTime, dur, dur > 30 && _podcastAudioEl.currentTime >= dur * 0.95, true);
     }
     try {
       _podcastAudioEl.pause();
@@ -39300,11 +39930,24 @@ function bindPodcastViewUIOnce() {
       if (!ev || !ev.episodeKey) return;
       if (ev.status === 'done') {
         delete _podcastDownloadingPct[ev.episodeKey];
-      } else {
-        _podcastDownloadingPct[ev.episodeKey] = Number(ev.percent) || 0;
+        if (state.currentView === 'podcast' && _podcastActiveShow) {
+          renderPodcastEpisodesList();
+        }
+        return;
       }
-      if (state.currentView === 'podcast' && _podcastActiveShow) {
-        renderPodcastEpisodesList();
+      const pct = Number(ev.percent) || 0;
+      _podcastDownloadingPct[ev.episodeKey] = pct;
+      // In-place button text update: avoids rebuilding up to 200 episode rows & preserves open Shownotes
+      const epListEl = document.getElementById('podcastEpisodeList');
+      if (epListEl) {
+        const btns = epListEl.querySelectorAll('[data-ep-dl-key]');
+        for (const btn of btns) {
+          if (btn.getAttribute('data-ep-dl-key') === ev.episodeKey) {
+            btn.disabled = true;
+            btn.textContent = `下載中 ${pct}%`;
+            break;
+          }
+        }
       }
     });
   }
@@ -39569,6 +40212,15 @@ function bindPodcastViewUIOnce() {
       if (_podcastAudioEl) _podcastAudioEl.playbackRate = parseFloat(speedSel.value) || 1.0;
     });
   }
+  const voiceBtn = document.getElementById('btnPodcastVoiceBoost');
+  if (voiceBtn) {
+    voiceBtn.addEventListener('click', () => {
+      const next = !getPodcastVoiceBoostPref();
+      setPodcastVoiceBoostPref(next);
+      showToast(next ? '已啟用 Podcast 人聲清晰與音量平衡' : '已停用 Podcast 人聲強化');
+    });
+  }
+  updatePodcastVoiceBoostBtnUI();
   const stopBtn = document.getElementById('btnPodcastStop');
   if (stopBtn) stopBtn.addEventListener('click', () => stopPodcastPlayback(true));
 
