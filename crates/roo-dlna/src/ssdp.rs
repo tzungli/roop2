@@ -308,6 +308,8 @@ pub async fn discover_dlna_devices(timeout_sec: u64) -> Result<Vec<DlnaDevice>> 
         "urn:schemas-upnp-org:device:MediaRenderer:1",
         "urn:schemas-upnp-org:device:MediaRenderer:2",
         "urn:schemas-upnp-org:service:AVTransport:1",
+        "urn:av-openhome-org:service:Product:1",
+        "urn:av-openhome-org:service:Playlist:1",
         "upnp:rootdevice",
         "ssdp:all",
     ];
@@ -1158,9 +1160,14 @@ async fn fetch_device_desc(
 
     let name = format_dlna_display_name(&raw_name, &model, &manufacturer);
 
-    // Must have a valid AVTransport service to receive and play audio streams
+    // Must have a valid AVTransport or OpenHome Playlist service to receive and play audio streams
     let (av_transport_url, av_transport_service_type) = match extract_service(dev_xml, "AVTransport", &base_url)
         .or_else(|| extract_service(&xml, "AVTransport", &base_url))
+        .or_else(|| {
+            extract_service(dev_xml, "Playlist", &base_url)
+                .or_else(|| extract_service(&xml, "Playlist", &base_url))
+                .filter(|(_, st)| st.to_ascii_lowercase().contains("openhome"))
+        })
     {
         Some(v) => v,
         None => {
@@ -1188,6 +1195,11 @@ async fn fetch_device_desc(
 
     let (rendering_control_url, rendering_control_service_type) = extract_service(dev_xml, "RenderingControl", &base_url)
         .or_else(|| extract_service(&xml, "RenderingControl", &base_url))
+        .or_else(|| {
+            extract_service(dev_xml, "Volume", &base_url)
+                .or_else(|| extract_service(&xml, "Volume", &base_url))
+                .filter(|(_, st)| st.to_ascii_lowercase().contains("openhome"))
+        })
         .unwrap_or_else(|| {
             let fallback_url = resolve_url(&base_url, "/RenderingControl/control");
             (fallback_url, default_rendering_control_service_type())

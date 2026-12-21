@@ -32614,6 +32614,7 @@ function findCaptureDeviceByOptionValue(val) {
 let _captureDevicesRefreshInFlight = false;
 
 async function refreshCaptureDevicesList(showFeedback = false) {
+  if (typeof refreshWinDeviceFormatUI === 'function') refreshWinDeviceFormatUI();
   const sel = document.getElementById('captureDeviceSelect');
   if (!sel || !window.electronAPI || typeof window.electronAPI.audioCaptureListDevices !== 'function') return;
   if (_captureDevicesRefreshInFlight) return;
@@ -32841,9 +32842,15 @@ async function startAudioCapturePlayback(status, options = {}) {
       ? _spotifyConnectNowPlaying
       : null;
     const spSeq = isSpotify ? (++_spotifyConnectDlnaSyncSeq) : 0;
+    const dlnaTitle = spMeta ? spMeta.title : displayTitle;
+    const dlnaArtist = spMeta
+      ? (spMeta.artist || 'Spotify Connect')
+      : `${inKhz}kHz → ${isDsdOut ? String(status.dsdMode || 'DSD').toUpperCase() : `${outKhz}kHz PCM`}`;
+    const dlnaAlbum = spMeta ? (spMeta.album || 'Spotify Connect') : (isSpotify ? 'Spotify Connect' : 'Live Capture');
+    const wavMetaQs = `&title=${encodeURIComponent(dlnaTitle)}&artist=${encodeURIComponent(dlnaArtist)}&album=${encodeURIComponent(dlnaAlbum)}`;
     const liveUrl = isDsdOut
       ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}${spSeq ? `&sp=${spSeq}` : ''}`
-      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}${spSeq ? `&sp=${spSeq}` : ''}`;
+      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}${spSeq ? `&sp=${spSeq}` : ''}${wavMetaQs}`;
     try {
       await window.electronAPI.dlnaPlayLiveUrl({
         deviceId: state.activeAudioZone,
@@ -38615,9 +38622,10 @@ async function routeRadioToActiveZone(status) {
   // 2. DLNA target
   if (isDlna && window.electronAPI && typeof window.electronAPI.dlnaPlayLiveUrl === 'function') {
     const lanHost = status.localIp || '127.0.0.1';
-    const liveUrl = isDsdOut
+    const wavMetaQs = `&title=${encodeURIComponent(displayTitle)}&artist=${encodeURIComponent(displayArtist)}&album=${encodeURIComponent('Internet Radio')}`;
+  const liveUrl = isDsdOut
       ? `http://${lanHost}:39840/radio-rx/live.dsf?sid=${sid}&rate=${dsdRate}&preroll_ms=400`
-      : `http://${lanHost}:39840/radio-rx/live.wav?sid=${sid}&rate=${outRate}&preroll_ms=400`;
+      : `http://${lanHost}:39840/radio-rx/live.wav?sid=${sid}&rate=${outRate}&preroll_ms=400${wavMetaQs}`;
     try {
       await window.electronAPI.dlnaPlayLiveUrl({
         deviceId: state.activeAudioZone,
@@ -40251,6 +40259,70 @@ async function onOpenPodcastView() {
   if (!_podcastActiveShow && _podcastCurrentShows.length === 0) {
     loadPodcastTab(_podcastCurrentTab || 'tw');
   }
+}
+
+let _winDeviceFormatBound = false;
+let _winDeviceFormatBusy = false;
+
+function renderWinDeviceFormatInfo(info) {
+  const row = document.getElementById('winDeviceFormatRow');
+  const meta = document.getElementById('winDeviceFormatMeta');
+  const pillsWrap = document.getElementById('winDeviceFormatPills');
+  if (!row || !pillsWrap) return;
+  if (!info || !info.supported) {
+    row.style.display = 'none';
+    return;
+  }
+  row.style.display = '';
+  const sr = Number(info.sampleRate) || 0;
+  const bits = Number(info.bitsPerSample) || 0;
+  const srLabel = sr > 0 ? `${(sr / 1000).toFixed(1).replace(/\.0$/, '')} kHz` : '';
+  const bitsLabel = bits > 0 ? `${bits}-bit` : '';
+  if (meta) {
+    meta.textContent = [info.deviceName || '預設播放裝置', [srLabel, bitsLabel].filter(Boolean).join(' / ')].filter(Boolean).join(' · ');
+  }
+  const supportedSet = new Set(Array.isArray(info.supportedRates) ? info.supportedRates.map(Number) : []);
+  pillsWrap.querySelectorAll('.win-format-pill[data-win-rate]').forEach(btn => {
+    const r = Number(btn.getAttribute('data-win-rate'));
+    btn.classList.toggle('active', r === sr);
+    btn.disabled = _winDeviceFormatBusy || (supportedSet.size > 0 && !supportedSet.has(r));
+  });
+}
+
+function bindWinDeviceFormatUIOnce() {
+  if (_winDeviceFormatBound) return;
+  const pillsWrap = document.getElementById('winDeviceFormatPills');
+  if (!pillsWrap) return;
+  _winDeviceFormatBound = true;
+  pillsWrap.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.win-format-pill[data-win-rate]');
+    if (!btn || btn.disabled || _winDeviceFormatBusy) return;
+    if (!window.electronAPI || typeof window.electronAPI.audioSetWinDeviceFormat !== 'function') return;
+    const rate = Number(btn.getAttribute('data-win-rate'));
+    if (!rate) return;
+    _winDeviceFormatBusy = true;
+    pillsWrap.querySelectorAll('.win-format-pill').forEach(b => { b.disabled = true; });
+    try {
+      const updated = await window.electronAPI.audioSetWinDeviceFormat(rate);
+      _winDeviceFormatBusy = false;
+      renderWinDeviceFormatInfo(updated);
+      const khz = `${(rate / 1000).toFixed(1).replace(/\.0$/, '')} kHz`;
+      showToast(`已切換 Windows 裝置格式：${khz}`);
+    } catch (err) {
+      _winDeviceFormatBusy = false;
+      showToast(`切換 Windows 裝置格式失敗：${err?.message || err}`);
+      refreshWinDeviceFormatUI();
+    }
+  });
+}
+
+async function refreshWinDeviceFormatUI() {
+  bindWinDeviceFormatUIOnce();
+  if (!window.electronAPI || typeof window.electronAPI.audioGetWinDeviceFormat !== 'function') return;
+  try {
+    const info = await window.electronAPI.audioGetWinDeviceFormat();
+    renderWinDeviceFormatInfo(info);
+  } catch (_) {}
 }
 
 // Start application

@@ -745,6 +745,9 @@
         title: title || null,
         artist: artist || null,
       }),
+    audioGetWinDeviceFormat: () => invoke('audio_get_win_device_format'),
+    audioSetWinDeviceFormat: (sampleRate) =>
+      invoke('audio_set_win_device_format', { sampleRate: Number(sampleRate) }),
     onDlnaRxMute: (callback) => listen('dlna-rx:mute', callback),
 
     // Internet Radio Streaming & Radio Browser Directory

@@ -104,6 +104,13 @@ pub enum DlnaReceiverEvent {
     },
 }
 
+#[derive(Debug, Clone)]
+struct OpenHomeTrack {
+    id: u32,
+    uri: String,
+    metadata: String,
+}
+
 #[derive(Debug, Clone, Default)]
 struct DlnaRxInternalMedia {
     current_uri: String,
@@ -116,6 +123,12 @@ struct DlnaRxInternalMedia {
     position_sec: f64,
     duration_sec: f64,
     muted: bool,
+    // OpenHome Playlist state
+    oh_playlist: Vec<OpenHomeTrack>,
+    oh_next_id: u32,
+    oh_current_id: u32,
+    oh_token: u32,
+    oh_standby: bool,
 }
 
 #[derive(Clone)]
@@ -332,12 +345,37 @@ impl DlnaReceiverController {
                 "text/xml; charset=utf-8",
                 SCPD_CONNECTION_MANAGER.to_string(),
             ),
+            "/dlna-rx/scpd/OhProduct.xml" => {
+                (200, "text/xml; charset=utf-8", SCPD_OH_PRODUCT.to_string())
+            }
+            "/dlna-rx/scpd/OhPlaylist.xml" => {
+                (200, "text/xml; charset=utf-8", SCPD_OH_PLAYLIST.to_string())
+            }
+            "/dlna-rx/scpd/OhTime.xml" => {
+                (200, "text/xml; charset=utf-8", SCPD_OH_TIME.to_string())
+            }
+            "/dlna-rx/scpd/OhInfo.xml" => {
+                (200, "text/xml; charset=utf-8", SCPD_OH_INFO.to_string())
+            }
+            "/dlna-rx/scpd/OhVolume.xml" => {
+                (200, "text/xml; charset=utf-8", SCPD_OH_VOLUME.to_string())
+            }
             "/dlna-rx/control/avtransport" => self.handle_av_transport_soap(soap_action, body),
             "/dlna-rx/control/rendering" => self.handle_rendering_soap(soap_action, body),
             "/dlna-rx/control/connection" => self.handle_connection_soap(soap_action, body),
+            "/dlna-rx/control/oh-product" => self.handle_oh_product_soap(soap_action, body),
+            "/dlna-rx/control/oh-playlist" => self.handle_oh_playlist_soap(soap_action, body),
+            "/dlna-rx/control/oh-time" => self.handle_oh_time_soap(soap_action, body),
+            "/dlna-rx/control/oh-info" => self.handle_oh_info_soap(soap_action, body),
+            "/dlna-rx/control/oh-volume" => self.handle_oh_volume_soap(soap_action, body),
             "/dlna-rx/event/avtransport"
             | "/dlna-rx/event/rendering"
-            | "/dlna-rx/event/connection" => {
+            | "/dlna-rx/event/connection"
+            | "/dlna-rx/event/oh-product"
+            | "/dlna-rx/event/oh-playlist"
+            | "/dlna-rx/event/oh-time"
+            | "/dlna-rx/event/oh-info"
+            | "/dlna-rx/event/oh-volume" => {
                 if soap_action
                     .map(|m| m.eq_ignore_ascii_case("UNSUBSCRIBE"))
                     .unwrap_or(false)
@@ -726,6 +764,538 @@ impl DlnaReceiverController {
             ),
         }
     }
+
+    fn load_oh_track(&self, track: &OpenHomeTrack, auto_play: bool) {
+        let parsed = parse_didl_metadata(&track.metadata);
+        let session_id = self.session_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut m) = self.media.write() {
+            m.oh_current_id = track.id;
+            m.current_uri = track.uri.clone();
+            m.current_metadata = track.metadata.clone();
+            m.title = parsed.title.clone();
+            m.artist = parsed.artist.clone();
+            m.album = parsed.album.clone();
+            m.cover_url = parsed.cover_url.clone();
+            m.position_sec = 0.0;
+            m.duration_sec = parsed.duration_sec;
+        }
+        let st_clone = if let Ok(mut st) = self.status.write() {
+            st.session_id = session_id;
+            st.transport_state = if auto_play {
+                "PLAYING".to_string()
+            } else {
+                "STOPPED".to_string()
+            };
+            st.streaming = true;
+            st.title = if parsed.title.is_empty() {
+                "OpenHome Stream".to_string()
+            } else {
+                parsed.title.clone()
+            };
+            st.artist = parsed.artist.clone();
+            st.album = parsed.album.clone();
+            Some(st.clone())
+        } else {
+            None
+        };
+        if let Some(status) = st_clone {
+            self.emit(DlnaReceiverEvent::State { status });
+        }
+        self.emit(DlnaReceiverEvent::LoadTrack {
+            session_id,
+            uri: track.uri.clone(),
+            title: if parsed.title.is_empty() {
+                "OpenHome Stream".to_string()
+            } else {
+                parsed.title
+            },
+            artist: parsed.artist,
+            album: parsed.album,
+            cover_url: parsed.cover_url,
+            duration_sec: parsed.duration_sec,
+        });
+        if auto_play {
+            self.emit(DlnaReceiverEvent::Play { session_id });
+        }
+    }
+
+    fn handle_oh_product_soap(
+        &self,
+        soap_action: Option<&str>,
+        body: &str,
+    ) -> (u16, &'static str, String) {
+        const URN: &str = "urn:av-openhome-org:service:Product:1";
+        let action = extract_soap_action(soap_action, body);
+        let name = self
+            .status
+            .read()
+            .map(|s| s.friendly_name.clone())
+            .unwrap_or_else(|_| "rooPlayer".to_string());
+        let src_xml = "<SourceList><Source><Name>Playlist</Name><Type>Playlist</Type><Visible>true</Visible></Source></SourceList>";
+        match action.as_str() {
+            "Manufacturer" => soap_ok(
+                "Manufacturer",
+                URN,
+                "<Name>rooPlayer</Name><Info>rooPlayer Audiophile Renderer</Info><Url>https://github.com/tzungli/roop2</Url><ImageUri>/app-icon.jpg</ImageUri>",
+            ),
+            "Model" => soap_ok(
+                "Model",
+                URN,
+                "<Name>rooPlayer OpenHome Receiver</Name><Info>Bit-Perfect Network Renderer</Info><Url>https://github.com/tzungli/roop2</Url><ImageUri>/app-icon.jpg</ImageUri>",
+            ),
+            "Product" => soap_ok(
+                "Product",
+                URN,
+                &format!(
+                    "<Room>{n}</Room><Name>{n}</Name><Info>rooPlayer</Info><Url>https://github.com/tzungli/roop2</Url><ImageUri>/app-icon.jpg</ImageUri>",
+                    n = xml_escape(&name)
+                ),
+            ),
+            "Standby" => {
+                let sb = self.media.read().map(|m| m.oh_standby).unwrap_or(false);
+                soap_ok("Standby", URN, &format!("<Value>{}</Value>", if sb { 1 } else { 0 }))
+            }
+            "SetStandby" => {
+                let v = extract_xml_tag_text(body, "Value").unwrap_or_default();
+                let sb = v == "1" || v.eq_ignore_ascii_case("true");
+                if let Ok(mut m) = self.media.write() {
+                    m.oh_standby = sb;
+                }
+                if sb {
+                    self.emit(DlnaReceiverEvent::Stop);
+                }
+                soap_ok("SetStandby", URN, "")
+            }
+            "SourceCount" => soap_ok("SourceCount", URN, "<Value>1</Value>"),
+            "SourceXml" => soap_ok(
+                "SourceXml",
+                URN,
+                &format!("<Value>{}</Value>", xml_escape(src_xml)),
+            ),
+            "SourceIndex" => soap_ok("SourceIndex", URN, "<Value>0</Value>"),
+            "SetSourceIndex" => soap_ok("SetSourceIndex", URN, ""),
+            "Source" => soap_ok(
+                "Source",
+                URN,
+                "<SystemName>Playlist</SystemName><Type>Playlist</Type><Name>Playlist</Name><Visible>true</Visible>",
+            ),
+            "Attributes" => soap_ok("Attributes", URN, "<Value>Info Time Volume</Value>"),
+            _ => soap_ok(&action, URN, ""),
+        }
+    }
+
+    fn handle_oh_playlist_soap(
+        &self,
+        soap_action: Option<&str>,
+        body: &str,
+    ) -> (u16, &'static str, String) {
+        const URN: &str = "urn:av-openhome-org:service:Playlist:1";
+        let action = extract_soap_action(soap_action, body);
+        match action.as_str() {
+            "Insert" => {
+                let after_id: u32 = extract_xml_tag_text(body, "AfterId")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let uri = xml_unescape(&extract_xml_tag_text(body, "Uri").unwrap_or_default());
+                let metadata = xml_unescape(&extract_xml_tag_text(body, "Metadata").unwrap_or_default());
+                let mut new_id = 1u32;
+                if let Ok(mut m) = self.media.write() {
+                    m.oh_next_id = m.oh_next_id.saturating_add(1).max(1);
+                    new_id = m.oh_next_id;
+                    let trk = OpenHomeTrack {
+                        id: new_id,
+                        uri,
+                        metadata,
+                    };
+                    if after_id == 0 {
+                        m.oh_playlist.insert(0, trk);
+                    } else if let Some(pos) = m.oh_playlist.iter().position(|t| t.id == after_id) {
+                        m.oh_playlist.insert(pos + 1, trk);
+                    } else {
+                        m.oh_playlist.push(trk);
+                    }
+                    m.oh_token = m.oh_token.wrapping_add(1);
+                }
+                soap_ok("Insert", URN, &format!("<NewId>{}</NewId>", new_id))
+            }
+            "DeleteId" => {
+                let id: u32 = extract_xml_tag_text(body, "Value")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                if let Ok(mut m) = self.media.write() {
+                    m.oh_playlist.retain(|t| t.id != id);
+                    if m.oh_current_id == id {
+                        m.oh_current_id = 0;
+                    }
+                    m.oh_token = m.oh_token.wrapping_add(1);
+                }
+                soap_ok("DeleteId", URN, "")
+            }
+            "DeleteAll" => {
+                if let Ok(mut m) = self.media.write() {
+                    m.oh_playlist.clear();
+                    m.oh_current_id = 0;
+                    m.oh_token = m.oh_token.wrapping_add(1);
+                }
+                if let Ok(mut st) = self.status.write() {
+                    st.transport_state = "STOPPED".to_string();
+                    st.streaming = false;
+                }
+                self.emit(DlnaReceiverEvent::Stop);
+                soap_ok("DeleteAll", URN, "")
+            }
+            "IdArray" => {
+                let (token, bytes) = self
+                    .media
+                    .read()
+                    .map(|m| {
+                        let mut b = Vec::with_capacity(m.oh_playlist.len() * 4);
+                        for t in &m.oh_playlist {
+                            b.extend_from_slice(&t.id.to_be_bytes());
+                        }
+                        (m.oh_token, b)
+                    })
+                    .unwrap_or((0, Vec::new()));
+                soap_ok(
+                    "IdArray",
+                    URN,
+                    &format!(
+                        "<Token>{}</Token><Array>{}</Array>",
+                        token,
+                        encode_base64(&bytes)
+                    ),
+                )
+            }
+            "Read" => {
+                let id: u32 = extract_xml_tag_text(body, "Id")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let found = self
+                    .media
+                    .read()
+                    .ok()
+                    .and_then(|m| m.oh_playlist.iter().find(|t| t.id == id).cloned());
+                let (u, md) = found
+                    .map(|t| (t.uri, t.metadata))
+                    .unwrap_or_default();
+                soap_ok(
+                    "Read",
+                    URN,
+                    &format!(
+                        "<Uri>{}</Uri><Metadata>{}</Metadata>",
+                        xml_escape(&u),
+                        xml_escape(&md)
+                    ),
+                )
+            }
+            "ReadList" => {
+                let id_list = extract_xml_tag_text(body, "IdList").unwrap_or_default();
+                let req_ids: Vec<u32> = id_list
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<u32>().ok())
+                    .collect();
+                let mut inner = String::from("<TrackList>");
+                if let Ok(m) = self.media.read() {
+                    for id in req_ids {
+                        if let Some(t) = m.oh_playlist.iter().find(|x| x.id == id) {
+                            inner.push_str(&format!(
+                                "<Entry><Id>{}</Id><Uri>{}</Uri><Metadata>{}</Metadata></Entry>",
+                                t.id,
+                                xml_escape(&t.uri),
+                                xml_escape(&t.metadata)
+                            ));
+                        }
+                    }
+                }
+                inner.push_str("</TrackList>");
+                soap_ok(
+                    "ReadList",
+                    URN,
+                    &format!("<TrackList>{}</TrackList>", xml_escape(&inner)),
+                )
+            }
+            "SeekId" => {
+                let id: u32 = extract_xml_tag_text(body, "Value")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let target = self
+                    .media
+                    .read()
+                    .ok()
+                    .and_then(|m| m.oh_playlist.iter().find(|t| t.id == id).cloned());
+                if let Some(t) = target {
+                    self.load_oh_track(&t, true);
+                }
+                soap_ok("SeekId", URN, "")
+            }
+            "SeekIndex" => {
+                let idx: usize = extract_xml_tag_text(body, "Value")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let target = self
+                    .media
+                    .read()
+                    .ok()
+                    .and_then(|m| m.oh_playlist.get(idx).cloned());
+                if let Some(t) = target {
+                    self.load_oh_track(&t, true);
+                }
+                soap_ok("SeekIndex", URN, "")
+            }
+            "Play" => {
+                let cur_state = self
+                    .status
+                    .read()
+                    .map(|s| s.transport_state.clone())
+                    .unwrap_or_default();
+                let cur_sid = self.status.read().map(|s| s.session_id).unwrap_or(0);
+                if cur_state == "PAUSED_PLAYBACK" && cur_sid > 0 {
+                    if let Ok(mut st) = self.status.write() {
+                        st.transport_state = "PLAYING".to_string();
+                    }
+                    self.emit(DlnaReceiverEvent::Play { session_id: cur_sid });
+                } else {
+                    let target = self.media.read().ok().and_then(|m| {
+                        m.oh_playlist
+                            .iter()
+                            .find(|t| t.id == m.oh_current_id)
+                            .or_else(|| m.oh_playlist.first())
+                            .cloned()
+                    });
+                    if let Some(t) = target {
+                        self.load_oh_track(&t, true);
+                    }
+                }
+                soap_ok("Play", URN, "")
+            }
+            "Pause" => {
+                if let Ok(mut st) = self.status.write() {
+                    st.transport_state = "PAUSED_PLAYBACK".to_string();
+                }
+                self.emit(DlnaReceiverEvent::Pause);
+                soap_ok("Pause", URN, "")
+            }
+            "Stop" => {
+                if let Ok(mut st) = self.status.write() {
+                    st.transport_state = "STOPPED".to_string();
+                    st.streaming = false;
+                }
+                self.emit(DlnaReceiverEvent::Stop);
+                soap_ok("Stop", URN, "")
+            }
+            "Next" => {
+                let next_trk = self.media.read().ok().and_then(|m| {
+                    let pos = m.oh_playlist.iter().position(|t| t.id == m.oh_current_id)?;
+                    m.oh_playlist.get(pos + 1).cloned()
+                });
+                if let Some(t) = next_trk {
+                    self.load_oh_track(&t, true);
+                }
+                soap_ok("Next", URN, "")
+            }
+            "Previous" => {
+                let prev_trk = self.media.read().ok().and_then(|m| {
+                    let pos = m.oh_playlist.iter().position(|t| t.id == m.oh_current_id)?;
+                    if pos > 0 {
+                        m.oh_playlist.get(pos - 1).cloned()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(t) = prev_trk {
+                    self.load_oh_track(&t, true);
+                }
+                soap_ok("Previous", URN, "")
+            }
+            "SeekSecondAbsolute" => {
+                let sec: f64 = extract_xml_tag_text(body, "Value")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0.0);
+                self.emit(DlnaReceiverEvent::Seek { seconds: sec });
+                soap_ok("SeekSecondAbsolute", URN, "")
+            }
+            "TransportState" => {
+                let st = self
+                    .status
+                    .read()
+                    .map(|s| match s.transport_state.as_str() {
+                        "PLAYING" => "Playing",
+                        "PAUSED_PLAYBACK" => "Paused",
+                        "TRANSITIONING" => "Buffering",
+                        _ => "Stopped",
+                    })
+                    .unwrap_or("Stopped");
+                soap_ok("TransportState", URN, &format!("<Value>{}</Value>", st))
+            }
+            "Id" => {
+                let id = self.media.read().map(|m| m.oh_current_id).unwrap_or(0);
+                soap_ok("Id", URN, &format!("<Value>{}</Value>", id))
+            }
+            "TracksMax" => soap_ok("TracksMax", URN, "<Value>1000</Value>"),
+            "ProtocolInfo" => soap_ok(
+                "ProtocolInfo",
+                URN,
+                &format!("<Value>{}</Value>", xml_escape(SINK_PROTOCOL_INFO)),
+            ),
+            "Repeat" | "Shuffle" => soap_ok(&action, URN, "<Value>0</Value>"),
+            "SetRepeat" | "SetShuffle" => soap_ok(&action, URN, ""),
+            _ => soap_ok(&action, URN, ""),
+        }
+    }
+
+    fn handle_oh_time_soap(
+        &self,
+        soap_action: Option<&str>,
+        body: &str,
+    ) -> (u16, &'static str, String) {
+        const URN: &str = "urn:av-openhome-org:service:Time:1";
+        let action = extract_soap_action(soap_action, body);
+        let (dur, sec) = self
+            .media
+            .read()
+            .map(|m| (m.duration_sec.max(0.0) as u64, m.position_sec.max(0.0) as u64))
+            .unwrap_or((0, 0));
+        match action.as_str() {
+            "Time" => soap_ok(
+                "Time",
+                URN,
+                &format!(
+                    "<TrackCount>1</TrackCount><Duration>{}</Duration><Seconds>{}</Seconds>",
+                    dur, sec
+                ),
+            ),
+            _ => soap_ok(&action, URN, ""),
+        }
+    }
+
+    fn handle_oh_info_soap(
+        &self,
+        soap_action: Option<&str>,
+        body: &str,
+    ) -> (u16, &'static str, String) {
+        const URN: &str = "urn:av-openhome-org:service:Info:1";
+        let action = extract_soap_action(soap_action, body);
+        let (uri, meta, dur) = self
+            .media
+            .read()
+            .map(|m| (m.current_uri.clone(), m.current_metadata.clone(), m.duration_sec.max(0.0) as u64))
+            .unwrap_or_default();
+        match action.as_str() {
+            "Counters" => soap_ok(
+                "Counters",
+                URN,
+                "<TrackCount>1</TrackCount><DetailsCount>1</DetailsCount><MetatextCount>0</MetatextCount>",
+            ),
+            "Track" => soap_ok(
+                "Track",
+                URN,
+                &format!(
+                    "<Uri>{}</Uri><Metadata>{}</Metadata>",
+                    xml_escape(&uri),
+                    xml_escape(&meta)
+                ),
+            ),
+            "Details" => soap_ok(
+                "Details",
+                URN,
+                &format!(
+                    "<Duration>{}</Duration><BitRate>0</BitRate><BitDepth>24</BitDepth><SampleRate>44100</SampleRate><Lossless>true</Lossless><CodecName>PCM</CodecName>",
+                    dur
+                ),
+            ),
+            "Metatext" => soap_ok("Metatext", URN, "<Value></Value>"),
+            _ => soap_ok(&action, URN, ""),
+        }
+    }
+
+    fn handle_oh_volume_soap(
+        &self,
+        soap_action: Option<&str>,
+        body: &str,
+    ) -> (u16, &'static str, String) {
+        const URN: &str = "urn:av-openhome-org:service:Volume:1";
+        let action = extract_soap_action(soap_action, body);
+        match action.as_str() {
+            "Characteristics" => soap_ok(
+                "Characteristics",
+                URN,
+                "<VolumeMax>100</VolumeMax><VolumeUnity>100</VolumeUnity><VolumeSteps>100</VolumeSteps><VolumeMilliDbPerStep>500</VolumeMilliDbPerStep><BalanceMax>0</BalanceMax><FadeMax>0</FadeMax>",
+            ),
+            "Volume" => {
+                let v = self.status.read().map(|s| s.volume).unwrap_or(100);
+                soap_ok("Volume", URN, &format!("<Value>{}</Value>", v))
+            }
+            "SetVolume" => {
+                let v = extract_xml_tag_text(body, "Value")
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(100)
+                    .min(100);
+                if let Ok(mut st) = self.status.write() {
+                    st.volume = v;
+                }
+                self.emit(DlnaReceiverEvent::Volume { volume: v });
+                soap_ok("SetVolume", URN, "")
+            }
+            "VolumeInc" => {
+                let mut v = self.status.read().map(|s| s.volume).unwrap_or(100);
+                v = (v + 2).min(100);
+                if let Ok(mut st) = self.status.write() {
+                    st.volume = v;
+                }
+                self.emit(DlnaReceiverEvent::Volume { volume: v });
+                soap_ok("VolumeInc", URN, "")
+            }
+            "VolumeDec" => {
+                let mut v = self.status.read().map(|s| s.volume).unwrap_or(100);
+                v = v.saturating_sub(2);
+                if let Ok(mut st) = self.status.write() {
+                    st.volume = v;
+                }
+                self.emit(DlnaReceiverEvent::Volume { volume: v });
+                soap_ok("VolumeDec", URN, "")
+            }
+            "Mute" => {
+                let m = self.media.read().map(|m| m.muted).unwrap_or(false);
+                soap_ok("Mute", URN, &format!("<Value>{}</Value>", if m { 1 } else { 0 }))
+            }
+            "SetMute" => {
+                let raw = extract_xml_tag_text(body, "Value").unwrap_or_default();
+                let muted = raw == "1" || raw.eq_ignore_ascii_case("true");
+                if let Ok(mut m) = self.media.write() {
+                    m.muted = muted;
+                }
+                self.emit(DlnaReceiverEvent::Mute { muted });
+                soap_ok("SetMute", URN, "")
+            }
+            "VolumeLimit" => soap_ok("VolumeLimit", URN, "<Value>100</Value>"),
+            "Balance" | "Fade" => soap_ok(&action, URN, "<Value>0</Value>"),
+            _ => soap_ok(&action, URN, ""),
+        }
+    }
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 fn soap_ok(action: &str, service_urn: &str, inner_xml: &str) -> (u16, &'static str, String) {
@@ -806,7 +1376,7 @@ fn pick_matching_local_ip(advertise_ips: &[Ipv4Addr], remote_ip: IpAddr) -> Ipv4
     advertise_ips[0]
 }
 
-fn ssdp_service_targets() -> [(&'static str, String); 6] {
+fn ssdp_service_targets() -> [(&'static str, String); 11] {
     [
         ("upnp:rootdevice", format!("{}::upnp:rootdevice", DLNA_RX_UDN)),
         (DLNA_RX_UDN, DLNA_RX_UDN.to_string()),
@@ -825,6 +1395,26 @@ fn ssdp_service_targets() -> [(&'static str, String); 6] {
         (
             "urn:schemas-upnp-org:service:ConnectionManager:1",
             format!("{}::urn:schemas-upnp-org:service:ConnectionManager:1", DLNA_RX_UDN),
+        ),
+        (
+            "urn:av-openhome-org:service:Product:1",
+            format!("{}::urn:av-openhome-org:service:Product:1", DLNA_RX_UDN),
+        ),
+        (
+            "urn:av-openhome-org:service:Playlist:1",
+            format!("{}::urn:av-openhome-org:service:Playlist:1", DLNA_RX_UDN),
+        ),
+        (
+            "urn:av-openhome-org:service:Time:1",
+            format!("{}::urn:av-openhome-org:service:Time:1", DLNA_RX_UDN),
+        ),
+        (
+            "urn:av-openhome-org:service:Info:1",
+            format!("{}::urn:av-openhome-org:service:Info:1", DLNA_RX_UDN),
+        ),
+        (
+            "urn:av-openhome-org:service:Volume:1",
+            format!("{}::urn:av-openhome-org:service:Volume:1", DLNA_RX_UDN),
         ),
     ]
 }
@@ -1132,6 +1722,41 @@ pub fn build_device_xml(friendly_name: &str) -> String {
         <controlURL>/dlna-rx/control/connection</controlURL>\
         <eventSubURL>/dlna-rx/event/connection</eventSubURL>\
       </service>\
+      <service>\
+        <serviceType>urn:av-openhome-org:service:Product:1</serviceType>\
+        <serviceId>urn:av-openhome-org:serviceId:Product</serviceId>\
+        <SCPDURL>/dlna-rx/scpd/OhProduct.xml</SCPDURL>\
+        <controlURL>/dlna-rx/control/oh-product</controlURL>\
+        <eventSubURL>/dlna-rx/event/oh-product</eventSubURL>\
+      </service>\
+      <service>\
+        <serviceType>urn:av-openhome-org:service:Playlist:1</serviceType>\
+        <serviceId>urn:av-openhome-org:serviceId:Playlist</serviceId>\
+        <SCPDURL>/dlna-rx/scpd/OhPlaylist.xml</SCPDURL>\
+        <controlURL>/dlna-rx/control/oh-playlist</controlURL>\
+        <eventSubURL>/dlna-rx/event/oh-playlist</eventSubURL>\
+      </service>\
+      <service>\
+        <serviceType>urn:av-openhome-org:service:Time:1</serviceType>\
+        <serviceId>urn:av-openhome-org:serviceId:Time</serviceId>\
+        <SCPDURL>/dlna-rx/scpd/OhTime.xml</SCPDURL>\
+        <controlURL>/dlna-rx/control/oh-time</controlURL>\
+        <eventSubURL>/dlna-rx/event/oh-time</eventSubURL>\
+      </service>\
+      <service>\
+        <serviceType>urn:av-openhome-org:service:Info:1</serviceType>\
+        <serviceId>urn:av-openhome-org:serviceId:Info</serviceId>\
+        <SCPDURL>/dlna-rx/scpd/OhInfo.xml</SCPDURL>\
+        <controlURL>/dlna-rx/control/oh-info</controlURL>\
+        <eventSubURL>/dlna-rx/event/oh-info</eventSubURL>\
+      </service>\
+      <service>\
+        <serviceType>urn:av-openhome-org:service:Volume:1</serviceType>\
+        <serviceId>urn:av-openhome-org:serviceId:Volume</serviceId>\
+        <SCPDURL>/dlna-rx/scpd/OhVolume.xml</SCPDURL>\
+        <controlURL>/dlna-rx/control/oh-volume</controlURL>\
+        <eventSubURL>/dlna-rx/event/oh-volume</eventSubURL>\
+      </service>\
     </serviceList>\
   </device>\
 </root>",
@@ -1375,6 +2000,109 @@ const SCPD_CONNECTION_MANAGER: &str = r#"<?xml version="1.0" encoding="utf-8"?>
   </serviceStateTable>
 </scpd>"#;
 
+const SCPD_OH_PRODUCT: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<scpd xmlns="urn:schemas-upnp-org:service-1-0">
+  <specVersion><major>1</major><minor>0</minor></specVersion>
+  <actionList>
+    <action><name>Manufacturer</name></action>
+    <action><name>Model</name></action>
+    <action><name>Product</name></action>
+    <action><name>Standby</name></action>
+    <action><name>SetStandby</name></action>
+    <action><name>SourceCount</name></action>
+    <action><name>SourceXml</name></action>
+    <action><name>SourceIndex</name></action>
+    <action><name>SetSourceIndex</name></action>
+    <action><name>Source</name></action>
+    <action><name>Attributes</name></action>
+  </actionList>
+  <serviceStateTable>
+    <stateVariable sendEvents="yes"><name>Standby</name><dataType>boolean</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>SourceIndex</name><dataType>ui4</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>SourceXml</name><dataType>string</dataType></stateVariable>
+  </serviceStateTable>
+</scpd>"#;
+
+const SCPD_OH_PLAYLIST: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<scpd xmlns="urn:schemas-upnp-org:service-1-0">
+  <specVersion><major>1</major><minor>0</minor></specVersion>
+  <actionList>
+    <action><name>Play</name></action>
+    <action><name>Pause</name></action>
+    <action><name>Stop</name></action>
+    <action><name>Next</name></action>
+    <action><name>Previous</name></action>
+    <action><name>SetRepeat</name></action>
+    <action><name>Repeat</name></action>
+    <action><name>SetShuffle</name></action>
+    <action><name>Shuffle</name></action>
+    <action><name>SeekSecondAbsolute</name></action>
+    <action><name>SeekId</name></action>
+    <action><name>SeekIndex</name></action>
+    <action><name>TransportState</name></action>
+    <action><name>Id</name></action>
+    <action><name>Read</name></action>
+    <action><name>ReadList</name></action>
+    <action><name>Insert</name></action>
+    <action><name>DeleteId</name></action>
+    <action><name>DeleteAll</name></action>
+    <action><name>TracksMax</name></action>
+    <action><name>IdArray</name></action>
+    <action><name>ProtocolInfo</name></action>
+  </actionList>
+  <serviceStateTable>
+    <stateVariable sendEvents="yes"><name>TransportState</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>Id</name><dataType>ui4</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>IdArray</name><dataType>bin.base64</dataType></stateVariable>
+  </serviceStateTable>
+</scpd>"#;
+
+const SCPD_OH_TIME: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<scpd xmlns="urn:schemas-upnp-org:service-1-0">
+  <specVersion><major>1</major><minor>0</minor></specVersion>
+  <actionList><action><name>Time</name></action></actionList>
+  <serviceStateTable>
+    <stateVariable sendEvents="yes"><name>Duration</name><dataType>ui4</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>Seconds</name><dataType>ui4</dataType></stateVariable>
+  </serviceStateTable>
+</scpd>"#;
+
+const SCPD_OH_INFO: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<scpd xmlns="urn:schemas-upnp-org:service-1-0">
+  <specVersion><major>1</major><minor>0</minor></specVersion>
+  <actionList>
+    <action><name>Counters</name></action>
+    <action><name>Track</name></action>
+    <action><name>Details</name></action>
+    <action><name>Metatext</name></action>
+  </actionList>
+  <serviceStateTable>
+    <stateVariable sendEvents="yes"><name>Uri</name><dataType>string</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>Metadata</name><dataType>string</dataType></stateVariable>
+  </serviceStateTable>
+</scpd>"#;
+
+const SCPD_OH_VOLUME: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<scpd xmlns="urn:schemas-upnp-org:service-1-0">
+  <specVersion><major>1</major><minor>0</minor></specVersion>
+  <actionList>
+    <action><name>Characteristics</name></action>
+    <action><name>SetVolume</name></action>
+    <action><name>Volume</name></action>
+    <action><name>VolumeInc</name></action>
+    <action><name>VolumeDec</name></action>
+    <action><name>SetMute</name></action>
+    <action><name>Mute</name></action>
+    <action><name>VolumeLimit</name></action>
+    <action><name>Balance</name></action>
+    <action><name>Fade</name></action>
+  </actionList>
+  <serviceStateTable>
+    <stateVariable sendEvents="yes"><name>Volume</name><dataType>ui4</dataType></stateVariable>
+    <stateVariable sendEvents="yes"><name>Mute</name><dataType>boolean</dataType></stateVariable>
+  </serviceStateTable>
+</scpd>"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1547,5 +2275,57 @@ mod tests {
                 body
             );
         }
+    }
+
+    #[test]
+    fn test_openhome_playlist_insert_play_and_volume() {
+        let ctrl = DlnaReceiverController::new();
+        ctrl.running.store(true, Ordering::SeqCst);
+
+        // Device XML advertises OpenHome services
+        let (st_xml, _, xml_body) = ctrl.handle_http("/dlna-rx/device.xml", None, "");
+        assert_eq!(st_xml, 200);
+        assert!(xml_body.contains("urn:av-openhome-org:service:Product:1"));
+        assert!(xml_body.contains("urn:av-openhome-org:service:Playlist:1"));
+
+        // Insert track into OpenHome Playlist
+        let insert_body = "<s:Body><u:Insert><AfterId>0</AfterId><Uri>http://192.168.1.10/track.flac</Uri><Metadata>&lt;DIDL-Lite&gt;&lt;item&gt;&lt;dc:title&gt;Blue in Green&lt;/dc:title&gt;&lt;dc:creator&gt;Miles Davis&lt;/dc:creator&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;</Metadata></u:Insert></s:Body>";
+        let (st_ins, _, body_ins) = ctrl.handle_http(
+            "/dlna-rx/control/oh-playlist",
+            Some("\"urn:av-openhome-org:service:Playlist:1#Insert\""),
+            insert_body,
+        );
+        assert_eq!(st_ins, 200);
+        assert!(body_ins.contains("<NewId>1</NewId>"));
+
+        // Play & verify status + Info::Track
+        let (st_play, _, _) = ctrl.handle_http(
+            "/dlna-rx/control/oh-playlist",
+            Some("\"urn:av-openhome-org:service:Playlist:1#Play\""),
+            "<s:Body><u:Play /></s:Body>",
+        );
+        assert_eq!(st_play, 200);
+        let st = ctrl.status();
+        assert_eq!(st.transport_state, "PLAYING");
+        assert_eq!(st.title, "Blue in Green");
+        assert_eq!(st.artist, "Miles Davis");
+
+        // IdArray returns base64 of big-endian u32(1) = "AAAAAQ=="
+        let (st_arr, _, body_arr) = ctrl.handle_http(
+            "/dlna-rx/control/oh-playlist",
+            Some("\"urn:av-openhome-org:service:Playlist:1#IdArray\""),
+            "<s:Body><u:IdArray /></s:Body>",
+        );
+        assert_eq!(st_arr, 200);
+        assert!(body_arr.contains("<Array>AAAAAQ==</Array>"));
+
+        // Volume SetVolume + Volume
+        let (st_vol, _, _) = ctrl.handle_http(
+            "/dlna-rx/control/oh-volume",
+            Some("\"urn:av-openhome-org:service:Volume:1#SetVolume\""),
+            "<s:Body><u:SetVolume><Value>64</Value></u:SetVolume></s:Body>",
+        );
+        assert_eq!(st_vol, 200);
+        assert_eq!(ctrl.status().volume, 64);
     }
 }

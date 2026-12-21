@@ -245,6 +245,23 @@ impl UpnpController {
         };
         let next_uri_escaped = xml_escape(stream_url);
 
+        if service_type.to_ascii_lowercase().contains("av-openhome-org:service:playlist") {
+            let insert_body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body>\
+                <u:Insert xmlns:u=\"{}\">\
+                <AfterId>0</AfterId>\
+                <Uri>{}</Uri>\
+                <Metadata>{}</Metadata>\
+                </u:Insert>\
+                </s:Body>\
+                </s:Envelope>",
+                service_type, next_uri_escaped, didl_escaped
+            );
+            return self.soap_action(control_url, &format!("{}#Insert", service_type), &insert_body).await;
+        }
+
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
             <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
@@ -276,6 +293,41 @@ impl UpnpController {
         };
         let current_uri_escaped = xml_escape(stream_url);
 
+        if service_type.to_ascii_lowercase().contains("av-openhome-org:service:playlist") {
+            let del_body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:DeleteAll xmlns:u=\"{}\" /></s:Body></s:Envelope>",
+                service_type
+            );
+            let _ = self.soap_action(control_url, &format!("{}#DeleteAll", service_type), &del_body).await;
+            if stream_url.is_empty() {
+                return Ok(());
+            }
+            let ins_body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body>\
+                <u:Insert xmlns:u=\"{}\">\
+                <AfterId>0</AfterId>\
+                <Uri>{}</Uri>\
+                <Metadata>{}</Metadata>\
+                </u:Insert>\
+                </s:Body>\
+                </s:Envelope>",
+                service_type, current_uri_escaped, didl_escaped
+            );
+            self.soap_action(control_url, &format!("{}#Insert", service_type), &ins_body).await?;
+            let seek_body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:SeekIndex xmlns:u=\"{}\"><Value>0</Value></u:SeekIndex></s:Body></s:Envelope>",
+                service_type
+            );
+            let _ = self.soap_action(control_url, &format!("{}#SeekIndex", service_type), &seek_body).await;
+            return Ok(());
+        }
+
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
             <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
@@ -300,6 +352,16 @@ impl UpnpController {
             service_type.trim()
         };
 
+        if st.to_ascii_lowercase().contains("av-openhome-org:service:playlist") {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:Play xmlns:u=\"{}\" /></s:Body></s:Envelope>",
+                st
+            );
+            return self.soap_action(control_url, &format!("{}#Play", st), &body).await;
+        }
+
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
             <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
@@ -322,6 +384,16 @@ impl UpnpController {
             service_type.trim()
         };
 
+        if st.to_ascii_lowercase().contains("av-openhome-org:service:playlist") {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:Pause xmlns:u=\"{}\" /></s:Body></s:Envelope>",
+                st
+            );
+            return self.soap_action(control_url, &format!("{}#Pause", st), &body).await;
+        }
+
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
             <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
@@ -342,6 +414,16 @@ impl UpnpController {
         } else {
             service_type.trim()
         };
+
+        if st.to_ascii_lowercase().contains("av-openhome-org:service:playlist") {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:Stop xmlns:u=\"{}\" /></s:Body></s:Envelope>",
+                st
+            );
+            return self.soap_action(control_url, &format!("{}#Stop", st), &body).await;
+        }
 
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
@@ -376,6 +458,15 @@ impl UpnpController {
         };
 
         let s = seconds.max(0.0).round() as u64;
+        if st.to_ascii_lowercase().contains("av-openhome-org:service:playlist") {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:SeekSecondAbsolute xmlns:u=\"{}\"><Value>{}</Value></u:SeekSecondAbsolute></s:Body></s:Envelope>",
+                st, s
+            );
+            return self.soap_action(control_url, &format!("{}#SeekSecondAbsolute", st), &body).await;
+        }
         let hh = s / 3600;
         let mm = (s % 3600) / 60;
         let ss = s % 60;
@@ -405,6 +496,15 @@ impl UpnpController {
         };
 
         let vol = volume.clamp(0, 100);
+        if st.to_ascii_lowercase().contains("av-openhome-org:service:volume") {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:SetVolume xmlns:u=\"{}\"><Value>{}</Value></u:SetVolume></s:Body></s:Envelope>",
+                st, vol
+            );
+            return self.soap_action(control_url, &format!("{}#SetVolume", st), &body).await;
+        }
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
             <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
@@ -430,6 +530,37 @@ impl UpnpController {
         } else {
             service_type.trim()
         };
+
+        if st.to_ascii_lowercase().contains("av-openhome-org:service:volume") {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:Volume xmlns:u=\"{}\" /></s:Body></s:Envelope>",
+                st
+            );
+            let resp = self
+                .client
+                .post(control_url)
+                .header("SOAPAction", format!("\"{}#Volume\"", st))
+                .header("Content-Type", "text/xml; charset=\"utf-8\"")
+                .header("User-Agent", "rooPlayer/0.2.2 UPnP/1.0 DLNADOC/1.50")
+                .body(body)
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let err_txt = resp.text().await.unwrap_or_default();
+                bail!("OpenHome Volume failed [{}]: {}", status, err_txt);
+            }
+            let txt = resp.text().await?;
+            let raw_vol = extract_xml_value(&txt, "Value")
+                .ok_or_else(|| anyhow::anyhow!("Missing Value in OpenHome Volume response"))?;
+            let parsed: u32 = raw_vol
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("Invalid OpenHome Volume '{}': {}", raw_vol, e))?;
+            return Ok(parsed.clamp(0, 100));
+        }
 
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
@@ -518,6 +649,34 @@ impl UpnpController {
         } else {
             service_type.trim()
         };
+
+        if st.to_ascii_lowercase().contains("av-openhome-org:service:playlist") {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                <s:Body><u:TransportState xmlns:u=\"{}\" /></s:Body></s:Envelope>",
+                st
+            );
+            let resp = self
+                .client
+                .post(control_url)
+                .header("SOAPAction", format!("\"{}#TransportState\"", st))
+                .header("Content-Type", "text/xml; charset=\"utf-8\"")
+                .header("User-Agent", "rooPlayer/0.1.0 UPnP/1.0 DLNADOC/1.50")
+                .body(body)
+                .send()
+                .await?
+                .text()
+                .await?;
+            let raw = extract_xml_value(&resp, "Value").unwrap_or_default();
+            let mapped = match raw.trim() {
+                "Playing" => "PLAYING",
+                "Paused" => "PAUSED_PLAYBACK",
+                "Buffering" => "TRANSITIONING",
+                _ => "STOPPED",
+            };
+            return Ok(mapped.to_string());
+        }
 
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\

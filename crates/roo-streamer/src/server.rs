@@ -1053,6 +1053,12 @@ struct AirPlayLiveQuery {
     bits: Option<u16>,
     #[serde(default)]
     preroll_ms: Option<u64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    album: Option<String>,
 }
 
 fn build_streaming_wav24_header(sample_rate: u32) -> Vec<u8> {
@@ -1153,7 +1159,25 @@ fn serve_live_wav(
         .bits
         .filter(|&b| b == 32 || b == 24)
         .unwrap_or_else(|| src.pcm_bits.load(std::sync::atomic::Ordering::Relaxed));
-    let header = bytes::Bytes::from(if bits == 32 {
+    let has_meta = q.title.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || q.artist.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || q.album.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let header = bytes::Bytes::from(if has_meta {
+        let meta = crate::wav_id3::WavMetadata {
+            title: q.title.as_deref().unwrap_or(""),
+            artist: q.artist.as_deref().unwrap_or(""),
+            album: q.album.as_deref().unwrap_or(""),
+            cover_bytes: None,
+            cover_mime: "",
+        };
+        crate::wav_id3::build_wav_header_with_metadata(
+            sample_rate,
+            2,
+            if bits == 32 { 32 } else { 24 },
+            None,
+            Some(&meta),
+        )
+    } else if bits == 32 {
         build_streaming_wav32_header(sample_rate)
     } else {
         build_streaming_wav24_header(sample_rate)

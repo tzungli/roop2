@@ -6,6 +6,7 @@ pub mod wasapi_shared;
 pub mod wasapi_capture;
 pub mod system_mute;
 pub mod probe;
+pub mod win_device_format;
 
 pub use asio::*;
 pub use mmcss::*;
@@ -14,12 +15,14 @@ pub use wasapi_shared::*;
 pub use wasapi_capture::*;
 pub use system_mute::*;
 pub use probe::*;
+pub use win_device_format::*;
 
 pub(crate) fn is_live_input_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.contains("airplay-rx")
         || lower.contains("capture-rx")
         || lower.contains("dlna-rx")
+        || lower.contains("radio-rx")
         || lower.contains("live-rx")
 }
 
