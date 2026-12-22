@@ -223,16 +223,37 @@
   // faceplates whose printed scale starts at -40 or -50 dB.
   const WIDE_VU_LOW = [[-50, 0], [-40, 0.03], [-30, 0.07], [-20, 0.13], [-10, 0.26]];
   function dbToWideVuPos(db) {
-    if (db >= -10) return dbToVuPos(db);
-    if (!Number.isFinite(db) || db <= -50) return 0;
-    for (let i = 1; i < WIDE_VU_LOW.length; i++) {
-      const [hiDb, hiPos] = WIDE_VU_LOW[i];
+    return db >= -10 ? dbToVuPos(db) : dbToTablePos(WIDE_VU_LOW, db);
+  }
+
+  // Printed scale of the Symphonia dials (100 W = 0 dB)
+  const SYMPHONIA_TICKS = [
+    { pos: 0.00, w: '0.01', db: -40 },
+    { pos: 0.19, w: '0.1',  db: -30 },
+    { pos: 0.39, w: '1',    db: -20 },
+    { pos: 0.58, w: '10',   db: -10 },
+    { pos: 0.78, w: '100',  db: 0 },
+    { pos: 1.00, w: '200',  db: 3, red: true },
+  ];
+  const SYMPHONIA_SCALE = SYMPHONIA_TICKS.map((tk) => [tk.db, tk.pos]);
+
+  // Linear interpolation in a rising [[dB, position], ...] table, clamped at both ends
+  function dbToTablePos(table, db) {
+    if (!Number.isFinite(db) || db <= table[0][0]) return table[0][1];
+    for (let i = 1; i < table.length; i++) {
+      const [hiDb, hiPos] = table[i];
       if (db <= hiDb) {
-        const [loDb, loPos] = WIDE_VU_LOW[i - 1];
+        const [loDb, loPos] = table[i - 1];
         return loPos + (db - loDb) / (hiDb - loDb) * (hiPos - loPos);
       }
     }
-    return 0.26;
+    return table[table.length - 1][1];
+  }
+
+  // Needle position for the scale printed on the given VU style
+  function dbToStylePos(styleId, db) {
+    if (styleId === 'taSymphonia') return dbToTablePos(SYMPHONIA_SCALE, db);
+    return VU_PHOTO_NEEDLE[styleId] ? dbToWideVuPos(db) : dbToVuPos(db);
   }
 
   let deckPref = (() => {
@@ -1944,14 +1965,14 @@
     const arcR = r * 1.12;
     const startAng = -Math.PI * 0.72;
     const endAng = -Math.PI * 0.28;
-    const zeroAng = startAng + 0.76 * (endAng - startAng);
+    const zeroAng = startAng + 0.78 * (endAng - startAng);
 
     // Top micro-label "POWER OUTPUT"
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `700 ${Math.max(5.5, Math.round(r * 0.115))}px "Segoe UI", system-ui, sans-serif`;
     ctx.fillStyle = '#475569';
-    ctx.fillText('POWER OUTPUT', cx, cy - r * 0.66);
+    ctx.fillText('POWER OUTPUT', cx, cy - r * 0.82);
 
     // Upper Watt arc (charcoal) + red overload segment
     ctx.beginPath();
@@ -1966,16 +1987,8 @@
     ctx.lineWidth = 1.9;
     ctx.stroke();
 
-    // Authentic T+A Symphonia Watt ticks: 0.01, 0.1, 1, 10, 100, 200
-    const symTicks = [
-      { pos: 0.00, w: '0.01', db: '-40' },
-      { pos: 0.19, w: '0.1',  db: '-30' },
-      { pos: 0.39, w: '1',    db: '-20' },
-      { pos: 0.58, w: '10',   db: '-10' },
-      { pos: 0.78, w: '100',  db: '0' },
-      { pos: 1.00, w: '200',  db: '+3', red: true },
-    ];
-    for (const tk of symTicks) {
+    // Watt and dB ticks
+    for (const tk of SYMPHONIA_TICKS) {
       const ang = startAng + tk.pos * (endAng - startAng);
       const cos = Math.cos(ang);
       const sin = Math.sin(ang);
@@ -1988,11 +2001,16 @@
 
       ctx.font = `700 ${Math.max(5.5, Math.round(r * 0.125))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
       ctx.fillStyle = tk.red ? '#dc2626' : '#0f172a';
-      ctx.fillText(tk.w, cx + cos * (arcR + 9), scaleY + sin * (arcR + 9));
+      if (tk.pos === 0 || tk.pos === 1) {
+        // The end labels would run over the bezel at the radius of the others
+        ctx.fillText(tk.w, cx + Math.sign(cos) * r * 0.74, cy - r * 0.42);
+      } else {
+        ctx.fillText(tk.w, cx + cos * (arcR + 9), scaleY + sin * (arcR + 9));
+      }
 
       ctx.font = `600 ${Math.max(5, Math.round(r * 0.105))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
       ctx.fillStyle = tk.red ? '#dc2626' : '#64748b';
-      ctx.fillText(tk.db, cx + cos * (arcR - 11.5), scaleY + sin * (arcR - 11.5));
+      ctx.fillText(tk.db > 0 ? `+${tk.db}` : String(tk.db), cx + cos * (arcR - 11.5), scaleY + sin * (arcR - 11.5));
     }
 
     // Signature vivid red razor-thin pointer needle
@@ -2197,10 +2215,9 @@
     }
 
     // 3. Apply VU ballistics
-    const vuStyle = VU_STYLES[vuStyleIdx];
-    const toPos = (vuStyle && VU_PHOTO_NEEDLE[vuStyle.id]) ? dbToWideVuPos : dbToVuPos;
-    const rawPosL = toPos(targetDbL);
-    const rawPosR = toPos(targetDbR);
+    const styleId = (VU_STYLES[vuStyleIdx] || VU_STYLES[0]).id;
+    const rawPosL = dbToStylePos(styleId, targetDbL);
+    const rawPosR = dbToStylePos(styleId, targetDbR);
     const atk = Math.min(1, dt * 18);
     const rel = Math.min(1, dt * 6.5);
     dispPosL += (rawPosL - dispPosL) * (rawPosL > dispPosL ? atk : rel);
