@@ -470,6 +470,9 @@ async function startSpotifyConnectStreaming(np) {
   }
 
   _spotifyConnectStreamBusy = true;
+  // Until the output is ready nothing of the song would be heard, so it waits
+  const startMs = np.positionMs < 3000 ? 0 : Math.round(np.positionMs);
+  const paused = window.electronAPI.spotifyConnectCtl('pause').then(() => true, () => false);
   try {
     await yieldExternalSources('spotify');
     const dspCfg = buildAudioCaptureDspConfig(48000);
@@ -482,10 +485,17 @@ async function startSpotifyConnectStreaming(np) {
     }
     _spotifyConnectStreaming = true;
     _spotifyConnectNowPlaying = np;
+    _spotifySongUri = np.uri;
     _spotifyConnectDlnaMetaKey = '';
     if (st && st.captureStatus) {
       _audioCaptureLastStatus = st.captureStatus;
       await startAudioCapturePlayback(st.captureStatus, { skipYield: true });
+    }
+    if (await paused) {
+      await window.electronAPI.spotifyConnectResumeWhenReady(startMs);
+      np = { ...(_spotifyConnectNowPlaying || np), isPlaying: true };
+      if (np.uri === _spotifySongUri) np.positionMs = startMs;
+      if (_spotifyConnectStreaming) _spotifyConnectNowPlaying = np;
     }
     if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
     updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
@@ -507,6 +517,8 @@ async function startSpotifyConnectStreaming(np) {
   } finally {
     _spotifyConnectStreamBusy = false;
   }
+  // Another song may have been chosen meanwhile
+  await pushSpotifyMetadataToDlna(_audioCaptureLastStatus, _spotifyConnectNowPlaying);
 }
 
 async function stopSpotifyConnectStreaming(deactivate = true, restorePlayerUi = true) {
@@ -551,6 +563,12 @@ async function handleSpotifyNowPlayingUpdate(npRaw) {
       return;
     }
     _spotifyConnectNowPlaying = parsed;
+    if (parsed.uri !== _spotifySongUri) {
+      _spotifySongUri = parsed.uri;
+      window.electronAPI.spotifyConnectSongStarted(Math.round(parsed.positionMs)).catch(() => {});
+    }
+    // The start has yet to connect the player and to resume the song
+    if (_spotifyConnectStreamBusy) return;
     updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
     updateSpotifyFloatingWidget(parsed);
     if (parsed.title && parsed.isPlaying && isActiveZoneDlnaTarget() && _audioCaptureLastStatus && _audioCaptureLastStatus.running) {
@@ -647,8 +665,8 @@ async function pushSpotifyMetadataToDlna(capStatus, np) {
     const lanHost = capStatus.localIp || '127.0.0.1';
     const spSeq = ++_spotifyConnectDlnaSyncSeq;
     const liveUrl = isDsdOut
-      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}&sp=${spSeq}&preroll_ms=1300`
-      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}&sp=${spSeq}&preroll_ms=1300`;
+      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}&sp=${spSeq}&preroll_ms=1300&song=1`
+      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}&sp=${spSeq}&preroll_ms=1300&song=1`;
 
     await window.electronAPI.dlnaPlayLiveUrl({
       deviceId: state.activeAudioZone,

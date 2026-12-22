@@ -29,7 +29,7 @@ use windows::Win32::Media::Audio::{
     AudioClientProperties, AudioSessionStateActive, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
     IAudioCaptureClient, IAudioClient, IAudioClient2, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
+    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMOPTIONS_RAW, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
@@ -48,7 +48,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcessId, GetCurrentThread, OpenProcess, QueryFullProcessImageNameW,
     SetThreadPriority, WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    THREAD_PRIORITY_TIME_CRITICAL,
+    THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Variant::VT_BLOB;
@@ -340,6 +340,14 @@ impl RealtimeCaptureDsp {
 
     pub fn set_dc_blocker(&mut self, enabled: bool) {
         self.0.set_dc_blocker(enabled);
+    }
+
+    pub fn dsd_order(&self) -> Option<u8> {
+        self.0.dsd_order()
+    }
+
+    pub fn set_dsd_order(&mut self, order: u8) {
+        self.0.set_dsd_order(order);
     }
 
     pub fn set_input_scaled(&mut self, scaled: bool) {
@@ -842,6 +850,8 @@ impl AudioCaptureController {
         if let Ok(mut guard) = self.worker.lock() {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
+                // Ends the players' streams, which would otherwise stay open without data
+                let _ = self.pcm_tx.send(Vec::new());
             }
         }
         {
@@ -1461,53 +1471,44 @@ fn run_wasapi_capture_loop(
             return Err(e.into());
         }
 
-        let mut last_gen = dsp_gen_arc.load(Ordering::Acquire);
-        let mut dsp = {
-            let cfg = dsp_cfg_arc.read().unwrap().clone();
-            let mut d = RealtimeCaptureDsp::new(in_rate, &cfg);
-            d.set_dc_blocker(!is_loopback);
-            out_rate_arc.store(d.output_rate(), Ordering::Release);
-            dsd_rate_arc.store(d.dsd_rate(), Ordering::Release);
-            pcm_bits_arc.store(d.pcm_bits(), Ordering::Release);
-            d
+        let backlog = Arc::new(AtomicU64::new(0));
+        let (block_tx, block_rx) = std::sync::mpsc::channel();
+        let dsp_thread = {
+            let worker = CaptureDspWorker {
+                in_rate,
+                is_loopback,
+                running: running.clone(),
+                pcm_tx: pcm_tx.clone(),
+                airplay_tx: airplay_tx.clone(),
+                dsp_cfg: dsp_cfg_arc,
+                dsp_gen: dsp_gen_arc,
+                gain: gain_arc,
+                out_rate: out_rate_arc,
+                dsd_rate: dsd_rate_arc,
+                pcm_bits: pcm_bits_arc,
+                backlog: backlog.clone(),
+            };
+            thread::Builder::new()
+                .name("roo-capture-dsp".to_string())
+                .spawn(move || worker.run(block_rx))
         };
-        // Lazy-init AirPlay 44.1 kHz resampler only when an AirPlay subscriber is actually connected
-        let mut airplay_resampler: Option<AirPlay44kResampler> = None;
-
-        let mut in_l = Vec::with_capacity(4096);
-        let mut in_r = Vec::with_capacity(4096);
-        let keepalive_frames = (in_rate as usize / 50).max(64); // 20ms keepalive
-        let silence_l = vec![0.0f64; keepalive_frames];
-        let silence_r = vec![0.0f64; keepalive_frames];
-        let idle_threshold = if is_loopback {
-            Duration::from_millis(150)
-        } else {
-            Duration::from_millis(250)
-        };
-        let mut last_audio_at = Instant::now();
-        let mut last_keepalive_at = Instant::now();
-        let mut idle_mode = false;
-        let mut gain = f64::from_bits(gain_arc.load(Ordering::Acquire));
-        let mut drift = DriftControl::default();
-        let mut last_drift_at = Instant::now();
-
-        while running.load(Ordering::Relaxed) {
-            let cur_gen = dsp_gen_arc.load(Ordering::Acquire);
-            if cur_gen != last_gen {
-                last_gen = cur_gen;
-                let cfg = dsp_cfg_arc.read().unwrap().clone();
-                dsp = RealtimeCaptureDsp::new(in_rate, &cfg);
-                dsp.set_dc_blocker(!is_loopback);
-                out_rate_arc.store(dsp.output_rate(), Ordering::Release);
-                dsd_rate_arc.store(dsp.dsd_rate(), Ordering::Release);
-                pcm_bits_arc.store(dsp.pcm_bits(), Ordering::Release);
-                if let Some(ppm) = drift.trim_ppm(false) {
-                    dsp.set_clock_drift_ppm(ppm);
+        let dsp_thread = match dsp_thread {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = client.Stop();
+                if let Some(ev) = capture_event {
+                    let _ = CloseHandle(ev);
                 }
+                return Err(e.into());
             }
+        };
 
-            in_l.clear();
-            in_r.clear();
+        let mut first_packet = true;
+        let mut lost = 0u32;
+        let mut lost_logged_at: Option<Instant> = None;
+        while running.load(Ordering::Relaxed) && !dsp_thread.is_finished() {
+            let mut in_l = Vec::new();
+            let mut in_r = Vec::new();
             let has_subscribers = pcm_tx.receiver_count() > 0 || airplay_tx.receiver_count() > 0;
             loop {
                 let pkt_len = capture_client.GetNextPacketSize().unwrap_or(0);
@@ -1522,6 +1523,12 @@ fn run_wasapi_capture_loop(
                     .is_err()
                 {
                     break;
+                }
+                // The first packet always counts as one
+                if !std::mem::take(&mut first_packet)
+                    && buf_flags & (AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32) != 0
+                {
+                    lost += 1;
                 }
 
                 if has_subscribers {
@@ -1540,65 +1547,16 @@ fn run_wasapi_capture_loop(
                 let _ = capture_client.ReleaseBuffer(num_frames);
             }
 
+            if lost > 0 && lost_logged_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(10)) {
+                tracing::warn!("Windows reported {lost} gaps in the captured audio");
+                lost = 0;
+                lost_logged_at = Some(Instant::now());
+            }
+
             if !in_l.is_empty() {
-                last_audio_at = Instant::now();
-                idle_mode = false;
-                let since_drift = last_drift_at.elapsed();
-                if since_drift >= Duration::from_secs(1) {
-                    last_drift_at = Instant::now();
-                    drift.update(latest_buffered_ms(), since_drift.as_secs_f64().min(2.0));
-                }
-                let quiet = in_l.iter().chain(&in_r).all(|s| s.abs() < 1e-4);
-                if let Some(ppm) = drift.trim_ppm(quiet) {
-                    dsp.set_clock_drift_ppm(ppm);
-                }
-                let next_gain = f64::from_bits(gain_arc.load(Ordering::Acquire));
-                let scaled = gain != 1.0 || next_gain != 1.0;
-                dsp.set_input_scaled(scaled);
-                if scaled {
-                    apply_gain_ramp(&mut in_l, &mut in_r, gain, next_gain);
-                    gain = next_gain;
-                }
-                if pcm_tx.receiver_count() > 0 {
-                    let out_bytes = dsp.process_to_output(&in_l, &in_r, 1.0);
-                    if !out_bytes.is_empty() {
-                        let _ = pcm_tx.send(out_bytes);
-                    }
-                }
-                if airplay_tx.receiver_count() > 0 {
-                    let rs = airplay_resampler.get_or_insert_with(|| AirPlay44kResampler::new(in_rate));
-                    let i16_samples = rs.process(&in_l, &in_r, dsp.headroom_gain());
-                    if !i16_samples.is_empty() {
-                        let _ = airplay_tx.send(i16_samples);
-                    }
-                }
-            } else if has_subscribers {
-                if !idle_mode && last_audio_at.elapsed() >= idle_threshold {
-                    idle_mode = true;
-                    last_keepalive_at = last_audio_at;
-                }
-                if last_keepalive_at.elapsed() > Duration::from_secs(1) {
-                    last_keepalive_at = Instant::now();
-                }
-                // As much silence as time has passed, or the player's buffer runs dry in a pause
-                while idle_mode && last_keepalive_at.elapsed() >= Duration::from_millis(20) {
-                    last_keepalive_at += Duration::from_millis(20);
-                    if pcm_tx.receiver_count() > 0 {
-                        if dsp.dsd_rate() > 0 {
-                            let out_bytes = dsp.process_to_output(&silence_l, &silence_r, 1.0);
-                            if !out_bytes.is_empty() {
-                                let _ = pcm_tx.send(out_bytes);
-                            }
-                        } else {
-                            let out_frames = (dsp.output_rate() as usize / 50).max(64);
-                            let bpf = if dsp.pcm_bits() == 32 { 8 } else { 6 };
-                            let _ = pcm_tx.send(vec![0u8; out_frames * bpf]);
-                        }
-                    }
-                    if airplay_tx.receiver_count() > 0 {
-                        // 20ms of stereo 44.1 kHz silence (882 frames * 2 channels = 1764 i16 zeros)
-                        let _ = airplay_tx.send(vec![0i16; 1764]);
-                    }
+                backlog.fetch_add(in_l.len() as u64, Ordering::AcqRel);
+                if block_tx.send((in_l, in_r)).is_err() {
+                    break;
                 }
             }
 
@@ -1613,13 +1571,320 @@ fn run_wasapi_capture_loop(
         if let Some(ev) = capture_event {
             let _ = CloseHandle(ev);
         }
+        drop(block_tx);
+        if dsp_thread.join().is_err() {
+            anyhow::bail!("capture DSP thread panicked");
+        }
     }
     Ok(())
+}
+
+/// Audio waiting for the DSP at which a lighter DSD modulator takes over.
+const LIGHTER_AT_MS: u64 = 300;
+/// Audio waiting for the DSP at which the backlog is dropped.
+const DROP_AT_MS: u64 = 1500;
+const CAUGHT_UP_MS: u64 = 60;
+const LIGHTER_HOLD: Duration = Duration::from_secs(60);
+const LIGHTER_DSD_ORDER: u8 = 5;
+
+#[derive(Debug, PartialEq)]
+enum LoadAction {
+    None,
+    UseLighter,
+    UseChosen,
+    Drop,
+}
+
+/// Decides what to do when the computer cannot process live audio as fast as it arrives.
+struct LoadGuard {
+    lighter_since: Option<Instant>,
+    hold: Duration,
+}
+
+impl LoadGuard {
+    fn new() -> Self {
+        Self { lighter_since: None, hold: LIGHTER_HOLD }
+    }
+
+    fn update(&mut self, backlog_ms: u64, can_go_lighter: bool, now: Instant) -> LoadAction {
+        if backlog_ms >= DROP_AT_MS {
+            return LoadAction::Drop;
+        }
+        match self.lighter_since {
+            None if can_go_lighter && backlog_ms >= LIGHTER_AT_MS => {
+                self.lighter_since = Some(now);
+                LoadAction::UseLighter
+            }
+            Some(since) if backlog_ms <= CAUGHT_UP_MS && now.duration_since(since) >= self.hold => {
+                self.lighter_since = None;
+                // Falling behind again means that the load is no passing one
+                self.hold = (self.hold * 2).min(LIGHTER_HOLD * 32);
+                LoadAction::UseChosen
+            }
+            _ => LoadAction::None,
+        }
+    }
+}
+
+type CapturedBlock = (Vec<f64>, Vec<f64>);
+
+/// Processes captured audio away from the capture thread, so that a slow moment only delays the
+/// output. In the capture thread it would overflow the 200 ms device buffer and lose audio.
+#[cfg(target_os = "windows")]
+struct CaptureDspWorker {
+    in_rate: u32,
+    is_loopback: bool,
+    running: Arc<AtomicBool>,
+    pcm_tx: broadcast::Sender<Vec<u8>>,
+    airplay_tx: broadcast::Sender<Vec<i16>>,
+    dsp_cfg: Arc<RwLock<AudioCaptureDspConfig>>,
+    dsp_gen: Arc<AtomicU64>,
+    gain: Arc<AtomicU64>,
+    out_rate: Arc<AtomicU32>,
+    dsd_rate: Arc<AtomicU32>,
+    pcm_bits: Arc<AtomicU16>,
+    /// Captured frames that have not been processed yet
+    backlog: Arc<AtomicU64>,
+}
+
+#[cfg(target_os = "windows")]
+impl CaptureDspWorker {
+    fn build_dsp(&self) -> RealtimeCaptureDsp {
+        let cfg = self.dsp_cfg.read().unwrap().clone();
+        let mut dsp = RealtimeCaptureDsp::new(self.in_rate, &cfg);
+        dsp.set_dc_blocker(!self.is_loopback);
+        self.out_rate.store(dsp.output_rate(), Ordering::Release);
+        self.dsd_rate.store(dsp.dsd_rate(), Ordering::Release);
+        self.pcm_bits.store(dsp.pcm_bits(), Ordering::Release);
+        dsp
+    }
+
+    fn run(self, blocks: std::sync::mpsc::Receiver<CapturedBlock>) {
+        // Not pinned and not under MMCSS, which caps the CPU share of a thread: heavy DSD modes need
+        // most of a core. Helper threads take over this priority.
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        }
+        let mut last_gen = self.dsp_gen.load(Ordering::Acquire);
+        let mut dsp = self.build_dsp();
+        let mut chosen_order = dsp.dsd_order();
+        // Lazy-init AirPlay 44.1 kHz resampler only when an AirPlay subscriber is actually connected
+        let mut airplay_resampler: Option<AirPlay44kResampler> = None;
+
+        let keepalive_frames = (self.in_rate as usize / 50).max(64); // 20ms keepalive
+        let silence = vec![0.0f64; keepalive_frames];
+        let merge_frames = self.in_rate as usize / 25;
+        let idle_threshold = if self.is_loopback {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_millis(250)
+        };
+        let mut last_audio_at = Instant::now();
+        let mut last_keepalive_at = Instant::now();
+        let mut idle_mode = false;
+        let mut gain = f64::from_bits(self.gain.load(Ordering::Acquire));
+        let mut drift = DriftControl::default();
+        let mut last_drift_at = Instant::now();
+        let mut load = LoadGuard::new();
+        let mut fade_in = false;
+
+        while self.running.load(Ordering::Relaxed) {
+            let cur_gen = self.dsp_gen.load(Ordering::Acquire);
+            if cur_gen != last_gen {
+                last_gen = cur_gen;
+                dsp = self.build_dsp();
+                chosen_order = dsp.dsd_order();
+                load = LoadGuard::new();
+                if let Some(ppm) = drift.trim_ppm(false) {
+                    dsp.set_clock_drift_ppm(ppm);
+                }
+            }
+
+            match blocks.recv_timeout(Duration::from_millis(10)) {
+                Ok((mut in_l, mut in_r)) => {
+                    while in_l.len() < merge_frames {
+                        let Ok((l, r)) = blocks.try_recv() else { break };
+                        in_l.extend_from_slice(&l);
+                        in_r.extend_from_slice(&r);
+                    }
+                    let waiting = self
+                        .backlog
+                        .fetch_sub(in_l.len() as u64, Ordering::AcqRel)
+                        .saturating_sub(in_l.len() as u64);
+
+                    // One such sample would stay in the recursive filters forever
+                    for s in in_l.iter_mut().chain(in_r.iter_mut()).filter(|s| !s.is_finite()) {
+                        *s = 0.0;
+                    }
+
+                    last_audio_at = Instant::now();
+                    idle_mode = false;
+                    let since_drift = last_drift_at.elapsed();
+                    if since_drift >= Duration::from_secs(1) {
+                        last_drift_at = Instant::now();
+                        drift.update(latest_buffered_ms(), since_drift.as_secs_f64().min(2.0));
+                    }
+                    let quiet = in_l.iter().chain(&in_r).all(|s| s.abs() < 1e-4);
+                    if let Some(ppm) = drift.trim_ppm(quiet) {
+                        dsp.set_clock_drift_ppm(ppm);
+                    }
+
+                    let mut fade_out = false;
+                    let waiting_ms = waiting * 1000 / self.in_rate as u64;
+                    let can_go_lighter = chosen_order.is_some_and(|o| o != LIGHTER_DSD_ORDER);
+                    match load.update(waiting_ms, can_go_lighter, Instant::now()) {
+                        LoadAction::None => {}
+                        LoadAction::UseLighter => {
+                            tracing::warn!("Live DSP is {waiting_ms} ms behind; using a lighter DSD modulator");
+                            dsp.set_dsd_order(LIGHTER_DSD_ORDER);
+                        }
+                        LoadAction::UseChosen => {
+                            if let Some(order) = chosen_order {
+                                dsp.set_dsd_order(order);
+                            }
+                        }
+                        LoadAction::Drop => {
+                            tracing::warn!("Live DSP is {waiting_ms} ms behind; dropping the backlog");
+                            while let Ok((l, _)) = blocks.try_recv() {
+                                self.backlog.fetch_sub(l.len() as u64, Ordering::AcqRel);
+                            }
+                            fade_out = true;
+                        }
+                    }
+
+                    let next_gain = f64::from_bits(self.gain.load(Ordering::Acquire));
+                    let from = if std::mem::take(&mut fade_in) { 0.0 } else { gain };
+                    let to = if fade_out { 0.0 } else { next_gain };
+                    let scaled = from != 1.0 || to != 1.0;
+                    dsp.set_input_scaled(scaled);
+                    if scaled {
+                        apply_gain_ramp(&mut in_l, &mut in_r, from, to);
+                    }
+                    gain = next_gain;
+                    fade_in = fade_out;
+
+                    if self.pcm_tx.receiver_count() > 0 {
+                        let out_bytes = dsp.process_to_output(&in_l, &in_r, 1.0);
+                        if !out_bytes.is_empty() {
+                            let _ = self.pcm_tx.send(out_bytes);
+                        }
+                    }
+                    if self.airplay_tx.receiver_count() > 0 {
+                        let rs = airplay_resampler
+                            .get_or_insert_with(|| AirPlay44kResampler::new(self.in_rate));
+                        let i16_samples = rs.process(&in_l, &in_r, dsp.headroom_gain());
+                        if !i16_samples.is_empty() {
+                            let _ = self.airplay_tx.send(i16_samples);
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if self.pcm_tx.receiver_count() == 0 && self.airplay_tx.receiver_count() == 0 {
+                        continue;
+                    }
+                    if !idle_mode && last_audio_at.elapsed() >= idle_threshold {
+                        idle_mode = true;
+                        last_keepalive_at = last_audio_at;
+                    }
+                    if last_keepalive_at.elapsed() > Duration::from_secs(1) {
+                        last_keepalive_at = Instant::now();
+                    }
+                    // As much silence as time has passed, or the player's buffer runs dry in a pause
+                    while idle_mode && last_keepalive_at.elapsed() >= Duration::from_millis(20) {
+                        last_keepalive_at += Duration::from_millis(20);
+                        if self.pcm_tx.receiver_count() > 0 {
+                            if dsp.dsd_rate() > 0 {
+                                let out_bytes = dsp.process_to_output(&silence, &silence, 1.0);
+                                if !out_bytes.is_empty() {
+                                    let _ = self.pcm_tx.send(out_bytes);
+                                }
+                            } else {
+                                let out_frames = (dsp.output_rate() as usize / 50).max(64);
+                                let bpf = if dsp.pcm_bits() == 32 { 8 } else { 6 };
+                                let _ = self.pcm_tx.send(vec![0u8; out_frames * bpf]);
+                            }
+                        }
+                        if self.airplay_tx.receiver_count() > 0 {
+                            // 20ms of stereo 44.1 kHz silence (882 frames * 2 channels = 1764 i16 zeros)
+                            let _ = self.airplay_tx.send(vec![0i16; 1764]);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_load_guard_goes_lighter_then_back_and_drops_last() {
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut g = LoadGuard::new();
+        assert_eq!(g.update(200, true, at(0)), LoadAction::None);
+        assert_eq!(g.update(300, true, at(1)), LoadAction::UseLighter);
+        assert_eq!(g.update(400, true, at(2)), LoadAction::None);
+        assert_eq!(g.update(0, true, at(30)), LoadAction::None);
+        assert_eq!(g.update(0, true, at(61)), LoadAction::UseChosen);
+        assert_eq!(g.update(300, true, at(62)), LoadAction::UseLighter);
+        assert_eq!(g.update(0, true, at(130)), LoadAction::None);
+        assert_eq!(g.update(0, true, at(182)), LoadAction::UseChosen);
+        assert_eq!(g.update(400, false, at(183)), LoadAction::None);
+        assert_eq!(g.update(1500, false, at(184)), LoadAction::Drop);
+    }
+
+    /// A backlog below the limit gets processed completely, in whole DSF blocks.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_capture_worker_catches_up_without_losing_audio() {
+        let ctrl = AudioCaptureController::new();
+        let cfg = AudioCaptureDspConfig {
+            enabled: true,
+            dsd_mode: "dsd64".to_string(),
+            dsd_order: 70,
+            ..Default::default()
+        };
+        *ctrl.dsp_config.write().unwrap() = cfg;
+        ctrl.running.store(true, Ordering::Release);
+        let backlog = Arc::new(AtomicU64::new(0));
+        let mut out = ctrl.pcm_tx.subscribe();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = CaptureDspWorker {
+            in_rate: 48_000,
+            is_loopback: true,
+            running: ctrl.running.clone(),
+            pcm_tx: ctrl.pcm_tx.clone(),
+            airplay_tx: ctrl.airplay_tx.clone(),
+            dsp_cfg: ctrl.dsp_config.clone(),
+            dsp_gen: ctrl.dsp_gen.clone(),
+            gain: ctrl.gain.clone(),
+            out_rate: ctrl.output_rate.clone(),
+            dsd_rate: ctrl.dsd_rate.clone(),
+            pcm_bits: ctrl.pcm_bits.clone(),
+            backlog: backlog.clone(),
+        };
+        // All at once: 1 s of audio, as after a long stall
+        for k in 0..100 {
+            let l: Vec<f64> = (0..480).map(|i| 0.3 * ((k * 480 + i) as f64 * 0.05).sin()).collect();
+            backlog.fetch_add(480, Ordering::AcqRel);
+            tx.send((l.clone(), l)).unwrap();
+        }
+        drop(tx);
+        worker.run(rx);
+        assert_eq!(backlog.load(Ordering::Acquire), 0);
+        assert_eq!(ctrl.dsd_rate.load(Ordering::Acquire), 2_822_400);
+        let mut bytes = 0;
+        while let Ok(chunk) = out.try_recv() {
+            assert!(chunk.len() % 8192 == 0 && !chunk.is_empty());
+            bytes += chunk.len();
+        }
+        let secs = bytes as f64 * 4.0 / 2_822_400.0;
+        assert!((0.95..=1.0).contains(&secs), "{secs} s of output");
+    }
 
     #[test]
     fn test_gain_ramp_reaches_target_without_steps() {

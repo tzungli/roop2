@@ -48,6 +48,38 @@ pub fn set_macos_dsp_thread_qos() {
 #[inline]
 pub fn set_macos_dsp_thread_qos() {}
 
+#[cfg(target_os = "windows")]
+mod win_priority {
+    extern "system" {
+        pub fn GetCurrentThread() -> isize;
+        pub fn GetThreadPriority(thread: isize) -> i32;
+        pub fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+    }
+}
+
+/// Priority to hand to a helper thread, so that live audio never waits for a lower-priority thread.
+/// Always 0 (normal) outside Windows.
+pub(crate) fn helper_thread_priority() -> i32 {
+    #[cfg(target_os = "windows")]
+    {
+        // Safety: the pseudo handle of the calling thread is always valid
+        let p = unsafe { win_priority::GetThreadPriority(win_priority::GetCurrentThread()) };
+        if p == i32::MAX { 0 } else { p.clamp(0, 2) }
+    }
+    #[cfg(not(target_os = "windows"))]
+    0
+}
+
+pub(crate) fn set_helper_thread_priority(priority: i32) {
+    #[cfg(target_os = "windows")]
+    if priority != 0 {
+        // Safety: as above
+        unsafe { win_priority::SetThreadPriority(win_priority::GetCurrentThread(), priority) };
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = priority;
+}
+
 /// Lightweight persistent 1-thread companion worker for stereo L/R parallel DSP blocks
 /// (DSD modulation, partitioned convolution), eliminating per-block OS thread spawn/join overhead.
 pub(crate) struct CompanionWorker {
@@ -74,10 +106,12 @@ impl CompanionWorker {
             std::sync::Condvar::new(),
         ));
         let st = std::sync::Arc::clone(&state);
+        let priority = helper_thread_priority();
         let handle = std::thread::Builder::new()
             .name(name.to_string())
             .spawn(move || {
                 set_macos_dsp_thread_qos();
+                set_helper_thread_priority(priority);
                 let (lock, cvar) = &*st;
                 loop {
                     let job = {

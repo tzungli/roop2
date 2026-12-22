@@ -1019,6 +1019,46 @@ pub async fn spotify_connect_begin_stream(
         .map_err(|e| e.to_string())?
 }
 
+/// Goes on with the song that was paused while the output started, once a player reads the stream.
+#[tauri::command]
+pub async fn spotify_connect_resume_when_ready(
+    ctrl: State<'_, SpotifyConnectController>,
+    position_ms: u64,
+) -> Result<(), String> {
+    use std::time::Duration;
+    let ctrl = ctrl.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let streaming = || {
+            ctrl.inner.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|r| r.streaming))
+        };
+        let started = std::time::Instant::now();
+        while roo_streamer::capture_client_count() == 0 && started.elapsed() < Duration::from_secs(8) {
+            if !streaming() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // The player gets silence meanwhile, in which its DAC locks on and unmutes
+        std::thread::sleep(Duration::from_millis(1200));
+        if !streaming() {
+            return Ok(());
+        }
+        if let Err(e) = ctrl.run_ctl(&["seek", &position_ms.to_string()]) {
+            tracing::warn!("[SpotifyConnect] seek before resuming failed: {e}");
+        }
+        roo_streamer::mark_capture_song_start(Duration::ZERO);
+        ctrl.run_ctl(&["play"]).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Lets the next player connection begin with the start of the song now playing.
+#[tauri::command]
+pub fn spotify_connect_song_started(position_ms: u64) {
+    roo_streamer::mark_capture_song_start(std::time::Duration::from_millis(position_ms));
+}
+
 /// Volume of the running Spotify stream, for outputs without a volume control of their own.
 #[tauri::command]
 pub fn spotify_connect_set_gain(

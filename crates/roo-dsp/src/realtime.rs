@@ -416,10 +416,12 @@ impl StereoConvolveWorker {
             Condvar::new(),
         ));
         let worker_state = Arc::clone(&state);
+        let priority = crate::helper_thread_priority();
         let handle = thread::Builder::new()
             .name("roo-dsp-ch-l".to_string())
             .spawn(move || {
                 crate::set_macos_dsp_thread_qos();
+                crate::set_helper_thread_priority(priority);
                 let (lock, cvar) = &*worker_state;
                 loop {
                     let job = {
@@ -862,6 +864,17 @@ impl RealtimeDspPipeline {
 
     pub fn pcm_bits(&self) -> u16 {
         self.pcm_bits
+    }
+
+    pub fn dsd_order(&self) -> Option<u8> {
+        self.dsd_mod.as_ref().map(|m| m.order)
+    }
+
+    /// Swap the DSD modulator while the stream goes on; the output format stays the same.
+    pub fn set_dsd_order(&mut self, order: u8) {
+        if let Some(m) = self.dsd_mod.as_mut() {
+            m.switch_order(order);
+        }
     }
 
     pub fn headroom_gain(&self) -> f64 {

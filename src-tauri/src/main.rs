@@ -57,6 +57,29 @@ mod win_mem {
     }
 }
 
+/// The console gets everything; live_audio.log keeps the rare problems of live audio.
+fn init_logging(app_data_dir: &std::path::Path) {
+    use tracing_subscriber::prelude::*;
+    let console = tracing_subscriber::fmt::layer()
+        .with_filter(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()));
+    let path = app_data_dir.join("live_audio.log");
+    let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 512 * 1024);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!too_big)
+        .truncate(too_big)
+        .open(&path)
+        .ok()
+        .map(|f| {
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(f))
+                .with_filter(EnvFilter::new("off,roo_output::wasapi_capture=warn,roo_streamer::server=warn"))
+        });
+    tracing_subscriber::registry().with(console).with(file).init();
+}
+
 #[tokio::main]
 async fn main() {
     #[cfg(target_os = "windows")]
@@ -65,15 +88,12 @@ async fn main() {
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,WinHttpAutoProxySupport,NetworkPrediction --disable-background-networking --disable-component-update --disk-cache-size=33554432 --media-cache-size=33554432 --js-flags=\"--max-old-space-size=1024\" --renderer-process-limit=1"
     );
 
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()))
-        .init();
-
     // 1. Resolve application data directory
     let app_data_dir = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("rooPlayer");
     let _ = std::fs::create_dir_all(&app_data_dir);
+    init_logging(&app_data_dir);
 
     let covers_dir = app_data_dir.join("covers");
     let _ = std::fs::create_dir_all(&covers_dir);
@@ -735,6 +755,8 @@ async fn main() {
             spotify_connect_status,
             spotify_connect_now_playing,
             spotify_connect_ctl,
+            spotify_connect_resume_when_ready,
+            spotify_connect_song_started,
             // OpenSubsonic / Subsonic Media Server commands
             subsonic_get_status,
             subsonic_set_config,

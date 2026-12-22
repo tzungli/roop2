@@ -31661,6 +31661,7 @@ let _audioCaptureEventsBound = false;
 let _spotifyConnectListening = false;
 let _spotifyConnectStreaming = false;
 let _spotifyConnectStreamBusy = false;
+let _spotifySongUri = '';
 let _spotifyConnectDeviceName = 'rooPlayer';
 let _spotifyConnectPollTimer = null;
 let _spotifyConnectSaveTimer = null;
@@ -31950,8 +31951,8 @@ async function startAudioCapturePlayback(status, options = {}) {
     const dlnaAlbum = spMeta ? (spMeta.album || 'Spotify Connect') : (isSpotify ? 'Spotify Connect' : 'Live Capture');
     const wavMetaQs = `&title=${encodeURIComponent(dlnaTitle)}&artist=${encodeURIComponent(dlnaArtist)}&album=${encodeURIComponent(dlnaAlbum)}`;
     const liveUrl = isDsdOut
-      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}${spSeq ? `&sp=${spSeq}` : ''}`
-      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}${spSeq ? `&sp=${spSeq}` : ''}${wavMetaQs}`;
+      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}${spSeq ? `&sp=${spSeq}&song=1` : ''}`
+      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}${spSeq ? `&sp=${spSeq}&song=1` : ''}${wavMetaQs}`;
     try {
       await window.electronAPI.dlnaPlayLiveUrl({
         deviceId: state.activeAudioZone,

@@ -1394,16 +1394,7 @@ impl DsdModulator {
     pub fn new(order: u8, phase_name: &str, dither: DitherType, gf: Option<FirFilter>) -> Self {
         let poly_phases = gf.as_ref().and_then(|f| f.poly_phases.clone().or_else(|| crate::fir::build_fir_phases(f)));
         Self {
-            order: match order {
-                7 => 7,
-                50 => 50, // ASDM5EC (5th-order H_inf=1.88 M=4/L=32 Trellis Enhanced Correction)
-                55 => 55, // ASDM5EC-super 512+fs (5th-order dual-band asymmetric 14.5k/36kHz M=4/L=32 Trellis)
-                70 => 70, // ASDM7EC (7th-order H_inf=1.78 M=4/L=32 Trellis Enhanced Correction)
-                75 => 75, // ASDM7EC-super 512+fs (7th-order dual-band asymmetric 9.5k/18.5k/38kHz M=4/L=32 Trellis)
-                78 => 70, // Retired ASDM7EC-ul: two paths could not keep this noise shaping stable
-                79 => 79, // Trellis7-M8 (7th-order high-H_inf dual-band asymmetric M=8/L=64 wide-beam Trellis)
-                _ => 5,
-            },
+            order: Self::canonical_order(order),
             dither_type: dither,
             dsd_ditherer: DsdDitherer::new(),
             gf,
@@ -1426,6 +1417,28 @@ impl DsdModulator {
         }
     }
 
+    fn canonical_order(order: u8) -> u8 {
+        match order {
+            7 => 7,
+            50 => 50, // ASDM5EC (5th-order H_inf=1.88 M=4/L=32 Trellis Enhanced Correction)
+            55 => 55, // ASDM5EC-super 512+fs (5th-order dual-band asymmetric 14.5k/36kHz M=4/L=32 Trellis)
+            70 => 70, // ASDM7EC (7th-order H_inf=1.78 M=4/L=32 Trellis Enhanced Correction)
+            75 => 75, // ASDM7EC-super 512+fs (7th-order dual-band asymmetric 9.5k/18.5k/38kHz M=4/L=32 Trellis)
+            78 => 70, // Retired ASDM7EC-ul: two paths could not keep this noise shaping stable
+            79 => 79, // Trellis7-M8 (7th-order high-H_inf dual-band asymmetric M=8/L=64 wide-beam Trellis)
+            _ => 5,
+        }
+    }
+
+    /// Continue with another modulator; the integrators of one order mean nothing to another.
+    pub fn switch_order(&mut self, order: u8) {
+        let order = Self::canonical_order(order);
+        if order != self.order {
+            self.order = order;
+            self.reset_integrators();
+        }
+    }
+
     /// Explicitly set the target DSD sample rate so resonator notch coefficients match the true OSR
     /// even when the PCM input has already been pre-upsampled (e.g. 352.8 kHz / 384 kHz Stage 1).
     pub fn set_dsd_rate(&mut self, dsd_rate: u32) {
@@ -1434,6 +1447,10 @@ impl DsdModulator {
 
     pub fn reset_state(&mut self) {
         self.dsd_ditherer = DsdDitherer::new();
+        self.reset_integrators();
+    }
+
+    fn reset_integrators(&mut self) {
         self.s1_l = 0.0; self.s2_l = 0.0; self.s3_l = 0.0; self.s4_l = 0.0; self.s5_l = 0.0; self.y_l = 0.0;
         self.s1_r = 0.0; self.s2_r = 0.0; self.s3_r = 0.0; self.s4_r = 0.0; self.s5_r = 0.0; self.y_r = 0.0;
         self.s6_l = 0.0; self.s7_l = 0.0;
