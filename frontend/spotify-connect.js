@@ -66,39 +66,84 @@ function stopSpotifyWidgetProgressTimer() {
   }
 }
 
-function renderSpotifyWidgetProgress() {
-  if (document.hidden) return;
-  const fillEl = document.getElementById('spotifyWidgetProgressFill');
-  const barEl = document.getElementById('spotifyWidgetProgressBar');
-  const curEl = document.getElementById('spotifyWidgetTimeCur');
-  const durEl = document.getElementById('spotifyWidgetTimeDur');
-  if (!fillEl && !curEl && !durEl) return;
+function isSpotifyConnectActive() {
+  return !!(_spotifyConnectStreaming && _spotifyConnectNowPlaying && _spotifyConnectNowPlaying.title);
+}
 
+function getSpotifyCurrentPositionMs() {
+  if (!_spotifyConnectStreaming) return 0;
   const elapsed = _spotifyWidgetIsPlaying && _spotifyWidgetPosUpdatedAt > 0
     ? Math.max(0, Date.now() - _spotifyWidgetPosUpdatedAt)
     : 0;
   const dur = Math.max(0, _spotifyWidgetDurMs);
-  const cur = dur > 0
-    ? Math.min(dur, _spotifyWidgetPosMs + elapsed)
-    : (_spotifyWidgetPosMs + elapsed);
-  const ratio = dur > 0 ? Math.min(1, Math.max(0, cur / dur)) : 0;
-  const pct = ratio * 100;
+  const raw = _spotifyWidgetPosMs + elapsed;
+  return dur > 0 ? Math.min(dur, raw) : raw;
+}
 
-  if (fillEl) fillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
-  if (barEl) barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
-  if (curEl) {
-    const curTxt = formatSpotifyMs(cur);
-    if (curEl._lastTxt !== curTxt) {
-      curEl._lastTxt = curTxt;
-      curEl.textContent = curTxt;
+function getSpotifyCurrentPositionSec() {
+  return getSpotifyCurrentPositionMs() / 1000;
+}
+
+function getSpotifyVirtualTrack() {
+  if (!isSpotifyConnectActive()) return null;
+  const np = _spotifyConnectNowPlaying;
+  const durMs = _spotifyWidgetDurMs > 0 ? _spotifyWidgetDurMs : (Number(np.durationMs) || 0);
+  const inRate = Number((_audioCaptureLastStatus && _audioCaptureLastStatus.inputRate) || 48000);
+  return {
+    id: np.uri || `spotify:${np.title}:${np.artist}`,
+    uri: np.uri || '',
+    title: np.title || 'Spotify Connect',
+    artist: np.artist || 'Spotify Connect',
+    album: np.album || 'Spotify Connect',
+    cover: np.coverUrl || 'icon.png',
+    duration: durMs > 0 ? (durMs / 1000) : 0,
+    formatName: 'SPOTIFY',
+    sampleRate: inRate,
+    bitsPerSample: 24,
+    isSpotifyConnect: true,
+  };
+}
+
+let _spotifyLastBarTrackKey = '';
+
+function setSpotifyBarTransportDisabled(disabled) {
+  if (typeof btnShuffle !== 'undefined' && btnShuffle) {
+    btnShuffle.disabled = !!disabled;
+    btnShuffle.style.opacity = disabled ? '0.35' : '';
+    btnShuffle.style.pointerEvents = disabled ? 'none' : '';
+  }
+  if (typeof btnRepeat !== 'undefined' && btnRepeat) {
+    btnRepeat.disabled = !!disabled;
+    btnRepeat.style.opacity = disabled ? '0.35' : '';
+    btnRepeat.style.pointerEvents = disabled ? 'none' : '';
+  }
+}
+
+function renderSpotifyWidgetProgress() {
+  if (document.hidden || !_spotifyConnectStreaming) return;
+  const durMs = Math.max(0, _spotifyWidgetDurMs);
+  const curMs = getSpotifyCurrentPositionMs();
+  const ratio = durMs > 0 ? Math.min(1, Math.max(0, curMs / durMs)) : 0;
+
+  if (typeof currentTimeLabel !== 'undefined' && currentTimeLabel) {
+    const curTxt = formatSpotifyMs(curMs);
+    if (currentTimeLabel._spLastTxt !== curTxt) {
+      currentTimeLabel._spLastTxt = curTxt;
+      currentTimeLabel.textContent = curTxt;
     }
   }
-  if (durEl) {
-    const durTxt = formatSpotifyMs(dur);
-    if (durEl._lastTxt !== durTxt) {
-      durEl._lastTxt = durTxt;
-      durEl.textContent = durTxt;
+  if (typeof totalTimeLabel !== 'undefined' && totalTimeLabel) {
+    const durTxt = formatSpotifyMs(durMs);
+    if (totalTimeLabel._spLastTxt !== durTxt) {
+      totalTimeLabel._spLastTxt = durTxt;
+      totalTimeLabel.textContent = durTxt;
     }
+  }
+  if (typeof setScrubberFillPercent === 'function') {
+    setScrubberFillPercent(ratio * 100);
+  }
+  if (typeof updateNowPlayingPlaybackProgress === 'function' && typeof isNowPlayingModalVisible === 'function' && isNowPlayingModalVisible()) {
+    updateNowPlayingPlaybackProgress();
   }
 }
 
@@ -106,30 +151,43 @@ function hideSpotifyFloatingWidget() {
   stopSpotifyWidgetProgressTimer();
   _spotifyWidgetVisible = false;
   _spotifyWidgetIsPlaying = false;
+  _spotifyLastBarTrackKey = '';
   const widget = document.getElementById('spotifyFloatingWidget');
   if (widget) widget.style.display = 'none';
+  const btnSpStop = document.getElementById('btnSpotifyRxStop');
+  if (btnSpStop) btnSpStop.style.display = 'none';
+  setSpotifyBarTransportDisabled(false);
+  const heartBtn = document.getElementById('btnPlayerHeart');
+  if (heartBtn) heartBtn.style.display = '';
+  if (typeof currentTimeLabel !== 'undefined' && currentTimeLabel) currentTimeLabel._spLastTxt = '';
+  if (typeof totalTimeLabel !== 'undefined' && totalTimeLabel) totalTimeLabel._spLastTxt = '';
 }
 
 function updateSpotifyFloatingWidget(np) {
+  // Always keep legacy floating card hidden; Spotify Connect is fully integrated into the bottom player bar & fullscreen modal.
   const widget = document.getElementById('spotifyFloatingWidget');
-  if (!widget) return;
+  if (widget) widget.style.display = 'none';
 
   if (!_spotifyConnectStreaming || !np || !np.title) {
     hideSpotifyFloatingWidget();
     return;
   }
 
-  // After user clicked close (deactivate), stay hidden during brief cooldown
+  // After user clicked disconnect (deactivate), stay hidden during brief cooldown
   if (Date.now() < _spotifyWidgetDismissedUntil) {
     hideSpotifyFloatingWidget();
     return;
   }
 
-  // Only pop up automatically once Spotify actually starts playing;
-  // once shown, keep visible while paused so user can press Play to resume.
+  // Only activate once Spotify actually starts playing;
+  // once active, keep integrated while paused so user can press Play to resume.
   if (!_spotifyWidgetVisible && !np.isPlaying) {
     return;
   }
+
+  const trackKey = `${np.uri || ''}|${np.title || ''}|${np.artist || ''}|${np.album || ''}|${np.coverUrl || ''}`;
+  const trackChanged = trackKey !== _spotifyLastBarTrackKey;
+  _spotifyLastBarTrackKey = trackKey;
 
   _spotifyWidgetVisible = true;
   _spotifyWidgetIsPlaying = !!np.isPlaying;
@@ -137,43 +195,125 @@ function updateSpotifyFloatingWidget(np) {
   _spotifyWidgetDurMs = Number(np.durationMs) || 0;
   _spotifyWidgetPosUpdatedAt = Date.now();
 
-  const coverEl = document.getElementById('spotifyWidgetCover');
-  const titleEl = document.getElementById('spotifyWidgetTitle');
-  const artistEl = document.getElementById('spotifyWidgetArtist');
-  const albumEl = document.getElementById('spotifyWidgetAlbum');
-  const playIcon = document.getElementById('spotifyWidgetPlayIcon');
-  const pauseIcon = document.getElementById('spotifyWidgetPauseIcon');
-
-  if (coverEl) {
+  // Sync bottom player bar cover, title, artist/album, disconnect button, and badges
+  if (typeof playerCoverImg !== 'undefined' && playerCoverImg) {
     const targetSrc = np.coverUrl || 'icon.png';
-    if (coverEl.getAttribute('data-src') !== targetSrc) {
-      coverEl.setAttribute('data-src', targetSrc);
-      coverEl.src = targetSrc;
+    if (playerCoverImg.getAttribute('data-sp-src') !== targetSrc) {
+      playerCoverImg.setAttribute('data-sp-src', targetSrc);
+      playerCoverImg.src = targetSrc;
+      playerCoverImg.onerror = () => {
+        playerCoverImg.onerror = null;
+        playerCoverImg.src = 'icon.png';
+      };
     }
   }
-  if (titleEl) {
-    titleEl.textContent = np.title;
-    titleEl.title = np.title;
+  if (typeof playerTitle !== 'undefined' && playerTitle) {
+    playerTitle.textContent = np.title;
+    playerTitle.title = np.title;
   }
-  if (artistEl) {
-    artistEl.textContent = np.artist || 'Spotify Connect';
-    artistEl.title = np.artist || '';
+  if (typeof playerArtist !== 'undefined' && playerArtist) {
+    const sub = [np.artist, np.album].filter(Boolean).join(' — ') || 'Spotify Connect';
+    playerArtist.textContent = sub;
+    playerArtist.title = sub;
   }
-  if (albumEl) {
-    albumEl.textContent = np.album || '';
-    albumEl.title = np.album || '';
-    albumEl.style.display = np.album ? 'block' : 'none';
+  const btnSpStop = document.getElementById('btnSpotifyRxStop');
+  if (btnSpStop) btnSpStop.style.display = 'inline-flex';
+  const heartBtn = document.getElementById('btnPlayerHeart');
+  if (heartBtn) heartBtn.style.display = 'none';
+  if (typeof updatePlayerReplayGainBadge === 'function') {
+    updatePlayerReplayGainBadge(null);
   }
-  if (playIcon) playIcon.style.display = _spotifyWidgetIsPlaying ? 'none' : 'block';
-  if (pauseIcon) pauseIcon.style.display = _spotifyWidgetIsPlaying ? 'block' : 'none';
+  setSpotifyBarTransportDisabled(true);
 
-  widget.style.display = 'flex';
+  if (typeof state !== 'undefined') {
+    state.isPlaying = _spotifyWidgetIsPlaying;
+  }
+  if (typeof updatePlayPauseBtnUI === 'function') {
+    updatePlayPauseBtnUI();
+  }
+  if (typeof updateSignalPathUI === 'function') {
+    updateSignalPathUI();
+  }
+
   renderSpotifyWidgetProgress();
 
   if (_spotifyWidgetIsPlaying && !_spotifyWidgetProgressTimer) {
     _spotifyWidgetProgressTimer = setInterval(renderSpotifyWidgetProgress, 250);
   } else if (!_spotifyWidgetIsPlaying) {
     stopSpotifyWidgetProgressTimer();
+  }
+
+  // Auto-refresh fullscreen modal (cover, dynamic backdrop, album info, synced lyrics, deck visualizer) on track change
+  if (trackChanged && typeof isNowPlayingModalVisible === 'function' && isNowPlayingModalVisible() && typeof updateNowPlayingModalContent === 'function') {
+    updateNowPlayingModalContent();
+  }
+}
+
+async function spotifyConnectTogglePlayPause() {
+  if (!_spotifyConnectStreaming || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
+  const cmd = _spotifyWidgetIsPlaying ? 'pause' : 'play';
+  try {
+    await window.electronAPI.spotifyConnectCtl(cmd);
+    _spotifyWidgetPosMs = getSpotifyCurrentPositionMs();
+    _spotifyWidgetIsPlaying = (cmd === 'play');
+    _spotifyWidgetPosUpdatedAt = Date.now();
+    if (_spotifyConnectNowPlaying) {
+      _spotifyConnectNowPlaying.isPlaying = _spotifyWidgetIsPlaying;
+      _spotifyConnectNowPlaying.positionMs = _spotifyWidgetPosMs;
+    }
+    if (typeof state !== 'undefined') {
+      state.isPlaying = _spotifyWidgetIsPlaying;
+    }
+    if (typeof updatePlayPauseBtnUI === 'function') {
+      updatePlayPauseBtnUI();
+    }
+    if (_spotifyWidgetIsPlaying && !_spotifyWidgetProgressTimer) {
+      _spotifyWidgetProgressTimer = setInterval(renderSpotifyWidgetProgress, 250);
+    } else if (!_spotifyWidgetIsPlaying) {
+      stopSpotifyWidgetProgressTimer();
+    }
+    renderSpotifyWidgetProgress();
+    setTimeout(() => { refreshSpotifyNowPlayingOnce(); }, 350);
+  } catch (err) {
+    console.warn('[SpotifyConnect] play/pause failed:', err);
+  }
+}
+
+async function spotifyConnectNext() {
+  if (!_spotifyConnectStreaming || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
+  try {
+    await window.electronAPI.spotifyConnectCtl('next');
+    setTimeout(() => { refreshSpotifyNowPlayingOnce(); }, 350);
+  } catch (err) {
+    console.warn('[SpotifyConnect] next failed:', err);
+  }
+}
+
+async function spotifyConnectPrev() {
+  if (!_spotifyConnectStreaming || !window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
+  try {
+    await window.electronAPI.spotifyConnectCtl('prev');
+    setTimeout(() => { refreshSpotifyNowPlayingOnce(); }, 350);
+  } catch (err) {
+    console.warn('[SpotifyConnect] prev failed:', err);
+  }
+}
+
+async function spotifyConnectSeekSec(targetSec) {
+  if (!_spotifyConnectStreaming || _spotifyWidgetDurMs <= 0) return;
+  if (!window.electronAPI || typeof window.electronAPI.spotifyConnectCtl !== 'function') return;
+  const targetMs = Math.max(0, Math.min(_spotifyWidgetDurMs, Math.round((Number(targetSec) || 0) * 1000)));
+  try {
+    await window.electronAPI.spotifyConnectCtl('seek', targetMs);
+    _spotifyWidgetPosMs = targetMs;
+    _spotifyWidgetPosUpdatedAt = Date.now();
+    if (_spotifyConnectNowPlaying) {
+      _spotifyConnectNowPlaying.positionMs = targetMs;
+    }
+    renderSpotifyWidgetProgress();
+    setTimeout(() => { refreshSpotifyNowPlayingOnce(); }, 450);
+  } catch (err) {
+    console.warn('[SpotifyConnect] seek failed:', err);
   }
 }
 
@@ -247,6 +387,14 @@ async function stopSpotifyConnectStreaming(deactivate = true, restorePlayerUi = 
   }
   if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
   updateSpotifyConnectStatusUI(null);
+  if (typeof updateSignalPathUI === 'function') updateSignalPathUI();
+  if (typeof isNowPlayingModalVisible === 'function' && isNowPlayingModalVisible()) {
+    if (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) {
+      if (typeof updateNowPlayingModalContent === 'function') updateNowPlayingModalContent();
+    } else if (typeof closeNowPlayingModal === 'function') {
+      closeNowPlayingModal();
+    }
+  }
 }
 
 async function handleSpotifyNowPlayingUpdate(npRaw) {
@@ -397,7 +545,7 @@ function formatSpotifyRouteDesc(capStatus) {
 function updateSpotifyConnectStatusUI(capStatus) {
   const statusEl = document.getElementById('spotifyConnectStatusText');
   const btnSpStop = document.getElementById('btnSpotifyRxStop');
-  if (btnSpStop) btnSpStop.style.display = 'none';
+  if (btnSpStop) btnSpStop.style.display = _spotifyConnectStreaming ? 'inline-flex' : 'none';
   if (_spotifyConnectStreaming) {
     clearExternalSourceInfoUI();
   }
@@ -691,8 +839,9 @@ function bindSpotifyConnectEvents() {
 
   const btnStop = document.getElementById('btnSpotifyRxStop');
   if (btnStop) {
-    btnStop.addEventListener('click', () => {
-      stopSpotifyConnectStreaming(true, true).catch(() => {});
+    btnStop.addEventListener('click', async () => {
+      await stopSpotifyConnectStreaming(true, true);
+      showToast('已斷開 Spotify 連線（保持監聽中）');
     });
   }
 

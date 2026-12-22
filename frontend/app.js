@@ -19637,6 +19637,105 @@ function updateSignalPathUI(track = null) {
     setTimelineNote(document.getElementById('timelineDspDesc'), 'timelineDspNote', '');
     setTimelineNote(document.getElementById('timelineOutputDesc'), 'timelineOutputNote', '');
     // 0a. Podcast active: show exact Podcast signal path instead of previous music track
+    if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive()) {
+      const cap = _audioCaptureLastStatus || {};
+      const inRate = Number(cap.inputRate) || 48000;
+      const outRate = Number(cap.outputRate) || inRate;
+      const dsdRate = Number(cap.dsdRate) || 0;
+      const isDsdOut = dsdRate >= 2822400;
+      const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
+      const isAsio = typeof isAsioZone === 'function' && isAsioZone(state.activeAudioZone);
+      const analogLock = isAnalogExclusiveMode();
+      const dspExtraPop = buildDspExtraPayload();
+      const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
+      const peqN = countActivePeqBands();
+      const peqOn = !analogLock && peqN > 0;
+      const convOn = !analogLock && !!buildConvPayload();
+      const headroomOn = !analogLock && !!(state.dsp && state.dsp.headroomEnabled && Number(state.dsp.headroomDb || 0) < 0);
+      const crossfeedOn = !analogLock && !!(state.dsp && state.dsp.crossfeedEnabled);
+      const srcChanged = isDsdOut || outRate !== inRate;
+      const hasDsp = !!(analogModePop || peqOn || convOn || headroomOn || crossfeedOn || srcChanged);
+      const dotColor = hasDsp ? 'blue' : 'purple';
+      const inKhz = `${(inRate / 1000).toFixed(inRate % 1000 === 0 ? 0 : 1)}kHz`;
+      const outLabel = isDsdOut
+        ? String(cap.dsdMode || 'DSD').toUpperCase()
+        : `${(outRate / 1000).toFixed(outRate % 1000 === 0 ? 0 : 1)}kHz PCM`;
+      const badgeText = isDsdOut
+        ? `SPOTIFY → ${outLabel}`
+        : `SPOTIFY ${inKhz}${srcChanged ? ` → ${outLabel}` : ''}`;
+
+      if (signalPathBadge) signalPathBadge.textContent = badgeText;
+      const sDot = document.getElementById('signalLightDot');
+      if (sDot) sDot.className = `signal-light-dot ${dotColor}`;
+      const sBtn = document.getElementById('btnSignalPath');
+      if (sBtn) sBtn.title = `音訊路徑 (Signal Path): ${badgeText}`;
+
+      const popTitle = document.getElementById('signalPopoverQualityTitle');
+      if (popTitle) popTitle.textContent = hasDsp ? '訊號路徑: 加強 (Spotify Connect)' : '訊號路徑: Spotify Connect';
+      const zoneName = isDlna && state.activeDlnaDevice
+        ? state.activeDlnaDevice.name
+        : (isAsio && state.activeAsioDevice ? `${state.activeAsioDevice.name} (ASIO)` : 'Audio Output');
+      const popZone = document.getElementById('signalPopoverZoneName');
+      if (popZone) popZone.textContent = zoneName;
+      const popDot = document.getElementById('signalPopoverZoneDot');
+      if (popDot) popDot.className = `signal-popover-dot ${dotColor}`;
+
+      const srcCircle = document.getElementById('timelineSourceCircle');
+      if (srcCircle) srcCircle.textContent = 'SP';
+      const srcDescEl = document.getElementById('timelineSourceDesc');
+      if (srcDescEl) {
+        srcDescEl.textContent = `Spotify Connect (${_spotifyConnectDeviceName || 'rooPlayer'}) • ${inKhz} 24bit 2ch`;
+      }
+
+      const stepHeadroom = document.getElementById('timelineStepHeadroom');
+      if (stepHeadroom) stepHeadroom.style.display = headroomOn ? 'flex' : 'none';
+      const stepRg = document.getElementById('timelineStepRg');
+      if (stepRg) stepRg.style.display = 'none';
+      const stepCrossfeed = document.getElementById('timelineStepCrossfeed');
+      if (stepCrossfeed) stepCrossfeed.style.display = crossfeedOn ? 'flex' : 'none';
+      const stepPeq = document.getElementById('timelineStepPeq');
+      if (stepPeq) stepPeq.style.display = peqOn ? 'flex' : 'none';
+      const stepConv = document.getElementById('timelineStepConv');
+      if (stepConv) stepConv.style.display = convOn ? 'flex' : 'none';
+      const stepAnalog = document.getElementById('timelineStepAnalog');
+      if (stepAnalog) {
+        if (analogModePop) {
+          stepAnalog.style.display = 'flex';
+          const c = document.getElementById('timelineAnalogCircle');
+          const t = document.getElementById('timelineAnalogTitle');
+          const d = document.getElementById('timelineAnalogDesc');
+          if (c) c.textContent = analogModePop === 'vinyl' ? 'LP' : (analogModePop === 'tape' ? 'R2R' : 'CAS');
+          if (t) t.textContent = '類比處理與模擬';
+          if (d) d.textContent = `4x 無混疊過取樣 (${analogModePop.toUpperCase()})`;
+        } else {
+          stepAnalog.style.display = 'none';
+        }
+      }
+      const stepDsp = document.getElementById('timelineStepDsp');
+      if (stepDsp) {
+        if (srcChanged) {
+          stepDsp.style.display = 'flex';
+          const d = document.getElementById('timelineDspDesc');
+          if (d) d.textContent = isDsdOut ? `PCM ${inKhz} → ${outLabel} 調變` : `PCM 升頻 ${inKhz} → ${outLabel}`;
+        } else {
+          stepDsp.style.display = 'none';
+        }
+      }
+      const trDesc = document.getElementById('timelineTransportDesc');
+      if (trDesc) trDesc.textContent = 'rooPlayer (Process Loopback)';
+      const outTitle = document.getElementById('timelineOutputTitle');
+      if (outTitle) outTitle.textContent = zoneName;
+      const outDot = document.getElementById('timelineOutputDot');
+      if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
+      const outDesc = document.getElementById('timelineOutputDesc');
+      if (outDesc) {
+        outDesc.textContent = isDlna
+          ? `DLNA / OpenHome 網路串流 (${outLabel})`
+          : (isAsio ? `ASIO 硬體獨佔輸出 (${outLabel})` : outLabel);
+      }
+      return;
+    }
+
     if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta) {
       const isOffline = !!(_podcastDownloadsMap && _podcastDownloadsMap[_podcastActiveEpKey]);
       const speed = (_podcastAudioEl && _podcastAudioEl.playbackRate) || 1.0;
@@ -21326,6 +21425,16 @@ const PLAYER_RG_SCAN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill
 function updatePlayerReplayGainBadge(track = undefined) {
   const badge = document.getElementById('playerRgBadge');
   if (!badge) return;
+
+  // Spotify Connect active: hide local library ReplayGain badge
+  if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive()) {
+    badge.style.display = 'none';
+    badge.classList.remove('is-tag', 'is-scan');
+    badge.innerHTML = '';
+    badge.removeAttribute('title');
+    badge.setAttribute('aria-hidden', 'true');
+    return;
+  }
 
   // Podcast active: show offline badge if downloaded, else hide music ReplayGain badge
   if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta) {
@@ -24321,7 +24430,13 @@ async function loadLyricsForNowPlaying(track) {
   const lyricData = await fetchLyricsOnline(track.title, track.artist, track.album, track.duration, track);
 
   // Prevent race condition if track changed or a newer load started during fetch
-  if (myLoadSeq !== currentLyricsLoadSeq || state.currentTrackIndex < 0 || state.queue[state.currentTrackIndex] !== track) {
+  const activeNowTrack = getActiveNowPlayingTrack();
+  const stillSameTrack = track && activeNowTrack && (
+    track.isSpotifyConnect
+      ? (activeNowTrack.isSpotifyConnect && activeNowTrack.title === track.title && activeNowTrack.artist === track.artist)
+      : (activeNowTrack === track)
+  );
+  if (myLoadSeq !== currentLyricsLoadSeq || !stillSameTrack) {
     return;
   }
 
@@ -24410,11 +24525,22 @@ function renderSyncedLyrics(lines, translatedLines = null) {
   }
 }
 
+function getActiveNowPlayingTrack() {
+  if (typeof getSpotifyVirtualTrack === 'function') {
+    const sp = getSpotifyVirtualTrack();
+    if (sp) return sp;
+  }
+  if (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) {
+    return state.queue[state.currentTrackIndex];
+  }
+  return null;
+}
+
 function updateNowPlayingPlaybackProgress() {
   if (document.hidden) return;
   const modal = document.getElementById('nowPlayingModal');
   if (!modal || modal.style.display === 'none') return;
-  const track = state.queue[state.currentTrackIndex];
+  const track = getActiveNowPlayingTrack();
   if (!track) return;
 
   const currentSec = getCurrentPlaybackTime();
@@ -24468,6 +24594,9 @@ function updateNowPlayingPlaybackProgress() {
 }
 
 function getCurrentPlaybackTime() {
+  if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive() && typeof getSpotifyCurrentPositionSec === 'function') {
+    return getSpotifyCurrentPositionSec();
+  }
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     return dlnaSmoothedPosSec(); // DLNA：連續推算的位置（裝置位置輪詢每 1 秒才一次）
   }
@@ -24485,6 +24614,10 @@ function getCurrentPlaybackTime() {
 }
 
 function seekPlaybackTo(targetSec) {
+  if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive() && typeof spotifyConnectSeekSec === 'function') {
+    spotifyConnectSeekSec(targetSec);
+    return;
+  }
   const track = state.queue[state.currentTrackIndex];
   if (!track) return;
   const total = track.duration || (nativeAudio.duration || 300);
@@ -24948,15 +25081,19 @@ async function renderNowPlayingAlbumInfo(track, foundAlbum) {
 }
 
 function updateNowPlayingModalContent() {
-  if (state.currentTrackIndex < 0 || !state.queue[state.currentTrackIndex]) return;
-  const track = state.queue[state.currentTrackIndex];
-  const foundAlbum = findAlbumForTrack(track);
+  const track = getActiveNowPlayingTrack();
+  if (!track) return;
+  const isSpotify = !!track.isSpotifyConnect;
+  const foundAlbum = isSpotify ? null : findAlbumForTrack(track);
 
   initNowPlayingViewSwitcher();
 
   // 1. Cover Art (Bottom Floating Cover + Stage Blurred Backdrop + Large Cover View) & Track Info
   const defaultCover = createSvgCover(track.album || track.title, track.artist, '#27272a', '#09090b');
-  const coverSrc = formatCoverSrc(track.cover || (foundAlbum ? foundAlbum.cover : null)) || defaultCover;
+  const rawCover = isSpotify ? (track.cover || '') : (track.cover || (foundAlbum ? foundAlbum.cover : null));
+  const coverSrc = (isSpotify && /^https?:\/\//i.test(rawCover))
+    ? rawCover
+    : (formatCoverSrc(rawCover) || defaultCover);
   ['nowPlayingCoverImg', 'nowPlayingBackdropImg', 'nowPlayingLargeCoverImg'].forEach((imgId) => {
     const imgEl = document.getElementById(imgId);
     if (imgEl) {
@@ -24979,31 +25116,46 @@ function updateNowPlayingModalContent() {
   const artistEl = document.getElementById('nowPlayingArtistName');
   if (artistEl) {
     artistEl.textContent = track.artist;
-    artistEl.onclick = () => {
-      closeNowPlayingModal();
-      openArtistDetail(track.artist);
-    };
+    artistEl.onclick = isSpotify
+      ? null
+      : () => {
+          closeNowPlayingModal();
+          openArtistDetail(track.artist);
+        };
   }
 
   const albumEl = document.getElementById('nowPlayingAlbumName');
   if (albumEl) {
     albumEl.textContent = track.album || '未分類專輯';
-    albumEl.onclick = () => {
-      if (foundAlbum) {
-        closeNowPlayingModal();
-        openAlbumDetail(foundAlbum);
-      }
-    };
+    albumEl.onclick = isSpotify
+      ? null
+      : () => {
+          if (foundAlbum) {
+            closeNowPlayingModal();
+            openAlbumDetail(foundAlbum);
+          }
+        };
   }
 
-  const trackFmt = getAudioFormatFromPath(track.filePath || track.fileName, track.formatName || 'PCM').toUpperCase();
-  const isTrkDsd = trackFmt === 'DSF' || trackFmt === 'DFF' || trackFmt === 'DSD';
+  const trackFmt = isSpotify
+    ? 'SPOTIFY'
+    : getAudioFormatFromPath(track.filePath || track.fileName, track.formatName || 'PCM').toUpperCase();
+  const isTrkDsd = !isSpotify && (trackFmt === 'DSF' || trackFmt === 'DFF' || trackFmt === 'DSD');
   const isDspDsd = state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode);
   const sampleRateKhz = formatKhz(track.sampleRate || 44100);
   const bitDepth = track.bitsPerSample || (isTrkDsd ? 1 : 16);
   const formatBadge = document.getElementById('nowPlayingFormatBadge');
   if (formatBadge) {
-    if (isTrkDsd) {
+    if (isSpotify) {
+      const cap = _audioCaptureLastStatus || {};
+      const dsdRate = Number(cap.dsdRate) || 0;
+      if (dsdRate >= 2822400 && cap.dsdMode) {
+        formatBadge.textContent = `SPOTIFY → ${String(cap.dsdMode).toUpperCase()}`;
+      } else {
+        const outRate = Number(cap.outputRate) || Number(cap.inputRate) || 48000;
+        formatBadge.textContent = `SPOTIFY 24/${formatKhz(outRate)}`;
+      }
+    } else if (isTrkDsd) {
       const dsdMhz = track.sampleRate ? `${(track.sampleRate / 1000000).toFixed(1)}M` : '2.8M';
       formatBadge.textContent = `${trackFmt} 1b/${dsdMhz}`;
     } else if (isDspDsd) {
@@ -25018,9 +25170,9 @@ function updateNowPlayingModalContent() {
   updatePlayPauseBtnUI();
 
   // 2. Album Tracklist View
-  const tracklistSource = (foundAlbum && foundAlbum.tracks && foundAlbum.tracks.length > 0)
-    ? foundAlbum.tracks
-    : state.queue;
+  const tracklistSource = isSpotify
+    ? [track]
+    : ((foundAlbum && foundAlbum.tracks && foundAlbum.tracks.length > 0) ? foundAlbum.tracks : state.queue);
 
   const countPill = document.getElementById('nowPlayingTracklistCount');
   if (countPill) {
@@ -25045,6 +25197,7 @@ function updateNowPlayingModalContent() {
       `;
       row.dataset.trackNum = t.trackNumber || (idx + 1);
       row.onclick = () => {
+        if (t.isSpotifyConnect) return;
         tracklistScroll.querySelectorAll('.np-track-item').forEach(el => {
           el.classList.remove('active');
           const numEl = el.querySelector('.np-track-num');
@@ -25086,7 +25239,8 @@ function updateNowPlayingModalContent() {
 }
 
 function openNowPlayingModal() {
-  if (state.currentTrackIndex < 0 || !state.queue[state.currentTrackIndex]) {
+  const activeTrack = getActiveNowPlayingTrack();
+  if (!activeTrack) {
     if (state.tracks.length > 0) {
       playTrackList(state.tracks, 0);
     } else {
@@ -25181,6 +25335,11 @@ if (window.electronAPI && window.electronAPI.onDlnaPrepareStatus) {
 }
 
 function togglePlayPause() {
+  // Bottom player bar integration: Spotify Connect play/pause
+  if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive() && typeof spotifyConnectTogglePlayPause === 'function') {
+    spotifyConnectTogglePlayPause();
+    return;
+  }
   // Bottom player bar integration: Podcast play/pause
   if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
     if (_podcastAudioEl.paused) _podcastAudioEl.play().catch(() => {});
@@ -25494,6 +25653,10 @@ function positionToast(toastEl) {
 }
 
 function playNextTrack(fromAutoEnd = false) {
+  if (!fromAutoEnd && typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive() && typeof spotifyConnectNext === 'function') {
+    spotifyConnectNext();
+    return;
+  }
   if (!fromAutoEnd && typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
     const dur = Number.isFinite(_podcastAudioEl.duration) ? _podcastAudioEl.duration : Infinity;
     _podcastAudioEl.currentTime = Math.min(dur, (_podcastAudioEl.currentTime || 0) + 30);
@@ -25556,6 +25719,10 @@ function playNextTrack(fromAutoEnd = false) {
 }
 
 function playPrevTrack() {
+  if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive() && typeof spotifyConnectPrev === 'function') {
+    spotifyConnectPrev();
+    return;
+  }
   if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
     _podcastAudioEl.currentTime = Math.max(0, (_podcastAudioEl.currentTime || 0) - 15);
     return;
@@ -25820,6 +25987,15 @@ scrubberBar.addEventListener('click', (e) => {
   const clickX = e.clientX - rect.left;
   const ratio = Math.max(0, Math.min(1, clickX / rect.width));
 
+  // Bottom player bar integration: Spotify Connect seek
+  if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive() && typeof spotifyConnectSeekSec === 'function') {
+    const spTrack = typeof getSpotifyVirtualTrack === 'function' ? getSpotifyVirtualTrack() : null;
+    const dur = spTrack && spTrack.duration > 0 ? spTrack.duration : 0;
+    if (dur > 0) {
+      spotifyConnectSeekSec(ratio * dur);
+    }
+    return;
+  }
   // Bottom player bar integration: Podcast seek / Radio live non-seekable
   if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
     const dur = Number.isFinite(_podcastAudioEl.duration) && _podcastAudioEl.duration > 0
@@ -30491,7 +30667,7 @@ function setupPlayerControls() {
       return rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0;
     };
     const previewDrag = (clientX) => {
-      const track = state.queue[state.currentTrackIndex];
+      const track = getActiveNowPlayingTrack();
       if (!track) return;
       dragRatio = computeRatio(clientX);
       const total = track.duration || (nativeAudio.duration || 300);
@@ -30504,7 +30680,7 @@ function setupPlayerControls() {
       if (curTimeEl) curTimeEl.textContent = formatDuration(dragRatio * total);
     };
     npScrubber.addEventListener('pointerdown', (e) => {
-      const track = state.queue[state.currentTrackIndex];
+      const track = getActiveNowPlayingTrack();
       if (!track || e.button !== 0) return;
       isDraggingScrubber = true;
       npScrubber._isDragging = true;
@@ -30522,7 +30698,7 @@ function setupPlayerControls() {
       try { if (npScrubber.hasPointerCapture(e.pointerId)) npScrubber.releasePointerCapture(e.pointerId); } catch (_) {}
       if (fillEl) fillEl.style.transition = '';
       if (commitSeek) {
-        const track = state.queue[state.currentTrackIndex];
+        const track = getActiveNowPlayingTrack();
         if (track) {
           const total = track.duration || (nativeAudio.duration || 300);
           seekPlaybackTo(dragRatio * total);
@@ -33204,11 +33380,11 @@ async function startAudioCapturePlayback(status, options = {}) {
   const inKhz = ((Number(status.inputRate) || 48000) / 1000).toFixed((Number(status.inputRate) || 48000) % 1000 === 0 ? 0 : 1);
   const outKhz = (outRate / 1000).toFixed(outRate % 1000 === 0 ? 0 : 1);
 
-  if (signalPathBadge) signalPathBadge.style.display = 'none';
+  if (signalPathBadge && !isSpotify) signalPathBadge.style.display = 'none';
   const btnStop = document.getElementById('btnAudioCaptureStop');
   const btnSpStop = document.getElementById('btnSpotifyRxStop');
   if (btnStop) btnStop.style.display = isSpotify ? 'none' : 'inline-flex';
-  if (btnSpStop) btnSpStop.style.display = 'none';
+  if (btnSpStop) btnSpStop.style.display = isSpotify ? 'inline-flex' : 'none';
   if (isSpotify) {
     clearExternalSourceInfoUI();
   } else {
