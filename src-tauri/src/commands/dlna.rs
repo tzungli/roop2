@@ -689,13 +689,13 @@ fn resolve_dlna_dsp_plan(
                 .map(|v| if let Some(s) = v.as_str() { s.trim().to_string() } else { v.to_string() })
                 .filter(|s| !s.is_empty() && s != "null" && s.contains("\"enabled\":true"))
                 .unwrap_or_default();
-            let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("30k").to_string();
+            let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("none").to_string();
             let dith = opts.get("dither").and_then(|v| v.as_str()).map(|s| s.to_string());
             let dop_flag = opts.get("dop").and_then(|v| v.as_bool()).unwrap_or(false);
             let dsd48_flag = opts.get("dsd48k").and_then(|v| v.as_bool()).unwrap_or(false);
             (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith, dop_flag, dsd48_flag)
         } else {
-            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "30k".to_string(), None, false, false)
+            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "none".to_string(), None, false, false)
         };
     let gain_db: Option<f64> = dsp_options
         .as_ref()

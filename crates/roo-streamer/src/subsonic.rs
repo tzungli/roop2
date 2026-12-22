@@ -82,7 +82,7 @@ impl Default for SubsonicDspProfile {
             filter_phase: default_subsonic_filter_phase(),
             dsd_order: default_subsonic_dsd_order(),
             dither: Some("tpdf".to_string()),
-            ultrasonic_filter: Some("30k".to_string()),
+            ultrasonic_filter: None,
             peq_json: None,
             conv_json: None,
             dop: false,

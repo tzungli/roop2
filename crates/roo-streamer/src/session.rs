@@ -699,14 +699,30 @@ impl StageResampler {
 
 const POST_UPSAMPLE_CEILING: f64 = 0.98855; // -0.1 dBTP post-upsample true-peak safety guard
 
-fn ultrasonic_cutoff_hz(mode: &str) -> Option<f64> {
-    match mode.trim().to_ascii_lowercase().as_str() {
-        "20k" => Some(20_000.0),
-        "30k" => Some(30_000.0),
-        "40k" => Some(40_000.0),
-        "50k" => Some(50_000.0),
+/// Ultrasonic guard mode the engine runs for a source rate. Sources up to 48 kHz have nothing above
+/// the guard, so it is skipped. The retired 20k / 50k settings map to their nearest remaining mode.
+fn resolve_ultrasonic_mode(mode: Option<&str>, src_rate: u32) -> Option<&'static str> {
+    if src_rate <= 48_000 {
+        return None;
+    }
+    match mode?.trim().to_ascii_lowercase().as_str() {
+        "20k" | "30k" => Some("30k"),
+        "40k" | "50k" => Some("40k"),
         _ => None,
     }
+}
+
+fn with_resolved_ultrasonic(opts: &DspStreamOptions, src_rate: u32) -> DspStreamOptions {
+    let mut resolved = opts.clone();
+    resolved.ultrasonic_filter =
+        resolve_ultrasonic_mode(opts.ultrasonic_filter.as_deref(), src_rate).map(str::to_string);
+    resolved
+}
+
+/// PCM decimated from a DSD file is never bit-perfect: it still needs headroom and dither.
+fn is_dsd_source(opts: &DspStreamOptions) -> bool {
+    let path = opts.file_path.to_ascii_lowercase();
+    path.ends_with(".dsf") || path.ends_with(".dff")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -724,15 +740,11 @@ fn render_pcm_range_helper(
     dither_type: roo_dsp::DitherType,
     ditherer: &mut roo_dsp::StereoPcmDitherer,
     mut post_limiter: Option<&mut roo_dsp::StereoTruePeakLimiter>,
-    post_ultrasonic: Option<&str>,
     buf: &mut [u8],
 ) {
     if target_rate != src_rate {
         if let Some(res) = resampler {
             let (mut up_l, mut up_r) = res.upsample_range_stereo(left, right, ratio, start_f, end_f);
-            if let Some(u_mode) = post_ultrasonic {
-                roo_dsp::apply_ultrasonic_fir_zero_phase(target_rate as f64, u_mode, &mut up_l, &mut up_r);
-            }
             if let Some(lim) = post_limiter.as_deref_mut() {
                 lim.process_block(&mut up_l, &mut up_r);
             }
@@ -1264,6 +1276,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     if left.is_empty() {
         bail!("No audio samples read from file: {}", opts.file_path);
     }
+    let opts = &with_resolved_ultrasonic(opts, src_rate);
     let long_tail = LongTail::detect(&opts.file_path, opts.start_sec, src_rate, &left, &right);
     // E1: Run Hermite declipper on untouched raw PCM before ReplayGain/gain scaling or padding
     apply_declipper_if_enabled(opts, &mut left, &mut right);
@@ -1650,7 +1663,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         };
         let gf = Arc::new(gf);
 
-        let is_bit_perfect = target_rate == src_rate && !has_active_dsp_or_gain(opts);
+        let is_bit_perfect = target_rate == src_rate && !has_active_dsp_or_gain(opts) && !is_dsd_source(opts);
         let mut post_limiter = if !is_bit_perfect {
             Some(roo_dsp::StereoTruePeakLimiter::new(
                 POST_UPSAMPLE_CEILING,
@@ -1662,22 +1675,6 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let dac_bits = parse_dsp_extra(opts).dac_bits;
         let dither_type = resolve_pcm_dither(opts, out_bits, is_bit_perfect);
         let mut ditherer = roo_dsp::StereoPcmDitherer::with_sample_rate(target_rate as f64);
-        let post_ultrasonic: Option<String> = opts
-            .ultrasonic_filter
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|m| {
-                let fc = match m.as_str() {
-                    "20k" => 20_000.0,
-                    "30k" => 30_000.0,
-                    "40k" => 40_000.0,
-                    "50k" => 50_000.0,
-                    _ => return false,
-                };
-                // Only apply post-upsample when pre-upsample skipped it (fc >= 0.48 * src_rate)
-                // and target_rate can now represent the cutoff cleanly.
-                target_rate > src_rate && fc >= 0.48 * (src_rate as f64) && fc < 0.48 * (target_rate as f64)
-            });
         // Shorten initial synchronous PCM pre-render: 0.5s on mid-track DSP switches/seeks (start_sec > 0),
         // 1.0s on cold track start, while background thread immediately fills ahead up to 25s.
         let initial_pcm_frames = if opts.start_sec > 0.0 {
@@ -1705,7 +1702,6 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 dither_type,
                 &mut ditherer,
                 post_limiter.as_mut(),
-                post_ultrasonic.as_deref(),
                 &mut initial_bytes,
             );
             use std::io::{Seek, SeekFrom, Write};
@@ -1794,7 +1790,6 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         dither_type,
                         &mut ditherer,
                         post_limiter.as_mut(),
-                        post_ultrasonic.as_deref(),
                         slice,
                     );
                     let chunk_offset = 44 + (curr_frame as u64 * frame_bytes_u64);
@@ -1927,7 +1922,7 @@ fn true_peak_headroom_target(opts: &DspStreamOptions, src_rate: u32) -> Option<f
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
     let is_upsampling = opts.target_rate != 0 && opts.target_rate != src_rate;
-    if !is_dsd && !is_upsampling && !has_active_dsp_or_gain(opts) {
+    if !is_dsd && !is_upsampling && !has_active_dsp_or_gain(opts) && !is_dsd_source(opts) {
         return None;
     }
     let extra = parse_dsp_extra(opts);
@@ -2369,6 +2364,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     if left.is_empty() {
         bail!("No audio samples read from file");
     }
+    let opts = &with_resolved_ultrasonic(opts, src_rate);
     // E1: Run Hermite declipper on untouched raw PCM before ReplayGain/gain scaling
     apply_declipper_if_enabled(opts, &mut left, &mut right);
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
@@ -2547,23 +2543,8 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
             }
         };
 
-        // Unify ultrasonic filtering: skip post-upsample IIR if zero-phase FIR already ran at src_rate
-        let needs_post_ultra = opts
-            .ultrasonic_filter
-            .as_deref()
-            .and_then(ultrasonic_cutoff_hz)
-            .map(|fc| target_rate > src_rate && fc >= 0.48 * src_rate as f64)
-            .unwrap_or(false);
-        if needs_post_ultra {
-            if let Some(mode) = &opts.ultrasonic_filter {
-                if let Some(coeffs) = roo_dsp::build_ultrasonic_filter_coeffs(target_rate as f64, mode) {
-                    roo_dsp::apply_ultrasonic_filter(&coeffs, &mut up_l, &mut up_r);
-                }
-            }
-        }
-
         // E2: Post-upsample 8x True-Peak safety guard for non-bit-perfect DSP paths
-        let is_bit_perfect = target_rate == src_rate && !has_active_dsp_or_gain(opts);
+        let is_bit_perfect = target_rate == src_rate && !has_active_dsp_or_gain(opts) && !is_dsd_source(opts);
         if !is_bit_perfect {
             let mut post_lim =
                 roo_dsp::StereoTruePeakLimiter::new(POST_UPSAMPLE_CEILING, target_rate as f64);
@@ -3111,6 +3092,64 @@ mod tests {
         let cancelled = pace_background_writer(&session, 60_000_000, 5.0, t0, 20.0, 2 * 1024 * 1024, 18 * 1024 * 1024);
         assert!(!cancelled);
         assert!(t0.elapsed() < std::time::Duration::from_millis(40), "must not sleep when ahead_secs <= 10s");
+    }
+
+    #[test]
+    fn test_ultrasonic_guard_only_runs_for_hires_sources() {
+        for rate in [44_100, 48_000] {
+            assert_eq!(resolve_ultrasonic_mode(Some("30k"), rate), None);
+        }
+        assert_eq!(resolve_ultrasonic_mode(Some("20k"), 96_000), Some("30k"));
+        assert_eq!(resolve_ultrasonic_mode(Some("30k"), 96_000), Some("30k"));
+        assert_eq!(resolve_ultrasonic_mode(Some("40k"), 192_000), Some("40k"));
+        assert_eq!(resolve_ultrasonic_mode(Some("50k"), 192_000), Some("40k"));
+        assert_eq!(resolve_ultrasonic_mode(Some("none"), 192_000), None);
+        assert_eq!(resolve_ultrasonic_mode(None, 192_000), None);
+    }
+
+    #[test]
+    fn test_ultrasonic_guard_leaves_cd_rate_upsampling_untouched() {
+        let path = std::env::temp_dir().join(format!("roo_ultra_seam_{}.wav", std::process::id()));
+        let sr = 44_100u32;
+        let frames = sr as usize * 3;
+        let mut wav = build_dop_wav_header(sr, frames);
+        for i in 0..frames {
+            let v = 0.5 * (2.0 * std::f64::consts::PI * 10_000.0 * i as f64 / sr as f64).sin();
+            let b = ((v * 8_388_607.0).round() as i32).to_le_bytes();
+            wav.extend_from_slice(&b[..3]);
+            wav.extend_from_slice(&b[..3]);
+        }
+        std::fs::write(&path, wav).unwrap();
+
+        let render = |mode: &str| {
+            let opts: DspStreamOptions = serde_json::from_value(serde_json::json!({
+                "file_path": path.to_string_lossy(),
+                "target_rate": 176_400,
+                "ultrasonic_filter": mode,
+                "dither": "none",
+            }))
+            .unwrap();
+            let session = start_progressive_stream(&opts, &format!("ultra_seam_{mode}")).unwrap();
+            while !session.is_completed.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let bytes = std::fs::read(&session.temp_file_path).unwrap();
+            let _ = std::fs::remove_file(&session.temp_file_path);
+            bytes
+        };
+        let (off, on) = (render("none"), render("30k"));
+        let _ = std::fs::remove_file(&path);
+        assert!(off == on, "guard must not alter an upsampled 44.1 kHz source");
+    }
+
+    #[test]
+    fn test_dsd_source_keeps_headroom_without_guard() {
+        let opts: DspStreamOptions =
+            serde_json::from_value(serde_json::json!({ "file_path": "dummy.DSF" })).unwrap();
+        assert!(true_peak_headroom_target(&opts, 88_200).is_some());
+        let opts: DspStreamOptions =
+            serde_json::from_value(serde_json::json!({ "file_path": "dummy.flac" })).unwrap();
+        assert!(true_peak_headroom_target(&opts, 88_200).is_none());
     }
 
     #[test]

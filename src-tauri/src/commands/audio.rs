@@ -88,13 +88,6 @@ pub struct IrInfo {
     pub peak_gain_db: f64,
 }
 
-fn is_dsd64_dsf(path: &str) -> bool {
-    std::fs::File::open(path)
-        .ok()
-        .and_then(|mut f| roo_decoder::parse_dsf(&mut f).ok())
-        .is_some_and(|info| info.dsd_rate == 2_822_400 && info.channels == 2)
-}
-
 #[tauri::command]
 pub async fn audio_get_dsd_stream_url(
     file_path: String,
@@ -151,11 +144,6 @@ pub async fn audio_get_dsd_stream_url(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "null")
         .map(str::to_string);
-    // An unedited DSD64 .dsf goes out as DoP bit for bit, so it must not be flagged for filtering.
-    let dop_passthrough = use_dop
-        && is_raw_dsf
-        && !has_dsp_edits(peq_json.as_deref(), conv_json.as_deref(), gain_db, dsp_extra_json.as_deref())
-        && is_dsd64_dsf(&file_path);
     let opts = roo_streamer::DspStreamOptions {
         file_path: file_path.clone(),
         start_sec: start,
@@ -165,7 +153,7 @@ pub async fn audio_get_dsd_stream_url(
         filter_phase: "precise-linear".to_string(),
         peq_json: peq_clean,
         conv_json: conv_clean,
-        ultrasonic_filter: if dop_passthrough { None } else { Some("30k".to_string()) },
+        ultrasonic_filter: None,
         dop: Some(use_dop),
         dsd_48k: Some(false),
         dither: Some("tpdf".to_string()),
@@ -209,7 +197,7 @@ pub async fn audio_get_sox_stream_url(
     let phase = filter_phase.unwrap_or_else(|| "linear".to_string());
     let peq = peq_json.unwrap_or_default();
     let conv = conv_json.unwrap_or_default();
-    let ultra = ultrasonic_filter.unwrap_or_else(|| "30k".to_string());
+    let ultra = ultrasonic_filter.unwrap_or_default();
     let dith = dither.unwrap_or_default();
     let extra_clean = dsp_extra_json
         .as_deref()

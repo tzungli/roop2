@@ -517,12 +517,22 @@ function localDspActive(track = null) {
   return (!analogLock && !!(state.dsp && state.dsp.enabled)) || countActivePeqBands() > 0 || !!buildConvPayload() || hasActiveDspExtra() || (rg.active && rg.hasGainOffset);
 }
 
-// 送往引擎的超音波防護設定：沒有任何 DSP 作用時不濾波，讓 PCM 位元完美直出。
-// DSD 檔轉 PCM 一律保留防護。
+// 超音波防護只有 none / 30k / 40k；舊版的 20k、50k 轉為最接近的檔位。
+function normalizeUltrasonicFilter(mode) {
+  const m = String(mode || '').trim().toLowerCase();
+  if (m === '20k' || m === '30k') return '30k';
+  if (m === '40k' || m === '50k') return '40k';
+  return 'none';
+}
+
+// 實際會作用在這首曲目上的超音波防護：沒有任何 DSP 作用時不濾波，讓 PCM 位元完美直出；
+// 44.1k / 48k 來源沒有可濾除的超音波，引擎一律略過；DSD 檔未經升頻引擎時由降採樣濾波處理。
 function effectiveUltrasonicFilter(track = null) {
-  const isDsdFile = !!(track && isDsdFilePath(track.filePath));
-  if (!isDsdFile && !localDspActive(track)) return 'none';
-  return (state.dsp && state.dsp.ultrasonicFilter) || '30k';
+  const mode = normalizeUltrasonicFilter(state.dsp && state.dsp.ultrasonicFilter);
+  if (mode === 'none' || !localDspActive(track)) return 'none';
+  if (track && isDsdFilePath(track.filePath)) return state.dsp.enabled ? mode : 'none';
+  const srcRate = Number(track && track.sampleRate) || 0;
+  return srcRate > 0 && srcRate <= 48000 ? 'none' : mode;
 }
 
 // ----------------- Filter plugin registry UI -----------------
@@ -632,7 +642,7 @@ function buildDspOptions(track, dspOverride = null) {
     dop: dopMode,
     dsd48k: !!(dspCfg.dsd48k && !dopMode),
     filterPhase: dspCfg.filterPhase || 'precise-linear',
-    ultrasonicFilter: dspCfg.ultrasonicFilter || '30k',
+    ultrasonicFilter: normalizeUltrasonicFilter(dspCfg.ultrasonicFilter),
     dither: dspCfg.dither || 'tpdf',
     peq: peqPayload,
     conv: convPayload,
@@ -709,7 +719,7 @@ const state = {
         dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
         dsd48k: saved.dsd48k === true,
         filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
-        ultrasonicFilter: ['none', '20k', '30k', '40k', '50k'].includes(saved.ultrasonicFilter) ? saved.ultrasonicFilter : '30k',
+        ultrasonicFilter: normalizeUltrasonicFilter(saved.ultrasonicFilter),
         dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'shibata', 'shibata-safe', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
         dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(saved.dacBits, 10)) ? parseInt(saved.dacBits, 10) : 0,
         dsdHeadroomDb: [-6, -3, -0.5].includes(Number(saved.dsdHeadroomDb)) ? Number(saved.dsdHeadroomDb) : -3,
@@ -741,7 +751,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: '30k', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -19218,7 +19228,7 @@ function updateSignalPathUI(track = null) {
     if (dspActivePhaseHint) dspActivePhaseHint.textContent = phasePill.textContent;
   }
 
-  const curUltrasonic = state.dsp.ultrasonicFilter || '30k';
+  const curUltrasonic = normalizeUltrasonicFilter(state.dsp.ultrasonicFilter);
   const ultrasonicPill = document.querySelector(`#dspUltrasonicSelector .dsp-pill[data-ultrasonic="${curUltrasonic}"]`);
   const dspActiveUltrasonicHint = document.getElementById('dspActiveUltrasonicHint');
   if (ultrasonicPill) {
@@ -19500,7 +19510,7 @@ function updateSignalPathUI(track = null) {
     }
   }
 
-  // Ultrasonic Filter stage node (HQPlayer 類似架構): 預設 30k 截止
+  // Ultrasonic Filter stage node
   const ultrasonicStage = document.getElementById('signalUltrasonicStage');
   const ultrasonicArrow = document.getElementById('signalUltrasonicArrow');
   const ultrasonicMode = effectiveUltrasonicFilter(track);
@@ -19511,7 +19521,7 @@ function updateSignalPathUI(track = null) {
       const ultrasonicTitle = document.getElementById('signalUltrasonicTitle');
       const ultrasonicDesc = document.getElementById('signalUltrasonicDesc');
       if (ultrasonicTitle) ultrasonicTitle.textContent = `超音波噪聲防護 (${ultrasonicMode.toUpperCase()})`;
-      if (ultrasonicDesc) ultrasonicDesc.textContent = `${ultrasonicMode.toUpperCase()} 2 階 Butterworth 低通濾波：杜絕超聲頻量化雜訊灌入 DAC 類比運放`;
+      if (ultrasonicDesc) ultrasonicDesc.textContent = `${ultrasonicMode.toUpperCase()} 線性相位 FIR 低通濾波：濾除高解析來源的超音波內容`;
     } else {
       ultrasonicArrow.style.display = 'none';
       ultrasonicStage.style.display = 'none';
@@ -19958,7 +19968,7 @@ function updateSignalPathUI(track = null) {
               const mhz = getDsdMhz(curRateMode);
               const modeUpper = curRateMode.toUpperCase();
               const orderStr = dsdOrderLabel(state.dsp.dsdOrder);
-              const ultrasonic = (state.dsp.ultrasonicFilter && state.dsp.ultrasonicFilter !== 'none') ? ` • 防護 ${state.dsp.ultrasonicFilter}` : '';
+              const ultrasonic = ultrasonicMode !== 'none' ? ` • 防護 ${ultrasonicMode}` : '';
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName}${ultrasonic})`;
             } else {
               const tgtRate = calculateTargetSampleRate(srcRate, curRateMode);
@@ -20465,7 +20475,7 @@ function applyMusePreset(presetKey) {
     state.dsp.rateMode = '4x';
     state.dsp.filterPhase = 'precise-linear';
     state.dsp.dsdOrder = 5;
-    state.dsp.ultrasonicFilter = '30k';
+    state.dsp.ultrasonicFilter = 'none';
   } else if (PEQ_PRESETS[presetKey]) {
     const pb = PEQ_PRESETS[presetKey];
     state.dsp.peq.bands.forEach((b, i) => {
@@ -23081,21 +23091,7 @@ function syncDspInteractionConstraints() {
     p.classList.toggle('active', p.getAttribute('data-dither') === String(state.dsp.dither || 'tpdf'));
   });
 
-  // 5. Ultrasonic 50 kHz filter exceeds Nyquist for <= 96 kHz PCM modes
-  const isLowRatePcm = !isDsd && (rateMode === '2x' || rateMode === '96k');
-  const us50kBtn = document.querySelector('#dspUltrasonicSelector .dsp-pill[data-ultrasonic="50k"]');
-  if (us50kBtn) {
-    setDspPillDisabled(us50kBtn, isLowRatePcm, msg('2x / 96 kHz PCM 奈奎斯特頻率低於 50 kHz，此選項無效', '50 kHz ultrasonic filter exceeds the Nyquist limit of 2x / 96 kHz PCM'));
-  }
-  if (isLowRatePcm && state.dsp.ultrasonicFilter === '50k') {
-    state.dsp.ultrasonicFilter = '30k';
-    changed = true;
-    document.querySelectorAll('#dspUltrasonicSelector .dsp-pill[data-ultrasonic]').forEach(p => {
-      p.classList.toggle('active', p.getAttribute('data-ultrasonic') === '30k');
-    });
-  }
-
-  // 6. Mutual exclusion: Analog Processing <-> Sample Rate Conversion & non-PEQ blocks
+  // 5. Mutual exclusion: Analog Processing <-> Sample Rate Conversion & non-PEQ blocks
   if (state.dsp.analogProcessingEnabled && state.dsp.enabled) {
     state.dsp.enabled = false;
     changed = true;
@@ -23626,14 +23622,14 @@ function initDspControls() {
     });
   }
 
-  // 超音波噪聲防護濾波器選擇 (none, 20k, 30k, 40k, 50k)
+  // 超音波噪聲防護濾波器選擇 (none, 30k, 40k)
   const dspUltrasonicSelector = document.getElementById('dspUltrasonicSelector');
   const dspActiveUltrasonicHint = document.getElementById('dspActiveUltrasonicHint');
   if (dspUltrasonicSelector) {
     dspUltrasonicSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill');
       if (!btn || btn.disabled) return;
-      const mode = btn.getAttribute('data-ultrasonic') || '30k';
+      const mode = normalizeUltrasonicFilter(btn.getAttribute('data-ultrasonic'));
 
       dspUltrasonicSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
@@ -30966,7 +30962,7 @@ function cloneDspConfig(dspObj) {
     dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
     dsd48k: !!src.dsd48k,
     filterPhase: src.filterPhase || 'precise-linear',
-    ultrasonicFilter: src.ultrasonicFilter || '30k',
+    ultrasonicFilter: normalizeUltrasonicFilter(src.ultrasonicFilter),
     dither: src.dither || 'tpdf',
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
     dsdHeadroomDb: [-6, -3, -0.5].includes(Number(src.dsdHeadroomDb)) ? Number(src.dsdHeadroomDb) : -3,
@@ -31134,7 +31130,7 @@ function syncDspControlsFromState() {
     }
   });
 
-  const curUltra = String(state.dsp.ultrasonicFilter || '30k');
+  const curUltra = normalizeUltrasonicFilter(state.dsp.ultrasonicFilter);
   document.querySelectorAll('#dspUltrasonicSelector .dsp-pill').forEach(p => {
     const active = p.getAttribute('data-ultrasonic') === curUltra;
     p.classList.toggle('active', active);
@@ -33729,7 +33725,7 @@ function buildSubsonicDspProfile() {
     filterPhase: String(dspCfg.filterPhase || 'precise-linear'),
     dsdOrder: Number(dspCfg.dsdOrder) || 5,
     dither: dspCfg.dither || 'tpdf',
-    ultrasonicFilter: dspCfg.ultrasonicFilter || '30k',
+    ultrasonicFilter: normalizeUltrasonicFilter(dspCfg.ultrasonicFilter),
     peqJson: peqStr || null,
     convJson: convStr || null,
     dop: dspCfg.dsdTransport === 'dop',

@@ -399,63 +399,8 @@ pub fn build_dsf_header(total_file_bytes: u64, dsd_rate: u32, total_samples_per_
     header
 }
 
-#[derive(Debug, Clone)]
-pub struct UltrasonicFilterCoeffs {
-    pub b0: f64,
-    pub b1: f64,
-    pub b2: f64,
-    pub a1: f64,
-    pub a2: f64,
-}
-
-pub fn build_ultrasonic_filter_coeffs(sample_rate: f64, mode: &str) -> Option<UltrasonicFilterCoeffs> {
-    let fc = match mode.to_lowercase().as_str() {
-        "20k" => 20000.0,
-        "30k" => 30000.0,
-        "40k" => 40000.0,
-        "50k" => 50000.0,
-        _ => return None,
-    };
-    if fc >= 0.48 * sample_rate {
-        return None;
-    }
-
-    let q = 0.7071067811865475;
-    let w0 = 2.0 * PI * fc / sample_rate;
-    let cos_w0 = w0.cos();
-    let sin_w0 = w0.sin();
-    let alpha = sin_w0 / (2.0 * q);
-
-    let b0 = (1.0 - cos_w0) / 2.0;
-    let b1 = 1.0 - cos_w0;
-    let b2 = (1.0 - cos_w0) / 2.0;
-    let a0 = 1.0 + alpha;
-    let a1 = -2.0 * cos_w0;
-    let a2 = 1.0 - alpha;
-
-    Some(UltrasonicFilterCoeffs {
-        b0: b0 / a0,
-        b1: b1 / a0,
-        b2: b2 / a0,
-        a1: a1 / a0,
-        a2: a2 / a0,
-    })
-}
-
-pub fn apply_ultrasonic_filter(coeffs: &UltrasonicFilterCoeffs, left: &mut [f64], right: &mut [f64]) {
-    crate::peq::apply_biquad_df2t_stereo(
-        coeffs.b0,
-        coeffs.b1,
-        coeffs.b2,
-        coeffs.a1,
-        coeffs.a2,
-        left,
-        right,
-    );
-}
-
 /// Zero-phase 129-tap Kaiser-windowed (`beta = 11.5`) linear-phase FIR ultrasonic noise
-/// protection filter (`20k / 30k / 40k / 50k`). Preserves flat 0..20 kHz passband with
+/// protection filter (`30k / 40k`; the retired `20k / 50k` map to these). Preserves flat 0..20 kHz passband with
 /// 0° phase distortion while suppressing high-frequency noise by > 100 dB.
 pub fn apply_ultrasonic_fir_zero_phase(
     sample_rate: f64,
@@ -464,10 +409,8 @@ pub fn apply_ultrasonic_fir_zero_phase(
     right: &mut [f64],
 ) {
     let fc = match mode.trim().to_ascii_lowercase().as_str() {
-        "20k" => 20_000.0,
-        "30k" => 30_000.0,
-        "40k" => 40_000.0,
-        "50k" => 50_000.0,
+        "20k" | "30k" => 30_000.0,
+        "40k" | "50k" => 40_000.0,
         _ => return,
     };
     if sample_rate <= 0.0 || fc >= 0.48 * sample_rate {

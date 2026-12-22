@@ -398,24 +398,20 @@ mod tests {
     }
 
     #[test]
-    fn test_ultrasonic_protection_filter() {
-        // At 192kHz, 30k and 50k should produce valid 2nd-order Butterworth filters
-        let c30 = build_ultrasonic_filter_coeffs(192000.0, "30k").expect("30k filter at 192kHz");
-        assert!(c30.b0 > 0.0 && c30.b1 > 0.0 && c30.b2 > 0.0);
-
-        let c50 = build_ultrasonic_filter_coeffs(192000.0, "50k").expect("50k filter at 192kHz");
-        assert!(c50.b0 > 0.0 && c50.b1 > 0.0 && c50.b2 > 0.0);
-
-        // At 44.1kHz, 30k and 50k are above Nyquist (0.45 * 44100 = 19845) -> None
-        assert!(build_ultrasonic_filter_coeffs(44100.0, "30k").is_none());
-        assert!(build_ultrasonic_filter_coeffs(44100.0, "50k").is_none());
-
-        // Apply filter to test signal
-        let mut left = vec![1.0; 256];
-        let mut right = vec![1.0; 256];
-        apply_ultrasonic_filter(&c30, &mut left, &mut right);
-        assert!(left.iter().all(|&v| v.is_finite()));
-        assert!(right.iter().all(|&v| v.is_finite()));
+    fn test_ultrasonic_filter_modes() {
+        let run = |sr: f64, mode: &str| {
+            let mut l: Vec<f64> = (0..2048).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+            let mut r = l.clone();
+            apply_ultrasonic_fir_zero_phase(sr, mode, &mut l, &mut r);
+            l
+        };
+        // Retired settings behave as the nearest remaining mode.
+        assert_eq!(run(192_000.0, "20k"), run(192_000.0, "30k"));
+        assert_eq!(run(192_000.0, "50k"), run(192_000.0, "40k"));
+        // Content at Nyquist is removed at hi-res rates and passes untouched at CD rate or when off.
+        assert!(run(192_000.0, "30k")[1024].abs() < 1e-4);
+        assert_eq!(run(44_100.0, "20k")[1024], 0.5);
+        assert_eq!(run(192_000.0, "none")[1024], 0.5);
     }
 
     #[test]

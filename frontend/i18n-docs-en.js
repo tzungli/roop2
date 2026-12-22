@@ -125,7 +125,7 @@
                     <li><strong>Crossfeed</strong>: Blends stereo channels to alleviate headphone "in-head" effect and recreate a natural frontal soundstage.</li>
                     <li><strong>Parametric EQ (PEQ)</strong>: Interactive drag-and-drop curve editor with multi-band biquads and 6 named user preset slots.</li>
                     <li><strong>Convolution (IR)</strong>: Load room correction or headphone impulse-response WAVs with 64-bit floating partitioned FFT.</li>
-                    <li><strong>Ultrasonic Protection</strong>: 30k / 50k high-frequency safety cutoffs to protect amplifiers and tweeters from ultrasonic stress.</li>
+                    <li><strong>Ultrasonic Protection</strong>: Optional 30k / 40k low-pass that removes ultrasonic content from hi-res sources. Off by default; bypassed for 44.1k / 48k sources.</li>
                   </ul>
                 </div>`,
 
@@ -226,7 +226,7 @@
                 <span class="spec-value">8 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, EC-7 Lite, EC-5/7 Ultra, and Trellis-7 M8 (DSD64 to DSD512, in-band SNR up to 254.3 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
-                <span class="spec-value">Headroom management (-24dB to 0dB), Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), 30k/50k ultrasonic safety filters</span>`,
+                <span class="spec-value">Headroom management (-24dB to 0dB), Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), 30k/40k ultrasonic filter (optional)</span>`,
 
     'about.tech.s5': `<span class="spec-label">Audio Output Architecture</span>
                 <span class="spec-value">WASAPI Exclusive Mode, native ASIO output, DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay &amp; Spotify Connect receiver streaming</span>`,
@@ -243,10 +243,10 @@
             </div>
             <div class="manual-item-body" style="font-size: 13px; line-height: 1.7; color: var(--text-sub);">
               <p>
-                In rooPlayer's bit-perfect digital audio processing chain, three defensive layers form an uncompromised high-fidelity barrier:
+                In rooPlayer's bit-perfect digital audio processing chain, two defensive layers form an uncompromised high-fidelity barrier, with an optional ultrasonic filter:
                 <br>• <strong>First Line of Defense (SRC Filter)</strong>: Accurately eliminates ultrasonic spectral images during polyphase oversampling, eliminating aliasing fold-back.
                 <br>• <strong>Second Line of Defense (Sigma-Delta Modulator)</strong>: Utilizes 5th-order (CRFB) or 7th-order (CLANS) multi-feedback noise shaping to push 1-bit quantization noise into ultra-high frequencies.
-                <br>• <strong>Third Line of Defense (Ultrasonic Protection Filter)</strong>: Applies a 2nd-order Butterworth low-pass filter to attenuate ultrasonic energy before analog amplification, protecting amplifiers and tweeters from RF intermodulation distortion (IMD) and overheating.
+                <br>• <strong>Ultrasonic Filter (optional, off by default)</strong>: Removes ultrasonic content already present in hi-res source files, before upsampling and modulation. It does not remove the quantization noise that Sigma-Delta modulation adds afterwards; the DAC's analog filter handles that.
               </p>
 
               <!-- Section 1: 11 Core rooUpscaler SRC Filters: Principles, Sonic Character & Benchmarks -->
@@ -570,66 +570,50 @@
               </div>
 
               <!-- Section 3: Ultrasonic Protection Filter Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">3. Ultrasonic Noise Protection Filter Benchmarks</h4>
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">3. Ultrasonic Filter Benchmarks</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                DSD 1-bit modulation pushes shaped quantization noise into frequencies above 20kHz. Sensitive amplifiers, vacuum tube stages, op-amps, or ribbon tweeters subjected to high RF energy can suffer from intermodulation distortion (IMD) or thermal buildup.
-                rooPlayer integrates a <strong>2nd-Order Butterworth Low-Pass Protection Filter</strong> with maximally flat passband (Q = 0.707, 0 dB ripple) to safely shield equipment:
+                Some hi-res recordings at 88.2 kHz and above carry equipment noise or spurious tones above 20 kHz. This <strong>129-tap linear-phase FIR low-pass</strong> removes them before upsampling and modulation, leaving everything up to 20 kHz untouched.
+                44.1 kHz / 48 kHz sources have no ultrasonic content to remove and always bypass it. Ultrasonic noise added at the output by DSD modulation or noise shaping is outside its scope.
               </p>
 
               <!-- Table 3-1: Ultrasonic Filter Specs -->
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 3-1: Ultrasonic Protection Filter Measured Attenuation &amp; Target Applications</div>
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 3-1: Ultrasonic Filter Attenuation (192 kHz source)</div>
                 <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
                       <th style="padding: 8px 10px;">Setting</th>
-                      <th style="padding: 8px 10px;">-3dB Cutoff</th>
-                      <th style="padding: 8px 10px;">Passband (0~20kHz)</th>
+                      <th style="padding: 8px 10px;">-6 dB Cutoff</th>
+                      <th style="padding: 8px 10px;">20 kHz Atten.</th>
+                      <th style="padding: 8px 10px;">40 kHz Atten.</th>
                       <th style="padding: 8px 10px;">50 kHz Atten.</th>
-                      <th style="padding: 8px 10px;">100 kHz Atten.</th>
-                      <th style="padding: 8px 10px;">Recommended Equipment &amp; Pairing</th>
+                      <th style="padding: 8px 10px;">When to Use</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">None (Bypass)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">Off (default)</td>
                       <td style="padding: 8px 10px;">None (Direct)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.00 dB</td>
                       <td style="padding: 8px 10px;">0.00 dB</td>
                       <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;"><strong>Full-band Passthrough</strong>: For modern flagship DACs with robust internal analog filtering.</td>
+                      <td style="padding: 8px 10px;">0.00 dB</td>
+                      <td style="padding: 8px 10px;">General listening and all 44.1 kHz / 48 kHz sources.</td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">20 kHz</td>
-                      <td style="padding: 8px 10px;">20,000 Hz</td>
-                      <td style="padding: 8px 10px;">-3.01 dB (@20k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-16.0 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-28.0 dB</td>
-                      <td style="padding: 8px 10px;"><strong>Maximum Protection</strong>: Shields sensitive tube amps, vintage R2R DACs, or delicate ribbon tweeters.</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz (Recommended)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz</td>
                       <td style="padding: 8px 10px;">30,000 Hz</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.85 dB (@20k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-9.5 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-21.0 dB</td>
-                      <td style="padding: 8px 10px;"><strong>Golden Audiophile Balance</strong>: Preserves air and micro-harmonics under 20k while dropping 100k noise by 21 dB.</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">40 kHz</td>
-                      <td style="padding: 8px 10px;">40,000 Hz</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.30 dB (@20k)</td>
-                      <td style="padding: 8px 10px;">-4.8 dB</td>
-                      <td style="padding: 8px 10px;">-16.0 dB</td>
-                      <td style="padding: 8px 10px;"><strong>Extended Treble Shelf</strong>: Virtually transparent passband while reducing downstream RF IMD.</td>
+                      <td style="padding: 8px 10px;">0.00 dB</td>
+                      <td style="padding: 8px 10px;">-133.8 dB</td>
+                      <td style="padding: 8px 10px;">-127.2 dB</td>
+                      <td style="padding: 8px 10px;">Hi-res sources with obvious ultrasonic noise, or amplifiers and tweeters sensitive to it.</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">50 kHz</td>
-                      <td style="padding: 8px 10px;">50,000 Hz</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.12 dB (@20k)</td>
-                      <td style="padding: 8px 10px;">-3.0 dB</td>
-                      <td style="padding: 8px 10px;">-12.0 dB</td>
-                      <td style="padding: 8px 10px;"><strong>Ultra-High Extension</strong>: Unrestricted treble air, shaving off only extreme far-field noise.</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">40 kHz</td>
+                      <td style="padding: 8px 10px;">40,000 Hz</td>
+                      <td style="padding: 8px 10px;">0.00 dB</td>
+                      <td style="padding: 8px 10px;">-6.02 dB</td>
+                      <td style="padding: 8px 10px;">-142.5 dB</td>
+                      <td style="padding: 8px 10px;">Same, while keeping more high-frequency extension.</td>
                     </tr>
                   </tbody>
                 </table>
@@ -718,14 +702,14 @@
               <!-- Section 5: Audiophile Synergy Matching Guide -->
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">5. Full-Chain Audiophile Acoustic Synergy Matching Guide</h4>
               <ul>
-                <li><strong>Ultimate Master Monitoring (Flagship Default)</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>TPDF / HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k / 40k</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
-                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15 / Pole-Zero</code> &rarr; <code>30k / 40k</code>. High-order psychoacoustic and pole-zero shaping digs deep into the audible floor to expose delicate hall decay.</li>
-                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>HP-TPDF</code> &rarr; <code>DSD128</code> &rarr; <code>30k</code>. Zero pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
-                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k</code>. Velvety treble and natural harmonics without digital hardness.</li>
-                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>20k / 30k</code>. Zero pre-ringing plus minimal post-decay for organic, fatigue-free warmth.</li>
-                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>30k / 40k</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
+                <li><strong>Ultimate Master Monitoring (Flagship Default)</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>TPDF / HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
+                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15 / Pole-Zero</code> &rarr; <code>Off</code>. High-order psychoacoustic and pole-zero shaping digs deep into the audible floor to expose delicate hall decay.</li>
+                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>HP-TPDF</code> &rarr; <code>DSD128</code> &rarr; <code>Off</code>. Zero pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
+                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Velvety treble and natural harmonics without digital hardness.</li>
+                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>Off</code>. Zero pre-ringing plus minimal post-decay for organic, fatigue-free warmth.</li>
+                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
                 <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra / Trellis-7 M8</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
-                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>40k / 50k / Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with dual-band 7th-order Trellis (254.26 dB SNR, -222.68 dBFS ultrasonic floor) for holographic 3D soundstage depth.</li>
+                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with dual-band 7th-order Trellis (254.26 dB SNR, -222.68 dBFS ultrasonic floor) for holographic 3D soundstage depth.</li>
               </ul>
 
               <!-- Section 6: Radio Enhancer & Analog Character Modules -->

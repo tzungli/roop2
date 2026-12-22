@@ -2887,10 +2887,10 @@
                 </div>
                 <div class="manual-item-body" style="font-size: 13px; line-height: 1.7; color: var(--text-sub);">
                   <p>
-                    在 rooPlayer 的高傳真數位音訊處理鏈路中，由 <strong>取樣率轉換 (SRC) 濾波器</strong>、<strong>高階 Sigma-Delta 調變器</strong> 與 <strong>超音波防護濾波器</strong> 構成三道堅實防線：
+                    在 rooPlayer 的高傳真數位音訊處理鏈路中，由 <strong>取樣率轉換 (SRC) 濾波器</strong> 與 <strong>高階 Sigma-Delta 調變器</strong> 構成兩道堅實防線，另有選用的 <strong>超音波防護濾波器</strong>：
                     <br>• <strong>第一道防線（SRC 濾波器）</strong>：在多相超取樣升頻時精確濾除鏡像反射（Images），杜絕混疊折返。
                     <br>• <strong>第二道防線（Sigma-Delta 調變器）</strong>：透過 5 階（CRFB）或 7 階（CLANS）多回授噪聲整形（Noise Shaping），將單 bit 量化噪聲全面推移至超高頻。
-                    <br>• <strong>第三道防線（超音波防護濾波器）</strong>：在類比前級以 2 階巴特沃斯低通濾除超聲高頻能量，保護後級擴大機與高音單元免於射頻互調失真（RF IMD）與過熱。
+                    <br>• <strong>超音波防護濾波器（選用，預設關閉）</strong>：在升頻與調變之前，濾除高解析來源檔本身的超音波內容。它不會濾除之後 Sigma-Delta 調變產生的量化噪聲，那部分由 DAC 的類比濾波處理。
                   </p>
 
                   <!-- 區塊一：11 種核心 SRC 濾波器原理、聲音特性與量測 -->
@@ -3430,66 +3430,50 @@
                   </div>
 
                   <!-- 區塊三：超音波防護濾波器實測驗證 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">三、超音波防護濾波器 (Ultrasonic Noise Protection) 實測驗證</h4>
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">三、超音波防護濾波器 (Ultrasonic Filter) 實測驗證</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
-                    DSD 1-bit 高速調變將量化噪聲整形至 20kHz 以上超高頻。敏感型後級擴大機、真空管膽機、類比運算放大器（Op-Amps）或氣動高音單元若承受過量射頻能量，可能誘發互調失真（IMD）或音圈發熱。
-                    rooPlayer 整合 <strong>2 階巴特沃斯（Butterworth）低通防護濾波器</strong>，具備最平坦通帶（$Q = 0.707$，無增益突起漣波），於奈奎斯特頻率安全保護下精準運作：
+                    部分 88.2 kHz 以上的高解析錄音在 20 kHz 以上帶有錄音設備噪聲或雜散訊號。此濾波器以 <strong>129-tap 線性相位 FIR 低通</strong> 在升頻與調變之前將其濾除，20 kHz 以內不受影響。
+                    44.1 kHz / 48 kHz 來源沒有可濾除的超音波，一律略過；DSD 與噪聲整形在輸出端產生的超音波噪聲不在其作用範圍內。
                   </p>
 
                   <!-- 表 3-1: 超音波濾波器實測規格表 -->
                   <div style="overflow-x: auto; margin-bottom: 16px;">
-                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 3-1：超音波防護濾波器實測衰減與防護特性</div>
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 3-1：超音波防護濾波器衰減特性（192 kHz 來源）</div>
                     <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
                       <thead>
                         <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
                           <th style="padding: 8px 10px;">防護檔位</th>
-                          <th style="padding: 8px 10px;">-3dB 截止頻率</th>
-                          <th style="padding: 8px 10px;">通帶平坦度 (0~20kHz)</th>
+                          <th style="padding: 8px 10px;">-6 dB 截止頻率</th>
+                          <th style="padding: 8px 10px;">20 kHz 衰減</th>
+                          <th style="padding: 8px 10px;">40 kHz 衰減</th>
                           <th style="padding: 8px 10px;">50 kHz 衰減</th>
-                          <th style="padding: 8px 10px;">100 kHz 衰減</th>
-                          <th style="padding: 8px 10px;">發燒搭配與設備推薦</th>
+                          <th style="padding: 8px 10px;">適用情況</th>
                         </tr>
                       </thead>
                       <tbody>
                         <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">關閉 (None)</td>
+                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">關閉（預設）</td>
                           <td style="padding: 8px 10px;">無 (直通)</td>
-                          <td style="padding: 8px 10px; color: #34d399;">0.00 dB</td>
                           <td style="padding: 8px 10px;">0.00 dB</td>
                           <td style="padding: 8px 10px;">0.00 dB</td>
-                          <td style="padding: 8px 10px;"><strong>全頻直通</strong>：適合具備強力類比濾波之現代旗艦級 DAC。</td>
+                          <td style="padding: 8px 10px;">0.00 dB</td>
+                          <td style="padding: 8px 10px;">一般聆聽與所有 44.1 kHz / 48 kHz 來源。</td>
                         </tr>
                         <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">20 kHz</td>
-                          <td style="padding: 8px 10px;">20,000 Hz</td>
-                          <td style="padding: 8px 10px;">-3.01 dB (@20k)</td>
-                          <td style="padding: 8px 10px; color: #34d399;">-16.0 dB</td>
-                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-28.0 dB</td>
-                          <td style="padding: 8px 10px;"><strong>強效防護</strong>：徹底隔絕超高頻，適合敏感型膽機、老晶片 DAC 或絲帶高音。</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz (預設推薦)</td>
+                          <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz</td>
                           <td style="padding: 8px 10px;">30,000 Hz</td>
-                          <td style="padding: 8px 10px; color: #34d399;">-0.85 dB (@20k)</td>
-                          <td style="padding: 8px 10px; color: #34d399;">-9.5 dB</td>
-                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-21.0 dB</td>
-                          <td style="padding: 8px 10px;"><strong>發燒黃金平衡</strong>：完全保留 20k 內空氣感與極限細節，100k 大幅壓低 21dB。</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">40 kHz</td>
-                          <td style="padding: 8px 10px;">40,000 Hz</td>
-                          <td style="padding: 8px 10px; color: #34d399;">-0.30 dB (@20k)</td>
-                          <td style="padding: 8px 10px;">-4.8 dB</td>
-                          <td style="padding: 8px 10px;">-16.0 dB</td>
-                          <td style="padding: 8px 10px;"><strong>寬廣高頻延伸</strong>：通帶極致平直，有效降低後級射頻互調失真。</td>
+                          <td style="padding: 8px 10px;">0.00 dB</td>
+                          <td style="padding: 8px 10px;">-133.8 dB</td>
+                          <td style="padding: 8px 10px;">-127.2 dB</td>
+                          <td style="padding: 8px 10px;">高解析來源帶有明顯超音波噪聲，或後級擴大機、高音單元對超音波敏感。</td>
                         </tr>
                         <tr>
-                          <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">50 kHz</td>
-                          <td style="padding: 8px 10px;">50,000 Hz</td>
-                          <td style="padding: 8px 10px; color: #34d399;">-0.12 dB (@20k)</td>
-                          <td style="padding: 8px 10px;">-3.0 dB</td>
-                          <td style="padding: 8px 10px;">-12.0 dB</td>
-                          <td style="padding: 8px 10px;"><strong>極限解析保留</strong>：高頻延伸直通天際，僅切除超遠端發散噪聲。</td>
+                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">40 kHz</td>
+                          <td style="padding: 8px 10px;">40,000 Hz</td>
+                          <td style="padding: 8px 10px;">0.00 dB</td>
+                          <td style="padding: 8px 10px;">-6.02 dB</td>
+                          <td style="padding: 8px 10px;">-142.5 dB</td>
+                          <td style="padding: 8px 10px;">同上，但保留更多高頻延伸。</td>
                         </tr>
                       </tbody>
                     </table>
@@ -3578,16 +3562,16 @@
                   <!-- 區塊五：發燒全鏈路聲音搭配指南 -->
                   <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">五、發燒最佳全鏈路聲音搭配指南 (Acoustic Matching Guide)</h4>
                   <ul>
-                    <li><strong>最高保真監聽組合（旗艦推薦預設）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>三角分佈 (TPDF) 或 高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k / 40k</code>。全頻段絕對零相位失真、阻帶衰減 &gt;140 dB，音場定位如刀刻清晰，忠實呈現交響樂與母帶細節。</li>
-                    <li><strong>極致漆黑背景與微弱細節挖掘（PCM / R2R 推薦）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>4x / 8x PCM</code> ➔ <code>15 階極致整形 (NS-15) 或 極零點整形 (Pole-Zero)</code> ➔ <code>30k / 40k</code>。高階心理聲學與極零點整形將敏感頻段底噪深挖至極限漆黑，殘響與空間空氣感纖毫畢現。</li>
-                    <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準・最小相位 (Kaiser-Min)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>高通三角分佈 (HP-TPDF)</code> ➔ <code>DSD128</code> ➔ <code>30k</code>。嚴格零預響鈴讓能量集中於脈衝起始，爵士鼓點與低頻下潛凝聚結實、速度感凌厲。</li>
-                    <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑・線性相位 (Spline-Lin)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k</code>。泛音溫暖厚實自然、消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
-                    <li><strong>黑膠老類比韻味組合</strong>：<code>平滑・最小相位 (Spline-Min)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD64 / DSD128</code> ➔ <code>20k / 30k</code>。零預響鈴加超短後響鈴，徹底消除數位硬邊，重現經典類比溫潤厚重感。</li>
-                    <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階延伸補償 (EC-7)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>30k / 40k</code>。純高斯平滑包絡搭配 7 階 Trellis 強化修正，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
-                    <li><strong>高線性溫潤平衡組合</strong>：<code>切趾・均衡 (Apod-2)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>40k / 關閉</code>。人聲與微細節透明自然、超聲噪聲更低且 CPU 負載輕盈。</li>
+                    <li><strong>最高保真監聽組合（旗艦推薦預設）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>三角分佈 (TPDF) 或 高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。全頻段絕對零相位失真、阻帶衰減 &gt;140 dB，音場定位如刀刻清晰，忠實呈現交響樂與母帶細節。</li>
+                    <li><strong>極致漆黑背景與微弱細節挖掘（PCM / R2R 推薦）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>4x / 8x PCM</code> ➔ <code>15 階極致整形 (NS-15) 或 極零點整形 (Pole-Zero)</code> ➔ <code>關閉</code>。高階心理聲學與極零點整形將敏感頻段底噪深挖至極限漆黑，殘響與空間空氣感纖毫畢現。</li>
+                    <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準・最小相位 (Kaiser-Min)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>高通三角分佈 (HP-TPDF)</code> ➔ <code>DSD128</code> ➔ <code>關閉</code>。嚴格零預響鈴讓能量集中於脈衝起始，爵士鼓點與低頻下潛凝聚結實、速度感凌厲。</li>
+                    <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑・線性相位 (Spline-Lin)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。泛音溫暖厚實自然、消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
+                    <li><strong>黑膠老類比韻味組合</strong>：<code>平滑・最小相位 (Spline-Min)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD64 / DSD128</code> ➔ <code>關閉</code>。零預響鈴加超短後響鈴，徹底消除數位硬邊，重現經典類比溫潤厚重感。</li>
+                    <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階延伸補償 (EC-7)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。純高斯平滑包絡搭配 7 階 Trellis 強化修正，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
+                    <li><strong>高線性溫潤平衡組合</strong>：<code>切趾・均衡 (Apod-2)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。人聲與微細節透明自然、超聲噪聲更低且 CPU 負載輕盈。</li>
                     <li><strong>老 CD 母帶淨化組合</strong>：<code>切趾・陡降 (Apod-3) 或 高斯・極致長階 (Gauss-XL)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra) 或 7 階網格前瞻 (Trellis-7 M8)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD256</code>。提前於奈奎斯特前垂直切趾，徹底抹除早期 CD 錄音預響鈴與毛躁感。</li>
-                    <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM 或 DSD256</code> ➔ <code>15 階極致整形 (NS-15) / 高通高斯 (HP-Gauss)</code> ➔ <code>關閉 / 40k</code>。Partitioned FFT 百萬階多相卷積提供 242 dB 重建精度與針點結像。</li>
-                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>40k / 50k / 關閉</code>。262k-pt FFT 兩百萬階磚牆結合雙頻段非對稱 7 階 Trellis（DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
+                    <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM 或 DSD256</code> ➔ <code>15 階極致整形 (NS-15) / 高通高斯 (HP-Gauss)</code> ➔ <code>關閉</code>。Partitioned FFT 百萬階多相卷積提供 242 dB 重建精度與針點結像。</li>
+                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>關閉</code>。262k-pt FFT 兩百萬階磚牆結合雙頻段非對稱 7 階 Trellis（DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
                   </ul>
 
                   <!-- 區塊六：電台音質強化與類比模擬模組 -->
@@ -3626,7 +3610,7 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s4">
                     <span class="spec-label">專屬 rooDSP</span>
-                    <span class="spec-value">動態餘量管理 (-24dB~0dB)、電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、30k/50k 超音波安全防護</span>
+                    <span class="spec-value">動態餘量管理 (-24dB~0dB)、電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、30k/40k 超音波防護（選用）</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s5">
                     <span class="spec-label">音訊輸出架構</span>
@@ -4370,11 +4354,9 @@
                       <span class="roon-src-label-sub">Ultrasonic Filter</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspUltrasonicSelector">
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="none" title="關閉超音波防護 (無濾波)">關閉</button>
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="20k" title="20 kHz 截止：強效防護，適合敏感型 DAC">20 kHz</button>
-                      <button class="dsp-pill pill-dsd active" data-ultrasonic="30k" title="30 kHz 截止 (預設推薦)：兼具空氣感與超音波噪聲阻隔">30 kHz</button>
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="40k" title="40 kHz 截止：寬廣高頻延伸">40 kHz</button>
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="50k" title="50 kHz 截止：極限解析保留">50 kHz</button>
+                      <button class="dsp-pill pill-dsd active" data-ultrasonic="none" title="關閉超音波防護 (無濾波)">關閉</button>
+                      <button class="dsp-pill pill-dsd" data-ultrasonic="30k" title="30 kHz 截止：濾除高解析來源 30 kHz 以上的超音波內容 (44.1k / 48k 來源不作用)">30 kHz</button>
+                      <button class="dsp-pill pill-dsd" data-ultrasonic="40k" title="40 kHz 截止：濾除高解析來源 40 kHz 以上的超音波內容 (44.1k / 48k 來源不作用)">40 kHz</button>
                     </div>
                   </div>
                 </div>

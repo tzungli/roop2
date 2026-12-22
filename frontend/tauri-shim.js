@@ -604,7 +604,7 @@
     openExternal: (url) => invoke('shell_open_external', { url }),
     getDsdStreamUrl: (filePath, startSec = 0, peqJson = '', convJson = '', gainDb = null, dop = false, gapless = false, dsdNative = false, dspExtraJson = '') =>
       invoke('audio_get_dsd_stream_url', { filePath, startSec, peqJson, convJson, gainDb, dop: !!dop, gapless: !!gapless, dsdNative: !!dsdNative, dspExtraJson: dspExtraJson || null }),
-    getSoxStreamUrl: (filePath, startSec = 0, sampleRate = 192000, dsdMode = '', dsdOrder = 5, filterPhase = 'linear', peqJson = '', convJson = '', ultrasonicFilter = '30k', dither = 'tpdf', gainDb = null, dop = false, dsd48k = false, bits = null, gapless = false, progressive = false, dspExtraJson = '') =>
+    getSoxStreamUrl: (filePath, startSec = 0, sampleRate = 192000, dsdMode = '', dsdOrder = 5, filterPhase = 'linear', peqJson = '', convJson = '', ultrasonicFilter = 'none', dither = 'tpdf', gainDb = null, dop = false, dsd48k = false, bits = null, gapless = false, progressive = false, dspExtraJson = '') =>
       invoke('audio_get_sox_stream_url', { filePath, startSec, sampleRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, gainDb, dop: !!dop, dsd48k: !!dsd48k, bits: bits || null, gapless: !!gapless, progressive: !!progressive, dspExtraJson: dspExtraJson || null }),
     pickIrFile: () => invoke('conv_pick_ir_file'),
     getIrInfo: (irPath) => invoke('conv_get_ir_info', { irPath }),
