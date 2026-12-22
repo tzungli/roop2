@@ -95,6 +95,9 @@ cargo run -p rooplayer
 ```
 或在專案根目錄雙擊執行 `啟動軟體.bat`。
 
+### 設定 KKBOX 金鑰（選用）
+KKBOX 功能需要 [KKBOX Open API](https://developer.kkbox.com/) 的金鑰，在編譯時寫入程式。請把 `.env.example` 複製成專案根目錄的 `.env`，填入 `KKBOX_CLIENT_ID` 與 `KKBOX_CLIENT_SECRET`；也可以改用同名的環境變數，環境變數優先。`.env` 不會進入 Git。沒有金鑰仍可編譯，只是 KKBOX 會顯示未內建金鑰。
+
 ### 編譯獨立執行檔（Release / Dist 極致效能版）
 ```bash
 # 一般 Release 編譯（target/release/rooplayer.exe）

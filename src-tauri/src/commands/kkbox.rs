@@ -3,8 +3,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use crate::commands::http::shared_http_client;
 
-const KKBOX_CLIENT_ID: &str = "e23a2fc7882033ef9cb60286769deada";
-const KKBOX_CLIENT_SECRET: &str = "06ee6dfd7c6f0052022076f921ecd765";
+// Supplied at build time by build.rs (environment variable or the git-ignored `.env`).
+// Never write the values here: this repository is public.
+const KKBOX_CLIENT_ID: Option<&str> = option_env!("KKBOX_CLIENT_ID");
+const KKBOX_CLIENT_SECRET: Option<&str> = option_env!("KKBOX_CLIENT_SECRET");
+const KKBOX_KEY_REJECTED: &str = "KKBOX 金鑰無效或已停用，請更新 rooPlayer";
 const KKBOX_WIDGET_FALLBACK_TOKEN: &str = "cZymbQ8NVO59NbJg-xs0rw==";
 
 #[derive(Default)]
@@ -17,6 +20,18 @@ struct KkboxAuthCache {
 
 static KKBOX_CACHE: LazyLock<RwLock<KkboxAuthCache>> = LazyLock::new(|| RwLock::new(KkboxAuthCache::default()));
 
+/// Returns the id/secret pair, treating a missing or blank value as "not built in".
+fn require_credentials<'a>(
+    id: Option<&'a str>,
+    secret: Option<&'a str>,
+) -> Result<(&'a str, &'a str), String> {
+    let present = |v: Option<&'a str>| v.map(str::trim).filter(|s| !s.is_empty());
+    match (present(id), present(secret)) {
+        (Some(id), Some(secret)) => Ok((id, secret)),
+        _ => Err("此版本未內建 KKBOX 金鑰".to_string()),
+    }
+}
+
 async fn get_kkbox_access_token() -> Result<String, String> {
     {
         let r = KKBOX_CACHE.read().await;
@@ -27,11 +42,12 @@ async fn get_kkbox_access_token() -> Result<String, String> {
         }
     }
 
+    let (client_id, client_secret) = require_credentials(KKBOX_CLIENT_ID, KKBOX_CLIENT_SECRET)?;
     let client = shared_http_client();
     let form_body = format!(
         "grant_type=client_credentials&client_id={}&client_secret={}",
-        urlencoding::encode(KKBOX_CLIENT_ID),
-        urlencoding::encode(KKBOX_CLIENT_SECRET)
+        urlencoding::encode(client_id),
+        urlencoding::encode(client_secret)
     );
     let resp = client
         .post("https://account.kkbox.com/oauth2/token")
@@ -42,11 +58,18 @@ async fn get_kkbox_access_token() -> Result<String, String> {
         .await
         .map_err(|e| format!("KKBOX auth error: {}", e))?;
 
+    if matches!(resp.status().as_u16(), 400 | 401) {
+        return Err(KKBOX_KEY_REJECTED.to_string());
+    }
     if !resp.status().is_success() {
         return Err(format!("KKBOX Auth HTTP {}", resp.status().as_u16()));
     }
 
     let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    // KKBOX answers a wrong or revoked key with HTTP 200 and {"error":"invalid_client"}.
+    if json.get("error").and_then(|v| v.as_str()) == Some("invalid_client") {
+        return Err(KKBOX_KEY_REJECTED.to_string());
+    }
     let tok = json
         .get("access_token")
         .and_then(|v| v.as_str())
@@ -146,4 +169,44 @@ pub async fn kkbox_get_stream_url(track_id: String, territory: Option<String>) -
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .ok_or_else(|| "未回傳音訊串流網址".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_blank_credentials_are_reported() {
+        for (id, secret) in [
+            (None, None),
+            (Some("id"), None),
+            (None, Some("secret")),
+            (Some("id"), Some("")),
+            (Some("  "), Some("secret")),
+        ] {
+            assert_eq!(
+                require_credentials(id, secret).unwrap_err(),
+                "此版本未內建 KKBOX 金鑰"
+            );
+        }
+    }
+
+    #[test]
+    fn credentials_are_trimmed() {
+        assert_eq!(
+            require_credentials(Some(" id "), Some("secret\n")),
+            Ok(("id", "secret"))
+        );
+    }
+
+    /// Checks the built-in key against KKBOX itself. Run it after changing the key:
+    /// `cargo test -p rooplayer kkbox_key_works -- --ignored`
+    #[tokio::test]
+    #[ignore = "needs network and a KKBOX key"]
+    async fn kkbox_key_works() {
+        // Assert on the error only, so a failure can never print the access token.
+        assert_eq!(get_kkbox_access_token().await.err(), None);
+        let charts = kkbox_api("/charts?territory=TW".to_string(), None).await;
+        assert_eq!(charts.err(), None);
+    }
 }

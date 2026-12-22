@@ -34763,8 +34763,6 @@ async function annotateKkboxRowsWithTidal(trackList, rows) {
 
 class KKBoxService {
   constructor() {
-    this.clientId = 'e23a2fc7882033ef9cb60286769deada';
-    this.clientSecret = '06ee6dfd7c6f0052022076f921ecd765';
     this.territory = 'TW';
     this.accessToken = null;
     this.tokenExpiresAt = 0;

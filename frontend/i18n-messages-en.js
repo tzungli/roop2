@@ -353,6 +353,8 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['⏳ 正在連線 KKBOX Open API 獲取官方即時排行榜...', '⏳ Fetching the official KKBOX real-time chart...'],
   ['⏳ 正在連線 KKBOX Open API 獲取官方精選推薦歌單...', '⏳ Fetching the official KKBOX curated playlist...'],
   ['連線 KKBOX API 發生錯誤：‖', 'KKBOX API connection error: ‖'],
+  ['‖發生錯誤：此版本未內建 KKBOX 金鑰', 'This build has no KKBOX key'],
+  ['‖發生錯誤：KKBOX 金鑰無效或已停用，請更新 rooPlayer', 'The KKBOX key is invalid or disabled — please update rooPlayer'],
   ['未找到符合條件的 KKBOX 歌曲，建議換個關鍵字搜尋', 'No KKBOX tracks matched — try a different keyword'],
   ['KKBOX 官方精選主題音樂合輯。', 'Official KKBOX curated themed compilations.'],
   ['⏳ 正在載入《‖》榜單曲目...', '⏳ Loading the chart tracks of “‖”...'],
