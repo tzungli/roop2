@@ -4,6 +4,7 @@ pub mod flac;
 pub mod dsd_file;
 pub mod isobmff;
 pub mod long_track;
+pub mod pcm_source;
 
 pub use wav::*;
 pub use aiff::*;
@@ -11,6 +12,7 @@ pub use flac::*;
 pub use dsd_file::*;
 pub use isobmff::*;
 pub use long_track::*;
+pub use pcm_source::*;
 
 use std::fs;
 use std::path::Path;

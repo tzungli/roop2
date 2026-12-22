@@ -4,6 +4,7 @@ pub mod server;
 pub mod display;
 pub mod subsonic;
 pub mod wav_id3;
+mod track_stream;
 
 pub use session::*;
 pub use server::*;

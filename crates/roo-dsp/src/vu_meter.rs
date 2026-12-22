@@ -23,6 +23,7 @@ const BUCKET_MS: f64 = 50.0; // 20 Hz timeline resolution (~24 KB per 5-min trac
 const AMP_SCALE: f64 = 1.25;
 
 struct VuTimeline {
+    id: u64,
     start_ms: f64,
     // Each bucket: [rms_l, rms_r, peak_l, peak_r] quantized to 0..255 over 0.0..AMP_SCALE
     buckets: Vec<[u8; 4]>,
@@ -131,30 +132,34 @@ fn build_buckets(l: &[f64], r: &[f64], sample_rate: u32) -> Vec<[u8; 4]> {
 }
 
 /// Record a compact 20 Hz stereo VU envelope from decoded PCM (used by Progressive PCM / DSD streams).
-pub fn set_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_sec: f64) {
+pub fn set_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_sec: f64) -> u64 {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     if l.is_empty() || r.is_empty() || sample_rate == 0 {
-        return;
+        return 0;
     }
     let buckets = build_buckets(l, r, sample_rate);
     if buckets.is_empty() {
-        return;
+        return 0;
     }
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut guard) = timeline_lock().write() {
         *guard = Some(VuTimeline {
+            id,
             start_ms: start_sec.max(0.0) * 1000.0,
             buckets,
         });
     }
+    id
 }
 
-/// Continue the envelope recorded by `set_timeline_from_stereo(.., start_sec)` at `offset_sec` into it.
+/// Continue the envelope `id` returned by `set_timeline_from_stereo` at `offset_sec` into it.
 /// Ignored when another stream has replaced that envelope in the meantime.
-pub fn extend_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_sec: f64, offset_sec: f64) {
+pub fn extend_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, id: u64, offset_sec: f64) {
     let at = (offset_sec * 1000.0 / BUCKET_MS).round() as usize;
     let more = build_buckets(l, r, sample_rate);
     if let Ok(mut guard) = timeline_lock().write() {
         if let Some(tl) = guard.as_mut() {
-            if tl.start_ms == start_sec.max(0.0) * 1000.0 && tl.buckets.len() >= at {
+            if tl.id == id && tl.buckets.len() >= at {
                 tl.buckets.truncate(at);
                 tl.buckets.extend(more);
             }

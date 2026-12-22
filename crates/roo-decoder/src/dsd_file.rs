@@ -327,10 +327,12 @@ impl DsdToPcmDecimator {
             }
         }
     }
+    pub(crate) fn flush_octets(&self) -> usize {
+        ((DECIM_FIR_TAPS / 2) * self.r_cic + 7) / 8
+    }
     pub fn flush_tail(&mut self, out_l: &mut Vec<f64>, out_r: &mut Vec<f64>) {
         // Flush 257-tap FIR group delay (128 Stage-1 samples = 32 output frames) using DSD silence (0x69)
-        let silence_octets = ((DECIM_FIR_TAPS / 2) * self.r_cic + 7) / 8;
-        for _ in 0..silence_octets {
+        for _ in 0..self.flush_octets() {
             self.push_octet_pair(0x69, 0x69, true, out_l, out_r);
         }
     }

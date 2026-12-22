@@ -404,6 +404,79 @@ impl ConvolutionEngine {
     }
 }
 
+/// Linear convolution of a whole buffer, equal to `apply_stereo_aligned` of the engines but much
+/// faster for long impulse responses, because no low latency is needed.
+/// `irs` holds `[L, R]` or the true-stereo matrix `[LL, LR, RL, RR]`.
+pub fn convolve_stereo_offline(in_l: &[f64], in_r: &[f64], irs: &[&[f64]]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let zero = Complex64::new(0.0, 0.0);
+    let (ll, lr, rl, rr): (&[f64], &[f64], &[f64], &[f64]) = match irs {
+        [l, r] => (l, &[], &[], r),
+        [ll, lr, rl, rr] => (ll, lr, rl, rr),
+        _ => return None,
+    };
+    if irs.iter().any(|ir| ir.is_empty()) {
+        return None;
+    }
+    let taps = irs.iter().map(|ir| ir.len().min(CONV_MAX_IR_TAPS)).max()?;
+    let size = next_pow2(4 * taps).max(CONV_FFT_SIZE);
+    let hop = size - taps + 1;
+    let mut planner = FftPlanner::new();
+    let fwd = planner.plan_fft_forward(size);
+    let inv = planner.plan_fft_inverse(size);
+    let mut scratch = vec![zero; fwd.get_inplace_scratch_len().max(inv.get_inplace_scratch_len())];
+
+    // Two real signals share one complex transform: `a + i*b`, separated by conjugate symmetry.
+    let split = |z: Complex64, mirrored: Complex64| {
+        let m = mirrored.conj();
+        let d = z - m;
+        ((z + m) * 0.5, Complex64::new(d.im * 0.5, -d.re * 0.5))
+    };
+    let mut spectrum = |a: &[f64], b: &[f64]| {
+        let mut buf = vec![zero; size];
+        let norm = 1.0 / size as f64;
+        a.iter().take(taps).zip(&mut buf).for_each(|(&x, z)| z.re = x * norm);
+        b.iter().take(taps).zip(&mut buf).for_each(|(&x, z)| z.im = x * norm);
+        fwd.process_with_scratch(&mut buf, &mut scratch);
+        buf
+    };
+    let direct = spectrum(ll, rr);
+    let cross = (irs.len() == 4).then(|| spectrum(lr, rl));
+
+    let n = in_l.len().min(in_r.len());
+    let (mut out_l, mut out_r) = (vec![0.0f64; n], vec![0.0f64; n]);
+    let mut buf = vec![zero; size];
+    for pos in (0..n).step_by(hop) {
+        let lead = taps - 1;
+        for (i, z) in buf.iter_mut().enumerate() {
+            *z = match (pos + i).checked_sub(lead) {
+                Some(j) if j < n => Complex64::new(in_l[j], in_r[j]),
+                _ => zero,
+            };
+        }
+        fwd.process_with_scratch(&mut buf, &mut scratch);
+        for k in 0..=size / 2 {
+            let m = (size - k) % size;
+            let (xl, xr) = split(buf[k], buf[m]);
+            let (h_ll, h_rr) = split(direct[k], direct[m]);
+            let (mut yl, mut yr) = (xl * h_ll, xr * h_rr);
+            if let Some(cross) = &cross {
+                let (h_lr, h_rl) = split(cross[k], cross[m]);
+                yl += xr * h_rl;
+                yr += xl * h_lr;
+            }
+            // Both outputs are real, so the mirrored bin follows from this one.
+            buf[k] = Complex64::new(yl.re - yr.im, yl.im + yr.re);
+            buf[m] = Complex64::new(yl.re + yr.im, yr.re - yl.im);
+        }
+        inv.process_with_scratch(&mut buf, &mut scratch);
+        for (i, z) in buf[lead..].iter().take(n - pos).enumerate() {
+            out_l[pos + i] = z.re;
+            out_r[pos + i] = z.im;
+        }
+    }
+    Some((out_l, out_r))
+}
+
 /// 4-channel True-Stereo matrix convolution (`LL, LR, RL, RR`):
 /// `out_l = conv(in_l, ll) + conv(in_r, rl)`
 /// `out_r = conv(in_l, lr) + conv(in_r, rr)`
@@ -633,6 +706,34 @@ pub fn resample_ir_to_rate(ir: &[f64], src_fs: f64, dst_fs: f64) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_offline_convolution_matches_engines() {
+        let noise = |seed: u64, n: usize| -> Vec<f64> {
+            let mut s = seed;
+            (0..n)
+                .map(|_| {
+                    s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    (s >> 33) as f64 / 2f64.powi(30) - 1.0
+                })
+                .collect()
+        };
+        let irs: Vec<Vec<f64>> = (0..4).map(|i| noise(i + 1, 5000 + 700 * i as usize)).collect();
+        for n in [1, 300, 2048, 90_001] {
+            let (l, r) = (noise(11, n), noise(12, n));
+            let mut stereo = ConvolutionEngine::new(48000.0, &irs[0], &irs[1]).unwrap();
+            let mut matrix = TrueStereoConvolutionEngine::new(48000.0, &irs[0], &irs[1], &irs[2], &irs[3]).unwrap();
+            for (expected, used) in [(stereo.apply_stereo_aligned(&l, &r), 2), (matrix.apply_stereo_aligned(&l, &r), 4)] {
+                let refs: Vec<&[f64]> = irs[..used].iter().map(|v| v.as_slice()).collect();
+                let got = convolve_stereo_offline(&l, &r, &refs).unwrap();
+                assert_eq!(got.0.len(), n);
+                for i in 0..n {
+                    assert!((got.0[i] - expected.0[i]).abs() < 1e-9, "L {used} {n} {i}");
+                    assert!((got.1[i] - expected.1[i]).abs() < 1e-9, "R {used} {n} {i}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_apply_stereo_aligned_zero_latency() {
