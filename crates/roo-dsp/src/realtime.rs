@@ -3,6 +3,7 @@ use std::thread::{self, JoinHandle};
 
 use serde::{Deserialize, Serialize};
 
+use crate::convolution::{IrReader, LiveConvolver, PreparedIr};
 use crate::dither::{DitherType, StereoPcmDitherer};
 use crate::dsd::{get_dsd_rate_for_family, DsdModulator};
 use crate::fir::{
@@ -117,6 +118,9 @@ pub struct RealtimeDspConfig {
     pub analog_warmth: Option<f64>,
     #[serde(default)]
     pub analog_air: Option<f64>,
+    /// Impulse response file and the function that reads it.
+    #[serde(skip)]
+    pub ir: Option<(String, IrReader)>,
 }
 
 impl Default for RealtimeDspConfig {
@@ -140,6 +144,7 @@ impl Default for RealtimeDspConfig {
             analog_wow: None,
             analog_warmth: None,
             analog_air: None,
+            ir: None,
         }
     }
 }
@@ -583,6 +588,7 @@ pub struct RealtimeDspPipeline {
     dc_block_enabled: bool,
     radio_enhancer: crate::radio_enhancer::RadioEnhancer,
     analog_character: crate::analog_character::AnalogCharacter,
+    convolver: Option<LiveConvolver>,
     dsp_enabled: bool,
 }
 
@@ -655,6 +661,11 @@ impl RealtimeDspPipeline {
     pub fn new(input_rate: u32, cfg: &RealtimeDspConfig) -> Self {
         let base_in = input_rate.max(8000);
         let (output_rate, dsd_rate, factor, need_pre_resample) = Self::compute_rates(base_in, cfg);
+        let convolver = cfg
+            .ir
+            .as_ref()
+            .and_then(|(path, read)| PreparedIr::load(path, base_in, *read))
+            .and_then(|ir| LiveConvolver::new(ir, base_in as f64));
         let headroom_gain = if cfg.enabled {
             10.0f64.powf(cfg.headroom_db.clamp(-12.0, 0.0) / 20.0)
         } else {
@@ -734,6 +745,7 @@ impl RealtimeDspPipeline {
                     cfg.analog_amount,
                     cfg.analog_tuning(),
                 ),
+                convolver,
                 dsp_enabled: cfg.enabled,
             };
         }
@@ -789,6 +801,7 @@ impl RealtimeDspPipeline {
                 cfg.analog_amount,
                 cfg.analog_tuning(),
             ),
+            convolver,
             dsp_enabled: cfg.enabled,
         }
     }
@@ -854,6 +867,9 @@ impl RealtimeDspPipeline {
         self.dc_blocker.reset();
         self.radio_enhancer.reset();
         self.analog_character.reset();
+        if let Some(c) = self.convolver.as_mut() {
+            c.reset();
+        }
         if let Some(pre) = self.pre_resampler.as_mut() {
             pre.reset();
         }
@@ -877,6 +893,7 @@ impl RealtimeDspPipeline {
         let (clean_l, clean_r): (&[f64], &[f64]) = if self.dc_block_enabled
             || self.radio_enhancer.is_active()
             || self.analog_character.is_active()
+            || self.convolver.is_some()
         {
             self.scratch_dc_l.clear();
             self.scratch_dc_r.clear();
@@ -893,6 +910,9 @@ impl RealtimeDspPipeline {
             if self.analog_character.is_active() {
                 self.analog_character
                     .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
+            if let Some(c) = self.convolver.as_mut() {
+                c.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
             }
             (&self.scratch_dc_l, &self.scratch_dc_r)
         } else {
@@ -1050,6 +1070,7 @@ impl RealtimeDspPipeline {
             return;
         }
         let bit_perfect = !self.dsp_enabled
+            && self.convolver.is_none()
             && self.factor <= 1
             && self.pre_resampler.is_none()
             && self.drift_resampler.is_none()
@@ -1086,6 +1107,7 @@ impl RealtimeDspPipeline {
             return;
         }
         let bit_perfect = !self.dsp_enabled
+            && self.convolver.is_none()
             && self.factor <= 1
             && self.pre_resampler.is_none()
             && self.drift_resampler.is_none()
@@ -1239,6 +1261,41 @@ fn upsample_stage1_f64(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_impulse_response_applies_with_and_without_upsampling() {
+        fn half_level_mono(_: &str) -> Option<(u32, Vec<Vec<f64>>)> {
+            let mut ir = vec![0.0; 256];
+            ir[0] = 0.5;
+            Some((44_100, vec![ir]))
+        }
+        let sine: Vec<f64> = (0..22_050)
+            .map(|i| 0.4 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin())
+            .collect();
+        for (enabled, target_rate) in [(false, 48_000), (true, 96_000)] {
+            let mut level = |ir: Option<(String, IrReader)>| {
+                let cfg = RealtimeDspConfig { enabled, target_rate, headroom_db: 0.0, ir, ..Default::default() };
+                let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
+                let mut out = Vec::new();
+                for part in sine.chunks(480) {
+                    dsp.process_to_pcm32_into(part, part, 1.0, &mut out);
+                }
+                let side = |at: usize| {
+                    let frames = out[out.len() / 2 / 8 * 8..].chunks_exact(8);
+                    let sum: f64 = frames
+                        .map(|f| i32::from_le_bytes(f[at..at + 4].try_into().unwrap()) as f64 / 2f64.powi(31))
+                        .map(|v| v * v)
+                        .sum();
+                    (sum / (out.len() / 2 / 8) as f64).sqrt()
+                };
+                (side(0), side(4))
+            };
+            let plain = level(None);
+            let corrected = level(Some(("test".into(), half_level_mono)));
+            assert!((corrected.0 / plain.0 - 0.5).abs() < 0.005, "{enabled}: {corrected:?} {plain:?}");
+            assert!((corrected.1 / plain.1 - 0.5).abs() < 0.005, "{enabled}: {corrected:?} {plain:?}");
+        }
+    }
 
     #[test]
     fn test_realtime_pipeline_44k1_to_176k4_pcm() {

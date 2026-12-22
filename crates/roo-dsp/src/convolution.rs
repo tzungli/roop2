@@ -1,9 +1,10 @@
-use rustfft::{FftPlanner, num_complex::Complex64};
-use std::sync::Arc;
+use rustfft::{num_complex::{Complex, Complex64}, FftNum, FftPlanner};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const CONV_FFT_SIZE: usize = 4096;
 pub const CONV_BLOCK_SIZE: usize = CONV_FFT_SIZE / 2; // 2048
-pub const CONV_MAX_IR_TAPS: usize = 262144;
+/// Longest response of the live engines: over 5 s at 192 kHz
+pub const CONV_MAX_IR_TAPS: usize = 1 << 20;
 
 pub fn next_pow2(n: usize) -> usize {
     if n <= 1 { return 1; }
@@ -15,7 +16,7 @@ pub fn next_pow2(n: usize) -> usize {
 }
 
 pub fn ir_response_peak(ir: &[f64]) -> f64 {
-    let taps = ir.len().min(CONV_MAX_IR_TAPS);
+    let taps = ir.len();
     if taps == 0 { return 0.0; }
     let n = next_pow2(2.max(taps));
 
@@ -404,77 +405,283 @@ impl ConvolutionEngine {
     }
 }
 
-/// Linear convolution of a whole buffer, equal to `apply_stereo_aligned` of the engines but much
-/// faster for long impulse responses, because no low latency is needed.
-/// `irs` holds `[L, R]` or the true-stereo matrix `[LL, LR, RL, RR]`.
-pub fn convolve_stereo_offline(in_l: &[f64], in_r: &[f64], irs: &[&[f64]]) -> Option<(Vec<f64>, Vec<f64>)> {
-    let zero = Complex64::new(0.0, 0.0);
-    let (ll, lr, rl, rr): (&[f64], &[f64], &[f64], &[f64]) = match irs {
-        [l, r] => (l, &[], &[], r),
-        [ll, lr, rl, rr] => (ll, lr, rl, rr),
-        _ => return None,
-    };
-    if irs.iter().any(|ir| ir.is_empty()) {
-        return None;
+/// Response peak of an impulse response set as it is played: the first two channels, or the four of
+/// a true-stereo matrix `[LL, LR, RL, RR]` with the paths into each ear added up.
+pub fn ir_set_response_peak(channels: &[Vec<f64>]) -> f64 {
+    let peak = |i: usize| channels.get(i).map_or(0.0, |c| ir_response_peak(c));
+    if channels.len() == 4 {
+        (peak(0) + peak(2)).max(peak(1) + peak(3))
+    } else {
+        peak(0).max(peak(1))
     }
-    let taps = irs.iter().map(|ir| ir.len().min(CONV_MAX_IR_TAPS)).max()?;
-    let size = next_pow2(4 * taps).max(CONV_FFT_SIZE);
-    let hop = size - taps + 1;
-    let mut planner = FftPlanner::new();
-    let fwd = planner.plan_fft_forward(size);
-    let inv = planner.plan_fft_inverse(size);
-    let mut scratch = vec![zero; fwd.get_inplace_scratch_len().max(inv.get_inplace_scratch_len())];
+}
 
-    // Two real signals share one complex transform: `a + i*b`, separated by conjugate symmetry.
-    let split = |z: Complex64, mirrored: Complex64| {
-        let m = mirrored.conj();
-        let d = z - m;
-        ((z + m) * 0.5, Complex64::new(d.im * 0.5, -d.re * 0.5))
-    };
-    let mut spectrum = |a: &[f64], b: &[f64]| {
+/// An impulse response ready for one sample rate.
+pub struct PreparedIr {
+    /// `[L, R]` or the true-stereo matrix `[LL, LR, RL, RR]`
+    channels: Vec<Vec<f64>>,
+    /// Samples ahead of the main impulse, as in linear-phase responses. `convolve` removes this delay.
+    delay: usize,
+    spectra: OnceLock<PartitionedSpectra<f64>>,
+    spectra_f32: OnceLock<PartitionedSpectra<f32>>,
+}
+
+impl PreparedIr {
+    pub(crate) fn new(channels: Vec<Vec<f64>>, delay: usize) -> Self {
+        Self { channels, delay, spectra: OnceLock::new(), spectra_f32: OnceLock::new() }
+    }
+
+    /// Bring the channels of an IR file to `dst_fs`. Mono serves both sides, and responses that would
+    /// amplify are attenuated to unity.
+    pub fn prepare(src_fs: u32, mut channels: Vec<Vec<f64>>, dst_fs: u32) -> Option<Self> {
+        if channels.len() != 4 {
+            channels.truncate(2);
+        }
+        if src_fs == 0 || dst_fs == 0 || channels.is_empty() || channels.iter().any(|c| c.is_empty()) {
+            return None;
+        }
+        if src_fs != dst_fs {
+            channels = std::thread::scope(|s| {
+                let jobs: Vec<_> = channels
+                    .iter()
+                    .map(|c| s.spawn(move || resample_ir_to_rate(c, src_fs as f64, dst_fs as f64).0))
+                    .collect();
+                jobs.into_iter().map(|j| j.join().ok()).collect::<Option<_>>()
+            })?;
+        }
+        if channels.len() == 1 {
+            channels.push(channels[0].clone());
+        }
+        let peak = ir_set_response_peak(&channels);
+        if peak > 1.0 {
+            channels.iter_mut().flatten().for_each(|x| *x /= peak);
+        }
+        let main_impulse = |c: &Vec<f64>| {
+            let (at, level) = c.iter().enumerate().fold((0, 0.0f64), |best, (i, v)| {
+                if v.abs() > best.1 { (i, v.abs()) } else { best }
+            });
+            (level > 0.0).then_some(at)
+        };
+        // One common delay, so that the timing between the channels stays as measured.
+        let delay = [channels.first(), channels.last()]
+            .into_iter()
+            .flatten()
+            .filter_map(main_impulse)
+            .min()
+            .unwrap_or(0);
+        Some(Self::new(channels, delay))
+    }
+
+    /// `prepare` for a file, with the last results kept. `read` returns the rate and channels.
+    pub fn load(path: &str, dst_fs: u32, read: IrReader) -> Option<Arc<Self>> {
+        type Key = (String, u32, Option<std::time::SystemTime>);
+        static CACHE: Mutex<Vec<(Key, Arc<PreparedIr>)>> = Mutex::new(Vec::new());
+        const KEEP: usize = 4;
+
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let key = (path.to_string(), dst_fs, modified);
+        // Held while loading, so that parallel callers wait for one result.
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
+            let hit = cache.remove(i);
+            let ir = Arc::clone(&hit.1);
+            cache.push(hit);
+            return Some(ir);
+        }
+        let (src_fs, channels) = read(path)?;
+        let ir = Arc::new(Self::prepare(src_fs, channels, dst_fs)?);
+        if cache.len() >= KEEP {
+            cache.remove(0);
+        }
+        cache.push((key, Arc::clone(&ir)));
+        Some(ir)
+    }
+
+    pub fn delay(&self) -> usize {
+        self.delay
+    }
+
+    pub fn taps(&self) -> usize {
+        self.channels.iter().map(Vec::len).max().unwrap_or(0)
+    }
+
+    /// Convolve a whole buffer; output sample `i` belongs to input sample `i`.
+    pub fn convolve(&self, in_l: &[f64], in_r: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        self.spectra.get_or_init(|| PartitionedSpectra::new(&self.channels)).convolve(in_l, in_r, self.delay)
+    }
+
+    /// `convolve` in 32-bit precision (error around -130 dBFS): several times faster on many cores,
+    /// because memory bandwidth is the limit. Meant for measuring levels.
+    pub fn convolve_f32(&self, in_l: &[f64], in_r: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        self.spectra_f32.get_or_init(|| PartitionedSpectra::new(&self.channels)).convolve(in_l, in_r, self.delay)
+    }
+}
+
+/// Reads an IR file into its sample rate and channels.
+pub type IrReader = fn(&str) -> Option<(u32, Vec<Vec<f64>>)>;
+
+/// Spectra of an impulse response cut into blocks that fit the CPU caches.
+struct PartitionedSpectra<T: FftNum> {
+    block: usize,
+    /// Per channel, per partition: bins `0..=block`
+    parts: Vec<Vec<Vec<Complex<T>>>>,
+    fwd: Arc<dyn rustfft::Fft<T>>,
+    inv: Arc<dyn rustfft::Fft<T>>,
+}
+
+impl<T: FftNum + Into<f64>> PartitionedSpectra<T> {
+    fn num(x: f64) -> T {
+        T::from_f64(x).unwrap_or_else(T::zero)
+    }
+
+    fn new(channels: &[Vec<f64>]) -> Self {
+        let taps = channels.iter().map(Vec::len).max().unwrap_or(1);
+        let block = next_pow2(taps.div_ceil(4)).clamp(4096, 32_768);
+        let size = 2 * block;
+        let mut planner = FftPlanner::<T>::new();
+        let fwd = planner.plan_fft_forward(size);
+        let inv = planner.plan_fft_inverse(size);
+        let parts = channels
+            .iter()
+            .map(|ch| {
+                ch.chunks(block)
+                    .map(|part| {
+                        let mut buf = vec![Complex::new(T::zero(), T::zero()); size];
+                        for (z, x) in buf.iter_mut().zip(part) {
+                            z.re = Self::num(x / size as f64);
+                        }
+                        fwd.process(&mut buf);
+                        buf.truncate(block + 1);
+                        buf.shrink_to_fit();
+                        buf
+                    })
+                    .collect()
+            })
+            .collect();
+        Self { block, parts, fwd, inv }
+    }
+
+    fn convolve(&self, in_l: &[f64], in_r: &[f64], delay: usize) -> (Vec<f64>, Vec<f64>) {
+        #[inline(always)]
+        fn mul_acc<T: FftNum>(y: &mut [Complex<T>], x: &[Complex<T>], h: &[Complex<T>]) {
+            for ((y, x), h) in y.iter_mut().zip(x).zip(h) {
+                y.re = y.re + x.re * h.re - x.im * h.im;
+                y.im = y.im + x.re * h.im + x.im * h.re;
+            }
+        }
+
+        let (block, size) = (self.block, 2 * self.block);
+        let bins = block + 1;
+        let zero = Complex::new(T::zero(), T::zero());
+        let half = Self::num(0.5);
+        let n = in_l.len().min(in_r.len());
+        let (mut out_l, mut out_r) = (vec![0.0f64; n], vec![0.0f64; n]);
+        let count = self.parts.iter().map(Vec::len).max().unwrap_or(0);
+        let mut ring = vec![(vec![zero; bins], vec![zero; bins]); count];
         let mut buf = vec![zero; size];
-        let norm = 1.0 / size as f64;
-        a.iter().take(taps).zip(&mut buf).for_each(|(&x, z)| z.re = x * norm);
-        b.iter().take(taps).zip(&mut buf).for_each(|(&x, z)| z.im = x * norm);
-        fwd.process_with_scratch(&mut buf, &mut scratch);
-        buf
-    };
-    let direct = spectrum(ll, rr);
-    let cross = (irs.len() == 4).then(|| spectrum(lr, rl));
+        let mut scratch =
+            vec![zero; self.fwd.get_inplace_scratch_len().max(self.inv.get_inplace_scratch_len())];
+        let (mut y_l, mut y_r) = (vec![zero; bins], vec![zero; bins]);
 
-    let n = in_l.len().min(in_r.len());
-    let (mut out_l, mut out_r) = (vec![0.0f64; n], vec![0.0f64; n]);
-    let mut buf = vec![zero; size];
-    for pos in (0..n).step_by(hop) {
-        let lead = taps - 1;
-        for (i, z) in buf.iter_mut().enumerate() {
-            *z = match (pos + i).checked_sub(lead) {
-                Some(j) if j < n => Complex64::new(in_l[j], in_r[j]),
-                _ => zero,
+        for (index, pos) in (0..n + delay).step_by(block).enumerate() {
+            for (i, z) in buf.iter_mut().enumerate() {
+                *z = match (pos + i).checked_sub(block) {
+                    Some(j) if j < n => Complex::new(Self::num(in_l[j]), Self::num(in_r[j])),
+                    _ => zero,
+                };
+            }
+            // Two real signals share one complex transform, separated by conjugate symmetry.
+            self.fwd.process_with_scratch(&mut buf, &mut scratch);
+            let slot = &mut ring[index % count];
+            for k in 0..bins {
+                let (z, m) = (buf[k], buf[(size - k) % size].conj());
+                let d = z - m;
+                slot.0[k] = (z + m).scale(half);
+                slot.1[k] = Complex::new(d.im * half, T::zero() - d.re * half);
+            }
+            if pos + block <= delay {
+                continue; // nothing of this block is kept
+            }
+
+            y_l.fill(zero);
+            y_r.fill(zero);
+            for p in 0..count.min(index + 1) {
+                let (x_l, x_r) = &ring[(index + count - p) % count];
+                let paths: &[(usize, bool, bool)] = if self.parts.len() == 4 {
+                    &[(0, false, false), (1, false, true), (2, true, false), (3, true, true)]
+                } else {
+                    &[(0, false, false), (1, true, true)]
+                };
+                for &(ch, from_right, to_right) in paths {
+                    if let Some(h) = self.parts[ch].get(p) {
+                        mul_acc(
+                            if to_right { &mut y_r } else { &mut y_l },
+                            if from_right { x_r } else { x_l },
+                            h,
+                        );
+                    }
+                }
+            }
+            for k in 0..bins {
+                let (a, b) = (y_l[k], y_r[k]);
+                buf[k] = Complex::new(a.re - b.im, a.im + b.re);
+                if k > 0 && k < block {
+                    // Both outputs are real, so the mirrored bin follows from this one.
+                    buf[size - k] = Complex::new(a.re + b.im, b.re - a.im);
+                }
+            }
+            self.inv.process_with_scratch(&mut buf, &mut scratch);
+            for (i, z) in buf[block..].iter().enumerate() {
+                match (pos + i).checked_sub(delay) {
+                    Some(at) if at < n => {
+                        out_l[at] = z.re.into();
+                        out_r[at] = z.im.into();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (out_l, out_r)
+    }
+}
+
+/// Convolution of a live stream in place. Output lags by `CONV_BLOCK_SIZE - 1` samples plus the
+/// delay contained in the impulse response.
+pub struct LiveConvolver {
+    ir: Arc<PreparedIr>,
+    fs: f64,
+    engine: LiveEngine,
+}
+
+enum LiveEngine {
+    Stereo(ConvolutionEngine),
+    Matrix(TrueStereoConvolutionEngine),
+}
+
+impl LiveConvolver {
+    pub fn new(ir: Arc<PreparedIr>, fs: f64) -> Option<Self> {
+        let engine = match &ir.channels[..] {
+            [ll, lr, rl, rr] => LiveEngine::Matrix(TrueStereoConvolutionEngine::new(fs, ll, lr, rl, rr)?),
+            [l, r] => LiveEngine::Stereo(ConvolutionEngine::new(fs, l, r)?),
+            _ => return None,
+        };
+        Some(Self { ir, fs, engine })
+    }
+
+    pub fn reset(&mut self) {
+        if let Some(fresh) = Self::new(Arc::clone(&self.ir), self.fs) {
+            *self = fresh;
+        }
+    }
+
+    pub fn process_in_place(&mut self, left: &mut [f64], right: &mut [f64]) {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            (*l, *r) = match &mut self.engine {
+                LiveEngine::Stereo(e) => e.process_pair(*l, *r),
+                LiveEngine::Matrix(e) => e.process_pair(*l, *r),
             };
         }
-        fwd.process_with_scratch(&mut buf, &mut scratch);
-        for k in 0..=size / 2 {
-            let m = (size - k) % size;
-            let (xl, xr) = split(buf[k], buf[m]);
-            let (h_ll, h_rr) = split(direct[k], direct[m]);
-            let (mut yl, mut yr) = (xl * h_ll, xr * h_rr);
-            if let Some(cross) = &cross {
-                let (h_lr, h_rl) = split(cross[k], cross[m]);
-                yl += xr * h_rl;
-                yr += xl * h_lr;
-            }
-            // Both outputs are real, so the mirrored bin follows from this one.
-            buf[k] = Complex64::new(yl.re - yr.im, yl.im + yr.re);
-            buf[m] = Complex64::new(yl.re + yr.im, yr.re - yl.im);
-        }
-        inv.process_with_scratch(&mut buf, &mut scratch);
-        for (i, z) in buf[lead..].iter().take(n - pos).enumerate() {
-            out_l[pos + i] = z.re;
-            out_r[pos + i] = z.im;
-        }
     }
-    Some((out_l, out_r))
 }
 
 /// 4-channel True-Stereo matrix convolution (`LL, LR, RL, RR`):
@@ -655,82 +862,165 @@ impl TrueStereoConvolutionEngine {
     }
 }
 
-/// Resample an impulse response from `src_fs` to `dst_fs` using a 129-tap Kaiser-windowed
-/// sinc interpolator (`beta = 12.5`), scaling amplitude by `src_fs / dst_fs` so frequency-domain gain stays invariant.
-pub fn resample_ir_to_rate(ir: &[f64], src_fs: f64, dst_fs: f64) -> Vec<f64> {
+/// Resample an impulse response with a Kaiser-windowed sinc whose response in the pass band stays the
+/// same. Returns the samples and how many of them precede the time of the first input sample: a
+/// response that starts at full level needs them to keep its bass.
+pub fn resample_ir_to_rate(ir: &[f64], src_fs: f64, dst_fs: f64) -> (Vec<f64>, usize) {
     if ir.is_empty() || src_fs <= 0.0 || dst_fs <= 0.0 {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     if (src_fs - dst_fs).abs() < 1e-3 {
-        return ir.iter().copied().take(CONV_MAX_IR_TAPS).collect();
+        return (ir.to_vec(), 0);
     }
 
-    let ratio = dst_fs / src_fs;
-    let out_len = ((ir.len() as f64 * ratio).round() as usize).clamp(1, CONV_MAX_IR_TAPS);
-    let cutoff = ratio.min(1.0);
-    let half_win: isize = 64;
+    const HALF_WIDTH: f64 = 256.0;
     const BETA: f64 = 12.5;
-    let i0_beta = crate::fir::bessel_i0(BETA);
-    let inv_ratio = src_fs / dst_fs;
-    let gain_scale = inv_ratio * cutoff; // preserves unity passband gain
-    let mut out = vec![0.0f64; out_len];
+    let ratio = dst_fs / src_fs;
+    let cutoff = ratio.min(1.0);
+    let half = (HALF_WIDTH / cutoff).ceil() as usize;
+    let gain = cutoff / ratio;
+    let before = (half as f64 * ratio) as usize;
+    let total = before + ((ir.len() - 1 + half) as f64 * ratio) as usize + 1;
 
-    for n in 0..out_len {
-        let pos = n as f64 * inv_ratio;
-        let center = pos.floor() as isize;
-        let mut acc = 0.0f64;
-        for m in (center - half_win + 1)..=(center + half_win) {
-            if m < 0 || (m as usize) >= ir.len() {
+    // Positions repeat every `up` output samples, which are `down` input samples.
+    let (mut up, mut rest) = (dst_fs.round() as i64, src_fs.round() as i64);
+    let down_hz = rest;
+    while rest != 0 {
+        (up, rest) = (rest, up % rest);
+    }
+    let down = down_hz / up;
+    let up = dst_fs.round() as i64 / up;
+
+    let i0_beta = crate::fir::bessel_i0(BETA);
+    let mut kernel = vec![0.0f64; 2 * half];
+    let mut out = vec![0.0f64; total];
+    for phase in 0..(up as usize).min(total) {
+        let at = (phase as i64 - before as i64) * down;
+        let first = at.div_euclid(up) - half as i64 + 1;
+        let frac = at.rem_euclid(up) as f64 / up as f64;
+        for (i, h) in kernel.iter_mut().enumerate() {
+            let x = frac + (half as f64 - 1.0) - i as f64;
+            let arg = std::f64::consts::PI * cutoff * x;
+            let sinc = if arg.abs() < 1e-12 { 1.0 } else { arg.sin() / arg };
+            let u = x / half as f64;
+            *h = gain * sinc * crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
+        }
+        for (turn, y) in out[phase..].iter_mut().step_by(up as usize).enumerate() {
+            let start = first + turn as i64 * down;
+            let skip = (-start).max(0) as usize;
+            let from = (start + skip as i64) as usize;
+            if skip >= kernel.len() || from >= ir.len() {
                 continue;
             }
-            let x = pos - m as f64;
-            let sinc_arg = std::f64::consts::PI * cutoff * x;
-            let sinc = if sinc_arg.abs() < 1e-12 {
-                1.0
-            } else {
-                sinc_arg.sin() / sinc_arg
-            };
-            let u = x / (half_win as f64);
-            let win = if u.abs() >= 1.0 {
-                0.0
-            } else {
-                crate::fir::bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
-            };
-            acc += ir[m as usize] * sinc * win;
+            let (x, h) = (&ir[from..], &kernel[skip..]);
+            let len = x.len().min(h.len());
+            let (x8, h8) = (x[..len].chunks_exact(8), h[..len].chunks_exact(8));
+            let tail: f64 = x8.remainder().iter().zip(h8.remainder()).map(|(a, b)| a * b).sum();
+            let mut acc = [0.0f64; 8];
+            for (a, b) in x8.zip(h8) {
+                for k in 0..8 {
+                    acc[k] += a[k] * b[k];
+                }
+            }
+            *y = tail + acc.iter().sum::<f64>();
         }
-        out[n] = acc * gain_scale;
     }
-    out
+    (out, before)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn noise(seed: u64, n: usize) -> Vec<f64> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (s >> 33) as f64 / 2f64.powi(30) - 1.0
+            })
+            .collect()
+    }
+
     #[test]
-    fn test_offline_convolution_matches_engines() {
-        let noise = |seed: u64, n: usize| -> Vec<f64> {
-            let mut s = seed;
-            (0..n)
-                .map(|_| {
-                    s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-                    (s >> 33) as f64 / 2f64.powi(30) - 1.0
-                })
-                .collect()
-        };
-        let irs: Vec<Vec<f64>> = (0..4).map(|i| noise(i + 1, 5000 + 700 * i as usize)).collect();
-        for n in [1, 300, 2048, 90_001] {
-            let (l, r) = (noise(11, n), noise(12, n));
-            let mut stereo = ConvolutionEngine::new(48000.0, &irs[0], &irs[1]).unwrap();
-            let mut matrix = TrueStereoConvolutionEngine::new(48000.0, &irs[0], &irs[1], &irs[2], &irs[3]).unwrap();
-            for (expected, used) in [(stereo.apply_stereo_aligned(&l, &r), 2), (matrix.apply_stereo_aligned(&l, &r), 4)] {
-                let refs: Vec<&[f64]> = irs[..used].iter().map(|v| v.as_slice()).collect();
-                let got = convolve_stereo_offline(&l, &r, &refs).unwrap();
-                assert_eq!(got.0.len(), n);
-                for i in 0..n {
-                    assert!((got.0[i] - expected.0[i]).abs() < 1e-9, "L {used} {n} {i}");
-                    assert!((got.1[i] - expected.1[i]).abs() < 1e-9, "R {used} {n} {i}");
+    fn test_prepared_ir_matches_engines_and_removes_delay() {
+        for taps in [5000, 40_000] {
+            let irs: Vec<Vec<f64>> = (0..4).map(|i| noise(i + 1, taps + 700 * i as usize)).collect();
+            for n in [1, 300, 4096, 90_001] {
+                let (l, r) = (noise(11, n), noise(12, n));
+                for (used, delay) in [(2, 0), (4, 0), (2, 1234), (4, 9000)] {
+                    // The engines need trailing zeros to play out the part that the delay moves forward.
+                    let pad = |x: &[f64]| [x, &vec![0.0; delay]].concat();
+                    let expected = if used == 2 {
+                        ConvolutionEngine::new(48000.0, &irs[0], &irs[1]).unwrap().apply_stereo_aligned(&pad(&l), &pad(&r))
+                    } else {
+                        TrueStereoConvolutionEngine::new(48000.0, &irs[0], &irs[1], &irs[2], &irs[3])
+                            .unwrap()
+                            .apply_stereo_aligned(&pad(&l), &pad(&r))
+                    };
+                    let ir = PreparedIr::new(irs[..used].to_vec(), delay);
+                    let (got, rough) = (ir.convolve(&l, &r), ir.convolve_f32(&l, &r));
+                    assert_eq!(got.0.len(), n);
+                    for i in 0..n {
+                        assert!((got.0[i] - expected.0[i + delay]).abs() < 1e-8, "L {used} {n} {i}");
+                        assert!((got.1[i] - expected.1[i + delay]).abs() < 1e-8, "R {used} {n} {i}");
+                        assert!((rough.0[i] - got.0[i]).abs() < 1e-2 && (rough.1[i] - got.1[i]).abs() < 1e-2);
+                    }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_resampled_ir_keeps_response() {
+        for (src, dst) in [(44_100.0, 48_000.0), (44_100.0, 96_000.0), (44_100.0, 192_000.0), (48_000.0, 44_100.0), (192_000.0, 44_100.0)] {
+            // An impulse right at the start, and one inside the response
+            for at in [0usize, 20, 3000] {
+                let mut ir = vec![0.0; 4096];
+                ir[at] = 1.0;
+                let (out, before) = resample_ir_to_rate(&ir, src, dst);
+                for f in [20.0, 1000.0, 10_000.0, 20_000.0] {
+                    let w = 2.0 * std::f64::consts::PI * f / dst;
+                    let origin = before as f64 + at as f64 * dst / src;
+                    let sum: Complex64 =
+                        out.iter().enumerate().map(|(i, v)| Complex64::from_polar(*v, -w * (i as f64 - origin))).sum();
+                    assert!((sum - 1.0).norm() < 0.005, "{src}->{dst} impulse at {at}, {f} Hz: {sum}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_long_linear_phase_ir_plays_in_time_at_high_rates() {
+        let mut ir = vec![0.0; 131_072];
+        ir[65_536] = 0.5;
+        let ir = PreparedIr::prepare(44_100, vec![ir], 192_000).unwrap();
+        assert!(ir.taps() > 570_000);
+        let x: Vec<f64> = (0..60_000).map(|i| (i as f64 * 0.03).sin()).collect();
+        let (l, r) = ir.convolve(&x, &x);
+        // The centre falls between two samples at the new rate: allow for less than one sample
+        for i in 2000..58_000 {
+            assert!((l[i] - 0.5 * x[i]).abs() < 0.01 && (l[i] - r[i]).abs() < 1e-9, "sample {i}: {} {}", l[i], x[i]);
+        }
+    }
+
+    #[test]
+    fn test_live_convolver_equals_offline() {
+        for used in [2usize, 4] {
+            let ir = Arc::new(PreparedIr::new((0..used).map(|i| noise(i as u64 + 1, 6000)).collect(), 0));
+            let (x, y) = (noise(21, 20_000), noise(22, 20_000));
+            let (l, r) = ir.convolve(&x, &y);
+            let mut live = LiveConvolver::new(ir, 48_000.0).unwrap();
+            for _ in 0..2 {
+                let (mut a, mut b) = (x.clone(), y.clone());
+                for (p, q) in a.chunks_mut(352).zip(b.chunks_mut(352)) {
+                    live.process_in_place(p, q);
+                }
+                let lag = CONV_BLOCK_SIZE - 1;
+                for i in 0..x.len() - lag {
+                    assert!((a[i + lag] - l[i]).abs() < 1e-8 && (b[i + lag] - r[i]).abs() < 1e-8, "{used} {i}");
+                }
+                live.reset();
             }
         }
     }
@@ -760,11 +1050,11 @@ mod tests {
         // Dirac delta at center of 48kHz IR
         let mut ir = vec![0.0; 129];
         ir[64] = 1.0;
-        let ir_441 = resample_ir_to_rate(&ir, 48000.0, 44100.0);
+        let (ir_441, _) = resample_ir_to_rate(&ir, 48000.0, 44100.0);
         let sum_441: f64 = ir_441.iter().sum();
         assert!((sum_441 - 1.0).abs() < 1e-3, "DC gain at 44.1kHz = {}", sum_441);
 
-        let ir_96 = resample_ir_to_rate(&ir, 48000.0, 96000.0);
+        let (ir_96, _) = resample_ir_to_rate(&ir, 48000.0, 96000.0);
         let sum_96: f64 = ir_96.iter().sum();
         assert!((sum_96 - 1.0).abs() < 1e-3, "DC gain at 96kHz = {}", sum_96);
     }

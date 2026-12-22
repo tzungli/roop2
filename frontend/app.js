@@ -21962,8 +21962,9 @@ function renderConvInfo(info) {
   }
   const name = conv.irPath.replace(/\\/g, '/').split('/').pop();
   const chText = info.channels === 1 ? '單聲道（自動套用左右）' : `${info.channels} 聲道`;
+  const lengthNote = info.usedMs < info.durationMs ? `（使用前 ${(info.usedMs / 1000).toFixed(0)} s）` : '';
   const peakNote = info.responsePeak > 1.0 ? ` ・ 響應峰值 ${info.responsePeak.toFixed(2)}（自動衰減 ${(-20 * Math.log10(info.responsePeak)).toFixed(1)} dB 防削頂）` : '';
-  infoEl.innerHTML = `<span class="conv-info-ok">✓ ${name}</span> ・ ${info.sampleRate} Hz ・ ${(info.durationMs / 1000).toFixed(1)} s ・ ${chText}${peakNote}<br><span style="color:var(--text-muted)">${conv.irPath}</span>`;
+  infoEl.innerHTML = `<span class="conv-info-ok">✓ ${name}</span> ・ ${info.sampleRate} Hz ・ ${(info.durationMs / 1000).toFixed(1)} s${lengthNote} ・ ${chText}${peakNote}<br><span style="color:var(--text-muted)">${conv.irPath}</span>`;
 }
 
 // Restart the active stream with the current DSP stage configuration (conv card controls).
@@ -32269,6 +32270,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
   const effDsdMode = effEnabled ? dsdMode : '';
   return {
     enabled: effEnabled,
+    irPath: buildConvPayload(dsp)?.irPath || null,
     targetRate: effTargetRate,
     filterName: dsp.filterPhase || 'precise-linear',
     headroomDb: effEnabled ? -3.0 : 0.0,

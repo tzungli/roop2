@@ -1,5 +1,6 @@
 use std::f64::consts::PI;
 use std::sync::{Arc, Mutex};
+use crate::convolution::PreparedIr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,25 +271,15 @@ impl PeqChain {
             return;
         }
 
-        let ir = self.linear_phase_ir();
-        let center = ir.len() / 2;
-        // Zeros at the end let the response run out, so that its delay can be cut off at the start.
-        let padded = |ch: &[f64]| {
-            let mut v = Vec::with_capacity(n + center);
-            v.extend_from_slice(&ch[..n]);
-            v.resize(n + center, 0.0);
-            v
-        };
-        if let Some((l, r)) = crate::convolution::convolve_stereo_offline(&padded(left), &padded(right), &[&ir, &ir]) {
-            left[..n].copy_from_slice(&l[center..]);
-            right[..n].copy_from_slice(&r[center..]);
-        }
+        let (l, r) = self.linear_phase_ir().convolve(&left[..n], &right[..n]);
+        left[..n].copy_from_slice(&l);
+        right[..n].copy_from_slice(&r);
     }
 
     /// Symmetric FIR of ~0.7 s, long enough to resolve narrow bands down to 30 Hz at every rate.
     /// Tracks are processed in windows, so the last design is kept.
-    fn linear_phase_ir(&self) -> Arc<Vec<f64>> {
-        static LAST: Mutex<Option<(Vec<f64>, Arc<Vec<f64>>)>> = Mutex::new(None);
+    fn linear_phase_ir(&self) -> Arc<PreparedIr> {
+        static LAST: Mutex<Option<(Vec<f64>, Arc<PreparedIr>)>> = Mutex::new(None);
 
         let half_fft: usize = match self.fs {
             fs if fs >= 300_000.0 => 262_144,
@@ -331,7 +322,7 @@ impl PeqChain {
                 spec[(fft_n + i - center) % fft_n].re / fft_n as f64 * w_bh
             })
             .collect();
-        let ir = Arc::new(ir);
+        let ir = Arc::new(PreparedIr::new(vec![ir.clone(), ir], center));
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::clone(&ir)));
         ir
     }

@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use roo_decoder::PcmSource;
 
 use crate::session::{
-    apply_declipper_if_enabled, apply_gain_db_stereo, apply_pre_upsample_dsp, convolution_ir_secs,
+    apply_declipper_if_enabled, apply_gain_db_stereo, apply_pre_upsample_dsp, configured_ir,
     has_active_dsp_or_gain, parse_dsp_extra, DspStreamOptions,
 };
 
@@ -41,13 +41,15 @@ fn context_secs(opts: &DspStreamOptions, src_rate: u32, settle: usize) -> (usize
     if processing_before_peak(opts).is_none() {
         return (0, 0);
     }
-    (settle + convolution_ir_secs(&opts.conv_json, src_rate), 1)
+    let secs = |samples: usize| samples.div_ceil(src_rate.max(1) as usize);
+    configured_ir(&opts.conv_json, src_rate)
+        .map_or((settle, 1), |ir| (settle + secs(ir.taps() - ir.delay()), 1 + secs(ir.delay())))
 }
 
-fn process(opts: &DspStreamOptions, src_rate: u32, l: &mut Vec<f64>, r: &mut Vec<f64>, skip_peq: bool) {
+fn process_for_measuring(opts: &DspStreamOptions, src_rate: u32, l: &mut Vec<f64>, r: &mut Vec<f64>) {
     apply_declipper_if_enabled(opts, l, r);
     apply_gain_db_stereo(l, r, opts.gain_db);
-    apply_pre_upsample_dsp(opts, src_rate, l, r, false, skip_peq);
+    apply_pre_upsample_dsp(opts, src_rate, l, r, false, false, true);
 }
 
 /// Start decoding at `opts.start_sec`. The first window begins with `lead_in` frames of silence. Windows arrive ready for the resampler, scaled by `gain`;
@@ -95,7 +97,7 @@ pub(crate) fn spawn_windows(
                     len += lead_in;
                 }
                 offset += n;
-                apply_pre_upsample_dsp(&opts, rate, &mut l, &mut r, false, skip_peq);
+                apply_pre_upsample_dsp(&opts, rate, &mut l, &mut r, false, skip_peq, false);
                 for ch in [&mut l, &mut r] {
                     ch.truncate(pre + len);
                     ch.drain(..pre);
@@ -161,7 +163,7 @@ fn scan_true_peak(src: &PcmSource, dsp: Option<&DspStreamOptions>, in_background
     // Preparing the next track must not disturb the one that is playing.
     let wanted = if in_background { (cores / 4).clamp(1, 3) } else { (cores * 3 / 4).clamp(2, 12) };
     // Convolution writes a second copy of the section.
-    let copies = if dsp.is_some_and(|o| convolution_ir_secs(&o.conv_json, src.sample_rate) > 0) { 2 } else { 1 };
+    let copies = if dsp.is_some_and(|o| configured_ir(&o.conv_json, src.sample_rate).is_some()) { 2 } else { 1 };
     let section_bytes = (section + pre + post + 1) * src.sample_rate as usize * 16 * copies;
     let threads = wanted.min(MEMORY_BUDGET / section_bytes).clamp(1, sections.max(1));
 
@@ -192,7 +194,7 @@ fn scan_true_peak(src: &PcmSource, dsp: Option<&DspStreamOptions>, in_background
                 return peak;
             }
             if let Some(opts) = dsp {
-                process(opts, src.sample_rate, &mut l, &mut r, false);
+                process_for_measuring(opts, src.sample_rate, &mut l, &mut r);
             }
             let from = (((start - open_at - OVERLAP) * rate).max(0.0) as usize).min(l.len());
             let to = (((end - open_at + OVERLAP) * rate) as usize).min(l.len());

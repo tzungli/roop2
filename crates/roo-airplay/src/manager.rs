@@ -7,11 +7,10 @@ use crate::alac::RAOP_SAMPLE_RATE;
 use crate::mdns::{discover_airplay_devices, AirPlayDevice};
 use crate::raop::{start_raop_live_stream, start_raop_stream, RaopControlHandle, RaopQueuedTrack};
 use anyhow::{bail, Result};
-use roo_decoder::{read_pcm_samples, read_wav_pcm_multichannel, LongTail, MAX_IN_RAM_SECS};
+use roo_decoder::{read_impulse_response, read_pcm_samples, LongTail, MAX_IN_RAM_SECS};
 use roo_dsp::{
     build_hq_poly_sinc_gauss_long_filter, estimate_stereo_true_peak_8x, fir_upsample_range_stereo,
-    ir_response_peak, resample_ir_to_rate, ConvolutionEngine, DitherType, PeqBand, PeqChain,
-    StereoPcmDitherer, TrueStereoConvolutionEngine,
+    DitherType, PeqBand, PeqChain, PreparedIr, StereoPcmDitherer,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -453,72 +452,14 @@ fn process_airplay_pcm_stages(
         }
     }
 
-    // 3. 4-ch True-Stereo or 2-ch Stereo IR Convolution
-    if let Some(conv_str) = conv_json {
-        if !conv_str.trim().is_empty() && conv_str.trim() != "null" {
-            if let Ok(conv_conf) = serde_json::from_str::<ConvConfig>(conv_str) {
-                if conv_conf.enabled {
-                    if let Some(ir_path) = conv_conf.ir_path.filter(|p| !p.trim().is_empty()) {
-                        if let Ok((ir_sr, mut chs)) = read_wav_pcm_multichannel(&ir_path, 0.0, 30.0) {
-                            if ir_sr != src_rate {
-                                for ch in chs.iter_mut() {
-                                    if !ch.is_empty() {
-                                        *ch = resample_ir_to_rate(ch, ir_sr as f64, src_rate as f64);
-                                    }
-                                }
-                            }
-                            if chs.len() >= 4
-                                && !chs[0].is_empty()
-                                && !chs[1].is_empty()
-                                && !chs[2].is_empty()
-                                && !chs[3].is_empty()
-                            {
-                                let peak = chs[0..4]
-                                    .iter()
-                                    .map(|c| ir_response_peak(c))
-                                    .fold(0.0f64, f64::max);
-                                if peak > 1.0 {
-                                    let s = 1.0 / peak;
-                                    for ch in chs[0..4].iter_mut() {
-                                        for x in ch.iter_mut() {
-                                            *x *= s;
-                                        }
-                                    }
-                                }
-                                if let Some(mut eng) = TrueStereoConvolutionEngine::new(
-                                    src_rate as f64,
-                                    &chs[0],
-                                    &chs[1],
-                                    &chs[2],
-                                    &chs[3],
-                                ) {
-                                    let (ol, or) = eng.apply_stereo_aligned(&left, &right);
-                                    left = ol;
-                                    right = or;
-                                }
-                            } else if chs.len() >= 2 && !chs[0].is_empty() && !chs[1].is_empty() {
-                                let peak = ir_response_peak(&chs[0]).max(ir_response_peak(&chs[1]));
-                                if peak > 1.0 {
-                                    let s = 1.0 / peak;
-                                    for ch in chs[0..2].iter_mut() {
-                                        for x in ch.iter_mut() {
-                                            *x *= s;
-                                        }
-                                    }
-                                }
-                                if let Some(mut eng) =
-                                    ConvolutionEngine::new(src_rate as f64, &chs[0], &chs[1])
-                                {
-                                    let (ol, or) = eng.apply_stereo_aligned(&left, &right);
-                                    left = ol;
-                                    right = or;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    // 3. Mono, stereo or 4-channel true-stereo IR convolution
+    let ir_path = conv_json
+        .and_then(|s| serde_json::from_str::<ConvConfig>(s.trim()).ok())
+        .filter(|c| c.enabled)
+        .and_then(|c| c.ir_path)
+        .filter(|p| !p.trim().is_empty());
+    if let Some(ir) = ir_path.and_then(|p| PreparedIr::load(&p, src_rate, read_impulse_response)) {
+        (left, right) = ir.convolve(&left, &right);
     }
 
     // 4. Flagship poly-sinc-gauss-long (-140 dB stopband, AVX2+FMA) resampler to 44.1 kHz
@@ -546,6 +487,34 @@ fn process_airplay_pcm_stages(
 mod tests {
     use super::*;
     use std::f64::consts::PI;
+
+    #[test]
+    fn test_mono_impulse_response_applies_to_both_channels() {
+        // 16-bit mono WAV holding one impulse of half level
+        let mut ir = [0i16; 64];
+        ir[0] = 16_384;
+        let bytes = (ir.len() * 2) as u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(44_100u32.to_le_bytes());
+        wav.extend(88_200u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend(bytes.to_le_bytes());
+        ir.iter().for_each(|s| wav.extend(s.to_le_bytes()));
+        let path = std::env::temp_dir().join(format!("roo_airplay_mono_ir_{}.wav", std::process::id()));
+        std::fs::write(&path, wav).unwrap();
+
+        let conv = serde_json::json!({ "enabled": true, "irPath": path }).to_string();
+        let sine: Vec<f64> = (0..8192).map(|i| 0.4 * (2.0 * PI * 1000.0 * i as f64 / 44_100.0).sin()).collect();
+        let rms = |x: &[i16]| (x.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+        let run = |conv| process_airplay_pcm_pipeline(44_100, sine.clone(), sine.clone(), None, conv, None);
+        let (plain, corrected) = (run(None), run(Some(conv.as_str())));
+        std::fs::remove_file(&path).unwrap();
+        for (a, b) in [(plain.0, corrected.0), (plain.1, corrected.1)] {
+            assert!((rms(&b) / rms(&a) - 0.5).abs() < 0.005);
+        }
+    }
 
     #[test]
     fn test_airplay_flagship_96k_to_44k1_aliasing_suppression() {

@@ -124,6 +124,9 @@ pub struct AudioCaptureDspConfig {
     pub analog_warmth: Option<f64>,
     #[serde(default)]
     pub analog_air: Option<f64>,
+    /// Impulse response file for room correction
+    #[serde(default)]
+    pub ir_path: Option<String>,
 }
 
 fn default_capture_analog_amount() -> f64 {
@@ -152,6 +155,7 @@ impl Default for AudioCaptureDspConfig {
             analog_wow: None,
             analog_warmth: None,
             analog_air: None,
+            ir_path: None,
         }
     }
 }
@@ -273,6 +277,11 @@ impl From<&AudioCaptureDspConfig> for RealtimeDspConfig {
             analog_wow: cfg.analog_wow,
             analog_warmth: cfg.analog_warmth,
             analog_air: cfg.analog_air,
+            ir: cfg
+                .ir_path
+                .clone()
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| (p, roo_decoder::read_impulse_response as roo_dsp::IrReader)),
         }
     }
 }

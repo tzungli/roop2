@@ -176,6 +176,9 @@ pub struct AirPlayReceiverDspConfig {
     pub analog_warmth: Option<f64>,
     #[serde(default)]
     pub analog_air: Option<f64>,
+    /// Impulse response file for room correction
+    #[serde(default)]
+    pub ir_path: Option<String>,
 }
 
 fn default_airplay_analog_amount() -> f64 {
@@ -203,6 +206,7 @@ impl Default for AirPlayReceiverDspConfig {
             analog_wow: None,
             analog_warmth: None,
             analog_air: None,
+            ir_path: None,
         }
     }
 }
@@ -338,6 +342,11 @@ impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
             analog_wow: cfg.analog_wow,
             analog_warmth: cfg.analog_warmth,
             analog_air: cfg.analog_air,
+            ir: cfg
+                .ir_path
+                .clone()
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| (p, roo_decoder::read_impulse_response as roo_dsp::IrReader)),
         }
     }
 }
@@ -527,6 +536,8 @@ pub struct AirPlayReceiverController {
     flush_epoch: Arc<AtomicU64>,
     volume_bypass: Arc<AtomicBool>,
     dsp_config: Arc<RwLock<AirPlayReceiverDspConfig>>,
+    /// Counts changes of the impulse response
+    ir_gen: Arc<AtomicU64>,
     status: Arc<RwLock<AirPlayReceiverStatus>>,
     volume_linear: Arc<RwLock<f64>>,
     pcm_tx: broadcast::Sender<Vec<u8>>,
@@ -556,6 +567,7 @@ impl AirPlayReceiverController {
             flush_epoch: Arc::new(AtomicU64::new(0)),
             volume_bypass: Arc::new(AtomicBool::new(false)),
             dsp_config: Arc::new(RwLock::new(AirPlayReceiverDspConfig::default())),
+            ir_gen: Arc::new(AtomicU64::new(0)),
             status: Arc::new(RwLock::new(AirPlayReceiverStatus::default())),
             volume_linear: Arc::new(RwLock::new(1.0)),
             pcm_tx,
@@ -641,7 +653,11 @@ impl AirPlayReceiverController {
             String::new()
         };
         if let Ok(mut w) = self.dsp_config.write() {
+            let ir_changed = w.ir_path != cfg.ir_path;
             *w = cfg;
+            if ir_changed {
+                self.ir_gen.fetch_add(1, Ordering::Release);
+            }
         }
         let old_rate = self.output_rate.swap(eff_rate, Ordering::Relaxed);
         let old_dsd = self.dsd_rate.swap(eff_dsd_rate, Ordering::Relaxed);
@@ -1656,6 +1672,7 @@ fn run_rtp_dsp_worker(
         None
     };
 
+    let mut active_ir = ctrl.ir_gen.load(Ordering::Acquire);
     let init_cfg = ctrl.dsp_config.read().map(|c| c.clone()).unwrap_or_default();
     let mut dsp = RealtimeAirPlayDsp::new(&init_cfg);
     let mut active_out_rate = dsp.output_rate();
@@ -1748,8 +1765,14 @@ fn run_rtp_dsp_worker(
         let desired_rate = ctrl.output_rate.load(Ordering::Relaxed);
         let desired_dsd = ctrl.dsd_rate.load(Ordering::Relaxed);
         let desired_bits = ctrl.pcm_bits.load(Ordering::Relaxed);
-        if desired_rate != active_out_rate || desired_dsd != active_dsd_rate || desired_bits != active_pcm_bits {
+        let desired_ir = ctrl.ir_gen.load(Ordering::Acquire);
+        if desired_rate != active_out_rate
+            || desired_dsd != active_dsd_rate
+            || desired_bits != active_pcm_bits
+            || desired_ir != active_ir
+        {
             if let Ok(cfg) = ctrl.dsp_config.read() {
+                active_ir = desired_ir;
                 dsp = RealtimeAirPlayDsp::new(&cfg);
                 active_out_rate = dsp.output_rate();
                 active_dsd_rate = dsp.dsd_rate();

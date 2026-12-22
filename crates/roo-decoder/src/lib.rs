@@ -18,6 +18,15 @@ use std::fs;
 use std::path::Path;
 use anyhow::Result;
 
+/// Longest part of an impulse response file that is used.
+pub const MAX_IR_SECS: f64 = 10.0;
+
+/// Sample rate and channels of an impulse response file, `None` if it cannot be used.
+pub fn read_impulse_response(path: &str) -> Option<(u32, Vec<Vec<f64>>)> {
+    let ir = read_wav_pcm_multichannel(path, 0.0, MAX_IR_SECS);
+    ir.ok().filter(|(_, channels)| channels.first().is_some_and(|c| !c.is_empty()))
+}
+
 pub fn read_pcm_samples(path: &str, start_sec: f64, max_duration_sec: f64) -> Result<(u32, Vec<f64>, Vec<f64>)> {
     let p = Path::new(path);
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();

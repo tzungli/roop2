@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 roo-dsp = { path = "../roo-dsp" }
+roo-decoder = { path = "../roo-decoder" }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }

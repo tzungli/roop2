@@ -6,11 +6,11 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, Once, RwLock};
 use roo_dsp::live_bridge::{register_live_reader_factory, LiveByteReader};
 use roo_dsp::{
     build_dsf_header, DsdModulator, DitherType,
-    PeqBand, PeqChain, REGISTRY, ir_response_peak, resample_ir_to_rate,
+    PeqBand, PeqChain, PreparedIr, REGISTRY,
 };
 use roo_decoder::{
-    build_native_dsf_dop64_wav, pack_dsd_pair_to_dop_frames, read_pcm_samples,
-    read_wav_pcm_multichannel, LongTail, PcmSource, MAX_IN_RAM_SECS,
+    build_native_dsf_dop64_wav, pack_dsd_pair_to_dop_frames, read_impulse_response,
+    read_pcm_samples, LongTail, PcmSource, MAX_IN_RAM_SECS,
 };
 use anyhow::{bail, Result};
 use crate::track_stream::{spawn_windows, whole_track_true_peak};
@@ -1231,7 +1231,7 @@ impl LongTrackWorker {
                         vu_id,
                         offset as f64 / src_rate as f64,
                     );
-                    apply_pre_upsample_dsp(&opts, src_rate, &mut l, &mut r, false, skip_peq);
+                    apply_pre_upsample_dsp(&opts, src_rate, &mut l, &mut r, false, skip_peq, false);
                     let mut l = l[pre..pre + n].to_vec();
                     let mut r = r[pre..pre + n].to_vec();
                     if let Some(target) = headroom_target {
@@ -1423,7 +1423,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             right.copy_within(0..orig_r, lead_in_frames);
             right[..lead_in_frames].fill(0.0);
         }
-        apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false, peq_in_analog);
+        apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false, peq_in_analog, false);
         let headroom_gain = if peq_in_analog {
             None
         } else {
@@ -2184,6 +2184,7 @@ pub(crate) fn apply_declipper_if_enabled(opts: &DspStreamOptions, left: &mut [f6
     }
 }
 
+/// `measuring` allows small rounding errors where that saves time.
 pub(crate) fn apply_pre_upsample_dsp(
     opts: &DspStreamOptions,
     src_rate: u32,
@@ -2191,6 +2192,7 @@ pub(crate) fn apply_pre_upsample_dsp(
     right: &mut Vec<f64>,
     apply_analog: bool,
     skip_peq: bool,
+    measuring: bool,
 ) {
     let extra = parse_dsp_extra(opts);
 
@@ -2251,7 +2253,9 @@ pub(crate) fn apply_pre_upsample_dsp(
     }
 
     // 5. Partitioned Convolution (2ch stereo or 4ch True-Stereo LL/LR/RL/RR)
-    apply_convolution_if_configured(&opts.conv_json, src_rate, left, right);
+    if let Some(ir) = configured_ir(&opts.conv_json, src_rate) {
+        (*left, *right) = if measuring { ir.convolve_f32(left, right) } else { ir.convolve(left, right) };
+    }
 
     // 6. Microsecond time alignment, balance, and polarity inversion
     if extra.delay_l_ms.abs() >= 1e-4
@@ -2278,145 +2282,19 @@ pub(crate) fn apply_pre_upsample_dsp(
     }
 }
 
-type IrCacheKey = (String, u32, u128);
-static IR_RESAMPLE_CACHE: LazyLock<RwLock<HashMap<IrCacheKey, Arc<Vec<Vec<f64>>>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-
-fn load_cached_or_resample_ir(ir_path: &str, src_rate: u32) -> Option<Arc<Vec<Vec<f64>>>> {
-    let mtime_ns = std::fs::metadata(ir_path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let key = (ir_path.to_string(), src_rate, mtime_ns);
-    if let Ok(read) = IR_RESAMPLE_CACHE.read() {
-        if let Some(cached) = read.get(&key) {
-            return Some(Arc::clone(cached));
-        }
-    }
-
-    let (ir_sr, mut chs) = match read_wav_pcm_multichannel(ir_path, 0.0, 30.0) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("[Convolution] Failed to read IR '{}', bypassing: {}", ir_path, e);
-            return None;
-        }
-    };
-    if chs.is_empty() || chs[0].is_empty() {
-        tracing::warn!("[Convolution] IR file has 0 samples: {}", ir_path);
-        return None;
-    }
-    if ir_sr != src_rate {
-        tracing::info!(
-            "[Convolution] Resampling {}ch IR '{}' from {} Hz -> {} Hz (129-tap Kaiser)",
-            chs.len(), ir_path, ir_sr, src_rate
-        );
-        for ch in &mut chs {
-            *ch = resample_ir_to_rate(ch, ir_sr as f64, src_rate as f64);
-        }
-    }
-
-    if chs.len() == 4 {
-        let p_ll = ir_response_peak(&chs[0]);
-        let p_lr = ir_response_peak(&chs[1]);
-        let p_rl = ir_response_peak(&chs[2]);
-        let p_rr = ir_response_peak(&chs[3]);
-        let peak = (p_ll + p_rl).max(p_lr + p_rr);
-        if peak > 1.0 {
-            let scale = 1.0 / peak;
-            for ch in &mut chs {
-                for x in ch.iter_mut() { *x *= scale; }
-            }
-            tracing::info!(
-                "[Convolution] Auto-attenuated 4ch True-Stereo IR by {:.2} dB (peak={:.3}) to prevent clipping",
-                -20.0 * peak.log10(),
-                peak
-            );
-        }
-    } else {
-        if chs.len() == 1 {
-            let mono = chs[0].clone();
-            chs.push(mono);
-        } else if chs.len() > 2 {
-            chs.truncate(2);
-        }
-        let peak = ir_response_peak(&chs[0]).max(ir_response_peak(&chs[1]));
-        if peak > 1.0 {
-            let scale = 1.0 / peak;
-            for ch in &mut chs {
-                for x in ch.iter_mut() { *x *= scale; }
-            }
-            tracing::info!(
-                "[Convolution] Auto-attenuated IR by {:.2} dB (peak={:.3}) to prevent clipping",
-                -20.0 * peak.log10(),
-                peak
-            );
-        }
-    }
-
-    let arc = Arc::new(chs);
-    if let Ok(mut write) = IR_RESAMPLE_CACHE.write() {
-        if write.len() >= 8 {
-            write.clear();
-        }
-        write.insert(key, Arc::clone(&arc));
-    }
-    Some(arc)
-}
-
-/// Length of the configured impulse response in whole seconds, 0 without convolution.
-pub(crate) fn convolution_ir_secs(conv_json: &Option<String>, src_rate: u32) -> usize {
-    conv_json
+/// The configured impulse response at `src_rate`, `None` when convolution is off or the file is unusable.
+pub(crate) fn configured_ir(conv_json: &Option<String>, src_rate: u32) -> Option<Arc<PreparedIr>> {
+    let path = conv_json
         .as_deref()
         .and_then(|s| serde_json::from_str::<ConvConfig>(s.trim()).ok())
         .filter(|c| c.enabled)
         .and_then(|c| c.ir_path)
-        .filter(|p| !p.trim().is_empty())
-        .and_then(|p| load_cached_or_resample_ir(&p, src_rate))
-        .and_then(|chs| chs.iter().map(Vec::len).max())
-        .map_or(0, |taps| taps.div_ceil(src_rate.max(1) as usize))
-}
-
-fn apply_convolution_if_configured(
-    conv_json: &Option<String>,
-    src_rate: u32,
-    left: &mut Vec<f64>,
-    right: &mut Vec<f64>,
-) {
-    let conv_str = match conv_json {
-        Some(s) if !s.trim().is_empty() && s.trim() != "null" => s.trim(),
-        _ => return,
-    };
-    let conv_conf: ConvConfig = match serde_json::from_str(conv_str) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("[Convolution] Failed to parse conv_json: {}", e);
-            return;
-        }
-    };
-    if !conv_conf.enabled {
-        return;
+        .filter(|p| !p.trim().is_empty())?;
+    let ir = PreparedIr::load(&path, src_rate, read_impulse_response);
+    if ir.is_none() {
+        tracing::warn!("[Convolution] Cannot use IR '{}', bypassing", path);
     }
-    let ir_path = match conv_conf.ir_path {
-        Some(p) if !p.trim().is_empty() => p,
-        _ => return,
-    };
-
-    let Some(chs) = load_cached_or_resample_ir(&ir_path, src_rate) else {
-        return;
-    };
-
-    let used = if chs.len() == 4 { 4 } else { chs.len().min(2) };
-    let irs: Vec<&[f64]> = chs[..used].iter().map(|ch| ch.as_slice()).collect();
-    if let Some((out_l, out_r)) = roo_dsp::convolution::convolve_stereo_offline(left, right, &irs) {
-        *left = out_l;
-        *right = out_r;
-        tracing::debug!(
-            "[Convolution] Applied {}ch IR '{}' ({} taps @ {} Hz) to {} stereo frames",
-            used, ir_path, chs[0].len(), src_rate, left.len()
-        );
-    }
+    ir
 }
 
 pub struct GeneratedStream {
@@ -2452,7 +2330,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
     // 2. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
-    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, true, false);
+    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, true, false, false);
     apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
 
     // 3. Check if DSD modulation requested

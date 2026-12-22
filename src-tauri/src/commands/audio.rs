@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use lofty::file::AudioFile;
 use roo_decoder::read_wav_pcm_multichannel;
-use roo_dsp::ir_response_peak;
+use roo_dsp::ir_set_response_peak;
 
 static AUDIO_STREAM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 static ACTIVE_LOCAL_STREAM_TOKENS: LazyLock<Mutex<(Option<String>, Option<String>)>> =
@@ -80,6 +80,9 @@ pub struct IrInfo {
     pub channels: usize,
     #[serde(rename = "durationMs")]
     pub duration_ms: f64,
+    /// Length that playback uses; shorter than `duration_ms` when the file is too long
+    #[serde(rename = "usedMs")]
+    pub used_ms: f64,
     #[serde(rename = "responsePeak")]
     pub response_peak: f64,
     #[serde(rename = "peakGainLin")]
@@ -254,18 +257,8 @@ pub async fn conv_get_ir_info(ir_path: String) -> Result<IrInfo, String> {
     let (sr, chs) = read_wav_pcm_multichannel(&ir_path, 0.0, 30.0).map_err(|e| e.to_string())?;
     let taps = chs.first().map(|c| c.len()).unwrap_or(0);
     let duration_ms = if sr > 0 { (taps as f64 / sr as f64) * 1000.0 } else { 0.0 };
-    let peak_lin = if chs.len() == 4 {
-        let p_ll = ir_response_peak(&chs[0]);
-        let p_lr = ir_response_peak(&chs[1]);
-        let p_rl = ir_response_peak(&chs[2]);
-        let p_rr = ir_response_peak(&chs[3]);
-        (p_ll + p_rl).max(p_lr + p_rr)
-    } else {
-        chs.iter()
-            .take(2)
-            .map(|c| ir_response_peak(c))
-            .fold(0.0f64, f64::max)
-    };
+    let used_ms = duration_ms.min(roo_decoder::MAX_IR_SECS * 1000.0);
+    let peak_lin = ir_set_response_peak(&chs);
     let peak_db = if peak_lin > 1e-7 { 20.0 * peak_lin.log10() } else { -120.0 };
 
     Ok(IrInfo {
@@ -275,6 +268,7 @@ pub async fn conv_get_ir_info(ir_path: String) -> Result<IrInfo, String> {
         sample_rate: sr,
         channels: chs.len(),
         duration_ms,
+        used_ms,
         response_peak: peak_lin,
         peak_gain_lin: peak_lin,
         peak_gain_db: peak_db,
