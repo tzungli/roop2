@@ -33,7 +33,7 @@
 - **OpenHome 與 Windows 格式快捷切換**：支援 OpenHome 接收與輸出，DLNA 的 WAV 串流會附上曲目資訊與封面，並可從輸出選單直接切換 Windows 裝置格式。
 
 ### 3. Hi-Fi 音響模式（Deck / Visualiser）與外部網頁顯示器（Web Display）
-- **擬真音響播放介面**：內建可隨時切換的「音響模式」分頁，提供 5 款擬真硬體播放器外觀（黑膠唱盤、15 IPS 盤帶機、卡帶機、SONY D-50、NEC PC Engine CD-ROM²）與 **12 款發燒級即時 VU 表頭**（涵蓋雙指針經典 VU、線性光學 VU、Luxman L-590AXII / L-509Z、McIntosh MA12000、Accuphase E-6000 與 T+A Symphonia 雙圓形錶頭等）。
+- **擬真音響播放介面**：內建可隨時切換的「音響模式」分頁，提供 5 款擬真硬體播放器外觀（黑膠唱盤、15 IPS 盤帶機、卡帶機、D-50、PC Engine CD-ROM²）與 **12 款發燒級即時 VU 表頭**（涵蓋雙指針經典 VU、線性光學 VU、L-590AXII / L-509Z、MA12000、E-6000 與 Symphonia 雙圓形錶頭等）。
 - **外部網頁顯示器（Web Display）**：於 **設定 → 分享與顯示** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），區網內任意電腦、平板或智慧電視瀏覽器皆可全螢幕顯示專輯封面、動態模糊背景、曲目／藝人／專輯／年份、播放區域與 Hi-Res 音質標籤、60 FPS 平滑進度條與即時同步滾動歌詞。
 
 ### 4. 智慧音樂庫、21 大類曲風與線上串流整合 (`crates/roo-library` / `crates/roo-decoder`)
