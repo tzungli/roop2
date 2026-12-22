@@ -29,7 +29,8 @@
   - 支援 SSDP / mDNS 區網探索與快取暖啟動（< 100 ms 迅速喚醒已知設備）、無縫預載（Gapless Queueing）、AirPlay 1 (RAOP) 無損 ALAC 串流（含封面推送與即時緩衝沖刷）。
   - 支援**多房間群組同步播放（Zone Grouping）**，可將「本機 + DLNA」或「多台 DLNA」綁定為單一群組同步播放同一首曲目；各輸出區域與群組均支援獨立播控與音量調節，並內建 **22 款 Hi-Fi 廠牌裝置 SVG 圖示**自動辨識（如 NAD、Nagra、MBL、ESOTERIC、TEAC、Yamaha、Dynaudio 等）。
 - **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、高碼率 DSD256／DSD512 啟動 16 MiB 無節流預填緩衝與 36 MiB 記憶體滑動視窗（消除首曲開頭緊湊頓挫），以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
-- **無線串流接收與外部音訊／應用程式音訊擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）、**Spotify Connect 接收器（Soloist + Windows Process Loopback）**（支援常駐背景監聽、即時 WebSocket 換曲同步、播放期間自動靜音系統輸出防回授、異常結束後自動重新啟動、手機端隨機／循環同步、DLNA 換歌不中斷選項、DLNA 封面與曲目資訊推送及左下角精簡懸浮播放控制視窗），以及 Windows WASAPI 外部音訊輸入／System Loopback／**應用程式音訊擷取（Windows Process Loopback）**，可直接鎖定單一播放程式將音訊匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
+- **無線串流接收與外部音訊／應用程式音訊擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）、**Spotify Connect 接收器（Soloist + Windows Process Loopback）**（支援常駐背景監聽、即時 WebSocket 換曲同步、播放期間自動靜音系統輸出防回授、異常結束後自動重新啟動、手機端隨機／循環同步、DLNA 換歌不中斷選項、DLNA 封面與曲目資訊推送，並可由下方播放列控制播放），以及 Windows WASAPI 外部音訊輸入／System Loopback／**應用程式音訊擷取（Windows Process Loopback）**，可直接鎖定單一播放程式將音訊匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
+- **OpenHome 與 Windows 格式快捷切換**：支援 OpenHome 接收與輸出，DLNA 的 WAV 串流會附上曲目資訊與封面，並可從輸出選單直接切換 Windows 裝置格式。
 
 ### 3. Hi-Fi 音響模式（Deck / Visualiser）與外部網頁顯示器（Web Display）
 - **擬真音響播放介面**：內建可隨時切換的「音響模式」分頁，提供 5 款擬真硬體播放器外觀（黑膠唱盤、15 IPS 盤帶機、卡帶機、SONY D-50、NEC PC Engine CD-ROM²）與 **12 款發燒級即時 VU 表頭**（涵蓋雙指針經典 VU、線性光學 VU、Luxman L-590AXII / L-509Z、McIntosh MA12000、Accuphase E-6000 與 T+A Symphonia 雙圓形錶頭等）。
@@ -39,25 +40,32 @@
 - **原生無損解碼**：WAV（PCM 16/24/32-bit、IEEE Float 32/64-bit）、AIFF/AIFC、DSF/DFF（SACD DSD 原始位元流）、FLAC、MP3、AAC、M4A，並內建 TIDAL CMAF ISO-BMFF 無損解封器。
 - **本機與 NAS / SMB 曲庫**：多執行緒高速掃描本機資料夾與 Windows Samba / UNC 共享路徑，SQLite 本機資料庫持久化索引與 M3U/M3U8 播放清單；支援**僅更新本機資料庫（原始音訊完全唯讀、TIDAL 雲端專輯禁止更動）的專輯資料與封面編輯器**（支援本機選圖、拖曳／剪貼簿貼上、網址預覽與 iTunes / MusicBrainz 搜尋複製帶入），並提供完整 `.json` 資料庫匯出／匯入（包含我的最愛、播放清單、評分、製作人員狀態、手動編輯保護清單與 `custom_*` 自訂封面跨機還原）。
 - **TIDAL 與 KKBOX 線上整合與全站 Tonal Studio 現代簡約介面**：全站（總覽、瀏覽、詳情、TIDAL/KKBOX、MUSE DSP 與設定中心）採用統一的「Tonal Studio」無框線雙色帶設計，支援瀏覽、收藏、串流播放與多段專輯封面尺寸（「最小」至「大」）；總覽頁提供每日精選（Daily Pick）、每日 3 組歌手合輯與每 3 天自動更新的 10 組個人化精選歌單（`roopmix_01`～`roopmix_10`）。
+- **網路電台與 Podcast**：內建網路電台（含 HE-AAC）與 Podcast 訂閱、下載及 OPML 匯入／匯出，播放控制整合於下方播放列。
+- **播放佇列與快取管理**：支援編輯播放佇列與搜尋本機歌曲；TIDAL 與 Spotify 播放快取可設定容量上限與存放位置。
 - **21 大類音樂類型專頁**：馬賽克曲風卡片與完整「音樂類型詳情頁」（曲風簡介、8 欄精簡專輯與藝術家列表、12 張新發行專輯），無對應本機專輯時自動由 TIDAL / KKBOX / iTunes 取得封面，並於背景自動透過 iTunes / MusicBrainz 補齊曲風標籤。
 - **多來源專輯元資料、藝術家肖像與同步歌詞**：整合 TIDAL / TiVo、KKBOX TW、iTunes TW、MusicBrainz / Discogs 專輯評分（支援於設定頁自訂 Discogs Personal Access Token 並保留預設回退查詢）、中文維基百科（含曲目表詞曲編曲解析）、維基百科與百度百科，並具備統一按來源限流防護與繁簡自動轉換；同步歌詞支援 LRCLIB 與多來源滾動歌詞及繁中翻譯。
 
-### 5. 現代化設定中心、系統列與 Microsoft Store 合規
+### 5. 設定中心、系統列與自動更新
 - **設定頁面**：包含「一般」、「音訊輸出」（2 欄式裝置卡片一鍵啟用／停用）、「曲庫」、「串流服務」、「接收與擷取」、「分享與顯示」、「支援的裝置」與「說明」分頁。
 - **桌面體驗**：支援關閉視窗縮小至 Windows 系統狀態列（Close-to-Tray）、單一執行個體保護（Single Instance）、深色／淺色雙主題與繁體中文／英文介面切換。
-- **自動更新與安全驗證**：內建 GitHub Releases 版本檢查與 `SHA256SUMS.txt` 完整性校驗；透過 Microsoft Store（`\WindowsApps\`）安裝時自動停用程式內自更新並交由 Store 管理，NSIS 安裝包支援 `/S` 靜默安裝參數，完整符合 Microsoft Store 規範。
+- **自動更新與安全驗證**：內建 GitHub Releases 版本檢查，並以適用於目前系統的 SHA-256 校驗檔驗證下載內容；以 MSIX 形式從 Microsoft Store（`\WindowsApps\`）安裝時，會停用程式內更新並交由 Store 管理。
 
 ---
 
 ## 下載與安裝
 
-請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.5`**，Windows 安裝包皆以 `--profile dist` 編譯並符合 Microsoft Store 規範）：
+請前往 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載最新版本（目前為 **`v0.3.6`**，Windows 執行檔皆以 `--profile dist` 編譯）：
 
-- **`rooPlayer_0.3.5_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 Microsoft Store `/S` 靜默安裝與自動更新）
-- **`rooPlayer_0.3.5_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
-- **`rooplayer-0.3.5-windows-x64-portable.exe`** — Windows x64 免安裝可攜版單一執行檔（`--profile dist` Full-LTO 極致效能編譯）
-- **`rooPlayer_0.3.5_macos_arm64.dmg`** / **`rooPlayer_0.3.5_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
-- **`SHA256SUMS.txt`** — 各檔案 SHA-256 校驗碼
+- **`rooPlayer_0.3.6_x64-setup.exe`** — Windows NSIS 安裝程式（推薦，支援 `/S` 靜默安裝與程式內更新）
+- **`rooPlayer_0.3.6_x64_en-US.msi`** — Windows MSI 安裝程式（支援 `/quiet /norestart` 靜默安裝）
+- **`rooPlayer_0.3.6_x64-offline-installer.exe`** — Windows 離線安裝程式（內含 WebView2，安裝時不需網路，支援 `/S` 靜默安裝；依 Microsoft Store 的獨立安裝檔規定製作）
+- **`rooplayer-0.3.6-windows-x64-portable.exe`** — Windows x64 免安裝可攜版單一執行檔
+- **`rooPlayer_0.3.6_macos_arm64.dmg`** / **`rooPlayer_0.3.6_macos_x64.dmg`** — macOS（Apple Silicon / Intel）映像檔
+- **`SHA256SUMS.txt`** — 各檔案的 SHA-256 校驗碼
+
+Windows 版需要支援 AVX2 與 FMA 的處理器。安裝檔目前沒有數位簽章，第一次執行時 Windows SmartScreen 可能顯示警告，請先核對 SHA-256 校驗碼。
+
+從舊版升級時，曲庫、歌單、最愛、評分與設定都會保留；`v0.3.6` 第一次啟動會先把曲庫資料庫備份成 `library.db.bak-v6`，再升級格式。
 
 ---
 
@@ -96,11 +104,17 @@ cargo build --release -p rooplayer
 cargo build --profile dist -p rooplayer
 ```
 
-### 建置 Windows 安裝程式（NSIS / MSI，符合 Microsoft Store 規範）
+### 建置 Windows 安裝程式（NSIS / MSI）
 ```bash
 npx --yes @tauri-apps/cli@2 build -- --profile dist
 ```
 產物位於 `target/dist/bundle/nsis/` 與 `target/dist/bundle/msi/`。
+
+### 建置離線安裝程式（供 Microsoft Store 使用）
+```bash
+npx --yes @tauri-apps/cli@2 build --bundles nsis --config src-tauri/tauri.microsoftstore.conf.json -- --profile dist
+```
+這份設定會把 WebView2 離線安裝程式包進安裝檔。產物與一般安裝程式同名，請先移走一般安裝程式再建置。依 [Microsoft Store 規定](https://learn.microsoft.com/windows/apps/publish/publish-your-app/msi/app-package-requirements)，EXE／MSI 送審前，安裝檔與其中所有執行檔還必須以受信任憑證簽章。
 
 ---
 
