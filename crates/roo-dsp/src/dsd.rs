@@ -499,6 +499,9 @@ pub const TRELLIS7_M8_BEAM_WIDTH: usize = 8;
 pub const TRELLIS7_M8_TRACEBACK: u32 = 64;
 const TRELLIS7_M8_ISI_PENALTY: f64 = 0.0;
 
+/// Integrator level that a stable trellis modulator does not reach.
+const TRELLIS_STATE_LIMIT: f64 = 4.0;
+
 #[derive(Clone, Copy)]
 struct TrellisPath5 {
     s1: f64, s2: f64, s3: f64, s4: f64, s5: f64, y: f64,
@@ -2064,7 +2067,6 @@ fn modulate_channel5_ec(
 ) {
     let total_bytes = num_blocks * DSD_BLOCK_SIZE;
     let scale = CIFFR_5_SCALE;
-    let clamp = CIFFR_5_CLAMP;
     let ratio = 1.0 / inv_ratio;
     let is_min_phase = phase_name.contains("min");
 
@@ -2122,19 +2124,7 @@ fn modulate_channel5_ec(
                 let b = trellis_step5(beam, u, dither, &p);
                 byte_val |= b << bit;
             }
-            let base_cost = beam[0].cost;
-            for path in beam.iter_mut() {
-                if path.cost < 1e29 {
-                    path.cost -= base_cost;
-                }
-                if path.s1.abs() > clamp || path.s5.abs() > clamp || !path.s5.is_finite() {
-                    path.s1 = path.s1.clamp(-clamp, clamp);
-                    path.s2 = path.s2.clamp(-clamp, clamp);
-                    path.s3 = path.s3.clamp(-clamp, clamp);
-                    path.s4 = path.s4.clamp(-clamp, clamp);
-                    path.s5 = path.s5.clamp(-clamp, clamp);
-                }
-            }
+            normalize_or_restart_beam5(beam);
             ch_out[byte_idx] = byte_val;
         }
     } else {
@@ -2187,19 +2177,7 @@ fn modulate_channel5_ec(
                 let b = trellis_step5(beam, u, dither, &p);
                 byte_val |= b << bit;
             }
-            let base_cost = beam[0].cost;
-            for path in beam.iter_mut() {
-                if path.cost < 1e29 {
-                    path.cost -= base_cost;
-                }
-                if path.s1.abs() > clamp || path.s5.abs() > clamp || !path.s5.is_finite() {
-                    path.s1 = path.s1.clamp(-clamp, clamp);
-                    path.s2 = path.s2.clamp(-clamp, clamp);
-                    path.s3 = path.s3.clamp(-clamp, clamp);
-                    path.s4 = path.s4.clamp(-clamp, clamp);
-                    path.s5 = path.s5.clamp(-clamp, clamp);
-                }
-            }
+            normalize_or_restart_beam5(beam);
             ch_out[byte_idx] = byte_val;
         }
     }
@@ -2253,7 +2231,6 @@ fn modulate_channel7_ec_gen<const M: usize, const L: u32>(
 ) {
     let total_bytes = num_blocks * DSD_BLOCK_SIZE;
     let scale = CIFFR_7_SCALE;
-    let clamp = CIFFR_7_CLAMP;
     let ratio = 1.0 / inv_ratio;
     let is_min_phase = phase_name.contains("min");
 
@@ -2313,21 +2290,7 @@ fn modulate_channel7_ec_gen<const M: usize, const L: u32>(
                 let b = trellis_step7_gen::<M, L>(beam, u, dither, &p);
                 byte_val |= b << bit;
             }
-            let base_cost = beam[0].cost;
-            for path in beam.iter_mut() {
-                if path.cost < 1e29 {
-                    path.cost -= base_cost;
-                }
-                if path.s1.abs() > clamp || path.s7.abs() > clamp || !path.s7.is_finite() {
-                    path.s1 = path.s1.clamp(-clamp, clamp);
-                    path.s2 = path.s2.clamp(-clamp, clamp);
-                    path.s3 = path.s3.clamp(-clamp, clamp);
-                    path.s4 = path.s4.clamp(-clamp, clamp);
-                    path.s5 = path.s5.clamp(-clamp, clamp);
-                    path.s6 = path.s6.clamp(-clamp, clamp);
-                    path.s7 = path.s7.clamp(-clamp, clamp);
-                }
-            }
+            normalize_or_restart_beam7(beam);
             ch_out[byte_idx] = byte_val;
         }
     } else {
@@ -2380,21 +2343,7 @@ fn modulate_channel7_ec_gen<const M: usize, const L: u32>(
                 let b = trellis_step7_gen::<M, L>(beam, u, dither, &p);
                 byte_val |= b << bit;
             }
-            let base_cost = beam[0].cost;
-            for path in beam.iter_mut() {
-                if path.cost < 1e29 {
-                    path.cost -= base_cost;
-                }
-                if path.s1.abs() > clamp || path.s7.abs() > clamp || !path.s7.is_finite() {
-                    path.s1 = path.s1.clamp(-clamp, clamp);
-                    path.s2 = path.s2.clamp(-clamp, clamp);
-                    path.s3 = path.s3.clamp(-clamp, clamp);
-                    path.s4 = path.s4.clamp(-clamp, clamp);
-                    path.s5 = path.s5.clamp(-clamp, clamp);
-                    path.s6 = path.s6.clamp(-clamp, clamp);
-                    path.s7 = path.s7.clamp(-clamp, clamp);
-                }
-            }
+            normalize_or_restart_beam7(beam);
             ch_out[byte_idx] = byte_val;
         }
     }
@@ -2600,7 +2549,6 @@ unsafe fn modulate_channel5_ec_avx2(
     use std::arch::x86_64::*;
 
     let scale = CIFFR_5_SCALE;
-    let clamp = CIFFR_5_CLAMP;
     let inv_w = 1.0 / w_period as f64;
     let mut cur_idx = start_bit / w_period;
     let mut cur_phi = start_bit - cur_idx * w_period;
@@ -2653,8 +2601,7 @@ unsafe fn modulate_channel5_ec_avx2(
     let vthresh = _mm256_set1_pd(1.35);
     let vprune_cost = _mm256_set1_pd(1e20);
     let vsign_mask = _mm256_set1_pd(-0.0);
-    let vclamp_pos = _mm256_set1_pd(clamp);
-    let vclamp_neg = _mm256_set1_pd(-clamp);
+    let vlimit = _mm256_set1_pd(TRELLIS_STATE_LIMIT);
 
     let mut pos_bits = [0u32; 4];
     let mut neg_bits = [0u32; 4];
@@ -2761,18 +2708,20 @@ unsafe fn modulate_channel5_ec_avx2(
         let base_c = _mm256_broadcastsd_pd(_mm256_castpd256_pd128(vcost));
         vcost = _mm256_max_pd(_mm256_sub_pd(vcost, base_c), vzero);
 
-        let abs1 = _mm256_andnot_pd(vsign_mask, vs1);
-        let abs5 = _mm256_andnot_pd(vsign_mask, vs5);
-        let ov = _mm256_or_pd(
-            _mm256_cmp_pd(abs1, vclamp_pos, _CMP_NLE_UQ),
-            _mm256_cmp_pd(abs5, vclamp_pos, _CMP_NLE_UQ),
-        );
-        if _mm256_movemask_pd(ov) != 0 {
-            vs1 = _mm256_min_pd(_mm256_max_pd(vs1, vclamp_neg), vclamp_pos);
-            vs2 = _mm256_min_pd(_mm256_max_pd(vs2, vclamp_neg), vclamp_pos);
-            vs3 = _mm256_min_pd(_mm256_max_pd(vs3, vclamp_neg), vclamp_pos);
-            vs4 = _mm256_min_pd(_mm256_max_pd(vs4, vclamp_neg), vclamp_pos);
-            vs5 = _mm256_min_pd(_mm256_max_pd(vs5, vclamp_neg), vclamp_pos);
+        let mut over = vzero;
+        for v in [vs1, vs2, vs3, vs4, vs5] {
+            let a = _mm256_andnot_pd(vsign_mask, v);
+            over = _mm256_or_pd(over, _mm256_cmp_pd(a, vlimit, _CMP_NLE_UQ));
+        }
+        // Same rule as `normalize_or_restart_beam5`
+        over = _mm256_and_pd(over, _mm256_cmp_pd(vcost, vprune_cost, _CMP_NGE_UQ));
+        if _mm256_movemask_pd(over) != 0 {
+            vs1 = vzero;
+            vs2 = vzero;
+            vs3 = vzero;
+            vs4 = vzero;
+            vs5 = vzero;
+            vcost = _mm256_setr_pd(0.0, 1e20, 1e20, 1e20);
         }
         ch_out[byte_idx] = byte_val;
     }
@@ -2822,7 +2771,6 @@ unsafe fn modulate_channel7_ec_avx2(
     use std::arch::x86_64::*;
 
     let scale = CIFFR_7_SCALE;
-    let clamp = CIFFR_7_CLAMP;
     let inv_w = 1.0 / w_period as f64;
     let mut cur_idx = start_bit / w_period;
     let mut cur_phi = start_bit - cur_idx * w_period;
@@ -2881,8 +2829,7 @@ unsafe fn modulate_channel7_ec_avx2(
     let vthresh = _mm256_set1_pd(1.35);
     let vprune_cost = _mm256_set1_pd(1e20);
     let vsign_mask = _mm256_set1_pd(-0.0);
-    let vclamp_pos = _mm256_set1_pd(clamp);
-    let vclamp_neg = _mm256_set1_pd(-clamp);
+    let vlimit = _mm256_set1_pd(TRELLIS_STATE_LIMIT);
 
     let mut pos_bits = [0u32; 4];
     let mut neg_bits = [0u32; 4];
@@ -2996,20 +2943,22 @@ unsafe fn modulate_channel7_ec_avx2(
         let base_c = _mm256_broadcastsd_pd(_mm256_castpd256_pd128(vcost));
         vcost = _mm256_max_pd(_mm256_sub_pd(vcost, base_c), vzero);
 
-        let abs1 = _mm256_andnot_pd(vsign_mask, vs1);
-        let abs7 = _mm256_andnot_pd(vsign_mask, vs7);
-        let ov = _mm256_or_pd(
-            _mm256_cmp_pd(abs1, vclamp_pos, _CMP_NLE_UQ),
-            _mm256_cmp_pd(abs7, vclamp_pos, _CMP_NLE_UQ),
-        );
-        if _mm256_movemask_pd(ov) != 0 {
-            vs1 = _mm256_min_pd(_mm256_max_pd(vs1, vclamp_neg), vclamp_pos);
-            vs2 = _mm256_min_pd(_mm256_max_pd(vs2, vclamp_neg), vclamp_pos);
-            vs3 = _mm256_min_pd(_mm256_max_pd(vs3, vclamp_neg), vclamp_pos);
-            vs4 = _mm256_min_pd(_mm256_max_pd(vs4, vclamp_neg), vclamp_pos);
-            vs5 = _mm256_min_pd(_mm256_max_pd(vs5, vclamp_neg), vclamp_pos);
-            vs6 = _mm256_min_pd(_mm256_max_pd(vs6, vclamp_neg), vclamp_pos);
-            vs7 = _mm256_min_pd(_mm256_max_pd(vs7, vclamp_neg), vclamp_pos);
+        let mut over = vzero;
+        for v in [vs1, vs2, vs3, vs4, vs5, vs6, vs7] {
+            let a = _mm256_andnot_pd(vsign_mask, v);
+            over = _mm256_or_pd(over, _mm256_cmp_pd(a, vlimit, _CMP_NLE_UQ));
+        }
+        // Same rule as `normalize_or_restart_beam7`
+        over = _mm256_and_pd(over, _mm256_cmp_pd(vcost, vprune_cost, _CMP_NGE_UQ));
+        if _mm256_movemask_pd(over) != 0 {
+            vs1 = vzero;
+            vs2 = vzero;
+            vs3 = vzero;
+            vs4 = vzero;
+            vs5 = vzero;
+            vs6 = vzero;
+            vs7 = vzero;
+            vcost = _mm256_setr_pd(0.0, 1e20, 1e20, 1e20);
         }
         ch_out[byte_idx] = byte_val;
     }
@@ -3081,7 +3030,6 @@ unsafe fn modulate_channel7_trellis_m8_avx2(
     }
 
     let scale = CIFFR_7_SCALE;
-    let clamp = CIFFR_7_CLAMP;
     let inv_w = 1.0 / w_period as f64;
     let mut cur_idx = start_bit / w_period;
     let mut cur_phi = start_bit - cur_idx * w_period;
@@ -3163,8 +3111,7 @@ unsafe fn modulate_channel7_trellis_m8_avx2(
     let visi = _mm256_set1_pd(TRELLIS7_M8_ISI_PENALTY);
     let vprune_cost = _mm256_set1_pd(1e20);
     let vsign_mask = _mm256_set1_pd(-0.0);
-    let vclamp_pos = _mm256_set1_pd(clamp);
-    let vclamp_neg = _mm256_set1_pd(-clamp);
+    let vlimit = _mm256_set1_pd(TRELLIS_STATE_LIMIT);
 
     let mut pos_a = [0u32; 4];
     let mut pos_b = [0u32; 4];
@@ -3350,31 +3297,32 @@ unsafe fn modulate_channel7_trellis_m8_avx2(
         vcost_a = _mm256_max_pd(_mm256_sub_pd(vcost_a, base_c), vzero);
         vcost_b = _mm256_max_pd(_mm256_sub_pd(vcost_b, base_c), vzero);
 
-        let ov = _mm256_or_pd(
-            _mm256_or_pd(
-                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs1_a), vclamp_pos, _CMP_NLE_UQ),
-                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs7_a), vclamp_pos, _CMP_NLE_UQ),
-            ),
-            _mm256_or_pd(
-                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs1_b), vclamp_pos, _CMP_NLE_UQ),
-                _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, vs7_b), vclamp_pos, _CMP_NLE_UQ),
-            ),
-        );
-        if _mm256_movemask_pd(ov) != 0 {
-            vs1_a = _mm256_min_pd(_mm256_max_pd(vs1_a, vclamp_neg), vclamp_pos);
-            vs2_a = _mm256_min_pd(_mm256_max_pd(vs2_a, vclamp_neg), vclamp_pos);
-            vs3_a = _mm256_min_pd(_mm256_max_pd(vs3_a, vclamp_neg), vclamp_pos);
-            vs4_a = _mm256_min_pd(_mm256_max_pd(vs4_a, vclamp_neg), vclamp_pos);
-            vs5_a = _mm256_min_pd(_mm256_max_pd(vs5_a, vclamp_neg), vclamp_pos);
-            vs6_a = _mm256_min_pd(_mm256_max_pd(vs6_a, vclamp_neg), vclamp_pos);
-            vs7_a = _mm256_min_pd(_mm256_max_pd(vs7_a, vclamp_neg), vclamp_pos);
-            vs1_b = _mm256_min_pd(_mm256_max_pd(vs1_b, vclamp_neg), vclamp_pos);
-            vs2_b = _mm256_min_pd(_mm256_max_pd(vs2_b, vclamp_neg), vclamp_pos);
-            vs3_b = _mm256_min_pd(_mm256_max_pd(vs3_b, vclamp_neg), vclamp_pos);
-            vs4_b = _mm256_min_pd(_mm256_max_pd(vs4_b, vclamp_neg), vclamp_pos);
-            vs5_b = _mm256_min_pd(_mm256_max_pd(vs5_b, vclamp_neg), vclamp_pos);
-            vs6_b = _mm256_min_pd(_mm256_max_pd(vs6_b, vclamp_neg), vclamp_pos);
-            vs7_b = _mm256_min_pd(_mm256_max_pd(vs7_b, vclamp_neg), vclamp_pos);
+        let mut over_a = vzero;
+        let mut over_b = vzero;
+        for (a, b) in [(vs1_a, vs1_b), (vs2_a, vs2_b), (vs3_a, vs3_b), (vs4_a, vs4_b), (vs5_a, vs5_b), (vs6_a, vs6_b), (vs7_a, vs7_b)] {
+            over_a = _mm256_or_pd(over_a, _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, a), vlimit, _CMP_NLE_UQ));
+            over_b = _mm256_or_pd(over_b, _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, b), vlimit, _CMP_NLE_UQ));
+        }
+        // Same rule as `normalize_or_restart_beam7`
+        over_a = _mm256_and_pd(over_a, _mm256_cmp_pd(vcost_a, vprune_cost, _CMP_NGE_UQ));
+        over_b = _mm256_and_pd(over_b, _mm256_cmp_pd(vcost_b, vprune_cost, _CMP_NGE_UQ));
+        if _mm256_movemask_pd(_mm256_or_pd(over_a, over_b)) != 0 {
+            vs1_a = vzero;
+            vs1_b = vzero;
+            vs2_a = vzero;
+            vs2_b = vzero;
+            vs3_a = vzero;
+            vs3_b = vzero;
+            vs4_a = vzero;
+            vs4_b = vzero;
+            vs5_a = vzero;
+            vs5_b = vzero;
+            vs6_a = vzero;
+            vs6_b = vzero;
+            vs7_a = vzero;
+            vs7_b = vzero;
+            vcost_a = _mm256_setr_pd(0.0, 1e20, 1e20, 1e20);
+            vcost_b = vprune_cost;
         }
         ch_out[byte_idx] = byte_val;
     }
@@ -3492,21 +3440,58 @@ fn trellis_step7_m8(beam: &mut [TrellisPath7; TRELLIS7_M8_BEAM_WIDTH], u: f64, d
     out_bit
 }
 
+/// Re-zeroes the path costs and restarts the integrators once a path has diverged.
+///
+/// A diverged high-order loop never settles by itself: limiting its states only traps it in a loud
+/// limit cycle, which goes on even when the input is silent.
 #[inline(always)]
-fn normalize_and_clamp_beam7<const N: usize>(beam: &mut [TrellisPath7; N], clamp: f64) {
+fn normalize_or_restart_beam5<const N: usize>(beam: &mut [TrellisPath5; N]) {
     let base_cost = beam[0].cost;
+    let mut diverged = false;
     for path in beam.iter_mut() {
-        if path.cost < 1e29 {
+        if !(path.cost >= 1e29) {
             path.cost -= base_cost;
+            diverged |= [path.s1, path.s2, path.s3, path.s4, path.s5]
+                .iter()
+                .any(|s| !(s.abs() <= TRELLIS_STATE_LIMIT));
         }
-        if path.s1.abs() > clamp || path.s7.abs() > clamp || !path.s7.is_finite() {
-            path.s1 = path.s1.clamp(-clamp, clamp);
-            path.s2 = path.s2.clamp(-clamp, clamp);
-            path.s3 = path.s3.clamp(-clamp, clamp);
-            path.s4 = path.s4.clamp(-clamp, clamp);
-            path.s5 = path.s5.clamp(-clamp, clamp);
-            path.s6 = path.s6.clamp(-clamp, clamp);
-            path.s7 = path.s7.clamp(-clamp, clamp);
+    }
+    if diverged {
+        for (i, path) in beam.iter_mut().enumerate() {
+            *path = TrellisPath5 {
+                s1: 0.0, s2: 0.0, s3: 0.0, s4: 0.0, s5: 0.0,
+                y: path.y,
+                cost: if i == 0 { 0.0 } else { 1e30 },
+                bits: path.bits,
+            };
+        }
+    }
+}
+
+/// Re-zeroes the path costs and restarts the integrators once a path has diverged.
+///
+/// A diverged high-order loop never settles by itself: limiting its states only traps it in a loud
+/// limit cycle, which goes on even when the input is silent.
+#[inline(always)]
+fn normalize_or_restart_beam7<const N: usize>(beam: &mut [TrellisPath7; N]) {
+    let base_cost = beam[0].cost;
+    let mut diverged = false;
+    for path in beam.iter_mut() {
+        if !(path.cost >= 1e29) {
+            path.cost -= base_cost;
+            diverged |= [path.s1, path.s2, path.s3, path.s4, path.s5, path.s6, path.s7]
+                .iter()
+                .any(|s| !(s.abs() <= TRELLIS_STATE_LIMIT));
+        }
+    }
+    if diverged {
+        for (i, path) in beam.iter_mut().enumerate() {
+            *path = TrellisPath7 {
+                s1: 0.0, s2: 0.0, s3: 0.0, s4: 0.0, s5: 0.0, s6: 0.0, s7: 0.0,
+                y: path.y,
+                cost: if i == 0 { 0.0 } else { 1e30 },
+                bits: path.bits,
+            };
         }
     }
 }
@@ -3530,7 +3515,6 @@ fn modulate_channel7_trellis_m8(
 ) {
     let total_bytes = num_blocks * DSD_BLOCK_SIZE;
     let scale = CIFFR_7_SCALE;
-    let clamp = CIFFR_7_CLAMP;
     let ratio = 1.0 / inv_ratio;
     let is_min_phase = phase_name.contains("min");
 
@@ -3589,7 +3573,7 @@ fn modulate_channel7_trellis_m8(
                 let b = trellis_step7_m8(beam, u, dither, &p);
                 byte_val |= b << bit;
             }
-            normalize_and_clamp_beam7(beam, clamp);
+            normalize_or_restart_beam7(beam);
             ch_out[byte_idx] = byte_val;
         }
     } else {
@@ -3642,7 +3626,7 @@ fn modulate_channel7_trellis_m8(
                 let b = trellis_step7_m8(beam, u, dither, &p);
                 byte_val |= b << bit;
             }
-            normalize_and_clamp_beam7(beam, clamp);
+            normalize_or_restart_beam7(beam);
             ch_out[byte_idx] = byte_val;
         }
     }
@@ -3688,6 +3672,54 @@ mod tests {
         let rms_s = (s_l[256..768].iter().map(|&x| x * x).sum::<f64>() / 512.0).sqrt();
         let stop_db = 20.0 * (rms_s / (1.0 / 2.0f64.sqrt())).max(1e-12).log10();
         assert!(stop_db < -70.0, "60 kHz stopband attenuation insufficient: {:.2} dB", stop_db);
+    }
+
+    /// A diverged trellis modulator used to stay in a limit cycle, heard as hiss even in silence.
+    #[test]
+    fn test_modulators_fall_silent_again_after_overload() {
+        use rustfft::{num_complex::Complex, FftPlanner};
+        const BLOCKS: usize = 100;
+        const LOUD_BLOCKS: usize = 60;
+        let (dsd_rate, ratio) = (11_289_600u32, 32usize);
+        let bits_per_block = DSD_BLOCK_SIZE * 8;
+        let mut rng = 777u64;
+        let mut level = 1.0;
+        let x: Vec<f64> = (0..BLOCKS * bits_per_block / ratio + 64)
+            .map(|i| {
+                if i % 7 == 0 {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    level = if rng & 1 == 0 { 0.95 } else { -0.95 };
+                }
+                if i < LOUD_BLOCKS * bits_per_block / ratio { level } else { 0.0 }
+            })
+            .collect();
+        for order in [5u8, 7, 50, 55, 70, 75, 79] {
+            let mut m = DsdModulator::new(order, "precise-linear", DitherType::Gauss, None);
+            m.set_dsd_rate(dsd_rate);
+            let mut out = vec![0u8; BLOCKS * 2 * DSD_BLOCK_SIZE];
+            m.run_blocks(&x, &x, x.len(), 0, BLOCKS, 1.0 / ratio as f64, &mut out);
+
+            // Level up to 20 kHz in the last 32 blocks of the left channel
+            let bits: Vec<u8> = out[(BLOCKS - 32) * 2 * DSD_BLOCK_SIZE..]
+                .chunks(2 * DSD_BLOCK_SIZE)
+                .flat_map(|pair| pair[..DSD_BLOCK_SIZE].to_vec())
+                .collect();
+            let n = bits.len() * 8;
+            let mut buf: Vec<Complex<f64>> = (0..n)
+                .map(|i| {
+                    let t = 2.0 * PI * i as f64 / n as f64;
+                    let w = 0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos();
+                    Complex::new(if (bits[i / 8] >> (i % 8)) & 1 == 1 { w } else { -w }, 0.0)
+                })
+                .collect();
+            FftPlanner::new().plan_fft_forward(n).process(&mut buf);
+            let top = (20_000.0 / dsd_rate as f64 * n as f64) as usize;
+            let power = buf[5..top].iter().map(|z| z.norm_sqr()).sum::<f64>() * 2.0 / (0.258 * (n as f64).powi(2));
+            let db = 10.0 * power.max(1e-30).log10();
+            assert!(db < -120.0, "order {order}: {db:.0} dB of noise in silence");
+        }
     }
 
     #[test]
