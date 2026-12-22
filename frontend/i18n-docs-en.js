@@ -12,7 +12,7 @@
               <h3>Menu Features &amp; User Manual</h3>`,
 
     'about.manual.intro': `
-              rooPlayer combines high-performance Rust + Tauri v2 native architecture with local lossless library management, dedicated rooDSP processing, WASAPI Exclusive bit-perfect output, and DLNA network streaming. Key features are summarized below:
+              rooPlayer combines high-performance Rust + Tauri v2 native architecture with local lossless library management, dedicated rooDSP processing, <span class="win-only">WASAPI Exclusive bit-perfect output, </span>and DLNA network streaming. Key features are summarized below:
             `,
 
     'about.manual.langnote': `
@@ -137,7 +137,7 @@
                   <p>Audiophile bit-perfect delivery and network streaming:</p>
                   <ul>
                     <li><strong>Signal Path</strong>: Click the purple status dot to inspect the live chain ("Source ➔ Decoder ➔ DSP ➔ Output") with Bit-Perfect verification.</li>
-                    <li><strong>WASAPI Exclusive Mode</strong>: Bypasses the Windows mixer with a dedicated thread directly to the USB DAC for pure bit-perfect playback.</li>
+                    <li class="win-only"><strong>WASAPI Exclusive Mode</strong>: Bypasses the Windows mixer with a dedicated thread directly to the USB DAC for pure bit-perfect playback.</li>
                     <li><strong>DLNA / UPnP Streaming</strong>: Auto-discover or probe LAN network streamers (Eversolo, WiIM, Linn, etc.) with lossless PCM and DSF pass-through.</li>
                     <li><strong>Progressive Flow Control</strong>: Multi-core parallel generation streams audio on the fly with instant start and buffer clearing on track changes.</li>
                   </ul>
@@ -182,7 +182,7 @@
                 <p>This software combines industry-standard open-source technologies with proprietary native modules:</p>
                 <ul>
                   <li><strong>Rust + Tauri v2</strong>: Modern native runtime delivering ultra-low memory footprint and 0% idle CPU usage.</li>
-                  <li><strong>WASAPI Exclusive (cpal / windows-rs)</strong>: Low-level Windows audio exclusive mode for bit-perfect output.</li>
+                  <li class="win-only"><strong>WASAPI Exclusive (cpal / windows-rs)</strong>: Low-level Windows audio exclusive mode for bit-perfect output.</li>
                   <li><strong>rooDSP Native Kernel (Rust)</strong>: 64-bit floating polyphase FIR upsampler, Crossfeed, PEQ biquad chain, partitioned FFT convolution (IR), and 1-bit Delta-Sigma DSD modulators.</li>
                   <li><strong>@wasm-audio-decoders/flac</strong>: High-performance pure-local WebAssembly FLAC decoding.</li>
                   <li><strong>music-metadata</strong>: Audio header parsing and master metadata extraction.</li>
@@ -229,7 +229,7 @@
                 <span class="spec-value">Headroom management (-24dB to 0dB), Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), 30k/40k ultrasonic filter (optional)</span>`,
 
     'about.tech.s5': `<span class="spec-label">Audio Output Architecture</span>
-                <span class="spec-value">WASAPI Exclusive Mode, native ASIO output, DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay &amp; Spotify Connect receiver streaming</span>`,
+                <span class="spec-value"><span class="win-only">WASAPI Exclusive Mode, native ASIO output, </span>DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay<span class="win-only"> &amp; Spotify Connect</span> receiver streaming</span>`,
 
     'about.tech.s6': `<span class="spec-label">Local Database</span>
                 <span class="spec-value">High-speed JSON index cache, multi-level path/metadata de-duplication, full favorites and play-count synchronization</span>`,
@@ -714,7 +714,7 @@
               <!-- Section 6: Radio Enhancer & Analog Character Modules -->
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">6. Radio Enhancer &amp; Analog Character Modules</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                Available in real time across local playback, WASAPI Exclusive, ASIO, DLNA, AirPlay Receiver, Spotify Connect, and external audio capture (bit-exact zero-cost bypass when Off):
+                Available in real time across local playback, <span class="win-only">WASAPI Exclusive, ASIO, </span>DLNA, <span class="win-only">AirPlay Receiver, Spotify Connect, and external audio capture</span><span class="mac-only">and AirPlay Receiver</span> (bit-exact zero-cost bypass when Off):
               </p>
               <ul>
                 <li><strong>Radio Enhancer</strong>: Four-stage time-domain restoration chain tailored for FM broadcasts, internet radio, and low-bitrate streams (48–128 kbps), combining a <strong>19 kHz FM pilot notch</strong>, <strong>adaptive HF de-hiss</strong>, <strong>12–20 kHz harmonic bandwidth extension (BWE)</strong>, and <strong>micro-dynamic expansion</strong>. Offers <code>Light</code> (gentle air restoration), <code>Medium</code> (balanced harmonics and punch), and <code>Strong</code> (rescues dull 48–64 kbps streams).</li>

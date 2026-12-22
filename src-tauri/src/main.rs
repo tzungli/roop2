@@ -785,6 +785,17 @@ async fn main() {
         .build(tauri::generate_context!())
         .expect("error while building rooPlayer application")
         .run(|app, event| {
+            // Clicking the Dock icon brings back the window that was closed to the menu bar
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
+                if let Some(win) = app.get_webview_window("main") {
+                    if !*has_visible_windows || !win.is_visible().unwrap_or(false) {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(sp) = app.try_state::<SpotifyConnectController>() {
                     sp.stop_process_only();

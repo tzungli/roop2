@@ -23502,3 +23502,8 @@ body.roo-window-hidden *::after {
   color: var(--album-accent-hover);
 }
 
+/* ----------------- macOS：隱藏 Windows 專用項目 ----------------- */
+[data-os="mac"] .win-only,
+html:not([data-os="mac"]) .mac-only {
+  display: none !important;
+}

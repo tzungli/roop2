@@ -17893,6 +17893,9 @@ function resolveLocalOutputPlan(track) {
   return plan;
 }
 
+// 本機輸出的顯示名稱：macOS 沒有 WASAPI / DirectSound
+const LOCAL_OUTPUT_LABEL = window.rooIsMac ? 'System Output' : 'Windows WASAPI Exclusive / DirectSound';
+
 // Windows 混音器目前的格式（共享模式會被系統轉成這個取樣率）
 let _winMixerFormat = null;
 function sharedMixerLabel() {
@@ -18117,7 +18120,7 @@ function updateSignalPathUI(track = null) {
     }
   } else {
     if (signalOutputIcon) signalOutputIcon.textContent = '🔊';
-    if (signalOutputTitle) signalOutputTitle.textContent = 'Windows WASAPI Exclusive / DirectSound';
+    if (signalOutputTitle) signalOutputTitle.textContent = LOCAL_OUTPUT_LABEL;
     if (signalOutputDesc) signalOutputDesc.textContent = '輸出至本機預設音訊裝置';
   }
 
@@ -20246,6 +20249,14 @@ function initMuseControls() {
     if (musePresetMenu) musePresetMenu.style.display = 'none';
     if (museEqPresetMenu) museEqPresetMenu.style.display = 'none';
   });
+}
+
+if (window.rooIsMac) {
+  document.querySelectorAll('[data-settings-tab="receivers"], #settingsPanelReceivers > .roo-settings-section-heading').forEach(el => { el.textContent = '接收'; });
+  const notice = document.getElementById('dspLocalDsdNotice');
+  if (notice) notice.textContent = '目前為本機輸出（System Output），播放時將自動以 2x PCM（最高 96kHz）升頻並保留所選濾波器；原生 DSD 升頻於 DLNA 設備生效。';
+  const dopPill = document.querySelector('#dspDsdTransportSelector [data-dsd-transport="dop"]');
+  if (dopPill) dopPill.title = 'DoP v1.1 封裝於 176.4kHz / 24-bit 無損 PCM（適用僅支援 DoP 之 DAC）';
 }
 
 function updateLocalDsdNotice() {
@@ -25128,7 +25139,7 @@ function exclusiveSmoothedPosSec() {
 }
 
 function exclusiveApiOk() {
-  return !!(window.electronAPI && window.electronAPI.exclusiveStart && window.electronAPI.exclusiveProbe);
+  return !window.rooIsMac && !!(window.electronAPI && window.electronAPI.exclusiveStart && window.electronAPI.exclusiveProbe);
 }
 
 function exclusiveZoneOk() {
@@ -25821,7 +25832,7 @@ if (btnExclusive) {
 }
 
 try {
-  if (localStorage.getItem('rooplayer_exclusive_output') === '1') state.exclusive = true;
+  if (!window.rooIsMac && localStorage.getItem('rooplayer_exclusive_output') === '1') state.exclusive = true;
 } catch (err) {}
 updateExclusiveBtnState();
 setTimeout(() => { exclusiveEnsureCapability(true); }, 1200);
@@ -29967,7 +29978,7 @@ async function refreshAudioDevices(showFeedback = false) {
   _refreshAudioDevicesInFlight = true;
   const spinner = document.getElementById('deviceScanSpinner');
   if (spinner) spinner.classList.add('spinning');
-  if (showFeedback) showToast('🔍 正在搜尋 ASIO 及 DLNA / AirPlay 播放設備...');
+  if (showFeedback) showToast(window.rooIsMac ? '🔍 正在搜尋 DLNA / AirPlay 播放設備...' : '🔍 正在搜尋 ASIO 及 DLNA / AirPlay 播放設備...');
 
   try {
     await loadAsioDevices();
@@ -29980,7 +29991,7 @@ async function refreshAudioDevices(showFeedback = false) {
         const dlnaCount = state.availableDevices.filter(d => !d.isLocal).length;
         const asioCount = (state.asioDevices || []).length;
         if (showFeedback) {
-          showToast(`已找到 ${asioCount} 個 ASIO 驅動、${dlnaCount} 個區網播放設備`);
+          showToast(window.rooIsMac ? `已找到 ${dlnaCount} 個區網播放設備` : `已找到 ${asioCount} 個 ASIO 驅動、${dlnaCount} 個區網播放設備`);
         }
       } catch (err) {
         console.warn('scanDlnaDevices error:', err);
@@ -30604,7 +30615,7 @@ function buildZoneCardElement({ zoneId, name, iconKind, device, tooltip, isActiv
     const actions = document.createElement('div');
     actions.className = 'roon-zone-actions';
     actions.addEventListener('click', (e) => e.stopPropagation());
-    if (zoneId === 'local') {
+    if (zoneId === 'local' && !window.rooIsMac) {
       const exBtn = document.createElement('button');
       exBtn.type = 'button';
       exBtn.className = `roon-zone-action-btn roon-zone-exclusive-btn ${state.exclusive ? 'active' : ''}`;
@@ -33156,7 +33167,8 @@ function initAdvancedSettingsUI() {
   setDlnaReceiverEnabledPref(getDlnaReceiverEnabledPref(), false);
   bindAudioCaptureEvents();
   bindSpotifyConnectEvents();
-  loadSpotifyConnectConfig().catch(() => {});
+  // Spotify Connect 只有 Windows 版；從 Windows 匯入的設定不可在 macOS 自動啟動
+  if (!window.rooIsMac) loadSpotifyConnectConfig().catch(() => {});
   initCacheSettingsUI();
   initSubsonicSettingsUI();
   setWebDisplayEnabledPref(getWebDisplayEnabledPref());
@@ -33596,7 +33608,7 @@ function renderAudioDevicesList() {
       zoneId: 'local',
       name: 'System Output',
       iconKind: 'speaker',
-      tooltip: 'Windows WASAPI Exclusive / DirectSound 本機輸出',
+      tooltip: window.rooIsMac ? LOCAL_OUTPUT_LABEL : `${LOCAL_OUTPUT_LABEL} 本機輸出`,
       isActive: state.activeAudioZone === 'local',
       onSelect: () => switchAudioZone('local'),
     }));
@@ -33980,7 +33992,7 @@ async function switchAudioZone(target, options = {}) {
       if (btnAudioOutput) btnAudioOutput.classList.remove('network-active');
 
       if (signalOutputIcon) signalOutputIcon.textContent = '🔊';
-      if (signalOutputTitle) signalOutputTitle.textContent = 'Windows WASAPI Exclusive / DirectSound';
+      if (signalOutputTitle) signalOutputTitle.textContent = LOCAL_OUTPUT_LABEL;
       if (signalOutputDesc) signalOutputDesc.textContent = '輸出至本機預設音訊裝置';
 
       restoreZoneSnapshot('local', null);

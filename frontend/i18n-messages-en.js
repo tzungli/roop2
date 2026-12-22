@@ -602,6 +602,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['⚠️ 未在 ‖ 探測到 DLNA 播放器‖', '⚠️ No DLNA renderer found at ‖‖'],
   ['🔍 正在搜尋 ASIO 及 DLNA / AirPlay 播放設備...', '🔍 Scanning for ASIO, DLNA, and AirPlay devices...'],
   ['已找到 ‖ 個 ASIO 驅動、‖ 個區網播放設備', 'Found ‖ ASIO driver(s) and ‖ network device(s)'],
+  ['🔍 正在搜尋 DLNA / AirPlay 播放設備...', '🔍 Scanning for DLNA and AirPlay devices...'],
   ['支援 UPnP 雙向音量同步‖', 'Supports UPnP two-way volume sync‖'],
   ['已切換至本機／曲庫播放', 'Switched to local library playback'],
   ['接收中‖‖ · ‖', 'Receiving‖‖ · ‖'],

@@ -3,6 +3,10 @@
 (function () {
   'use strict';
 
+  // macOS only: style.css hides .win-only elements, and app.js skips exclusive output
+  window.rooIsMac = /Macintosh/.test(navigator.userAgent);
+  if (window.rooIsMac) document.documentElement.setAttribute('data-os', 'mac');
+
   function getTauriCore() {
     if (window.__TAURI__ && window.__TAURI__.core) {
       return window.__TAURI__.core;

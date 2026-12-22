@@ -2590,8 +2590,8 @@
                 </div>
               </div>
 
-              <div class="roo-settings-group-title" style="margin-top: 14px;">Spotify</div>
-              <div class="roo-settings-list">
+              <div class="roo-settings-group-title win-only" style="margin-top: 14px;">Spotify</div>
+              <div class="roo-settings-list win-only">
                 <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">Spotify Connect</div>
@@ -2699,7 +2699,7 @@
                     <span class="roo-switch-state" id="toggleDlnaReceiverLabel">否</span>
                   </label>
                 </div>
-                <div class="roo-settings-row">
+                <div class="roo-settings-row win-only">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">外部音訊輸入擷取</div>
                     <div class="roo-settings-row-desc" id="audioCaptureStatusText" style="display: none;"></div>
@@ -2851,7 +2851,7 @@
                     </div>
                     <div class="app-meta-badges">
                       <span class="meta-badge">Rust Native Kernel</span>
-                      <span class="meta-badge">WASAPI Exclusive Bit-Perfect</span>
+                      <span class="meta-badge win-only">WASAPI Exclusive Bit-Perfect</span>
                       <span class="meta-badge">64-bit rooDSP Processor</span>
                       <span class="meta-badge">DLNA / UPnP Streamer</span>
                       <span class="meta-badge">TIDAL Hi-Res &amp; KKBOX</span>
@@ -3569,7 +3569,7 @@
                   <!-- 區塊六：電台音質強化與類比模擬模組 -->
                   <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">六、電台音質強化與類比模擬模組 (Radio Enhancer &amp; Analog Character)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
-                    本機播放、WASAPI 獨占、ASIO、DLNA、AirPlay 接收、Spotify Connect 與外部音訊擷取皆支援即時串接以下前級音色處理模組（關閉時為位元精確零運算直通）：
+                    本機播放、<span class="win-only">WASAPI 獨占、ASIO、</span>DLNA、AirPlay 接收<span class="win-only">、Spotify Connect 與外部音訊擷取</span>皆支援即時串接以下前級音色處理模組（關閉時為位元精確零運算直通）：
                   </p>
                   <ul>
                     <li><strong>電台音質強化 (Radio Enhancer)</strong>：專為 FM 廣播、網路電台與低碼率串流（48–128 kbps）設計的四段純時域處理鏈，整合 <strong>19 kHz FM 導頻陷波</strong>、<strong>自適應高頻去嘶聲</strong>、<strong>12–20 kHz 諧波頻寬重建 (BWE)</strong> 與 <strong>微動態擴展</strong>。提供 <code>輕度</code>（溫和補氣）、<code>標準</code>（平衡還原泛音與打擊動態）、<code>強力</code>（拯救悶濁低碼率串流）三段檔位。</li>
@@ -3606,7 +3606,7 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s5">
                     <span class="spec-label">音訊輸出架構</span>
-                    <span class="spec-value">WASAPI Exclusive 獨佔模式、ASIO 原生輸出、DLNA / UPnP MediaRenderer (漸進式 HTTP 串流與 DSF 原生直通)、AirPlay 與 Spotify Connect 接收串流</span>
+                    <span class="spec-value"><span class="win-only">WASAPI Exclusive 獨佔模式、ASIO 原生輸出、</span>DLNA / UPnP MediaRenderer (漸進式 HTTP 串流與 DSF 原生直通)、AirPlay<span class="win-only"> 與 Spotify Connect</span> 接收串流</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s6">
                     <span class="spec-label">本地資料庫</span>
@@ -3637,7 +3637,7 @@
                     <p>本軟體整合業界先進開放技術與自研核心，智財權歸屬其原作者所有：</p>
                     <ul>
                       <li><strong>Rust + Tauri v2</strong>：現代原生執行架構，具備極致低記憶體佔用與待機 0% CPU 表現。</li>
-                      <li><strong>WASAPI Exclusive (cpal / windows-rs)</strong>：Windows 底層獨佔音訊控制，實現位元完美直通輸出。</li>
+                      <li class="win-only"><strong>WASAPI Exclusive (cpal / windows-rs)</strong>：Windows 底層獨佔音訊控制，實現位元完美直通輸出。</li>
                       <li><strong>rooDSP 原生核心 (Rust)</strong>：自研 64-bit 浮點多相 FIR 升頻、Crossfeed、PEQ 參數等化、分割式頻域卷積 (IR) 與 1-bit Delta-Sigma DSD 調變器。</li>
                       <li><strong>@wasm-audio-decoders/flac</strong>：WebAssembly 高效能本地 FLAC 無損解碼。</li>
                       <li><strong>music-metadata</strong>：音訊標頭解析與母帶元資料讀取引擎。</li>
@@ -5413,7 +5413,7 @@
             </svg>
             <span class="line-out-label">LINE OUT</span>
           </button>
-          <button id="btnExclusive" class="icon-btn exclusive-out-btn" title="WASAPI 獨佔模式：繞過 Windows 混音器直接輸出">
+          <button id="btnExclusive" class="icon-btn exclusive-out-btn win-only" title="WASAPI 獨佔模式：繞過 Windows 混音器直接輸出">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 12h2l2-7 3 14 3-11 2 4h6"/>
             </svg>
