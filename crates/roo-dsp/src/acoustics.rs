@@ -1,118 +1,246 @@
 //! Psychoacoustic & Room Acoustics DSP Processors
 //!
 //! 64-bit floating-point processors executed before upsampling:
-//! 1. **Hermite De-Clipper**: Reconstructs flat-topped digitally clipped peaks from loudness-war masters.
+//! 1. **De-Clipper**: Rebuilds flat-topped digitally clipped peaks with an autoregressive model.
 //! 2. **Time Alignment, Balance & Polarity**: Sub-millisecond fractional-sample Kaiser-sinc delay,
 //!    attenuation-only channel balance, and per-channel polarity inversion.
-//! 3. **ISO 226 Equal-Loudness Contour**: Perceptual low-level bass & air compensation.
-//! 4. **64-bit Stereo Crossfeed**: Chu Moy, Bauer, and Jan Meier binaural crossfeed models.
+//! 3. **ISO 226 Equal-Loudness Contour**: Bass and treble compensation for low listening levels.
+//! 4. **64-bit Stereo Crossfeed**: bs2b crossfeed with Chu Moy, Bauer, and Jan Meier settings.
 
 use std::f64::consts::PI;
-use crate::fir::bessel_i0;
+use crate::fir::{bessel_i0, polyphase_dot_product};
 use crate::peq::{BiquadType, PeqBand, PeqChain};
 
-/// Reconstruct flat-topped digital clipping runs (`2..=32` samples at `|x| >= 0.985` of matching sign)
-/// using slope-continuous cubic Hermite interpolation from surrounding unclipped samples.
+/// A flat-topped run of clipped samples: `start..=end`, all at `level` with the given `sign`.
+struct ClipRun {
+    start: usize,
+    end: usize,
+    level: f64,
+    sign: f64,
+}
+
+/// Rebuild the peaks cut off by digital clipping. Clipping is recognised by its shape, a flat top
+/// with steep edges at the local ceiling, so it is found at any level and clean peaks stay untouched.
 pub fn apply_declipper_stereo(left: &mut [f64], right: &mut [f64]) {
     declip_channel(left);
     declip_channel(right);
 }
 
-fn declip_channel(ch: &mut [f64]) {
-    const CLIP_THRESH: f64 = 0.985;
-    const MAX_RUN: usize = 32;
-    const MAX_RECONSTRUCTED: f64 = 2.0;
+fn find_clip_runs(ch: &[f64]) -> Vec<ClipRun> {
+    /// Spread within a flat top; allows for 16-bit rounding and dither.
+    const TOL: f64 = 1.0e-4;
+    /// A band-limited peak that is flat to within `TOL` has edges no steeper than twice that.
+    const MIN_SLOPE: f64 = 8.0 * TOL;
+    const MIN_LEVEL: f64 = 0.1;
+    const MAX_RUN: usize = 256;
+    const LOCAL: usize = 2048;
+    /// One or two samples at the top are no proof of clipping: accept them only near a longer run at
+    /// the same level.
+    const SHORT_REACH: usize = 44_100;
 
     let n = ch.len();
-    if n < 6 {
-        return;
-    }
-
-    let mut runs: Vec<(usize, usize, f64)> = Vec::new();
+    let mut runs: Vec<ClipRun> = Vec::new();
     let mut i = 2usize;
     while i + 2 < n {
-        let v = ch[i];
-        if v.abs() >= CLIP_THRESH {
-            let sign = v.signum();
-            let start = i;
-            let mut end = i;
-            while end + 1 < n - 2 && (end - start + 1) < MAX_RUN {
-                let nxt = ch[end + 1];
-                if nxt.abs() >= CLIP_THRESH && nxt.signum() == sign {
-                    end += 1;
-                } else {
-                    break;
-                }
-            }
-            let run_len = end - start + 1;
-            if run_len >= 2
-                && start >= 2
-                && end + 2 < n
-                && ch[start - 1].abs() < CLIP_THRESH
-                && ch[end + 1].abs() < CLIP_THRESH
-            {
-                let span = (run_len + 1) as f64;
-                let p1 = ch[start - 1];
-                let p2 = ch[end + 1];
-                let m1 = (ch[start - 1] - ch[start - 2]) * span;
-                let m2 = (ch[end + 2] - ch[end + 1]) * span;
-
-                for k in 0..run_len {
-                    let t = (k + 1) as f64 / span;
-                    let t2 = t * t;
-                    let t3 = t2 * t;
-                    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-                    let h10 = t3 - 2.0 * t2 + t;
-                    let h01 = -2.0 * t3 + 3.0 * t2;
-                    let h11 = t3 - t2;
-                    let est = (h00 * p1 + h10 * m1 + h01 * p2 + h11 * m2)
-                        .clamp(-MAX_RECONSTRUCTED, MAX_RECONSTRUCTED);
-                    if est.signum() == sign && est.abs() > ch[start + k].abs() {
-                        ch[start + k] = est;
-                    }
-                }
-                runs.push((start, end, sign));
-            }
-            i = end + 1;
-        } else {
+        let first = ch[i].abs();
+        if first < MIN_LEVEL {
             i += 1;
+            continue;
         }
+        let start = i;
+        let sign = ch[i].signum();
+        let (mut lo, mut hi) = (first, first);
+        let mut end = i;
+        while end + 1 < n {
+            let v = ch[end + 1] * sign;
+            if v.max(hi) - v.min(lo) > TOL {
+                break;
+            }
+            lo = lo.min(v);
+            hi = hi.max(v);
+            end += 1;
+        }
+        i = end + 1;
+        let len = end - start + 1;
+        if len > MAX_RUN || end + 2 >= n {
+            continue;
+        }
+        if ch[start - 1] * sign >= lo || ch[end + 1] * sign >= lo {
+            continue;
+        }
+        let steep = |near: f64, far: f64| {
+            let slope = (near - far) * sign;
+            let step = lo - near * sign;
+            slope >= MIN_SLOPE && step > 0.0 && step <= 4.0 * slope
+        };
+        if len > 2 && !(steep(ch[start - 1], ch[start - 2]) && steep(ch[end + 1], ch[end + 2])) {
+            continue;
+        }
+        let around = &ch[start.saturating_sub(LOCAL)..(end + LOCAL).min(n)];
+        if around.iter().any(|&v| v * sign > hi + TOL) {
+            continue;
+        }
+        runs.push(ClipRun { start, end, level: hi, sign });
     }
 
-    // Pass 2: 2 iterations of band-limited projection smoothing restricted strictly to
-    // reconstructed sample indices (unclipped samples stay 100% bit-exact).
-    if !runs.is_empty() {
-        const KERNEL: [f64; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
-        let mut scratch = Vec::new();
-        for _iter in 0..2 {
-            for &(start, end, sign) in &runs {
-                if start < 2 || end + 2 >= n {
-                    continue;
-                }
-                let len = end - start + 1;
-                scratch.clear();
-                for idx in start..=end {
-                    let smoothed = KERNEL[0] * ch[idx - 2]
-                        + KERNEL[1] * ch[idx - 1]
-                        + KERNEL[2] * ch[idx]
-                        + KERNEL[3] * ch[idx + 1]
-                        + KERNEL[4] * ch[idx + 2];
-                    let est = smoothed.clamp(-MAX_RECONSTRUCTED, MAX_RECONSTRUCTED);
-                    if est.signum() == sign && est.abs() >= CLIP_THRESH {
-                        scratch.push(est);
-                    } else {
-                        scratch.push(ch[idx]);
-                    }
-                }
-                ch[start..start + len].copy_from_slice(&scratch);
+    let confirmed: Vec<(usize, f64, f64)> = runs
+        .iter()
+        .filter(|r| r.end - r.start >= 2)
+        .map(|r| (r.start, r.level, r.sign))
+        .collect();
+    runs.retain(|r| {
+        if r.end - r.start >= 2 {
+            return true;
+        }
+        let from = confirmed.partition_point(|c| c.0 + SHORT_REACH < r.start);
+        confirmed[from..]
+            .iter()
+            .take_while(|c| c.0 <= r.start + SHORT_REACH)
+            .any(|c| c.2 == r.sign && (c.1 - r.level).abs() <= TOL)
+    });
+    runs
+}
+
+/// Janssen's method: model the surrounding audio as autoregressive and solve for the clipped samples
+/// that fit it best, never below the level at which they were cut.
+fn declip_channel(ch: &mut [f64]) {
+    const CONTEXT: usize = 1024;
+    const GROUP: usize = 1024;
+    const ITERATIONS: usize = 3;
+    /// At most 6 dB above the clipping level.
+    const MAX_RISE: f64 = 2.0;
+
+    let runs = find_clip_runs(ch);
+    let n = ch.len();
+    let mut next = 0usize;
+    while next < runs.len() {
+        let group_start = runs[next].start;
+        let mut after = next + 1;
+        while after < runs.len() && runs[after].end < group_start + GROUP {
+            after += 1;
+        }
+        let w0 = group_start.saturating_sub(CONTEXT);
+        let w1 = (runs[after - 1].end + CONTEXT + 1).min(n);
+        // Clipped runs of the neighbouring groups inside the window are unknown as well.
+        let from = runs[..next].partition_point(|r| r.start < w0);
+        let to = after + runs[after..].partition_point(|r| r.end < w1);
+        let unknown: Vec<(usize, f64, f64)> = runs[from..to]
+            .iter()
+            .flat_map(|r| (r.start..=r.end).map(move |i| (i - w0, r.level, r.sign)))
+            .collect();
+        let window = &mut ch[w0..w1];
+        for _ in 0..ITERATIONS {
+            let Some(solved) = solve_autoregressive(window, &unknown) else {
+                break;
+            };
+            for (&(i, level, sign), v) in unknown.iter().zip(solved) {
+                window[i] = sign * (v * sign).clamp(window[i].abs().min(level), level * MAX_RISE);
             }
         }
+        next = after;
     }
+}
+
+const AR_ORDER: usize = 48;
+
+fn solve_autoregressive(x: &[f64], unknown: &[(usize, f64, f64)]) -> Option<Vec<f64>> {
+    const P: usize = AR_ORDER;
+    let n = x.len();
+    let m = unknown.len();
+    if n < 4 * P || m == 0 || 4 * m > 3 * n {
+        return None;
+    }
+
+    // Prediction-error filter by Levinson-Durbin
+    let mut a = [0.0f64; P + 1];
+    a[0] = 1.0;
+    let mut acf = [0.0f64; P + 1];
+    for (k, r) in acf.iter_mut().enumerate() {
+        *r = polyphase_dot_product(&x[..n - k], &x[k..]);
+    }
+    let mut err = acf[0] * (1.0 + 1e-9);
+    for i in 1..=P {
+        if !(err > 0.0) {
+            return None;
+        }
+        let k = -(0..i).map(|j| a[j] * acf[i - j]).sum::<f64>() / err;
+        let prev = a;
+        for j in 1..=i {
+            a[j] += k * prev[i - j];
+        }
+        err *= 1.0 - k * k;
+    }
+
+    // Weight between samples `i` and `j` in the summed squared prediction error
+    let mut inner = [0.0f64; P + 1];
+    for (d, b) in inner.iter_mut().enumerate() {
+        *b = (0..=P - d).map(|j| a[j] * a[j + d]).sum();
+    }
+    let weight = |i: usize, j: usize| -> f64 {
+        let (lo, hi) = (i.min(j), i.max(j));
+        if lo >= P && hi + P < n {
+            return inner[hi - lo];
+        }
+        (hi.max(P)..=(lo + P).min(n - 1)).map(|t| a[t - i] * a[t - j]).sum()
+    };
+
+    let mut is_unknown = vec![false; n];
+    for u in unknown {
+        is_unknown[u.0] = true;
+    }
+    // Banded Cholesky: only unknowns within `P` samples of each other interact.
+    let mut rows: Vec<(usize, Vec<f64>)> = Vec::with_capacity(m);
+    let mut z = vec![0.0f64; m];
+    let mut first = 0usize;
+    for i in 0..m {
+        let at = unknown[i].0;
+        while at - unknown[first].0 > P {
+            first += 1;
+        }
+        let mut row = vec![0.0f64; i - first + 1];
+        for j in first..=i {
+            let mut v = weight(at, unknown[j].0);
+            if i == j {
+                v += 1e-9 * inner[0];
+            }
+            for k in first.max(if j < i { rows[j].0 } else { first })..j {
+                let other = if j < i { rows[j].1[k - rows[j].0] } else { row[k - first] };
+                v -= row[k - first] * other;
+            }
+            row[j - first] = if i == j {
+                if !(v > 0.0) {
+                    return None;
+                }
+                v.sqrt()
+            } else {
+                v / rows[j].1[j - rows[j].0]
+            };
+        }
+        let known: f64 = (at.saturating_sub(P)..=(at + P).min(n - 1))
+            .filter(|&t| !is_unknown[t])
+            .map(|t| weight(at, t) * x[t])
+            .sum();
+        let mut v = -known;
+        for k in first..i {
+            v -= row[k - first] * z[k];
+        }
+        z[i] = v / row[i - first];
+        rows.push((first, row));
+    }
+    for i in (0..m).rev() {
+        let (start, row) = &rows[i];
+        z[i] /= row[i - start];
+        let zi = z[i];
+        for k in *start..i {
+            z[k] -= row[k - start] * zi;
+        }
+    }
+    z.iter().all(|v| v.is_finite()).then_some(z)
 }
 
 /// Apply per-channel polarity inversion, attenuation-only stereo balance (`-6..+6 dB`),
 /// and sub-millisecond fractional-sample time alignment (`0..20 ms` per channel) via a
-/// 31-tap Kaiser-windowed sinc fractional delay filter.
+/// 255-tap Kaiser-windowed sinc fractional delay filter.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_time_alignment_stereo(
     left: &mut [f64],
@@ -180,68 +308,46 @@ fn apply_fractional_delay_channel(ch: &mut [f64], fs: f64, delay_ms: f64) {
         return;
     }
 
-    const HALF: isize = 15;
-    const TAPS: usize = 31;
-    const BETA: f64 = 7.5;
+    const HALF: usize = 127;
+    const TAPS: usize = 2 * HALF + 1;
+    const BETA: f64 = 9.0;
     let i0_beta = bessel_i0(BETA);
+    // Reversed, so that it lines up with the input in ascending order.
     let mut h = [0.0f64; TAPS];
-    let mut sum = 0.0f64;
-    for (idx, j) in (-HALF..=HALF).enumerate() {
-        let x = (j as f64) - frac;
-        let sinc = if x.abs() < 1e-12 {
-            1.0
-        } else {
-            let arg = PI * x;
-            arg.sin() / arg
-        };
+    for (idx, c) in h.iter_mut().enumerate() {
+        let x = (HALF as f64 - idx as f64) - frac;
+        let arg = PI * x;
         let u = x / ((HALF + 1) as f64);
-        let w = if u.abs() >= 1.0 {
-            0.0
-        } else {
-            bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
-        };
-        let c = sinc * w;
-        h[idx] = c;
-        sum += c;
+        *c = arg.sin() / arg * bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
     }
-    if sum.abs() > 1e-12 {
-        let inv = 1.0 / sum;
-        for c in &mut h {
-            *c *= inv;
-        }
-    }
+    let inv = 1.0 / h.iter().sum::<f64>();
+    h.iter_mut().for_each(|c| *c *= inv);
 
-    // In-place O(int_delay + HALF) ring buffer instead of cloning the full channel buffer (~460 MB at 192 kHz)
-    let hist_len = int_delay + (HALF as usize) + 1;
-    let mut hist = vec![0.0f64; hist_len];
-    for i in 0..n {
-        let orig_i = ch[i];
-        hist[i % hist_len] = orig_i;
-
-        let center = i as isize - int_delay as isize;
-        if center < -HALF {
-            ch[i] = 0.0;
-            continue;
+    // In place from the end, because every output needs earlier input. `ahead` keeps the original
+    // samples that the previous (later) block has already overwritten.
+    const BLOCK: usize = 8192;
+    let reach = int_delay + HALF;
+    let mut src = vec![0.0f64; reach + BLOCK + HALF];
+    let mut ahead = [0.0f64; HALF];
+    let mut end = n;
+    while end > 0 {
+        let start = end.saturating_sub(BLOCK);
+        let len = end - start;
+        let lead = reach.saturating_sub(start);
+        src[..lead].fill(0.0);
+        src[lead..reach + len].copy_from_slice(&ch[start + lead - reach..end]);
+        src[reach + len..reach + len + HALF].copy_from_slice(&ahead);
+        ahead.copy_from_slice(&src[reach..reach + HALF]);
+        for i in 0..len {
+            ch[start + i] = polyphase_dot_product(&src[i..i + TAPS], &h);
         }
-        let mut acc = 0.0f64;
-        for (idx, j) in (-HALF..=HALF).enumerate() {
-            let s_idx = center - j;
-            if s_idx >= 0 && (s_idx as usize) < n {
-                let su = s_idx as usize;
-                let sample = if su <= i {
-                    hist[su % hist_len]
-                } else {
-                    ch[su]
-                };
-                acc += sample * h[idx];
-            }
-        }
-        ch[i] = acc;
+        end = start;
     }
 }
 
-/// Apply ISO 226 equal-loudness perceptual compensation for low-volume listening.
-/// `attenuation_db` is expected in `-40.0..=0.0` (no-op when `>= -0.5 dB`).
+/// Compensate for the ear's lower sensitivity to bass and treble at low listening levels, following
+/// the ISO 226 equal-loudness contours. `attenuation_db` is how far the listening level is below
+/// 80 phon, in `-40.0..=0.0` (no-op when `>= -0.5 dB`).
 pub fn apply_iso226_loudness_stereo(
     left: &mut [f64],
     right: &mut [f64],
@@ -255,33 +361,41 @@ pub fn apply_iso226_loudness_stereo(
     if atten >= -0.5 {
         return;
     }
-
-    let t = ((-atten) / 30.0).clamp(0.0, 1.0);
-    let bass_db = 8.0 * t;
-    let treble_db = 3.0 * t;
-    let pre_gain_db = -bass_db;
-
-    let bands = [
-        PeqBand {
-            filter_type: BiquadType::Lowshelf,
-            f0: 70.0,
-            gain_db: bass_db,
-            q: 0.65,
-        },
-        PeqBand {
-            filter_type: BiquadType::Highshelf,
-            f0: 10_500.0f64.min(0.45 * fs),
-            gain_db: treble_db,
-            q: 0.70,
-        },
-    ];
-    let chain = PeqChain::new(fs, pre_gain_db, &bands);
-    chain.apply_in_place(left, right);
+    loudness_chain(fs, -atten).apply_in_place(left, right);
 }
 
-/// Apply 64-bit floating-point stereo headphone crossfeed (`chumoy`, `bauer`, or `meier`)
-/// using bilinear-matched head-shadow filtering and a 1st-order Thiran All-Pass fractional ITD
-/// delay (exact 0.00 dB flat magnitude across all frequencies).
+fn loudness_chain(fs: f64, drop_db: f64) -> PeqChain {
+    /// Band gains for a level drop of 0, 10, 20, 30 and 40 dB: a least-squares fit to the difference
+    /// between the contours, relative to 1 kHz, from 20 Hz to 12.5 kHz (within 0.5 dB).
+    const GAINS: [[f64; 4]; 5] = [
+        [0.0, 0.0, 0.0, 0.0],
+        [6.19, 0.45, -0.64, 3.30],
+        [12.34, 0.84, -1.50, 6.86],
+        [18.42, 1.13, -2.84, 11.07],
+        [24.40, 1.31, -4.75, 15.96],
+    ];
+    const SHAPES: [(BiquadType, f64, f64); 4] = [
+        (BiquadType::Lowshelf, 111.0, 0.37),
+        (BiquadType::Peaking, 328.0, 0.30),
+        (BiquadType::Peaking, 11_800.0, 0.60),
+        (BiquadType::Peaking, 15_700.0, 0.98),
+    ];
+    let pos = (drop_db / 10.0).clamp(0.0, 4.0);
+    let row = (pos as usize).min(3);
+    let t = pos - row as f64;
+    let mut bands = Vec::with_capacity(4);
+    for (k, (filter_type, f0, q)) in SHAPES.into_iter().enumerate() {
+        let gain_db = GAINS[row][k] + t * (GAINS[row + 1][k] - GAINS[row][k]);
+        bands.push(PeqBand { filter_type, f0, gain_db, q });
+    }
+    // Room for the boost at 40 Hz; little music is louder below that.
+    let pre_gain_db = -0.72 * bands[0].gain_db;
+    PeqChain::new(fs, pre_gain_db, &bands)
+}
+
+/// Headphone crossfeed after Bauer's stereophonic-to-binaural method (bs2b): the opposite channel
+/// arrives low-passed, whose phase also gives the interaural delay, while the direct channel gets a
+/// matching treble lift, so that centred sound keeps an even tone.
 pub fn apply_crossfeed_stereo(
     left: &mut [f64],
     right: &mut [f64],
@@ -289,77 +403,43 @@ pub fn apply_crossfeed_stereo(
     preset: &str,
     level: f64,
 ) {
-    let n = left.len().min(right.len());
-    if n == 0 || fs <= 0.0 {
+    if fs <= 0.0 {
         return;
     }
-
     let lvl = if level.is_finite() { level.clamp(1.0, 10.0) } else { 5.0 };
-    let norm = (lvl - 1.0) / 9.0;
-
-    let (fc, itd_us, cross_gain): (f64, f64, f64) = match preset.trim().to_ascii_lowercase().as_str() {
-        "bauer" => (700.0, 280.0, 0.14 + 0.24 * norm),
-        "meier" => (650.0, 260.0, 0.10 + 0.20 * norm),
-        _ => (720.0, 290.0, 0.16 + 0.26 * norm), // chumoy default
+    // Cut frequency and low-frequency separation between the channels at the middle level (5)
+    let (fc, separation_db): (f64, f64) = match preset.trim().to_ascii_lowercase().as_str() {
+        "bauer" => (700.0, 4.5),
+        "meier" => (650.0, 9.5),
+        _ => (700.0, 6.0), // chumoy default
     };
+    let separation_db = (separation_db - 0.7 * (lvl - 5.0)).max(1.0);
 
-    // Bilinear-matched 1st-order low-pass head-shadow filter
-    let k = (PI * fc.min(0.45 * fs) / fs).tan();
-    let b0 = k / (1.0 + k);
-    let b1 = b0;
-    let a1 = (k - 1.0) / (1.0 + k);
+    let low_db = -5.0 / 6.0 * separation_db - 3.0;
+    let high_db = separation_db / 6.0 - 3.0;
+    let g_low = 10.0f64.powf(low_db / 20.0);
+    let g_high = 1.0 - 10.0f64.powf(high_db / 20.0);
+    let fc_high = fc * 2.0f64.powf((low_db - 20.0 * g_high.log10()) / 12.0);
+    let norm = 1.0 / (1.0 - g_high + g_low);
 
-    // 1st-order Thiran All-Pass fractional delay: d_frac in [0.5, 1.5) -> |eta| <= 1/3
-    let delay_samples = (itd_us * 1e-6 * fs).max(0.5);
-    let d_int = (delay_samples - 0.5).floor().max(0.0) as usize;
-    let d_frac = (delay_samples - d_int as f64).clamp(0.5, 1.5);
-    let eta = (1.0 - d_frac) / (1.0 + d_frac);
+    let p_low = (-2.0 * PI * fc / fs).exp();
+    let p_high = (-2.0 * PI * fc_high / fs).exp();
+    let cross = norm * g_low * (1.0 - p_low);
+    let direct = norm * (1.0 - g_high * (1.0 - p_high));
+    let direct_prev = -norm * p_high;
 
-    let ring_len = (d_int + 4).next_power_of_two();
-    let ring_mask = ring_len - 1;
-
-    let mut ring_l = vec![0.0f64; ring_len];
-    let mut ring_r = vec![0.0f64; ring_len];
-    let mut x_prev_l = 0.0f64;
-    let mut x_prev_r = 0.0f64;
-    let mut lp_l = 0.0f64;
-    let mut lp_r = 0.0f64;
-    let mut ap_x_prev_l = 0.0f64;
-    let mut ap_x_prev_r = 0.0f64;
-    let mut ap_y_prev_l = 0.0f64;
-    let mut ap_y_prev_r = 0.0f64;
-    let mut w_pos = 0usize;
-
-    let direct_gain = 1.0 / (1.0 + cross_gain);
-    let x_gain = cross_gain * direct_gain;
-
-    for i in 0..n {
-        let xl = left[i];
-        let xr = right[i];
-
-        lp_l = b0 * xl + b1 * x_prev_l - a1 * lp_l;
-        lp_r = b0 * xr + b1 * x_prev_r - a1 * lp_r;
-        x_prev_l = xl;
-        x_prev_r = xr;
-
-        ring_l[w_pos] = lp_l;
-        ring_r[w_pos] = lp_r;
-
-        let idx = (w_pos + ring_len - d_int) & ring_mask;
-        let dl_in = ring_l[idx];
-        let dr_in = ring_r[idx];
-
-        let del_l = eta * (dl_in - ap_y_prev_l) + ap_x_prev_l;
-        let del_r = eta * (dr_in - ap_y_prev_r) + ap_x_prev_r;
-        ap_x_prev_l = dl_in;
-        ap_x_prev_r = dr_in;
-        ap_y_prev_l = del_l;
-        ap_y_prev_r = del_r;
-
-        left[i] = direct_gain * xl + x_gain * del_r;
-        right[i] = direct_gain * xr + x_gain * del_l;
-
-        w_pos = (w_pos + 1) & ring_mask;
+    let (mut low_l, mut low_r, mut high_l, mut high_r) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut prev_l, mut prev_r) = (0.0f64, 0.0f64);
+    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+        let (xl, xr) = (*l, *r);
+        low_l = cross * xl + p_low * low_l;
+        low_r = cross * xr + p_low * low_r;
+        high_l = direct * xl + direct_prev * prev_l + p_high * high_l;
+        high_r = direct * xr + direct_prev * prev_r + p_high * high_r;
+        prev_l = xl;
+        prev_r = xr;
+        *l = high_l + low_r;
+        *r = high_r + low_l;
     }
 }
 
@@ -425,5 +505,96 @@ mod tests {
         // Steady-state right output should be non-zero from L->R crossfeed, and L+R sum approaches 0.5
         assert!(r[1000] > 0.05 && r[1000] < 0.25, "Expected steady L->R crossfeed, got {}", r[1000]);
         assert!((l[1000] + r[1000] - 0.5).abs() < 1e-4);
+    }
+
+    fn response_db(imp: &[f64], f: f64, fs: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in imp.iter().enumerate() {
+            let w = 2.0 * PI * f * i as f64 / fs;
+            re += v * w.cos();
+            im -= v * w.sin();
+        }
+        10.0 * (re * re + im * im).log10()
+    }
+
+    #[test]
+    fn test_declipper_finds_clipping_at_any_level_and_spares_clean_audio() {
+        let fs = 44_100.0;
+        let tone = |i: usize| {
+            let t = 2.0 * PI * i as f64 / fs;
+            0.7 * (t * 440.0).sin() + 0.4 * (t * 1130.0 + 0.4).sin()
+        };
+        // Clipped at 1.0, then turned down and stored as 16 bits
+        let quantize = |v: f64| (v * 32767.0).round() / 32767.0;
+        let clean: Vec<f64> = (0..8192).map(|i| tone(i) * 0.7).collect();
+        let mut l: Vec<f64> = (0..8192).map(|i| quantize(tone(i).clamp(-1.0, 1.0) * 0.7)).collect();
+        let cut = |i: usize| tone(i).abs() > 1.0;
+        let error = |x: &[f64]| (0..8192).filter(|&i| cut(i)).map(|i| (x[i] - clean[i]).powi(2)).sum::<f64>();
+        let before = l.clone();
+        let mut r = l.clone();
+        apply_declipper_stereo(&mut l, &mut r);
+        assert!(error(&l) < 0.05 * error(&before), "{} vs {}", error(&l), error(&before));
+        for i in 0..8192 {
+            assert!(cut(i) || (l[i] - before[i]).abs() < 1e-3, "clean sample {i} changed");
+        }
+
+        // Peaks near full scale, slow peaks with many equal samples, and square waves are not clipping.
+        let clean_cases: [Box<dyn Fn(usize) -> f64>; 3] = [
+            Box::new(|i| 0.999 * (2.0 * PI * 997.0 * i as f64 / fs).sin()),
+            Box::new(|i| 0.5 * (2.0 * PI * 30.0 * i as f64 / fs).sin()),
+            Box::new(|i| if i / 25 % 2 == 0 { 0.6 } else { -0.6 }),
+        ];
+        for case in &clean_cases {
+            let mut l: Vec<f64> = (0..20_000).map(|i| quantize(case(i))).collect();
+            let (before, mut r) = (l.clone(), l.clone());
+            apply_declipper_stereo(&mut l, &mut r);
+            assert_eq!(l, before);
+        }
+    }
+
+    #[test]
+    fn test_fractional_delay_is_flat_and_exact_across_blocks() {
+        let fs = 44_100.0;
+        let n = 20_000;
+        for (ms, f) in [(0.01, 1000.0), (0.5, 20_000.0), (7.77, 15_000.0)] {
+            let mut l: Vec<f64> = (0..n).map(|i| (2.0 * PI * f * i as f64 / fs).sin()).collect();
+            let mut r = l.clone();
+            apply_time_alignment_stereo(&mut l, &mut r, fs, ms, 0.0, 0.0, false, false);
+            for i in 1000..n - 200 {
+                let want = (2.0 * PI * f * (i as f64 - ms * fs / 1000.0) / fs).sin();
+                assert!((l[i] - want).abs() < 2e-3, "{ms} ms, {f} Hz, sample {i}: {} vs {want}", l[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn test_loudness_follows_iso226_contours() {
+        // Contour level at 80 phon minus the one at 60 phon, relative to 1 kHz (ISO 226:2003)
+        let fs = 48_000.0;
+        for (f, want) in [(40.0, 8.8), (63.0, 7.6), (100.0, 6.2), (200.0, 3.9), (1000.0, 0.0), (12_500.0, 3.2)] {
+            let mut l = vec![0.0; 1 << 15];
+            l[0] = 1.0;
+            let mut r = l.clone();
+            apply_iso226_loudness_stereo(&mut l, &mut r, fs, -20.0);
+            let got = response_db(&l, f, fs) - response_db(&l, 1000.0, fs);
+            assert!((got - want).abs() < 0.7, "{f} Hz: {got:.2} dB, contour {want}");
+        }
+    }
+
+    #[test]
+    fn test_crossfeed_keeps_centre_tone_even() {
+        let fs = 44_100.0;
+        for preset in ["chumoy", "bauer", "meier"] {
+            for level in [1.0, 5.0, 10.0] {
+                let mut l = vec![0.0; 1 << 14];
+                l[0] = 1.0;
+                let mut r = l.clone();
+                apply_crossfeed_stereo(&mut l, &mut r, fs, preset, level);
+                for f in [30.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 15_000.0] {
+                    let db = response_db(&l, f, fs);
+                    assert!((-2.7..0.1).contains(&db), "{preset} {level} at {f} Hz: {db:.2} dB");
+                }
+            }
+        }
     }
 }

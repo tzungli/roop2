@@ -495,21 +495,9 @@ pub fn apply_ultrasonic_fir_zero_phase(
 
 pub const EC_BEAM_WIDTH: usize = 4;
 pub const EC_TRACEBACK: u32 = 32;
-pub const EC_UL_BEAM_WIDTH: usize = 2;
-pub const EC_UL_TRACEBACK: u32 = 16;
 pub const TRELLIS7_M8_BEAM_WIDTH: usize = 8;
 pub const TRELLIS7_M8_TRACEBACK: u32 = 64;
 const TRELLIS7_M8_ISI_PENALTY: f64 = 0.0;
-
-/// Ultra-Light 7th-order EC CIFF-7 NTF coefficients tuned for `ASDM7EC-ul`
-/// (order = 78, M = 2, L = 16 ultra-light Trellis beam search for minimal CPU load and rock-solid DSD512/1024 stability).
-pub fn get_asdm7ec_ul_params_for_osr(ratio: f64) -> Ciff7Coeffs {
-    let mut p = get_asdm7ec_params_for_osr(ratio);
-    for v in &mut p.a {
-        *v *= 0.96;
-    }
-    p
-}
 
 #[derive(Clone, Copy)]
 struct TrellisPath5 {
@@ -560,7 +548,7 @@ impl TrellisPath7 {
 }
 
 pub struct DsdModulator {
-    pub order: u8, // 5, 7, 50 (ASDM5EC), 55, 70 (ASDM7EC), 75, 78 (ASDM7EC-ul), 79 (Trellis7-M8)
+    pub order: u8, // 5, 7, 50 (ASDM5EC), 55, 70 (ASDM7EC), 75, 79 (Trellis7-M8)
     pub dither_type: DitherType,
     pub dsd_ditherer: DsdDitherer,
     pub gf: Option<FirFilter>,
@@ -584,8 +572,6 @@ pub struct DsdModulator {
     beam5_r: [TrellisPath5; EC_BEAM_WIDTH],
     beam7_l: [TrellisPath7; EC_BEAM_WIDTH],
     beam7_r: [TrellisPath7; EC_BEAM_WIDTH],
-    beam7_ul_l: [TrellisPath7; EC_UL_BEAM_WIDTH],
-    beam7_ul_r: [TrellisPath7; EC_UL_BEAM_WIDTH],
     beam7_m8_l: [TrellisPath7; TRELLIS7_M8_BEAM_WIDTH],
     beam7_m8_r: [TrellisPath7; TRELLIS7_M8_BEAM_WIDTH],
 
@@ -1411,7 +1397,7 @@ impl DsdModulator {
                 55 => 55, // ASDM5EC-super 512+fs (5th-order dual-band asymmetric 14.5k/36kHz M=4/L=32 Trellis)
                 70 => 70, // ASDM7EC (7th-order H_inf=1.78 M=4/L=32 Trellis Enhanced Correction)
                 75 => 75, // ASDM7EC-super 512+fs (7th-order dual-band asymmetric 9.5k/18.5k/38kHz M=4/L=32 Trellis)
-                78 => 78, // ASDM7EC-ul (7th-order Ultra-Light M=2/L=16 Trellis)
+                78 => 70, // Retired ASDM7EC-ul: two paths could not keep this noise shaping stable
                 79 => 79, // Trellis7-M8 (7th-order high-H_inf dual-band asymmetric M=8/L=64 wide-beam Trellis)
                 _ => 5,
             },
@@ -1429,8 +1415,6 @@ impl DsdModulator {
             beam5_r: TrellisPath5::init_beam(),
             beam7_l: TrellisPath7::init_beam(),
             beam7_r: TrellisPath7::init_beam(),
-            beam7_ul_l: TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>(),
-            beam7_ul_r: TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>(),
             beam7_m8_l: TrellisPath7::init_beam_m8(),
             beam7_m8_r: TrellisPath7::init_beam_m8(),
             scratch_left_out: Vec::new(),
@@ -1455,8 +1439,6 @@ impl DsdModulator {
         self.beam5_r = TrellisPath5::init_beam();
         self.beam7_l = TrellisPath7::init_beam();
         self.beam7_r = TrellisPath7::init_beam();
-        self.beam7_ul_l = TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>();
-        self.beam7_ul_r = TrellisPath7::init_beam_n::<EC_UL_BEAM_WIDTH>();
         self.beam7_m8_l = TrellisPath7::init_beam_m8();
         self.beam7_m8_r = TrellisPath7::init_beam_m8();
     }
@@ -1480,7 +1462,6 @@ impl DsdModulator {
             7 => self.run_blocks7(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             50 | 55 => self.run_blocks5_ec(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             70 | 75 => self.run_blocks7_ec(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
-            78 => self.run_blocks7_ec_ul(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             79 => self.run_blocks7_trellis_m8(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             _ => self.run_blocks5(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
         }
@@ -1827,87 +1808,6 @@ impl DsdModulator {
         self.s5_r = beam_r[0].s5; self.s6_r = beam_r[0].s6; self.s7_r = beam_r[0].s7; self.y_r = beam_r[0].y;
     }
 
-    fn run_blocks7_ec_ul(
-        &mut self,
-        left: &[f64],
-        right: &[f64],
-        in_len: usize,
-        start_bit: usize,
-        num_blocks: usize,
-        inv_ratio: f64,
-        out: &mut [u8],
-    ) {
-        let osr = self.dsd_rate.map(|r| r as f64 / 44100.0).unwrap_or_else(|| 1.0 / inv_ratio);
-        let p = get_asdm7ec_ul_params_for_osr(osr);
-        let ratio = 1.0 / inv_ratio;
-        let is_exact_frac = (ratio - ratio.round()).abs() < 1e-9;
-        let w_period = if is_exact_frac && ratio >= 1.0 && ratio <= 1024.0 { ratio.round() as usize } else { 0 };
-
-        let mut beam_l = self.beam7_ul_l;
-        let mut beam_r = self.beam7_ul_r;
-        let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
-        self.scratch_left_out.resize(ch_bytes, 0);
-        self.scratch_right_out.resize(ch_bytes, 0);
-        if num_blocks >= 2 && self.worker.is_none() {
-            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
-        }
-
-        let dither_type = self.dither_type;
-        let gf = self.gf.as_ref();
-        let poly_phases = self.poly_phases.as_ref();
-        let phase_name = self.phase_name.as_str();
-        let dither_l = &mut self.dsd_ditherer.left;
-        let dither_r = &mut self.dsd_ditherer.right;
-        let left_out = &mut self.scratch_left_out[..ch_bytes];
-        let right_out = &mut self.scratch_right_out[..ch_bytes];
-
-        if num_blocks >= 2 {
-            if let Some(ref worker) = self.worker {
-                worker.join(
-                    || {
-                        modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
-                            left, in_len, start_bit, num_blocks, inv_ratio, p,
-                            dither_type, dither_l, gf, poly_phases, phase_name,
-                            w_period, &mut beam_l, left_out,
-                        );
-                    },
-                    || {
-                        modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
-                            right, in_len, start_bit, num_blocks, inv_ratio, p,
-                            dither_type, dither_r, gf, poly_phases, phase_name,
-                            w_period, &mut beam_r, right_out,
-                        );
-                    },
-                );
-            }
-        } else {
-            modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
-                left, in_len, start_bit, num_blocks, inv_ratio, p,
-                dither_type, dither_l, gf, poly_phases, phase_name,
-                w_period, &mut beam_l, left_out,
-            );
-            modulate_channel7_ec_gen::<EC_UL_BEAM_WIDTH, EC_UL_TRACEBACK>(
-                right, in_len, start_bit, num_blocks, inv_ratio, p,
-                dither_type, dither_r, gf, poly_phases, phase_name,
-                w_period, &mut beam_r, right_out,
-            );
-        }
-
-        for b in 0..num_blocks {
-            let src_off = b * DSD_BLOCK_SIZE;
-            let dst_off = b * 2 * DSD_BLOCK_SIZE;
-            out[dst_off..dst_off + DSD_BLOCK_SIZE].copy_from_slice(&left_out[src_off..src_off + DSD_BLOCK_SIZE]);
-            out[dst_off + DSD_BLOCK_SIZE..dst_off + 2 * DSD_BLOCK_SIZE].copy_from_slice(&right_out[src_off..src_off + DSD_BLOCK_SIZE]);
-        }
-
-        self.beam7_ul_l = beam_l;
-        self.beam7_ul_r = beam_r;
-        self.s1_l = beam_l[0].s1; self.s2_l = beam_l[0].s2; self.s3_l = beam_l[0].s3; self.s4_l = beam_l[0].s4;
-        self.s5_l = beam_l[0].s5; self.s6_l = beam_l[0].s6; self.s7_l = beam_l[0].s7; self.y_l = beam_l[0].y;
-        self.s1_r = beam_r[0].s1; self.s2_r = beam_r[0].s2; self.s3_r = beam_r[0].s3; self.s4_r = beam_r[0].s4;
-        self.s5_r = beam_r[0].s5; self.s6_r = beam_r[0].s6; self.s7_r = beam_r[0].s7; self.y_r = beam_r[0].y;
-    }
-
     fn run_blocks7_trellis_m8(
         &mut self,
         left: &[f64],
@@ -2060,8 +1960,7 @@ fn trellis_step5(beam: &mut [TrellisPath5; EC_BEAM_WIDTH], u: f64, dither: f64, 
     out_bit
 }
 
-/// Stateful M-Algorithm (Beam-Search) Trellis step for ASDM7EC (`M = 4, L = 32`)
-/// and ASDM7EC-ul (`M = 2, L = 16`).
+/// Stateful M-Algorithm (Beam-Search) Trellis step for ASDM7EC (`M = 4, L = 32`).
 #[inline(always)]
 fn trellis_step7_gen<const M: usize, const L: u32>(
     beam: &mut [TrellisPath7; M],
@@ -3792,34 +3691,16 @@ mod tests {
     }
 
     #[test]
-    fn test_asdm7ec_ul_stability_and_modulation() {
-        for &(dsd_rate, inv_ratio, amp) in &[
-            (11_289_600u32, 1.0 / 32.0, 0.707f64), // DSD256
-            (22_579_200u32, 1.0 / 64.0, 0.900f64), // DSD512 high-level
-        ] {
-            let mut m = DsdModulator::new(78, "precise-linear", DitherType::Gauss, None);
-            m.set_dsd_rate(dsd_rate);
-            let fs_in = 352_800.0;
-            let in_len = 8192usize;
-            let in_l: Vec<f64> = (0..in_len)
-                .map(|i| amp * (2.0 * PI * 1000.0 * i as f64 / fs_in).sin())
-                .collect();
-            let in_r: Vec<f64> = (0..in_len)
-                .map(|i| amp * (2.0 * PI * 1000.0 * i as f64 / fs_in).cos())
-                .collect();
-            let blocks = if dsd_rate == 22_579_200 { 8 } else { 4 };
-            let mut out = vec![0u8; blocks * 2 * DSD_BLOCK_SIZE];
-            m.run_blocks(&in_l, &in_r, in_len, 0, blocks, inv_ratio, &mut out);
-            assert!(m.beam7_ul_l[0].s1.is_finite() && m.beam7_ul_l[0].s7.is_finite());
-            assert!(m.beam7_ul_r[0].s1.is_finite() && m.beam7_ul_r[0].s7.is_finite());
-            assert!(m.beam7_ul_l[0].s7.abs() <= CIFFR_7_CLAMP);
-            assert!(m.beam7_ul_r[0].s7.abs() <= CIFFR_7_CLAMP);
-            // Verify active modulation (not stuck at 0x00 or 0xFF)
-            let ones: u32 = out.iter().map(|b| b.count_ones()).sum();
-            let total_bits = (out.len() * 8) as f64;
-            let duty = ones as f64 / total_bits;
-            assert!((duty - 0.5).abs() < 0.05, "Expected balanced ~50% DSD duty cycle @ {} Hz, got {:.4}", dsd_rate, duty);
-        }
+    fn test_retired_order_78_runs_as_order_70() {
+        let x: Vec<f64> = (0..8192).map(|i| 0.5 * (2.0 * PI * 1000.0 * i as f64 / 352_800.0).sin()).collect();
+        let render = |order: u8| {
+            let mut m = DsdModulator::new(order, "precise-linear", DitherType::Tpdf, None);
+            m.set_dsd_rate(2_822_400);
+            let mut out = vec![0u8; 2 * DSD_BLOCK_SIZE];
+            m.run_blocks(&x, &x, x.len(), 0, 1, 1.0 / 8.0, &mut out);
+            out
+        };
+        assert!(render(78) == render(70));
     }
 
     fn eval_dsd_20khz_snr_and_isi(order: u8, dsd_rate: u32, num_blocks: usize, amp: f64) -> (f64, f64, f64, f64, f64) {

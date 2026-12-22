@@ -783,11 +783,11 @@ impl RealtimeDspPipeline {
                 base_in as f64,
                 crate::radio_enhancer::RadioEnhancerMode::from_str_lossy(&cfg.radio_enhance),
             ),
-            analog_character: crate::analog_character::AnalogCharacter::new(
+            analog_character: crate::analog_character::AnalogCharacter::with_tuning(
                 base_in as f64,
                 crate::analog_character::AnalogMode::from_str_lossy(&cfg.analog_mode),
                 cfg.analog_amount,
-                cfg.analog_texture,
+                cfg.analog_tuning(),
             ),
             dsp_enabled: cfg.enabled,
         }
@@ -1022,13 +1022,18 @@ impl RealtimeDspPipeline {
         out
     }
 
-    fn apply_true_peak_guard_s1(&mut self) {
+    /// Bit-exact output passes with the same delay, so that switching modes leaves no gap.
+    fn apply_true_peak_guard_s1(&mut self, bit_perfect: bool) {
         let out_n = self.scratch_s1_l.len().min(self.scratch_s1_r.len());
         if out_n == 0 {
             return;
         }
-        self.tp_limiter
-            .process_block(&mut self.scratch_s1_l[..out_n], &mut self.scratch_s1_r[..out_n]);
+        let (l, r) = (&mut self.scratch_s1_l[..out_n], &mut self.scratch_s1_r[..out_n]);
+        if bit_perfect {
+            self.tp_limiter.pass_block(l, r);
+        } else {
+            self.tp_limiter.process_block(l, r);
+        }
     }
 
     /// Upsample stereo `f64` input frames and pack into `out_bytes` (`out_bytes` is cleared first).
@@ -1049,9 +1054,7 @@ impl RealtimeDspPipeline {
             && self.pre_resampler.is_none()
             && self.drift_resampler.is_none()
             && (total_gain - 1.0).abs() < 1e-9;
-        if !bit_perfect {
-            self.apply_true_peak_guard_s1();
-        }
+        self.apply_true_peak_guard_s1(bit_perfect);
 
         self.pcm_dither.quantize_24bit_to_le_bytes(
             &self.scratch_s1_l,
@@ -1087,9 +1090,7 @@ impl RealtimeDspPipeline {
             && self.pre_resampler.is_none()
             && self.drift_resampler.is_none()
             && (total_gain - 1.0).abs() < 1e-9;
-        if !bit_perfect {
-            self.apply_true_peak_guard_s1();
-        }
+        self.apply_true_peak_guard_s1(bit_perfect);
 
         self.pcm_dither.quantize_32bit_to_le_bytes(
             &self.scratch_s1_l,

@@ -562,13 +562,19 @@ function isValidFilterPhaseId(id) {
   return filterPluginList().some(p => p.id === id);
 }
 
+// 「7 階輕量補償」(78) 因不穩定已移除，舊設定改用 7 階延伸補償
+function normalizeDsdOrder(order) {
+  const n = parseInt(order, 10);
+  if (n === 78) return 70;
+  return [5, 7, 50, 55, 70, 75, 79].includes(n) ? n : 5;
+}
+
 function dsdOrderLabel(order) {
   const n = parseInt(order, 10);
   const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
   if (n === 50) return isEn ? 'EC-5' : '5 階延伸補償';
   if (n === 70) return isEn ? 'EC-7' : '7 階延伸補償';
   if (n === 75) return isEn ? 'EC-7 Ultra' : '7 階超淨補償';
-  if (n === 78) return isEn ? 'EC-7 Lite' : '7 階輕量補償';
   if (n === 79) return isEn ? 'Trellis-7 M8' : '7 階網格前瞻';
   if (n === 55) return isEn ? 'EC-5 Ultra' : '5 階超淨補償';
   if (n === 7) return isEn ? 'SDM-7' : '7 階標準';
@@ -638,7 +644,7 @@ function buildDspOptions(track, dspOverride = null) {
     enabled: engineOn,
     sampleRate: engineOn ? calculateTargetSampleRate(srcRate, dspCfg.rateMode) : srcRate,
     dsdMode: engineOn && isDsdRateMode(dspCfg.rateMode) ? dspCfg.rateMode : '',
-    dsdOrder: dspCfg.dsdOrder || 5,
+    dsdOrder: normalizeDsdOrder(dspCfg.dsdOrder),
     dop: dopMode,
     dsd48k: !!(dspCfg.dsd48k && !dopMode),
     filterPhase: dspCfg.filterPhase || 'precise-linear',
@@ -701,7 +707,7 @@ const state = {
   dsp: (() => {
     try {
       const saved = JSON.parse(localStorage.getItem('rooplayer_dsp_settings') || '{}');
-      const parsedDsdOrder = [5, 7, 50, 55, 70, 75, 78, 79].includes(parseInt(saved.dsdOrder, 10)) ? parseInt(saved.dsdOrder, 10) : 5;
+      const parsedDsdOrder = normalizeDsdOrder(saved.dsdOrder);
       const rawRateMode = saved.rateMode || '4x';
       const sanitizedRateMode = (parsedDsdOrder === 79 && String(rawRateMode).toLowerCase() === 'dsd512') ? 'dsd256' : rawRateMode;
       const loadedAnalogOn = saved.analogProcessingEnabled !== undefined
@@ -20025,7 +20031,7 @@ function updateSignalPathUI(track = null) {
 
 // ========================================================
 // PEQ editor UI (DSP settings modal): band editor, presets, response curve.
-// The preview curve mirrors dsp-kernel.js biquad math for display only;
+// The preview curve is for display only;
 // the audible signal is always processed by the engine itself.
 // ========================================================
 let peqReapplyTimer = null;
@@ -20102,54 +20108,29 @@ function peqScheduleReapply() {
   }, 220);
 }
 
-// Preview biquad coefficients - identical formulas to dsp-kernel.js biquadCoeffs
-function peqUiBiquad(type, fs, f0, gainDb, Q) {
-  const w0 = 2 * Math.PI * f0 / fs;
-  const c = Math.cos(w0), s = Math.sin(w0);
-  if (!(s > 0)) return null;
-  const alpha = s / (2 * Q);
-  let b0, b1, b2, a0, a1, a2;
-  if (type === 'lowpass') {
-    b0 = (1 - c) / 2; b1 = 1 - c; b2 = (1 - c) / 2; a0 = 1 + alpha; a1 = -2 * c; a2 = 1 - alpha;
-  } else if (type === 'highpass') {
-    b0 = (1 + c) / 2; b1 = -(1 + c); b2 = (1 + c) / 2; a0 = 1 + alpha; a1 = -2 * c; a2 = 1 - alpha;
-  } else if (type === 'notch') {
-    b0 = 1; b1 = -2 * c; b2 = 1; a0 = 1 + alpha; a1 = -2 * c; a2 = 1 - alpha;
-  } else if (type === 'peaking') {
-    const A = Math.pow(10, gainDb / 20);
-    b0 = 1 + alpha * A; b1 = -2 * c; b2 = 1 - alpha * A; a0 = 1 + alpha; a1 = -2 * c; a2 = 1 - alpha;
-  } else if (type === 'lowshelf' || type === 'highshelf') {
-    const G = Math.pow(10, gainDb / 20);
-    const K = 1 / Math.tan(Math.PI * f0 / fs);
-    if (!(K > 0) || !isFinite(K)) return null;
-    const den0 = K * K + K / Q + 1;
-    const sqG = Math.sqrt(G);
-    if (type === 'lowshelf') {
-      b0 = K * K + K * sqG / Q + G; b1 = 2 * (G - K * K); b2 = K * K - K * sqG / Q + G;
-      a0 = den0; a1 = 2 * (1 - K * K); a2 = K * K - K / Q + 1;
-    } else {
-      b0 = G * K * K + K * sqG / Q + 1; b1 = 2 * (1 - G * K * K); b2 = G * K * K - K * sqG / Q + 1;
-      a0 = den0; a1 = 2 * (1 - K * K); a2 = K * K - K / Q + 1;
-    }
-  } else {
-    return null;
-  }
-  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
-}
-
-function peqUiMagDb(bands, f, fs) {
-  const w = 2 * Math.PI * f / fs;
-  const cw = Math.cos(w), sw = Math.sin(w), c2w = Math.cos(2 * w), s2w = Math.sin(2 * w);
-  let reN = 1, imN = 0;
+// Preview response in dB from the analog prototypes, which the engine's filters are matched to
+function peqUiMagDb(bands, f) {
+  let db = 0;
   for (const b of bands) {
-    const rn = b.b0 + b.b1 * cw + b.b2 * c2w, in_ = -(b.b1 * sw + b.b2 * s2w);
-    const rd = 1 + b.a1 * cw + b.a2 * c2w, id = -(b.a1 * sw + b.a2 * s2w);
-    const on = reN * rn - imN * in_, oi = reN * in_ + imN * rn;
-    const od = rd * rd + id * id;
-    reN = (on * rd + oi * id) / od;
-    imN = (oi * rd - on * id) / od;
+    const u = f / b.freq, u2 = u * u;
+    const g = Math.pow(10, b.gain / 20);
+    const A = Math.sqrt(g);
+    let num, den;
+    if (b.type === 'peaking') {
+      num = (1 - u2) ** 2 + (u * A / b.q) ** 2;
+      den = (1 - u2) ** 2 + (u / (A * b.q)) ** 2;
+    } else if (b.type === 'lowshelf' || b.type === 'highshelf') {
+      const damp = A * u2 / (b.q * b.q);
+      const above = (A - u2) ** 2 + damp, below = (1 - A * u2) ** 2 + damp;
+      num = g * (b.type === 'lowshelf' ? above : below);
+      den = b.type === 'lowshelf' ? below : above;
+    } else {
+      num = b.type === 'lowpass' ? 1 : (b.type === 'highpass' ? u2 * u2 : (1 - u2) ** 2);
+      den = (1 - u2) ** 2 + u2 / (b.q * b.q);
+    }
+    db += 10 * Math.log10((num + 1e-15) / den);
   }
-  return 20 * Math.log10(Math.hypot(reN, imN) + 1e-15);
+  return db;
 }
 
 function drawPeqCurve() {
@@ -20163,7 +20144,7 @@ function drawPeqCurve() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
 
-  const fs = 48000, fMin = 20, fMax = 20000, dbMax = 15;
+  const fMin = 20, fMax = 20000, dbMax = 15;
   const xOf = f => Math.log(f / fMin) / Math.log(fMax / fMin) * W;
   const yOf = db => H / 2 - Math.max(-dbMax, Math.min(dbMax, db)) / dbMax * (H / 2 - 8);
 
@@ -20193,13 +20174,12 @@ function drawPeqCurve() {
 
   const peq = state.dsp.peq;
   const activeBands = peq.enabled ? peq.bands.filter(b => b.on) : [];
-  const coeffs = activeBands.map(b => peqUiBiquad(b.type, fs, b.freq, b.gain, b.q)).filter(Boolean);
 
   const N = 512;
   const pts = [];
   for (let i = 0; i <= N; i++) {
     const f = fMin * Math.pow(fMax / fMin, i / N);
-    const db = coeffs.length ? peqUiMagDb(coeffs, f, fs) : 0;
+    const db = peqUiMagDb(activeBands, f);
     pts.push([xOf(f), yOf(db)]);
   }
 
@@ -20311,15 +20291,13 @@ function drawMusePeqCanvas() {
 
   // Compute Frequency Response Curve using Biquad Filters
   const peq = state.dsp && state.dsp.peq;
-  const fs = 48000;
   const activeBands = (peq && peq.enabled) ? peq.bands.filter(b => b.on) : [];
-  const coeffs = activeBands.map(b => peqUiBiquad(b.type, fs, b.freq, b.gain, b.q)).filter(Boolean);
 
   const N = 400;
   const pts = [];
   for (let i = 0; i <= N; i++) {
     const f = fMin * Math.pow(fMax / fMin, i / N);
-    const db = coeffs.length ? peqUiMagDb(coeffs, f, fs) : 0;
+    const db = peqUiMagDb(activeBands, f);
     pts.push([xOf(f), yOf(db)]);
   }
 
@@ -30958,7 +30936,7 @@ function cloneDspConfig(dspObj) {
   return {
     enabled: analogOn ? false : !!src.enabled,
     rateMode: src.rateMode || '2x',
-    dsdOrder: src.dsdOrder || 5,
+    dsdOrder: normalizeDsdOrder(src.dsdOrder),
     dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
     dsd48k: !!src.dsd48k,
     filterPhase: src.filterPhase || 'precise-linear',
@@ -31822,7 +31800,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
   const baseIn = Number(inputRate) || 44100;
   let targetRate = baseIn;
   let dsdMode = '';
-  const dsdOrder = Number(dsp.dsdOrder) || 5;
+  const dsdOrder = normalizeDsdOrder(dsp.dsdOrder);
   if (wantsDsd) {
     dsdMode = String(dsp.rateMode || '').trim().toLowerCase();
     targetRate = 352800;
@@ -33723,7 +33701,7 @@ function buildSubsonicDspProfile() {
     enabled: !!dspCfg.enabled,
     rateMode: String(dspCfg.rateMode || 'native'),
     filterPhase: String(dspCfg.filterPhase || 'precise-linear'),
-    dsdOrder: Number(dspCfg.dsdOrder) || 5,
+    dsdOrder: normalizeDsdOrder(dspCfg.dsdOrder),
     dither: dspCfg.dither || 'tpdf',
     ultrasonicFilter: normalizeUltrasonicFilter(dspCfg.ultrasonicFilter),
     peqJson: peqStr || null,

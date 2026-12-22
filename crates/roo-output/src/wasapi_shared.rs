@@ -517,6 +517,27 @@ where
                 let mut rs_l = Vec::with_capacity(4096);
                 let mut rs_r = Vec::with_capacity(4096);
                 let mut out_bytes = Vec::new();
+                // The limiter delays its output: drop the silence it starts with, flush it at the end.
+                let mut skip = limiter.latency();
+                let mut push = |out_l: &[f64], out_r: &[f64]| {
+                    roo_dsp::vu_meter::feed_stereo(out_l, out_r);
+                    let need_b = out_l.len() * (out_bpf as usize);
+                    if out_bytes.len() < need_b {
+                        out_bytes.resize(need_b, 0);
+                    }
+                    let packed_frames =
+                        pack_f64_stereo_to_f32_bytes(out_l, out_r, mix_channels, &mut out_bytes[..need_b]);
+                    let total_push = packed_frames * (out_bpf as usize);
+                    let mut pushed = 0usize;
+                    while pushed < total_push && !r_stop.load(Ordering::Relaxed) {
+                        let w = reader_ring.push_slice(&out_bytes[pushed..total_push]);
+                        if w == 0 {
+                            thread::sleep(Duration::from_millis(2));
+                        } else {
+                            pushed += w;
+                        }
+                    }
+                };
 
                 while !r_stop.load(Ordering::Relaxed) {
                     if reader_ring.available_write() < (mix_channels * 4 * 4096) {
@@ -525,6 +546,11 @@ where
                     }
                     match source.read_at(src_offset, &mut raw_chunk, &r_stop) {
                         Ok(0) => {
+                            let mut tail_l = vec![0.0; limiter.latency()];
+                            let mut tail_r = tail_l.clone();
+                            limiter.process_block(&mut tail_l, &mut tail_r);
+                            let from = skip.min(tail_l.len());
+                            push(&tail_l[from..], &tail_r[from..]);
                             reader_ring.set_eof(true);
                             break;
                         }
@@ -548,27 +574,9 @@ where
                                 continue;
                             }
                             limiter.process_block(out_l, out_r);
-                            roo_dsp::vu_meter::feed_stereo(out_l, out_r);
-                            let need_b = out_l.len() * (out_bpf as usize);
-                            if out_bytes.len() < need_b {
-                                out_bytes.resize(need_b, 0);
-                            }
-                            let packed_frames = pack_f64_stereo_to_f32_bytes(
-                                out_l,
-                                out_r,
-                                mix_channels,
-                                &mut out_bytes[..need_b],
-                            );
-                            let total_push = packed_frames * (out_bpf as usize);
-                            let mut pushed = 0usize;
-                            while pushed < total_push && !r_stop.load(Ordering::Relaxed) {
-                                let w = reader_ring.push_slice(&out_bytes[pushed..total_push]);
-                                if w == 0 {
-                                    thread::sleep(Duration::from_millis(2));
-                                } else {
-                                    pushed += w;
-                                }
-                            }
+                            let from = skip.min(out_l.len());
+                            skip -= from;
+                            push(&out_l[from..], &out_r[from..]);
                         }
                         Err(ref e)
                             if e.kind() == std::io::ErrorKind::Interrupted
@@ -788,11 +796,13 @@ mod tests {
             .collect();
         let mut c2_r = c2_l.clone();
         limiter.process_block(&mut c2_l, &mut c2_r);
-        let max_step = c2_l
+        // The first `latency` samples still belong to chunk 1, whose tone ends mid-cycle
+        let lag = limiter.latency();
+        let max_step = c2_l[lag..]
             .windows(2)
             .map(|w| (w[1] - w[0]).abs())
             .fold(0.0f64, f64::max);
-        let peak2_start = c2_l[..64].iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        let peak2_start = c2_l[lag..lag + 64].iter().map(|v| v.abs()).fold(0.0f64, f64::max);
         let peak2_end = c2_l[448..].iter().map(|v| v.abs()).fold(0.0f64, f64::max);
         assert!(peak2_start <= 0.5 + 1e-6);
         assert!(peak2_end >= peak2_start, "gain should recover smoothly toward unity");

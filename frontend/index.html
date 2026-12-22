@@ -3112,15 +3112,14 @@
                     </table>
                   </div>
 
-                  <!-- 區塊二：DSD 8 款調變器聲音特性與實測驗證 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、rooUpscaler 8 款 DSD 調變器聲音特性與實測驗證 (DSD64 ~ DSD512)</h4>
+                  <!-- 區塊二：DSD 7 款調變器聲音特性與實測驗證 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、rooUpscaler 7 款 DSD 調變器聲音特性與實測驗證 (DSD64 ~ DSD512)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
                     rooPlayer 內建純 64 位元浮點<strong>三級多相抗鏡像 Sigma-Delta 調變架構</strong>：<strong>Stage 1</strong> 以所選旗艦 FIR / Partitioned FFT 升頻至 352.8 kHz 消除近端鏡像（&lt; -180 ~ -210 dB）➔ <strong>Stage 1B</strong> 以 <strong>AVX2 四相轉置 16-tap Kaiser 多相抗鏡像 FIR</strong> 升頻 4x 至 <strong>1.4112 MHz</strong>（0~50 kHz 維持 <strong>0.00000 dB</strong> 平坦、超聲鏡像壓制至 <strong>-135.44 dB</strong>）➔ <strong>Stage 2</strong> 以 AVX2 多核心平行調變直入 DSD 頻率。各款調變器特性與聽感如下：
                     <br>• <strong>5 階標準 (SDM-5)</strong>：5 階 CRFB 級聯共振回授（H<sub>&infin;</sub> = 1.55），CPU 佔用極低（DSD512 達 3.7x 即時速度）。<strong>聲音特性</strong>：溫潤厚實、中頻飽滿、類比氛圍感濃郁。
                     <br>• <strong>7 階標準 (SDM-7)</strong>：7 階 CLANS 閉迴路局部反饋（H<sub>&infin;</sub> = 1.50），推噪斜率達 <strong>52.6 dB/oct</strong>。<strong>聲音特性</strong>：背景極致漆黑寧靜、微動態解析度高、音場更為開闊。
                     <br>• <strong>5 階延伸補償 (EC-5)</strong>：高增益 5 階 NTF（H<sub>&infin;</sub> = 1.88）搭配 AVX2 M=4 / L=32 Trellis 誤差修正，超聲噪聲再降 <strong>-12.1 ~ -13.5 dB</strong>。<strong>聲音特性</strong>：保留 5 階自然寬鬆的音樂味，同時大幅提升高頻透明感與線條密度。
                     <br>• <strong>5 階超淨補償 (EC-5 Ultra)</strong>：專為 DSD256/DSD512 調校之雙頻段非對稱 5 階 Trellis（H<sub>&infin;</sub> = 1.82，14.5k/36kHz 諧振），DSD512 超聲底噪降至 <strong>-186.38 dBFS</strong>、1.66x 即時速度。<strong>聲音特性</strong>：兼具 5 階溫潤柔美音色與極度乾淨的超聲底噪，對敏感型高音單體更友善。
-                    <br>• <strong>7 階輕量補償 (EC-7 Lite)</strong>：超輕量 M=2 / L=16 7 階 Trellis 延伸補償調變器。<strong>聲音特性</strong>：擁有 7 階的漆黑背景與清晰定位，但 CPU 負荷遠低於標準 EC-7，適合筆電或搭配超長階濾波器／DSD512 長時間聆聽。
                     <br>• <strong>7 階延伸補償 (EC-7)</strong>：高增益 7 階 NTF（H<sub>&infin;</sub> = 1.78）搭配 AVX2 四路平行 M=4 / L=32 Trellis 與自適應軟限幅，DSD256 SNR 達 <strong>245.48 dB</strong>。<strong>聲音特性</strong>：極致純淨通透、弱音殘響與立體堂音細節極為豐富。
                     <br>• <strong>7 階超淨補償 (EC-7 Ultra)</strong>：雙頻段非對稱 7 階旗艦 Trellis（9.5k/18.5k/38kHz 諧振），DSD512 帶內 SNR 達 <strong>254.26 dB</strong>、超聲底噪 <strong>-222.68 dBFS</strong>（1.52x 即時速度）。<strong>聲音特性</strong>：兼具最高解析、極深音場與最純淨超聲頻段，DSD256 / DSD512 旗艦首選。
                     <br>• <strong>7 階網格前瞻 (Trellis-7 M8)</strong>：7 階雙頻段非對稱諧振＋AVX2 雙組 <strong>M=8 / L=64 寬束 8 路徑網格前瞻搜尋</strong>（支援 DSD64～DSD256）。<strong>聲音特性</strong>：最深前瞻最佳化帶來最低切換雜訊與極致微弱訊號線性度，呈現如臨現場的空氣感與綿密質感。
@@ -3487,7 +3486,7 @@
                     根據 <strong>Lipshitz &amp; Vanderkooy 定理</strong>，注入適當機率密度函數（PDF）的抖動訊號，能將量化誤差的一階矩與二階矩與訊號<strong>完全解耦</strong>，將失真徹底轉化為平坦或形狀可控的良性背景白噪聲：
                     <br>• <strong>關閉 (Off)</strong>：零抖動直出（直接截斷），僅適合測試或 32-bit 原生直通；低電平微弱細節易出現量化失真。
                     <br>• <strong>三角分佈 (TPDF)</strong>：標準三角形機率密度抖動（2 LSB 峰值），誤差相關係數 r → 0.000。<strong>聲音特性</strong>：中性無音染、絕對線性，錄音室標準基準。
-                    <br>• <strong>高通三角分佈 (HP-TPDF)</strong>：一階高通塑形三角抖動，將抖動能量推向高頻，1k~4kHz 人耳敏感區底噪再降 <strong>4.27 dB</strong>。<strong>聲音特性</strong>：人聲與中頻背景更為安靜、高頻細節更細膩。
+                    <br>• <strong>高通三角分佈 (HP-TPDF)</strong>：一階高通塑形三角抖動，將抖動能量推向高頻，1k~4kHz 人耳敏感區底噪再降 <strong>4.3 dB</strong>。<strong>聲音特性</strong>：人聲與中頻背景更為安靜、高頻細節更細膩。
                     <br>• <strong>15 階極致整形 (NS-15)</strong>：取樣率自適應 15 階 Terhardt / ISO-226 心理聲學噪聲整形＋超聲保護階梯。<strong>聲音特性</strong>：將可聽頻段底噪深挖至極限漆黑，錄音室殘響尾音與空間空氣感纖毫畢現。
                     <br>• <strong>極零點整形 (Pole-Zero)</strong>：44.1/48k 使用 15 階心理聲學整形，≥88.2k 啟用 6/8 階 Chebyshev-Butterworth 極零點共振整形＋防飽和保護（可聽帶噪底狂降 &gt;25–89 dB）。<strong>聲音特性</strong>：高取樣率 PCM 與 16/18/20-bit R2R DAC 終極利器，密度高且背景如深海般漆黑。
                     <br>• <strong>安全極零點整形 (Pole-Zero Safe)</strong>：雙頻段非對稱極零點整形，維持 &gt;44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量。<strong>聲音特性</strong>：兼顧極致漆黑背景與溫和柔順的高頻能量，對靜電耳機、氣動高音與膽機系統格外友善。
@@ -3530,12 +3529,12 @@
                         </tr>
                         <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
                           <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">高通三角分佈 (HP-TPDF)</td>
-                          <td style="padding: 8px 10px; color: #34d399;">1.50% (-36.5dB)</td>
-                          <td style="padding: 8px 10px; color: #34d399;">0.0230</td>
-                          <td style="padding: 8px 10px; color: #34d399;">4.60% (-26.7dB)</td>
-                          <td style="padding: 8px 10px; color: #34d399;">0.0334</td>
-                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-103.42 dBFS</td>
-                          <td style="padding: 8px 10px;">敏感區底噪比 TPDF 再低 <strong>4.27dB</strong>，高音細緻</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.83% (-41.6dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.0013</td>
+                          <td style="padding: 8px 10px; color: #34d399;">2.22% (-33.1dB)</td>
+                          <td style="padding: 8px 10px; color: #34d399;">0.0037</td>
+                          <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-103.05 dBFS</td>
+                          <td style="padding: 8px 10px;">敏感區底噪比 TPDF 再低 <strong>4.3dB</strong>，高音細緻</td>
                         </tr>
                         <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
                           <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">15 階極致整形 (NS-15)</td>
@@ -3606,7 +3605,7 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s3">
                     <span class="spec-label">DSD 調變器</span>
-                    <span class="spec-value">8 款 rooUpscaler 1-bit 調變器：5/7 階標準 (SDM-5/7)、5/7 階延伸補償 (EC-5/7)、7 階輕量補償 (EC-7 Lite)、5/7 階超淨補償 (EC-5/7 Ultra) 與 7 階網格前瞻 (Trellis-7 M8)（DSD64 ~ DSD512，帶內 SNR 達 254.3 dB）</span>
+                    <span class="spec-value">7 款 rooUpscaler 1-bit 調變器：5/7 階標準 (SDM-5/7)、5/7 階延伸補償 (EC-5/7)、5/7 階超淨補償 (EC-5/7 Ultra) 與 7 階網格前瞻 (Trellis-7 M8)（DSD64 ~ DSD512，帶內 SNR 達 254.30 dB）</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s4">
                     <span class="spec-label">專屬 rooDSP</span>
@@ -4279,7 +4278,6 @@
                       <button class="dsp-pill pill-dsd active" data-order="5" title="SDM-5：5 階 Σ-Δ 標準調變（CRFB 雙重諧振零點，發燒高動態、噪聲外推至 100kHz）">5 階標準</button>
                       <button class="dsp-pill pill-dsd" data-order="7" title="SDM-7：7 階 Σ-Δ 標準調變（CLANS 三重諧振零點，極致微動態解析與寬廣音場）">7 階標準</button>
                       <button class="dsp-pill pill-dsd" data-order="50" title="EC-5：5 階延伸補償調變（高 H∞=1.88 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +10~14 dB、超聲噪聲 -12~-13.5 dB）">5 階延伸補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="78" title="EC-7 Lite：7 階輕量延伸補償調變（超輕量 M=2 / L=16 Trellis，低 CPU 負荷與高穩定度，適合搭配超長階濾波器或 DSD512）">7 階輕量補償</button>
                       <button class="dsp-pill pill-dsd" data-order="70" title="EC-7：7 階延伸補償調變（高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，DSD256 SNR 達 245.5 dB，極致純淨與立體堂音）">7 階延伸補償</button>
                       <button class="dsp-pill pill-dsd" data-order="55" title="EC-5 Ultra：5 階超淨補償調變（雙頻段非對稱 14.5k/36kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS）">5 階超淨補償</button>
                       <button class="dsp-pill pill-dsd" data-order="75" title="EC-7 Ultra：7 階超淨補償調變（雙頻段非對稱 9.5k/18.5k/38kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS）">7 階超淨補償</button>
@@ -4297,7 +4295,7 @@
                       <button class="dsp-pill pill-dsd active" data-dsd-headroom="-3" title="SACD 標準 -3.0 dBTP 餘裕">-3 dB</button>
                       <button class="dsp-pill pill-dsd" data-dsd-headroom="-6" title="寬鬆 -6.0 dBTP 餘裕">-6 dB</button>
                       <button class="dsp-pill pill-dsd" data-dsd-headroom="-0.5" title="高電平 -0.5 dBTP 餘裕">-0.5 dB</button>
-                      <button class="dsp-pill pill-dsd" id="toggleDspDeclip" type="button" title="Hermite 平頂削波重建">削波修復</button>
+                      <button class="dsp-pill pill-dsd" id="toggleDspDeclip" type="button" title="自迴歸模型平頂削波重建">削波修復</button>
                     </div>
                   </div>
 
@@ -4339,7 +4337,7 @@
                     <div class="dsp-pill-selector" id="dspDitherSelector">
                       <button class="dsp-pill" data-dither="none" title="Off：零抖動直出（直通截斷）">關閉</button>
                       <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動（錄音室標準，絕對線性）">三角分佈</button>
-                      <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高通塑形三角抖動（降低人耳敏感區底噪 ~3.5dB）">高通三角分佈</button>
+                      <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高通塑形三角抖動（降低人耳敏感區底噪 ~4.3dB）">高通三角分佈</button>
                       <button class="dsp-pill" data-dither="shaped" title="NS-15：取樣率自適應 15 階高階心理聲學噪聲整形（Terhardt / ISO-226）＋超聲保護階梯">15 階極致整形</button>
                       <button class="dsp-pill" data-dither="shibata" title="Pole-Zero：44.1/48k 使用 15 階心理聲學整形；>=88.2k 啟用 6/8 階極零點共振整形（可聽帶噪底狂降 >25–89 dB）與防飽和保護">極零點整形</button>
                       <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體更友善">安全極零點整形</button>

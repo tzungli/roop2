@@ -726,6 +726,25 @@ fn is_dsd_source(opts: &DspStreamOptions) -> bool {
     path.ends_with(".dsf") || path.ends_with(".dff")
 }
 
+/// Frames to feed the limiter so that its output, once `limit_in_place` has removed the start-up
+/// delay, is exactly `start_f..end_f`.
+fn limiter_input_range(lim: &roo_dsp::StereoTruePeakLimiter, start_f: usize, end_f: usize) -> (usize, usize) {
+    let ahead = lim.latency();
+    (if lim.is_fresh() { start_f } else { start_f + ahead }, end_f + ahead)
+}
+
+fn limit_in_place(
+    lim: &mut roo_dsp::StereoTruePeakLimiter,
+    mut l: Vec<f64>,
+    mut r: Vec<f64>,
+) -> (Vec<f64>, Vec<f64>) {
+    let skip = if lim.is_fresh() { lim.latency() } else { 0 };
+    lim.process_block(&mut l, &mut r);
+    l.drain(..skip.min(l.len()));
+    r.drain(..skip.min(r.len()));
+    (l, r)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_pcm_range_helper(
     left: &[f64],
@@ -745,26 +764,24 @@ fn render_pcm_range_helper(
 ) {
     if target_rate != src_rate {
         if let Some(res) = resampler {
-            let (mut up_l, mut up_r) = res.upsample_range_stereo(left, right, ratio, start_f, end_f);
-            if let Some(lim) = post_limiter.as_deref_mut() {
-                lim.process_block(&mut up_l, &mut up_r);
-            }
+            let (up_l, up_r) = match post_limiter.as_deref_mut() {
+                Some(lim) => {
+                    let (from, to) = limiter_input_range(lim, start_f, end_f);
+                    let (l, r) = res.upsample_range_stereo(left, right, ratio, from, to);
+                    limit_in_place(lim, l, r)
+                }
+                None => res.upsample_range_stereo(left, right, ratio, start_f, end_f),
+            };
             ditherer.quantize_pcm_into_le_slice(&up_l, &up_r, out_bits, dac_bits, dither_type, buf);
             return;
         }
     }
 
     if let Some(lim) = post_limiter.as_deref_mut() {
-        let len = end_f.saturating_sub(start_f);
+        let (from, to) = limiter_input_range(lim, start_f, end_f);
         let max_idx = left.len().saturating_sub(1);
-        let mut tmp_l = Vec::with_capacity(len);
-        let mut tmp_r = Vec::with_capacity(len);
-        for i in start_f..end_f {
-            let idx = i.min(max_idx);
-            tmp_l.push(left[idx]);
-            tmp_r.push(right[idx]);
-        }
-        lim.process_block(&mut tmp_l, &mut tmp_r);
+        let (tmp_l, tmp_r) = (from..to).map(|i| (left[i.min(max_idx)], right[i.min(max_idx)])).unzip();
+        let (tmp_l, tmp_r) = limit_in_place(lim, tmp_l, tmp_r);
         ditherer.quantize_pcm_into_le_slice(&tmp_l, &tmp_r, out_bits, dac_bits, dither_type, buf);
         return;
     }
@@ -1392,7 +1409,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             (_, left, right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, MAX_IN_RAM_SECS)?;
         }
         let long_tail = LongTail::detect(&opts.file_path, opts.start_sec, src_rate, &left, &right);
-        // E1: Run Hermite declipper on untouched raw PCM before ReplayGain/gain scaling or padding
+        // E1: Run the declipper on untouched raw PCM before ReplayGain/gain scaling or padding
         apply_declipper_if_enabled(opts, &mut left, &mut right);
         apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
         let vu_id = roo_dsp::vu_meter::set_timeline_from_stereo(&left, &right, src_rate, opts.start_sec);
@@ -1746,7 +1763,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             target_rate as usize
         };
         let initial_frames = out_frames.min(initial_pcm_frames);
-        let src_margin = 4096usize;
+        let src_margin = 8192usize; // filter reach plus the look-ahead of the limiter
         let mut initial_bytes = vec![0u8; initial_frames * frame_bytes];
         if initial_frames > 0 {
             let init_src_end = ((initial_frames as f64) / ratio).ceil() as usize + src_margin;
@@ -2198,8 +2215,8 @@ pub(crate) fn apply_pre_upsample_dsp(
         }
     }
 
-    // 1. Parametric EQ (Cramp-Free matched IIR or 4097-tap zero-phase Linear-Phase FIR)
-    // (Hermite De-Clipper runs earlier on raw PCM before ReplayGain/gain attenuation.)
+    // 1. Parametric EQ (Cramp-Free matched IIR or zero-phase Linear-Phase FIR)
+    // (The declipper runs earlier on raw PCM before ReplayGain/gain attenuation.)
     if !skip_peq {
         if let Some(peq_str) = &opts.peq_json {
             if !peq_str.trim().is_empty() && peq_str != "null" {
@@ -2430,7 +2447,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         bail!("No audio samples read from file");
     }
     let opts = &with_resolved_ultrasonic(opts, src_rate);
-    // E1: Run Hermite declipper on untouched raw PCM before ReplayGain/gain scaling
+    // E1: Run the declipper on untouched raw PCM before ReplayGain/gain scaling
     apply_declipper_if_enabled(opts, &mut left, &mut right);
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
 
@@ -2613,7 +2630,10 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         if !is_bit_perfect {
             let mut post_lim =
                 roo_dsp::StereoTruePeakLimiter::new(POST_UPSAMPLE_CEILING, target_rate as f64);
-            post_lim.process_block(&mut up_l, &mut up_r);
+            let padded = up_l.len() + post_lim.latency();
+            up_l.resize(padded, 0.0);
+            up_r.resize(padded, 0.0);
+            (up_l, up_r) = limit_in_place(&mut post_lim, up_l, up_r);
         }
 
         let out_frames = up_l.len();
@@ -3427,6 +3447,64 @@ mod tests {
             "E2 post-upsample guard must leave -6 dBFS sine untouched: max_sine={:.5}",
             max_sine
         );
+    }
+
+    #[test]
+    fn test_limiter_delay_leaves_no_shift_or_seam_between_batches() {
+        let src = 44_100u32;
+        let n = 40_000usize;
+        // Quiet at first, then loud enough to be limited
+        let left: Vec<f64> = (0..n)
+            .map(|i| (if i < 20_000 { 0.4 } else { 1.2 }) * (i as f64 * 0.0713).sin())
+            .collect();
+        let right: Vec<f64> = left.iter().map(|v| -v).collect();
+        for target in [44_100u32, 176_400] {
+            let ratio = target as f64 / src as f64;
+            let res = if target != src {
+                StageResampler::build(target as f64, src as f64, "precise-linear")
+            } else {
+                None
+            };
+            let total = 30_000 * (target / src) as usize;
+            let render = |batches: &[usize], limited: bool| {
+                let mut lim = roo_dsp::StereoTruePeakLimiter::new(POST_UPSAMPLE_CEILING, target as f64);
+                let mut ditherer = roo_dsp::StereoPcmDitherer::with_sample_rate(target as f64);
+                let mut out = Vec::new();
+                let mut start = 0;
+                for &len in batches {
+                    let mut buf = vec![0u8; len * 6];
+                    render_pcm_range_helper(
+                        &left,
+                        &right,
+                        res.as_ref(),
+                        target,
+                        src,
+                        ratio,
+                        start,
+                        start + len,
+                        24,
+                        24,
+                        roo_dsp::DitherType::None,
+                        &mut ditherer,
+                        limited.then_some(&mut lim),
+                        &mut buf,
+                    );
+                    out.extend(buf);
+                    start += len;
+                }
+                out
+            };
+            let sample = |b: &[u8], i: usize| (i32::from_le_bytes([0, b[i * 6], b[i * 6 + 1], b[i * 6 + 2]]) >> 8) as i64;
+            let whole = render(&[total], true);
+            let split = render(&[7000, 1, 8192, total - 7000 - 1 - 8192], true);
+            let plain = render(&[total], false);
+            for i in 0..total {
+                assert!((sample(&whole, i) - sample(&split, i)).abs() <= 1, "{target}: seam at {i}");
+            }
+            for i in 0..total / 2 {
+                assert!((sample(&whole, i) - sample(&plain, i)).abs() <= 1, "{target}: shifted at {i}");
+            }
+        }
     }
 
     #[test]

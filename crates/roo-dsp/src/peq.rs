@@ -1,4 +1,5 @@
 use std::f64::consts::PI;
+use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,10 +91,7 @@ pub fn biquad_coeffs(filter_type: BiquadType, fs: f64, f0: f64, gain_db: f64, q:
     }
     let a_gain = 10.0f64.powf(gain_db / 40.0);
     let w0 = 2.0 * PI * f0 / fs;
-    let cos_w0 = w0.cos();
-    let sin_w0 = w0.sin();
     let q_eff = q.max(1e-4);
-    let alpha = sin_w0 / (2.0 * q_eff);
 
     match filter_type {
         BiquadType::Peaking => {
@@ -138,52 +136,31 @@ pub fn biquad_coeffs(filter_type: BiquadType, fs: f64, f0: f64, gain_db: f64, q:
         _ => {}
     }
 
-    let (b0, b1, b2, a0, a1, a2) = match filter_type {
-        BiquadType::Lowpass => {
-            let b1 = 1.0 - cos_w0;
-            let b0 = b1 / 2.0;
-            let b2 = b0;
-            let a0 = 1.0 + alpha;
-            let a1 = -2.0 * cos_w0;
-            let a2 = 1.0 - alpha;
-            (b0, b1, b2, a0, a1, a2)
+    let q2 = q_eff * q_eff;
+    let u_nyq = PI / w0;
+    let den_nyq = (1.0 - u_nyq * u_nyq).powi(2) + u_nyq * u_nyq / q2;
+    let (a1, a2) = matched_poles(w0, q_eff);
+    Some(match filter_type {
+        BiquadType::Lowpass => solve_matched_numerator(a1, a2, w0, 1.0, 1.0 / den_nyq, q2),
+        BiquadType::Bandpass => {
+            solve_matched_numerator(a1, a2, w0, 0.0, u_nyq * u_nyq / q2 / den_nyq, 1.0)
         }
         BiquadType::Highpass => {
-            let b1 = -(1.0 + cos_w0);
-            let b0 = (1.0 + cos_w0) / 2.0;
-            let b2 = b0;
-            let a0 = 1.0 + alpha;
-            let a1 = -2.0 * cos_w0;
-            let a2 = 1.0 - alpha;
-            (b0, b1, b2, a0, a1, a2)
+            // Double zero at DC, scaled to the analog gain (`q`) at `f0`
+            let phi1 = (0.5 * w0).sin().powi(2);
+            let phi0 = 1.0 - phi1;
+            let den_w = (1.0 + a1 + a2).powi(2) * phi0 + (1.0 - a1 + a2).powi(2) * phi1
+                - 16.0 * a2 * phi0 * phi1;
+            let b0 = q_eff * den_w.max(0.0).sqrt() / (4.0 * phi1);
+            BiquadCoeffs { b0, b1: -2.0 * b0, b2: b0, a1, a2 }
         }
-        BiquadType::Notch => {
-            let b0 = 1.0;
-            let b1 = -2.0 * cos_w0;
-            let b2 = 1.0;
-            let a0 = 1.0 + alpha;
-            let a1 = -2.0 * cos_w0;
-            let a2 = 1.0 - alpha;
-            (b0, b1, b2, a0, a1, a2)
+        _ => {
+            // Notch: bilinear, with the bandwidth corrected for frequency warping
+            let alpha = (0.5 * w0 / q_eff).min(0.49 * PI).tan();
+            let b0 = 1.0 / (1.0 + alpha);
+            let b1 = -2.0 * w0.cos() * b0;
+            BiquadCoeffs { b0, b1, b2: b0, a1: b1, a2: (1.0 - alpha) * b0 }
         }
-        BiquadType::Bandpass => {
-            let b0 = alpha;
-            let b1 = 0.0;
-            let b2 = -alpha;
-            let a0 = 1.0 + alpha;
-            let a1 = -2.0 * cos_w0;
-            let a2 = 1.0 - alpha;
-            (b0, b1, b2, a0, a1, a2)
-        }
-        BiquadType::Peaking | BiquadType::Lowshelf | BiquadType::Highshelf => unreachable!(),
-    };
-
-    Some(BiquadCoeffs {
-        b0: b0 / a0,
-        b1: b1 / a0,
-        b2: b2 / a0,
-        a1: a1 / a0,
-        a2: a2 / a0,
     })
 }
 
@@ -278,9 +255,7 @@ impl PeqChain {
         }
     }
 
-    /// Build a zero-phase symmetric 4097-tap FIR kernel matching the exact composite
-    /// magnitude response of `self` (plus `pre_gain_lin`) and apply it with zero-latency
-    /// alignment via partitioned FFT convolution.
+    /// Apply the exact magnitude response of `self` (plus `pre_gain_lin`) as a zero-phase FIR.
     pub fn apply_linear_phase_in_place(&self, left: &mut [f64], right: &mut [f64]) {
         let n = left.len().min(right.len());
         if n == 0 {
@@ -295,82 +270,70 @@ impl PeqChain {
             return;
         }
 
-        // Scale linear-phase FIR tap length with sample rate to keep low-frequency
-        // resolution consistent (~46 ms window) even at 192 kHz / 384 kHz.
-        let fft_n: usize = if self.fs >= 300_000.0 {
-            32768
-        } else if self.fs >= 150_000.0 {
-            16384
-        } else {
-            8192
+        let ir = self.linear_phase_ir();
+        let center = ir.len() / 2;
+        // Zeros at the end let the response run out, so that its delay can be cut off at the start.
+        let padded = |ch: &[f64]| {
+            let mut v = Vec::with_capacity(n + center);
+            v.extend_from_slice(&ch[..n]);
+            v.resize(n + center, 0.0);
+            v
         };
-        let taps: usize = fft_n / 2 + 1;
-        let center: usize = taps / 2;
+        if let Some((l, r)) = crate::convolution::convolve_stereo_offline(&padded(left), &padded(right), &[&ir, &ir]) {
+            left[..n].copy_from_slice(&l[center..]);
+            right[..n].copy_from_slice(&r[center..]);
+        }
+    }
 
+    /// Symmetric FIR of ~0.7 s, long enough to resolve narrow bands down to 30 Hz at every rate.
+    /// Tracks are processed in windows, so the last design is kept.
+    fn linear_phase_ir(&self) -> Arc<Vec<f64>> {
+        static LAST: Mutex<Option<(Vec<f64>, Arc<Vec<f64>>)>> = Mutex::new(None);
+
+        let half_fft: usize = match self.fs {
+            fs if fs >= 300_000.0 => 262_144,
+            fs if fs >= 150_000.0 => 131_072,
+            fs if fs >= 75_000.0 => 65_536,
+            _ => 32_768,
+        };
+        let mut key = vec![half_fft as f64, self.pre_gain_lin];
+        key.extend(self.biquads.iter().flat_map(|b| [b.b0, b.b1, b.b2, b.a1, b.a2]));
+        if let Some((k, ir)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if *k == key {
+                return Arc::clone(ir);
+            }
+        }
+
+        let fft_n = 2 * half_fft;
+        let taps = half_fft - 1;
+        let center = taps / 2;
         let mut spec = vec![rustfft::num_complex::Complex64::new(0.0, 0.0); fft_n];
-        let eval_mag = |w: f64| -> f64 {
-            let cw = w.cos();
-            let sw = w.sin();
-            let c2w = (2.0 * w).cos();
-            let s2w = (2.0 * w).sin();
-            let mut mag = self.pre_gain_lin;
+        for k in 0..=half_fft {
+            // Squared magnitudes in terms of sin^2(w/2) stay accurate near DC.
+            let s = (PI * k as f64 / fft_n as f64).sin().powi(2);
+            let mag_sq = |c0: f64, c1: f64, c2: f64| {
+                (c0 + c1 + c2).powi(2) - 4.0 * s * (c0 * c1 + c1 * c2 + 4.0 * c0 * c2) + 16.0 * s * s * c0 * c2
+            };
+            let mut m = 1.0;
             for b in &self.biquads {
-                let num_re = b.b0 + b.b1 * cw + b.b2 * c2w;
-                let num_im = -(b.b1 * sw + b.b2 * s2w);
-                let den_re = 1.0 + b.a1 * cw + b.a2 * c2w;
-                let den_im = -(b.a1 * sw + b.a2 * s2w);
-                let num_sq = num_re * num_re + num_im * num_im;
-                let den_sq = (den_re * den_re + den_im * den_im).max(1e-24);
-                mag *= (num_sq / den_sq).sqrt();
+                m *= mag_sq(b.b0, b.b1, b.b2).max(0.0) / mag_sq(1.0, b.a1, b.a2).max(1e-24);
             }
-            mag
-        };
-
-        spec[0].re = eval_mag(0.0);
-        spec[fft_n / 2].re = eval_mag(PI);
-        for k in 1..(fft_n / 2) {
-            let w = 2.0 * PI * (k as f64) / (fft_n as f64);
-            let m = eval_mag(w);
+            let m = self.pre_gain_lin * m.sqrt();
             spec[k].re = m;
-            spec[fft_n - k].re = m;
+            spec[(fft_n - k) % fft_n].re = m;
         }
+        rustfft::FftPlanner::<f64>::new().plan_fft_inverse(fft_n).process(&mut spec);
 
-        let mut planner = rustfft::FftPlanner::<f64>::new();
-        let ifft = planner.plan_fft_inverse(fft_n);
-        ifft.process(&mut spec);
-        let inv_n = 1.0 / (fft_n as f64);
-
-        let mut ir = vec![0.0f64; taps];
-        for i in 0..taps {
-            let raw_idx = (fft_n + i - center) % fft_n;
-            let phase = 2.0 * PI * (i as f64) / ((taps - 1) as f64);
-            let w_bh = 0.35875 - 0.48829 * phase.cos() + 0.14128 * (2.0 * phase).cos() - 0.01168 * (3.0 * phase).cos();
-            ir[i] = spec[raw_idx].re * inv_n * w_bh;
-        }
-
-        if let Some(mut conv) = crate::convolution::ConvolutionEngine::new(self.fs, &ir, &ir) {
-            let (out_l, out_r) = conv.apply_stereo_aligned(&left[..n], &right[..n]);
-            if n > center {
-                let copy_len = n - center;
-                left[..copy_len].copy_from_slice(&out_l[center..]);
-                right[..copy_len].copy_from_slice(&out_r[center..]);
-                for k in 0..center {
-                    let (tl, tr) = conv.process_pair(0.0, 0.0);
-                    left[copy_len + k] = tl;
-                    right[copy_len + k] = tr;
-                }
-            } else {
-                let skip = center - n;
-                for _ in 0..skip {
-                    let _ = conv.process_pair(0.0, 0.0);
-                }
-                for k in 0..n {
-                    let (tl, tr) = conv.process_pair(0.0, 0.0);
-                    left[k] = tl;
-                    right[k] = tr;
-                }
-            }
-        }
+        let ir: Vec<f64> = (0..taps)
+            .map(|i| {
+                let phase = 2.0 * PI * (i as f64) / ((taps - 1) as f64);
+                let w_bh = 0.35875 - 0.48829 * phase.cos() + 0.14128 * (2.0 * phase).cos() - 0.01168 * (3.0 * phase).cos();
+                spec[(fft_n + i - center) % fft_n].re / fft_n as f64 * w_bh
+            })
+            .collect();
+        let ir = Arc::new(ir);
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::clone(&ir)));
+        ir
     }
 }
 
@@ -556,5 +519,58 @@ mod tests {
         let rms = (s_l[2048..6144].iter().map(|&x| x * x).sum::<f64>() / 4096.0).sqrt();
         let expected_rms = (0.25 * 2.0) / 2.0f64.sqrt();
         assert!((rms - expected_rms).abs() < 0.01, "Expected RMS ~ {:.4}, got {:.4}", expected_rms, rms);
+    }
+
+    fn chain_db(chain: &PeqChain, f: f64) -> f64 {
+        let n = 1 << 18;
+        let mut l = vec![0.0; n];
+        l[n / 2] = 1.0;
+        let mut r = l.clone();
+        chain.apply_linear_phase_in_place(&mut l, &mut r);
+        let sum: f64 = (0..n)
+            .map(|i| l[i] * (2.0 * PI * f * (i as f64 - (n / 2) as f64) / chain.fs).cos())
+            .sum();
+        20.0 * sum.abs().log10()
+    }
+
+    #[test]
+    fn test_linear_phase_reaches_low_frequency_gain() {
+        for fs in [44_100.0, 96_000.0, 192_000.0, 384_000.0] {
+            for (f0, q) in [(30.0, 1.4), (40.0, 3.0), (100.0, 4.0)] {
+                let band = PeqBand { filter_type: BiquadType::Peaking, f0, gain_db: 6.0, q };
+                let db = chain_db(&PeqChain::new(fs, 0.0, &[band]), f0);
+                assert!((db - 6.0).abs() < 0.4, "{fs} Hz, {f0} Hz Q {q}: {db:.2} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn test_pass_and_notch_filters_match_analog_near_nyquist() {
+        let fs = 44_100.0;
+        for (filter_type, f0, q) in [
+            (BiquadType::Lowpass, 8000.0, 0.7071),
+            (BiquadType::Lowpass, 15_000.0, 0.7071),
+            (BiquadType::Highpass, 5000.0, 0.7071),
+            (BiquadType::Bandpass, 10_000.0, 1.0),
+            (BiquadType::Notch, 10_000.0, 2.0),
+        ] {
+            let c = biquad_coeffs(filter_type, fs, f0, 0.0, q).unwrap();
+            for f in [100.0, 1000.0, 4000.0, 7000.0, 12_000.0, 16_000.0, 19_000.0] {
+                let w: f64 = 2.0 * PI * f / fs;
+                let mag_sq = |c0: f64, c1: f64, c2: f64| {
+                    (c0 + c1 * w.cos() + c2 * (2.0 * w).cos()).powi(2) + (c1 * w.sin() + c2 * (2.0 * w).sin()).powi(2)
+                };
+                let got = 10.0 * (mag_sq(c.b0, c.b1, c.b2) / mag_sq(1.0, c.a1, c.a2)).log10();
+                let u: f64 = f / f0;
+                let num = match filter_type {
+                    BiquadType::Lowpass => 1.0,
+                    BiquadType::Highpass => u.powi(4),
+                    BiquadType::Bandpass => (u / q).powi(2),
+                    _ => (1.0 - u * u).powi(2),
+                };
+                let want = 10.0 * (num / ((1.0 - u * u).powi(2) + (u / q).powi(2))).log10();
+                assert!((got - want).abs() < 1.2, "{filter_type:?} {f0} at {f}: {got:.2} dB, analog {want:.2}");
+            }
+        }
     }
 }

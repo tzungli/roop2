@@ -223,7 +223,7 @@
                 <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 11 filters including Sinc-2M, Sinc-1M, Apod-3, Gauss-XL, and Gauss-L (stopband down to -229 dB)</span>`,
 
     'about.tech.s3': `<span class="spec-label">DSD Modulator</span>
-                <span class="spec-value">8 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, EC-7 Lite, EC-5/7 Ultra, and Trellis-7 M8 (DSD64 to DSD512, in-band SNR up to 254.3 dB)</span>`,
+                <span class="spec-value">7 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, EC-5/7 Ultra, and Trellis-7 M8 (DSD64 to DSD512, in-band SNR up to 254.30 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
                 <span class="spec-value">Headroom management (-24dB to 0dB), Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), 30k/40k ultrasonic filter (optional)</span>`,
@@ -476,7 +476,6 @@
                 <br>• <strong>SDM-7</strong>: 7th-order CLANS modulator (H<sub>&infin;</sub> = 1.50, <strong>52.6 dB/oct</strong> noise-shaping slope). <strong>Sonic Character</strong>: Pitch-black background, crisp micro-dynamics, and expanded soundstage width.
                 <br>• <strong>EC-5</strong>: High-gain 5th-order NTF (H<sub>&infin;</sub> = 1.88) with AVX2 M=4 / L=32 Trellis error compensation (-12.1 to -13.5 dB lower ultrasonic noise). <strong>Sonic Character</strong>: Preserves 5th-order warmth while markedly improving treble clarity and tonal density.
                 <br>• <strong>EC-5 Ultra</strong>: Dual-band asymmetric 5th-order Trellis (H<sub>&infin;</sub> = 1.82, 14.5k/36kHz notches) tuned for DSD256/DSD512 (-186.38 dBFS ultrasonic floor, 1.66x real-time). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone paired with an ultra-clean ultrasonic floor friendly to sensitive tweeters.
-                <br>• <strong>EC-7 Lite</strong>: Lightweight M=2 / L=16 7th-order Trellis modulator. <strong>Sonic Character</strong>: Delivers 7th-order clarity and black backgrounds at much lower CPU usage—ideal for laptops or pairing with ultra-long filters and DSD512.
                 <br>• <strong>EC-7</strong>: High-gain 7th-order NTF (H<sub>&infin;</sub> = 1.78) with 4-wide AVX2 M=4 / L=32 Trellis (245.48 dB SNR at DSD256). <strong>Sonic Character</strong>: Ultra-pure transparency with lifelike room reverberation and micro-detail.
                 <br>• <strong>EC-7 Ultra</strong>: Flagship dual-band asymmetric 7th-order Trellis (9.5k/18.5k/38kHz notches), achieving <strong>254.26 dB SNR</strong> and <strong>-222.68 dBFS ultrasonic floor</strong> at DSD512 (1.52x real-time). <strong>Sonic Character</strong>: Maximum resolution, deepest soundstage, and cleanest ultrasonic spectrum for DSD256/DSD512.
                 <br>• <strong>Trellis-7 M8</strong>: 7th-order dual-band asymmetric resonator with AVX2 dual <strong>M=8 / L=64 8-path look-ahead Trellis</strong> (DSD64–DSD256). <strong>Sonic Character</strong>: Deepest look-ahead optimization for the lowest switching noise, supreme low-level linearity, and tactile, holographic air.
@@ -627,7 +626,7 @@
                 By Lipshitz &amp; Vanderkooy's Theorem, applying the correct Probability Density Function (PDF) completely decorrelates error from signal:
                 <br>• <strong>Off</strong>: Zero-dither direct truncation; only for testing or 32-bit native pass-through.
                 <br>• <strong>TPDF</strong>: Standard 2 LSB triangular PDF dither (r &rarr; 0.000, 17.8 dB THD drop). <strong>Sonic Character</strong>: Neutral, uncolored studio linearity.
-                <br>• <strong>HP-TPDF</strong>: High-pass shaped triangular dither lowering sensitive 1–4 kHz noise by <strong>4.27 dB</strong>. <strong>Sonic Character</strong>: Quieter vocal midrange and finer treble texture.
+                <br>• <strong>HP-TPDF</strong>: High-pass shaped triangular dither lowering sensitive 1–4 kHz noise by <strong>4.3 dB</strong>. <strong>Sonic Character</strong>: Quieter vocal midrange and finer treble texture.
                 <br>• <strong>NS-15</strong>: Sample-rate adaptive 15-tap Terhardt / ISO-226 psychoacoustic noise shaping with ultrasonic guard. <strong>Sonic Character</strong>: Inky-black audible background revealing room decay and micro-details.
                 <br>• <strong>Pole-Zero</strong>: 15-tap shaping at 44.1/48 kHz; 6th/8th-order Chebyshev-Butterworth pole-zero shaping at &ge;88.2 kHz (&gt;25–89 dB in-band reduction) with anti-windup. <strong>Sonic Character</strong>: Reference density and deep silence for high-rate PCM and 16/18/20-bit R2R DACs.
                 <br>• <strong>Pole-Zero Safe</strong>: Tweeter-safe dual-band pole-zero shaping keeping &gt;44–78 dB in-band reduction while suppressing 20–50 kHz energy. <strong>Sonic Character</strong>: Pitch-black background with gentle ultrasonic energy ideal for ribbon/electrostatic tweeters and tube amps.
@@ -670,12 +669,12 @@
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
                       <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">HP-TPDF (High-Pass)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">1.50% (-36.5dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.0230</td>
-                      <td style="padding: 8px 10px; color: #34d399;">4.60% (-26.7dB)</td>
-                      <td style="padding: 8px 10px;">0.0334</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-103.42 dBFS</td>
-                      <td style="padding: 8px 10px;">Sensitive band <strong>4.27dB quieter</strong></td>
+                      <td style="padding: 8px 10px; color: #34d399;">0.83% (-41.6dB)</td>
+                      <td style="padding: 8px 10px; color: #34d399;">0.0013</td>
+                      <td style="padding: 8px 10px; color: #34d399;">2.22% (-33.1dB)</td>
+                      <td style="padding: 8px 10px;">0.0037</td>
+                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-103.05 dBFS</td>
+                      <td style="padding: 8px 10px;">Sensitive band <strong>4.3dB quieter</strong></td>
                     </tr>
                     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
                       <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">NS-15</td>

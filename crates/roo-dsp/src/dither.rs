@@ -576,7 +576,7 @@ pub struct PcmChannelDither {
     pub rng2: Xoshiro256PlusPlus,
     avx_rng1: [Xoshiro256PlusPlus; 4],
     avx_rng2: [Xoshiro256PlusPlus; 4],
-    pub prev_tpdf: f64,
+    pub prev_uniform: f64,
     pub err_history: [f64; NOISE_SHAPER_TAPS],
     pub shaper_coeffs: [f64; NOISE_SHAPER_TAPS],
     pub shibata_fir_coeffs: [f64; NOISE_SHAPER_TAPS],
@@ -661,7 +661,7 @@ impl PcmChannelDither {
             rng2,
             avx_rng1: [a1_0, a1_1, a1_2, a1_3],
             avx_rng2: [a2_0, a2_1, a2_2, a2_3],
-            prev_tpdf: 0.0,
+            prev_uniform: 0.0,
             err_history: [0.0; NOISE_SHAPER_TAPS],
             shaper_coeffs: cached.shaper_coeffs,
             shibata_fir_coeffs: cached.shibata_fir_coeffs,
@@ -680,7 +680,7 @@ impl PcmChannelDither {
     }
 
     pub fn reset(&mut self) {
-        self.prev_tpdf = 0.0;
+        self.prev_uniform = 0.0;
         self.err_history = [0.0; NOISE_SHAPER_TAPS];
         self.err_ring = [0.0; 32];
         self.err_pos = 0;
@@ -700,10 +700,11 @@ impl PcmChannelDither {
                 self.rng.next_f64_u01() - self.rng2.next_f64_u01()
             }
             DitherType::HpTpdf => {
-                let cur = self.rng.next_f64_u01() - self.rng2.next_f64_u01();
-                let hp = cur - self.prev_tpdf;
-                self.prev_tpdf = cur;
-                hp * 0.5
+                // Differences of one uniform sequence: exactly triangular and first-order high-passed
+                let cur = self.rng.next_f64_u01();
+                let hp = cur - self.prev_uniform;
+                self.prev_uniform = cur;
+                hp
             }
             DitherType::NoiseShaped | DitherType::Shibata | DitherType::ShibataSafe => {
                 // TPDF base dither for error-feedback loop
@@ -1544,7 +1545,7 @@ impl StereoPcmDitherer {
 pub struct DsdChannelDither {
     pub rng: Xoshiro256PlusPlus,
     pub rng2: Xoshiro256PlusPlus,
-    pub prev_tpdf: f64,
+    pub prev_uniform: f64,
     pub prev_gauss: f64,
     pub err_history: [f64; 2],
 }
@@ -1556,7 +1557,7 @@ impl DsdChannelDither {
         Self {
             rng,
             rng2,
-            prev_tpdf: 0.0,
+            prev_uniform: 0.0,
             prev_gauss: 0.0,
             err_history: [0.0; 2],
         }
@@ -1575,10 +1576,10 @@ impl DsdChannelDither {
                 (self.rng.next_f64_u01() - self.rng2.next_f64_u01()) * DSD_DITHER_AMP
             }
             DitherType::HpTpdf => {
-                let cur = (self.rng.next_f64_u01() - self.rng2.next_f64_u01()) * DSD_DITHER_AMP;
-                let hp = cur - self.prev_tpdf;
-                self.prev_tpdf = cur;
-                hp * 0.5
+                let cur = self.rng.next_f64_u01() * DSD_DITHER_AMP;
+                let hp = cur - self.prev_uniform;
+                self.prev_uniform = cur;
+                hp
             }
             DitherType::NoiseShaped | DitherType::Shibata | DitherType::ShibataSafe => {
                 let base = (self.rng.next_f64_u01() - self.rng2.next_f64_u01()) * DSD_DITHER_AMP;
@@ -1685,38 +1686,20 @@ pub fn estimate_stereo_true_peak_4x(left: &[f64], right: &[f64]) -> f64 {
     scan_channel(right, p_l)
 }
 
-/// Estimate the 8x oversampled stereo True-Peak magnitude using a 12-tap Kaiser-windowed sinc
-/// polyphase bank (`half_len = 6`, `beta = 6.5`) per ITU-R BS.1770-4 style inter-sample peak detection.
-/// Accurately catches steep brickwall Gibbs overshoots before DSD modulation or high-order FIR upsampling.
-pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
-    let n = left.len().min(right.len());
-    if n == 0 {
-        return 0.0;
-    }
+const TRUE_PEAK_TAPS: usize = 12;
+/// Samples ahead of the interpolated interval that the true-peak kernels use
+const TRUE_PEAK_BEFORE: usize = 5;
+/// Intervals whose samples stay below this share of the level of interest cannot exceed it in practice.
+const TRUE_PEAK_SKIP: f64 = 0.62;
 
-    let mut raw_peak = 0.0f64;
-    for i in 0..n {
-        let al = left[i].abs();
-        let ar = right[i].abs();
-        if al > raw_peak {
-            raw_peak = al;
-        }
-        if ar > raw_peak {
-            raw_peak = ar;
-        }
-    }
-    if n < 16 || raw_peak <= 0.60 {
-        return raw_peak;
-    }
-
-    // Cached 7 fractional phase kernels (k/8 for k=1..=7), 12 taps covering [-5 .. +6] relative to i
-    const TAPS: usize = 12;
-    static TRUE_PEAK_8X_PHASES: std::sync::OnceLock<[[f64; TAPS]; 7]> = std::sync::OnceLock::new();
-    let phases = TRUE_PEAK_8X_PHASES.get_or_init(|| {
+/// 7 fractional phase kernels (k/8 for k=1..=7), 12 taps covering [-5 .. +6] relative to a sample
+fn true_peak_8x_phases() -> &'static [[f64; TRUE_PEAK_TAPS]; 7] {
+    static TRUE_PEAK_8X_PHASES: std::sync::OnceLock<[[f64; TRUE_PEAK_TAPS]; 7]> = std::sync::OnceLock::new();
+    TRUE_PEAK_8X_PHASES.get_or_init(|| {
         const HALF: isize = 6;
         const BETA: f64 = 6.5;
         let i0_beta = crate::fir::bessel_i0(BETA);
-        let mut out = [[0.0f64; TAPS]; 7];
+        let mut out = [[0.0f64; TRUE_PEAK_TAPS]; 7];
         for p in 0..7 {
             let frac = (p + 1) as f64 / 8.0;
             let mut sum = 0.0f64;
@@ -1746,7 +1729,50 @@ pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
             }
         }
         out
-    });
+    })
+}
+
+/// True peak from sample `k` up to the next one. Below `level` it may return only the sample peak.
+#[inline]
+fn interval_true_peak_8x(x: &[f64], k: usize, level: f64) -> f64 {
+    let mut peak = x[k].abs();
+    if peak.max(x[k + 1].abs()) < level * TRUE_PEAK_SKIP {
+        return peak;
+    }
+    let win = &x[k - TRUE_PEAK_BEFORE..k - TRUE_PEAK_BEFORE + TRUE_PEAK_TAPS];
+    for row in true_peak_8x_phases() {
+        let acc: f64 = win.iter().zip(row).map(|(a, b)| a * b).sum();
+        peak = peak.max(acc.abs());
+    }
+    peak
+}
+
+/// Estimate the 8x oversampled stereo True-Peak magnitude using a 12-tap Kaiser-windowed sinc
+/// polyphase bank (`half_len = 6`, `beta = 6.5`) per ITU-R BS.1770-4 style inter-sample peak detection.
+/// Accurately catches steep brickwall Gibbs overshoots before DSD modulation or high-order FIR upsampling.
+pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
+    let n = left.len().min(right.len());
+    if n == 0 {
+        return 0.0;
+    }
+
+    let mut raw_peak = 0.0f64;
+    for i in 0..n {
+        let al = left[i].abs();
+        let ar = right[i].abs();
+        if al > raw_peak {
+            raw_peak = al;
+        }
+        if ar > raw_peak {
+            raw_peak = ar;
+        }
+    }
+    if n < 16 || raw_peak <= 0.60 {
+        return raw_peak;
+    }
+
+    const TAPS: usize = TRUE_PEAK_TAPS;
+    let phases = true_peak_8x_phases();
 
     let scan_channel = |ch: &[f64], mut peak: f64| -> f64 {
         let mut thresh = (peak * 0.62).max(0.45);
@@ -1774,100 +1800,148 @@ pub fn estimate_stereo_true_peak_8x(left: &[f64], right: &[f64]) -> f64 {
     scan_channel(right, p_l)
 }
 
-/// Stateful smooth stereo True-Peak limiter using 8x ITU-R BS.1770-4 inter-sample peak
-/// detection, smooth pre-peak attack ramp, and ~80 ms exponential release so adjacent blocks
-/// never exhibit hard step gain discontinuities.
+/// Look-ahead stereo true-peak limiter. The gain eases down over 1.5 ms and is already in place when
+/// a peak arrives, then recovers with an ~80 ms time constant, so it never steps between samples.
+/// Output is delayed by [`Self::latency`] frames; the first call starts with that many silent ones.
 #[derive(Debug, Clone)]
 pub struct StereoTruePeakLimiter {
     ceiling: f64,
     sample_rate: f64,
-    current_gain: f64,
     release_coeff: f64,
+    /// Length of the gain ramp in samples
+    ramp: usize,
+    latency: usize,
+    delay_l: Vec<f64>,
+    delay_r: Vec<f64>,
+    /// Smallest gain needed over the last `ramp + 1` samples (monotonic queue of position, gain)
+    needed: std::collections::VecDeque<(u64, f64)>,
+    pos: u64,
+    /// `needed` with exponential release
+    held: f64,
+    /// The last `ramp` values of `1 - held`, whose mean is the applied reduction
+    recent: Vec<f64>,
+    reduction_sum: f64,
+    current_gain: f64,
 }
 
 impl StereoTruePeakLimiter {
+    /// Input samples the true-peak estimate needs after the interval it looks at
+    const PEAK_REACH: usize = 6;
+
     pub fn new(ceiling: f64, sample_rate: f64) -> Self {
         let fs = sample_rate.max(8000.0);
+        let ramp = (0.0015 * fs).round() as usize;
+        let latency = ramp + Self::PEAK_REACH;
         Self {
             ceiling: ceiling.clamp(0.1, 1.0),
             sample_rate: fs,
-            current_gain: 1.0,
             release_coeff: (-1.0 / (0.080 * fs)).exp(),
+            ramp,
+            latency,
+            delay_l: vec![0.0; latency + TRUE_PEAK_BEFORE],
+            delay_r: vec![0.0; latency + TRUE_PEAK_BEFORE],
+            needed: std::collections::VecDeque::new(),
+            pos: 0,
+            held: 1.0,
+            recent: vec![0.0; ramp],
+            reduction_sum: 0.0,
+            current_gain: 1.0,
         }
     }
 
     pub fn reset(&mut self) {
-        self.current_gain = 1.0;
+        *self = Self::new(self.ceiling, self.sample_rate);
     }
 
     pub fn current_gain(&self) -> f64 {
         self.current_gain
     }
 
+    /// Frames by which the output lags the input.
+    pub fn latency(&self) -> usize {
+        self.latency
+    }
+
+    /// Whether nothing has been processed since creation or `reset`.
+    pub fn is_fresh(&self) -> bool {
+        self.pos == 0
+    }
+
     pub fn process_block(&mut self, left: &mut [f64], right: &mut [f64]) {
+        self.run(left, right, true);
+    }
+
+    /// Delay like `process_block` but leave peaks alone, for output that must stay bit-exact.
+    pub fn pass_block(&mut self, left: &mut [f64], right: &mut [f64]) {
+        self.run(left, right, false);
+    }
+
+    fn run(&mut self, left: &mut [f64], right: &mut [f64], limit: bool) {
         let n = left.len().min(right.len());
         if n == 0 {
             return;
         }
-        // At >= 352.8 kHz the signal is already >= 8x oversampled relative to 44.1/48 kHz;
-        // direct sample peak is accurate without redundant 3+ MHz 8x FIR interpolation.
-        let tp = if self.sample_rate >= 352_800.0 {
-            let mut p = 0.0f64;
-            for i in 0..n {
-                let al = left[i].abs();
-                let ar = right[i].abs();
-                if al > p { p = al; }
-                if ar > p { p = ar; }
-            }
-            p
-        } else {
-            estimate_stereo_true_peak_8x(&left[..n], &right[..n])
-        };
-        let target_gain = if tp > self.ceiling && tp.is_finite() {
-            (self.ceiling / tp).clamp(0.05, 1.0)
-        } else {
-            1.0
-        };
+        // `delay` holds the not yet emitted input, preceded by the history the peak estimate needs.
+        self.delay_l.extend_from_slice(&left[..n]);
+        self.delay_r.extend_from_slice(&right[..n]);
+        let (dl, dr) = (&self.delay_l[..], &self.delay_r[..]);
+        left[..n].copy_from_slice(&dl[TRUE_PEAK_BEFORE..TRUE_PEAK_BEFORE + n]);
+        right[..n].copy_from_slice(&dr[TRUE_PEAK_BEFORE..TRUE_PEAK_BEFORE + n]);
 
-        // Fast unity pass-through when limiter is idle and block is cleanly below ceiling
-        if target_gain >= 1.0 - 1e-7 && (self.current_gain - 1.0).abs() <= 1e-7 {
-            self.current_gain = 1.0;
-            return;
-        }
-
-        if target_gain < self.current_gain {
-            // Smooth attack reaching target_gain before the first hot excursion inside the block
-            let pre_thresh = self.ceiling * 0.90;
-            let first_hot = (0..n)
-                .find(|&i| left[i].abs().max(right[i].abs()) > pre_thresh)
-                .unwrap_or_else(|| n.min(16));
-            let ramp_n = first_hot.clamp(1, 32).min(n);
-            let start_g = self.current_gain;
-            let delta = target_gain - start_g;
-            let denom = ramp_n as f64;
-            for i in 0..ramp_n {
-                let alpha = 0.5 * (1.0 - (PI * ((i + 1) as f64) / denom).cos());
-                let g = start_g + delta * alpha;
-                left[i] *= g;
-                right[i] *= g;
-            }
-            for i in ramp_n..n {
-                left[i] *= target_gain;
-                right[i] *= target_gain;
-            }
-            self.current_gain = target_gain;
-        } else {
-            // Exponential release toward target_gain
-            let one_minus = 1.0 - self.release_coeff;
+        // At >= 352.8 kHz the signal is already >= 8x oversampled relative to 44.1/48 kHz.
+        let interpolate = self.sample_rate < 352_800.0;
+        let ahead = TRUE_PEAK_BEFORE + self.ramp;
+        let threshold = if interpolate { self.ceiling * TRUE_PEAK_SKIP } else { self.ceiling };
+        let hot = limit
+            && dl[ahead..=ahead + n].iter().chain(&dr[ahead..=ahead + n]).any(|v| v.abs() >= threshold);
+        let idle = self.held >= 1.0 && self.reduction_sum == 0.0 && self.needed.is_empty();
+        if hot || !idle {
+            let ramp = self.ramp as u64;
             for i in 0..n {
-                self.current_gain += one_minus * (target_gain - self.current_gain);
+                let k = ahead + i;
+                let peak = if !hot {
+                    0.0
+                } else if interpolate {
+                    interval_true_peak_8x(dl, k, self.ceiling).max(interval_true_peak_8x(dr, k, self.ceiling))
+                } else {
+                    dl[k].abs().max(dr[k].abs())
+                };
+                let now = self.pos + i as u64;
+                if peak > self.ceiling && peak.is_finite() {
+                    let gain = (self.ceiling / peak).max(0.05);
+                    while self.needed.back().is_some_and(|b| b.1 >= gain) {
+                        self.needed.pop_back();
+                    }
+                    self.needed.push_back((now, gain));
+                }
+                while self.needed.front().is_some_and(|f| f.0 + ramp + 1 < now) {
+                    self.needed.pop_front();
+                }
+                let target = self.needed.front().map_or(1.0, |f| f.1);
+                if target <= self.held {
+                    self.held = target;
+                } else {
+                    self.held = target - (target - self.held) * self.release_coeff;
+                    if target >= 1.0 && self.held > 1.0 - 1e-7 {
+                        self.held = 1.0;
+                    }
+                }
+                let slot = (now % ramp) as usize;
+                let reduction = 1.0 - self.held;
+                self.reduction_sum += reduction - self.recent[slot];
+                self.recent[slot] = reduction;
+                if slot == 0 {
+                    // Summed afresh so that rounding errors cannot build up
+                    self.reduction_sum = self.recent.iter().sum();
+                }
+                self.current_gain = 1.0 - self.reduction_sum / ramp as f64;
                 left[i] *= self.current_gain;
                 right[i] *= self.current_gain;
             }
-            if target_gain >= 1.0 && (1.0 - self.current_gain).abs() <= 1e-7 {
-                self.current_gain = 1.0;
-            }
         }
+        self.pos += n as u64;
+        self.delay_l.drain(..n);
+        self.delay_r.drain(..n);
     }
 }
 
@@ -1891,33 +1965,46 @@ mod tests {
     }
 
     #[test]
-    fn test_stereo_true_peak_limiter_smooth_attack_and_release() {
-        let mut lim = StereoTruePeakLimiter::new(0.94406, 44_100.0);
-        // Block 1: hot burst starting after 16 samples -> clamps smoothly before peak
-        let mut l1 = vec![0.2f64; 512];
-        let mut r1 = vec![-0.2f64; 512];
-        for i in 16..512 {
-            l1[i] = 1.25 * (2.0 * PI * 997.0 * i as f64 / 44_100.0).sin();
-            r1[i] = -l1[i];
+    fn test_hp_tpdf_error_is_independent_of_the_signal() {
+        for step in 0..=5 {
+            let x = 100.0 + step as f64 / 10.0;
+            let input = vec![x / 32767.0; 400_000];
+            let mut out = vec![0i16; input.len()];
+            PcmChannelDither::new(11, 99).quantize_16bit_slice(&input, &mut out, DitherType::HpTpdf);
+            let n = out.len() as f64;
+            let mean = out.iter().map(|&q| q as f64 - x).sum::<f64>() / n;
+            let power = out.iter().map(|&q| (q as f64 - x).powi(2)).sum::<f64>() / n;
+            assert!(mean.abs() < 0.003, "x={x}: mean error {mean}");
+            assert!((power - 0.25).abs() < 0.004, "x={x}: noise power {power}");
         }
-        lim.process_block(&mut l1, &mut r1);
-        assert!(lim.current_gain() < 0.80, "expected limiter attenuation, got {}", lim.current_gain());
-        let max_l1 = l1.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-        assert!(max_l1 <= 0.95, "expected clamped peak <= 0.95, got {}", max_l1);
+    }
 
-        // Block 2: quiet DC=0.5 block immediately after hot block -> sample 0 starts from previous gain (~0.75), NO step jump to 1.0
-        let g_before_b2 = lim.current_gain();
-        let mut l2 = vec![0.5f64; 4096];
-        let mut r2 = vec![-0.5f64; 4096];
-        lim.process_block(&mut l2, &mut r2);
-        assert!(
-            (l2[0] / 0.5 - g_before_b2).abs() < 0.01,
-            "Block 2 sample 0 must release continuously from {}, got ratio {}",
-            g_before_b2,
-            l2[0] / 0.5
-        );
-        // After ~93ms @ 44.1kHz, gain releases noticeably toward 1.0
-        assert!(lim.current_gain() > g_before_b2 + 0.15);
+    #[test]
+    fn test_stereo_true_peak_limiter_has_no_gain_steps() {
+        let fs = 44_100.0;
+        // Quiet, then a burst that begins right at a block boundary, then quiet again
+        let tone = |i: usize| (2.0 * PI * 997.0 * i as f64 / fs + 1.5).sin();
+        let input: Vec<f64> = (0..20_480)
+            .map(|i| if (4096..8192).contains(&i) { 1.3 * tone(i) } else { 0.3 * tone(i) })
+            .collect();
+        for block in [64usize, 512, 4096] {
+            let mut lim = StereoTruePeakLimiter::new(0.94406, fs);
+            let delay = lim.latency();
+            let mut l = input.clone();
+            let mut r: Vec<f64> = input.iter().map(|v| -v).collect();
+            for (a, b) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+                lim.process_block(a, b);
+            }
+            assert!(estimate_stereo_true_peak_8x(&l, &r) <= 0.9445, "block {block}");
+            let gains: Vec<f64> = (0..input.len() - delay)
+                .map(|i| if input[i].abs() > 0.01 { l[i + delay] / input[i] } else { f64::NAN })
+                .collect();
+            for w in gains.windows(2).filter(|w| w[0].is_finite() && w[1].is_finite()) {
+                assert!((w[1] / w[0]).log10().abs() * 20.0 < 0.1, "gain step {} -> {}", w[0], w[1]);
+            }
+            assert!(gains[..2000].iter().all(|g| g.is_nan() || *g == 1.0));
+            assert!(lim.current_gain() > 0.93, "released to {}", lim.current_gain());
+        }
     }
 
     #[test]
