@@ -7,19 +7,21 @@
   const DECK_PREF_KEY = 'rooplayer_deck_appearance';
   const VU_STYLE_KEY = 'rooplayer_deck_vu_style';
 
+  // Labels carry model numbers only, never brand names. The saved preference is the index,
+  // so keep the order.
   const VU_STYLES = [
     { id: 'optical', label: 'Optical Linear VU' },
     { id: 'analog', label: 'Dual Analog VU' },
-    { id: 'mcintosh', label: 'McIntosh Blue VU' },
+    { id: 'mcintosh', label: 'Blue Analog VU' },
     { id: 'vfd', label: 'VFD Dual Bar VU' },
     { id: 'led', label: 'LED Studio Ladder' },
     { id: 'mirror', label: 'Mirror Center VU' },
     { id: 'scope', label: 'CRT Scope VU' },
-    { id: 'luxman590', label: 'Luxman L-590AXII' },
-    { id: 'ma12000', label: 'McIntosh MA12000' },
-    { id: 'accuphase6000', label: 'Accuphase E-6000' },
-    { id: 'luxman509z', label: 'LUXMAN L-509Z' },
-    { id: 'taSymphonia', label: 'T+A Symphonia' },
+    { id: 'luxman590', label: 'L-590AXII' },
+    { id: 'ma12000', label: 'MA12000' },
+    { id: 'accuphase6000', label: 'E-6000' },
+    { id: 'luxman509z', label: 'L-509Z' },
+    { id: 'taSymphonia', label: 'Symphonia' },
   ];
 
   // Lazy-loaded Nano Banana photorealistic needle-free VU faceplates
@@ -1246,14 +1248,14 @@
       }
     }
 
-    // Classic LUXMAN editorial typography & model badge
-    ctx.font = `700 ${Math.max(10, Math.round(h * 0.092))}px Georgia, "Times New Roman", serif`;
+    // Model badge
+    ctx.font = `500 ${Math.max(10, Math.round(h * 0.092))}px Arial, system-ui, sans-serif`;
     ctx.fillStyle = 'rgba(28, 16, 6, 0.82)';
-    ctx.fillText('LUXMAN', cx, y + h * 0.56);
+    ctx.fillText('L-590AXII', cx, y + h * 0.56);
 
     ctx.font = `600 ${Math.max(7.5, Math.round(h * 0.064))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
     ctx.fillStyle = 'rgba(36, 20, 8, 0.68)';
-    ctx.fillText('L-590AXII · CLASS A', cx, y + h * 0.70);
+    ctx.fillText('CLASS A', cx, y + h * 0.70);
 
     ctx.textAlign = 'left';
     ctx.fillText(chLabel, x + 12, y + h - 12);
@@ -1595,14 +1597,14 @@
       }
     }
 
-    // Accuphase classic italic serif wordmark + model legend
-    ctx.font = `italic 700 ${Math.max(10.5, Math.round(h * 0.095))}px Georgia, "Times New Roman", serif`;
-    ctx.fillStyle = '#0f5132'; // Signature Accuphase emerald-teal brand mark
-    ctx.fillText('Accuphase', cx, y + h * 0.56);
+    // Model badge
+    ctx.font = `500 ${Math.max(10.5, Math.round(h * 0.095))}px Arial, system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(38, 26, 16, 0.92)';
+    ctx.fillText('E-6000', cx, y + h * 0.56);
 
     ctx.font = `600 ${Math.max(7.2, Math.round(h * 0.06))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
     ctx.fillStyle = 'rgba(35, 25, 11, 0.72)';
-    ctx.fillText('E-6000 · PEAK POWER', cx, y + h * 0.69);
+    ctx.fillText('PEAK POWER', cx, y + h * 0.69);
 
     ctx.textAlign = 'left';
     ctx.fillText(chLabel, x + 12, y + h - 11);
@@ -1774,14 +1776,14 @@
       }
     }
 
-    // LUXMAN L-509Z LIFES markings
-    ctx.font = `700 ${Math.max(10, Math.round(h * 0.092))}px Georgia, "Times New Roman", serif`;
+    // Model badge
+    ctx.font = `500 ${Math.max(10, Math.round(h * 0.092))}px Arial, system-ui, sans-serif`;
     ctx.fillStyle = '#0f172a';
-    ctx.fillText('LUXMAN', cx, y + h * 0.56);
+    ctx.fillText('L-509Z', cx, y + h * 0.56);
 
     ctx.font = `600 ${Math.max(7.4, Math.round(h * 0.062))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
     ctx.fillStyle = '#475569';
-    ctx.fillText('L-509Z · LIFES', cx, y + h * 0.69);
+    ctx.fillText('VU', cx, y + h * 0.69);
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#334155';
@@ -1933,11 +1935,6 @@
       ctx.fillText(tk.db, cx + cos * (arcR - 11.5), pivotY + sin * (arcR - 11.5));
     }
 
-    // Fine T+A mark inside upper white dial
-    ctx.font = `800 ${Math.max(6.5, Math.round(r * 0.15))}px "Segoe UI", Arial, sans-serif`;
-    ctx.fillStyle = '#0f172a';
-    ctx.fillText('T+A', cx, cy + r * 0.01);
-
     // Signature vivid red razor-thin pointer needle
     const clampedPos = Math.max(0, Math.min(1, pos));
     const needleAng = startAng + clampedPos * (endAng - startAng);
@@ -2007,17 +2004,13 @@
     ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
     ctx.fillRect(0, h - 1.5, w, 1.5);
 
-    // Left brand mark: T+A / Symphonia (matching real faceplate)
+    // Left model name
     const leftPad = Math.max(18, Math.round(w * 0.045));
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = `900 ${Math.max(15, Math.round(h * 0.155))}px "Segoe UI", Arial, sans-serif`;
-    ctx.fillStyle = '#111318';
-    ctx.fillText('T+A', leftPad, h * 0.43);
-
-    ctx.font = `500 ${Math.max(8.5, Math.round(h * 0.078))}px Georgia, "Times New Roman", serif`;
-    ctx.fillStyle = '#334155';
-    ctx.fillText('Symphonia', leftPad, h * 0.62);
+    ctx.font = `600 ${Math.max(9, Math.round(h * 0.088))}px "Segoe UI", Arial, sans-serif`;
+    ctx.fillStyle = '#1f2937';
+    ctx.fillText('Symphonia', leftPad, h * 0.50);
 
     // Twin iconic circular VU meters side-by-side
     const meterR = Math.min(h * 0.39, w * 0.125);

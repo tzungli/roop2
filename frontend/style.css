@@ -21416,7 +21416,7 @@ body.roo-window-hidden *::after {
 }
 
 
-/* ---- 4. SONY D-50 Portable Compact Disc Player (1984) ---- */
+/* ---- 4. D-50 Portable Compact Disc Player (1984) ---- */
 .np-d50-deck {
   padding: 0;
   background: linear-gradient(165deg, #23252a 0%, #15171b 60%, #0e1013 100%);
@@ -21432,14 +21432,13 @@ body.roo-window-hidden *::after {
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
 }
 
-.np-d50-sony-logo {
+.np-d50-model {
   position: absolute;
   top: 9px;
   left: 14px;
-  font-family: Georgia, "Times New Roman", serif;
   font-size: 13px;
   font-weight: 800;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   color: #e2e8f0;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
   z-index: 3;
@@ -21743,7 +21742,7 @@ body.roo-window-hidden *::after {
 }
 
 
-/* ---- 5. NEC PC Engine + CD-ROM² + Interface Unit (1988) ---- */
+/* ---- 5. PC Engine + CD-ROM² + Interface Unit (1988) ---- */
 .np-pce-deck {
   padding: 0;
   background: linear-gradient(180deg, #525760 0%, #3d4149 26%, #c8c5ba 26%, #b9b5a8 100%);
@@ -21818,22 +21817,6 @@ body.roo-window-hidden *::after {
   box-shadow: 0 0 8px #22c55e;
 }
 
-.np-pce-he-blue {
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.04em;
-  color: #38bdf8;
-  line-height: 1;
-}
-
-.np-pce-he-blue small {
-  display: block;
-  font-size: 5px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-align: center;
-}
-
 /* Twin-Bay Lower Deck */
 .np-pce-bays {
   flex: 1;
@@ -21854,27 +21837,6 @@ body.roo-window-hidden *::after {
   padding: 6px;
   box-sizing: border-box;
   overflow: hidden;
-}
-
-.np-pce-nec {
-  position: absolute;
-  top: 5px;
-  left: 7px;
-  font-size: 7.5px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-  z-index: 3;
-}
-
-.np-pce-he-gray {
-  position: absolute;
-  top: 5px;
-  right: 7px;
-  font-size: 8px;
-  font-weight: 900;
-  color: var(--text-muted);
-  z-index: 3;
 }
 
 .np-pce-cd-lid {
@@ -22284,7 +22246,7 @@ body.roo-window-hidden *::after {
   background: radial-gradient(circle, rgba(10, 12, 16, 0.85) 38%, rgba(71, 85, 105, 0.55) 42%, transparent 100%);
 }
 
-/* 4. Photorealistic SONY D-50 (Bottom-left 90-degree translucent spinning CD window) */
+/* 4. Photorealistic D-50 (Bottom-left 90-degree translucent spinning CD window) */
 .np-d50-deck {
   background: #14161a url("assets/decks/deck-d50.jpg") center / cover no-repeat;
 }
@@ -22294,7 +22256,7 @@ body.roo-window-hidden *::after {
   border-bottom: none;
   box-shadow: none;
 }
-.np-d50-deck .np-d50-sony-logo,
+.np-d50-deck .np-d50-model,
 .np-d50-deck .np-d50-lid-surface,
 .np-d50-deck .np-d50-open-btn,
 .np-d50-deck .np-d50-lcd-labels,
@@ -22353,14 +22315,12 @@ body.roo-window-hidden *::after {
   color: #141a13;
 }
 
-/* 5. Photorealistic NEC PC Engine + CD-ROM² + Interface Unit */
+/* 5. Photorealistic PC Engine + CD-ROM² + Interface Unit */
 .np-pce-deck {
   background: #2b2e35 url("assets/decks/deck-pce.jpg") center / cover no-repeat;
 }
 .np-pce-deck .np-pce-interface,
 .np-pce-deck .np-pce-core-unit,
-.np-pce-deck .np-pce-nec,
-.np-pce-deck .np-pce-he-gray,
 .np-pce-deck .np-pce-cd-dome,
 .np-pce-deck .np-pce-cd-controls,
 .np-pce-deck .np-pce-win-digital {
