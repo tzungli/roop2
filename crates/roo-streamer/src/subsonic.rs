@@ -122,6 +122,12 @@ pub fn register_subsonic_library(db: Arc<LibraryDatabase>) {
     invalidate_subsonic_catalog();
 }
 
+/// Folders of the registered music library.
+pub(crate) fn library_folders() -> Vec<String> {
+    let db = SUBSONIC_DB.read().ok().and_then(|g| g.clone());
+    db.and_then(|db| db.get_folders().ok()).unwrap_or_default()
+}
+
 pub fn set_subsonic_config(cfg: SubsonicConfig) {
     if let Ok(mut w) = SUBSONIC_CONFIG.write() {
         *w = cfg;

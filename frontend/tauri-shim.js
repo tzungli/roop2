@@ -20,6 +20,9 @@
     return null;
   }
 
+  // Lets this window play local files through the stream server; loaded at the end of this file
+  let streamKey = '';
+
   // TIDAL tracks in use (see app.js): cache cleanup on the Rust side keeps these files
   const tidalProtectIds = () => (typeof window.getTidalProtectedIds === 'function' ? window.getTidalProtectedIds() : null);
 
@@ -878,13 +881,15 @@
     // Media file URL helper
     getMediaUrl: (absolutePath) => {
       if (!absolutePath) return '';
-      return `http://127.0.0.1:39840/sox-stream?file_path=${encodeURIComponent(absolutePath)}`;
+      return `http://127.0.0.1:39840/sox-stream?file_path=${encodeURIComponent(absolutePath)}&key=${streamKey}`;
     },
     getCoverUrl: (absolutePath, size = 360) => {
       if (!absolutePath) return '';
       return `http://127.0.0.1:39840/cover?path=${encodeURIComponent(absolutePath)}&size=${size}`;
     }
   };
+
+  invoke('app_stream_key').then((key) => { streamKey = key; }).catch(() => {});
 
   console.log('[TauriShim] window.electronAPI successfully initialized.');
 })();

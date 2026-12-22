@@ -127,6 +127,7 @@ async fn main() {
         audio_capture.pcm_bits_atomic(),
     );
     roo_streamer::register_subsonic_library(library_state.db.clone());
+    roo_streamer::register_cover_dirs(vec![library_state.covers_dir.clone(), app_data_dir.join("portraits")]);
     let subsonic_state = SubsonicState::new(app_data_dir.clone());
     let window_state_path = app_data_dir.join("window_state.json");
     let portrait_cache_state = PortraitCacheState::new(app_data_dir.clone());
@@ -532,6 +533,7 @@ async fn main() {
             filters_save_slot,
             filters_delete_slot,
             filters_preview,
+            app_stream_key,
             capture_step,
             // WASAPI Exclusive & ASIO commands
             exclusive_probe,

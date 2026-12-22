@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -31,6 +31,38 @@ static COVER_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> =
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     });
+
+/// Origin of the app's own window, the only page that may use `/cover`.
+const APP_ORIGIN: &str = if cfg!(any(windows, target_os = "android")) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
+
+const MAX_COVER_BYTES: usize = 32 * 1024 * 1024;
+
+/// Folders of the app itself that hold cover images and artist portraits.
+static COVER_DIRS: std::sync::LazyLock<RwLock<Vec<std::path::PathBuf>>> =
+    std::sync::LazyLock::new(|| RwLock::new(Vec::new()));
+
+pub fn register_cover_dirs(dirs: Vec<std::path::PathBuf>) {
+    if let Ok(mut w) = COVER_DIRS.write() {
+        *w = dirs;
+    }
+}
+
+/// Changes on every start. `/sox-stream` and `/dsd-stream` play any local file by path (imported
+/// playlists may point outside the library), so only the app's own window, which knows it, may use them.
+static APP_STREAM_KEY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use rand::RngCore;
+    let mut key = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    key.iter().map(|b| format!("{b:02x}")).collect()
+});
+
+pub fn app_stream_key() -> &'static str {
+    &APP_STREAM_KEY
+}
 
 #[derive(Clone)]
 struct AirPlayRxLiveSource {
@@ -275,42 +307,52 @@ impl StreamServer {
     }
 
     pub async fn run(&self) -> Result<()> {
-        let app = Router::new()
-            .route("/display", get(crate::display::handle_display_page))
-            .route("/display/", get(crate::display::handle_display_page))
-            .route("/display/state", get(crate::display::handle_display_state))
-            .route("/stream/:token/:filename", get(handle_stream_token))
-            .route("/stream/:token", get(handle_stream_token_simple))
-            .route("/cover/:token/:filename", get(handle_cover_token))
-            .route("/cover/:token", get(handle_cover_token_simple))
-            .route("/sox-stream", get(handle_stream))
-            .route("/dsd-stream", get(handle_dsd_stream))
-            .route("/airplay-receiver/live.wav", get(handle_airplay_receiver_live_wav))
-            .route("/airplay-receiver/live.dsf", get(handle_airplay_receiver_live_dsf))
-            .route("/capture-rx/live.wav", get(handle_capture_live_wav))
-            .route("/capture-rx/live.dsf", get(handle_capture_live_dsf))
-            .route("/radio-rx/live.wav", get(handle_radio_live_wav))
-            .route("/radio-rx/live.dsf", get(handle_radio_live_dsf))
-            .route("/dlna-rx/device.xml", get(handle_dlna_rx_device_xml))
-            .route("/dlna-rx/scpd/:name", get(handle_dlna_rx_scpd))
-            .route("/dlna-rx/control/:svc", post(handle_dlna_rx_control))
-            .route("/dlna-rx/event/:svc", any(handle_dlna_rx_event))
-            .route("/cover", get(handle_cover))
-            .route("/app-icon.jpg", get(handle_app_icon))
-            .route(
-                "/rest/:method",
-                get(crate::subsonic::handle_subsonic_rest).post(crate::subsonic::handle_subsonic_rest),
-            )
-            .layer(CorsLayer::permissive())
-            .with_state(self.state.clone());
+        let app = build_router(self.state.clone());
 
         let addr = SocketAddr::from(([0, 0, 0, 0], self.port));
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!("Audio stream server listening on http://{} (TCP_NODELAY enabled)", addr);
 
-        axum::serve(listener, app).tcp_nodelay(true).await?;
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .tcp_nodelay(true)
+            .await?;
         Ok(())
     }
+}
+
+fn build_router(state: Arc<StreamServerState>) -> Router {
+    let app_streams = Router::new()
+        .route("/sox-stream", get(handle_stream))
+        .route("/dsd-stream", get(handle_dsd_stream))
+        .route_layer(axum::middleware::from_fn(require_app_stream_key));
+    Router::new()
+        .route("/display", get(crate::display::handle_display_page))
+        .route("/display/", get(crate::display::handle_display_page))
+        .route("/display/state", get(crate::display::handle_display_state))
+        .route("/stream/:token/:filename", get(handle_stream_token))
+        .route("/stream/:token", get(handle_stream_token_simple))
+        .route("/cover/:token/:filename", get(handle_cover_token))
+        .route("/cover/:token", get(handle_cover_token_simple))
+        .route("/airplay-receiver/live.wav", get(handle_airplay_receiver_live_wav))
+        .route("/airplay-receiver/live.dsf", get(handle_airplay_receiver_live_dsf))
+        .route("/capture-rx/live.wav", get(handle_capture_live_wav))
+        .route("/capture-rx/live.dsf", get(handle_capture_live_dsf))
+        .route("/radio-rx/live.wav", get(handle_radio_live_wav))
+        .route("/radio-rx/live.dsf", get(handle_radio_live_dsf))
+        .route("/dlna-rx/device.xml", get(handle_dlna_rx_device_xml))
+        .route("/dlna-rx/scpd/:name", get(handle_dlna_rx_scpd))
+        .route("/dlna-rx/control/:svc", post(handle_dlna_rx_control))
+        .route("/dlna-rx/event/:svc", any(handle_dlna_rx_event))
+        .route("/app-icon.jpg", get(handle_app_icon))
+        .route(
+            "/rest/:method",
+            get(crate::subsonic::handle_subsonic_rest).post(crate::subsonic::handle_subsonic_rest),
+        )
+        .layer(CorsLayer::permissive())
+        // Added after the CORS layer on purpose: other websites must not be able to read these
+        .route("/cover", get(handle_cover))
+        .merge(app_streams)
+        .with_state(state)
 }
 
 const FALLBACK_JPEG: &[u8] = &[
@@ -398,8 +440,109 @@ struct CoverQuery {
     size: Option<u32>,
 }
 
-async fn handle_cover(Query(q): Query<CoverQuery>) -> Response {
-    resolve_cover_response(q).await
+/// Covers for the app's own window. Other devices use `/cover/<token>`, which only serves
+/// what the app registered for them.
+async fn handle_cover(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<CoverQuery>,
+) -> Response {
+    let fetches_remote_url = q.url.is_some()
+        || q.path
+            .as_deref()
+            .is_some_and(|p| p.starts_with("http://") || p.starts_with("https://"));
+    // The app always loads remote images in CORS mode, so those requests must carry its origin
+    if !is_app_request(peer, &headers) || (fetches_remote_url && !headers.contains_key(header::ORIGIN)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut resp = resolve_cover_response(CoverQuery { file_path: None, ..q }).await;
+    resp.headers_mut()
+        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, header::HeaderValue::from_static(APP_ORIGIN));
+    resp
+}
+
+#[derive(serde::Deserialize)]
+struct StreamKeyQuery {
+    key: Option<String>,
+}
+
+/// Local files for the app's own window. Other devices use `/stream/<token>`.
+async fn require_app_stream_key(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<StreamKeyQuery>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !is_app_request(peer, req.headers()) || q.key.as_deref() != Some(app_stream_key()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut resp = next.run(req).await;
+    resp.headers_mut()
+        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, header::HeaderValue::from_static(APP_ORIGIN));
+    resp
+}
+
+/// Whether a request comes from this computer and not from a foreign website.
+fn is_app_request(peer: SocketAddr, headers: &HeaderMap) -> bool {
+    if !peer.ip().to_canonical().is_loopback() {
+        return false;
+    }
+    // A website whose domain is made to resolve to 127.0.0.1 still sends its own host name
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let host_name = host.rsplit_once(':').map(|(name, _)| name).unwrap_or(host);
+    if host_name != "127.0.0.1" && !host_name.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    // Plain <img> and <audio> requests carry no origin
+    headers
+        .get(header::ORIGIN)
+        .map_or(true, |origin| origin.as_bytes() == APP_ORIGIN.as_bytes())
+}
+
+/// Lexical check that `path` is below `root`; it never touches the disk, because merely looking up
+/// a path on a foreign network share would already send the user's Windows credentials there.
+fn is_path_within(root: &str, path: &str) -> bool {
+    let normalize = |raw: &str| {
+        let unified = raw.replace('\\', "/");
+        if cfg!(windows) {
+            unified.to_lowercase()
+        } else {
+            unified
+        }
+    };
+    let (root, path) = (normalize(root), normalize(path));
+    let root = root.trim_end_matches('/');
+    !root.is_empty()
+        && !path.split('/').any(|part| part == "..")
+        && path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Local covers may only come from the app's own cover folders or from the music library.
+fn is_allowed_cover_path(path: &str) -> bool {
+    let in_app_dirs = COVER_DIRS
+        .read()
+        .map(|dirs| dirs.iter().any(|d| is_path_within(&d.to_string_lossy(), path)))
+        .unwrap_or(false);
+    in_app_dirs || crate::subsonic::library_folders().iter().any(|f| is_path_within(f, path))
+}
+
+/// MIME type according to the file contents; `None` when the data is not an image.
+fn sniff_image_mime(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if data.starts_with(b"BM") && data.get(6..10) == Some(&[0, 0, 0, 0]) {
+        Some("image/bmp")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if matches!(data.get(4..12), Some(b"ftypavif" | b"ftypavis")) {
+        Some("image/avif")
+    } else {
+        None
+    }
 }
 
 async fn handle_cover_token(
@@ -500,8 +643,14 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("image/jpeg")
                     .to_string();
-                if let Ok(bytes) = resp.bytes().await {
-                    return dlna_image_response(StatusCode::OK, &ctype, bytes.to_vec());
+                let too_large = resp.content_length().is_some_and(|n| n > MAX_COVER_BYTES as u64);
+                if !too_large {
+                    if let Ok(bytes) = resp.bytes().await {
+                        let declared = ctype.to_ascii_lowercase().starts_with("image/").then_some(ctype.as_str());
+                        if let Some(mime) = declared.or_else(|| sniff_image_mime(&bytes)) {
+                            return dlna_image_response(StatusCode::OK, mime, bytes.to_vec());
+                        }
+                    }
                 }
             }
         }
@@ -515,10 +664,14 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
             .trim_start_matches("media://")
             .trim_start_matches("file:///")
             .trim_start_matches("file://");
-        let p = std::path::Path::new(clean);
-        if p.exists() && p.is_file() {
-            resolved_image_path = Some(p.to_path_buf());
-        }
+        let candidate = clean.to_string();
+        resolved_image_path = tokio::task::spawn_blocking(move || {
+            let p = std::path::PathBuf::from(&candidate);
+            (is_allowed_cover_path(&candidate) && p.is_file()).then_some(p)
+        })
+        .await
+        .ok()
+        .flatten();
     }
 
     // 3. Fallback: check track folder or embedded picture in audio file (with in-memory cache)
@@ -561,7 +714,7 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
             if let Some((cand_opt, embedded_opt)) = probed {
                 if let Some(cand_path) = cand_opt {
                     resolved_image_path = Some(cand_path);
-                } else if let Some(data) = embedded_opt {
+                } else if let Some(data) = embedded_opt.filter(|d| sniff_image_mime(d).is_some()) {
                     if let Ok(mut cache_write) = EMBEDDED_COVER_CACHE.write() {
                         if cache_write.len() >= 32 {
                             cache_write.clear();
@@ -582,18 +735,9 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
     };
 
     // Offload blocking disk I/O and thumbnail downscaling off Tokio async worker threads
-    let thumb_res = tokio::task::spawn_blocking(move || -> Option<(&'static str, Vec<u8>)> {
+    let thumb_res = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
         if target_size == 0 {
-            let data = std::fs::read(&p).ok()?;
-            let p_lower = p.to_string_lossy().to_lowercase();
-            let mime = if p_lower.ends_with(".png") {
-                "image/png"
-            } else if p_lower.ends_with(".webp") {
-                "image/webp"
-            } else {
-                "image/jpeg"
-            };
-            return Some((mime, data));
+            return std::fs::read(&p).ok();
         }
 
         // Check if thumbnail already exists on disk (e.g. {stem}_thumb256.jpg / {stem}_thumb360.jpg)
@@ -604,19 +748,19 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
 
         if thumb_path.exists() {
             if let Ok(data) = std::fs::read(&thumb_path) {
-                return Some(("image/jpeg", data));
+                return Some(data);
             }
         }
 
         let orig_data = std::fs::read(&p).ok()?;
         if orig_data.len() < 40 * 1024 {
-            return Some(("image/jpeg", orig_data));
+            return Some(orig_data);
         }
 
         if let Ok(img) = image::load_from_memory(&orig_data) {
             let (w, h) = (img.width(), img.height());
             if w <= target_size && h <= target_size {
-                return Some(("image/jpeg", orig_data));
+                return Some(orig_data);
             }
             let thumb = img.thumbnail(target_size, target_size);
             let mut out = Vec::new();
@@ -625,16 +769,17 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
                 .is_ok()
             {
                 let _ = std::fs::write(&thumb_path, &out);
-                return Some(("image/jpeg", out));
+                return Some(out);
             }
         }
-        Some(("image/jpeg", orig_data))
+        Some(orig_data)
     })
     .await
     .ok()
     .flatten();
 
-    if let Some((mime, data)) = thumb_res {
+    // Never hand out a file that is not an image, whatever its name says
+    if let Some((mime, data)) = thumb_res.and_then(|data| Some((sniff_image_mime(&data)?, data))) {
         return dlna_image_response(StatusCode::OK, mime, data);
     }
     dlna_image_response(StatusCode::OK, "image/jpeg", FALLBACK_JPEG.to_vec())
@@ -1669,5 +1814,181 @@ mod tests {
         assert_eq!(dsd_snap.len(), 8192);
         assert!(ring.snapshot_aligned(sig_pcm, 1300, 6, now).is_empty());
     }
-}
 
+    #[test]
+    fn test_cover_path_must_stay_inside_root() {
+        assert!(is_path_within("C:/data/covers", "C:/data/covers/a.jpg"));
+        assert!(is_path_within("C:/data/covers/", "C:/data/covers/sub/a.jpg"));
+        assert!(!is_path_within("C:/data/covers", "C:/data/covers2/a.jpg"));
+        assert!(!is_path_within("C:/data/covers", "C:/data/covers/../tidal-auth.json"));
+        assert!(!is_path_within("C:/data/covers", "C:/data/covers"));
+        assert!(!is_path_within("", "/etc/passwd"));
+        assert!(!is_path_within("/", "/etc/passwd"));
+        assert!(!is_path_within("C:/data/covers", "//evil/share/a.jpg"));
+        if cfg!(windows) {
+            assert!(is_path_within("Z:\\Music", "z:/music\\A\\cover.jpg"));
+            assert!(is_path_within("\\\\nas\\music", "\\\\NAS\\music\\cover.jpg"));
+            assert!(!is_path_within("C:\\data\\covers", "C:\\data\\covers\\..\\secret.json"));
+        }
+    }
+
+    #[test]
+    fn test_app_requests_only_from_app_window() {
+        let local: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let mapped: SocketAddr = "[::ffff:127.0.0.1]:5000".parse().unwrap();
+        let lan: SocketAddr = "192.168.1.20:5000".parse().unwrap();
+        let headers = |host: &str, origin: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, host.parse().unwrap());
+            if let Some(o) = origin {
+                h.insert(header::ORIGIN, o.parse().unwrap());
+            }
+            h
+        };
+        let app_img = headers("127.0.0.1:39840", None);
+        let app_cors = headers("127.0.0.1:39840", Some(APP_ORIGIN));
+        assert!(is_app_request(local, &app_img));
+        assert!(is_app_request(mapped, &app_img));
+        assert!(is_app_request(local, &app_cors));
+        assert!(!is_app_request(lan, &app_img));
+        assert!(!is_app_request(lan, &app_cors));
+        assert!(!is_app_request(local, &headers("127.0.0.1:39840", Some("https://evil.example"))));
+        assert!(!is_app_request(local, &headers("127.0.0.1:39840", Some("null"))));
+        assert!(!is_app_request(local, &headers("evil.example:39840", None)));
+        assert!(!is_app_request(local, &HeaderMap::new()));
+    }
+
+    #[tokio::test]
+    async fn test_cover_endpoint_serves_only_images_from_allowed_folders() {
+        let base = std::env::temp_dir().join(format!("roo_cover_access_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let covers = base.join("covers");
+        std::fs::create_dir_all(&covers).unwrap();
+        // Large enough to be resized
+        let mut big = image::RgbImage::new(700, 700);
+        for (x, y, px) in big.enumerate_pixels_mut() {
+            *px = image::Rgb([(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8]);
+        }
+        big.save(covers.join("ok.png")).unwrap();
+        std::fs::write(covers.join("fake.jpg"), "SECRET-TOKEN").unwrap();
+        std::fs::write(covers.join("bigfake.jpg"), "SECRET-TOKEN".repeat(8000)).unwrap();
+        std::fs::write(base.join("secret.json"), "SECRET-TOKEN").unwrap();
+        std::fs::copy(covers.join("ok.png"), base.join("outside.png")).unwrap();
+        register_cover_dirs(vec![covers.clone()]);
+        register_cover_for_token("cover_test_ok", Some(covers.join("ok.png").to_string_lossy().into()), None);
+        register_cover_for_token("cover_test_secret", Some(base.join("secret.json").to_string_lossy().into()), None);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(Arc::new(StreamServerState));
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let get = |path: std::path::PathBuf, size: u32| {
+            client
+                .get(format!("http://{addr}/cover"))
+                .query(&[("path", path.to_string_lossy().to_string()), ("size", size.to_string())])
+        };
+
+        for size in [0, 64] {
+            let resp = get(covers.join("ok.png"), size).send().await.unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.headers()["access-control-allow-origin"], APP_ORIGIN);
+            let mime = resp.headers()["content-type"].to_str().unwrap().to_string();
+            assert_eq!(mime, if size == 0 { "image/png" } else { "image/jpeg" });
+            let img = image::load_from_memory(&resp.bytes().await.unwrap()).unwrap();
+            assert_eq!(img.width(), if size == 0 { 700 } else { 64 });
+        }
+        // Everything else gets the same placeholder as a missing file
+        for path in [
+            covers.join("fake.jpg"),
+            covers.join("bigfake.jpg"),
+            covers.join("missing.jpg"),
+            covers.join("..").join("secret.json"),
+            base.join("secret.json"),
+            base.join("outside.png"),
+        ] {
+            for size in [0, 64] {
+                let resp = get(path.clone(), size).send().await.unwrap();
+                assert_eq!(resp.bytes().await.unwrap().as_ref(), FALLBACK_JPEG, "{path:?} size {size}");
+            }
+        }
+        let foreign = get(covers.join("ok.png"), 0).header("Origin", "https://evil.example").send().await.unwrap();
+        assert_eq!(foreign.status(), 403);
+        assert!(foreign.headers().get("access-control-allow-origin").is_none());
+        for key in ["url", "path"] {
+            let remote = client
+                .get(format!("http://{addr}/cover"))
+                .query(&[(key, format!("http://{addr}/app-icon.jpg"))]);
+            assert_eq!(remote.try_clone().unwrap().send().await.unwrap().status(), 403);
+            let resp = remote.header("Origin", APP_ORIGIN).send().await.unwrap();
+            assert_eq!((resp.status().as_u16(), resp.bytes().await.unwrap().len()), (200, APP_ICON_JPEG.len()));
+        }
+
+        // Devices on the network keep getting covers the app registered, but only images
+        let token = |t: &str| client.get(format!("http://{addr}/cover/{t}/cover.jpg")).send();
+        let ok = token("cover_test_ok").await.unwrap().bytes().await.unwrap();
+        assert_eq!(image::load_from_memory(&ok).unwrap().width(), 360);
+        let secret = token("cover_test_secret").await.unwrap().bytes().await.unwrap();
+        assert_eq!(secret.as_ref(), FALLBACK_JPEG);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_local_file_streams_need_app_key() {
+        let file = std::env::temp_dir().join(format!("roo_stream_key_test_{}.wav", std::process::id()));
+        let samples: Vec<u8> = (0..44_100i32).flat_map(|i| ((i % 200 * 50) as i16).to_le_bytes()).collect();
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        wav.extend_from_slice(&44_100u32.to_le_bytes());
+        wav.extend_from_slice(&176_400u32.to_le_bytes());
+        wav.extend_from_slice(b"\x04\0\x10\0data");
+        wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&samples);
+        std::fs::write(&file, wav).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(Arc::new(StreamServerState));
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let get = |route: &str, key: Option<&str>| {
+            let req = client
+                .get(format!("http://{addr}{route}"))
+                .query(&[("file_path", file.to_string_lossy().to_string())]);
+            match key {
+                Some(k) => req.query(&[("key", k)]),
+                None => req,
+            }
+        };
+        let key = app_stream_key();
+        assert_eq!(key.len(), 32);
+
+        for route in ["/sox-stream", "/dsd-stream"] {
+            for bad in [None, Some(""), Some("0123456789abcdef0123456789abcdef")] {
+                let resp = get(route, bad).send().await.unwrap();
+                assert_eq!(resp.status(), 403, "{route} {bad:?}");
+                assert!(resp.headers().get("access-control-allow-origin").is_none());
+                assert!(resp.bytes().await.unwrap().is_empty());
+            }
+            let foreign = get(route, Some(key)).header("Origin", "https://evil.example").send().await.unwrap();
+            assert_eq!(foreign.status(), 403);
+            let rebound = get(route, Some(key)).header("Host", "evil.example").send().await.unwrap();
+            assert_eq!(rebound.status(), 403);
+        }
+        let ok = get("/sox-stream", Some(key)).send().await.unwrap();
+        assert_eq!(ok.status(), 200);
+        assert_eq!(ok.headers()["access-control-allow-origin"], APP_ORIGIN);
+        assert!(ok.bytes().await.unwrap().starts_with(b"RIFF"));
+        let part = get("/sox-stream", Some(key)).header("Range", "bytes=0-99").send().await.unwrap();
+        assert_eq!((part.status().as_u16(), part.bytes().await.unwrap().len()), (206, 100));
+
+        let _ = std::fs::remove_file(&file);
+    }
+}

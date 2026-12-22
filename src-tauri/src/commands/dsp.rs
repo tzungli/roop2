@@ -47,6 +47,12 @@ pub async fn filters_preview(
     Ok(REGISTRY.preview_filter(&spec, src_rate, target_rate))
 }
 
+/// Key the window must add to `/sox-stream` addresses.
+#[tauri::command]
+pub fn app_stream_key() -> &'static str {
+    roo_streamer::app_stream_key()
+}
+
 #[tauri::command]
 pub async fn capture_step(_n: u32, _info: Option<String>) -> Result<(), String> {
     Ok(())
