@@ -25,6 +25,8 @@ struct PeqConfig {
     pre_gain_db: f64,
     #[serde(default)]
     bands: Vec<PeqBand>,
+    #[serde(rename = "linearPhase", default)]
+    linear_phase: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -446,7 +448,11 @@ fn process_airplay_pcm_stages(
             if let Ok(peq_conf) = serde_json::from_str::<PeqConfig>(peq_str) {
                 if peq_conf.enabled && !peq_conf.bands.is_empty() {
                     let chain = PeqChain::new(src_rate as f64, peq_conf.pre_gain_db, &peq_conf.bands);
-                    chain.apply_in_place(&mut left, &mut right);
+                    if peq_conf.linear_phase {
+                        chain.apply_linear_phase_in_place(&mut left, &mut right);
+                    } else {
+                        chain.apply_in_place(&mut left, &mut right);
+                    }
                 }
             }
         }
@@ -556,6 +562,22 @@ mod tests {
             .sqrt();
         assert!(rms_l > 0.30 && rms_l < 0.40, "1 kHz RMS unexpected: {}", rms_l);
         assert!(rms_r < 0.002, "30 kHz ultrasonic alias leaked: {}", rms_r);
+    }
+
+    #[test]
+    fn test_peq_payload_of_the_player_is_applied() {
+        // Same text as `peqPayloadJson()` in frontend/app.js
+        let peq = r#"{"enabled":true,"linearPhase":false,"preGainDb":-6.5,"bands":[{"type":"peaking","f0":1000,"gain_db":6,"q":1}]}"#;
+        let level = |freq: f64, peq: &str| {
+            let x: Vec<f64> = (0..88_200).map(|i| 0.1 * (2.0 * PI * freq * i as f64 / 44100.0).sin()).collect();
+            let (l, _) = process_airplay_pcm_stages(44100, x.clone(), x, Some(peq), None, None);
+            let mid = &l[30_000..60_000];
+            20.0 * ((mid.iter().map(|s| s * s).sum::<f64>() / mid.len() as f64).sqrt() / (0.1 / 2f64.sqrt())).log10()
+        };
+        for peq in [peq.to_string(), peq.replace("\"linearPhase\":false", "\"linearPhase\":true")] {
+            assert!((level(1000.0, &peq) + 0.5).abs() < 0.05, "{} dB", level(1000.0, &peq));
+            assert!((level(50.0, &peq) + 6.5).abs() < 0.1, "{} dB", level(50.0, &peq));
+        }
     }
 
     #[test]

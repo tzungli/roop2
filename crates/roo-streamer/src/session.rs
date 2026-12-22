@@ -2162,7 +2162,7 @@ impl DspExtraConfig {
 pub struct PeqConfig {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
+    #[serde(rename = "preGainDb", alias = "pre_gain_db", default)]
     pub pre_gain_db: f64,
     #[serde(default)]
     pub bands: Vec<PeqBand>,
@@ -2812,6 +2812,69 @@ mod tests {
 
         cancel_progressive_stream("test_token_dop64");
         let _ = std::fs::remove_file(temp_wav);
+    }
+
+    #[test]
+    fn test_peq_payload_of_the_player_is_applied() {
+        // Same text as `peqPayloadJson()` in frontend/app.js
+        let peq = r#"{"enabled":true,"linearPhase":false,"preGainDb":-6.5,"bands":[{"type":"peaking","f0":1000,"gain_db":6,"q":1}]}"#;
+        let dir = std::env::temp_dir().join(format!("roo_peq_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Level of the generated 24-bit WAV relative to the same stream without PEQ
+        let rms = |freq: f64, peq: Option<String>| {
+            let path = dir.join(format!("{freq}.wav"));
+            let mut wav = Vec::new();
+            let data_size = 88_200u32 * 4;
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&44100u32.to_le_bytes());
+            wav.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+            wav.extend_from_slice(&4u16.to_le_bytes());
+            wav.extend_from_slice(&16u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&data_size.to_le_bytes());
+            for i in 0..88_200 {
+                let v = ((2.0 * std::f64::consts::PI * freq * i as f64 / 44100.0).sin() * 3000.0) as i16;
+                wav.extend_from_slice(&v.to_le_bytes());
+                wav.extend_from_slice(&v.to_le_bytes());
+            }
+            std::fs::write(&path, &wav).unwrap();
+            let opts = DspStreamOptions {
+                file_path: path.to_string_lossy().to_string(),
+                start_sec: 0.0,
+                target_rate: 44100,
+                dsd_mode: None,
+                dsd_order: 5,
+                filter_phase: "precise-linear".to_string(),
+                peq_json: peq,
+                conv_json: None,
+                ultrasonic_filter: None,
+                dop: Some(false),
+                dsd_48k: None,
+                dither: None,
+                gain_db: None,
+                pcm_bits: Some(24),
+                gapless: None,
+                dsp_extra_json: None,
+            };
+            let out = generate_audio_stream(&opts).unwrap().data;
+            let sum: f64 = out[44 + 30_000 * 6..44 + 60_000 * 6]
+                .chunks_exact(6)
+                .map(|f| (i32::from_le_bytes([0, f[0], f[1], f[2]]) as f64 / 2_147_483_648.0).powi(2))
+                .sum();
+            (sum / 30_000.0).sqrt()
+        };
+        for peq in [peq.to_string(), peq.replace("\"linearPhase\":false", "\"linearPhase\":true")] {
+            for (freq, expected) in [(1000.0, -0.5), (50.0, -6.5)] {
+                let db = 20.0 * (rms(freq, Some(peq.clone())) / rms(freq, None)).log10();
+                assert!((db - expected).abs() < 0.1, "{freq} Hz: {db} dB, expected {expected}: {peq}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

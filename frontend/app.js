@@ -84,8 +84,9 @@ function countActivePeqBands() {
 }
 
 // Headroom exactly as dsp-kernel.createPeqChain computes it: pre-gain = -(maxBoost + 0.5 dB)
-function peqHeadroomDb() {
-  const peq = state.dsp && state.dsp.peq;
+function peqHeadroomDb(dspOverride = null) {
+  const cfg = dspOverride || state.dsp;
+  const peq = cfg && cfg.peq;
   if (!peq || !peq.enabled) return 0;
   let maxBoost = 0;
   for (const b of peq.bands) {
@@ -102,9 +103,9 @@ function buildPeqPayload(dspOverride = null) {
   if (isAnalogExclusiveMode(cfg)) return null;
   const peq = cfg && cfg.peq;
   if (!cfg || !peq || !peq.enabled) return null;
-  const bands = peq.bands.filter(b => b.on).map(b => ({ on: true, type: b.type, freq: Math.round(b.freq), gain: b.gain, q: b.q }));
+  const bands = peq.bands.filter(b => b.on).map(b => ({ type: b.type, f0: Math.round(b.freq), gain_db: b.gain, q: b.q }));
   if (!bands.length) return null;
-  return { enabled: true, linearPhase: !!peq.linearPhase, bands };
+  return { enabled: true, linearPhase: !!peq.linearPhase, preGainDb: -peqHeadroomDb(cfg), bands };
 }
 
 function parseCrossfeedLevelNum(val) {
