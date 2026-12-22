@@ -37780,8 +37780,8 @@ function stopRadioTransportOnly() {
     exclusiveStop().catch(() => {});
   }
   _radioUsingExclusive = false;
-  if (_radioActiveDlnaDeviceId && window.electronAPI && typeof window.electronAPI.dlnaStop === 'function') {
-    window.electronAPI.dlnaStop(_radioActiveDlnaDeviceId).catch(() => {});
+  if (_radioActiveDlnaDeviceId && window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
+    window.electronAPI.stopDlna(_radioActiveDlnaDeviceId).catch(() => {});
   }
   _radioActiveDlnaDeviceId = null;
   if (_radioUsingAirplay && window.electronAPI && typeof window.electronAPI.airplayStop === 'function' && state.activeAudioZone) {
@@ -38871,8 +38871,8 @@ async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null) {
 }
 
 function stopPodcastPlayback(showFeedback = false) {
-  if (_podcastActiveDlnaDeviceId && window.electronAPI && typeof window.electronAPI.dlnaStop === 'function') {
-    window.electronAPI.dlnaStop(_podcastActiveDlnaDeviceId).catch(() => {});
+  if (_podcastActiveDlnaDeviceId && window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
+    window.electronAPI.stopDlna(_podcastActiveDlnaDeviceId).catch(() => {});
   }
   _podcastActiveDlnaDeviceId = null;
   if (_podcastAudioEl) {

@@ -1351,6 +1351,7 @@ pub async fn dlna_get_volume(
 
 #[tauri::command]
 pub async fn dlna_play_live_url(
+    app: AppHandle,
     manager: State<'_, DlnaManager>,
     device_id: String,
     stream_url: String,
@@ -1360,6 +1361,7 @@ pub async fn dlna_play_live_url(
     sample_rate: Option<u32>,
     dsd_hz: Option<u32>,
     cover_url: Option<String>,
+    track_progress: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     if device_id.starts_with("airplay:") {
         return Err("AirPlay 輸出目標不支援即時 HTTP WAV/DSF 串流轉送".to_string());
@@ -1386,11 +1388,14 @@ pub async fn dlna_play_live_url(
         Some(sample_rate.unwrap_or(44100).max(44100))
     };
 
-    let origin = if let Some(rest) = stream_url.strip_prefix("http://") {
-        rest.split('/').next().unwrap_or("127.0.0.1:39840")
-    } else {
-        "127.0.0.1:39840"
-    };
+    // Not the host of `stream_url`: a podcast comes straight from its own website
+    let target = manager
+        .get_devices()
+        .into_iter()
+        .find(|d| d.id == device_id)
+        .map(|d| if d.ip.is_empty() { d.location } else { d.ip })
+        .unwrap_or_default();
+    let origin = format!("{}:39840", resolve_local_ip_for_target(&target));
     let app_icon_url = format!("http://{}/app-icon.jpg", origin);
     let final_cover = match cover_url.filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
         Some(remote_url) => {
@@ -1401,6 +1406,13 @@ pub async fn dlna_play_live_url(
         }
         None => app_icon_url,
     };
+
+    // Podcast episodes have a position and an end; live streams do not ask for these events.
+    // Separate event names keep them away from the music queue's dlna:progress / dlna:trackEnded handlers.
+    let report = track_progress.unwrap_or(false);
+    let (app_prog, app_end) = (app.clone(), app);
+    let (dev_prog, dev_end) = (device_id.clone(), device_id.clone());
+    let (url_prog, url_end) = (stream_url.clone(), stream_url.clone());
 
     manager
         .play(
@@ -1415,8 +1427,25 @@ pub async fn dlna_play_live_url(
             Some(24),
             None,
             0.0,
-            |_, _, _| {},
-            || {},
+            move |pos, dur, state| {
+                if report {
+                    let _ = app_prog.emit("dlna:liveProgress", serde_json::json!({
+                        "deviceId": dev_prog,
+                        "streamUrl": url_prog,
+                        "currentSec": pos,
+                        "durationSec": dur,
+                        "state": state
+                    }));
+                }
+            },
+            move || {
+                if report {
+                    let _ = app_end.emit("dlna:liveEnded", serde_json::json!({
+                        "deviceId": dev_end,
+                        "streamUrl": url_end
+                    }));
+                }
+            },
             || {},
         )
         .await

@@ -592,13 +592,52 @@ async fn serve_cover_for_token(token: &str) -> Response {
         read.get(token).cloned()
     };
     let (cover_path, file_path) = pair.unwrap_or((None, None));
+    let is_remote = cover_path.as_deref().is_some_and(|p| p.starts_with("http://") || p.starts_with("https://"));
     let q = CoverQuery {
         path: cover_path,
         url: None,
         file_path,
         size: Some(360),
     };
-    resolve_cover_response(q).await
+    let resp = resolve_cover_response(q).await;
+    if is_remote {
+        fit_cover_for_device(resp).await
+    } else {
+        resp
+    }
+}
+
+/// Podcast artwork is often a 3000 px PNG; many players show only JPEG of a moderate size.
+async fn fit_cover_for_device(resp: Response) -> Response {
+    const MAX_SIDE: u32 = 800;
+    const MAX_BYTES: usize = 300 * 1024;
+    let Ok(data) = axum::body::to_bytes(resp.into_body(), MAX_COVER_BYTES).await else {
+        return dlna_image_response(StatusCode::OK, "image/jpeg", FALLBACK_JPEG.to_vec());
+    };
+    let mime = sniff_image_mime(&data).unwrap_or("image/jpeg");
+    if mime == "image/jpeg" && data.len() <= MAX_BYTES {
+        return dlna_image_response(StatusCode::OK, mime, data.to_vec());
+    }
+    let source = data.clone();
+    let jpeg = tokio::task::spawn_blocking(move || {
+        let mut img = image::load_from_memory(&source).ok()?;
+        if img.width().max(img.height()) > MAX_SIDE {
+            img = img.thumbnail(MAX_SIDE, MAX_SIDE);
+        }
+        let mut out = Vec::new();
+        // JPEG has no transparency
+        image::DynamicImage::ImageRgb8(img.to_rgb8())
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)
+            .ok()?;
+        Some(out)
+    })
+    .await
+    .ok()
+    .flatten();
+    match jpeg {
+        Some(jpeg) => dlna_image_response(StatusCode::OK, "image/jpeg", jpeg),
+        None => dlna_image_response(StatusCode::OK, mime, data.to_vec()),
+    }
 }
 
 pub(crate) async fn resolve_cover_for_subsonic(
@@ -1920,6 +1959,30 @@ mod tests {
         let dsd_snap = ring.snapshot_aligned(sig_dsd, 1300, 8192, now);
         assert_eq!(dsd_snap.len(), 8192);
         assert!(ring.snapshot_aligned(sig_pcm, 1300, 6, now).is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_remote_cover_reaches_devices_as_moderate_jpeg() {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(1500, 1500, |x, y| {
+            image::Rgba([x as u8, y as u8, (x ^ y) as u8, 200])
+        }))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/art.png", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/art.png",
+            axum::routing::get(move || async move { ([(header::CONTENT_TYPE, "image/png")], png) }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        register_cover_for_token("cover_test_remote", Some(url), None);
+        let resp = serve_cover_for_token("cover_test_remote").await;
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/jpeg");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let img = image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg).unwrap();
+        assert_eq!((img.width(), img.height()), (800, 800));
     }
 
     #[test]
