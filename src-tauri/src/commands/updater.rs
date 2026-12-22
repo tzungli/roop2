@@ -64,6 +64,77 @@ pub fn parse_sha256_for_asset(checksums_text: &str, asset_name: &str) -> Option<
     None
 }
 
+/// (name, download URL, size) of a release asset.
+type ReleaseAsset = (String, String, u64);
+
+fn is_arm64_name(lower: &str) -> bool {
+    lower.contains("aarch64") || lower.contains("arm64") || lower.contains("apple-silicon")
+}
+
+fn is_x64_name(lower: &str) -> bool {
+    lower.contains("x64") || lower.contains("x86_64") || lower.contains("intel")
+}
+
+/// Picks the installer for this system and the checksum file that lists it. A release holds one
+/// checksum file for Windows and one per macOS architecture, and GitHub returns them sorted by
+/// name, so the position in the list says nothing about which one belongs to the installer.
+fn select_release_files(
+    assets: &[serde_json::Value],
+    macos: bool,
+    arm64: bool,
+) -> (Option<ReleaseAsset>, Option<String>) {
+    let mut chosen: Option<ReleaseAsset> = None;
+    let mut fallback: Option<ReleaseAsset> = None;
+    let mut checksum_files: Vec<(String, String)> = Vec::new();
+
+    for a in assets {
+        let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let dl_url = a.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+        let lower = name.to_lowercase();
+        if dl_url.is_empty() {
+            continue;
+        }
+        if lower.starts_with("sha256sums") && lower.ends_with(".txt") {
+            checksum_files.push((lower, dl_url));
+        } else if macos {
+            if lower.ends_with(".dmg") {
+                if (arm64 && is_arm64_name(&lower)) || (!arm64 && is_x64_name(&lower)) {
+                    chosen = Some((name, dl_url, size));
+                } else if fallback.is_none() {
+                    fallback = Some((name, dl_url, size));
+                }
+            }
+        } else if lower.ends_with("-setup.exe") {
+            chosen = Some((name, dl_url, size));
+        } else if lower.ends_with(".msi") {
+            fallback = Some((name, dl_url, size));
+        }
+    }
+
+    let picked = chosen.or(fallback);
+    let picked_lower = picked.as_ref().map(|p| p.0.to_lowercase()).unwrap_or_default();
+    // Lower is better: same system and architecture, same system, a file for all systems, the rest
+    let rank = |lower: &str| -> u8 {
+        let for_macos = lower.contains("macos");
+        if !macos {
+            return if for_macos { 3 } else { 0 };
+        }
+        let (arm, x64) = (is_arm64_name(lower), is_x64_name(lower));
+        match (for_macos, arm || x64) {
+            (true, true) if (arm && is_arm64_name(&picked_lower)) || (x64 && is_x64_name(&picked_lower)) => 0,
+            (true, false) => 1,
+            (false, _) => 2,
+            _ => 3,
+        }
+    };
+    let checksums_url = checksum_files
+        .into_iter()
+        .min_by_key(|(lower, _)| rank(lower))
+        .map(|(_, url)| url);
+    (picked, checksums_url)
+}
+
 #[tauri::command]
 pub async fn updater_check() -> Result<serde_json::Value, String> {
     let current_ver = env!("CARGO_PKG_VERSION").to_string();
@@ -119,42 +190,9 @@ pub async fn updater_check() -> Result<serde_json::Value, String> {
         .unwrap_or("")
         .to_string();
 
-    let mut chosen_asset: Option<(String, String, u64)> = None;
-    let mut fallback_asset: Option<(String, String, u64)> = None;
-    let mut checksums_url: Option<String> = None;
-
-    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
-        for a in assets {
-            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let dl_url = a.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-            let lower = name.to_lowercase();
-            if lower.starts_with("sha256sums") && lower.ends_with(".txt") && !dl_url.is_empty() {
-                if cfg!(target_os = "macos") && lower.contains("macos") {
-                    checksums_url = Some(dl_url);
-                } else if checksums_url.is_none() {
-                    checksums_url = Some(dl_url);
-                }
-            } else if cfg!(target_os = "macos") {
-                let want_arm64 = cfg!(target_arch = "aarch64");
-                if lower.ends_with(".dmg") && !dl_url.is_empty() {
-                    let is_arm_dmg = lower.contains("aarch64") || lower.contains("arm64") || lower.contains("apple-silicon");
-                    let is_x64_dmg = lower.contains("x64") || lower.contains("x86_64") || lower.contains("intel");
-                    if (want_arm64 && is_arm_dmg) || (!want_arm64 && is_x64_dmg) {
-                        chosen_asset = Some((name, dl_url, size));
-                    } else if fallback_asset.is_none() {
-                        fallback_asset = Some((name, dl_url, size));
-                    }
-                }
-            } else if lower.ends_with("-setup.exe") && !dl_url.is_empty() {
-                chosen_asset = Some((name, dl_url, size));
-            } else if lower.ends_with(".msi") && !dl_url.is_empty() {
-                fallback_asset = Some((name, dl_url, size));
-            }
-        }
-    }
-
-    let picked = chosen_asset.or(fallback_asset);
+    let assets = json.get("assets").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+    let (picked, checksums_url) =
+        select_release_files(assets, cfg!(target_os = "macos"), cfg!(target_arch = "aarch64"));
     let update_available = !latest_ver.is_empty() && is_newer_version(&current_ver, &latest_ver);
 
     Ok(serde_json::json!({
@@ -291,6 +329,11 @@ pub async fn updater_download_and_install(
         }
     }
 
+    if cfg!(target_os = "macos") && !verified {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err("找不到這個安裝檔的 SHA-256 校驗碼，已中止安裝並刪除檔案".to_string());
+    }
+
     let _ = app.emit("updater:progress", serde_json::json!({
         "stage": "launching",
         "downloaded": downloaded,
@@ -352,6 +395,61 @@ mod tests {
             Some("56a575f225bcf97ed1fa31fba120baf9ba05d58a81beb6d4b03926b243e5a1a4")
         );
         assert_eq!(parse_sha256_for_asset(sample, "missing.exe"), None);
+    }
+
+    fn release(names: &[&str]) -> Vec<serde_json::Value> {
+        names
+            .iter()
+            .map(|n| serde_json::json!({ "name": n, "browser_download_url": format!("url/{}", n), "size": 1 }))
+            .collect()
+    }
+
+    fn select(names: &[&str], macos: bool, arm64: bool) -> (Option<String>, Option<String>) {
+        let (asset, sums) = select_release_files(&release(names), macos, arm64);
+        (asset.map(|a| a.0), sums.map(|u| u.trim_start_matches("url/").to_string()))
+    }
+
+    fn pair(asset: &str, sums: &str) -> (Option<String>, Option<String>) {
+        (Some(asset.to_string()), Some(sums.to_string()))
+    }
+
+    // The assets of v0.3.5, in the order the GitHub API returns them
+    const V035: &[&str] = &[
+        "rooplayer-0.3.5-windows-x64-portable.exe",
+        "rooPlayer_0.3.5_macos_arm64.dmg",
+        "rooPlayer_0.3.5_macos_x64.dmg",
+        "rooPlayer_0.3.5_x64-setup.exe",
+        "rooPlayer_0.3.5_x64_en-US.msi",
+        "SHA256SUMS-macos-arm64.txt",
+        "SHA256SUMS-macos-x64.txt",
+        "SHA256SUMS.txt",
+    ];
+
+    #[test]
+    fn test_each_system_gets_its_own_checksum_file() {
+        let mut reversed = V035.to_vec();
+        reversed.reverse();
+        for names in [V035, reversed.as_slice()] {
+            assert_eq!(select(names, true, true), pair("rooPlayer_0.3.5_macos_arm64.dmg", "SHA256SUMS-macos-arm64.txt"));
+            assert_eq!(select(names, true, false), pair("rooPlayer_0.3.5_macos_x64.dmg", "SHA256SUMS-macos-x64.txt"));
+            assert_eq!(select(names, false, false), pair("rooPlayer_0.3.5_x64-setup.exe", "SHA256SUMS.txt"));
+        }
+    }
+
+    #[test]
+    fn test_checksum_file_for_other_release_layouts() {
+        // Windows-only release
+        let win = ["rooPlayer_0.2.3_x64_en-US.msi", "SHA256SUMS.txt"];
+        assert_eq!(select(&win, false, false), pair("rooPlayer_0.2.3_x64_en-US.msi", "SHA256SUMS.txt"));
+        assert_eq!(select(&win, true, true), (None, Some("SHA256SUMS.txt".to_string())));
+        // Only the other architecture's dmg: its own checksum file goes with it
+        let intel = ["a_x64.dmg", "SHA256SUMS-macos-arm64.txt", "SHA256SUMS-macos-x64.txt", "SHA256SUMS.txt"];
+        assert_eq!(select(&intel, true, true), pair("a_x64.dmg", "SHA256SUMS-macos-x64.txt"));
+        // One checksum file for both architectures, or for every system
+        let shared = ["a_arm64.dmg", "SHA256SUMS.txt", "SHA256SUMS-macos.txt"];
+        assert_eq!(select(&shared, true, true), pair("a_arm64.dmg", "SHA256SUMS-macos.txt"));
+        assert_eq!(select(&shared[..2], true, true), pair("a_arm64.dmg", "SHA256SUMS.txt"));
+        assert_eq!(select(&[], false, false), (None, None));
     }
 
     #[test]
