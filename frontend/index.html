@@ -2406,14 +2406,17 @@
           <aside class="roo-settings-nav">
             <h1 class="roo-settings-nav-title">設定</h1>
             <button type="button" class="roo-settings-tab active" data-settings-tab="general">一般</button>
-            <button type="button" class="roo-settings-tab" data-settings-tab="audio">音訊裝置</button>
-            <button type="button" class="roo-settings-tab" data-settings-tab="display">外部顯示器</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="audio">音訊輸出</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="library">曲庫</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="streaming">串流服務</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="receivers">接收與擷取</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="sharing">分享與顯示</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="supportedDevices">支援的裝置</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="about">說明</button>
           </aside>
 
           <div class="roo-settings-body">
-            <!-- Tab 1: General -->
+            <!-- Tab: General -->
             <div class="roo-settings-panel active" id="settingsPanelGeneral">
               <h2 class="roo-settings-section-heading">一般</h2>
 
@@ -2447,8 +2450,61 @@
                   </label>
                 </div>
               </div>
+            </div>
 
-              <div class="roo-settings-group-title" style="margin-top: 14px;">曲庫資料庫</div>
+            <!-- Tab: Audio output devices -->
+            <div class="roo-settings-panel" id="settingsPanelAudio">
+              <h2 class="roo-settings-section-heading">音訊輸出</h2>
+
+              <div class="roo-audio-group-head">
+                <div class="roo-audio-group-label">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                    <line x1="8" y1="21" x2="16" y2="21"></line>
+                    <line x1="12" y1="17" x2="12" y2="21"></line>
+                  </svg>
+                  <span>此 電腦</span>
+                </div>
+                <button type="button" class="roo-audio-refresh-icon" id="btnSettingsRefreshDevices" title="重新搜尋裝置" aria-label="重新搜尋裝置">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+                    <polyline points="21 3 21 9 15 9"></polyline>
+                  </svg>
+                </button>
+              </div>
+              <div class="roo-device-manage-list" id="settingsLocalDevicesList"></div>
+              <div class="roo-settings-list">
+                <div class="roo-settings-row" id="winDeviceFormatRow" style="display: none;">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">Windows 裝置格式快捷切換</div>
+                    <div class="roo-settings-row-desc" id="winDeviceFormatMeta"></div>
+                  </div>
+                  <div class="win-format-pills" id="winDeviceFormatPills">
+                    <button type="button" class="win-format-pill" data-win-rate="44100">44.1k</button>
+                    <button type="button" class="win-format-pill" data-win-rate="48000">48k</button>
+                    <button type="button" class="win-format-pill" data-win-rate="96000">96k</button>
+                    <button type="button" class="win-format-pill" data-win-rate="192000">192k</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="roo-audio-group-head" style="margin-top: 28px;">
+                <div class="roo-audio-group-label">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+                    <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+                    <line x1="12" y1="20" x2="12.01" y2="20"></line>
+                  </svg>
+                  <span>網路串流裝置</span>
+                </div>
+              </div>
+              <div class="roo-device-manage-list" id="settingsNetworkDevicesList"></div>
+            </div>
+
+            <!-- Tab: Library scanning and metadata -->
+            <div class="roo-settings-panel" id="settingsPanelLibrary">
+              <h2 class="roo-settings-section-heading">曲庫</h2>
+
               <div class="roo-settings-list">
                 <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
@@ -2498,8 +2554,13 @@
                   </div>
                 </div>
               </div>
+            </div>
 
-              <div class="roo-settings-group-title" style="margin-top: 14px;">播放快取</div>
+            <!-- Tab: Streaming services -->
+            <div class="roo-settings-panel" id="settingsPanelStreaming">
+              <h2 class="roo-settings-section-heading">串流服務</h2>
+
+              <div class="roo-settings-group-title">TIDAL</div>
               <div class="roo-settings-list">
                 <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
@@ -2517,7 +2578,7 @@
                     <option value="0">不限</option>
                   </select>
                 </div>
-                <div class="roo-settings-row roo-settings-row-no-divider">
+                <div class="roo-settings-row">
                   <div class="roo-settings-spotify-field roo-settings-cache-field">
                     <label class="roo-settings-spotify-label" for="tidalCacheDir">TIDAL 快取資料夾</label>
                     <div class="roo-settings-spotify-input-row">
@@ -2526,6 +2587,50 @@
                       <button type="button" class="btn btn-secondary btn-compact" id="tidalCacheReset">恢復預設</button>
                     </div>
                   </div>
+                </div>
+              </div>
+
+              <div class="roo-settings-group-title" style="margin-top: 14px;">Spotify</div>
+              <div class="roo-settings-list">
+                <div class="roo-settings-row roo-settings-row-no-divider">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">Spotify Connect</div>
+                    <div class="roo-settings-row-desc" id="spotifyConnectStatusText" style="display: none;"></div>
+                  </div>
+                  <label class="roo-switch-wrap">
+                    <input type="checkbox" id="toggleSpotifyConnect" class="roo-switch-input">
+                    <span class="roo-switch-slider"></span>
+                    <span class="roo-switch-state" id="toggleSpotifyConnectLabel">否</span>
+                  </label>
+                </div>
+                <div class="roo-settings-row roo-settings-row-no-divider roo-settings-row-spotify-fields">
+                  <div class="roo-settings-spotify-field">
+                    <label class="roo-settings-spotify-label" for="spotifySoloistPathInput">soloist.exe 位置</label>
+                    <div class="roo-settings-spotify-input-row">
+                      <input type="text" id="spotifySoloistPathInput" class="roo-settings-input roo-settings-input-wide" placeholder="F:\soloist\soloist.exe" autocomplete="off" spellcheck="false" />
+                      <button type="button" class="btn btn-secondary btn-compact" id="btnBrowseSoloistPath">瀏覽</button>
+                    </div>
+                  </div>
+                  <div class="roo-settings-spotify-field" style="justify-content: flex-start;">
+                    <a href="https://developer.spotify.com/personal/documentation/soloist" id="linkSpotifySoloistApply" class="roo-settings-ext-link" style="font-size: 12.5px; color: var(--album-accent); text-decoration: none; word-break: break-all;" title="開啟 Spotify Soloist 官方申請與下載頁面">https://developer.spotify.com/personal/documentation/soloist ↗</a>
+                  </div>
+                  <div class="roo-settings-spotify-field">
+                    <label class="roo-settings-spotify-label" for="spotifyApiKeyInput">API Key</label>
+                    <div class="roo-settings-spotify-input-row">
+                      <input type="password" id="spotifyApiKeyInput" class="roo-settings-input roo-settings-input-wide" placeholder="輸入 Soloist API Key" autocomplete="off" spellcheck="false" />
+                    </div>
+                  </div>
+                </div>
+                <div class="roo-settings-row roo-settings-row-no-divider">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">Spotify 換歌不中斷（DLNA）</div>
+                    <div class="roo-settings-row-desc">換歌時不重新連線，但播放器上不會顯示歌名與封面</div>
+                  </div>
+                  <label class="roo-switch-wrap">
+                    <input type="checkbox" id="toggleSpotifyDlnaSeamless" class="roo-switch-input">
+                    <span class="roo-switch-slider"></span>
+                    <span class="roo-switch-state" id="toggleSpotifyDlnaSeamlessLabel">否</span>
+                  </label>
                 </div>
                 <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
@@ -2554,8 +2659,12 @@
                   </div>
                 </div>
               </div>
+            </div>
 
-              <div class="roo-settings-group-title" style="margin-top: 14px;">無線串流接收</div>
+            <!-- Tab: Incoming audio -->
+            <div class="roo-settings-panel" id="settingsPanelReceivers">
+              <h2 class="roo-settings-section-heading">接收與擷取</h2>
+
               <div class="roo-settings-list">
                 <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
@@ -2590,46 +2699,6 @@
                     <span class="roo-switch-state" id="toggleDlnaReceiverLabel">否</span>
                   </label>
                 </div>
-                <div class="roo-settings-row roo-settings-row-no-divider">
-                  <div class="roo-settings-row-text">
-                    <div class="roo-settings-row-label">Spotify Connect</div>
-                    <div class="roo-settings-row-desc" id="spotifyConnectStatusText" style="display: none;"></div>
-                  </div>
-                  <label class="roo-switch-wrap">
-                    <input type="checkbox" id="toggleSpotifyConnect" class="roo-switch-input">
-                    <span class="roo-switch-slider"></span>
-                    <span class="roo-switch-state" id="toggleSpotifyConnectLabel">否</span>
-                  </label>
-                </div>
-                <div class="roo-settings-row roo-settings-row-spotify-fields">
-                  <div class="roo-settings-spotify-field">
-                    <label class="roo-settings-spotify-label" for="spotifySoloistPathInput">soloist.exe 位置</label>
-                    <div class="roo-settings-spotify-input-row">
-                      <input type="text" id="spotifySoloistPathInput" class="roo-settings-input roo-settings-input-wide" placeholder="F:\soloist\soloist.exe" autocomplete="off" spellcheck="false" />
-                      <button type="button" class="btn btn-secondary btn-compact" id="btnBrowseSoloistPath">瀏覽</button>
-                    </div>
-                  </div>
-                  <div class="roo-settings-spotify-field" style="justify-content: flex-start;">
-                    <a href="https://developer.spotify.com/personal/documentation/soloist" id="linkSpotifySoloistApply" class="roo-settings-ext-link" style="font-size: 12.5px; color: var(--album-accent); text-decoration: none; word-break: break-all;" title="開啟 Spotify Soloist 官方申請與下載頁面">https://developer.spotify.com/personal/documentation/soloist ↗</a>
-                  </div>
-                  <div class="roo-settings-spotify-field">
-                    <label class="roo-settings-spotify-label" for="spotifyApiKeyInput">API Key</label>
-                    <div class="roo-settings-spotify-input-row">
-                      <input type="password" id="spotifyApiKeyInput" class="roo-settings-input roo-settings-input-wide" placeholder="輸入 Soloist API Key" autocomplete="off" spellcheck="false" />
-                    </div>
-                  </div>
-                </div>
-                <div class="roo-settings-row roo-settings-row-no-divider">
-                  <div class="roo-settings-row-text">
-                    <div class="roo-settings-row-label">Spotify 換歌不中斷（DLNA）</div>
-                    <div class="roo-settings-row-desc">換歌時不重新連線，但播放器上不會顯示歌名與封面</div>
-                  </div>
-                  <label class="roo-switch-wrap">
-                    <input type="checkbox" id="toggleSpotifyDlnaSeamless" class="roo-switch-input">
-                    <span class="roo-switch-slider"></span>
-                    <span class="roo-switch-state" id="toggleSpotifyDlnaSeamlessLabel">否</span>
-                  </label>
-                </div>
                 <div class="roo-settings-row">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">外部音訊輸入擷取</div>
@@ -2653,21 +2722,14 @@
                     </label>
                   </div>
                 </div>
-                <div class="roo-settings-row" id="winDeviceFormatRow" style="display: none;">
-                  <div class="roo-settings-row-text">
-                    <div class="roo-settings-row-label">Windows 裝置格式快捷切換</div>
-                    <div class="roo-settings-row-desc" id="winDeviceFormatMeta"></div>
-                  </div>
-                  <div class="win-format-pills" id="winDeviceFormatPills">
-                    <button type="button" class="win-format-pill" data-win-rate="44100">44.1k</button>
-                    <button type="button" class="win-format-pill" data-win-rate="48000">48k</button>
-                    <button type="button" class="win-format-pill" data-win-rate="96000">96k</button>
-                    <button type="button" class="win-format-pill" data-win-rate="192000">192k</button>
-                  </div>
-                </div>
               </div>
+            </div>
 
-              <div class="roo-settings-group-title" style="margin-top: 14px;">媒體伺服器</div>
+            <!-- Tab: Serving other devices -->
+            <div class="roo-settings-panel" id="settingsPanelSharing">
+              <h2 class="roo-settings-section-heading">分享與顯示</h2>
+
+              <div class="roo-settings-group-title">媒體伺服器</div>
               <div class="roo-settings-list">
                 <div class="roo-settings-row">
                   <div class="roo-settings-row-text">
@@ -2726,47 +2788,8 @@
                   </div>
                 </div>
               </div>
-            </div>
 
-            <!-- Tab 2: Audio Device Management (Roon Audio Devices Style) -->
-            <div class="roo-settings-panel" id="settingsPanelAudio">
-              <h2 class="roo-settings-section-heading">音訊裝置</h2>
-
-              <div class="roo-audio-group-head">
-                <div class="roo-audio-group-label">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2" y="3" width="20" height="14" rx="2"></rect>
-                    <line x1="8" y1="21" x2="16" y2="21"></line>
-                    <line x1="12" y1="17" x2="12" y2="21"></line>
-                  </svg>
-                  <span>此 電腦</span>
-                </div>
-                <button type="button" class="roo-audio-refresh-icon" id="btnSettingsRefreshDevices" title="重新搜尋裝置" aria-label="重新搜尋裝置">
-                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-                    <polyline points="21 3 21 9 15 9"></polyline>
-                  </svg>
-                </button>
-              </div>
-              <div class="roo-device-manage-list" id="settingsLocalDevicesList"></div>
-
-              <div class="roo-audio-group-head" style="margin-top: 28px;">
-                <div class="roo-audio-group-label">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
-                    <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
-                    <line x1="12" y1="20" x2="12.01" y2="20"></line>
-                  </svg>
-                  <span>網路串流裝置</span>
-                </div>
-              </div>
-              <div class="roo-device-manage-list" id="settingsNetworkDevicesList"></div>
-            </div>
-
-            <!-- Tab 3: External Display (Roon-style Web Display) -->
-            <div class="roo-settings-panel" id="settingsPanelDisplay">
-              <h2 class="roo-settings-section-heading">外部顯示器</h2>
-
+              <div class="roo-settings-group-title" style="margin-top: 14px;">外部顯示器</div>
               <div class="roo-settings-list">
                 <div class="roo-settings-row">
                   <div class="roo-settings-row-text">
@@ -2803,7 +2826,7 @@
               </div>
             </div>
 
-            <!-- Tab 4: Supported SVG Hardware Devices Gallery -->
+            <!-- Tab: Supported SVG Hardware Devices Gallery -->
             <div class="roo-settings-panel" id="settingsPanelSupportedDevices">
               <div class="roo-settings-head-row" style="margin-bottom: 18px;">
                 <h2 class="roo-settings-section-heading" style="margin-bottom: 0;">支援的裝置</h2>
@@ -2813,7 +2836,7 @@
                 <!-- Injected via JS -->
               </div>
             </div>
-            <!-- Tab 5: About & User Manual -->
+            <!-- Tab: About & User Manual -->
             <div class="roo-settings-panel" id="settingsPanelAbout">
               <h2 class="roo-settings-section-heading">說明</h2>
                 <div class="about-container">

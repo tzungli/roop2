@@ -33,7 +33,7 @@
 
 ### 3. Hi-Fi 音響模式（Deck / Visualiser）與外部網頁顯示器（Web Display）
 - **擬真音響播放介面**：內建可隨時切換的「音響模式」分頁，提供 5 款擬真硬體播放器外觀（黑膠唱盤、15 IPS 盤帶機、卡帶機、SONY D-50、NEC PC Engine CD-ROM²）與 **12 款發燒級即時 VU 表頭**（涵蓋雙指針經典 VU、線性光學 VU、Luxman L-590AXII / L-509Z、McIntosh MA12000、Accuphase E-6000 與 T+A Symphonia 雙圓形錶頭等）。
-- **外部網頁顯示器（Web Display）**：於 **設定 → 外部顯示器** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），區網內任意電腦、平板或智慧電視瀏覽器皆可全螢幕顯示專輯封面、動態模糊背景、曲目／藝人／專輯／年份、播放區域與 Hi-Res 音質標籤、60 FPS 平滑進度條與即時同步滾動歌詞。
+- **外部網頁顯示器（Web Display）**：於 **設定 → 分享與顯示** 一鍵啟用，自動提供區網專屬網址（`http://<區網IP>:39840/display/`），區網內任意電腦、平板或智慧電視瀏覽器皆可全螢幕顯示專輯封面、動態模糊背景、曲目／藝人／專輯／年份、播放區域與 Hi-Res 音質標籤、60 FPS 平滑進度條與即時同步滾動歌詞。
 
 ### 4. 智慧音樂庫、21 大類曲風與線上串流整合 (`crates/roo-library` / `crates/roo-decoder`)
 - **原生無損解碼**：WAV（PCM 16/24/32-bit、IEEE Float 32/64-bit）、AIFF/AIFC、DSF/DFF（SACD DSD 原始位元流）、FLAC、MP3、AAC、M4A，並內建 TIDAL CMAF ISO-BMFF 無損解封器。
@@ -43,7 +43,7 @@
 - **多來源專輯元資料、藝術家肖像與同步歌詞**：整合 TIDAL / TiVo、KKBOX TW、iTunes TW、MusicBrainz / Discogs 專輯評分（支援於設定頁自訂 Discogs Personal Access Token 並保留預設回退查詢）、中文維基百科（含曲目表詞曲編曲解析）、維基百科與百度百科，並具備統一按來源限流防護與繁簡自動轉換；同步歌詞支援 LRCLIB 與多來源滾動歌詞及繁中翻譯。
 
 ### 5. 現代化設定中心、系統列與 Microsoft Store 合規
-- **設定頁面**：包含「一般」、「音訊裝置」（2 欄式裝置卡片一鍵啟用／停用）、「外部顯示器」、「支援裝置」與「關於」分頁。
+- **設定頁面**：包含「一般」、「音訊輸出」（2 欄式裝置卡片一鍵啟用／停用）、「曲庫」、「串流服務」、「接收與擷取」、「分享與顯示」、「支援的裝置」與「說明」分頁。
 - **桌面體驗**：支援關閉視窗縮小至 Windows 系統狀態列（Close-to-Tray）、單一執行個體保護（Single Instance）、深色／淺色雙主題與繁體中文／英文介面切換。
 - **自動更新與安全驗證**：內建 GitHub Releases 版本檢查與 `SHA256SUMS.txt` 完整性校驗；透過 Microsoft Store（`\WindowsApps\`）安裝時自動停用程式內自更新並交由 Store 管理，NSIS 安裝包支援 `/S` 靜默安裝參數，完整符合 Microsoft Store 規範。
 

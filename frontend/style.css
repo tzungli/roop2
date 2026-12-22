@@ -16359,7 +16359,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .roo-settings-layout {
   display: grid;
-  grid-template-columns: 136px minmax(0, 1fr);
+  grid-template-columns: 156px minmax(0, 1fr);
   gap: 22px;
   min-height: calc(100vh - 160px);
   padding: 12px 12px 40px;

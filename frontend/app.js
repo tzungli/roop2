@@ -33513,25 +33513,17 @@ function switchSettingsTab(tabName) {
   document.querySelectorAll('.roo-settings-tab').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-settings-tab') === tabName);
   });
-  const pGen = document.getElementById('settingsPanelGeneral');
-  const pAud = document.getElementById('settingsPanelAudio');
-  const pDis = document.getElementById('settingsPanelDisplay');
-  const pSup = document.getElementById('settingsPanelSupportedDevices');
-  const pAbt = document.getElementById('settingsPanelAbout');
-  if (pGen) pGen.classList.toggle('active', tabName === 'general');
-  if (pAud) pAud.classList.toggle('active', tabName === 'audio');
-  if (pDis) pDis.classList.toggle('active', tabName === 'display');
-  if (tabName === 'general' && _audioCaptureActiveStreamId === 0 && typeof refreshCaptureDevicesList === 'function') {
-    refreshCaptureDevicesList(false);
-  }
-  if (tabName === 'general' && typeof refreshSubsonicStatus === 'function') {
-    refreshSubsonicStatus();
-  }
-  if (pSup) pSup.classList.toggle('active', tabName === 'supportedDevices');
-  if (pAbt) pAbt.classList.toggle('active', tabName === 'about');
+  const panelId = `settingsPanel${tabName[0].toUpperCase()}${tabName.slice(1)}`;
+  document.querySelectorAll('.roo-settings-panel').forEach(panel => {
+    panel.classList.toggle('active', panel.id === panelId);
+  });
   if (tabName === 'audio') {
     renderSettingsDevicesList();
-  } else if (tabName === 'display') {
+    refreshWinDeviceFormatUI();
+  } else if (tabName === 'receivers') {
+    if (_audioCaptureActiveStreamId === 0) refreshCaptureDevicesList(false);
+  } else if (tabName === 'sharing') {
+    refreshSubsonicStatus();
     refreshWebDisplayInfo();
   } else if (tabName === 'supportedDevices') {
     renderSupportedDevicesGallery();
