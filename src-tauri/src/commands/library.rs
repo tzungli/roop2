@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use roo_dsp::{AlbumLoudnessAccumulator, Bs1770Analyzer, ReplayGainAnalysis};
 use roo_library::{
     canonical_album_key_for_track, compute_listening_analytics, extract_artist_credits_from_track,
-    extract_credits_from_audio_file, parse_credit_inputs, scan_directory_with_credits_cancelable,
+    extract_credits_from_audio_file, parse_credit_inputs, scan_directory_incremental,
     test_samba_share, AlbumCreditFlags, AlbumCreditsLookupInput, AlbumStatusInput,
     AnalyticsLedgerInput, CatalogPayload, CreditRecord, LibraryCatalog, LibraryDatabase,
     ListeningAnalyticsOutput, RecommendedAlbumHit, TrackPatch, TrackRecord,
@@ -697,10 +697,13 @@ pub async fn library_scan_folder(
     let cancel_token = state.folder_scan.begin_scan();
     let cancel_for_worker = cancel_token.clone();
     let folder_scan_ctrl = state.folder_scan.clone();
+    let scan_db = state.db.clone();
 
     let scan_result = tokio::task::spawn_blocking(move || {
         let p = Path::new(&scan_path);
-        scan_directory_with_credits_cancelable(p, &covers, &cancel_for_worker, move |prog| {
+        // Without recorded file states (e.g. database upgrade postponed) every file is read
+        let known = scan_db.get_scanned_file_states().unwrap_or_default();
+        scan_directory_incremental(p, &covers, &known, &cancel_for_worker, move |prog| {
             let _ = app_clone.emit("library:scanProgress", serde_json::json!({
                 "current": prog.current,
                 "total": prog.total,
@@ -729,7 +732,7 @@ pub async fn library_scan_folder(
     let scanned_tracks = outcome.tracks;
     let scanned_credits = outcome.credits;
 
-    let _ = state.db.bulk_upsert_tracks(&scanned_tracks);
+    let mut stored = state.db.bulk_upsert_tracks(&scanned_tracks).is_ok();
     if !scanned_tracks.is_empty() {
         let mut status_map: std::collections::HashMap<String, AlbumStatusInput> = std::collections::HashMap::new();
         for t in &scanned_tracks {
@@ -752,19 +755,27 @@ pub async fn library_scan_folder(
             }
         }
         let statuses: Vec<AlbumStatusInput> = status_map.into_values().collect();
-        let _ = state.db.upsert_credits(&scanned_credits, &statuses);
+        stored &= state.db.upsert_credits(&scanned_credits, &statuses).is_ok();
+    }
+    // Only skip these files next time if everything read from them has been saved
+    if stored {
+        let _ = state.db.set_scanned_file_stamps(&outcome.stamps);
     }
     let _ = state.db.add_folder(&folder_path);
 
     let all_tracks = {
         let db = state.db.clone();
         let cache = state.catalog_cache.clone();
+        let tracks_cache = state.tracks_cache.clone();
         tokio::task::spawn_blocking(move || -> Result<(Vec<TrackRecord>, CatalogPayload), String> {
             let mut all_tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
             let built = Arc::new(LibraryCatalog::build_from_tracks(&mut all_tracks));
             let payload = built.payload.clone();
             if let Ok(mut guard) = cache.write() {
                 *guard = Some(built);
+            }
+            if let Ok(mut guard) = tracks_cache.write() {
+                *guard = Some(Arc::new(all_tracks.clone()));
             }
             Ok((all_tracks, payload))
         })
@@ -778,7 +789,6 @@ pub async fn library_scan_folder(
         "tracks": all_tracks.0,
         "folders": all_folders,
         "catalog": all_tracks.1,
-        "scannedTracks": scanned_tracks,
         "newCount": scanned_tracks.len(),
         "folderPath": folder_path
     }))

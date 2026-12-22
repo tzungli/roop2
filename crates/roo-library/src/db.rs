@@ -11,7 +11,27 @@ use crate::credits::{
     PersonCreditsBundle, SharedCreditPerson,
 };
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 6;
+pub const CURRENT_SCHEMA_VERSION: i64 = 7;
+
+/// Bump when the scanner starts reading more (or different) metadata, so that files
+/// recorded by an earlier scanner are read again even though they did not change on disk.
+pub const SCAN_METADATA_REVISION: i64 = 1;
+
+/// What the previous scan recorded for a file; used to skip files that did not change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedFileState {
+    pub file_size: i64,
+    pub file_mtime_ms: i64,
+    pub cover_path: Option<String>,
+}
+
+/// Size and modification time to remember for a scanned track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedFileStamp {
+    pub track_id: String,
+    pub file_size: i64,
+    pub file_mtime_ms: i64,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -544,21 +564,30 @@ impl LibraryDatabase {
 
         // Safe automatic backup for pre-upgrade user databases before additive migrations
         if existed && prev_version < CURRENT_SCHEMA_VERSION {
-            drop(conn);
             let bak_ext = if prev_version <= 1 {
                 "db.bak-v1".to_string()
             } else {
                 format!("db.bak-v{}", prev_version)
             };
             let bak_path = db_path.with_extension(bak_ext);
-            if !bak_path.exists() {
-                let _ = std::fs::copy(db_path, &bak_path);
-            }
-            let reopened = Connection::open(db_path)?;
-            let db = Self {
-                conn: std::sync::Mutex::new(reopened),
+            let backup = if bak_path.exists() {
+                Ok(())
+            } else {
+                Self::backup_database(&conn, &bak_path)
             };
-            db.init_schema()?;
+            let db = Self {
+                conn: std::sync::Mutex::new(conn),
+            };
+            match backup {
+                Ok(()) => db.init_schema()?,
+                // Never upgrade without a backup: keep using the old format and try again on the next start
+                Err(e) => tracing::error!(
+                    "Could not back up {:?} to {:?}, database upgrade postponed: {}",
+                    db_path,
+                    bak_path,
+                    e
+                ),
+            }
             return Ok(db);
         }
 
@@ -567,6 +596,25 @@ impl LibraryDatabase {
         };
         db.init_schema()?;
         Ok(db)
+    }
+
+    /// Writes a consistent copy (including changes still in the WAL file) and only gives it its
+    /// final name once complete, so a partial copy is never mistaken for a backup.
+    fn backup_database(conn: &Connection, bak_path: &Path) -> Result<()> {
+        let mut partial = bak_path.as_os_str().to_owned();
+        partial.push(".partial");
+        let partial = std::path::PathBuf::from(partial);
+        if partial.exists() {
+            std::fs::remove_file(&partial)?;
+        }
+        let result = conn
+            .execute("VACUUM INTO ?1", params![partial.to_string_lossy()])
+            .map_err(anyhow::Error::from)
+            .and_then(|_| std::fs::rename(&partial, bak_path).map_err(anyhow::Error::from));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        result
     }
 
     pub fn in_memory() -> Result<Self> {
@@ -617,7 +665,10 @@ impl LibraryDatabase {
                 rg_track_peak REAL,
                 rg_album_gain REAL,
                 rg_album_peak REAL,
-                rg_source TEXT
+                rg_source TEXT,
+                file_size INTEGER,
+                file_mtime_ms INTEGER,
+                scan_revision INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_album ON tracks(album);
             CREATE INDEX IF NOT EXISTS idx_artist ON tracks(artist);
@@ -707,6 +758,10 @@ impl LibraryDatabase {
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_album_gain REAL", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_album_peak REAL", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN rg_source TEXT", []);
+        // v7: nullable columns only, so rooPlayer versions that do not know them keep working on this database
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN file_size INTEGER", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN file_mtime_ms INTEGER", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN scan_revision INTEGER", []);
         // Additive performance indexes (safe for all existing v0..v5 databases)
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_is_tidal ON tracks(is_tidal)", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_tidal_album_id ON tracks(tidal_album_id)", []);
@@ -779,7 +834,10 @@ impl LibraryDatabase {
         if prev_version < 6 {
             Self::backfill_v5_caches_to_v6(&conn);
         }
-        if prev_version < CURRENT_SCHEMA_VERSION {
+        let has_scan_columns = conn
+            .prepare("SELECT file_size, file_mtime_ms, scan_revision FROM tracks LIMIT 0")
+            .is_ok();
+        if prev_version < CURRENT_SCHEMA_VERSION && has_scan_columns {
             let _ = conn.execute(&format!("PRAGMA user_version = {};", CURRENT_SCHEMA_VERSION), []);
         }
         let _ = conn.execute_batch(
@@ -876,8 +934,9 @@ impl LibraryDatabase {
             t.year,
             t.genre.clone(),
         );
-        if let Ok((old_id, ex_tg, ex_tp, ex_ag, ex_ap, ex_src, ex_cover, ex_alb, ex_aa, ex_art, ex_yr, ex_gen)) = conn.query_row(
-            "SELECT id, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source, cover_path, album, album_artist, artist, year, genre
+        let mut eff_date_added = t.date_added;
+        if let Ok((old_id, ex_tg, ex_tp, ex_ag, ex_ap, ex_src, ex_cover, ex_alb, ex_aa, ex_art, ex_yr, ex_gen, ex_added)) = conn.query_row(
+            "SELECT id, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source, cover_path, album, album_artist, artist, year, genre, date_added
              FROM tracks WHERE path = ?1 AND id != ?2 LIMIT 1",
             params![eff_path, t.id],
             |row| {
@@ -894,9 +953,13 @@ impl LibraryDatabase {
                     row.get::<_, String>(9)?,
                     row.get::<_, Option<u32>>(10)?,
                     row.get::<_, String>(11)?,
+                    row.get::<_, Option<u64>>(12)?,
                 ))
             },
         ) {
+            if let Some(added) = ex_added.filter(|v| *v > 0) {
+                eff_date_added = added;
+            }
             rg_tg = rg_tg.or(ex_tg);
             rg_tp = rg_tp.or(ex_tp);
             rg_ag = rg_ag.or(ex_ag);
@@ -933,7 +996,7 @@ impl LibraryDatabase {
                bits_per_sample = excluded.bits_per_sample,
                format = excluded.format,
                cover_path = CASE WHEN ?26 != 0 OR COALESCE(tracks.cover_path, '') LIKE '%custom_%' THEN tracks.cover_path ELSE excluded.cover_path END,
-               date_added = excluded.date_added,
+               date_added = CASE WHEN COALESCE(tracks.date_added, 0) > 0 THEN tracks.date_added ELSE excluded.date_added END,
                is_tidal = excluded.is_tidal,
                tidal_id = excluded.tidal_id,
                tidal_album_id = excluded.tidal_album_id,
@@ -947,7 +1010,7 @@ impl LibraryDatabase {
         stmt.execute(params![
             t.id, eff_path, t.title, eff_artist, eff_aa, eff_album, eff_year, eff_genre,
             t.track_number, t.disk_number, t.duration, t.sample_rate, t.bits_per_sample,
-            t.format, eff_cover, t.date_added, is_tidal_int, t.tidal_id, t.tidal_album_id, t.audio_quality,
+            t.format, eff_cover, eff_date_added, is_tidal_int, t.tidal_id, t.tidal_album_id, t.audio_quality,
             rg_tg, rg_tp, rg_ag, rg_ap, rg_src, preserve_flag
         ])?;
         Ok(())
@@ -991,6 +1054,50 @@ impl LibraryDatabase {
         }
         tx.commit()?;
         Ok(count)
+    }
+
+    /// Files read by an earlier scan with the current scanner, keyed by path.
+    pub fn get_scanned_file_states(&self) -> Result<HashMap<String, ScannedFileState>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT path, file_size, file_mtime_ms, cover_path FROM tracks
+             WHERE file_size IS NOT NULL AND file_mtime_ms IS NOT NULL AND scan_revision = ?1",
+        )?;
+        let rows = stmt.query_map(params![SCAN_METADATA_REVISION], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                ScannedFileState {
+                    file_size: row.get(1)?,
+                    file_mtime_ms: row.get(2)?,
+                    cover_path: row.get(3)?,
+                },
+            ))
+        })?;
+        let mut states = HashMap::new();
+        for r in rows {
+            let (path, state) = r?;
+            states.insert(path, state);
+        }
+        Ok(states)
+    }
+
+    /// Remember size and modification time of files whose metadata has been stored.
+    pub fn set_scanned_file_stamps(&self, stamps: &[ScannedFileStamp]) -> Result<()> {
+        if stamps.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE tracks SET file_size = ?2, file_mtime_ms = ?3, scan_revision = ?4 WHERE id = ?1",
+            )?;
+            for s in stamps {
+                stmt.execute(params![s.track_id, s.file_size, s.file_mtime_ms, SCAN_METADATA_REVISION])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Persist all tracks (upserting local & TIDAL tracks) and prune any previously stored
@@ -4442,7 +4549,7 @@ mod tests {
             let ver: i64 = conn
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 6);
+            assert_eq!(ver, CURRENT_SCHEMA_VERSION);
         }
 
         // All legacy tracks, folders & app_cache remain 100% intact
@@ -4751,6 +4858,138 @@ mod tests {
         assert!(remaining.contains(&"t3".to_string()));
         assert!(!remaining.contains(&"t1".to_string()));
 
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const V6_TRACKS_TABLE: &str = "CREATE TABLE tracks (
+            id TEXT PRIMARY KEY, path TEXT UNIQUE, title TEXT, artist TEXT, album_artist TEXT, album TEXT,
+            year INTEGER, genre TEXT, track_number INTEGER, disk_number INTEGER, duration REAL,
+            sample_rate INTEGER, bits_per_sample INTEGER, format TEXT, cover_path TEXT, date_added INTEGER,
+            is_tidal INTEGER DEFAULT 0, tidal_id TEXT, tidal_album_id TEXT, audio_quality TEXT,
+            rg_track_gain REAL, rg_track_peak REAL, rg_album_gain REAL, rg_album_peak REAL, rg_source TEXT
+        );
+        CREATE TABLE folders (path TEXT PRIMARY KEY, added_at INTEGER);
+        CREATE TABLE play_stats (
+            stat_type TEXT NOT NULL, item_key TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+            last_played_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (stat_type, item_key)
+        );
+        CREATE TABLE album_ratings (
+            album_key TEXT PRIMARY KEY, personal_rating REAL NOT NULL DEFAULT 0,
+            personal_updated_at INTEGER NOT NULL DEFAULT 0, ext_found INTEGER NOT NULL DEFAULT 0,
+            ext_rating REAL NOT NULL DEFAULT 0, ext_votes INTEGER NOT NULL DEFAULT 0,
+            ext_source TEXT NOT NULL DEFAULT '', ext_updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE app_cache (cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO tracks (id, path, title, artist, album_artist, album, year, genre, duration, sample_rate, bits_per_sample, format, date_added, rg_track_gain, rg_source)
+            VALUES ('v6_t1', 'D:/Music/01.flac', 'T1', 'A', 'A', 'Alb', 2003, 'Pop', 269.0, 44100, 16, 'FLAC', 100, -7.5, 'scan');
+        INSERT INTO folders VALUES ('D:/Music', 100);
+        INSERT INTO play_stats VALUES ('track', 'v6_t1', 5, 100);
+        INSERT INTO album_ratings (album_key, personal_rating) VALUES ('alb||a', 4.5);
+        INSERT INTO app_cache VALUES ('user_playlists', '[1]', 100);
+        PRAGMA user_version = 6;";
+
+    /// The statement released versions with schema v6 use to store a track.
+    const V6_UPSERT: &str = "INSERT INTO tracks (id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, is_tidal, tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source)
+        VALUES (?1, ?2, 'New title', 'A', 'A', 'Alb', 2003, 'Pop', 1, 1, 200.0, 44100, 16, 'FLAC', NULL, 200, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+        ON CONFLICT(id) DO UPDATE SET title = excluded.title, date_added = excluded.date_added";
+
+    fn v6_test_dir(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("roo_v7_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("library.db");
+        Connection::open(&db_path).unwrap().execute_batch(V6_TRACKS_TABLE).unwrap();
+        (dir, db_path)
+    }
+
+    fn stored_version(db: &LibraryDatabase) -> i64 {
+        db.conn.lock().unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn test_v6_to_v7_keeps_data_and_stays_usable_by_v6() {
+        let (dir, db_path) = v6_test_dir("upgrade");
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert_eq!(stored_version(&db), 7);
+
+        let tracks = db.get_all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!((tracks[0].title.as_str(), tracks[0].date_added), ("T1", 100));
+        assert_eq!(tracks[0].rg_track_gain, Some(-7.5));
+        assert_eq!(db.get_folders().unwrap(), vec!["D:/Music".to_string()]);
+        assert_eq!(db.get_all_album_ratings().unwrap().personal.get("alb||a").copied(), Some(4.5));
+        assert_eq!(db.get_app_caches(None).unwrap().get("user_playlists").map(String::as_str), Some("[1]"));
+        let plays: i64 = db.conn.lock().unwrap()
+            .query_row("SELECT count FROM play_stats WHERE item_key = 'v6_t1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(plays, 5);
+        assert!(db.get_scanned_file_states().unwrap().is_empty(), "upgraded files must be read once");
+
+        // The backup is a complete v6 database
+        let bak = Connection::open(dir.join("library.db.bak-v6")).unwrap();
+        let (ver, count): (i64, i64) = (
+            bak.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap(),
+            bak.query_row("SELECT count(*) FROM tracks", [], |r| r.get(0)).unwrap(),
+        );
+        assert_eq!((ver, count), (6, 1));
+        drop(bak);
+
+        // A v6 build can still update and add tracks; a stamp it leaves behind never hides a changed file
+        db.set_scanned_file_stamps(&[ScannedFileStamp { track_id: "v6_t1".into(), file_size: 10, file_mtime_ms: 20 }]).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(V6_UPSERT, params!["v6_t1", "D:/Music/01.flac"]).unwrap();
+            conn.execute(V6_UPSERT, params!["v6_t2", "D:/Music/02.flac"]).unwrap();
+        }
+        drop(db);
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert_eq!(db.get_all_tracks().unwrap().len(), 2);
+        let states = db.get_scanned_file_states().unwrap();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states["D:/Music/01.flac"].file_mtime_ms, 20);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_failed_backup_postpones_upgrade() {
+        let (dir, db_path) = v6_test_dir("nobackup");
+        // A directory in place of the temporary backup file makes the backup fail
+        let blocker = dir.join("library.db.bak-v6.partial");
+        std::fs::create_dir_all(&blocker).unwrap();
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert_eq!(stored_version(&db), 6);
+        let track = db.get_all_tracks().unwrap().remove(0);
+        db.bulk_upsert_tracks(&[track]).unwrap();
+        assert!(db.get_scanned_file_states().is_err());
+        drop(db);
+
+        std::fs::remove_dir_all(&blocker).unwrap();
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert_eq!(stored_version(&db), 7);
+        assert_eq!(db.get_all_tracks().unwrap().len(), 1);
+        assert!(dir.join("library.db.bak-v6").exists());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rescan_keeps_original_added_date() {
+        let (dir, db_path) = v6_test_dir("added");
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        let mut track = db.get_all_tracks().unwrap().remove(0);
+        track.date_added = 999;
+        track.title = "Edited".into();
+        db.bulk_upsert_tracks(&[track.clone()]).unwrap();
+        let stored = db.get_all_tracks().unwrap().remove(0);
+        assert_eq!((stored.title.as_str(), stored.date_added), ("Edited", 100));
+
+        // Same file stored under a different id
+        track.id = "other_id".into();
+        db.bulk_upsert_tracks(&[track]).unwrap();
+        let stored = db.get_all_tracks().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!((stored[0].id.as_str(), stored[0].date_added), ("other_id", 100));
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

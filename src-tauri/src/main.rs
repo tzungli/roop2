@@ -131,6 +131,7 @@ async fn main() {
     let window_state_path = app_data_dir.join("window_state.json");
     let portrait_cache_state = PortraitCacheState::new(app_data_dir.clone());
     let tidal_state = TidalState::new(app_data_dir);
+    tidal_state.start_api_cache_load();
     let media_cache = tidal_state.media_cache.clone();
     commands::media_cache::spawn_tidal_migration(media_cache.clone(), None);
 

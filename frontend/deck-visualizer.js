@@ -352,7 +352,7 @@
       outputDst.textContent = (zoneSrc.textContent || 'System Output').trim();
     }
 
-    const artUrl = (coverSrc && coverSrc.getAttribute('src')) || 'default_cover.png';
+    const artUrl = (coverSrc && coverSrc.getAttribute('src')) || 'icon.png';
     ['npDeckVinylArt', 'npDeckReelArt', 'npDeckCassetteArt', 'npDeckD50Art', 'npDeckPceArt'].forEach((id) => {
       const img = document.getElementById(id);
       if (img && img.getAttribute('src') !== artUrl) {

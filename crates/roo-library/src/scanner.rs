@@ -9,7 +9,7 @@ use lofty::probe::Probe;
 use lofty::tag::Accessor;
 use serde::{Deserialize, Serialize};
 use crate::credits::{canonical_album_key_for_track, extract_artist_credits_from_track, extract_credits_from_tag, CreditRecord};
-use crate::db::TrackRecord;
+use crate::db::{ScannedFileStamp, ScannedFileState, TrackRecord};
 use anyhow::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,7 +23,15 @@ pub struct ScanProgress {
 pub struct ScanDirectoryOutcome {
     pub tracks: Vec<TrackRecord>,
     pub credits: Vec<CreditRecord>,
+    /// Size and modification time of every file in `tracks`, to be stored once the tracks are.
+    pub stamps: Vec<ScannedFileStamp>,
     pub canceled: bool,
+}
+
+struct AudioFileEntry {
+    path: PathBuf,
+    /// (size, modification time in ms) as reported by the directory listing
+    stamp: Option<(i64, i64)>,
 }
 
 pub fn scan_directory<F>(
@@ -151,12 +159,49 @@ pub fn scan_directory_with_credits_cancelable<F>(
 where
     F: Fn(ScanProgress) + Send + Sync,
 {
+    scan_directory_incremental(dir_path, covers_dir, &HashMap::new(), cancel, on_progress)
+}
+
+/// True when the file was read by an earlier scan, did not change since, and its extracted cover still exists.
+fn is_unchanged(file: &AudioFileEntry, known: &HashMap<String, ScannedFileState>, ctx: &ScanContext) -> bool {
+    let Some((size, mtime_ms)) = file.stamp else { return false };
+    let Some(state) = known.get(file.path.to_string_lossy().as_ref()) else { return false };
+    if state.file_size != size || state.file_mtime_ms != mtime_ms {
+        return false;
+    }
+    let Some(cover) = state.cover_path.as_deref().filter(|c| !c.is_empty()) else { return true };
+    // Covers chosen by the user or found online do not come from the file, so reading it again cannot restore them
+    if cover.contains("custom_") || cover.starts_with("http") {
+        return true;
+    }
+    let cover_path = Path::new(cover);
+    let extracted = cover_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| ctx.existing_covers.lock().map(|set| set.contains(name)).unwrap_or(false))
+        .unwrap_or(false);
+    extracted || cover_path.exists()
+}
+
+/// Like `scan_directory_with_credits_cancelable`, but only reads files that are new or changed
+/// compared with `known` (keyed by path). Unchanged files are left out of the outcome.
+pub fn scan_directory_incremental<F>(
+    dir_path: &Path,
+    covers_dir: &Path,
+    known: &HashMap<String, ScannedFileState>,
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<ScanDirectoryOutcome>
+where
+    F: Fn(ScanProgress) + Send + Sync,
+{
     let mut files = Vec::new();
     collect_audio_files_cancelable(dir_path, &mut files, cancel);
     if cancel.load(Ordering::Relaxed) {
         return Ok(ScanDirectoryOutcome {
             tracks: Vec::new(),
             credits: Vec::new(),
+            stamps: Vec::new(),
             canceled: true,
         });
     }
@@ -166,20 +211,36 @@ where
         return Ok(ScanDirectoryOutcome {
             tracks: Vec::new(),
             credits: Vec::new(),
+            stamps: Vec::new(),
             canceled: false,
         });
     }
 
     let ctx = ScanContext::new(covers_dir);
+    files.retain(|f| !is_unchanged(f, known, &ctx));
+    let to_read = files.len();
+    if to_read == 0 {
+        on_progress(ScanProgress {
+            current: total,
+            total,
+            file: String::new(),
+        });
+        return Ok(ScanDirectoryOutcome {
+            tracks: Vec::new(),
+            credits: Vec::new(),
+            stamps: Vec::new(),
+            canceled: false,
+        });
+    }
     let next_idx = AtomicUsize::new(0);
-    let completed = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(total - to_read);
     let start_time = Instant::now();
     let last_progress_ms = AtomicU64::new(0);
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(2, 12)
-        .min(total);
+        .min(to_read);
 
     let files_ref = &files;
     let ctx_ref = &ctx;
@@ -195,10 +256,10 @@ where
                         break;
                     }
                     let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= total {
+                    if idx >= to_read {
                         break;
                     }
-                    let file_path = &files_ref[idx];
+                    let file_path = &files_ref[idx].path;
                     if let Ok((track, track_credits)) =
                         read_file_metadata_with_credits_ctx(file_path, covers_dir, Some(ctx_ref))
                     {
@@ -240,6 +301,7 @@ where
         return Ok(ScanDirectoryOutcome {
             tracks: Vec::new(),
             credits: Vec::new(),
+            stamps: Vec::new(),
             canceled: true,
         });
     }
@@ -253,7 +315,15 @@ where
 
     let mut tracks = Vec::with_capacity(indexed_results.len());
     let mut credits = Vec::with_capacity(indexed_results.len() * 3);
-    for (_, track, mut track_credits) in indexed_results {
+    let mut stamps = Vec::with_capacity(indexed_results.len());
+    for (idx, track, mut track_credits) in indexed_results {
+        if let Some((file_size, file_mtime_ms)) = files[idx].stamp {
+            stamps.push(ScannedFileStamp {
+                track_id: track.id.clone(),
+                file_size,
+                file_mtime_ms,
+            });
+        }
         tracks.push(track);
         credits.append(&mut track_credits);
     }
@@ -261,11 +331,12 @@ where
     Ok(ScanDirectoryOutcome {
         tracks,
         credits,
+        stamps,
         canceled: false,
     })
 }
 
-fn collect_audio_files_cancelable(dir: &Path, files: &mut Vec<PathBuf>, cancel: &AtomicBool) {
+fn collect_audio_files_cancelable(dir: &Path, files: &mut Vec<AudioFileEntry>, cancel: &AtomicBool) {
     if cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -275,13 +346,30 @@ fn collect_audio_files_cancelable(dir: &Path, files: &mut Vec<PathBuf>, cancel: 
                 return;
             }
             let p = entry.path();
-            if p.is_dir() {
+            // On Windows the directory listing already carries type, size and time, so this costs
+            // no extra round trip on network drives. Links are resolved to their target.
+            let meta = match entry.metadata() {
+                Ok(m) if m.file_type().is_symlink() => fs::metadata(&p).ok(),
+                Ok(m) => Some(m),
+                Err(_) => fs::metadata(&p).ok(),
+            };
+            if meta.as_ref().map(|m| m.is_dir()).unwrap_or(false) {
                 collect_audio_files_cancelable(&p, files, cancel);
             } else if is_supported_audio(&p) {
-                files.push(p);
+                let stamp = meta.as_ref().and_then(file_stamp);
+                files.push(AudioFileEntry { path: p, stamp });
             }
         }
     }
+}
+
+fn file_stamp(meta: &fs::Metadata) -> Option<(i64, i64)> {
+    let modified = meta.modified().ok()?;
+    let mtime_ms = match modified.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    };
+    Some((meta.len() as i64, mtime_ms))
 }
 
 fn is_supported_audio(p: &Path) -> bool {
@@ -793,8 +881,61 @@ mod tests {
         let mut expected_files = Vec::new();
         collect_audio_files_cancelable(&music_dir, &mut expected_files, &cancel);
         let got_paths: Vec<String> = outcome.tracks.iter().map(|t| t.path.clone()).collect();
-        let expected_paths: Vec<String> = expected_files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        let expected_paths: Vec<String> = expected_files.iter().map(|f| f.path.to_string_lossy().to_string()).collect();
         assert_eq!(got_paths, expected_paths);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_incremental_scan_reads_only_new_or_changed_files() {
+        let base = std::env::temp_dir().join(format!("roo_scan_incremental_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let music_dir = base.join("music");
+        let covers_dir = base.join("covers");
+        fs::create_dir_all(music_dir.join("sub")).unwrap();
+        let (one, two) = (music_dir.join("01.wav"), music_dir.join("sub").join("02.wav"));
+        write_minimal_wav(&one);
+        write_minimal_wav(&two);
+
+        let db = crate::db::LibraryDatabase::in_memory().unwrap();
+        let cancel = AtomicBool::new(false);
+        let last_progress = Mutex::new((0usize, 0usize));
+        let scan = || {
+            let known = db.get_scanned_file_states().unwrap();
+            let outcome = scan_directory_incremental(&music_dir, &covers_dir, &known, &cancel, |p| {
+                *last_progress.lock().unwrap() = (p.current, p.total);
+            })
+            .unwrap();
+            db.bulk_upsert_tracks(&outcome.tracks).unwrap();
+            db.set_scanned_file_stamps(&outcome.stamps).unwrap();
+            let mut names: Vec<String> = outcome.tracks.iter().map(|t| t.title.clone()).collect();
+            names.sort();
+            names
+        };
+
+        assert_eq!(scan(), vec!["01", "02"]);
+        assert!(scan().is_empty());
+        assert_eq!(*last_progress.lock().unwrap(), (2, 2));
+
+        // Changed content (same size, newer time), then a new file
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::options().write(true).open(&one).unwrap().set_modified(later).unwrap();
+        assert_eq!(scan(), vec!["01"]);
+        write_minimal_wav(&music_dir.join("03.wav"));
+        assert_eq!(scan(), vec!["03"]);
+        assert_eq!(*last_progress.lock().unwrap(), (3, 3));
+
+        // A file whose extracted cover disappeared is read again; an existing cover is not a reason to
+        let cover = covers_dir.join("abc.jpg");
+        fs::write(&cover, b"x").unwrap();
+        let mut track = db.get_all_tracks().unwrap().into_iter().find(|t| t.title == "02").unwrap();
+        track.cover_path = Some(cover.to_string_lossy().to_string());
+        db.bulk_upsert_tracks(&[track]).unwrap();
+        assert!(scan().is_empty());
+        fs::remove_file(&cover).unwrap();
+        assert_eq!(scan(), vec!["02"]);
+        assert!(scan().is_empty());
 
         let _ = fs::remove_dir_all(&base);
     }

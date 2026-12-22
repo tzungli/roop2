@@ -29705,6 +29705,20 @@ function handleSearch(query) {
 }
 
 // ----------------- Scanner & Storage Events -----------------
+// Returns `base` plus every track of `extra` whose key is not present yet.
+// Uses a Set because comparing each track against the whole library freezes the UI on large libraries.
+function appendMissingTracks(base, extra, keyOf) {
+  const merged = [...base];
+  const seen = new Set(merged.map(keyOf));
+  for (const track of extra) {
+    const key = keyOf(track);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(track);
+  }
+  return merged;
+}
+
 function setupScannerEvents() {
   document.getElementById('btnPlayAllTracks').addEventListener('click', () => {
     const displayTracks = getDisplaySortedTracksSync();
@@ -29719,14 +29733,8 @@ function setupScannerEvents() {
     const nonDemoExisting = (state.tracks || []).filter(t => !t.isDemo && !String(t.id).startsWith('demo_'));
     
     // Result tracks are all tracks currently in SQLite database
-    let mergedTracks = [...result.tracks];
     // Preserve any existing tracks (e.g. streaming TIDAL/KKBOX or other in-memory tracks) not present in result
-    for (const tr of nonDemoExisting) {
-      const key = tr.filePath || tr.path || tr.id;
-      if (key && !mergedTracks.some(t => (t.filePath || t.path || t.id) === key)) {
-        mergedTracks.push(tr);
-      }
-    }
+    const mergedTracks = appendMissingTracks(result.tracks, nonDemoExisting, t => t.filePath || t.path || t.id);
 
     state.tracks = mergedTracks;
     state.folders = result.folders || state.folders || [];
@@ -30550,13 +30558,7 @@ window.rescanSpecificFolder = async function(folderPath) {
     finishFolderScanUi(false);
     if (result && result.tracks) {
       const nonDemoExisting = (state.tracks || []).filter(t => !t.isDemo && !String(t.id).startsWith('demo_'));
-      let mergedTracks = [...result.tracks];
-      for (const tr of nonDemoExisting) {
-        const key = tr.filePath || tr.path || tr.id;
-        if (key && !mergedTracks.some(t => (t.filePath || t.path || t.id) === key)) {
-          mergedTracks.push(tr);
-        }
-      }
+      const mergedTracks = appendMissingTracks(result.tracks, nonDemoExisting, t => t.filePath || t.path || t.id);
 
       state.tracks = mergedTracks;
       state.folders = result.folders || state.folders || [];
@@ -30602,11 +30604,7 @@ window.removeSpecificFolder = async function(folderPath) {
     } else {
       // Keep any streaming tracks that were in memory
       const streamingTracks = (state.tracks || []).filter(t => t.isTidal || t.isKkbox);
-      for (const st of streamingTracks) {
-        if (!remainingTracks.some(t => t.id === st.id)) {
-          remainingTracks.push(st);
-        }
-      }
+      remainingTracks = appendMissingTracks(remainingTracks, streamingTracks, t => t.id);
     }
     state.tracks = remainingTracks;
     state.folders = result.folders || (state.folders || []).filter(f => f !== folderPath);
@@ -36686,7 +36684,7 @@ function initKkboxStreaming() {
         const coverUrl = (chart.images && chart.images[0]) ? chart.images[0].url : (formattedTracks[0] ? formattedTracks[0].cover : '');
         headerCard.style.display = 'flex';
         headerCard.innerHTML = `
-          <img class="kkbox-header-card-thumb" src="${escapeXml(coverUrl)}" alt="Chart Art" onerror="this.src='default_cover.png'">
+          <img class="kkbox-header-card-thumb" src="${escapeXml(coverUrl)}" alt="Chart Art" onerror="if(this.getAttribute('src')!=='icon.png')this.src='icon.png'">
           <div class="kkbox-header-card-info">
             <h3 class="kkbox-header-card-title">${escapeXml(chart.title)}</h3>
             <p class="kkbox-header-card-desc">${escapeXml(chart.description || 'KKBOX 官方即時權威歌曲排行榜')}</p>
@@ -36744,7 +36742,7 @@ function initKkboxStreaming() {
         const ownerName = (pl.owner && pl.owner.name) ? pl.owner.name : 'KKBOX 官方';
 
         card.innerHTML = `
-          <img class="kkbox-playlist-cover" src="${escapeXml(coverUrl)}" alt="Playlist Art" onerror="this.src='default_cover.png'">
+          <img class="kkbox-playlist-cover" src="${escapeXml(coverUrl)}" alt="Playlist Art" onerror="if(this.getAttribute('src')!=='icon.png')this.src='icon.png'">
           <div class="kkbox-playlist-title">${escapeXml(pl.title)}</div>
           <div class="kkbox-playlist-owner">${escapeXml(ownerName)}</div>
         `;
@@ -36783,7 +36781,7 @@ function initKkboxStreaming() {
         const ownerName = (pl.owner && pl.owner.name) ? pl.owner.name : 'KKBOX 官方';
 
         card.innerHTML = `
-          <img class="kkbox-playlist-cover" src="${escapeXml(coverUrl)}" alt="Playlist Art" onerror="this.src='default_cover.png'">
+          <img class="kkbox-playlist-cover" src="${escapeXml(coverUrl)}" alt="Playlist Art" onerror="if(this.getAttribute('src')!=='icon.png')this.src='icon.png'">
           <div class="kkbox-playlist-title">${escapeXml(pl.title)}</div>
           <div class="kkbox-playlist-owner">${escapeXml(ownerName)}</div>
         `;
@@ -36909,7 +36907,7 @@ function initKkboxStreaming() {
       row.innerHTML = `
         <div class="kkbox-track-row-left">
           <span class="kkbox-track-rank">${idx + 1}</span>
-          <img class="kkbox-track-thumb" src="${escapeXml(track.cover)}" alt="Cover" onerror="this.src='default_cover.png'">
+          <img class="kkbox-track-thumb" src="${escapeXml(track.cover)}" alt="Cover" onerror="if(this.getAttribute('src')!=='icon.png')this.src='icon.png'">
           <div class="kkbox-track-meta">
             <span class="kkbox-track-title">${escapeXml(track.title)}</span>
             <span class="kkbox-track-artist">${escapeXml(track.artist)} • ${escapeXml(track.album)}</span>
@@ -37737,7 +37735,7 @@ function createTidalTrackRow(track, idx, parentList = []) {
   row.innerHTML = `
     <div class="tidal-track-row-left">
       <span class="tidal-track-rank">${idx + 1}</span>
-      <img class="tidal-track-thumb" src="${track.cover || 'default_cover.png'}" alt="Cover" onerror="this.src='default_cover.png'">
+      <img class="tidal-track-thumb" src="${track.cover || 'icon.png'}" alt="Cover" onerror="if(this.getAttribute('src')!=='icon.png')this.src='icon.png'">
       <div class="tidal-track-meta">
         <span class="tidal-track-title">${escapeXml(track.title)}</span>
         <span class="tidal-track-artist">${escapeXml(track.artist)} • ${escapeXml(track.album)}</span>
@@ -38002,7 +38000,7 @@ async function openTidalPlaylistDetail(playlist) {
   if (metaEl) metaEl.textContent = `共 ${playlist.numberOfTracks || 0} 首歌曲 • 由 ${playlist.creator?.name || 'TIDAL'} 建立`;
 
   const coverUrl = tidalService.getPlaylistCoverUrl(playlist, 640);
-  if (coverImg) coverImg.src = coverUrl || 'default_cover.png';
+  if (coverImg) coverImg.src = coverUrl || 'icon.png';
 
   if (tracksContainer) tracksContainer.innerHTML = '<div class="tidal-loading-indicator">⏳ 正在載入歌單曲目...</div>';
 

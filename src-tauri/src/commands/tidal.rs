@@ -25,6 +25,11 @@ pub struct TidalState {
     pub api_cache: Arc<RwLock<HashMap<String, CachedTidalEntry>>>,
     pub api_cache_dirty: Arc<AtomicBool>,
     pub api_cache_flush_scheduled: Arc<AtomicBool>,
+    /// False only while the background loader started by `start_api_cache_load` is still running.
+    api_cache_loaded: Arc<AtomicBool>,
+    /// Set when user-specific entries are invalidated before the loader has merged the saved file.
+    api_cache_user_invalidated: Arc<AtomicBool>,
+    api_cache_flush_lock: Arc<Mutex<()>>,
     pub api_semaphore: Arc<Semaphore>,
     pub playback_semaphore: Arc<Semaphore>,
     pub rate_limit_until: Arc<Mutex<Option<Instant>>>,
@@ -76,17 +81,6 @@ impl TidalState {
         } else {
             None
         };
-        let now = now_unix_secs();
-        let initial_api_cache: HashMap<String, CachedTidalEntry> =
-            if let Ok(data) = fs::read_to_string(&api_cache_file) {
-                serde_json::from_str::<HashMap<String, CachedTidalEntry>>(&data)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|(_, v)| now.saturating_sub(v.ts_secs) < 14 * 86400)
-                    .collect()
-            } else {
-                HashMap::new()
-            };
         let mut default_headers = reqwest::header::HeaderMap::new();
         default_headers.insert(
             reqwest::header::ORIGIN,
@@ -130,15 +124,91 @@ impl TidalState {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             auth_data: Arc::new(RwLock::new(initial_auth)),
-            api_cache: Arc::new(RwLock::new(initial_api_cache)),
+            api_cache: Arc::new(RwLock::new(HashMap::new())),
             api_cache_dirty: Arc::new(AtomicBool::new(false)),
             api_cache_flush_scheduled: Arc::new(AtomicBool::new(false)),
+            api_cache_loaded: Arc::new(AtomicBool::new(true)),
+            api_cache_user_invalidated: Arc::new(AtomicBool::new(false)),
+            api_cache_flush_lock: Arc::new(Mutex::new(())),
             api_semaphore: Arc::new(Semaphore::new(3)),
             playback_semaphore: Arc::new(Semaphore::new(4)),
             rate_limit_until: Arc::new(Mutex::new(None)),
             playback_rate_limit_until: Arc::new(Mutex::new(None)),
             active_queries: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Loads the saved API cache on a background thread so it never delays the main window.
+    pub fn start_api_cache_load(&self) {
+        self.api_cache_loaded.store(false, Ordering::SeqCst);
+        let this = self.clone();
+        std::thread::spawn(move || this.load_api_cache_from_disk());
+    }
+
+    fn load_api_cache_from_disk(&self) {
+        let saved: HashMap<String, CachedTidalEntry> = fs::read(&self.api_cache_file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let now = now_unix_secs();
+        let mut trimmed = false;
+        if let Ok(mut guard) = self.api_cache.write() {
+            let user_invalidated = self.api_cache_user_invalidated.load(Ordering::SeqCst);
+            for (key, mut entry) in saved {
+                if now.saturating_sub(entry.ts_secs) >= Self::cache_retention_secs(&key)
+                    || (user_invalidated && Self::is_user_cache_key(&key))
+                {
+                    trimmed = true;
+                    continue;
+                }
+                trimmed |= Self::strip_unused_response_fields(&key, &mut entry.data);
+                // Responses fetched while the file was loading are newer than the saved ones
+                guard.entry(key).or_insert(entry);
+            }
+        }
+        self.api_cache_loaded.store(true, Ordering::SeqCst);
+        if trimmed {
+            self.api_cache_dirty.store(true, Ordering::SeqCst);
+        }
+        self.flush_api_cache_if_dirty();
+    }
+
+    /// Waits briefly for the background loader so early requests can still use saved responses.
+    async fn wait_api_cache_loaded(&self) {
+        for _ in 0..150 {
+            if self.api_cache_loaded.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn is_search_url(key: &str) -> bool {
+        key.split('?').next().unwrap_or("").ends_with("/search")
+    }
+
+    fn is_user_cache_key(key: &str) -> bool {
+        key.contains("/users/") || key.contains("/favorites/") || key.contains("/playlists/")
+    }
+
+    /// How long an entry stays on disk and in memory. Entries other than searches are kept
+    /// beyond their TTL as a fallback while TIDAL cannot be reached.
+    fn cache_retention_secs(key: &str) -> u64 {
+        if Self::is_search_url(key) {
+            86400
+        } else {
+            14 * 86400
+        }
+    }
+
+    /// `topHits` repeats entries of the other search sections, makes up most of a search response
+    /// and is never read by rooPlayer.
+    fn strip_unused_response_fields(url: &str, data: &mut serde_json::Value) -> bool {
+        Self::is_search_url(url)
+            && data
+                .as_object_mut()
+                .map(|obj| obj.remove("topHits").is_some())
+                .unwrap_or(false)
     }
 
     pub fn cache_ttl_secs(endpoint: &str) -> u64 {
@@ -176,18 +246,31 @@ impl TidalState {
     }
 
     pub fn flush_api_cache_if_dirty(&self) {
+        let Ok(_flush_guard) = self.api_cache_flush_lock.lock() else { return };
+        // Writing before the saved file has been merged would discard it; the loader flushes when it is done
+        if !self.api_cache_loaded.load(Ordering::SeqCst) {
+            return;
+        }
         if !self.api_cache_dirty.swap(false, Ordering::SeqCst) {
             return;
         }
-        let snapshot = {
+        let now = now_unix_secs();
+        if let Ok(mut guard) = self.api_cache.write() {
+            guard.retain(|k, v| now.saturating_sub(v.ts_secs) < Self::cache_retention_secs(k));
+        }
+        let serialized = {
             let Ok(guard) = self.api_cache.read() else { return };
-            guard.clone()
+            serde_json::to_vec(&*guard)
         };
+        let Ok(bytes) = serialized else { return };
         if let Some(parent) = self.api_cache_file.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if let Ok(json_str) = serde_json::to_string(&snapshot) {
-            let _ = fs::write(&self.api_cache_file, json_str);
+        let tmp_file = self.api_cache_file.with_extension("json.tmp");
+        let saved = fs::write(&tmp_file, bytes).and_then(|_| fs::rename(&tmp_file, &self.api_cache_file));
+        if let Err(e) = saved {
+            tracing::warn!("[TIDAL] Failed to save API cache: {}", e);
+            self.api_cache_dirty.store(true, Ordering::SeqCst);
         }
     }
 
@@ -232,7 +315,10 @@ impl TidalState {
 
     pub fn invalidate_user_cache(&self) {
         if let Ok(mut guard) = self.api_cache.write() {
-            guard.retain(|k, _| !k.contains("/users/") && !k.contains("/favorites/") && !k.contains("/playlists/"));
+            if !self.api_cache_loaded.load(Ordering::SeqCst) {
+                self.api_cache_user_invalidated.store(true, Ordering::SeqCst);
+            }
+            guard.retain(|k, _| !Self::is_user_cache_key(k));
         }
     }
 
@@ -333,6 +419,7 @@ impl TidalState {
     /// Background-safe non-priority HTTP GET against TIDAL API. Never competes with playback semaphore.
     pub async fn bg_fetch_json(&self, url: &str, cache_ttl_secs: u64) -> Result<serde_json::Value, TidalBgApiError> {
         if cache_ttl_secs > 0 {
+            self.wait_api_cache_loaded().await;
             if let Some(cached) = self.get_cached_api(url, cache_ttl_secs) {
                 return Ok(cached);
             }
@@ -370,10 +457,11 @@ impl TidalState {
             return Err(TidalBgApiError::Transient);
         }
 
-        let json_val: serde_json::Value = resp
+        let mut json_val: serde_json::Value = resp
             .json()
             .await
             .map_err(|_| TidalBgApiError::Transient)?;
+        Self::strip_unused_response_fields(url, &mut json_val);
         if cache_ttl_secs > 0 {
             self.put_cached_api(url.to_string(), json_val.clone());
         }
@@ -1033,6 +1121,9 @@ pub(crate) async fn perform_tidal_api_request(
         0
     };
 
+    if method_upper == "GET" && ttl_secs > 0 {
+        state.wait_api_cache_loaded().await;
+    }
     if method_upper == "GET" && !force_refresh && ttl_secs > 0 {
         if let Some(cached) = state.get_cached_api(&url, ttl_secs) {
             return Ok(wrap_result(cached, true));
@@ -1123,9 +1214,10 @@ pub(crate) async fn perform_tidal_api_request(
             return Err(format!("TIDAL API HTTP {}: {}", status.as_u16(), text));
         }
 
-        let json_val: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        let mut json_val: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
             format!("JSON parse error ({}): {}", e, text)
         })?;
+        TidalState::strip_unused_response_fields(&url, &mut json_val);
         if method_upper == "GET" && ttl_secs > 0 {
             state.put_cached_api(url.clone(), json_val.clone());
         }
@@ -2268,6 +2360,54 @@ mod tests {
         assert!(!st.is_rg_checked_cached("track:123"));
         st.mark_rg_checked("track:123");
         assert!(st.is_rg_checked_cached("track:123"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_api_cache_load_trims_saved_file() {
+        let tmp = std::env::temp_dir().join(format!("rooplayer_tidal_cache_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let now = now_unix_secs();
+        let fresh_search = "https://api.tidal.com/v2/search?query=a";
+        let old_search = "https://api.tidal.com/v2/search?query=b";
+        let album = "https://api.tidal.com/v1/albums/1";
+        let old_album = "https://api.tidal.com/v1/albums/2";
+        let favorites = "https://api.tidal.com/v1/users/1/favorites/albums";
+        fs::write(
+            tmp.join("tidal-api-cache.json"),
+            serde_json::json!({
+                fresh_search: { "ts_secs": now - 60, "data": { "topHits": [1, 2], "albums": { "items": [7] } } },
+                old_search: { "ts_secs": now - 2 * 86400, "data": { "albums": {} } },
+                album: { "ts_secs": now - 5 * 86400, "data": { "id": 1 } },
+                old_album: { "ts_secs": now - 15 * 86400, "data": { "id": 2 } },
+                favorites: { "ts_secs": now - 60, "data": { "items": [] } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let st = TidalState::new(tmp.clone());
+        // While the file is still loading, nothing may overwrite it
+        st.api_cache_loaded.store(false, Ordering::SeqCst);
+        st.put_cached_api("https://api.tidal.com/v1/albums/3".into(), serde_json::json!({ "id": 3 }));
+        st.invalidate_user_cache();
+        st.flush_api_cache_if_dirty();
+        assert!(fs::read_to_string(tmp.join("tidal-api-cache.json")).unwrap().contains("/v1/albums/1"));
+
+        st.load_api_cache_from_disk();
+        assert_eq!(st.get_cached_api(fresh_search, 86400), Some(serde_json::json!({ "albums": { "items": [7] } })));
+        assert!(st.get_stale_cached_api(old_search).is_none());
+        assert!(st.get_stale_cached_api(album).is_some());
+        assert!(st.get_stale_cached_api(old_album).is_none());
+        assert!(st.get_stale_cached_api(favorites).is_none(), "invalidated entries must not come back");
+
+        let saved: HashMap<String, CachedTidalEntry> =
+            serde_json::from_slice(&fs::read(tmp.join("tidal-api-cache.json")).unwrap()).unwrap();
+        let mut keys: Vec<&str> = saved.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec![album, "https://api.tidal.com/v1/albums/3", fresh_search]);
+        assert!(!tmp.join("tidal-api-cache.json.tmp").exists());
         let _ = fs::remove_dir_all(&tmp);
     }
 

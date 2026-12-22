@@ -291,9 +291,6 @@
       if (res && Array.isArray(res.tracks)) {
         res.tracks.forEach(normalizeShimTrack);
       }
-      if (res && Array.isArray(res.scannedTracks)) {
-        res.scannedTracks.forEach(normalizeShimTrack);
-      }
       return res;
     },
     cancelScanFolder: () => invoke('library_cancel_scan'),
