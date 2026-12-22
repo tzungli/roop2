@@ -843,41 +843,6 @@ fn spawn_legacy_rg_source_backfill_once(app: AppHandle, db: Arc<LibraryDatabase>
     });
 }
 
-pub(crate) fn encode_tracks_columnar(tracks: &[TrackRecord]) -> Vec<serde_json::Value> {
-    tracks
-        .iter()
-        .map(|t| {
-            serde_json::json!([
-                t.id,
-                t.path,
-                t.title,
-                t.artist,
-                t.album_artist,
-                t.album,
-                t.year,
-                t.genre,
-                t.track_number,
-                t.disk_number,
-                t.duration,
-                t.sample_rate,
-                t.bits_per_sample,
-                t.format,
-                t.cover_path,
-                t.date_added,
-                t.is_tidal,
-                t.tidal_id,
-                t.tidal_album_id,
-                t.audio_quality,
-                t.rg_track_gain,
-                t.rg_track_peak,
-                t.rg_album_gain,
-                t.rg_album_peak,
-                t.rg_source
-            ])
-        })
-        .collect()
-}
-
 const LIBRARY_TRACK_CHUNK_SIZE: usize = 4000;
 
 /// Compact `col_v2` columnar track encoder: interns repeated strings (`artist`, `album_artist`,
@@ -4610,66 +4575,6 @@ mod tests {
 
         ctrl.finish_scan(&tok2);
         assert!(!ctrl.cancel_current());
-    }
-
-    #[test]
-    fn test_encode_tracks_columnar_preserves_all_fields() {
-        let rec = TrackRecord {
-            id: "tr_1".into(),
-            path: "D:\\Music\\Song.flac".into(),
-            title: "Title".into(),
-            artist: "Artist".into(),
-            album_artist: "AlbumArtist".into(),
-            album: "Album".into(),
-            year: Some(2025),
-            genre: "Classical".into(),
-            track_number: Some(3),
-            disk_number: Some(2),
-            duration: 215.75,
-            sample_rate: 192000,
-            bits_per_sample: 24,
-            format: "FLAC".into(),
-            cover_path: Some("C:\\covers\\a.jpg".into()),
-            date_added: 1700000123,
-            is_tidal: true,
-            tidal_id: Some("998877".into()),
-            tidal_album_id: Some("112233".into()),
-            audio_quality: Some("HI_RES_LOSSLESS".into()),
-            rg_track_gain: Some(-6.25),
-            rg_track_peak: Some(0.95),
-            rg_album_gain: Some(-5.8),
-            rg_album_peak: Some(0.98),
-            rg_source: Some("tag".into()),
-        };
-        let encoded = encode_tracks_columnar(&[rec]);
-        assert_eq!(encoded.len(), 1);
-        let row = encoded[0].as_array().expect("columnar row array");
-        assert_eq!(row.len(), 25);
-        assert_eq!(row[0], "tr_1");
-        assert_eq!(row[1], "D:\\Music\\Song.flac");
-        assert_eq!(row[2], "Title");
-        assert_eq!(row[3], "Artist");
-        assert_eq!(row[4], "AlbumArtist");
-        assert_eq!(row[5], "Album");
-        assert_eq!(row[6], 2025);
-        assert_eq!(row[7], "Classical");
-        assert_eq!(row[8], 3);
-        assert_eq!(row[9], 2);
-        assert!((row[10].as_f64().unwrap() - 215.75).abs() < 1e-6);
-        assert_eq!(row[11], 192000);
-        assert_eq!(row[12], 24);
-        assert_eq!(row[13], "FLAC");
-        assert_eq!(row[14], "C:\\covers\\a.jpg");
-        assert_eq!(row[15], 1700000123);
-        assert_eq!(row[16], true);
-        assert_eq!(row[17], "998877");
-        assert_eq!(row[18], "112233");
-        assert_eq!(row[19], "HI_RES_LOSSLESS");
-        assert!((row[20].as_f64().unwrap() - (-6.25)).abs() < 1e-6);
-        assert!((row[21].as_f64().unwrap() - 0.95).abs() < 1e-6);
-        assert!((row[22].as_f64().unwrap() - (-5.8)).abs() < 1e-6);
-        assert!((row[23].as_f64().unwrap() - 0.98).abs() < 1e-6);
-        assert_eq!(row[24], "tag");
     }
 
     #[test]

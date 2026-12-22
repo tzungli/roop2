@@ -615,7 +615,6 @@
     saveFilterSlot: (spec) => invoke('filters_save_slot', { spec }),
     deleteFilterSlot: (slotId) => invoke('filters_delete_slot', { slotId }),
     previewFilterSpec: (spec, srcRate, targetRate) => invoke('filters_preview', { spec, srcRate, targetRate }),
-    captureStep: (n, info) => invoke('capture_step', { n, info }),
     getAudioDuration: (filePath) => invoke('audio_get_duration', { filePath }),
     updateLiveAnalog: (analogMode, analogAmount, analogTexture, analogCore = null, analogHarmonics = null, analogNoise = null, analogWow = null, analogWarmth = null, analogAir = null) =>
       invoke('audio_update_live_analog', {

@@ -534,7 +534,6 @@ async fn main() {
             filters_delete_slot,
             filters_preview,
             app_stream_key,
-            capture_step,
             // WASAPI Exclusive & ASIO commands
             exclusive_probe,
             exclusive_start,

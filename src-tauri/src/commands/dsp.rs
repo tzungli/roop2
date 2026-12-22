@@ -52,8 +52,3 @@ pub async fn filters_preview(
 pub fn app_stream_key() -> &'static str {
     roo_streamer::app_stream_key()
 }
-
-#[tauri::command]
-pub async fn capture_step(_n: u32, _info: Option<String>) -> Result<(), String> {
-    Ok(())
-}

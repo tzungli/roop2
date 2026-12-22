@@ -1329,31 +1329,6 @@ fn is_miss_fresh(
     now_secs.saturating_sub(ts) < CREDIT_MISS_TTL_SECS
 }
 
-#[allow(dead_code)]
-fn set_miss_entry(
-    miss_map: &mut serde_json::Map<String, serde_json::Value>,
-    album_key: &str,
-    provider: &str,
-    now_secs: u64,
-) {
-    let entry = miss_map
-        .entry(album_key.to_string())
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    if !entry.is_object() {
-        *entry = serde_json::Value::Object(serde_json::Map::new());
-    }
-    if let Some(obj) = entry.as_object_mut() {
-        obj.insert(provider.to_string(), serde_json::json!(now_secs));
-    }
-    if miss_map.len() > 3000 {
-        let excess = miss_map.len().saturating_sub(2600);
-        let keys: Vec<String> = miss_map.keys().take(excess).cloned().collect();
-        for k in keys {
-            miss_map.remove(&k);
-        }
-    }
-}
-
 fn patch_tracks_year_if_missing(
     db: &LibraryDatabase,
     tracks: &[EnrichTrackInput],
