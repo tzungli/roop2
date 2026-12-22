@@ -517,6 +517,14 @@ function localDspActive(track = null) {
   return (!analogLock && !!(state.dsp && state.dsp.enabled)) || countActivePeqBands() > 0 || !!buildConvPayload() || hasActiveDspExtra() || (rg.active && rg.hasGainOffset);
 }
 
+// 送往引擎的超音波防護設定：沒有任何 DSP 作用時不濾波，讓 PCM 位元完美直出。
+// DSD 檔轉 PCM 一律保留防護。
+function effectiveUltrasonicFilter(track = null) {
+  const isDsdFile = !!(track && isDsdFilePath(track.filePath));
+  if (!isDsdFile && !localDspActive(track)) return 'none';
+  return (state.dsp && state.dsp.ultrasonicFilter) || '30k';
+}
+
 // ----------------- Filter plugin registry UI -----------------
 // 濾波器清單來自引擎的插件註冊表（main.js IPC dsp:listFilterPlugins）。
 // 設定頁的濾波器按鈕與滑鼠提示全部由插件描述卡動態生成；新增濾波器只需在
@@ -18825,9 +18833,6 @@ async function playDsdTrack(track, startSec = 0) {
       await exclusiveEnsureCapability(false);
     }
     const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
-    if (useExclusive) {
-      await exclusiveEnsureCapability(false);
-    }
     const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
     const peqJson = peqPayloadJson();
     const convJson = convPayloadJson();
@@ -18984,7 +18989,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const dsdMode = '';
     const dsdOrder = state.dsp.dsdOrder || 5;
     const filterPhase = state.dsp.filterPhase || 'precise-linear';
-    const ultrasonicFilter = (state.dsp && state.dsp.ultrasonicFilter) || '30k';
+    const ultrasonicFilter = effectiveUltrasonicFilter(track);
     const dither = (state.dsp && state.dsp.dither) || 'tpdf';
     const rgInfo = computeReplayGainInfo(track);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
@@ -19508,7 +19513,7 @@ function updateSignalPathUI(track = null) {
   // Ultrasonic Filter stage node (HQPlayer 類似架構): 預設 30k 截止
   const ultrasonicStage = document.getElementById('signalUltrasonicStage');
   const ultrasonicArrow = document.getElementById('signalUltrasonicArrow');
-  const ultrasonicMode = (state.dsp && state.dsp.ultrasonicFilter) || '30k';
+  const ultrasonicMode = effectiveUltrasonicFilter(track);
   if (ultrasonicStage && ultrasonicArrow) {
     if (ultrasonicMode !== 'none') {
       ultrasonicArrow.style.display = 'block';
@@ -26498,7 +26503,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
     const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
     const dsdOrder = (state.dsp && state.dsp.dsdOrder) || 5;
     const filterPhase = (state.dsp && state.dsp.filterPhase) || 'precise-linear';
-    const ultrasonicFilter = (state.dsp && state.dsp.ultrasonicFilter) || '30k';
+    const ultrasonicFilter = effectiveUltrasonicFilter(nextTrack);
     const dither = (state.dsp && state.dsp.dither) || 'tpdf';
     const dsd48k = !!(state.dsp && state.dsp.dsd48k);
     let nextUrl = null;
@@ -26755,25 +26760,41 @@ function updateExclusiveBtnState() {
   }
 }
 
+// 獨佔輸出的格式是否能原封不動承載來源（取樣率相同、位元深度足夠；DSD 須為 Native 或 DSD64 DoP）
+function exclusiveOutputMatchesSource(track) {
+  if (!track) return false;
+  const srcRate = Number(track.sampleRate) || 44100;
+  if (isDsdFilePath(track.filePath)) {
+    if (exclusiveDsdNative) return true;
+    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    return wantDop && exclusiveRate === 176400 && srcRate === 2822400 && /\.dsf$/i.test(track.filePath);
+  }
+  const srcBits = Number(track.bitDepth || track.bitsPerSample) || 16;
+  return !exclusiveDsdNative && srcRate === exclusiveRate && srcBits <= exclusiveBits;
+}
+
 // 訊號路徑徽章：獨佔輸出時同步確保位元完美標記與節點狀態
 const baseUpdateSignalPathUI = updateSignalPathUI;
 updateSignalPathUI = function (track = null) {
   baseUpdateSignalPathUI(track);
   if (exclusiveActive && exclusiveRate) {
     const curTrk = track || ((state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) || null);
-    const rgEx = computeReplayGainInfo(curTrk);
-    const isDsp = (state.dsp && state.dsp.enabled) || countActivePeqBands() > 0 || !!buildConvPayload() || (rgEx.active && rgEx.hasGainOffset);
+    const isRadio = typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0;
+    const dspActive = localDspActive(curTrk);
+    const isBitPerfect = !dspActive && exclusiveOutputMatchesSource(curTrk);
     const signalLightDot = document.getElementById('signalLightDot');
     const signalPopoverQualityTitle = document.getElementById('signalPopoverQualityTitle');
     const signalPopoverZoneDot = document.getElementById('signalPopoverZoneDot');
     const timelineOutputDot = document.getElementById('timelineOutputDot');
     const timelineOutputDesc = document.getElementById('timelineOutputDesc');
 
-    if (!isDsp) {
-      if (signalLightDot) signalLightDot.className = 'signal-light-dot purple';
-      if (signalPopoverQualityTitle) signalPopoverQualityTitle.textContent = '訊號路徑: 位元完美 (Bit-Perfect)';
-      if (signalPopoverZoneDot) signalPopoverZoneDot.className = 'signal-popover-dot purple';
-      if (timelineOutputDot) timelineOutputDot.className = 'signal-popover-dot purple';
+    if (!isRadio) {
+      const dot = isBitPerfect ? 'purple' : (dspActive ? 'blue' : 'green');
+      const quality = isBitPerfect ? '位元完美 (Bit-Perfect)' : (dspActive ? '加強' : '高音質');
+      if (signalLightDot) signalLightDot.className = `signal-light-dot ${dot}`;
+      if (signalPopoverQualityTitle) signalPopoverQualityTitle.textContent = `訊號路徑: ${quality}`;
+      if (signalPopoverZoneDot) signalPopoverZoneDot.className = `signal-popover-dot ${dot}`;
+      if (timelineOutputDot) timelineOutputDot.className = `signal-popover-dot ${dot}`;
     }
     if (timelineOutputDesc) {
       if (isAsioZone(state.activeAudioZone)) {

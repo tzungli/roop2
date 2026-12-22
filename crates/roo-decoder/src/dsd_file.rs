@@ -274,7 +274,7 @@ impl Cic4Channel {
 /// droop compensation -> 88.2 kHz / 96 kHz 64-bit stereo PCM (>140 dB alias rejection).
 pub struct DsdToPcmDecimator {
     pub out_rate: u32,
-    r_cic: usize,
+    pub(crate) r_cic: usize,
     cic_inv_gain: f64,
     bit_in_cic: usize,
     cic_phase: usize,
@@ -379,7 +379,15 @@ pub fn decimate_dsf_to_pcm(path: &str, start_sec: f64, max_duration_sec: f64) ->
 }
 
 /// Stream decimated DSF PCM blocks sequentially with O(1) memory and cancellation support.
-pub fn stream_dsf_pcm<F>(path: &str, mut on_chunk: F) -> Result<u32>
+pub fn stream_dsf_pcm<F>(path: &str, on_chunk: F) -> Result<u32>
+where
+    F: FnMut(u32, &[f64], &[f64]) -> bool,
+{
+    stream_dsf_pcm_from(path, 0.0, on_chunk)
+}
+
+/// Same as `stream_dsf_pcm`, starting `start_sec` seconds into the file (same rounding as `decimate_dsf_to_pcm`).
+pub fn stream_dsf_pcm_from<F>(path: &str, start_sec: f64, mut on_chunk: F) -> Result<u32>
 where
     F: FnMut(u32, &[f64], &[f64]) -> bool,
 {
@@ -397,13 +405,16 @@ where
     let out_sample_rate = decim.out_rate;
     let out_samples_per_block = (samples_per_block / (decim.r_cic * 4)).max(1);
 
-    file.seek(SeekFrom::Start(info.data_offset))?;
+    let start_block = total_blocks.min(
+        ((start_sec.max(0.0) * info.dsd_rate as f64) / samples_per_block as f64).floor() as usize,
+    );
+    file.seek(SeekFrom::Start(info.data_offset + (start_block * block_group_size) as u64))?;
     let mut block_group = vec![0u8; block_group_size];
     let mut left = Vec::with_capacity(out_samples_per_block);
     let mut right = Vec::with_capacity(out_samples_per_block);
 
     let mut cancelled = false;
-    for _ in 0..total_blocks {
+    for _ in start_block..total_blocks {
         if file.read_exact(&mut block_group).is_err() {
             break;
         }
@@ -472,7 +483,15 @@ pub fn decimate_dff_to_pcm(path: &str, start_sec: f64, max_duration_sec: f64) ->
 }
 
 /// Stream decimated DFF (DSDIFF) PCM chunks sequentially with O(1) memory.
-pub fn stream_dff_pcm<F>(path: &str, mut on_chunk: F) -> Result<u32>
+pub fn stream_dff_pcm<F>(path: &str, on_chunk: F) -> Result<u32>
+where
+    F: FnMut(u32, &[f64], &[f64]) -> bool,
+{
+    stream_dff_pcm_from(path, 0.0, on_chunk)
+}
+
+/// Same as `stream_dff_pcm`, starting `start_sec` seconds into the file (same rounding as `decimate_dff_to_pcm`).
+pub fn stream_dff_pcm_from<F>(path: &str, start_sec: f64, mut on_chunk: F) -> Result<u32>
 where
     F: FnMut(u32, &[f64], &[f64]) -> bool,
 {
@@ -483,12 +502,15 @@ where
 
     let mut decim = DsdToPcmDecimator::new(info.dsd_rate);
     let out_rate = decim.out_rate;
-    file.seek(SeekFrom::Start(info.data_offset))?;
+    let start_octet = ((start_sec.max(0.0) * info.dsd_rate as f64) / 8.0)
+        .floor()
+        .min(total_octets as f64) as usize;
+    file.seek(SeekFrom::Start(info.data_offset + (start_octet * ch) as u64))?;
 
     let mut buf = vec![0u8; 4096 * ch];
     let mut left = Vec::with_capacity(2048);
     let mut right = Vec::with_capacity(2048);
-    let mut rem = total_octets;
+    let mut rem = total_octets - start_octet;
 
     while rem > 0 {
         let want_octets = rem.min(4096);
@@ -589,7 +611,7 @@ pub fn build_native_dsf_dop64_wav(path: &str, start_sec: f64) -> Result<Vec<u8>>
     let total_wav_bytes = 44 + pcm_data_size;
     let mut out = Vec::with_capacity(total_wav_bytes as usize);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&((36 + pcm_data_size) as u32).to_le_bytes());
+    out.extend_from_slice(&((36 + pcm_data_size).min(u32::MAX as u64) as u32).to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
@@ -600,7 +622,7 @@ pub fn build_native_dsf_dop64_wav(path: &str, start_sec: f64) -> Result<Vec<u8>>
     out.extend_from_slice(&6u16.to_le_bytes());
     out.extend_from_slice(&24u16.to_le_bytes());
     out.extend_from_slice(b"data");
-    out.extend_from_slice(&(pcm_data_size as u32).to_le_bytes());
+    out.extend_from_slice(&(pcm_data_size.min(u32::MAX as u64) as u32).to_le_bytes());
 
     let start_block = start_frame_abs / frames_per_block;
     let first_block_skip_frames = start_frame_abs % frames_per_block;

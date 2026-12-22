@@ -79,15 +79,11 @@ pub fn is_enabled() -> bool {
     VU_ENABLED.load(Ordering::Relaxed)
 }
 
-/// Record a compact 20 Hz stereo VU envelope from decoded PCM (used by Progressive PCM / DSD streams).
-pub fn set_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_sec: f64) {
+fn build_buckets(l: &[f64], r: &[f64], sample_rate: u32) -> Vec<[u8; 4]> {
     let n = l.len().min(r.len());
-    if n == 0 || sample_rate == 0 {
-        return;
-    }
     let samples_per_bucket = ((sample_rate as f64) * (BUCKET_MS / 1000.0)).round() as usize;
     if samples_per_bucket == 0 {
-        return;
+        return Vec::new();
     }
     let num_buckets = (n + samples_per_bucket - 1) / samples_per_bucket;
     let mut buckets = Vec::with_capacity(num_buckets);
@@ -131,12 +127,38 @@ pub fn set_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_se
             buckets.push([0, 0, 0, 0]);
         }
     }
+    buckets
+}
 
+/// Record a compact 20 Hz stereo VU envelope from decoded PCM (used by Progressive PCM / DSD streams).
+pub fn set_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_sec: f64) {
+    if l.is_empty() || r.is_empty() || sample_rate == 0 {
+        return;
+    }
+    let buckets = build_buckets(l, r, sample_rate);
+    if buckets.is_empty() {
+        return;
+    }
     if let Ok(mut guard) = timeline_lock().write() {
         *guard = Some(VuTimeline {
             start_ms: start_sec.max(0.0) * 1000.0,
             buckets,
         });
+    }
+}
+
+/// Continue the envelope recorded by `set_timeline_from_stereo(.., start_sec)` at `offset_sec` into it.
+/// Ignored when another stream has replaced that envelope in the meantime.
+pub fn extend_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_sec: f64, offset_sec: f64) {
+    let at = (offset_sec * 1000.0 / BUCKET_MS).round() as usize;
+    let more = build_buckets(l, r, sample_rate);
+    if let Ok(mut guard) = timeline_lock().write() {
+        if let Some(tl) = guard.as_mut() {
+            if tl.start_ms == start_sec.max(0.0) * 1000.0 && tl.buckets.len() >= at {
+                tl.buckets.truncate(at);
+                tl.buckets.extend(more);
+            }
+        }
     }
 }
 

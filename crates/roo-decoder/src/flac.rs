@@ -163,7 +163,7 @@ where
 
 /// Same as `stream_symphonia_pcm`, reusing an already-opened `File` handle with a 256 KB read buffer
 /// to eliminate double-open overhead on SMB/NAS shares and reduce read syscalls.
-pub fn stream_symphonia_pcm_from_file<F>(file: File, path: &str, mut on_chunk: F) -> Result<u32>
+pub fn stream_symphonia_pcm_from_file<F>(file: File, path: &str, on_chunk: F) -> Result<u32>
 where
     F: FnMut(u32, &[f64], &[f64]) -> bool,
 {
@@ -172,8 +172,22 @@ where
         MediaSourceStreamOptions { buffer_len: 262_144 },
     );
 
+    let ext = Path::new(path).extension().and_then(|s| s.to_str());
+    stream_symphonia_pcm_from_mss(mss, ext, 0.0, on_chunk)
+}
+
+/// Stream decoded PCM from an opened source, starting `start_sec` seconds into the track.
+pub(crate) fn stream_symphonia_pcm_from_mss<F>(
+    mss: MediaSourceStream,
+    ext: Option<&str>,
+    start_sec: f64,
+    mut on_chunk: F,
+) -> Result<u32>
+where
+    F: FnMut(u32, &[f64], &[f64]) -> bool,
+{
     let mut hint = Hint::new();
-    if let Some(ext) = Path::new(path).extension().and_then(|s| s.to_str()) {
+    if let Some(ext) = ext {
         hint.with_extension(ext);
     }
 
@@ -191,10 +205,30 @@ where
     let sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
     let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(2);
     let track_id = track.id;
+    let time_base = track.codec_params.time_base;
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .context("Failed to create codec decoder")?;
+
+    // Frames still to discard before `start_sec` (all of them when the container cannot seek).
+    let mut skip_frames = (start_sec.max(0.0) * sample_rate as f64).round() as u64;
+    if skip_frames > 0 {
+        if let Ok(seeked) = format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time { time: Time::from(start_sec), track_id: Some(track_id) },
+        ) {
+            decoder.reset();
+            let reached = match time_base {
+                Some(tb) => {
+                    let t = tb.calc_time(seeked.actual_ts);
+                    ((t.seconds as f64 + t.frac) * sample_rate as f64).round() as u64
+                }
+                None => seeked.actual_ts,
+            };
+            skip_frames = skip_frames.saturating_sub(reached);
+        }
+    }
 
     let mut left = Vec::new();
     let mut right = Vec::new();
@@ -210,6 +244,11 @@ where
                 if packet_frames == 0 {
                     continue;
                 }
+                if skip_frames >= packet_frames as u64 {
+                    skip_frames -= packet_frames as u64;
+                    continue;
+                }
+                let first_frame = std::mem::take(&mut skip_frames) as usize;
                 let spec = *decoded.spec();
                 let needed_cap = decoded.capacity() as u64;
                 let buf = match sample_buf {
@@ -223,7 +262,7 @@ where
                 right.clear();
                 left.reserve(packet_frames);
                 right.reserve(packet_frames);
-                for f in 0..packet_frames {
+                for f in first_frame..packet_frames {
                     let base = f * channels;
                     let l = samples[base];
                     let r = if channels >= 2 { samples[base + 1] } else { l };
@@ -241,4 +280,46 @@ where
     }
 
     Ok(sample_rate)
+}
+
+/// Sample rate and total frame count of a Symphonia-decodable source. FLAC/ALAC/PCM report an exact
+/// count in their headers; other codecs are counted packet by packet (no decoding).
+pub(crate) fn probe_symphonia_frames(mss: MediaSourceStream, ext: Option<&str>) -> Result<(u32, u64)> {
+    use symphonia::core::codecs::{CODEC_TYPE_ALAC, CODEC_TYPE_FLAC};
+    let mut hint = Hint::new();
+    if let Some(ext) = ext {
+        hint.with_extension(ext);
+    }
+    let mut format = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .with_context(|| "Failed to probe audio format")?
+        .format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .context("No supported audio tracks found")?;
+    let sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
+    let codec = track.codec_params.codec;
+    let track_id = track.id;
+    let time_base = track.codec_params.time_base;
+    if codec == CODEC_TYPE_FLAC || codec == CODEC_TYPE_ALAC {
+        if let Some(n) = track.codec_params.n_frames.filter(|n| *n > 0) {
+            return Ok((sample_rate, n));
+        }
+    }
+
+    let mut ticks = 0u64;
+    while let Ok(packet) = format.next_packet() {
+        if packet.track_id() == track_id {
+            ticks += packet.dur();
+        }
+    }
+    let frames = match time_base {
+        Some(tb) => {
+            (ticks as f64 * tb.numer as f64 / tb.denom as f64 * sample_rate as f64).round() as u64
+        }
+        None => ticks,
+    };
+    Ok((sample_rate, frames))
 }

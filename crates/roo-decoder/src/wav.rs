@@ -204,7 +204,15 @@ pub fn read_wav_pcm_multichannel(path: &str, start_sec: f64, max_duration_sec: f
 
 /// Stream decoded WAV PCM samples in bounded chunks so callers can analyze arbitrarily
 /// long audio files in O(1) memory and abort early if `on_chunk` returns `false`.
-pub fn stream_wav_pcm<F>(path: &str, mut on_chunk: F) -> Result<u32>
+pub fn stream_wav_pcm<F>(path: &str, on_chunk: F) -> Result<u32>
+where
+    F: FnMut(u32, &[f64], &[f64]) -> bool,
+{
+    stream_wav_pcm_from(path, 0.0, on_chunk)
+}
+
+/// Same as `stream_wav_pcm`, starting `start_sec` seconds into the file.
+pub fn stream_wav_pcm_from<F>(path: &str, start_sec: f64, mut on_chunk: F) -> Result<u32>
 where
     F: FnMut(u32, &[f64], &[f64]) -> bool,
 {
@@ -221,13 +229,14 @@ where
     }
 
     let total_frames = header.data_size / frame_size as u64;
-    file.seek(SeekFrom::Start(header.data_offset))?;
+    let start_frame = ((start_sec.max(0.0) * header.sample_rate as f64).round() as u64).min(total_frames);
+    file.seek(SeekFrom::Start(header.data_offset + start_frame * frame_size as u64))?;
 
     const CHUNK_FRAMES: usize = 4096;
     let mut buf = vec![0u8; CHUNK_FRAMES * frame_size];
     let mut left = Vec::with_capacity(CHUNK_FRAMES);
     let mut right = Vec::with_capacity(CHUNK_FRAMES);
-    let mut remaining = total_frames;
+    let mut remaining = total_frames - start_frame;
 
     while remaining > 0 {
         let to_read_frames = (remaining as usize).min(CHUNK_FRAMES);

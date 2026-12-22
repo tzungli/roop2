@@ -7,7 +7,7 @@ use crate::alac::RAOP_SAMPLE_RATE;
 use crate::mdns::{discover_airplay_devices, AirPlayDevice};
 use crate::raop::{start_raop_live_stream, start_raop_stream, RaopControlHandle, RaopQueuedTrack};
 use anyhow::{bail, Result};
-use roo_decoder::{read_pcm_samples, read_wav_pcm_multichannel};
+use roo_decoder::{read_pcm_samples, read_wav_pcm_multichannel, LongTail, MAX_IN_RAM_SECS};
 use roo_dsp::{
     build_hq_poly_sinc_gauss_long_filter, estimate_stereo_true_peak_8x, fir_upsample_range_stereo,
     ir_response_peak, resample_ir_to_rate, ConvolutionEngine, DitherType, PeqBand, PeqChain,
@@ -182,14 +182,11 @@ impl AirPlayManager {
         self.stop(device_id);
 
         // 1. Decode track to 64-bit float stereo PCM
-        let (src_rate, left, right) = read_pcm_samples(file_path, 0.0, 3600.0)?;
-        if left.is_empty() {
+        // 1b..5: 64-bit Gain -> PEQ -> 2ch/4ch Convolution -> Flagship Resampler -> 8x True-Peak -> Shibata 16-bit
+        let (left_i16, right_i16) = render_track_for_airplay(file_path, peq_json, conv_json, gain_db)?;
+        if left_i16.is_empty() {
             bail!("No audio samples decoded from {}", file_path);
         }
-
-        // 1b..5: 64-bit Gain -> PEQ -> 2ch/4ch Convolution -> Flagship Resampler -> 8x True-Peak -> Shibata 16-bit
-        let (left_i16, right_i16) =
-            process_airplay_pcm_pipeline(src_rate, left, right, peq_json, conv_json, gain_db);
 
         let init_vol = self.volumes.read().unwrap().get(device_id).copied().unwrap_or(100);
         let handle = start_raop_stream(
@@ -244,12 +241,10 @@ impl AirPlayManager {
         if handle.is_stopped.load(Ordering::Acquire) {
             return Ok(false);
         }
-        let (src_rate, left, right) = read_pcm_samples(file_path, 0.0, 3600.0)?;
-        if left.is_empty() {
+        let (left_i16, right_i16) = render_track_for_airplay(file_path, peq_json, conv_json, gain_db)?;
+        if left_i16.is_empty() {
             return Ok(false);
         }
-        let (left_i16, right_i16) =
-            process_airplay_pcm_pipeline(src_rate, left, right, peq_json, conv_json, gain_db);
         handle.queue_next_track(RaopQueuedTrack {
             left_i16: Arc::new(left_i16),
             right_i16: Arc::new(right_i16),
@@ -305,6 +300,73 @@ impl AirPlayManager {
     }
 }
 
+/// Decode and render a whole track. Tracks longer than `MAX_IN_RAM_SECS` continue in windows, so the
+/// 64-bit working buffers stay bounded.
+fn render_track_for_airplay(
+    file_path: &str,
+    peq_json: Option<&str>,
+    conv_json: Option<&str>,
+    gain_db: Option<f64>,
+) -> Result<(Vec<i16>, Vec<i16>)> {
+    let (src_rate, left, right) = read_pcm_samples(file_path, 0.0, MAX_IN_RAM_SECS)?;
+    let Some(tail) = LongTail::detect(file_path, 0.0, src_rate, &left, &right) else {
+        return Ok(process_airplay_pcm_pipeline(src_rate, left, right, peq_json, conv_json, gain_db));
+    };
+
+    const WINDOW_SECS: usize = 60;
+    // Surrounding audio for filter settling: IRs may be up to 30 s long.
+    const PRE_SECS: usize = 45;
+    const POST_SECS: usize = 32;
+    let out_frames = |src: usize| (src as u64 * RAOP_SAMPLE_RATE as u64 / src_rate as u64) as usize;
+
+    let mut dither = StereoPcmDitherer::with_sample_rate(RAOP_SAMPLE_RATE as f64);
+    let (mut l, mut r) = process_airplay_pcm_stages(src_rate, left, right, peq_json, conv_json, gain_db);
+    let mut gain = airplay_true_peak_gain(&l, &r);
+    l.truncate(out_frames(tail.join_frame));
+    r.truncate(out_frames(tail.join_frame));
+    for s in l.iter_mut().chain(r.iter_mut()) {
+        *s *= gain;
+    }
+    let (mut left_i16, mut right_i16) = quantize_airplay_16bit(&mut dither, &l, &r);
+    drop((l, r));
+
+    tail.stream_windows(
+        file_path,
+        WINDOW_SECS,
+        PRE_SECS,
+        POST_SECS,
+        &std::sync::atomic::AtomicBool::new(false),
+        |win_l, win_r, pre, n| {
+            let (l, r) = process_airplay_pcm_stages(
+                src_rate,
+                win_l.to_vec(),
+                win_r.to_vec(),
+                peq_json,
+                conv_json,
+                gain_db,
+            );
+            let from = out_frames(pre).min(l.len());
+            let to = out_frames(pre + n).min(l.len());
+            let mut l = l[from..to].to_vec();
+            let mut r = r[from..to].to_vec();
+            // Keep the level of the preceding part; only ever ease it down for a higher peak.
+            let next = gain.min(airplay_true_peak_gain(&l, &r));
+            let ramp = RAOP_SAMPLE_RATE as usize;
+            for (i, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
+                let g = if i < ramp { gain + (next - gain) * i as f64 / ramp as f64 } else { next };
+                *a *= g;
+                *b *= g;
+            }
+            gain = next;
+            let (a, b) = quantize_airplay_16bit(&mut dither, &l, &r);
+            left_i16.extend_from_slice(&a);
+            right_i16.extend_from_slice(&b);
+            true
+        },
+    )?;
+    Ok((left_i16, right_i16))
+}
+
 /// Process 64-bit float stereo PCM for AirPlay 16-bit / 44.1 kHz ALAC transmission:
 /// 1. 64-bit ReplayGain / Preamp
 /// 2. Cramp-free PEQ
@@ -314,12 +376,58 @@ impl AirPlayManager {
 /// 6. 9th-order Shibata psychoacoustic noise-shaping 16-bit quantization
 pub(crate) fn process_airplay_pcm_pipeline(
     src_rate: u32,
+    left: Vec<f64>,
+    right: Vec<f64>,
+    peq_json: Option<&str>,
+    conv_json: Option<&str>,
+    gain_db: Option<f64>,
+) -> (Vec<i16>, Vec<i16>) {
+    let (mut left, mut right) =
+        process_airplay_pcm_stages(src_rate, left, right, peq_json, conv_json, gain_db);
+
+    // 5. 8x True-Peak ISP headroom protection (-0.5 dBTP = 0.94406)
+    let scale = airplay_true_peak_gain(&left, &right);
+    if scale < 1.0 {
+        for s in left.iter_mut().chain(right.iter_mut()) {
+            *s *= scale;
+        }
+    }
+
+    // 6. 9th-order Shibata psychoacoustic noise-shaping 16-bit quantization (AVX2+FMA batch)
+    let mut dither = StereoPcmDitherer::with_sample_rate(RAOP_SAMPLE_RATE as f64);
+    quantize_airplay_16bit(&mut dither, &left, &right)
+}
+
+fn airplay_true_peak_gain(left: &[f64], right: &[f64]) -> f64 {
+    let n = left.len().min(right.len());
+    if n == 0 {
+        return 1.0;
+    }
+    let tp = estimate_stereo_true_peak_8x(&left[..n], &right[..n]);
+    if tp > 0.94406 && tp.is_finite() {
+        0.94406 / tp
+    } else {
+        1.0
+    }
+}
+
+fn quantize_airplay_16bit(dither: &mut StereoPcmDitherer, left: &[f64], right: &[f64]) -> (Vec<i16>, Vec<i16>) {
+    let n = left.len().min(right.len());
+    let mut left_i16 = vec![0i16; n];
+    let mut right_i16 = vec![0i16; n];
+    dither.quantize_16bit_slice(&left[..n], &right[..n], &mut left_i16, &mut right_i16, DitherType::Shibata);
+    (left_i16, right_i16)
+}
+
+/// Stages 1-4 of the AirPlay pipeline: everything ahead of true-peak protection and quantization.
+fn process_airplay_pcm_stages(
+    src_rate: u32,
     mut left: Vec<f64>,
     mut right: Vec<f64>,
     peq_json: Option<&str>,
     conv_json: Option<&str>,
     gain_db: Option<f64>,
-) -> (Vec<i16>, Vec<i16>) {
+) -> (Vec<f64>, Vec<f64>) {
     // 1. ReplayGain / Preamp
     if let Some(db) = gain_db {
         if db.is_finite() && db.abs() >= 1e-4 {
@@ -431,28 +539,7 @@ pub(crate) fn process_airplay_pcm_pipeline(
         right = rr;
     }
 
-    // 5. 8x True-Peak ISP headroom protection (-0.5 dBTP = 0.94406)
-    let n = left.len().min(right.len());
-    if n > 0 {
-        let tp = estimate_stereo_true_peak_8x(&left[..n], &right[..n]);
-        if tp > 0.94406 && tp.is_finite() {
-            let scale = 0.94406 / tp;
-            for s in left[..n].iter_mut() {
-                *s *= scale;
-            }
-            for s in right[..n].iter_mut() {
-                *s *= scale;
-            }
-        }
-    }
-
-    // 6. 9th-order Shibata psychoacoustic noise-shaping 16-bit quantization (AVX2+FMA batch)
-    let mut dither = StereoPcmDitherer::with_sample_rate(RAOP_SAMPLE_RATE as f64);
-    let mut left_i16 = vec![0i16; n];
-    let mut right_i16 = vec![0i16; n];
-    dither.quantize_16bit_slice(&left[..n], &right[..n], &mut left_i16, &mut right_i16, DitherType::Shibata);
-
-    (left_i16, right_i16)
+    (left, right)
 }
 
 #[cfg(test)]

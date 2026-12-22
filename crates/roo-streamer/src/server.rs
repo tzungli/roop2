@@ -904,11 +904,128 @@ async fn handle_dsd_stream(
     handle_stream(Query(opts), headers, State(state)).await
 }
 
+/// `(sample_rate, frames)` of a track that is too long to be rendered into RAM, for unprocessed playback.
+fn long_passthrough_source(opts: &DspStreamOptions) -> Option<(u32, u64)> {
+    type Probed = HashMap<(String, u64, Option<std::time::SystemTime>), (u32, u64)>;
+    static PROBED: std::sync::LazyLock<std::sync::Mutex<Probed>> = std::sync::LazyLock::new(Default::default);
+
+    let is_dsd_out = opts.dsd_mode.as_deref().is_some_and(|m| !m.trim().is_empty());
+    if opts.start_sec > 0.0
+        || opts.target_rate != 0
+        || is_dsd_out
+        || opts.dop == Some(true)
+        || opts.pcm_bits.unwrap_or(24) != 24
+        || crate::session::has_active_dsp_or_gain(opts)
+    {
+        return None;
+    }
+    let meta = std::fs::metadata(&opts.file_path).ok()?;
+    let key = (opts.file_path.clone(), meta.len(), meta.modified().ok());
+    let cached = PROBED.lock().ok()?.get(&key).copied();
+    let (rate, frames) = match cached {
+        Some(v) => v,
+        None => {
+            let v = roo_decoder::probe_pcm_frames(&opts.file_path).ok()?;
+            let mut map = PROBED.lock().ok()?;
+            if map.len() >= 64 {
+                map.clear();
+            }
+            map.insert(key, v);
+            v
+        }
+    };
+    (frames as f64 > roo_decoder::MAX_IN_RAM_SECS * rate as f64).then_some((rate, frames))
+}
+
+/// Serve an unprocessed 24-bit WAV of any length by decoding only the requested byte range.
+fn serve_long_passthrough(file_path: String, rate: u32, frames: u64, headers: &HeaderMap) -> Response {
+    const FRAME_BYTES: u64 = 6;
+    let data_size = frames * FRAME_BYTES;
+    let total_len = 44 + data_size;
+
+    let mut wav_header = Vec::with_capacity(44);
+    wav_header.extend_from_slice(b"RIFF");
+    wav_header.extend_from_slice(&crate::session::wav_size_field(36 + data_size).to_le_bytes());
+    wav_header.extend_from_slice(b"WAVEfmt ");
+    wav_header.extend_from_slice(&16u32.to_le_bytes());
+    wav_header.extend_from_slice(&1u16.to_le_bytes());
+    wav_header.extend_from_slice(&2u16.to_le_bytes());
+    wav_header.extend_from_slice(&rate.to_le_bytes());
+    wav_header.extend_from_slice(&(rate * FRAME_BYTES as u32).to_le_bytes());
+    wav_header.extend_from_slice(&(FRAME_BYTES as u16).to_le_bytes());
+    wav_header.extend_from_slice(&24u16.to_le_bytes());
+    wav_header.extend_from_slice(b"data");
+    wav_header.extend_from_slice(&crate::session::wav_size_field(data_size).to_le_bytes());
+
+    let (status, start, end) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        Some(range) => match parse_range_header(range, total_len) {
+            Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e),
+            None => return StatusCode::RANGE_NOT_SATISFIABLE.into_response(),
+        },
+        None => (StatusCode::OK, 0, total_len - 1),
+    };
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(8);
+    tokio::task::spawn_blocking(move || {
+        let mut remaining = end + 1 - start;
+        // Returns false once the range is complete or the client has gone away.
+        let mut send = |bytes: &[u8]| {
+            let n = remaining.min(bytes.len() as u64) as usize;
+            remaining -= n as u64;
+            (n == 0 || tx.blocking_send(bytes::Bytes::copy_from_slice(&bytes[..n])).is_ok()) && remaining > 0
+        };
+        if start < 44 && !send(&wav_header[start as usize..]) {
+            return;
+        }
+        let data_start = start.saturating_sub(44);
+        let first_frame = data_start / FRAME_BYTES;
+        let mut skip = (data_start % FRAME_BYTES) as usize;
+        let mut ditherer = roo_dsp::StereoPcmDitherer::with_sample_rate(rate as f64);
+        let mut buf = Vec::new();
+        let mut open = true;
+        let res = roo_decoder::stream_pcm_chunks_from(&file_path, first_frame as f64 / rate as f64, |_, l, r| {
+            buf.resize(l.len() * FRAME_BYTES as usize, 0);
+            ditherer.quantize_pcm_into_le_slice(l, r, 24, 0, roo_dsp::DitherType::None, &mut buf);
+            open = send(&buf[std::mem::take(&mut skip).min(buf.len())..]);
+            open
+        });
+        if let Err(e) = res {
+            tracing::warn!("Long track streaming failed for {}: {}", file_path, e);
+        }
+        // Keep the announced length if the file ends early.
+        let silence = [0u8; 65_536];
+        while open {
+            open = send(&silence);
+        }
+    });
+
+    let body = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|b| (Ok::<bytes::Bytes, std::io::Error>(b), rx))
+    });
+    let mut resp = (status, axum::body::Body::from_stream(body)).into_response();
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, "audio/wav".parse().unwrap());
+    h.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+    h.insert(header::CONTENT_LENGTH, (end + 1 - start).to_string().parse().unwrap());
+    if status == StatusCode::PARTIAL_CONTENT {
+        h.insert(header::CONTENT_RANGE, format!("bytes {}-{}/{}", start, end, total_len).parse().unwrap());
+    }
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+    resp
+}
+
 async fn handle_stream(
     Query(opts): Query<DspStreamOptions>,
     headers: HeaderMap,
     State(_state): State<Arc<StreamServerState>>,
 ) -> Response {
+    let probe_opts = opts.clone();
+    if let Ok(Some((rate, frames))) =
+        tokio::task::spawn_blocking(move || long_passthrough_source(&probe_opts)).await
+    {
+        return serve_long_passthrough(opts.file_path, rate, frames, &headers);
+    }
+
     let cache_key = opts.cache_key();
 
     let stream = {

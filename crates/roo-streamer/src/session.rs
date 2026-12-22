@@ -10,7 +10,7 @@ use roo_dsp::{
 };
 use roo_decoder::{
     build_native_dsf_dop64_wav, pack_dsd_pair_to_dop_frames, read_pcm_samples,
-    read_wav_pcm_multichannel,
+    read_wav_pcm_multichannel, LongTail, MAX_IN_RAM_SECS,
 };
 use anyhow::{bail, Result};
 
@@ -804,7 +804,7 @@ fn resolve_pcm_dither(opts: &DspStreamOptions, out_bits: u16, is_bit_perfect: bo
     }
 }
 
-fn has_active_dsp_or_gain(opts: &DspStreamOptions) -> bool {
+pub(crate) fn has_active_dsp_or_gain(opts: &DspStreamOptions) -> bool {
     let has_peq = opts
         .peq_json
         .as_deref()
@@ -907,11 +907,16 @@ fn run_dsd_upsample_stage2_batch(
     }
 }
 
+/// WAV size fields are 32-bit; streams past 4 GiB carry the "unknown length" value instead of wrapping.
+pub(crate) fn wav_size_field(bytes: u64) -> u32 {
+    bytes.min(u32::MAX as u64) as u32
+}
+
 fn build_dop_wav_header(carrier_rate: u32, num_frames: usize) -> Vec<u8> {
     let pcm_data_size = num_frames as u64 * 6;
     let mut header = Vec::with_capacity(44);
     header.extend_from_slice(b"RIFF");
-    header.extend_from_slice(&((36 + pcm_data_size) as u32).to_le_bytes());
+    header.extend_from_slice(&wav_size_field(36 + pcm_data_size).to_le_bytes());
     header.extend_from_slice(b"WAVE");
     header.extend_from_slice(b"fmt ");
     header.extend_from_slice(&16u32.to_le_bytes());
@@ -922,7 +927,7 @@ fn build_dop_wav_header(carrier_rate: u32, num_frames: usize) -> Vec<u8> {
     header.extend_from_slice(&6u16.to_le_bytes());
     header.extend_from_slice(&24u16.to_le_bytes());
     header.extend_from_slice(b"data");
-    header.extend_from_slice(&(pcm_data_size as u32).to_le_bytes());
+    header.extend_from_slice(&wav_size_field(pcm_data_size).to_le_bytes());
     header
 }
 
@@ -1022,6 +1027,167 @@ fn read_pcm_samples_cached(path: &str, start_sec: f64, max_duration_sec: f64) ->
     Ok((sr, left, right))
 }
 
+/// Supplies the audio after the in-RAM part of a very long track. A worker thread decodes and
+/// processes it in windows while the writer keeps only a sliding section of the track in RAM.
+struct LongTrackFeeder {
+    /// Length of the whole source in frames, including lead-in silence.
+    total_frames: usize,
+    /// Frames already dropped from the front of the source buffers.
+    base: usize,
+    src_rate: usize,
+    worker: Option<LongTrackWorker>,
+    rx: Option<std::sync::mpsc::Receiver<(Vec<f64>, Vec<f64>)>>,
+}
+
+struct LongTrackWorker {
+    opts: DspStreamOptions,
+    tail: LongTail,
+    skip_peq: bool,
+    headroom_gain: Option<f64>,
+}
+
+impl LongTrackFeeder {
+    const WINDOW_SECS: usize = 60;
+    /// Start decoding the next section this long before it is needed.
+    const PREFETCH_SECS: usize = 600;
+    /// Played audio kept as history for long resampling filters.
+    const HISTORY_SECS: usize = 20;
+    /// Buffers are trimmed in multiples of this, which is a whole number of output frames and of
+    /// 32768-sample DSD blocks at every supported rate.
+    const TRIM_SECS: usize = 128;
+    /// Look-ahead of the longest resampling filter plus its FFT block.
+    const LOOKAHEAD_FRAMES: usize = 262_144;
+
+    fn new(
+        opts: &DspStreamOptions,
+        src_rate: u32,
+        tail: LongTail,
+        in_ram_frames: usize,
+        skip_peq: bool,
+        headroom_gain: Option<f64>,
+    ) -> Self {
+        Self {
+            total_frames: in_ram_frames + tail.frames,
+            base: 0,
+            src_rate: src_rate as usize,
+            worker: Some(LongTrackWorker { opts: opts.clone(), tail, skip_peq, headroom_gain }),
+            rx: None,
+        }
+    }
+
+    /// Make sure the buffers cover the source up to `need_end` plus filter look-ahead. `done` is the
+    /// first source frame that still has to be rendered. Returns `false` when cancelled.
+    fn ensure(
+        &mut self,
+        left: &mut Vec<f64>,
+        right: &mut Vec<f64>,
+        analog: &mut LiveAnalogCursor,
+        done: usize,
+        need_end: usize,
+        cancelled: &Arc<AtomicBool>,
+    ) -> bool {
+        if self.worker.is_some() && done + Self::PREFETCH_SECS * self.src_rate >= self.base + left.len() {
+            self.rx = self.worker.take().map(|w| w.spawn(self.src_rate as u32, Arc::clone(cancelled)));
+        }
+        let want = (need_end + Self::LOOKAHEAD_FRAMES).min(self.total_frames);
+        while self.base + left.len() < want {
+            let (l, r) = loop {
+                use std::sync::mpsc::RecvTimeoutError;
+                let Some(rx) = self.rx.as_ref() else {
+                    break Default::default();
+                };
+                match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(section) => break section,
+                    Err(RecvTimeoutError::Timeout) if cancelled.load(Ordering::Relaxed) => return false,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => self.rx = None,
+                }
+            };
+
+            let trim_unit = Self::TRIM_SECS * self.src_rate;
+            let played = (done - self.base).saturating_sub(Self::HISTORY_SECS * self.src_rate);
+            let trim = played / trim_unit * trim_unit;
+            if trim > 0 {
+                left.drain(..trim);
+                right.drain(..trim);
+                let spare = left.len() + 2 * trim_unit;
+                left.shrink_to(spare);
+                right.shrink_to(spare);
+                analog.processed_until = analog.processed_until.saturating_sub(trim);
+                self.base += trim;
+            }
+
+            let room = self.total_frames - self.base - left.len();
+            if l.is_empty() {
+                // The file ended earlier than its headers announced: finish with silence.
+                let pad = room.min(self.src_rate * Self::WINDOW_SECS);
+                left.resize(left.len() + pad, 0.0);
+                right.resize(right.len() + pad, 0.0);
+            } else {
+                let n = l.len().min(room);
+                left.extend_from_slice(&l[..n]);
+                right.extend_from_slice(&r[..n]);
+            }
+        }
+        true
+    }
+}
+
+impl LongTrackWorker {
+    fn spawn(self, src_rate: u32, cancelled: Arc<AtomicBool>) -> std::sync::mpsc::Receiver<(Vec<f64>, Vec<f64>)> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            roo_dsp::set_macos_dsp_thread_qos();
+            let Self { opts, tail, skip_peq, headroom_gain } = self;
+            // Surrounding audio for filter settling: IRs may be up to 30 s long.
+            let (pre_secs, post_secs) = if has_active_dsp_or_gain(&opts) { (45, 32) } else { (0, 0) };
+            let headroom_target = headroom_gain.and_then(|_| true_peak_headroom_target(&opts, src_rate));
+            let mut gain = headroom_gain.unwrap_or(1.0);
+            let mut offset = tail.join_frame;
+            let result = tail.stream_windows(
+                &opts.file_path,
+                LongTrackFeeder::WINDOW_SECS,
+                pre_secs,
+                post_secs,
+                &cancelled,
+                |raw_l, raw_r, pre, n| {
+                    let (mut l, mut r) = (raw_l.to_vec(), raw_r.to_vec());
+                    apply_declipper_if_enabled(&opts, &mut l, &mut r);
+                    apply_gain_db_stereo(&mut l, &mut r, opts.gain_db);
+                    roo_dsp::vu_meter::extend_timeline_from_stereo(
+                        &l[pre..pre + n],
+                        &r[pre..pre + n],
+                        src_rate,
+                        opts.start_sec,
+                        offset as f64 / src_rate as f64,
+                    );
+                    apply_pre_upsample_dsp(&opts, src_rate, &mut l, &mut r, false, skip_peq);
+                    let mut l = l[pre..pre + n].to_vec();
+                    let mut r = r[pre..pre + n].to_vec();
+                    if let Some(target) = headroom_target {
+                        // Keep the level of the preceding part; only ever ease it down for a higher peak.
+                        let tp = roo_dsp::estimate_stereo_true_peak_8x(&l, &r);
+                        let next = if tp.is_finite() && tp * gain > target { target / tp } else { gain };
+                        let step = (next - gain) / src_rate as f64;
+                        for (i, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
+                            let g = if i < src_rate as usize { gain + step * i as f64 } else { next };
+                            *a *= g;
+                            *b *= g;
+                        }
+                        gain = next;
+                    }
+                    offset += n;
+                    tx.send((l, r)).is_ok()
+                },
+            );
+            if let Err(e) = result {
+                tracing::warn!("[LongTrack] Failed to decode the rest of '{}': {}", opts.file_path, e);
+            }
+        });
+        rx
+    }
+}
+
 pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<Arc<ProgressiveSession>> {
     cancel_progressive_stream(token);
 
@@ -1094,10 +1260,11 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     }
 
     // 1. Read input audio PCM samples (reusing cached full-track decode on same-track Seek / live DSP change)
-    let (src_rate, mut left, mut right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, 3600.0)?;
+    let (src_rate, mut left, mut right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, MAX_IN_RAM_SECS)?;
     if left.is_empty() {
         bail!("No audio samples read from file: {}", opts.file_path);
     }
+    let long_tail = LongTail::detect(&opts.file_path, opts.start_sec, src_rate, &left, &right);
     // E1: Run Hermite declipper on untouched raw PCM before ReplayGain/gain scaling or padding
     apply_declipper_if_enabled(opts, &mut left, &mut right);
     apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
@@ -1165,12 +1332,20 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         None
     };
 
-    if analog_4x_peq.is_some() {
-        apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false, true);
+    let peq_in_analog = analog_4x_peq.is_some();
+    apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false, peq_in_analog);
+    let headroom_gain = if peq_in_analog {
+        None
     } else {
-        apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, false, false);
-        apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
-    }
+        Some(apply_true_peak_headroom(opts, src_rate, &mut left, &mut right))
+    };
+
+    let mut feeder = long_tail.map(|tail| {
+        left.truncate(lead_in_frames + tail.join_frame);
+        right.truncate(lead_in_frames + tail.join_frame);
+        LongTrackFeeder::new(opts, src_rate, tail, left.len(), peq_in_analog, headroom_gain)
+    });
+    let total_src_frames = feeder.as_ref().map_or(left.len(), |f| f.total_frames);
 
     let mut live_analog = LiveAnalogCursor::new(src_rate, analog_4x_peq);
 
@@ -1181,7 +1356,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let ratio = dsd_rate as f64 / src_rate as f64;
         let inv_ratio = 1.0 / ratio;
 
-        let total_dsd_samples = (left.len() as f64 * ratio).floor() as usize;
+        let total_dsd_samples = (total_src_frames as f64 * ratio).floor() as usize;
         let samples_per_block = 32768usize;
         let num_blocks = (total_dsd_samples + samples_per_block - 1) / samples_per_block;
         let total_dop_frames = (total_dsd_samples + 15) / 16;
@@ -1350,7 +1525,18 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     let blocks_to_run = (num_blocks - curr_block).min(batch_blocks);
                     let slice = &mut batch_buf[..blocks_to_run * 8192];
                     let need_src_end = ((((curr_block + blocks_to_run) * samples_per_block) as f64) * inv_ratio).ceil() as usize + src_margin;
-                    bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end);
+                    let src_base = match feeder.as_mut() {
+                        Some(f) => {
+                            let done_src = (((curr_block * samples_per_block) as f64) * inv_ratio) as usize;
+                            if !f.ensure(&mut bg_left, &mut bg_right, &mut bg_live_analog, done_src, need_src_end, &bg_session.is_cancelled) {
+                                return;
+                            }
+                            f.base
+                        }
+                        None => 0,
+                    };
+                    let base_blocks = (src_base as u64 / src_rate as u64 * dsd_rate as u64) as usize / samples_per_block;
+                    bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end - src_base);
                     run_dsd_upsample_stage2_batch(
                         &mut bg_modulator,
                         &bg_left,
@@ -1360,7 +1546,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         stage2_ratio,
                         dsd_multiplier,
                         inv_ratio,
-                        curr_block,
+                        curr_block - base_blocks,
                         blocks_to_run,
                         slice,
                     );
@@ -1419,7 +1605,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let frame_bytes: usize = if out_bits == 32 { 8 } else { 6 };
         let frame_bytes_u64 = frame_bytes as u64;
         let ratio = target_rate as f64 / src_rate as f64;
-        let out_frames = (left.len() as f64 * ratio).floor() as usize;
+        let out_frames = (total_src_frames as f64 * ratio).floor() as usize;
 
         let data_size = out_frames as u64 * frame_bytes_u64;
         let total_file_bytes = 44 + data_size;
@@ -1432,7 +1618,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
 
         let mut header = Vec::with_capacity(44);
         header.extend_from_slice(b"RIFF");
-        header.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+        header.extend_from_slice(&wav_size_field(36 + data_size).to_le_bytes());
         header.extend_from_slice(b"WAVE");
         header.extend_from_slice(b"fmt ");
         header.extend_from_slice(&16u32.to_le_bytes());
@@ -1443,7 +1629,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         header.extend_from_slice(&(frame_bytes as u16).to_le_bytes());
         header.extend_from_slice(&out_bits.to_le_bytes());
         header.extend_from_slice(b"data");
-        header.extend_from_slice(&(data_size as u32).to_le_bytes());
+        header.extend_from_slice(&wav_size_field(data_size).to_le_bytes());
 
         {
             use std::io::{Seek, SeekFrom, Write};
@@ -1582,7 +1768,18 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     let frames_to_run = (out_frames - curr_frame).min(batch_frames);
                     let slice = &mut batch_buf[..frames_to_run * frame_bytes];
                     let need_src_end = (((curr_frame + frames_to_run) as f64) / ratio).ceil() as usize + src_margin;
-                    bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end);
+                    let src_base = match feeder.as_mut() {
+                        Some(f) => {
+                            let done_src = ((curr_frame as f64) / ratio) as usize;
+                            if !f.ensure(&mut bg_left, &mut bg_right, &mut bg_live_analog, done_src, need_src_end, &bg_session.is_cancelled) {
+                                return;
+                            }
+                            f.base
+                        }
+                        None => 0,
+                    };
+                    let base_frames = (src_base as u64 / src_rate as u64 * target_rate as u64) as usize;
+                    bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end - src_base);
                     render_pcm_range_helper(
                         &bg_left,
                         &bg_right,
@@ -1590,8 +1787,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         target_rate,
                         src_rate,
                         ratio,
-                        curr_frame,
-                        curr_frame + frames_to_run,
+                        curr_frame - base_frames,
+                        curr_frame - base_frames + frames_to_run,
                         out_bits,
                         dac_bits,
                         dither_type,
@@ -1722,12 +1919,8 @@ where
     Ok(parsed.filter(|x| x.is_finite()))
 }
 
-fn apply_true_peak_headroom(
-    opts: &DspStreamOptions,
-    src_rate: u32,
-    left: &mut [f64],
-    right: &mut [f64],
-) {
+/// True-peak ceiling enforced ahead of the resampler / modulator, or `None` for untouched PCM.
+fn true_peak_headroom_target(opts: &DspStreamOptions, src_rate: u32) -> Option<f64> {
     let is_dsd = opts
         .dsd_mode
         .as_ref()
@@ -1735,10 +1928,10 @@ fn apply_true_peak_headroom(
         .unwrap_or(false);
     let is_upsampling = opts.target_rate != 0 && opts.target_rate != src_rate;
     if !is_dsd && !is_upsampling && !has_active_dsp_or_gain(opts) {
-        return;
+        return None;
     }
     let extra = parse_dsp_extra(opts);
-    let target_tp = if is_dsd {
+    Some(if is_dsd {
         let db = extra.dsd_headroom_db.unwrap_or(-3.0).clamp(-6.0, -0.5);
         10.0f64.powf(db / 20.0)
     } else if is_upsampling
@@ -1750,6 +1943,18 @@ fn apply_true_peak_headroom(
         0.8912509381337456 // -1.0 dBTP for steep brickwall FIR filters
     } else {
         0.9440608762859234 // -0.5 dBTP
+    })
+}
+
+/// Returns the gain that was applied (1.0 when the audio already fits).
+fn apply_true_peak_headroom(
+    opts: &DspStreamOptions,
+    src_rate: u32,
+    left: &mut [f64],
+    right: &mut [f64],
+) -> f64 {
+    let Some(target_tp) = true_peak_headroom_target(opts, src_rate) else {
+        return 1.0;
     };
     let tp = roo_dsp::estimate_stereo_true_peak_8x(left, right);
     if tp > target_tp && tp.is_finite() {
@@ -1760,7 +1965,9 @@ fn apply_true_peak_headroom(
         for s in right.iter_mut() {
             *s *= scale;
         }
+        return scale;
     }
+    1.0
 }
 
 fn apply_gain_db_stereo(left: &mut [f64], right: &mut [f64], gain_db: Option<f64>) {
@@ -2158,7 +2365,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     }
 
     // 1. Read input audio PCM samples (reusing cached full-track decode on same-track Seek / live DSP change)
-    let (src_rate, mut left, mut right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, 3600.0)?;
+    let (src_rate, mut left, mut right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, MAX_IN_RAM_SECS)?;
     if left.is_empty() {
         bail!("No audio samples read from file");
     }
@@ -2253,7 +2460,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
             let mut out_buf = Vec::with_capacity(total_file_bytes as usize);
             // RIFF header
             out_buf.extend_from_slice(b"RIFF");
-            out_buf.extend_from_slice(&((36 + pcm_data_size) as u32).to_le_bytes());
+            out_buf.extend_from_slice(&wav_size_field(36 + pcm_data_size).to_le_bytes());
             out_buf.extend_from_slice(b"WAVE");
             // fmt chunk
             out_buf.extend_from_slice(b"fmt ");
@@ -2266,7 +2473,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
             out_buf.extend_from_slice(&24u16.to_le_bytes()); // 24 bits per sample
             // data chunk
             out_buf.extend_from_slice(b"data");
-            out_buf.extend_from_slice(&(pcm_data_size as u32).to_le_bytes());
+            out_buf.extend_from_slice(&wav_size_field(pcm_data_size).to_le_bytes());
 
             let mut frame_count = 0usize;
             'dop_loop: for b in 0..num_blocks {
@@ -2372,7 +2579,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
 
         // WAV Header
         out_buf.extend_from_slice(b"RIFF");
-        out_buf.extend_from_slice(&((36 + data_size) as u32).to_le_bytes());
+        out_buf.extend_from_slice(&wav_size_field(36 + data_size).to_le_bytes());
         out_buf.extend_from_slice(b"WAVE");
         out_buf.extend_from_slice(b"fmt ");
         out_buf.extend_from_slice(&16u32.to_le_bytes());
@@ -2383,7 +2590,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         out_buf.extend_from_slice(&(frame_bytes as u16).to_le_bytes()); // Block align
         out_buf.extend_from_slice(&out_bits.to_le_bytes());
         out_buf.extend_from_slice(b"data");
-        out_buf.extend_from_slice(&(data_size as u32).to_le_bytes());
+        out_buf.extend_from_slice(&wav_size_field(data_size).to_le_bytes());
 
         // 24-bit or 32-bit PCM samples: strict zero-modification bit-perfect when no DSP/resample active,
         // else 32-bit defaults to Shibata noise-shaping and 24-bit defaults to TPDF.

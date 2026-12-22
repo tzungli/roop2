@@ -3,12 +3,14 @@ pub mod aiff;
 pub mod flac;
 pub mod dsd_file;
 pub mod isobmff;
+pub mod long_track;
 
 pub use wav::*;
 pub use aiff::*;
 pub use flac::*;
 pub use dsd_file::*;
 pub use isobmff::*;
+pub use long_track::*;
 
 use std::fs;
 use std::path::Path;
