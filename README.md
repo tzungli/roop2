@@ -29,7 +29,7 @@
   - 支援 SSDP / mDNS 區網探索與快取暖啟動（< 100 ms 迅速喚醒已知設備）、無縫預載（Gapless Queueing）、AirPlay 1 (RAOP) 無損 ALAC 串流（含封面推送與即時緩衝沖刷）。
   - 支援**多房間群組同步播放（Zone Grouping）**，可將「本機 + DLNA」或「多台 DLNA」綁定為單一群組同步播放同一首曲目；各輸出區域與群組均支援獨立播控與音量調節，並內建 **22 款 Hi-Fi 廠牌裝置 SVG 圖示**自動辨識（如 NAD、Nagra、MBL、ESOTERIC、TEAC、Yamaha、Dynaudio 等）。
 - **漸進式 HTTP 串流與 OpenSubsonic 媒體伺服器**：內嵌非阻塞 HTTP 引擎（通訊埠 `39840`），支援 HTTP 206 Range 分段串流、高碼率 DSD256／DSD512 啟動 16 MiB 無節流預填緩衝與 36 MiB 記憶體滑動視窗（消除首曲開頭緊湊頓挫），以及相容 Subsonic / OpenSubsonic (`/rest/*`) 之遠端曲庫串流（可選套用 `rooDSP` 漸進式升頻與 Tailscale HTTPS 一鍵遠端存取）。
-- **無線串流接收與外部音訊／應用程式音訊擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）、**Spotify Connect 接收器（Soloist + Windows Process Loopback）**（支援常駐背景監聽、即時 WebSocket 換曲同步、播放期間自動靜音系統輸出防回授、DLNA 封面與曲目資訊推送及左下角精簡懸浮播放控制視窗），以及 Windows WASAPI 外部音訊輸入／System Loopback／**應用程式音訊擷取（Windows Process Loopback）**，可直接鎖定單一播放程式將音訊匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
+- **無線串流接收與外部音訊／應用程式音訊擷取**：內建 AirPlay 1 (RAOP) 接收器、DLNA MediaRenderer 接收器（完整 UPnP AVTransport / RenderingControl / ConnectionManager SCPD、GENA 事件訂閱、多網卡區網 SSDP 宣告，相容 BubbleUPnP 等控制端）、**Spotify Connect 接收器（Soloist + Windows Process Loopback）**（支援常駐背景監聽、即時 WebSocket 換曲同步、播放期間自動靜音系統輸出防回授、異常結束後自動重新啟動、手機端隨機／循環同步、DLNA 換歌不中斷選項、DLNA 封面與曲目資訊推送及左下角精簡懸浮播放控制視窗），以及 Windows WASAPI 外部音訊輸入／System Loopback／**應用程式音訊擷取（Windows Process Loopback）**，可直接鎖定單一播放程式將音訊匯入 `rooDSP` 升頻並轉送至本機獨佔、DLNA 或 AirPlay 區域播放。
 
 ### 3. Hi-Fi 音響模式（Deck / Visualiser）與外部網頁顯示器（Web Display）
 - **擬真音響播放介面**：內建可隨時切換的「音響模式」分頁，提供 5 款擬真硬體播放器外觀（黑膠唱盤、15 IPS 盤帶機、卡帶機、SONY D-50、NEC PC Engine CD-ROM²）與 **12 款發燒級即時 VU 表頭**（涵蓋雙指針經典 VU、線性光學 VU、Luxman L-590AXII / L-509Z、McIntosh MA12000、Accuphase E-6000 與 T+A Symphonia 雙圓形錶頭等）。

@@ -3,6 +3,7 @@ use std::thread::{self, JoinHandle};
 
 use serde::{Deserialize, Serialize};
 
+use crate::acoustics::Crossfeed;
 use crate::convolution::{IrReader, LiveConvolver, PreparedIr};
 use crate::dither::{DitherType, StereoPcmDitherer};
 use crate::dsd::{get_dsd_rate_for_family, DsdModulator};
@@ -10,6 +11,7 @@ use crate::fir::{
     bessel_i0, build_fir_phases, build_gauss_filter, polyphase_dot_product,
     polyphase_dot_product_stereo, FirFilter, PolyphaseBank,
 };
+use crate::peq::{PeqBand, PeqChain, PeqState};
 use crate::registry::REGISTRY;
 
 const DSD_LEAD_PAD: usize = 24;
@@ -121,6 +123,26 @@ pub struct RealtimeDspConfig {
     /// Impulse response file and the function that reads it.
     #[serde(skip)]
     pub ir: Option<(String, IrReader)>,
+    #[serde(default)]
+    pub peq: Option<LivePeqConfig>,
+    #[serde(default)]
+    pub crossfeed: Option<LiveCrossfeedConfig>,
+}
+
+/// Minimum-phase PEQ for live sources.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePeqConfig {
+    #[serde(default)]
+    pub pre_gain_db: f64,
+    pub bands: Vec<PeqBand>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveCrossfeedConfig {
+    pub preset: String,
+    pub level: f64,
 }
 
 impl Default for RealtimeDspConfig {
@@ -145,6 +167,8 @@ impl Default for RealtimeDspConfig {
             analog_warmth: None,
             analog_air: None,
             ir: None,
+            peq: None,
+            crossfeed: None,
         }
     }
 }
@@ -588,8 +612,11 @@ pub struct RealtimeDspPipeline {
     dc_block_enabled: bool,
     radio_enhancer: crate::radio_enhancer::RadioEnhancer,
     analog_character: crate::analog_character::AnalogCharacter,
+    peq: Option<(PeqChain, PeqState)>,
+    crossfeed: Option<Crossfeed>,
     convolver: Option<LiveConvolver>,
     dsp_enabled: bool,
+    input_scaled: bool,
 }
 
 impl RealtimeDspPipeline {
@@ -666,6 +693,15 @@ impl RealtimeDspPipeline {
             .as_ref()
             .and_then(|(path, read)| PreparedIr::load(path, base_in, *read))
             .and_then(|ir| LiveConvolver::new(ir, base_in as f64));
+        let peq = cfg.peq.as_ref().filter(|p| !p.bands.is_empty()).map(|p| {
+            let chain = PeqChain::new(base_in as f64, p.pre_gain_db, &p.bands);
+            let state = chain.create_state();
+            (chain, state)
+        });
+        let crossfeed = cfg
+            .crossfeed
+            .as_ref()
+            .map(|c| Crossfeed::new(base_in as f64, &c.preset, c.level));
         let headroom_gain = if cfg.enabled {
             10.0f64.powf(cfg.headroom_db.clamp(-12.0, 0.0) / 20.0)
         } else {
@@ -745,8 +781,11 @@ impl RealtimeDspPipeline {
                     cfg.analog_amount,
                     cfg.analog_tuning(),
                 ),
+                peq,
+                crossfeed,
                 convolver,
                 dsp_enabled: cfg.enabled,
+                input_scaled: false,
             };
         }
 
@@ -801,8 +840,11 @@ impl RealtimeDspPipeline {
                 cfg.analog_amount,
                 cfg.analog_tuning(),
             ),
+            peq,
+            crossfeed,
             convolver,
             dsp_enabled: cfg.enabled,
+            input_scaled: false,
         }
     }
 
@@ -838,6 +880,11 @@ impl RealtimeDspPipeline {
         self.dc_block_enabled = enabled;
     }
 
+    /// Tell the pipeline that the caller has scaled the input, so that the output gets dithered.
+    pub fn set_input_scaled(&mut self, scaled: bool) {
+        self.input_scaled = scaled;
+    }
+
     /// Apply smooth adaptive clock-drift trim (ASRC) in parts-per-million (`-1500..=1500`).
     /// `+ppm` consumes input slightly faster (fewer output frames when downstream queue fills);
     /// `-ppm` consumes input slightly slower (more output frames when downstream queue drains).
@@ -867,6 +914,12 @@ impl RealtimeDspPipeline {
         self.dc_blocker.reset();
         self.radio_enhancer.reset();
         self.analog_character.reset();
+        if let Some((chain, state)) = self.peq.as_mut() {
+            *state = chain.create_state();
+        }
+        if let Some(c) = self.crossfeed.as_mut() {
+            c.reset();
+        }
         if let Some(c) = self.convolver.as_mut() {
             c.reset();
         }
@@ -893,6 +946,8 @@ impl RealtimeDspPipeline {
         let (clean_l, clean_r): (&[f64], &[f64]) = if self.dc_block_enabled
             || self.radio_enhancer.is_active()
             || self.analog_character.is_active()
+            || self.peq.is_some()
+            || self.crossfeed.is_some()
             || self.convolver.is_some()
         {
             self.scratch_dc_l.clear();
@@ -910,6 +965,14 @@ impl RealtimeDspPipeline {
             if self.analog_character.is_active() {
                 self.analog_character
                     .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
+            if let Some((chain, state)) = self.peq.as_mut() {
+                for (l, r) in self.scratch_dc_l.iter_mut().zip(self.scratch_dc_r.iter_mut()) {
+                    (*l, *r) = chain.process_pair(state, *l, *r);
+                }
+            }
+            if let Some(c) = self.crossfeed.as_mut() {
+                c.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
             }
             if let Some(c) = self.convolver.as_mut() {
                 c.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
@@ -1042,6 +1105,18 @@ impl RealtimeDspPipeline {
         out
     }
 
+    fn is_bit_perfect(&self, total_gain: f64) -> bool {
+        !self.dsp_enabled
+            && !self.input_scaled
+            && self.peq.is_none()
+            && self.crossfeed.is_none()
+            && self.convolver.is_none()
+            && self.factor <= 1
+            && self.pre_resampler.is_none()
+            && self.drift_resampler.is_none()
+            && (total_gain - 1.0).abs() < 1e-9
+    }
+
     /// Bit-exact output passes with the same delay, so that switching modes leaves no gap.
     fn apply_true_peak_guard_s1(&mut self, bit_perfect: bool) {
         let out_n = self.scratch_s1_l.len().min(self.scratch_s1_r.len());
@@ -1069,12 +1144,7 @@ impl RealtimeDspPipeline {
         if !self.run_stage1(in_l, in_r, total_gain, false) {
             return;
         }
-        let bit_perfect = !self.dsp_enabled
-            && self.convolver.is_none()
-            && self.factor <= 1
-            && self.pre_resampler.is_none()
-            && self.drift_resampler.is_none()
-            && (total_gain - 1.0).abs() < 1e-9;
+        let bit_perfect = self.is_bit_perfect(total_gain);
         self.apply_true_peak_guard_s1(bit_perfect);
 
         self.pcm_dither.quantize_24bit_to_le_bytes(
@@ -1106,12 +1176,7 @@ impl RealtimeDspPipeline {
         if !self.run_stage1(in_l, in_r, total_gain, false) {
             return;
         }
-        let bit_perfect = !self.dsp_enabled
-            && self.convolver.is_none()
-            && self.factor <= 1
-            && self.pre_resampler.is_none()
-            && self.drift_resampler.is_none()
-            && (total_gain - 1.0).abs() < 1e-9;
+        let bit_perfect = self.is_bit_perfect(total_gain);
         self.apply_true_peak_guard_s1(bit_perfect);
 
         self.pcm_dither.quantize_32bit_to_le_bytes(
@@ -1294,6 +1359,46 @@ mod tests {
             let corrected = level(Some(("test".into(), half_level_mono)));
             assert!((corrected.0 / plain.0 - 0.5).abs() < 0.005, "{enabled}: {corrected:?} {plain:?}");
             assert!((corrected.1 / plain.1 - 0.5).abs() < 0.005, "{enabled}: {corrected:?} {plain:?}");
+        }
+    }
+
+    #[test]
+    fn test_live_peq_and_crossfeed_match_whole_track_processing() {
+        use crate::peq::BiquadType;
+        let fs = 44_100;
+        let bands = vec![
+            PeqBand { filter_type: BiquadType::Lowshelf, f0: 110.0, gain_db: 4.5, q: 0.707 },
+            PeqBand { filter_type: BiquadType::Peaking, f0: 3000.0, gain_db: -3.0, q: 1.4 },
+        ];
+        let n = 8820;
+        let tone = |f: f64| -> Vec<f64> {
+            (0..n).map(|i| 0.3 * (2.0 * std::f64::consts::PI * f * i as f64 / fs as f64).sin()).collect()
+        };
+        let (in_l, in_r) = (tone(80.0), tone(2500.0));
+
+        let (mut want_l, mut want_r) = (in_l.clone(), in_r.clone());
+        PeqChain::new(fs as f64, -5.0, &bands).apply_in_place(&mut want_l, &mut want_r);
+        crate::apply_crossfeed_stereo(&mut want_l, &mut want_r, fs as f64, "meier", 5.0);
+
+        let cfg = RealtimeDspConfig {
+            peq: Some(LivePeqConfig { pre_gain_db: -5.0, bands }),
+            crossfeed: Some(LiveCrossfeedConfig { preset: "meier".into(), level: 5.0 }),
+            ..Default::default()
+        };
+        let mut dsp = RealtimeDspPipeline::new(fs, &cfg);
+        assert!(!dsp.is_bit_perfect(1.0));
+        let mut pos = 0;
+        for len in [441, 7, 1024].into_iter().cycle() {
+            let end = (pos + len).min(n);
+            assert!(dsp.run_stage1(&in_l[pos..end], &in_r[pos..end], 1.0, false));
+            for i in pos..end {
+                assert!((dsp.scratch_s1_l[i - pos] - want_l[i]).abs() < 1e-9, "left {i}");
+                assert!((dsp.scratch_s1_r[i - pos] - want_r[i]).abs() < 1e-9, "right {i}");
+            }
+            pos = end;
+            if pos == n {
+                break;
+            }
         }
     }
 

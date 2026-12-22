@@ -834,12 +834,12 @@
       }),
     spotifyConnectPickBinary: (currentPath) =>
       invoke('spotify_connect_pick_binary', { currentPath: currentPath || null }),
-    spotifyConnectStart: (soloistPath, apiKey, deviceName, dspConfig) =>
+    spotifyConnectStart: (soloistPath, apiKey, deviceName, initialVolume) =>
       invoke('spotify_connect_start', {
         soloistPath: soloistPath || '',
         apiKey: apiKey || '',
         deviceName: deviceName || null,
-        dspConfig: dspConfig || null,
+        initialVolume: initialVolume ?? null,
       }),
     spotifyConnectStop: (persistDisabled = true) =>
       invoke('spotify_connect_stop', { persistDisabled: persistDisabled !== false }),
@@ -849,6 +849,9 @@
       invoke('spotify_connect_end_stream', { deactivate: deactivate !== false }),
     spotifyConnectStatus: () => invoke('spotify_connect_status'),
     spotifyConnectNowPlaying: () => invoke('spotify_connect_now_playing'),
+    spotifyConnectSetGain: (gain) => invoke('spotify_connect_set_gain', { gain }),
+    onSpotifyConnectControls: (callback) => listen('spotify-connect:controls', callback),
+    onSpotifyConnectPosition: (callback) => listen('spotify-connect:position', callback),
     onSpotifyConnectNowPlaying: (callback) => listen('spotify-connect:now-playing', callback),
     spotifyConnectCtl: (command, arg) => invoke('spotify_connect_ctl', {
       command,

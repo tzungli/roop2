@@ -396,6 +396,78 @@ fn loudness_chain(fs: f64, drop_db: f64) -> PeqChain {
 /// Headphone crossfeed after Bauer's stereophonic-to-binaural method (bs2b): the opposite channel
 /// arrives low-passed, whose phase also gives the interaural delay, while the direct channel gets a
 /// matching treble lift, so that centred sound keeps an even tone.
+///
+/// Keeps its state between calls, so that live sources can be processed in chunks.
+#[derive(Debug, Clone)]
+pub struct Crossfeed {
+    p_low: f64,
+    p_high: f64,
+    cross: f64,
+    direct: f64,
+    direct_prev: f64,
+    /// Per channel: low-passed, treble-lifted and previous input
+    left: [f64; 3],
+    right: [f64; 3],
+}
+
+impl Crossfeed {
+    pub fn new(fs: f64, preset: &str, level: f64) -> Self {
+        let lvl = if level.is_finite() { level.clamp(1.0, 10.0) } else { 5.0 };
+        // Cut frequency and low-frequency separation between the channels at the middle level (5)
+        let (fc, separation_db): (f64, f64) = match preset.trim().to_ascii_lowercase().as_str() {
+            "bauer" => (700.0, 4.5),
+            "meier" => (650.0, 9.5),
+            _ => (700.0, 6.0), // chumoy default
+        };
+        let separation_db = (separation_db - 0.7 * (lvl - 5.0)).max(1.0);
+
+        let low_db = -5.0 / 6.0 * separation_db - 3.0;
+        let high_db = separation_db / 6.0 - 3.0;
+        let g_low = 10.0f64.powf(low_db / 20.0);
+        let g_high = 1.0 - 10.0f64.powf(high_db / 20.0);
+        let fc_high = fc * 2.0f64.powf((low_db - 20.0 * g_high.log10()) / 12.0);
+        let norm = 1.0 / (1.0 - g_high + g_low);
+
+        let p_low = (-2.0 * PI * fc / fs).exp();
+        let p_high = (-2.0 * PI * fc_high / fs).exp();
+        Self {
+            p_low,
+            p_high,
+            cross: norm * g_low * (1.0 - p_low),
+            direct: norm * (1.0 - g_high * (1.0 - p_high)),
+            direct_prev: -norm * p_high,
+            left: [0.0; 3],
+            right: [0.0; 3],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.left = [0.0; 3];
+        self.right = [0.0; 3];
+    }
+
+    pub fn process_in_place(&mut self, left: &mut [f64], right: &mut [f64]) {
+        let (p_low, p_high, cross) = (self.p_low, self.p_high, self.cross);
+        let (direct, direct_prev) = (self.direct, self.direct_prev);
+        let [mut low_l, mut high_l, mut prev_l] = self.left;
+        let [mut low_r, mut high_r, mut prev_r] = self.right;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let (xl, xr) = (*l, *r);
+            low_l = cross * xl + p_low * low_l;
+            low_r = cross * xr + p_low * low_r;
+            high_l = direct * xl + direct_prev * prev_l + p_high * high_l;
+            high_r = direct * xr + direct_prev * prev_r + p_high * high_r;
+            prev_l = xl;
+            prev_r = xr;
+            *l = high_l + low_r;
+            *r = high_r + low_l;
+        }
+        self.left = [low_l, high_l, prev_l];
+        self.right = [low_r, high_r, prev_r];
+    }
+}
+
+/// [`Crossfeed`] over a whole track.
 pub fn apply_crossfeed_stereo(
     left: &mut [f64],
     right: &mut [f64],
@@ -403,43 +475,8 @@ pub fn apply_crossfeed_stereo(
     preset: &str,
     level: f64,
 ) {
-    if fs <= 0.0 {
-        return;
-    }
-    let lvl = if level.is_finite() { level.clamp(1.0, 10.0) } else { 5.0 };
-    // Cut frequency and low-frequency separation between the channels at the middle level (5)
-    let (fc, separation_db): (f64, f64) = match preset.trim().to_ascii_lowercase().as_str() {
-        "bauer" => (700.0, 4.5),
-        "meier" => (650.0, 9.5),
-        _ => (700.0, 6.0), // chumoy default
-    };
-    let separation_db = (separation_db - 0.7 * (lvl - 5.0)).max(1.0);
-
-    let low_db = -5.0 / 6.0 * separation_db - 3.0;
-    let high_db = separation_db / 6.0 - 3.0;
-    let g_low = 10.0f64.powf(low_db / 20.0);
-    let g_high = 1.0 - 10.0f64.powf(high_db / 20.0);
-    let fc_high = fc * 2.0f64.powf((low_db - 20.0 * g_high.log10()) / 12.0);
-    let norm = 1.0 / (1.0 - g_high + g_low);
-
-    let p_low = (-2.0 * PI * fc / fs).exp();
-    let p_high = (-2.0 * PI * fc_high / fs).exp();
-    let cross = norm * g_low * (1.0 - p_low);
-    let direct = norm * (1.0 - g_high * (1.0 - p_high));
-    let direct_prev = -norm * p_high;
-
-    let (mut low_l, mut low_r, mut high_l, mut high_r) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    let (mut prev_l, mut prev_r) = (0.0f64, 0.0f64);
-    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-        let (xl, xr) = (*l, *r);
-        low_l = cross * xl + p_low * low_l;
-        low_r = cross * xr + p_low * low_r;
-        high_l = direct * xl + direct_prev * prev_l + p_high * high_l;
-        high_r = direct * xr + direct_prev * prev_r + p_high * high_r;
-        prev_l = xl;
-        prev_r = xr;
-        *l = high_l + low_r;
-        *r = high_r + low_l;
+    if fs > 0.0 {
+        Crossfeed::new(fs, preset, level).process_in_place(left, right);
     }
 }
 

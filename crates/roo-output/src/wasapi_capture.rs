@@ -60,6 +60,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 #[cfg(target_os = "windows")]
+use crate::drift::{latest_buffered_ms, DriftControl};
+#[cfg(target_os = "windows")]
 use crate::probe::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, KSDATAFORMAT_SUBTYPE_PCM};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +129,10 @@ pub struct AudioCaptureDspConfig {
     /// Impulse response file for room correction
     #[serde(default)]
     pub ir_path: Option<String>,
+    #[serde(default)]
+    pub peq: Option<roo_dsp::LivePeqConfig>,
+    #[serde(default)]
+    pub crossfeed: Option<roo_dsp::LiveCrossfeedConfig>,
 }
 
 fn default_capture_analog_amount() -> f64 {
@@ -156,6 +162,8 @@ impl Default for AudioCaptureDspConfig {
             analog_warmth: None,
             analog_air: None,
             ir_path: None,
+            peq: None,
+            crossfeed: None,
         }
     }
 }
@@ -282,7 +290,19 @@ impl From<&AudioCaptureDspConfig> for RealtimeDspConfig {
                 .clone()
                 .filter(|p| !p.trim().is_empty())
                 .map(|p| (p, roo_decoder::read_impulse_response as roo_dsp::IrReader)),
+            peq: cfg.peq.clone(),
+            crossfeed: cfg.crossfeed.clone(),
         }
+    }
+}
+
+/// Moves from gain `from` to `to` over the block, so that a volume change makes no click.
+fn apply_gain_ramp(left: &mut [f64], right: &mut [f64], from: f64, to: f64) {
+    let step = (to - from) / left.len().max(1) as f64;
+    for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+        let g = from + step * (i + 1) as f64;
+        *l *= g;
+        *r *= g;
     }
 }
 
@@ -320,6 +340,14 @@ impl RealtimeCaptureDsp {
 
     pub fn set_dc_blocker(&mut self, enabled: bool) {
         self.0.set_dc_blocker(enabled);
+    }
+
+    pub fn set_input_scaled(&mut self, scaled: bool) {
+        self.0.set_input_scaled(scaled);
+    }
+
+    pub fn set_clock_drift_ppm(&mut self, ppm: f64) {
+        self.0.set_clock_drift_ppm(ppm);
     }
 
     pub fn process_to_output(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
@@ -459,7 +487,7 @@ pub fn list_capture_devices() -> Vec<CaptureAudioDevice> {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn query_process_name(pid: u32) -> Option<String> {
+pub(crate) unsafe fn query_process_name(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -729,6 +757,8 @@ pub struct AudioCaptureController {
     running: Arc<AtomicBool>,
     dsp_config: Arc<RwLock<AudioCaptureDspConfig>>,
     dsp_gen: Arc<AtomicU64>,
+    /// Bits of the `f64` volume gain applied to the captured audio
+    gain: Arc<AtomicU64>,
     status: Arc<RwLock<AudioCaptureStatus>>,
     worker: Arc<std::sync::Mutex<Option<thread::JoinHandle<()>>>>,
 }
@@ -753,6 +783,7 @@ impl AudioCaptureController {
             running: Arc::new(AtomicBool::new(false)),
             dsp_config: Arc::new(RwLock::new(AudioCaptureDspConfig::default())),
             dsp_gen: Arc::new(AtomicU64::new(0)),
+            gain: Arc::new(AtomicU64::new(1.0f64.to_bits())),
             status: Arc::new(RwLock::new(AudioCaptureStatus::default())),
             worker: Arc::new(std::sync::Mutex::new(None)),
         }
@@ -776,6 +807,12 @@ impl AudioCaptureController {
 
     pub fn pcm_bits_atomic(&self) -> Arc<AtomicU16> {
         self.pcm_bits.clone()
+    }
+
+    /// Volume of the running capture; every start goes back to 1.0, which leaves samples untouched.
+    pub fn set_gain(&self, gain: f64) {
+        let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 1.0 };
+        self.gain.store(gain.to_bits(), Ordering::Release);
     }
 
     pub fn status(&self) -> AudioCaptureStatus {
@@ -843,6 +880,7 @@ impl AudioCaptureController {
         self.output_rate.store(out_rate, Ordering::Release);
         self.dsd_rate.store(dsd_rate, Ordering::Release);
         self.pcm_bits.store(eff_bits, Ordering::Release);
+        self.set_gain(1.0);
         self.running.store(true, Ordering::Release);
         self.dsp_gen.fetch_add(1, Ordering::AcqRel);
 
@@ -870,6 +908,7 @@ impl AudioCaptureController {
         let airplay_tx = self.airplay_tx.clone();
         let dsp_cfg_arc = self.dsp_config.clone();
         let dsp_gen_arc = self.dsp_gen.clone();
+        let gain_arc = self.gain.clone();
         let out_rate_arc = self.output_rate.clone();
         let dsd_rate_arc = self.dsd_rate.clone();
         let pcm_bits_arc = self.pcm_bits.clone();
@@ -884,6 +923,7 @@ impl AudioCaptureController {
                 airplay_tx,
                 dsp_cfg_arc,
                 dsp_gen_arc,
+                gain_arc,
                 out_rate_arc,
                 dsd_rate_arc,
                 pcm_bits_arc,
@@ -1232,6 +1272,7 @@ fn run_wasapi_capture_loop(
     airplay_tx: broadcast::Sender<Vec<i16>>,
     dsp_cfg_arc: Arc<RwLock<AudioCaptureDspConfig>>,
     dsp_gen_arc: Arc<AtomicU64>,
+    gain_arc: Arc<AtomicU64>,
     out_rate_arc: Arc<AtomicU32>,
     dsd_rate_arc: Arc<AtomicU32>,
     pcm_bits_arc: Arc<AtomicU16>,
@@ -1446,6 +1487,9 @@ fn run_wasapi_capture_loop(
         let mut last_audio_at = Instant::now();
         let mut last_keepalive_at = Instant::now();
         let mut idle_mode = false;
+        let mut gain = f64::from_bits(gain_arc.load(Ordering::Acquire));
+        let mut drift = DriftControl::default();
+        let mut last_drift_at = Instant::now();
 
         while running.load(Ordering::Relaxed) {
             let cur_gen = dsp_gen_arc.load(Ordering::Acquire);
@@ -1457,6 +1501,9 @@ fn run_wasapi_capture_loop(
                 out_rate_arc.store(dsp.output_rate(), Ordering::Release);
                 dsd_rate_arc.store(dsp.dsd_rate(), Ordering::Release);
                 pcm_bits_arc.store(dsp.pcm_bits(), Ordering::Release);
+                if let Some(ppm) = drift.trim_ppm(false) {
+                    dsp.set_clock_drift_ppm(ppm);
+                }
             }
 
             in_l.clear();
@@ -1496,6 +1543,22 @@ fn run_wasapi_capture_loop(
             if !in_l.is_empty() {
                 last_audio_at = Instant::now();
                 idle_mode = false;
+                let since_drift = last_drift_at.elapsed();
+                if since_drift >= Duration::from_secs(1) {
+                    last_drift_at = Instant::now();
+                    drift.update(latest_buffered_ms(), since_drift.as_secs_f64().min(2.0));
+                }
+                let quiet = in_l.iter().chain(&in_r).all(|s| s.abs() < 1e-4);
+                if let Some(ppm) = drift.trim_ppm(quiet) {
+                    dsp.set_clock_drift_ppm(ppm);
+                }
+                let next_gain = f64::from_bits(gain_arc.load(Ordering::Acquire));
+                let scaled = gain != 1.0 || next_gain != 1.0;
+                dsp.set_input_scaled(scaled);
+                if scaled {
+                    apply_gain_ramp(&mut in_l, &mut in_r, gain, next_gain);
+                    gain = next_gain;
+                }
                 if pcm_tx.receiver_count() > 0 {
                     let out_bytes = dsp.process_to_output(&in_l, &in_r, 1.0);
                     if !out_bytes.is_empty() {
@@ -1512,10 +1575,14 @@ fn run_wasapi_capture_loop(
             } else if has_subscribers {
                 if !idle_mode && last_audio_at.elapsed() >= idle_threshold {
                     idle_mode = true;
+                    last_keepalive_at = last_audio_at;
+                }
+                if last_keepalive_at.elapsed() > Duration::from_secs(1) {
                     last_keepalive_at = Instant::now();
                 }
-                if idle_mode && last_keepalive_at.elapsed() >= Duration::from_millis(20) {
-                    last_keepalive_at = Instant::now();
+                // As much silence as time has passed, or the player's buffer runs dry in a pause
+                while idle_mode && last_keepalive_at.elapsed() >= Duration::from_millis(20) {
+                    last_keepalive_at += Duration::from_millis(20);
                     if pcm_tx.receiver_count() > 0 {
                         if dsp.dsd_rate() > 0 {
                             let out_bytes = dsp.process_to_output(&silence_l, &silence_r, 1.0);
@@ -1553,6 +1620,26 @@ fn run_wasapi_capture_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_gain_ramp_reaches_target_without_steps() {
+        let (mut l, mut r) = (vec![1.0; 480], vec![-1.0; 480]);
+        apply_gain_ramp(&mut l, &mut r, 1.0, 0.25);
+        assert!(l.windows(2).all(|w| (w[1] - w[0]).abs() < 0.002));
+        assert!((l[479] - 0.25).abs() < 1e-12 && (r[479] + 0.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_scaled_input_is_dithered_and_unity_is_bit_exact() {
+        let mut dsp = RealtimeCaptureDsp::new(48_000, &AudioCaptureDspConfig::default());
+        let sample = 1000.0 / 8_388_608.0;
+        let block = vec![sample; 4800];
+        let exact = dsp.process_to_output(&block, &block, 1.0);
+        assert_eq!(&exact[exact.len() - 6..], &[0xE8, 0x03, 0, 0xE8, 0x03, 0]);
+        dsp.set_input_scaled(true);
+        let scaled = dsp.process_to_output(&block, &block, 1.0);
+        assert!(scaled[scaled.len() - 600..].chunks(6).any(|f| f[0] != 0xE8));
+    }
 
     #[test]
     fn test_realtime_capture_dsp_48k_to_192k_pcm() {

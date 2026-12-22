@@ -347,6 +347,7 @@ impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
                 .clone()
                 .filter(|p| !p.trim().is_empty())
                 .map(|p| (p, roo_decoder::read_impulse_response as roo_dsp::IrReader)),
+            ..Default::default()
         }
     }
 }

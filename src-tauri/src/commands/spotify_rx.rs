@@ -3,7 +3,7 @@ use roo_output::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,35 +133,90 @@ mod soloist_job {
     }
 }
 
-/// False only when `soloist.exe --help` answers without listing `--cache-size`: an unknown option
-/// would stop it from starting at all.
+/// What the installed soloist.exe can do. An option it does not know would stop it from starting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SoloistInfo {
+    version: String,
+    /// Spotify lets a build run for 90 days
+    expires_at_ms: Option<u64>,
+    cache_size: bool,
+    volume_normalization: bool,
+    volume_passthrough: bool,
+    setup_api_key: bool,
+}
+
+const SOLOIST_BUILD_LIFETIME_SECS: u64 = 90 * 24 * 3600;
+/// Exit code of a build that is past its lifetime
+const SOLOIST_EXIT_EXPIRED: i32 = 10;
+
+fn parse_soloist_info(version_out: &str, help_out: &str) -> SoloistInfo {
+    let words: Vec<&str> = version_out.split_whitespace().collect();
+    let build_at = words.iter().position(|w| *w == "build");
+    SoloistInfo {
+        version: build_at
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| words.get(i))
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+        expires_at_ms: build_at
+            .and_then(|i| words.get(i + 1))
+            .and_then(|b| b.parse::<u64>().ok())
+            .filter(|secs| (1_600_000_000..10_000_000_000).contains(secs))
+            .map(|secs| (secs + SOLOIST_BUILD_LIFETIME_SECS) * 1000),
+        // Older than the version output, so no answer counts as yes
+        cache_size: help_out.trim().is_empty() || help_out.contains("--cache-size"),
+        volume_normalization: help_out.contains("--volume-normalization"),
+        volume_passthrough: help_out.contains("--volume-passthrough"),
+        setup_api_key: help_out.contains("setup-api-key"),
+    }
+}
+
+/// Runs a soloist.exe command that ends by itself, feeding it `input`. `None` when it fails to
+/// start or takes longer than two seconds.
 #[cfg(target_os = "windows")]
-fn soloist_supports_cache_size(exe: &Path) -> bool {
-    let Ok(mut child) = Command::new(exe)
-        .arg("--help")
-        .stdin(Stdio::null())
+fn run_soloist_once(exe: &Path, args: &[&std::ffi::OsStr], input: &str) -> Option<std::process::Output> {
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-    else {
-        return true;
-    };
+        .ok()?;
     soloist_job::assign_child(&child);
-    for _ in 0..40 {
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    for _ in 0..80 {
         match child.try_wait() {
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            _ => {
-                let Ok(out) = child.wait_with_output() else { return true };
-                let help = [out.stdout, out.stderr].concat();
-                let help = String::from_utf8_lossy(&help);
-                return help.trim().is_empty() || help.contains("cache-size");
-            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            _ => return child.wait_with_output().ok(),
         }
     }
     let _ = child.kill();
     let _ = child.wait();
-    true
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn query_soloist_info(exe: &Path) -> SoloistInfo {
+    let text = |arg: &str| {
+        run_soloist_once(exe, &[arg.as_ref()], "")
+            .map(|out| String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+            .unwrap_or_default()
+    };
+    parse_soloist_info(&text("--version"), &text("--help"))
+}
+
+/// Stores the key the official way, which keeps it off the command line that other programs can see.
+#[cfg(target_os = "windows")]
+fn save_soloist_api_key(exe: &Path, data_dir: &Path, key: &str) -> bool {
+    run_soloist_once(
+        exe,
+        &["setup-api-key".as_ref(), "-D".as_ref(), data_dir.as_os_str()],
+        &format!("{key}\n"),
+    )
+    .is_some_and(|out| out.status.success())
 }
 
 const KV_NAMESPACE: &str = "app";
@@ -178,7 +233,7 @@ pub struct SpotifyConnectConfig {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotifyConnectStatus {
     pub running: bool,
@@ -187,6 +242,12 @@ pub struct SpotifyConnectStatus {
     pub device_name: String,
     pub capture_status: Option<AudioCaptureStatus>,
     pub last_error: Option<String>,
+    /// `"expired"`, `"setup"` or `"exited"`; only the last one is worth another try
+    pub error_kind: Option<&'static str>,
+    pub soloist_version: String,
+    pub soloist_expires_at_ms: Option<u64>,
+    /// soloist.exe leaves the volume to rooPlayer
+    pub volume_passthrough: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -200,6 +261,21 @@ pub struct SpotifyNowPlaying {
     pub is_playing: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
+    /// `low`, `normal`, `high`, `very_high` or `lossless`; empty when soloist does not tell
+    pub quality_tier: String,
+    pub source_bit_depth: Option<u8>,
+    #[serde(flatten)]
+    pub controls: SpotifyControls,
+}
+
+/// Player settings that can also be changed on the phone; `None` when not reported.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyControls {
+    pub shuffle: Option<bool>,
+    /// `off`, `context` or `track`
+    pub repeat: Option<String>,
+    pub volume: Option<u8>,
 }
 
 struct RunningSoloist {
@@ -216,20 +292,46 @@ struct RunningSoloist {
     trace_child: Arc<Mutex<Option<Child>>>,
 }
 
+impl RunningSoloist {
+    /// Stops the event watcher and gives the system output its sound back.
+    fn release(&mut self) {
+        self.trace_stop.store(true, Ordering::SeqCst);
+        if let Some(mut tc) = self.trace_child.lock().ok().and_then(|mut g| g.take()) {
+            let _ = tc.kill();
+            let _ = tc.wait();
+        }
+        if let Some(mut guard) = self.mute_guard.take() {
+            guard.restore();
+        }
+    }
+}
+
+type SoloistError = (&'static str, String);
+
+fn describe_soloist_exit(status: std::process::ExitStatus, stderr: &Mutex<Vec<String>>) -> SoloistError {
+    if status.code() == Some(SOLOIST_EXIT_EXPIRED) {
+        return (
+            "expired",
+            "這個版本的 soloist.exe 已過期，請到 Spotify 官方頁面下載新版後更換檔案".to_string(),
+        );
+    }
+    let tail = stderr.lock().map(|lines| lines.join(" | ")).unwrap_or_default();
+    let sep = if tail.is_empty() { "" } else { "：" };
+    ("exited", format!("soloist.exe 已結束（{status}）{sep}{tail}"))
+}
+
 #[derive(Clone, Default)]
 pub struct SpotifyConnectController {
     inner: Arc<Mutex<Option<RunningSoloist>>>,
-    last_error: Arc<Mutex<Option<String>>>,
+    last_error: Arc<Mutex<Option<SoloistError>>>,
+    /// Path and modification time that the info belongs to
+    info: Arc<Mutex<Option<(PathBuf, Option<std::time::SystemTime>, SoloistInfo)>>>,
     oembed_cover_cache: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl SpotifyConnectController {
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(None)),
-            last_error: Arc::new(Mutex::new(None)),
-            oembed_cover_cache: Arc::new(Mutex::new(HashMap::new())),
-        }
+        Self::default()
     }
 
     fn soloist_data_dir() -> PathBuf {
@@ -247,33 +349,70 @@ impl SpotifyConnectController {
             .unwrap_or(false)
     }
 
-    fn set_last_error(&self, err: Option<String>) {
+    #[cfg(target_os = "windows")]
+    fn soloist_info(&self, exe: &Path) -> SoloistInfo {
+        let modified = std::fs::metadata(exe).and_then(|m| m.modified()).ok();
+        let mut cached = self.info.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((path, time, info)) = cached.as_ref() {
+            if path == exe && *time == modified {
+                return info.clone();
+            }
+        }
+        let info = query_soloist_info(exe);
+        *cached = Some((exe.to_path_buf(), modified, info.clone()));
+        info
+    }
+
+    fn make_status(
+        &self,
+        running: Option<(u32, String)>,
+        capture_status: Option<AudioCaptureStatus>,
+        streaming: bool,
+    ) -> SpotifyConnectStatus {
+        let info = self
+            .info
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(_, _, info)| info.clone()))
+            .unwrap_or_default();
+        let (error_kind, last_error) = self.last_error.lock().ok().and_then(|g| g.clone()).unzip();
+        let is_running = running.is_some();
+        let (pid, device_name) = running.unzip();
+        SpotifyConnectStatus {
+            running: is_running,
+            streaming,
+            pid,
+            device_name: device_name.unwrap_or_else(|| "rooPlayer".to_string()),
+            capture_status,
+            last_error,
+            error_kind,
+            soloist_version: info.version,
+            soloist_expires_at_ms: info.expires_at_ms,
+            volume_passthrough: info.volume_passthrough,
+        }
+    }
+
+    fn set_last_error(&self, err: Option<SoloistError>) {
         if let Ok(mut g) = self.last_error.lock() {
             *g = err;
         }
     }
 
-    fn get_last_error(&self) -> Option<String> {
-        self.last_error.lock().ok().and_then(|g| g.clone())
+    fn fail(&self, kind: &'static str, msg: String) -> String {
+        self.set_last_error(Some((kind, msg.clone())));
+        msg
     }
 
     pub fn stop(&self, capture_ctrl: Option<&AudioCaptureController>) -> SpotifyConnectStatus {
         let running = self.inner.lock().ok().and_then(|mut g| g.take());
         if let Some(mut r) = running {
-            r.trace_stop.store(true, Ordering::SeqCst);
-            if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
-                let _ = tc.kill();
-                let _ = tc.wait();
-            }
             let expected_cap_id = r.capture_device_id.clone();
             let pid = r.pid;
             let _ = r.child.kill();
             let _ = r.child.wait();
             #[cfg(target_os = "windows")]
             soloist_job::kill_process_tree(pid);
-            if let Some(mut guard) = r.mute_guard.take() {
-                guard.restore();
-            }
+            r.release();
             if let Some(cap) = capture_ctrl {
                 let st = cap.status();
                 if st.running && st.device_id == expected_cap_id {
@@ -281,40 +420,23 @@ impl SpotifyConnectController {
                 }
             }
         }
-        SpotifyConnectStatus {
-            running: false,
-            streaming: false,
-            pid: None,
-            device_name: "rooPlayer".to_string(),
-            capture_status: capture_ctrl.map(|c| c.status()),
-            last_error: self.get_last_error(),
-        }
+        self.make_status(None, capture_ctrl.map(|c| c.status()), false)
     }
 
     pub fn stop_process_only(&self) {
         let running = self.inner.lock().ok().and_then(|mut g| g.take());
         if let Some(mut r) = running {
-            r.trace_stop.store(true, Ordering::SeqCst);
-            if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
-                let tc_pid = tc.id();
-                let _ = tc.kill();
-                let _ = tc.wait();
-                #[cfg(target_os = "windows")]
-                soloist_job::kill_process_tree(tc_pid);
-            }
             let pid = r.pid;
             let _ = r.child.kill();
             let _ = r.child.wait();
             #[cfg(target_os = "windows")]
             soloist_job::kill_process_tree(pid);
-            if let Some(mut guard) = r.mute_guard.take() {
-                guard.restore();
-            }
+            r.release();
         }
     }
 
     pub fn status(&self, capture_ctrl: &AudioCaptureController) -> SpotifyConnectStatus {
-        let mut exited_err: Option<String> = None;
+        let mut exited_err: Option<SoloistError> = None;
         let mut should_stop_cap_id: Option<String> = None;
 
         let snapshot = {
@@ -322,40 +444,16 @@ impl SpotifyConnectController {
                 if let Some(r) = guard.as_mut() {
                     match r.child.try_wait() {
                         Ok(Some(exit_status)) => {
-                            let tail = r
-                                .recent_stderr
-                                .lock()
-                                .ok()
-                                .map(|lines| lines.join(" | "))
-                                .unwrap_or_default();
-                            exited_err = Some(if tail.is_empty() {
-                                format!("soloist.exe 已結束（{}）", exit_status)
-                            } else {
-                                format!("soloist.exe 已結束（{}）：{}", exit_status, tail)
-                            });
-                            r.trace_stop.store(true, Ordering::SeqCst);
-                            if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
-                                let _ = tc.kill();
-                                let _ = tc.wait();
-                            }
-                            if let Some(mut mg) = r.mute_guard.take() {
-                                mg.restore();
-                            }
+                            exited_err = Some(describe_soloist_exit(exit_status, &r.recent_stderr));
+                            r.release();
                             should_stop_cap_id = Some(r.capture_device_id.clone());
                             *guard = None;
                             None
                         }
                         Ok(None) => Some((r.pid, r.device_name.clone(), r.streaming)),
                         Err(e) => {
-                            exited_err = Some(format!("檢查 soloist.exe 狀態失敗：{}", e));
-                            r.trace_stop.store(true, Ordering::SeqCst);
-                            if let Some(mut tc) = r.trace_child.lock().ok().and_then(|mut g| g.take()) {
-                                let _ = tc.kill();
-                                let _ = tc.wait();
-                            }
-                            if let Some(mut mg) = r.mute_guard.take() {
-                                mg.restore();
-                            }
+                            exited_err = Some(("exited", format!("檢查 soloist.exe 狀態失敗：{}", e)));
+                            r.release();
                             should_stop_cap_id = Some(r.capture_device_id.clone());
                             *guard = None;
                             None
@@ -379,29 +477,12 @@ impl SpotifyConnectController {
             }
         }
 
-        if let Some((pid, device_name, streaming)) = snapshot {
-            let cap_status = if streaming {
-                Some(capture_ctrl.status())
-            } else {
-                None
-            };
-            SpotifyConnectStatus {
-                running: true,
-                streaming,
-                pid: Some(pid),
-                device_name,
-                capture_status: cap_status,
-                last_error: self.get_last_error(),
+        match snapshot {
+            Some((pid, device_name, streaming)) => {
+                let cap_status = streaming.then(|| capture_ctrl.status());
+                self.make_status(Some((pid, device_name)), cap_status, streaming)
             }
-        } else {
-            SpotifyConnectStatus {
-                running: false,
-                streaming: false,
-                pid: None,
-                device_name: "rooPlayer".to_string(),
-                capture_status: None,
-                last_error: self.get_last_error(),
-            }
+            None => self.make_status(None, None, false),
         }
     }
 
@@ -412,12 +493,12 @@ impl SpotifyConnectController {
         soloist_path: String,
         api_key: String,
         device_name: Option<String>,
-        dsp_config: Option<AudioCaptureDspConfig>,
+        initial_volume: u8,
         app_handle: Option<tauri::AppHandle>,
     ) -> Result<SpotifyConnectStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (capture_ctrl, media_cache, soloist_path, api_key, device_name, dsp_config, app_handle);
+            let _ = (capture_ctrl, media_cache, soloist_path, api_key, device_name, initial_volume, app_handle);
             return Err("Spotify Connect (Soloist + Process Loopback) 目前僅支援 Windows".to_string());
         }
 
@@ -425,16 +506,16 @@ impl SpotifyConnectController {
         {
             let exe_str = soloist_path.trim().trim_matches('"');
             if exe_str.is_empty() {
-                return Err("請先設定 soloist.exe 的檔案位置".to_string());
+                return Err(self.fail("setup", "請先設定 soloist.exe 的檔案位置".to_string()));
             }
             let exe_path = PathBuf::from(exe_str);
             if !exe_path.is_file() {
-                return Err(format!("找不到 soloist.exe：{}", exe_path.display()));
+                return Err(self.fail("setup", format!("找不到 soloist.exe：{}", exe_path.display())));
             }
 
             let key = api_key.trim();
             if key.is_empty() {
-                return Err("請先輸入 Soloist API Key".to_string());
+                return Err(self.fail("setup", "請先輸入 Soloist API Key".to_string()));
             }
 
             let dev_name = device_name
@@ -451,97 +532,74 @@ impl SpotifyConnectController {
             let data_dir = Self::soloist_data_dir();
             let (cache_dir, cache_limit_mb) = media_cache.prepare_spotify();
             std::fs::create_dir_all(&data_dir)
-                .map_err(|e| format!("建立 Soloist 資料目錄失敗：{}", e))?;
+                .map_err(|e| self.fail("setup", format!("建立 Soloist 資料目錄失敗：{}", e)))?;
             std::fs::create_dir_all(&cache_dir)
-                .map_err(|e| format!("建立 Soloist 快取目錄失敗：{}", e))?;
+                .map_err(|e| self.fail("setup", format!("建立 Soloist 快取目錄失敗：{}", e)))?;
 
-            let mut cmd = Command::new(&exe_path);
-            cmd.arg("-n")
-                .arg(&dev_name)
-                .arg("-k")
-                .arg(key)
-                .arg("-D")
-                .arg(&data_dir)
-                .arg("-C")
-                .arg(&cache_dir)
-                .arg("-w")
-                .arg("127.0.0.1:0")
-                .arg("-i")
-                .arg("100")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .creation_flags(CREATE_NO_WINDOW);
+            let info = self.soloist_info(&exe_path);
+            let mut key_on_command_line =
+                !(info.setup_api_key && save_soloist_api_key(&exe_path, &data_dir, key));
+            // With passthrough the phone starts at the volume that the output device already has
+            let initial_volume = if info.volume_passthrough { initial_volume.min(100) } else { 100 };
 
-            if cache_limit_mb > 0 && soloist_supports_cache_size(&exe_path) {
-                cmd.arg("-z").arg(cache_limit_mb.to_string());
-            }
-
-            if let Some(parent) = exe_path.parent() {
-                if parent.is_dir() {
+            let (child, recent_stderr) = loop {
+                let mut cmd = Command::new(&exe_path);
+                cmd.arg("-n").arg(&dev_name);
+                if key_on_command_line {
+                    cmd.arg("-k").arg(key);
+                }
+                cmd.arg("-D")
+                    .arg(&data_dir)
+                    .arg("-C")
+                    .arg(&cache_dir)
+                    .arg("-w")
+                    .arg("127.0.0.1:0")
+                    .arg("-i")
+                    .arg(initial_volume.to_string())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .creation_flags(CREATE_NO_WINDOW);
+                if cache_limit_mb > 0 && info.cache_size {
+                    cmd.arg("-z").arg(cache_limit_mb.to_string());
+                }
+                if info.volume_normalization {
+                    cmd.arg("--volume-normalization").arg("off");
+                }
+                if info.volume_passthrough {
+                    cmd.arg("--volume-passthrough");
+                }
+                if let Some(parent) = exe_path.parent().filter(|p| p.is_dir()) {
                     cmd.current_dir(parent);
                 }
-            }
 
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| format!("啟動 soloist.exe 失敗：{}", e))?;
-            soloist_job::assign_child(&child);
+                let mut child = cmd
+                    .spawn()
+                    .map_err(|e| self.fail("setup", format!("啟動 soloist.exe 失敗：{}", e)))?;
+                soloist_job::assign_child(&child);
+                let recent_stderr = collect_soloist_output(&mut child, key);
+
+                // Brief startup probe: ensure soloist.exe did not exit immediately (e.g. invalid API key)
+                let mut exited = None;
+                for _ in 0..8 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    if let Ok(Some(exit_status)) = child.try_wait() {
+                        exited = Some(exit_status);
+                        break;
+                    }
+                }
+                let Some(exit_status) = exited else {
+                    break (child, recent_stderr);
+                };
+                let (kind, msg) = describe_soloist_exit(exit_status, &recent_stderr);
+                if kind == "exited" && !key_on_command_line {
+                    key_on_command_line = true;
+                    continue;
+                }
+                return Err(self.fail(kind, msg));
+            };
             let pid = child.id();
 
-            let recent_stderr: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-            if let Some(stderr) = child.stderr.take() {
-                let buf_ref = recent_stderr.clone();
-                std::thread::spawn(move || {
-                    let reader = BufReader::new(stderr);
-                    for line in reader.lines().flatten() {
-                        let trimmed = line.trim().to_string();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        tracing::debug!("[soloist stderr] {}", trimmed);
-                        if let Ok(mut g) = buf_ref.lock() {
-                            g.push(trimmed);
-                            if g.len() > 8 {
-                                let drop_n = g.len() - 8;
-                                g.drain(0..drop_n);
-                            }
-                        }
-                    }
-                });
-            }
-            if let Some(stdout) = child.stdout.take() {
-                std::thread::spawn(move || {
-                    let reader = BufReader::new(stdout);
-                    for line in reader.lines().flatten() {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() {
-                            tracing::debug!("[soloist stdout] {}", trimmed);
-                        }
-                    }
-                });
-            }
-
-            // Brief startup probe: ensure soloist.exe did not exit immediately (e.g. invalid API key)
-            for _ in 0..8 {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                if let Ok(Some(exit_status)) = child.try_wait() {
-                    let tail = recent_stderr
-                        .lock()
-                        .ok()
-                        .map(|v| v.join(" | "))
-                        .unwrap_or_default();
-                    let msg = if tail.is_empty() {
-                        format!("soloist.exe 啟動後立即結束（{}）", exit_status)
-                    } else {
-                        format!("soloist.exe 啟動失敗（{}）：{}", exit_status, tail)
-                    };
-                    self.set_last_error(Some(msg.clone()));
-                    return Err(msg);
-                }
-            }
-
-            let _ = dsp_config;
             let cap_device_id = format!("process:{}", pid);
             let trace_stop = Arc::new(AtomicBool::new(false));
             let trace_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
@@ -587,14 +645,7 @@ impl SpotifyConnectController {
                 dev_name
             );
 
-            Ok(SpotifyConnectStatus {
-                running: true,
-                streaming: false,
-                pid: Some(pid),
-                device_name: dev_name,
-                capture_status: None,
-                last_error: None,
-            })
+            Ok(self.make_status(Some((pid, dev_name)), None, false))
         }
     }
 
@@ -617,11 +668,10 @@ impl SpotifyConnectController {
                     return Err("Spotify Connect 尚未啟動監聽".to_string());
                 };
                 if let Ok(Some(exit_status)) = r.child.try_wait() {
-                    if let Some(mut mg) = r.mute_guard.take() {
-                        mg.restore();
-                    }
+                    let (kind, msg) = describe_soloist_exit(exit_status, &r.recent_stderr);
+                    r.release();
                     *guard = None;
-                    return Err(format!("soloist.exe 已結束（{}）", exit_status));
+                    return Err(self.fail(kind, msg));
                 }
                 (
                     r.pid,
@@ -675,14 +725,7 @@ impl SpotifyConnectController {
                 pid
             );
 
-            Ok(SpotifyConnectStatus {
-                running: true,
-                streaming: true,
-                pid: Some(pid),
-                device_name: dev_name,
-                capture_status: Some(cap_status),
-                last_error: None,
-            })
+            Ok(self.make_status(Some((pid, dev_name)), Some(cap_status), true))
         }
     }
 
@@ -705,10 +748,15 @@ impl SpotifyConnectController {
                     mg.restore();
                 }
                 expected_cap_id = Some(r.capture_device_id.clone());
-                if matches!(r.child.try_wait(), Ok(None)) {
-                    snapshot = Some((r.pid, r.device_name.clone()));
-                } else {
-                    *guard = None;
+                match r.child.try_wait() {
+                    Ok(None) => snapshot = Some((r.pid, r.device_name.clone())),
+                    exited => {
+                        if let Ok(Some(status)) = exited {
+                            self.set_last_error(Some(describe_soloist_exit(status, &r.recent_stderr)));
+                        }
+                        r.release();
+                        *guard = None;
+                    }
                 }
             }
         }
@@ -725,23 +773,9 @@ impl SpotifyConnectController {
                 "[SpotifyConnect] ended streaming; soloist PID {} remains in standby listening",
                 pid
             );
-            SpotifyConnectStatus {
-                running: true,
-                streaming: false,
-                pid: Some(pid),
-                device_name,
-                capture_status: None,
-                last_error: self.get_last_error(),
-            }
+            self.make_status(Some((pid, device_name)), None, false)
         } else {
-            SpotifyConnectStatus {
-                running: false,
-                streaming: false,
-                pid: None,
-                device_name: "rooPlayer".to_string(),
-                capture_status: None,
-                last_error: self.get_last_error(),
-            }
+            self.make_status(None, None, false)
         }
     }
 
@@ -780,6 +814,46 @@ impl SpotifyConnectController {
             })
         }
     }
+}
+
+/// Drains both pipes; returns the last error lines, without the key.
+#[cfg(target_os = "windows")]
+fn collect_soloist_output(child: &mut Child, key: &str) -> Arc<Mutex<Vec<String>>> {
+    let recent_stderr: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    if let Some(stderr) = child.stderr.take() {
+        let buf_ref = recent_stderr.clone();
+        let key = key.to_string();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().flatten() {
+                let trimmed = line.trim().replace(&key, "***");
+                if trimmed.is_empty() {
+                    continue;
+                }
+                tracing::debug!("[soloist stderr] {}", trimmed);
+                if let Ok(mut g) = buf_ref.lock() {
+                    g.push(trimmed);
+                    if g.len() > 8 {
+                        let drop_n = g.len() - 8;
+                        g.drain(0..drop_n);
+                    }
+                }
+            }
+        });
+    }
+    if let Some(stdout) = child.stdout.take() {
+        let key = key.to_string();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().flatten() {
+                let trimmed = line.trim().replace(&key, "***");
+                if !trimmed.is_empty() {
+                    tracing::debug!("[soloist stdout] {}", trimmed);
+                }
+            }
+        });
+    }
+    recent_stderr
 }
 
 impl Drop for SpotifyConnectController {
@@ -881,7 +955,7 @@ pub async fn spotify_connect_start(
     soloist_path: String,
     api_key: String,
     device_name: Option<String>,
-    dsp_config: Option<AudioCaptureDspConfig>,
+    initial_volume: Option<u8>,
 ) -> Result<SpotifyConnectStatus, String> {
     let cfg = normalize_config(soloist_path, api_key, true);
     let db = lib_state.db.clone();
@@ -898,7 +972,7 @@ pub async fn spotify_connect_start(
             cfg.soloist_path,
             cfg.api_key,
             device_name,
-            dsp_config,
+            initial_volume.unwrap_or(100),
             Some(app),
         )
     })
@@ -943,6 +1017,23 @@ pub async fn spotify_connect_begin_stream(
     tokio::task::spawn_blocking(move || ctrl.begin_stream(&cap, dsp_config))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Volume of the running Spotify stream, for outputs without a volume control of their own.
+#[tauri::command]
+pub fn spotify_connect_set_gain(
+    ctrl: State<'_, SpotifyConnectController>,
+    capture_ctrl: State<'_, AudioCaptureController>,
+    gain: f64,
+) {
+    let ours = ctrl
+        .inner
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().filter(|r| r.streaming).map(|r| r.capture_device_id.clone()));
+    if ours.is_some_and(|id| id == capture_ctrl.status().device_id) {
+        capture_ctrl.set_gain(gain);
+    }
 }
 
 #[tauri::command]
@@ -1206,6 +1297,22 @@ fn extract_soloist_v2_cover(dec: &serde_json::Value) -> String {
     String::new()
 }
 
+fn parse_soloist_controls(val: &serde_json::Value) -> SpotifyControls {
+    let options = val.get("options");
+    SpotifyControls {
+        shuffle: options.and_then(|o| o.get("shuffle")).and_then(|v| v.as_bool()),
+        repeat: options
+            .and_then(|o| o.get("repeat"))
+            .and_then(|v| v.as_str())
+            .filter(|r| matches!(*r, "off" | "context" | "track"))
+            .map(str::to_string),
+        volume: val
+            .get("volume")
+            .and_then(|v| v.as_f64())
+            .map(|v| v.round().clamp(0.0, 100.0) as u8),
+    }
+}
+
 fn parse_soloist_now_playing(val: &serde_json::Value) -> Option<SpotifyNowPlaying> {
     if val.get("is_active").and_then(|v| v.as_bool()) == Some(false) {
         return None;
@@ -1313,6 +1420,7 @@ fn parse_soloist_now_playing(val: &serde_json::Value) -> Option<SpotifyNowPlayin
     if title.is_empty() && artist.is_empty() && uri.is_empty() {
         return None;
     }
+    let quality = val.get("audio_quality");
 
     Some(SpotifyNowPlaying {
         title,
@@ -1323,22 +1431,46 @@ fn parse_soloist_now_playing(val: &serde_json::Value) -> Option<SpotifyNowPlayin
         is_playing,
         position_ms,
         duration_ms,
+        quality_tier: quality
+            .and_then(|q| q.get("tier"))
+            .and_then(|v| v.as_str())
+            .filter(|t| *t != "unknown")
+            .unwrap_or_default()
+            .to_string(),
+        source_bit_depth: quality
+            .and_then(|q| q.get("source_bit_depth"))
+            .and_then(|v| v.as_u64())
+            .and_then(|b| u8::try_from(b).ok()),
+        controls: parse_soloist_controls(val),
     })
 }
 
-fn parse_soloist_trace_line(line: &str) -> Option<Option<SpotifyNowPlaying>> {
+#[derive(Debug, PartialEq)]
+enum SoloistEvent {
+    NowPlaying(Option<SpotifyNowPlaying>),
+    Controls(SpotifyControls),
+    Position(u64),
+}
+
+fn parse_soloist_trace_line(line: &str) -> Option<SoloistEvent> {
     let start = line.find('{')?;
     let val: serde_json::Value = serde_json::from_str(&line[start..]).ok()?;
     let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match ev_type {
-        "playback_state" => Some(parse_soloist_now_playing(&val)),
+        "playback_state" => Some(SoloistEvent::NowPlaying(parse_soloist_now_playing(&val))),
         "auth_state" => {
             if val.get("is_active").and_then(|v| v.as_bool()) == Some(false) {
-                Some(None)
+                Some(SoloistEvent::NowPlaying(None))
             } else {
                 None
             }
         }
+        "volume_changed" | "options_changed" => Some(SoloistEvent::Controls(parse_soloist_controls(&val))),
+        "position_sync" => val
+            .get("position")
+            .and_then(|p| p.get("position_ms"))
+            .and_then(|v| v.as_u64())
+            .map(SoloistEvent::Position),
         _ => None,
     }
 }
@@ -1391,9 +1523,12 @@ fn run_soloist_trace_watcher(
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                if let Some(payload) = parse_soloist_trace_line(&line) {
-                    let _ = app.emit("spotify-connect:now-playing", payload);
-                }
+                let _ = match parse_soloist_trace_line(&line) {
+                    Some(SoloistEvent::NowPlaying(np)) => app.emit("spotify-connect:now-playing", np),
+                    Some(SoloistEvent::Controls(c)) => app.emit("spotify-connect:controls", c),
+                    Some(SoloistEvent::Position(ms)) => app.emit("spotify-connect:position", ms),
+                    None => Ok(()),
+                };
             }
         }
 
@@ -1504,6 +1639,22 @@ pub async fn spotify_connect_now_playing(
     Ok(Some(np))
 }
 
+fn check_soloist_ctl(command: &str, arg: Option<&str>) -> Result<(), String> {
+    let valid = match (command, arg) {
+        ("play" | "pause" | "next" | "prev" | "activate" | "deactivate" | "status", _) => true,
+        ("seek", Some(ms)) => ms.parse::<u64>().is_ok(),
+        ("volume", Some(v)) => v.parse::<u8>().is_ok_and(|v| v <= 100),
+        ("shuffle", Some(v)) => matches!(v, "on" | "off"),
+        ("repeat", Some(v)) => matches!(v, "off" | "context" | "track"),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("不支援的 Soloist 控制指令：{} {}", command, arg.unwrap_or_default()))
+    }
+}
+
 #[tauri::command]
 pub async fn spotify_connect_ctl(
     ctrl: State<'_, SpotifyConnectController>,
@@ -1511,22 +1662,8 @@ pub async fn spotify_connect_ctl(
     arg: Option<String>,
 ) -> Result<String, String> {
     let cmd_clean = command.trim().to_ascii_lowercase();
-    let allowed = matches!(
-        cmd_clean.as_str(),
-        "play" | "pause" | "next" | "prev" | "seek" | "activate" | "deactivate" | "status"
-    );
-    if !allowed {
-        return Err(format!("不支援的 Soloist 控制指令：{}", command));
-    }
     let arg_clean = arg.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if cmd_clean == "seek" {
-        let Some(ms_str) = arg_clean.as_deref() else {
-            return Err("seek 指令缺少毫秒參數".to_string());
-        };
-        if ms_str.parse::<u64>().is_err() {
-            return Err("seek 參數必須為非負整數毫秒".to_string());
-        }
-    }
+    check_soloist_ctl(&cmd_clean, arg_clean.as_deref())?;
     let ctrl = ctrl.inner().clone();
     tokio::task::spawn_blocking(move || {
         if let Some(a) = arg_clean.as_deref() {
@@ -1694,12 +1831,14 @@ mod tests {
         assert!(parse_soloist_trace_line(auth_active).is_none());
 
         let auth_inactive = r#"1797256720999 {"type":"auth_state","logged_in":true,"is_active":false,"device_name":"rooPlayer"}"#;
-        assert_eq!(parse_soloist_trace_line(auth_inactive), Some(None));
+        assert_eq!(parse_soloist_trace_line(auth_inactive), Some(SoloistEvent::NowPlaying(None)));
 
         let playback = r#"1797256720451 {"type":"playback_state","status":"playing","is_active":true,"item":{"uri":"spotify:track:abc","decorations":{"identity":{"name":"Test Song"},"creators":[{"entity":{"decorations":{"identity":{"name":"Test Artist"}}}}],"parent":{"entity":{"decorations":{"identity":{"name":"Test Album"}}}},"visual_identity":{"cover":[{"url":"https://i.scdn.co/image/x","size":"xlarge"}]},"playback":{"duration_ms":200000}}},"position":{"position_ms":1200}}"#;
-        let parsed = parse_soloist_trace_line(playback)
-            .expect("should emit playback_state")
-            .expect("should have track");
+        let Some(SoloistEvent::NowPlaying(Some(parsed))) = parse_soloist_trace_line(playback) else {
+            panic!("should emit playback_state with a track");
+        };
+        // soloist 2.0 does not report the quality
+        assert_eq!((parsed.quality_tier.as_str(), parsed.source_bit_depth), ("", None));
         assert_eq!(parsed.title, "Test Song");
         assert_eq!(parsed.artist, "Test Artist");
         assert_eq!(parsed.album, "Test Album");
@@ -1707,5 +1846,84 @@ mod tests {
         assert!(parsed.is_playing);
         assert_eq!(parsed.position_ms, 1200);
         assert_eq!(parsed.duration_ms, 200000);
+    }
+
+    #[test]
+    fn test_parse_soloist_info_for_old_and_new_builds() {
+        let old = parse_soloist_info(
+            "soloist 2.0.0.24 build 1797012125 (20261211) (g9ed23c064a) (windows/x86_64)\r\n",
+            "  -z, --cache-size <MB>  Max cache size\nAPI key commands:\n  setup-api-key  Read an API key",
+        );
+        assert_eq!(old.version, "2.0.0.24");
+        assert_eq!(old.expires_at_ms, Some(1_804_788_125_000));
+        assert!(old.cache_size && old.setup_api_key);
+        assert!(!old.volume_normalization && !old.volume_passthrough);
+
+        let new = parse_soloist_info(
+            "soloist 2.1.0.1 build 1798000000",
+            "--cache-size --volume-normalization <mode> --volume-passthrough setup-api-key",
+        );
+        assert!(new.volume_normalization && new.volume_passthrough);
+
+        // No answer: only the options that were always used
+        let silent = parse_soloist_info("", "");
+        assert_eq!(silent, SoloistInfo { cache_size: true, ..Default::default() });
+    }
+
+    #[test]
+    fn test_parse_soloist_quality_controls_and_position() {
+        let line = r#"1 {"type":"playback_state","status":"playing","is_active":true,"volume":42,"options":{"shuffle":true,"repeat":"context"},"audio_quality":{"tier":"lossless","source_bit_depth":16},"item":{"uri":"spotify:track:a","decorations":{"identity":{"name":"T"}}}}"#;
+        let Some(SoloistEvent::NowPlaying(Some(np))) = parse_soloist_trace_line(line) else {
+            panic!("should parse");
+        };
+        assert_eq!((np.quality_tier.as_str(), np.source_bit_depth), ("lossless", Some(16)));
+        let controls = SpotifyControls {
+            shuffle: Some(true),
+            repeat: Some("context".to_string()),
+            volume: Some(42),
+        };
+        assert_eq!(np.controls, controls);
+        assert_eq!(serde_json::to_value(&np).unwrap()["shuffle"], true);
+
+        assert_eq!(
+            parse_soloist_trace_line(r#"2 {"type":"volume_changed","volume":7}"#),
+            Some(SoloistEvent::Controls(SpotifyControls { volume: Some(7), ..Default::default() }))
+        );
+        assert_eq!(
+            parse_soloist_trace_line(r#"3 {"type":"options_changed","options":{"shuffle":false,"repeat":"track"}}"#),
+            Some(SoloistEvent::Controls(SpotifyControls {
+                shuffle: Some(false),
+                repeat: Some("track".to_string()),
+                volume: None,
+            }))
+        );
+        assert_eq!(
+            parse_soloist_trace_line(r#"4 {"type":"position_sync","position":{"position_ms":900,"speed":1}}"#),
+            Some(SoloistEvent::Position(900))
+        );
+    }
+
+    #[test]
+    fn test_check_soloist_ctl_arguments() {
+        for (cmd, arg) in [("volume", "100"), ("shuffle", "on"), ("repeat", "track"), ("seek", "1500")] {
+            assert!(check_soloist_ctl(cmd, Some(arg)).is_ok(), "{cmd} {arg}");
+            assert!(check_soloist_ctl(cmd, None).is_err(), "{cmd}");
+        }
+        assert!(check_soloist_ctl("play", None).is_ok());
+        for (cmd, arg) in [("volume", "101"), ("volume", "-1"), ("shuffle", "1"), ("repeat", "one"), ("trace", "x")] {
+            assert!(check_soloist_ctl(cmd, Some(arg)).is_err(), "{cmd} {arg}");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_describe_soloist_exit_recognizes_expired_build() {
+        use std::os::windows::process::ExitStatusExt;
+        let stderr = Mutex::new(vec!["bad key".to_string()]);
+        let status = std::process::ExitStatus::from_raw;
+        assert_eq!(describe_soloist_exit(status(10), &stderr).0, "expired");
+        let (kind, msg) = describe_soloist_exit(status(1), &stderr);
+        assert_eq!(kind, "exited");
+        assert!(msg.ends_with("：bad key"), "{msg}");
     }
 }

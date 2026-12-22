@@ -170,6 +170,8 @@ async fn main() {
             }
         }))
         .setup(move |app| {
+            std::thread::spawn(roo_output::restore_leftover_system_mute);
+
             // Wire AirPlay Receiver events to frontend
             let rx_handle = app.handle().clone();
             setup_airplay_rx.set_event_callback(move |ev| match ev {
@@ -726,6 +728,7 @@ async fn main() {
             spotify_connect_start,
             spotify_connect_stop,
             spotify_connect_begin_stream,
+            spotify_connect_set_gain,
             spotify_connect_end_stream,
             spotify_connect_status,
             spotify_connect_now_playing,

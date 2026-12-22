@@ -2237,6 +2237,8 @@ where
 
                 let mut track_base_frame: u64 = 0;
                 let mut last_report = Instant::now();
+                let capture_session = (!is_dsd && opts.url.contains("/capture-rx/"))
+                    .then(crate::drift::new_output_session);
                 let mut reset_triggered = false;
                 while !stop_signal.load(Ordering::SeqCst) {
                     let req_seek = seek_byte.swap(0, Ordering::SeqCst);
@@ -2281,6 +2283,19 @@ where
                     if (*ctx_ptr).eof_reached.load(Ordering::Acquire) {
                         emit_event(serde_json::json!({ "ev": "eof" }));
                         break;
+                    }
+
+                    if let Some(session) = capture_session {
+                        if (*ctx_ptr).audio_started.load(Ordering::Relaxed)
+                            && !(*ctx_ptr).repriming.load(Ordering::Relaxed)
+                            && !paused.load(Ordering::Relaxed)
+                        {
+                            let frames = ring.available_read() / bytes_per_frame;
+                            crate::drift::publish_buffered_ms(
+                                session,
+                                frames as f64 * 1000.0 / rate as f64,
+                            );
+                        }
                     }
 
                     if last_report.elapsed() >= Duration::from_millis(200) {

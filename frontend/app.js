@@ -19648,13 +19648,16 @@ function updateSignalPathUI(track = null) {
       const analogLock = isAnalogExclusiveMode();
       const dspExtraPop = buildDspExtraPayload();
       const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
-      const peqN = countActivePeqBands();
-      const peqOn = !analogLock && peqN > 0;
-      const convOn = !analogLock && !!buildConvPayload();
-      const headroomOn = !analogLock && !!(state.dsp && state.dsp.headroomEnabled && Number(state.dsp.headroomDb || 0) < 0);
-      const crossfeedOn = !analogLock && !!(state.dsp && state.dsp.crossfeedEnabled);
+      // Exactly what the live pipeline was given
+      const liveCfg = buildAudioCaptureDspConfig(inRate);
+      const peqN = liveCfg.peq ? liveCfg.peq.bands.length : 0;
+      const peqOn = peqN > 0;
+      const convOn = !!liveCfg.irPath;
+      const headroomOn = liveCfg.headroomDb < 0;
+      const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
-      const hasDsp = !!(analogModePop || peqOn || convOn || headroomOn || crossfeedOn || srcChanged);
+      const softVolume = getSpotifySoftwareVolume();
+      const hasDsp = !!(analogModePop || peqOn || convOn || headroomOn || crossfeedOn || srcChanged || softVolume < 100);
       const dotColor = hasDsp ? 'blue' : 'purple';
       const inKhz = `${(inRate / 1000).toFixed(inRate % 1000 === 0 ? 0 : 1)}kHz`;
       const outLabel = isDsdOut
@@ -19684,11 +19687,16 @@ function updateSignalPathUI(track = null) {
       if (srcCircle) srcCircle.textContent = 'SP';
       const srcDescEl = document.getElementById('timelineSourceDesc');
       if (srcDescEl) {
-        srcDescEl.textContent = `Spotify Connect (${_spotifyConnectDeviceName || 'rooPlayer'}) • ${inKhz} 24bit 2ch`;
+        const quality = formatSpotifyQuality(_spotifyConnectNowPlaying);
+        srcDescEl.textContent = `Spotify Connect (${_spotifyConnectDeviceName || 'rooPlayer'}) • ${quality ? `${quality} • ` : ''}${inKhz} 2ch`;
       }
 
       const stepHeadroom = document.getElementById('timelineStepHeadroom');
       if (stepHeadroom) stepHeadroom.style.display = headroomOn ? 'flex' : 'none';
+      const headroomDesc = document.getElementById('timelineHeadroomDesc');
+      if (headroomDesc && headroomOn) {
+        headroomDesc.textContent = `64-bit 浮點動態餘量調整 ${liveCfg.headroomDb.toFixed(1)} dB`;
+      }
       const stepRg = document.getElementById('timelineStepRg');
       if (stepRg) stepRg.style.display = 'none';
       const stepCrossfeed = document.getElementById('timelineStepCrossfeed');
@@ -19732,6 +19740,7 @@ function updateSignalPathUI(track = null) {
         outDesc.textContent = isDlna
           ? `DLNA / OpenHome 網路串流 (${outLabel})`
           : (isAsio ? `ASIO 硬體獨佔輸出 (${outLabel})` : outLabel);
+        if (softVolume < 100) outDesc.textContent += ` • 音量 ${softVolume}%`;
       }
       return;
     }
@@ -19805,18 +19814,19 @@ function updateSignalPathUI(track = null) {
       const isDsdOut = dsdRate > 0;
       const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
       const isAirPlayZone = isDlna && (state.activeDlnaDevice.protocol === 'airplay' || String(state.activeAudioZone || '').startsWith('airplay:'));
-      const analogLock = isAnalogExclusiveMode();
       const dspExtraPop = buildDspExtraPayload();
       const rawRadioMode = dspExtraPop.radioEnhance && dspExtraPop.radioEnhance !== 'off' ? dspExtraPop.radioEnhance : '';
       const effRadioMode = isLosslessRadio
         ? ''
         : ((br >= 256 && (rawRadioMode === 'medium' || rawRadioMode === 'strong')) ? 'light' : rawRadioMode);
       const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
-      const peqN = countActivePeqBands();
+      // Exactly what the live pipeline was given
+      const liveCfg = buildAudioCaptureDspConfig(inRate);
+      const peqN = liveCfg.peq ? liveCfg.peq.bands.length : 0;
       const peqOn = peqN > 0;
-      const convOn = !!buildConvPayload();
-      const headroomOn = !analogLock && !!(state.dsp && state.dsp.headroomEnabled && Number(state.dsp.headroomDb || 0) < 0);
-      const crossfeedOn = !analogLock && !!(state.dsp && state.dsp.crossfeedEnabled);
+      const convOn = !!liveCfg.irPath;
+      const headroomOn = liveCfg.headroomDb < 0;
+      const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
       const isEnhanced = !isLosslessRadio || !!analogModePop || peqOn || convOn || headroomOn || crossfeedOn || srcChanged;
       const dotColor = isEnhanced ? 'blue' : (isLosslessRadio ? 'purple' : 'green');
@@ -19847,6 +19857,8 @@ function updateSignalPathUI(track = null) {
 
       const stepHr = document.getElementById('timelineStepHeadroom');
       if (stepHr) stepHr.style.display = headroomOn ? 'flex' : 'none';
+      const hrDesc = document.getElementById('timelineHeadroomDesc');
+      if (hrDesc && headroomOn) hrDesc.textContent = `64-bit 浮點動態餘量調整 ${liveCfg.headroomDb.toFixed(1)} dB`;
       const stepRg = document.getElementById('timelineStepRg');
       if (stepRg) {
         if (!isLosslessRadio) {
@@ -25153,7 +25165,7 @@ function updateNowPlayingModalContent() {
         formatBadge.textContent = `SPOTIFY → ${String(cap.dsdMode).toUpperCase()}`;
       } else {
         const outRate = Number(cap.outputRate) || Number(cap.inputRate) || 48000;
-        formatBadge.textContent = `SPOTIFY 24/${formatKhz(outRate)}`;
+        formatBadge.textContent = `SPOTIFY ${formatKhz(outRate)}`;
       }
     } else if (isTrkDsd) {
       const dsdMhz = track.sampleRate ? `${(track.sampleRate / 1000000).toFixed(1)}M` : '2.8M';
@@ -25546,8 +25558,10 @@ function setShuffleState(enable) {
 }
 
 function updateShuffleUI() {
-  btnShuffle.classList.toggle('active', state.isShuffle);
-  btnShuffle.title = state.isShuffle ? '隨機播放：已開啟 (點擊關閉)' : '隨機播放：已關閉 (點擊開啟)';
+  const spotify = typeof getSpotifyPlayerOptions === 'function' ? getSpotifyPlayerOptions() : null;
+  const shuffling = spotify ? spotify.shuffle : state.isShuffle;
+  btnShuffle.classList.toggle('active', shuffling);
+  btnShuffle.title = shuffling ? '隨機播放：已開啟 (點擊關閉)' : '隨機播放：已關閉 (點擊開啟)';
 }
 
 function cycleRepeatMode() {
@@ -25572,16 +25586,18 @@ const REPEAT_ALL_SVG = `<svg class="ctrl-svg" width="16" height="16" viewBox="0 
 const REPEAT_ONE_SVG = `<svg class="ctrl-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><path d="M11 10.5h1.5v4" stroke-width="2.2"/><path d="M10.5 11.8l1.5-1.3" stroke-width="2.2"/></svg>`;
 
 function updateRepeatUI() {
-  if (state.repeatMode === 'off') {
+  const spotify = typeof getSpotifyPlayerOptions === 'function' ? getSpotifyPlayerOptions() : null;
+  const repeatMode = spotify ? spotify.repeatMode : state.repeatMode;
+  if (repeatMode === 'off') {
     btnRepeat.innerHTML = REPEAT_ALL_SVG;
     btnRepeat.classList.remove('active', 'repeat-one');
     btnRepeat.title = '循環模式：關閉 (點擊切換為全部循環)';
-  } else if (state.repeatMode === 'all') {
+  } else if (repeatMode === 'all') {
     btnRepeat.innerHTML = REPEAT_ALL_SVG;
     btnRepeat.classList.add('active');
     btnRepeat.classList.remove('repeat-one');
     btnRepeat.title = '循環模式：清單循環 (點擊切換為單曲循環)';
-  } else if (state.repeatMode === 'one') {
+  } else if (repeatMode === 'one') {
     btnRepeat.innerHTML = REPEAT_ONE_SVG;
     btnRepeat.classList.add('active', 'repeat-one');
     btnRepeat.title = '循環模式：單曲循環 (點擊關閉循環)';
@@ -26076,6 +26092,7 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
 
   if (v > 0) lastVolume = v;
   state.volume = v;
+  if (typeof followSpotifyVolume === 'function') followSpotifyVolume(vol100);
   const activeZ = state.activeAudioZone || 'local';
   if (typeof saveZoneVolume === 'function') saveZoneVolume(activeZ, v);
   if (state.zones && state.zones[activeZ]) state.zones[activeZ].volume = v;
@@ -26200,6 +26217,7 @@ function applyVolume(v) {
     const devProto = state.activeDlnaDevice.protocol || (String(devId).startsWith('airplay:') ? 'airplay' : 'dlna');
     sendDlnaVolumeThrottled(devId, devProto, state.lineOut ? 100 : vol100);
   }
+  if (typeof followSpotifyVolume === 'function') followSpotifyVolume(state.lineOut ? 100 : vol100);
 }
 
 volumeSlider.addEventListener('input', (e) => {
@@ -30605,10 +30623,18 @@ function setupPlayerControls() {
   btnPrev.addEventListener('click', playPrevTrack);
 
   btnShuffle.addEventListener('click', () => {
+    if (typeof getSpotifyPlayerOptions === 'function' && getSpotifyPlayerOptions()) {
+      spotifyConnectToggleShuffle();
+      return;
+    }
     setShuffleState(!state.isShuffle);
   });
 
   btnRepeat.addEventListener('click', () => {
+    if (typeof getSpotifyPlayerOptions === 'function' && getSpotifyPlayerOptions()) {
+      spotifyConnectCycleRepeat();
+      return;
+    }
     cycleRepeatMode();
   });
   // Now Playing Modal (Bottom-Left Cover trigger)
@@ -31903,6 +31929,7 @@ function setZoneInlineVolume(zoneId, pct) {
     if (volFill) volFill.style.width = `${clamped}%`;
     if (curNum) curNum.textContent = clamped;
     if (popNum) popNum.textContent = clamped;
+    if (typeof followSpotifyVolume === 'function') followSpotifyVolume(state.lineOut ? 100 : clamped);
     if (zoneId === 'local') {
       if (nativeAudio) nativeAudio.volume = vol;
     } else if (window.electronAPI && window.electronAPI.setDlnaVolume) {
@@ -32418,6 +32445,11 @@ function isActiveZoneAirplayTarget() {
   );
 }
 
+function buildLiveCrossfeedConfig() {
+  const extra = buildDspExtraPayload();
+  return extra.crossfeedEnabled ? { preset: extra.crossfeedPreset, level: extra.crossfeedLevel } : null;
+}
+
 function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false } = {}) {
   const dsp = state.dsp || {};
   const enabled = !!dsp.enabled;
@@ -32448,6 +32480,8 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
   return {
     enabled: effEnabled,
     irPath: buildConvPayload(dsp)?.irPath || null,
+    peq: buildPeqPayload(),
+    crossfeed: buildLiveCrossfeedConfig(),
     targetRate: effTargetRate,
     filterName: dsp.filterPhase || 'precise-linear',
     headroomDb: effEnabled ? -3.0 : 0.0,
@@ -33147,6 +33181,7 @@ const AUDIO_CAPTURE_DEVICE_KEY = 'rooplayer_audio_capture_device';
 const SPOTIFY_SOLOIST_PATH_KEY = 'rooplayer_spotify_soloist_path';
 const SPOTIFY_API_KEY_STORAGE_KEY = 'rooplayer_spotify_api_key';
 const SPOTIFY_CONNECT_ENABLED_KEY = 'rooplayer_spotify_connect_enabled';
+const SPOTIFY_DLNA_SEAMLESS_KEY = 'rooplayer_spotify_dlna_seamless';
 let _audioCaptureDevices = [];
 let _audioCaptureActiveStreamId = 0;
 let _audioCaptureLastStatus = null;
@@ -33177,6 +33212,19 @@ let _spotifyWidgetProgressTimer = null;
 let _spotifyConnectPollInFlight = false;
 let _spotifyConnectToggleBusy = false;
 let _spotifyLastSavedConfigKey = '';
+let _spotifyConnectWanted = false; // the switch, also while soloist.exe is not running
+let _spotifyConnectError = '';
+let _spotifyRestartTimer = null;
+let _spotifyRestartCount = 0;
+let _spotifyStartedAt = 0;
+let _spotifyExpiryWarned = false;
+let _spotifySoloistExpiresAt = 0;
+let _spotifyDlnaStreamStartedAt = 0;
+let _spotifyVolumePassthrough = false;
+let _spotifyVolumeZone = null; // the DLNA zone whose own volume the phone controls
+let _spotifyControls = { shuffle: null, repeat: null, volume: null };
+let _spotifyVolumeSyncUntil = 0; // phone volumes reported before this are older than ours
+let _spotifyVolumeSendTimer = null;
 
 function encodeCaptureOptionValue(dev) {
   if (!dev || !dev.id) return '';
@@ -33370,6 +33418,11 @@ async function startAudioCapturePlayback(status, options = {}) {
 
   pauseAppPlaybackForExternalSource('/capture-rx/live.');
 
+  if (_spotifyConnectStreaming) {
+    await syncSpotifyVolumeWithOutput();
+    if (_audioCaptureActiveStreamId !== sid) return;
+  }
+
   const isAirplay = isActiveZoneAirplayTarget();
   const isDlna = isActiveZoneDlnaTarget();
   const dsdRate = Number(status.dsdRate) || 0;
@@ -33417,7 +33470,7 @@ async function startAudioCapturePlayback(status, options = {}) {
   // 2. DLNA target (24-bit WAV or DSF)
   if (isDlna && window.electronAPI && typeof window.electronAPI.dlnaPlayLiveUrl === 'function') {
     const lanHost = status.localIp || '127.0.0.1';
-    const spMeta = (isSpotify && _spotifyConnectNowPlaying && _spotifyConnectNowPlaying.title)
+    const spMeta = (isSpotify && !isSpotifyDlnaSeamless() && _spotifyConnectNowPlaying && _spotifyConnectNowPlaying.title)
       ? _spotifyConnectNowPlaying
       : null;
     const spSeq = isSpotify ? (++_spotifyConnectDlnaSyncSeq) : 0;
@@ -33445,6 +33498,7 @@ async function startAudioCapturePlayback(status, options = {}) {
       });
       _audioCaptureActiveDlnaDeviceId = state.activeAudioZone;
       if (isSpotify) {
+        _spotifyDlnaStreamStartedAt = Date.now();
         _spotifyConnectDlnaMetaKey = spMeta ? buildSpotifyDlnaMetaKey(spMeta) : '';
       }
       updateAudioCaptureStatusUI(status);

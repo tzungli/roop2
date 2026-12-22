@@ -918,6 +918,8 @@
     'TIDAL 快取上限': 'TIDAL Cache Limit',
     'TIDAL 快取資料夾': 'TIDAL Cache Folder',
     'Spotify 快取上限': 'Spotify Cache Limit',
+    'Spotify 換歌不中斷（DLNA）': 'Gapless Spotify Track Changes (DLNA)',
+    '換歌時不重新連線，但播放器上不會顯示歌名與封面': 'Keeps one connection across tracks, but the player will not show titles or covers',
     'Spotify 快取資料夾': 'Spotify Cache Folder',
     '不限': 'Unlimited',
     '是': 'On',

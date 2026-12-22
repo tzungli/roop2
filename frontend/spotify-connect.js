@@ -49,7 +49,143 @@ function extractSpotifyNowPlayingSummary(payload) {
   const positionMs = Math.max(0, Number(payload.positionMs ?? payload.position_ms ?? 0) || 0);
   const durationMs = Math.max(0, Number(payload.durationMs ?? payload.duration_ms ?? 0) || 0);
   if (!title && !artist) return null;
-  return { title, artist, album, coverUrl, uri, isPlaying, positionMs, durationMs };
+  return {
+    title, artist, album, coverUrl, uri, isPlaying, positionMs, durationMs,
+    qualityTier: String(payload.qualityTier || ''),
+    sourceBitDepth: Number(payload.sourceBitDepth) || 0,
+  };
+}
+
+const SPOTIFY_QUALITY_NAMES = { low: '低音質', normal: '一般音質', high: '高音質', very_high: '極高音質', lossless: '無損' };
+
+// Empty with a soloist.exe that does not report the quality.
+function formatSpotifyQuality(np) {
+  const tier = np ? SPOTIFY_QUALITY_NAMES[np.qualityTier] : '';
+  if (!tier) return '';
+  return np.sourceBitDepth ? `${tier} ${np.sourceBitDepth}bit` : tier;
+}
+
+// ----------------- Shuffle, repeat and volume shared with the phone -----------------
+// Null unless Spotify owns the player bar and has reported its options.
+function getSpotifyPlayerOptions() {
+  if (!_spotifyWidgetVisible || _spotifyControls.shuffle === null || !_spotifyControls.repeat) return null;
+  return {
+    shuffle: _spotifyControls.shuffle,
+    repeatMode: { off: 'off', context: 'all', track: 'one' }[_spotifyControls.repeat],
+  };
+}
+
+function updateSpotifyControls(controls) {
+  if (!controls) return;
+  if (typeof controls.shuffle === 'boolean') _spotifyControls.shuffle = controls.shuffle;
+  if (controls.repeat) _spotifyControls.repeat = controls.repeat;
+  if (_spotifyWidgetVisible) {
+    setSpotifyBarTransportDisabled(!getSpotifyPlayerOptions());
+    updateShuffleUI();
+    updateRepeatUI();
+  }
+  if (Number.isFinite(controls.volume)) applySpotifyPhoneVolume(controls.volume);
+}
+
+async function sendSpotifyPlayerOption(command, value) {
+  try {
+    await window.electronAPI.spotifyConnectCtl(command, value);
+    updateSpotifyControls(command === 'shuffle' ? { shuffle: value === 'on' } : { repeat: value });
+  } catch (err) {
+    console.warn(`[SpotifyConnect] ${command} failed:`, err);
+  }
+}
+
+function spotifyConnectToggleShuffle() {
+  return sendSpotifyPlayerOption('shuffle', _spotifyControls.shuffle ? 'off' : 'on');
+}
+
+function spotifyConnectCycleRepeat() {
+  const next = { off: 'context', context: 'track', track: 'off' }[_spotifyControls.repeat];
+  return sendSpotifyPlayerOption('repeat', next);
+}
+
+// The DLNA device's own volume when it has one that may be changed and the phone already follows
+// it; otherwise rooPlayer scales the audio itself.
+function getSpotifyDeviceVolumeCap() {
+  return _spotifyVolumeZone === state.activeAudioZone ? readSpotifyDeviceVolumeCap() : null;
+}
+
+function readSpotifyDeviceVolumeCap() {
+  if (state.lineOut || !isActiveZoneDlnaTarget()) return null;
+  const cap = zoneVolumeCaps.get(state.activeAudioZone);
+  return cap && cap.supported && Number.isFinite(cap.volume) ? cap : null;
+}
+
+function getSpotifySoftwareVolume() {
+  if (!_spotifyVolumePassthrough || getSpotifyDeviceVolumeCap()) return 100;
+  return _spotifyControls.volume ?? 100;
+}
+
+function applySpotifyGain() {
+  const v = getSpotifySoftwareVolume() / 100;
+  // Cubic, so that the slider feels even; 100% leaves the samples untouched
+  return window.electronAPI.spotifyConnectSetGain(v * v * v).catch(() => {});
+}
+
+// Called before a player connects. The phone takes over the device's volume, never the other way
+// round: a phone at 100% must not make the device jump to full volume.
+async function syncSpotifyVolumeWithOutput() {
+  if (!_spotifyVolumePassthrough) return;
+  _spotifyVolumeZone = null;
+  if (isActiveZoneDlnaTarget() && !state.lineOut) {
+    const dev = state.activeDlnaDevice;
+    // Another probe may be under way; wait for its answer rather than trust an old volume
+    for (let i = 0; i < 10 && zoneVolumeProbing.has(dev.id); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const cap = await probeZoneVolumeCapability(dev, { force: true });
+    if (cap && state.activeAudioZone === dev.id && readSpotifyDeviceVolumeCap()) {
+      _spotifyVolumeZone = dev.id;
+      sendSpotifyPhoneVolume(Math.round(cap.volume));
+    }
+  }
+  await applySpotifyGain();
+}
+
+function sendSpotifyPhoneVolume(pct) {
+  _spotifyControls.volume = pct;
+  _spotifyVolumeSyncUntil = Date.now() + 2000;
+  if (_spotifyVolumeSendTimer) clearTimeout(_spotifyVolumeSendTimer);
+  _spotifyVolumeSendTimer = setTimeout(async () => {
+    _spotifyVolumeSendTimer = null;
+    try {
+      await window.electronAPI.spotifyConnectCtl('volume', pct);
+      _spotifyVolumeSyncUntil = Date.now() + 1000;
+    } catch (err) {
+      console.warn('[SpotifyConnect] volume failed:', err);
+    }
+  }, 120);
+}
+
+// The volume was changed in rooPlayer or on the device.
+function followSpotifyVolume(pct) {
+  if (!_spotifyVolumePassthrough || !_spotifyConnectStreaming) return;
+  if (pct !== _spotifyControls.volume) sendSpotifyPhoneVolume(pct);
+  applySpotifyGain();
+}
+
+// The phone reported its volume.
+function applySpotifyPhoneVolume(pct) {
+  if (pct === _spotifyControls.volume) return;
+  if (!_spotifyVolumePassthrough || !_spotifyConnectStreaming) {
+    _spotifyControls.volume = pct;
+    return;
+  }
+  if (Date.now() < _spotifyVolumeSyncUntil) return;
+  _spotifyControls.volume = pct;
+  applySpotifyGain();
+  if (getSpotifyDeviceVolumeCap()) {
+    lastUserVolumeWriteMs = Date.now();
+    sendDlnaVolumeThrottled(state.activeDlnaDevice.id, 'dlna', pct);
+  }
+  applySyncedVolumeFromDevice(pct, true);
+  if (typeof updateSignalPathUI === 'function') updateSignalPathUI();
 }
 
 function formatSpotifyMs(ms) {
@@ -99,7 +235,7 @@ function getSpotifyVirtualTrack() {
     duration: durMs > 0 ? (durMs / 1000) : 0,
     formatName: 'SPOTIFY',
     sampleRate: inRate,
-    bitsPerSample: 24,
+    bitsPerSample: np.sourceBitDepth || null,
     isSpotifyConnect: true,
   };
 }
@@ -157,6 +293,8 @@ function hideSpotifyFloatingWidget() {
   const btnSpStop = document.getElementById('btnSpotifyRxStop');
   if (btnSpStop) btnSpStop.style.display = 'none';
   setSpotifyBarTransportDisabled(false);
+  updateShuffleUI();
+  updateRepeatUI();
   const heartBtn = document.getElementById('btnPlayerHeart');
   if (heartBtn) heartBtn.style.display = '';
   if (typeof currentTimeLabel !== 'undefined' && currentTimeLabel) currentTimeLabel._spLastTxt = '';
@@ -223,7 +361,9 @@ function updateSpotifyFloatingWidget(np) {
   if (typeof updatePlayerReplayGainBadge === 'function') {
     updatePlayerReplayGainBadge(null);
   }
-  setSpotifyBarTransportDisabled(true);
+  setSpotifyBarTransportDisabled(!getSpotifyPlayerOptions());
+  updateShuffleUI();
+  updateRepeatUI();
 
   if (typeof state !== 'undefined') {
     state.isPlaying = _spotifyWidgetIsPlaying;
@@ -400,6 +540,7 @@ async function stopSpotifyConnectStreaming(deactivate = true, restorePlayerUi = 
 async function handleSpotifyNowPlayingUpdate(npRaw) {
   if (!_spotifyConnectListening || Date.now() < _spotifyWidgetDismissedUntil) return;
   const parsed = extractSpotifyNowPlayingSummary(npRaw);
+  updateSpotifyControls(npRaw);
   if (!_spotifyConnectStreaming) {
     if (parsed && parsed.title && parsed.isPlaying) {
       await startSpotifyConnectStreaming(parsed);
@@ -429,11 +570,11 @@ async function pollSpotifyNowPlaying(checkStatus = false) {
     if (checkStatus && typeof window.electronAPI.spotifyConnectStatus === 'function') {
       const st = await window.electronAPI.spotifyConnectStatus();
       if (!st || !st.running) {
-        const errMsg = st && st.lastError ? st.lastError : '';
-        await setSpotifyConnectEnabled(false, false, true, { persistPref: false });
-        if (errMsg) showToast(errMsg);
+        await setSpotifyConnectEnabled(false, false, true, { persistPref: false, keepWanted: true });
+        handleSpotifyConnectFailure(st && st.lastError, st && st.errorKind);
         return;
       }
+      if (Date.now() - _spotifyStartedAt > 120000) _spotifyRestartCount = 0;
       if (st.streaming && st.captureStatus) {
         _audioCaptureLastStatus = st.captureStatus;
       }
@@ -471,6 +612,18 @@ function buildSpotifyDlnaMetaKey(np) {
   ].join('|');
 }
 
+function isSpotifyDlnaSeamless() {
+  try { return localStorage.getItem(SPOTIFY_DLNA_SEAMLESS_KEY) === '1'; } catch (_) { return false; }
+}
+
+// Players may stop where the 4 GB that a WAV header can announce end, so renew the stream
+// between two songs before that.
+function isSpotifyDlnaStreamNearEnd(capStatus) {
+  if (Number(capStatus.dsdRate) > 0) return false;
+  const bytesPerSec = (Number(capStatus.outputRate) || 48000) * 6;
+  return (Date.now() - _spotifyDlnaStreamStartedAt) / 1000 * bytesPerSec > 3.4e9;
+}
+
 async function pushSpotifyMetadataToDlna(capStatus, np) {
   if (!_spotifyConnectStreaming || !capStatus || !capStatus.running || !np || !np.title) return;
   if (!isActiveZoneDlnaTarget()) return;
@@ -482,6 +635,8 @@ async function pushSpotifyMetadataToDlna(capStatus, np) {
 
   const metaKey = buildSpotifyDlnaMetaKey(np);
   if (metaKey === _spotifyConnectDlnaMetaKey) return;
+  const seamless = isSpotifyDlnaSeamless();
+  if (seamless && !isSpotifyDlnaStreamNearEnd(capStatus)) return;
 
   _spotifyConnectDlnaSyncInFlight = true;
   try {
@@ -498,14 +653,15 @@ async function pushSpotifyMetadataToDlna(capStatus, np) {
     await window.electronAPI.dlnaPlayLiveUrl({
       deviceId: state.activeAudioZone,
       streamUrl: liveUrl,
-      title: np.title,
-      artist: np.artist || 'Spotify Connect',
-      album: np.album || 'Spotify Connect',
-      coverUrl: np.coverUrl || null,
+      title: seamless ? `Spotify Connect · ${_spotifyConnectDeviceName}` : np.title,
+      artist: (!seamless && np.artist) || 'Spotify Connect',
+      album: (!seamless && np.album) || 'Spotify Connect',
+      coverUrl: (!seamless && np.coverUrl) || null,
       sampleRate: isDsdOut ? 352800 : outRate,
       dsdHz: isDsdOut ? dsdRate : null,
     });
     _audioCaptureActiveDlnaDeviceId = state.activeAudioZone;
+    _spotifyDlnaStreamStartedAt = Date.now();
     _spotifyConnectDlnaMetaKey = metaKey;
   } catch (err) {
     console.warn('[SpotifyConnect] Failed to push metadata/artwork to DLNA:', err);
@@ -551,12 +707,14 @@ function updateSpotifyConnectStatusUI(capStatus) {
   }
   if (!statusEl) return;
   if (!_spotifyConnectListening) {
-    statusEl.style.display = 'none';
-    statusEl.textContent = '';
+    const error = _spotifyConnectWanted ? _spotifyConnectError : '';
+    statusEl.style.display = error ? 'block' : 'none';
+    statusEl.textContent = error;
     return;
   }
   if (!_spotifyConnectStreaming || !capStatus || !capStatus.running) {
-    statusEl.textContent = `監聽中 · ${_spotifyConnectDeviceName}`;
+    const expiry = getSpotifySoloistExpiryText();
+    statusEl.textContent = `監聽中 · ${_spotifyConnectDeviceName}${expiry ? ` · ${expiry}` : ''}`;
     statusEl.style.display = 'block';
     return;
   }
@@ -570,6 +728,37 @@ function updateSpotifyConnectStatusUI(capStatus) {
     statusEl.textContent = `${_spotifyConnectDeviceName} · ${routeDesc}`;
   }
   statusEl.style.display = 'block';
+}
+
+// Spotify lets each soloist.exe build run for 90 days; say so in the last two weeks.
+function getSpotifySoloistExpiryText() {
+  const left = _spotifySoloistExpiresAt - Date.now();
+  if (!_spotifySoloistExpiresAt || left > 14 * 86400000) return '';
+  return `soloist.exe 將於 ${new Date(_spotifySoloistExpiresAt).toLocaleDateString('zh-TW')} 到期，請下載新版`;
+}
+
+function cancelSpotifyRestart() {
+  if (_spotifyRestartTimer) clearTimeout(_spotifyRestartTimer);
+  _spotifyRestartTimer = null;
+}
+
+// The switch stays on. A soloist.exe that quit is started again, a few times at growing intervals;
+// an expired build or a wrong setting needs the user.
+function handleSpotifyConnectFailure(message, kind) {
+  const firstTime = !_spotifyConnectError;
+  _spotifyConnectError = message || 'soloist.exe 已停止執行';
+  if (firstTime) showToast(`Spotify Connect 無法執行：${_spotifyConnectError}`);
+  updateSpotifyConnectStatusUI(null);
+  cancelSpotifyRestart();
+  const delaySec = [2, 5, 15, 30, 60][_spotifyRestartCount];
+  if (kind !== 'exited' || !delaySec || !_spotifyConnectWanted) return;
+  _spotifyRestartCount += 1;
+  _spotifyRestartTimer = setTimeout(() => {
+    _spotifyRestartTimer = null;
+    if (_spotifyConnectWanted && !_spotifyConnectListening) {
+      setSpotifyConnectEnabled(true, false, true, { persistPref: false, isRestart: true }).catch(() => {});
+    }
+  }, delaySec * 1000);
 }
 
 function stopSpotifyConnectPolling() {
@@ -678,12 +867,18 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
   const keyEl = document.getElementById('spotifyApiKeyInput');
 
   if (_spotifyConnectToggleBusy) {
-    if (cb) cb.checked = _spotifyConnectListening;
-    if (lbl) lbl.textContent = _spotifyConnectListening ? '是' : '否';
+    if (cb) cb.checked = _spotifyConnectWanted;
+    if (lbl) lbl.textContent = _spotifyConnectWanted ? '是' : '否';
     return;
   }
 
   _spotifyConnectToggleBusy = true;
+  cancelSpotifyRestart();
+  if (!options.keepWanted) _spotifyConnectWanted = val;
+  if (!options.keepWanted && !options.isRestart) {
+    _spotifyConnectError = '';
+    _spotifyRestartCount = 0;
+  }
   if (cb) cb.disabled = true;
   try {
     if (!val) {
@@ -700,8 +895,8 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
       _spotifyConnectDlnaSyncInFlight = false;
       _spotifyConnectPendingDlnaNp = null;
       _spotifyWidgetDismissedUntil = 0;
-      if (cb) cb.checked = false;
-      if (lbl) lbl.textContent = '否';
+      if (cb) cb.checked = _spotifyConnectWanted;
+      if (lbl) lbl.textContent = _spotifyConnectWanted ? '是' : '否';
       if (wasStreaming || _audioCaptureActiveStreamId !== 0) {
         stopAudioCapturePlayback(restorePlayerUi);
       }
@@ -719,6 +914,7 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
 
     const soloistPath = String(pathEl ? pathEl.value : '').trim();
     const apiKey = String(keyEl ? keyEl.value : '').trim();
+    if (!soloistPath || !apiKey) _spotifyConnectWanted = false;
     if (!soloistPath) {
       if (cb) cb.checked = false;
       if (lbl) lbl.textContent = '否';
@@ -743,31 +939,35 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
 
     if (window.electronAPI && typeof window.electronAPI.spotifyConnectStart === 'function') {
       try {
-        const st = await window.electronAPI.spotifyConnectStart(soloistPath, apiKey, 'rooPlayer', null);
+        const deviceVolume = readSpotifyDeviceVolumeCap();
+        const initialVolume = deviceVolume ? Math.round(deviceVolume.volume) : 100;
+        const st = await window.electronAPI.spotifyConnectStart(soloistPath, apiKey, 'rooPlayer', initialVolume);
         _spotifyConnectListening = true;
+        _spotifyConnectError = '';
+        _spotifyStartedAt = Date.now();
+        _spotifyVolumePassthrough = !!(st && st.volumePassthrough);
+        _spotifyControls = { shuffle: null, repeat: null, volume: initialVolume };
+        _spotifySoloistExpiresAt = Number(st && st.soloistExpiresAtMs) || 0;
         _spotifyConnectStreaming = false;
         _spotifyConnectDeviceName = (st && st.deviceName) || 'rooPlayer';
         _spotifyConnectNowPlaying = null;
         updateSpotifyConnectStatusUI(null);
         startSpotifyConnectPolling();
         if (showFeedback) showToast(`已啟動 Spotify Connect 監聽（裝置名稱：${_spotifyConnectDeviceName}）`);
+        const expiry = getSpotifySoloistExpiryText();
+        if (expiry && !_spotifyExpiryWarned) {
+          _spotifyExpiryWarned = true;
+          showToast(expiry);
+        }
       } catch (err) {
         console.warn('[SpotifyConnect] start failed:', err);
-        if (persistPref) {
-          try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, '0'); } catch (_) {}
-        }
         _spotifyConnectListening = false;
         _spotifyConnectStreaming = false;
         stopSpotifyConnectPolling();
         hideSpotifyFloatingWidget();
-        if (cb) cb.checked = false;
-        if (lbl) lbl.textContent = '否';
         _audioCaptureLastStatus = null;
-        updateSpotifyConnectStatusUI(null);
-        if (window.electronAPI && typeof window.electronAPI.spotifyConnectStop === 'function') {
-          await window.electronAPI.spotifyConnectStop(persistPref).catch(() => {});
-        }
-        if (showFeedback) showToast(`Spotify Connect 啟動失敗：${err?.message || err}`);
+        const st = await window.electronAPI.spotifyConnectStop(false).catch(() => null);
+        handleSpotifyConnectFailure(String(err?.message || err), st && st.errorKind);
       }
     }
   } finally {
@@ -784,6 +984,26 @@ function bindSpotifyConnectEvents() {
     window.electronAPI.onSpotifyConnectNowPlaying((npRaw) => {
       _spotifyConnectLastPushAt = Date.now();
       handleSpotifyNowPlayingUpdate(npRaw).catch(() => {});
+    });
+    window.electronAPI.onSpotifyConnectControls(updateSpotifyControls);
+    window.electronAPI.onSpotifyConnectPosition((ms) => {
+      _spotifyWidgetPosMs = Number(ms) || 0;
+      _spotifyWidgetPosUpdatedAt = Date.now();
+      renderSpotifyWidgetProgress();
+    });
+  }
+
+  const seamlessCb = document.getElementById('toggleSpotifyDlnaSeamless');
+  const seamlessLbl = document.getElementById('toggleSpotifyDlnaSeamlessLabel');
+  if (seamlessCb) {
+    const showSeamless = () => {
+      seamlessCb.checked = isSpotifyDlnaSeamless();
+      if (seamlessLbl) seamlessLbl.textContent = seamlessCb.checked ? '是' : '否';
+    };
+    showSeamless();
+    seamlessCb.addEventListener('change', () => {
+      try { localStorage.setItem(SPOTIFY_DLNA_SEAMLESS_KEY, seamlessCb.checked ? '1' : '0'); } catch (_) {}
+      showSeamless();
     });
   }
 
@@ -830,6 +1050,7 @@ function bindSpotifyConnectEvents() {
         if (picked && pathEl) {
           pathEl.value = picked;
           saveSpotifyConnectConfig(true);
+          if (_spotifyConnectWanted && !_spotifyConnectListening) setSpotifyConnectEnabled(true, true).catch(() => {});
         }
       } catch (err) {
         console.warn('[SpotifyConnect] pick binary failed:', err);
