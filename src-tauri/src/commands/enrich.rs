@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +28,7 @@ use crate::commands::tidal::{TidalBgApiError, TidalState};
 
 const CREDIT_MISS_CACHE_KEY: &str = "roo_local_credit_misses_v1";
 const CREDIT_MISS_TTL_SECS: u64 = 14 * 86_400;
+const TIDAL_ALBUM_CACHE_SECS: u64 = 14 * 86_400;
 const ONLINE_GENRE_CACHE_KEY: &str = "rooplayer_online_album_genres_v2";
 const ONLINE_GENRE_MISS_TTL_SECS: u64 = 30 * 86_400;
 const RESOLVED_ARTISTS_CACHE_KEY: &str = "rooplayer_resolved_artists";
@@ -37,6 +38,9 @@ const EXT_RATING_MISS_TTL_SECS: u64 = 7 * 86_400;
 pub struct EnrichControlState {
     pub credits_backfill_running: AtomicBool,
     pub credits_backfill_cancel: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+    /// Set when a start request arrives while a scan is running (e.g. after an import),
+    /// so the running scan picks up the new albums.
+    pub credits_rescan_requested: AtomicBool,
     pub genre_backfill_running: AtomicBool,
     pub genre_backfill_cancel: std::sync::Mutex<Option<Arc<AtomicBool>>>,
     pub artist_resolve_running: AtomicBool,
@@ -50,6 +54,7 @@ impl EnrichControlState {
         Arc::new(Self {
             credits_backfill_running: AtomicBool::new(false),
             credits_backfill_cancel: std::sync::Mutex::new(None),
+            credits_rescan_requested: AtomicBool::new(false),
             genre_backfill_running: AtomicBool::new(false),
             genre_backfill_cancel: std::sync::Mutex::new(None),
             artist_resolve_running: AtomicBool::new(false),
@@ -202,6 +207,145 @@ pub struct EnrichAlbumResponse {
     pub wiki_rate_limited: bool,
     pub mb_rate_limited: bool,
     pub saved: bool,
+    /// Providers that failed with a network error (not a rate limit) during this lookup.
+    #[serde(skip)]
+    pub network_failed: ProviderSet,
+}
+
+/// One flag per online credit provider.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProviderSet {
+    pub tidal: bool,
+    pub wiki: bool,
+    pub mb: bool,
+}
+
+impl ProviderSet {
+    fn any(self) -> bool {
+        self.tidal || self.wiki || self.mb
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            tidal: self.tidal && other.tidal,
+            wiki: self.wiki && other.wiki,
+            mb: self.mb && other.mb,
+        }
+    }
+
+    fn without(self, other: Self) -> Self {
+        Self {
+            tidal: self.tidal && !other.tidal,
+            wiki: self.wiki && !other.wiki,
+            mb: self.mb && !other.mb,
+        }
+    }
+}
+
+/// Backoff for one provider. The first pause is `base_secs`; it grows while the provider
+/// stays unavailable, so an overloaded service only sees an occasional probe.
+#[derive(Debug, Clone)]
+struct ProviderPause {
+    base_secs: u64,
+    until: u64,
+    hits: usize,
+    net_errors: u32,
+}
+
+impl ProviderPause {
+    const LONGER_PAUSES: [u64; 3] = [120, 300, 600];
+    const NET_ERRORS_BEFORE_PAUSE: u32 = 3;
+
+    fn new(base_secs: u64) -> Self {
+        Self { base_secs, until: 0, hits: 0, net_errors: 0 }
+    }
+
+    fn on_busy(&mut self, now: u64) {
+        let secs = match self.hits {
+            0 => self.base_secs,
+            n => Self::LONGER_PAUSES[(n - 1).min(Self::LONGER_PAUSES.len() - 1)],
+        };
+        self.hits += 1;
+        self.until = now + secs;
+    }
+
+    fn on_network_error(&mut self, now: u64) {
+        self.net_errors += 1;
+        if self.net_errors >= Self::NET_ERRORS_BEFORE_PAUSE {
+            self.on_busy(now);
+        }
+    }
+
+    fn on_ok(&mut self) {
+        self.hits = 0;
+        self.net_errors = 0;
+        self.until = 0;
+    }
+}
+
+/// Albums that only wait for a busy provider are listed separately, so the remaining count
+/// keeps falling while the other providers make progress.
+fn lookup_progress_message(remaining: usize, total: usize) -> String {
+    match total.saturating_sub(remaining) {
+        0 => format!("正在比對線上資料庫（剩餘 {} 張專輯）...", remaining),
+        waiting => format!("正在比對線上資料庫（剩餘 {} 張專輯，另有 {} 張等候忙碌的資料庫）...", remaining, waiting),
+    }
+}
+
+struct PendingCreditAlbum {
+    req: EnrichAlbumRequest,
+    needs: ProviderSet,
+}
+
+/// Albums still waiting for an online lookup. An album leaves the queue only once every
+/// provider it needs has answered, and a busy provider never holds up albums that
+/// another provider can serve.
+struct CreditLookupQueue {
+    items: VecDeque<PendingCreditAlbum>,
+}
+
+impl CreditLookupQueue {
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// First album that one of the `ready` providers can serve.
+    fn next(&self, ready: ProviderSet) -> Option<(usize, ProviderSet)> {
+        self.items.iter().enumerate().find_map(|(i, item)| {
+            let usable = item.needs.and(ready);
+            usable.any().then_some((i, usable))
+        })
+    }
+
+    fn count_ready(&self, ready: ProviderSet) -> usize {
+        self.items.iter().filter(|it| it.needs.and(ready).any()).count()
+    }
+
+    fn needed(&self) -> ProviderSet {
+        self.items.iter().fold(ProviderSet::default(), |acc, it| ProviderSet {
+            tidal: acc.tidal || it.needs.tidal,
+            wiki: acc.wiki || it.needs.wiki,
+            mb: acc.mb || it.needs.mb,
+        })
+    }
+
+    /// Records which providers answered for the album; `found` ends its lookup.
+    fn settle(&mut self, idx: usize, answered: ProviderSet, found: bool) {
+        let Some(item) = self.items.get_mut(idx) else {
+            return;
+        };
+        item.needs = item.needs.without(answered);
+        if found || !item.needs.any() {
+            self.items.remove(idx);
+        }
+    }
+
+    fn drop_tidal(&mut self) {
+        for item in &mut self.items {
+            item.needs.tidal = false;
+        }
+        self.items.retain(|it| it.needs.any());
+    }
 }
 
 #[inline]
@@ -425,6 +569,7 @@ pub async fn fetch_tidal_album_credits_internal(
     album_key: &str,
     artist_hint: &str,
     skip_album_level: bool,
+    cache_ttl_secs: u64,
 ) -> Result<Vec<CreditRecord>, TidalBgApiError> {
     let (_, cc) = tidal.has_auth_token().ok_or(TidalBgApiError::AuthExpired)?;
     let clean_id = raw_album_id
@@ -443,7 +588,7 @@ pub async fn fetch_tidal_album_credits_internal(
         "https://api.tidal.com/v1/albums/{}/items/credits?limit=100&offset=0&replace=true&includeContributors=true&countryCode={}",
         clean_id, cc_enc
     );
-    match tidal.bg_fetch_json(&url1, 14 * 86_400).await {
+    match tidal.bg_fetch_json(&url1, cache_ttl_secs).await {
         Ok(res) => {
             if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
                 process_tidal_items_credits(items, album_key, now, &mut credits, &mut seen);
@@ -456,7 +601,7 @@ pub async fn fetch_tidal_album_credits_internal(
                         "https://api.tidal.com/v1/albums/{}/items/credits?limit=100&offset=100&replace=true&includeContributors=true&countryCode={}",
                         clean_id, cc_enc
                     );
-                    if let Ok(page2) = tidal.bg_fetch_json(&url2, 14 * 86_400).await {
+                    if let Ok(page2) = tidal.bg_fetch_json(&url2, cache_ttl_secs).await {
                         if let Some(items2) = page2.get("items").and_then(|v| v.as_array()) {
                             process_tidal_items_credits(items2, album_key, now, &mut credits, &mut seen);
                         }
@@ -468,7 +613,7 @@ pub async fn fetch_tidal_album_credits_internal(
                     "https://api.tidal.com/v1/albums/{}/credits?includeContributors=true&countryCode={}",
                     clean_id, cc_enc
                 );
-                if let Ok(alb_res) = tidal.bg_fetch_json(&alb_url, 14 * 86_400).await {
+                if let Ok(alb_res) = tidal.bg_fetch_json(&alb_url, cache_ttl_secs).await {
                     if let Some(arr) = alb_res.as_array() {
                         extract_tidal_credits_list(arr, "", album_key, now, &mut credits, &mut seen);
                     } else if let Some(arr) = alb_res.get("credits").and_then(|v| v.as_array()) {
@@ -484,7 +629,7 @@ pub async fn fetch_tidal_album_credits_internal(
                 "https://api.tidal.com/v1/albums/{}/credits?includeContributors=true&countryCode={}",
                 clean_id, cc_enc
             );
-            match tidal.bg_fetch_json(&fallback_url, 14 * 86_400).await {
+            match tidal.bg_fetch_json(&fallback_url, cache_ttl_secs).await {
                 Ok(fb) => {
                     if let Some(arr) = fb.as_array() {
                         extract_tidal_credits_list(arr, "", album_key, now, &mut credits, &mut seen);
@@ -613,6 +758,9 @@ async fn enrich_local_album_from_tidal_internal(
         return (Vec::new(), None, false, false);
     };
     let cc_enc = urlencoding::encode(&cc);
+    // A library-wide background scan would push browsing data out of the API cache;
+    // its results are stored in the library database instead.
+    let tidal_cache_ttl = if req.interactive { TIDAL_ALBUM_CACHE_SECS } else { 0 };
 
     let mut all_candidates: HashMap<String, (AlbumCandidateStub, MatchedAlbumHit)> = HashMap::new();
     let mut had_transient_err = false;
@@ -628,7 +776,7 @@ async fn enrich_local_album_from_tidal_internal(
             urlencoding::encode(q),
             cc_enc
         );
-        match tidal.bg_fetch_json(&search_url, 24 * 3600).await {
+        match tidal.bg_fetch_json(&search_url, if req.interactive { 24 * 3600 } else { 0 }).await {
             Ok(res) => {
                 succeeded_queries += 1;
                 if let Some(items) = res.pointer("/albums/items").and_then(|v| v.as_array()) {
@@ -692,7 +840,7 @@ async fn enrich_local_album_from_tidal_internal(
         );
         let mut remote_tracks = Vec::new();
         let mut remote_titles = Vec::new();
-        match tidal.bg_fetch_json(&items_url, 14 * 86_400).await {
+        match tidal.bg_fetch_json(&items_url, tidal_cache_ttl).await {
             Ok(res) => {
                 if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
                     for (idx, entry) in items.iter().enumerate() {
@@ -765,6 +913,7 @@ async fn enrich_local_album_from_tidal_internal(
         &format!("tidal:{}", best_cand.id),
         &best_cand.artist,
         false,
+        tidal_cache_ttl,
     )
     .await
     {
@@ -798,6 +947,54 @@ async fn enrich_local_album_from_tidal_internal(
         "tidal",
     );
     (mapped, Some(best_hit), false, false)
+}
+
+enum MbSendResult {
+    Response(reqwest::Response),
+    Busy,
+    NetworkError,
+}
+
+/// Sends one MusicBrainz request (the caller already holds a rate-limit slot). MusicBrainz
+/// answers 503 with a short `Retry-After` whenever the whole site is busy, so background
+/// lookups honour it once before the shared 45 s cooldown starts.
+async fn mb_send(client: &reqwest::Client, url: &str, ua: &str, background: bool) -> MbSendResult {
+    let mut may_retry = background;
+    loop {
+        let Ok(resp) = client
+            .get(url)
+            .timeout(Duration::from_secs(9))
+            .header("User-Agent", ua)
+            .header("Accept", "application/json")
+            .send()
+            .await
+        else {
+            return MbSendResult::NetworkError;
+        };
+        if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS
+            && resp.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE
+        {
+            return MbSendResult::Response(resp);
+        }
+        if may_retry {
+            may_retry = false;
+            let secs = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(5);
+            if secs <= 10 {
+                tokio::time::sleep(Duration::from_secs(secs.max(3))).await;
+                if mb_acquire_with_priority(background).await {
+                    continue;
+                }
+                return MbSendResult::Busy;
+            }
+        }
+        mb_trigger_cooldown(45_000);
+        return MbSendResult::Busy;
+    }
 }
 
 async fn enrich_local_album_from_mb_internal(
@@ -876,25 +1073,18 @@ async fn enrich_local_album_from_mb_internal(
             "https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=8",
             urlencoding::encode(lq)
         );
-        let Ok(resp) = client
-            .get(&url)
-            .timeout(Duration::from_secs(9))
-            .header("User-Agent", ua)
-            .header("Accept", "application/json")
-            .send()
-            .await
-        else {
-            had_transient = true;
-            continue;
+        let resp = match mb_send(client, &url, ua, !req.interactive).await {
+            MbSendResult::Response(resp) => resp,
+            MbSendResult::Busy => {
+                rate_limited = true;
+                had_transient = true;
+                break;
+            }
+            MbSendResult::NetworkError => {
+                had_transient = true;
+                continue;
+            }
         };
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        {
-            mb_trigger_cooldown(45_000);
-            rate_limited = true;
-            had_transient = true;
-            break;
-        }
         if !resp.status().is_success() {
             if !resp.status().is_client_error() {
                 had_transient = true;
@@ -998,23 +1188,14 @@ async fn enrich_local_album_from_mb_internal(
             "https://musicbrainz.org/ws/2/release/{}?inc=recordings+artist-rels+work-rels+recording-level-rels+labels&fmt=json",
             cand.id
         );
-        let Ok(resp) = client
-            .get(&det_url)
-            .timeout(Duration::from_secs(9))
-            .header("User-Agent", ua)
-            .header("Accept", "application/json")
-            .send()
-            .await
-        else {
-            had_transient = true;
-            continue;
+        let resp = match mb_send(client, &det_url, ua, !req.interactive).await {
+            MbSendResult::Response(resp) => resp,
+            MbSendResult::Busy => return (Vec::new(), None, true, true),
+            MbSendResult::NetworkError => {
+                had_transient = true;
+                continue;
+            }
         };
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        {
-            mb_trigger_cooldown(45_000);
-            return (Vec::new(), None, true, true);
-        }
         if !resp.status().is_success() {
             if !resp.status().is_client_error() {
                 had_transient = true;
@@ -1443,6 +1624,7 @@ async fn finalize_enriched_credits(
         wiki_rate_limited,
         mb_rate_limited,
         saved,
+        network_failed: ProviderSet::default(),
     }
 }
 
@@ -1494,6 +1676,7 @@ pub(crate) async fn enrich_album_credits_core(
             &album_key,
             effective_artist,
             req.skip_album_level_tidal,
+            TIDAL_ALBUM_CACHE_SECS,
         )
         .await
         {
@@ -1541,6 +1724,7 @@ pub(crate) async fn enrich_album_credits_core(
             wiki_rate_limited: false,
             mb_rate_limited: false,
             saved,
+            network_failed: ProviderSet::default(),
         };
     }
 
@@ -1583,6 +1767,7 @@ pub(crate) async fn enrich_album_credits_core(
     let mut tidal_rate_limited = false;
     let mut wiki_rate_limited = false;
     let mut mb_rate_limited = false;
+    let mut network_failed = ProviderSet::default();
 
     let want_tidal = req.allow_tidal
         && tidal_state.has_auth_token().is_some()
@@ -1635,6 +1820,7 @@ pub(crate) async fn enrich_album_credits_core(
         if !t_transient && !t_rl {
             upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", now_unix_secs());
         } else if !req.interactive && !t_rl {
+            network_failed.tidal = true;
             upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", short_backoff_miss_ts(now_unix_secs()));
         }
         if !w_transient && !w_rl && has_deep_credit_role(&w_credits) {
@@ -1647,6 +1833,7 @@ pub(crate) async fn enrich_album_credits_core(
         if !w_transient && !w_rl {
             upsert_single_miss_entry(&lib_state.db, &album_key, "wiki", now_unix_secs());
         } else if !req.interactive && !w_rl {
+            network_failed.wiki = true;
             upsert_single_miss_entry(&lib_state.db, &album_key, "wiki", short_backoff_miss_ts(now_unix_secs()));
         }
     } else if want_tidal {
@@ -1682,6 +1869,7 @@ pub(crate) async fn enrich_album_credits_core(
             }
             upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", now_unix_secs());
         } else if !req.interactive && !rl {
+            network_failed.tidal = true;
             upsert_single_miss_entry(&lib_state.db, &album_key, "tidal", short_backoff_miss_ts(now_unix_secs()));
         }
     } else if want_wiki {
@@ -1717,6 +1905,7 @@ pub(crate) async fn enrich_album_credits_core(
             }
             upsert_single_miss_entry(&lib_state.db, &album_key, "wiki", now_unix_secs());
         } else if !req.interactive && !rl {
+            network_failed.wiki = true;
             upsert_single_miss_entry(&lib_state.db, &album_key, "wiki", short_backoff_miss_ts(now_unix_secs()));
         }
     }
@@ -1757,6 +1946,7 @@ pub(crate) async fn enrich_album_credits_core(
             }
             upsert_single_miss_entry(&lib_state.db, &album_key, "mb", now_unix_secs());
         } else if !req.interactive && !rl {
+            network_failed.mb = true;
             upsert_single_miss_entry(&lib_state.db, &album_key, "mb", short_backoff_miss_ts(now_unix_secs()));
         }
     }
@@ -1804,6 +1994,7 @@ pub(crate) async fn enrich_album_credits_core(
         wiki_rate_limited,
         mb_rate_limited,
         saved: false,
+        network_failed,
     }
 }
 
@@ -1867,6 +2058,7 @@ pub async fn library_fetch_and_save_tidal_credits(
         &key,
         &artist_str,
         skip_album_level.unwrap_or(false),
+        TIDAL_ALBUM_CACHE_SECS,
     )
     .await
     {
@@ -1892,6 +2084,110 @@ pub async fn library_fetch_and_save_tidal_credits(
     Ok(credits)
 }
 
+/// Local albums that still need an online credit lookup. Answers from earlier runs, including
+/// "no match", are kept in `credit_miss` and `track_credits`, so they are not queued again.
+fn build_credit_lookup_queue(
+    db: &LibraryDatabase,
+    catalog: &roo_library::LibraryCatalog,
+    tidal_enabled: bool,
+    now: u64,
+) -> CreditLookupQueue {
+    let misses = load_json_cache_map(db, CREDIT_MISS_CACHE_KEY);
+    let mut candidates: Vec<PendingCreditAlbum> = Vec::new();
+    let mut flag_queries: Vec<AlbumCreditsLookupInput> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+
+    for alb in &catalog.payload.albums {
+        if alb.is_tidal || alb.title.trim().is_empty() {
+            continue;
+        }
+        if is_generic_local_placeholder(&clean_album_title_for_search(&alb.title), &alb.artist) {
+            continue;
+        }
+        let album_key = canonical_album_key(false, None, &alb.title, &alb.artist);
+        let is_cjk = has_cjk_str(&alb.title) || has_cjk_str(&alb.artist);
+        let needs = ProviderSet {
+            tidal: tidal_enabled && !is_miss_fresh(&misses, &album_key, "tidal", now),
+            wiki: is_cjk && !is_miss_fresh(&misses, &album_key, "wiki", now),
+            mb: !is_miss_fresh(&misses, &album_key, "mb", now),
+        };
+        if !needs.any() || !seen_keys.insert(album_key.clone()) {
+            continue;
+        }
+        let tracks: Vec<EnrichTrackInput> = alb
+            .track_indices
+            .iter()
+            .filter_map(|&ti| catalog.track_records.get(ti as usize))
+            .map(|tr| EnrichTrackInput {
+                id: tr.id.clone(),
+                title: tr.title.clone(),
+                artist: tr.artist.clone(),
+                album_artist: tr.album_artist.clone(),
+                track_number: tr.track_number.unwrap_or(0),
+                disc_number: tr.disk_number.unwrap_or(1),
+            })
+            .collect();
+        flag_queries.push(AlbumCreditsLookupInput {
+            album_key: album_key.clone(),
+            track_ids: tracks.iter().map(|t| t.id.clone()).filter(|s| !s.is_empty()).collect(),
+        });
+        candidates.push(PendingCreditAlbum {
+            req: EnrichAlbumRequest {
+                album_key,
+                title: alb.title.clone(),
+                artist: alb.artist.clone(),
+                album_artist: alb.artist.clone(),
+                year: alb.year,
+                cover_path: alb.cover.clone(),
+                is_tidal_album: false,
+                tidal_album_id: None,
+                tracks,
+                force_refresh: false,
+                allow_tidal: true,
+                allow_wiki: true,
+                allow_musicbrainz: true,
+                allow_track_fallback: false,
+                skip_album_level_tidal: false,
+                interactive: false,
+            },
+            needs,
+        });
+    }
+
+    let items = match db.get_batch_album_credit_flags(&flag_queries) {
+        Ok(flags) => candidates
+            .into_iter()
+            .zip(flags)
+            .filter(|(_, f)| !f.has_external_deep)
+            .map(|(item, _)| item)
+            .collect(),
+        Err(_) => VecDeque::new(),
+    };
+    CreditLookupQueue { items }
+}
+
+/// After a timeout, backs off the providers that had not answered yet and returns them.
+fn back_off_unanswered_providers(db: &LibraryDatabase, album_key: &str, asked: ProviderSet) -> ProviderSet {
+    let now = now_unix_secs();
+    let entry = db
+        .kv_cache_get("credit_miss", album_key)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let unanswered = |asked: bool, provider: &str| {
+        let pending = asked && !is_single_miss_fresh(entry.as_ref(), provider, now);
+        if pending {
+            upsert_single_miss_entry(db, album_key, provider, short_backoff_miss_ts(now));
+        }
+        pending
+    };
+    ProviderSet {
+        tidal: unanswered(asked.tidal, "tidal"),
+        wiki: unanswered(asked.wiki, "wiki"),
+        mb: unanswered(asked.mb, "mb"),
+    }
+}
+
 #[tauri::command]
 pub async fn library_stop_credits_backfill(
     lib_state: State<'_, LibraryState>,
@@ -1915,6 +2211,7 @@ pub async fn library_start_credits_backfill(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
+        enrich_state.credits_rescan_requested.store(true, Ordering::SeqCst);
         return Ok(serde_json::json!({ "started": false, "alreadyRunning": true }));
     }
 
@@ -1963,374 +2260,257 @@ pub async fn library_start_credits_backfill(
 
         let mut total_local_albums = 0usize;
         let mut total_saved_credits = 0usize;
-
-        for _ in 0..120 {
-            if is_canceled() {
-                break;
-            }
-            let db_c = db.clone();
-            let gen_c = cred_gen.clone();
-            let targets = match tokio::task::spawn_blocking(move || {
-                db_c.get_unchecked_local_tracks(250, true)
-            })
-            .await
-            {
-                Ok(Ok(v)) => v,
-                _ => break,
-            };
-            if targets.is_empty() || is_canceled() {
-                break;
-            }
-            let db_r = db.clone();
-            let Ok(Ok((payload, processed_albums))) = tokio::task::spawn_blocking(move || {
-                run_local_credits_backfill_batch(&db_r, targets, true, Some(&gen_c), Some(scan_gen))
-            })
-            .await
-            else {
-                break;
-            };
-            total_local_albums += processed_albums;
-            total_saved_credits += payload.get("savedCredits").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            if processed_albums > 0 {
-                let _ = app_h.emit("library:creditsUpdated", payload.clone());
-                emit_progress(
-                    true,
-                    &format!("正在掃描本機檔案標籤（已處理 {} 張專輯）...", total_local_albums),
-                    None,
-                );
-            }
-            if payload.get("canceled").and_then(|v| v.as_bool()).unwrap_or(false)
-                || payload.get("remainingUnchecked").and_then(|v| v.as_u64()).unwrap_or(0) == 0
-            {
-                break;
-            }
-        }
-
         let mut tidal_albums_done = 0usize;
         let mut local_tidal_done = 0usize;
         let mut local_wiki_done = 0usize;
         let mut local_mb_done = 0usize;
+        let mut tidal_pause = ProviderPause::new(45);
+        let mut wiki_pause = ProviderPause::new(62);
+        let mut mb_pause = ProviderPause::new(48);
+        let rescan_requested = || enrich_ctrl.credits_rescan_requested.load(Ordering::SeqCst);
 
-        if !is_canceled() && tidal.has_auth_token().is_some() {
-            let db_c = db.clone();
-            if let Ok(Ok(unchecked_tidal)) =
-                tokio::task::spawn_blocking(move || db_c.get_unchecked_tidal_albums(60)).await
-            {
-                let total_t = unchecked_tidal.len();
-                for (ti, (tid, a_title, a_artist, a_cover)) in unchecked_tidal.into_iter().enumerate() {
-                    if is_canceled() {
-                        break;
-                    }
+        // Runs again from the top when new albums arrive during the scan.
+        loop {
+            enrich_ctrl.credits_rescan_requested.store(false, Ordering::SeqCst);
+
+            for _ in 0..120 {
+                if is_canceled() {
+                    break;
+                }
+                let db_c = db.clone();
+                let gen_c = cred_gen.clone();
+                let targets = match tokio::task::spawn_blocking(move || {
+                    db_c.get_unchecked_local_tracks(250, true)
+                })
+                .await
+                {
+                    Ok(Ok(v)) => v,
+                    _ => break,
+                };
+                if targets.is_empty() || is_canceled() {
+                    break;
+                }
+                let db_r = db.clone();
+                let Ok(Ok((payload, processed_albums))) = tokio::task::spawn_blocking(move || {
+                    run_local_credits_backfill_batch(&db_r, targets, true, Some(&gen_c), Some(scan_gen))
+                })
+                .await
+                else {
+                    break;
+                };
+                total_local_albums += processed_albums;
+                total_saved_credits += payload.get("savedCredits").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                if processed_albums > 0 {
+                    let _ = app_h.emit("library:creditsUpdated", payload.clone());
                     emit_progress(
                         true,
-                        &format!("正在掃描 TIDAL 專輯 ({}/{})...", ti + 1, total_t),
+                        &format!("正在掃描本機檔案標籤（已處理 {} 張專輯）...", total_local_albums),
                         None,
                     );
-                    let album_key = format!("tidal:{}", tid);
-                    if let Ok(credits) = fetch_tidal_album_credits_internal(
-                        &tidal,
-                        &tid,
-                        &album_key,
-                        &a_artist,
-                        true,
-                    )
-                    .await
-                    {
-                        let status = AlbumStatusInput {
-                            album_key: album_key.clone(),
-                            source: "tidal".to_string(),
-                            credit_count: credits.len(),
-                            album_title: a_title,
-                            album_artist: a_artist,
-                            is_tidal: true,
-                            tidal_album_id: Some(tid),
-                            year: None,
-                            cover_path: if a_cover.is_empty() { None } else { Some(a_cover) },
-                        };
-                        let db_w = db.clone();
-                        let _ = tokio::task::spawn_blocking(move || db_w.upsert_credits(&credits, &[status])).await;
-                        tidal_albums_done += 1;
-                        let _ = app_h.emit("library:creditsUpdated", serde_json::json!({ "albumKey": album_key }));
-                    }
-                    tokio::time::sleep(Duration::from_millis(600)).await;
+                }
+                if payload.get("canceled").and_then(|v| v.as_bool()).unwrap_or(false)
+                    || payload.get("remainingUnchecked").and_then(|v| v.as_u64()).unwrap_or(0) == 0
+                {
+                    break;
                 }
             }
-        }
 
-        if !is_canceled() {
-            emit_progress(true, "正在檢查待補齊專輯...", None);
-            let lib_state_snap = LibraryState {
-                db: db.clone(),
-                covers_dir,
-                rg_scan,
-                credits_scan_generation: cred_gen.clone(),
-                folder_scan: crate::commands::library::FolderScanControl::new(),
-                catalog_cache,
-                tracks_cache: Arc::new(std::sync::RwLock::new(None)),
-                boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
-            };
-            if let Ok(catalog) = lib_state_snap.get_or_build_catalog().await {
-                let now = now_unix_secs();
-                let miss_snapshot = load_json_cache_map(&db, CREDIT_MISS_CACHE_KEY);
-                let mut tidal_enabled = tidal.has_auth_token().is_some();
-                let mut wiki_enabled = true;
-                let mut mb_enabled = true;
-                let mut tidal_paused_until: u64 = 0;
-                let mut wiki_paused_until: u64 = if wiki_is_cooling_down() { now + 60 } else { 0 };
-                let mut mb_paused_until: u64 = if mb_is_cooling_down() { now + 45 } else { 0 };
-                let mut tidal_rl_hits: u32 = 0;
-                let mut wiki_rl_hits: u32 = 0;
-                let mut mb_rl_hits: u32 = 0;
-                const MAX_CONSECUTIVE_RL_HITS: u32 = 4;
-
-                let mut candidate_reqs: Vec<EnrichAlbumRequest> = Vec::new();
-                let mut flag_queries: Vec<AlbumCreditsLookupInput> = Vec::new();
-
-                for alb in &catalog.payload.albums {
-                    if alb.is_tidal || alb.title.trim().is_empty() {
-                        continue;
+            if !is_canceled() && tidal.has_auth_token().is_some() {
+                let db_c = db.clone();
+                if let Ok(Ok(unchecked_tidal)) =
+                    tokio::task::spawn_blocking(move || db_c.get_unchecked_tidal_albums(usize::MAX)).await
+                {
+                    let total_t = unchecked_tidal.len();
+                    for (ti, (album_key, tid, a_title, a_artist)) in unchecked_tidal.into_iter().enumerate() {
+                        if is_canceled() {
+                            break;
+                        }
+                        emit_progress(
+                            true,
+                            &format!("正在掃描 TIDAL 專輯 ({}/{})...", ti + 1, total_t),
+                            None,
+                        );
+                        let fetched = fetch_tidal_album_credits_internal(
+                            &tidal,
+                            &tid,
+                            &album_key,
+                            &a_artist,
+                            true,
+                            0,
+                        )
+                        .await;
+                        if matches!(&fetched, Err(TidalBgApiError::RateLimited(_) | TidalBgApiError::AuthExpired)) {
+                            // The unchecked albums stay listed for the next run
+                            break;
+                        }
+                        if let Ok(credits) = fetched {
+                            let status = AlbumStatusInput {
+                                album_key: album_key.clone(),
+                                source: "tidal".to_string(),
+                                credit_count: credits.len(),
+                                album_title: a_title,
+                                album_artist: a_artist,
+                                is_tidal: true,
+                                tidal_album_id: Some(tid),
+                                year: None,
+                                cover_path: None,
+                            };
+                            let db_w = db.clone();
+                            let _ = tokio::task::spawn_blocking(move || db_w.upsert_credits(&credits, &[status])).await;
+                            tidal_albums_done += 1;
+                            let _ = app_h.emit("library:creditsUpdated", serde_json::json!({ "albumKey": album_key }));
+                        }
+                        tokio::time::sleep(Duration::from_millis(600)).await;
                     }
-                    let clean_t = clean_album_title_for_search(&alb.title);
-                    if is_generic_local_placeholder(&clean_t, &alb.artist) {
-                        continue;
-                    }
-                    let a_key = canonical_album_key(false, None, &alb.title, &alb.artist);
-                    let is_cjk = has_cjk_str(&alb.title) || has_cjk_str(&alb.artist);
-                    let need_tidal = tidal_enabled && !is_miss_fresh(&miss_snapshot, &a_key, "tidal", now);
-                    let need_wiki = wiki_enabled && is_cjk && !is_miss_fresh(&miss_snapshot, &a_key, "wiki", now);
-                    let need_mb = mb_enabled && !is_miss_fresh(&miss_snapshot, &a_key, "mb", now);
-                    if !need_tidal && !need_wiki && !need_mb {
-                        continue;
-                    }
-                    let tracks: Vec<EnrichTrackInput> = alb
-                        .track_indices
-                        .iter()
-                        .filter_map(|&ti| catalog.track_records.get(ti as usize))
-                        .map(|tr| EnrichTrackInput {
-                            id: tr.id.clone(),
-                            title: tr.title.clone(),
-                            artist: tr.artist.clone(),
-                            album_artist: tr.album_artist.clone(),
-                            track_number: tr.track_number.unwrap_or(0),
-                            disc_number: tr.disk_number.unwrap_or(1),
-                        })
-                        .collect();
-                    let t_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).filter(|s| !s.is_empty()).collect();
-                    flag_queries.push(AlbumCreditsLookupInput {
-                        album_key: a_key.clone(),
-                        track_ids: t_ids,
-                    });
-                    candidate_reqs.push(EnrichAlbumRequest {
-                        album_key: a_key,
-                        title: alb.title.clone(),
-                        artist: alb.artist.clone(),
-                        album_artist: alb.artist.clone(),
-                        year: alb.year,
-                        cover_path: alb.cover.clone(),
-                        is_tidal_album: false,
-                        tidal_album_id: None,
-                        tracks,
-                        force_refresh: false,
-                        allow_tidal: true,
-                        allow_wiki: true,
-                        allow_musicbrainz: true,
-                        allow_track_fallback: false,
-                        skip_album_level_tidal: false,
-                        interactive: false,
-                    });
                 }
+            }
 
-                if !flag_queries.is_empty() && !is_canceled() {
-                    let db_f = db.clone();
-                    if let Ok(Ok(flags)) = tokio::task::spawn_blocking(move || {
-                        db_f.get_batch_album_credit_flags(&flag_queries)
+            if !is_canceled() {
+                emit_progress(true, "正在檢查待補齊專輯...", None);
+                let lib_state_snap = LibraryState {
+                    db: db.clone(),
+                    covers_dir: covers_dir.clone(),
+                    rg_scan: rg_scan.clone(),
+                    credits_scan_generation: cred_gen.clone(),
+                    folder_scan: crate::commands::library::FolderScanControl::new(),
+                    catalog_cache: catalog_cache.clone(),
+                    tracks_cache: Arc::new(std::sync::RwLock::new(None)),
+                    boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
+                };
+                if let Ok(catalog) = lib_state_snap.get_or_build_catalog().await {
+                    let now = now_unix_secs();
+                    if wiki_is_cooling_down() {
+                        wiki_pause.until = wiki_pause.until.max(now + 60);
+                    }
+                    if mb_is_cooling_down() {
+                        mb_pause.until = mb_pause.until.max(now + 45);
+                    }
+                    let tidal_on = tidal.has_auth_token().is_some();
+                    let db_q = db.clone();
+                    let mut queue = tokio::task::spawn_blocking(move || {
+                        build_credit_lookup_queue(&db_q, &catalog, tidal_on, now)
                     })
                     .await
-                    {
-                        let pending: Vec<EnrichAlbumRequest> = candidate_reqs
+                    .unwrap_or_else(|_| CreditLookupQueue { items: VecDeque::new() });
+
+                    while queue.len() > 0 && !is_canceled() && !rescan_requested() {
+                        if tidal.has_auth_token().is_none() {
+                            queue.drop_tidal();
+                        }
+                        let cur_now = now_unix_secs();
+                        // A cooldown started by another feature counts as unavailable too.
+                        let tidal_until = tidal_pause.until;
+                        let wiki_until = wiki_pause.until.max(if wiki_is_cooling_down() { cur_now + 5 } else { 0 });
+                        let mb_until = mb_pause.until.max(if mb_is_cooling_down() { cur_now + 5 } else { 0 });
+                        let ready = ProviderSet {
+                            tidal: cur_now >= tidal_until,
+                            wiki: cur_now >= wiki_until,
+                            mb: cur_now >= mb_until,
+                        };
+
+                        let Some((idx, eff)) = queue.next(ready) else {
+                            // Every remaining album waits for a busy provider.
+                            let needed = queue.needed();
+                            let next_ready = [
+                                (needed.tidal, tidal_until),
+                                (needed.wiki, wiki_until),
+                                (needed.mb, mb_until),
+                            ]
                             .into_iter()
-                            .zip(flags.into_iter())
-                            .filter(|(_, f)| !f.has_external_deep)
-                            .map(|(r, _)| r)
-                            .take(150)
-                            .collect();
-                        let batch_len = pending.len();
-                        let mut idx = 0usize;
-                        let mut retried_current = false;
-                        while idx < batch_len {
-                            if is_canceled() || (!tidal_enabled && !wiki_enabled && !mb_enabled) {
+                            .filter(|(need, _)| *need)
+                            .map(|(_, until)| until)
+                            .min();
+                            let Some(next_ready) = next_ready else {
                                 break;
-                            }
-                            let cur_now = now_unix_secs();
-                            let req_ref = &pending[idx];
-                            let is_cjk_item = has_cjk_str(&req_ref.title) || has_cjk_str(&req_ref.artist);
-
-                            let want_tidal_item = tidal_enabled
-                                && tidal.has_auth_token().is_some()
-                                && !is_miss_fresh(&miss_snapshot, &req_ref.album_key, "tidal", cur_now);
-                            let want_wiki_item = wiki_enabled
-                                && is_cjk_item
-                                && !is_miss_fresh(&miss_snapshot, &req_ref.album_key, "wiki", cur_now);
-                            let want_mb_item = mb_enabled
-                                && !is_miss_fresh(&miss_snapshot, &req_ref.album_key, "mb", cur_now);
-
-                            if !want_tidal_item && !want_wiki_item && !want_mb_item {
-                                idx += 1;
-                                retried_current = false;
-                                continue;
-                            }
-
-                            let eff_tidal = want_tidal_item && cur_now >= tidal_paused_until;
-                            let eff_wiki = want_wiki_item && cur_now >= wiki_paused_until;
-                            let eff_mb = want_mb_item && cur_now >= mb_paused_until;
-
-                            if !eff_tidal && !eff_wiki && !eff_mb {
-                                // All needed providers for this album are temporarily cooling down;
-                                // wait out the shortest cooldown instead of aborting the whole batch.
-                                let mut next_ready = u64::MAX;
-                                if want_tidal_item && tidal_paused_until > cur_now {
-                                    next_ready = next_ready.min(tidal_paused_until);
-                                }
-                                if want_wiki_item && wiki_paused_until > cur_now {
-                                    next_ready = next_ready.min(wiki_paused_until);
-                                }
-                                if want_mb_item && mb_paused_until > cur_now {
-                                    next_ready = next_ready.min(mb_paused_until);
-                                }
-                                if next_ready == u64::MAX {
+                            };
+                            let wait_secs = next_ready.saturating_sub(cur_now).max(1);
+                            for rem in (1..=wait_secs).rev() {
+                                if is_canceled() || rescan_requested() {
                                     break;
                                 }
-                                let wait_secs = next_ready.saturating_sub(cur_now).clamp(1, 70);
-                                for rem in (1..=wait_secs).rev() {
-                                    if is_canceled() {
-                                        break;
-                                    }
-                                    emit_progress(
-                                        true,
-                                        &format!("線上資料庫冷卻中，{} 秒後繼續 ({}/{})...", rem, idx + 1, batch_len),
-                                        None,
-                                    );
-                                    tokio::time::sleep(Duration::from_secs(1)).await;
-                                }
-                                continue;
-                            }
-
-                            let mut req = req_ref.clone();
-                            req.allow_tidal = eff_tidal;
-                            req.allow_wiki = eff_wiki;
-                            req.allow_musicbrainz = eff_mb;
-                            emit_progress(
-                                true,
-                                &format!("正在比對線上資料庫 ({}/{})...", idx + 1, batch_len),
-                                None,
-                            );
-                            let res = match tokio::time::timeout(
-                                Duration::from_secs(25),
-                                enrich_album_credits_core(
-                                    Some(&app_h),
-                                    &lib_state_snap,
-                                    &tidal,
-                                    &enrich_ctrl,
-                                    &req,
+                                emit_progress(
+                                    true,
+                                    &format!("線上資料庫忙碌中，{} 秒後繼續（剩餘 {} 張專輯）...", rem, queue.len()),
                                     None,
-                                ),
-                            )
-                            .await
-                            {
-                                Ok(r) => r,
-                                Err(_) => {
-                                    tracing::warn!(
-                                        "[CreditsBackfill] Per-album timeout (25s) on '{}' ({}/{}); skipping with 6h backoff",
-                                        req.title,
-                                        idx + 1,
-                                        batch_len
-                                    );
-                                    let backoff_ts = short_backoff_miss_ts(now_unix_secs());
-                                    if eff_tidal {
-                                        upsert_single_miss_entry(&db, &req.album_key, "tidal", backoff_ts);
-                                    }
-                                    if eff_wiki {
-                                        upsert_single_miss_entry(&db, &req.album_key, "wiki", backoff_ts);
-                                    }
-                                    if eff_mb {
-                                        upsert_single_miss_entry(&db, &req.album_key, "mb", backoff_ts);
-                                    }
-                                    EnrichAlbumResponse::default()
-                                }
-                            };
-                            match res.source.as_deref() {
-                                Some("tidal") if !res.credits.is_empty() => local_tidal_done += 1,
-                                Some("wikipedia") if !res.credits.is_empty() => local_wiki_done += 1,
-                                Some("musicbrainz") if !res.credits.is_empty() => local_mb_done += 1,
-                                _ => {}
+                                );
+                                tokio::time::sleep(Duration::from_secs(1)).await;
                             }
-                            let after_now = now_unix_secs();
-                            if res.tidal_rate_limited {
-                                tidal_rl_hits += 1;
-                                if tidal_rl_hits >= MAX_CONSECUTIVE_RL_HITS || tidal.has_auth_token().is_none() {
-                                    tidal_enabled = false;
-                                } else {
-                                    tidal_paused_until = after_now + 45;
-                                }
-                            } else if eff_tidal {
-                                tidal_rl_hits = 0;
-                            }
-                            if res.wiki_rate_limited {
-                                wiki_rl_hits += 1;
-                                if wiki_rl_hits >= MAX_CONSECUTIVE_RL_HITS {
-                                    wiki_enabled = false;
-                                } else {
-                                    wiki_paused_until = after_now + 62;
-                                }
-                            } else if eff_wiki {
-                                wiki_rl_hits = 0;
-                            }
-                            if res.mb_rate_limited {
-                                mb_rl_hits += 1;
-                                if mb_rl_hits >= MAX_CONSECUTIVE_RL_HITS {
-                                    mb_enabled = false;
-                                } else {
-                                    mb_paused_until = after_now + 48;
-                                }
-                            } else if eff_mb {
-                                mb_rl_hits = 0;
-                            }
+                            continue;
+                        };
 
-                            let all_queried_rate_limited = res.source.is_none()
-                                && (!eff_tidal || res.tidal_rate_limited)
-                                && (!eff_wiki || res.wiki_rate_limited)
-                                && (!eff_mb || res.mb_rate_limited);
-                            if all_queried_rate_limited && !retried_current {
-                                // Retry this album once after cooldown completes instead of dropping it
-                                retried_current = true;
-                                continue;
+                        let mut req = queue.items[idx].req.clone();
+                        req.allow_tidal = eff.tidal;
+                        req.allow_wiki = eff.wiki;
+                        req.allow_musicbrainz = eff.mb;
+                        emit_progress(
+                            true,
+                            &lookup_progress_message(queue.count_ready(ready), queue.len()),
+                            None,
+                        );
+                        let res = match tokio::time::timeout(
+                            Duration::from_secs(60),
+                            enrich_album_credits_core(
+                                Some(&app_h),
+                                &lib_state_snap,
+                                &tidal,
+                                &enrich_ctrl,
+                                &req,
+                                None,
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(_) => {
+                                tracing::warn!(
+                                    "[CreditsBackfill] Per-album timeout (60s) on '{}'; skipping with 6h backoff",
+                                    req.title
+                                );
+                                EnrichAlbumResponse {
+                                    network_failed: back_off_unanswered_providers(&db, &req.album_key, eff),
+                                    ..Default::default()
+                                }
                             }
-                            if all_queried_rate_limited && retried_current {
-                                // Already retried once and still rate-limited: back off 6h so the batch progresses
-                                let backoff_ts = short_backoff_miss_ts(after_now);
-                                if eff_tidal {
-                                    upsert_single_miss_entry(&db, &req.album_key, "tidal", backoff_ts);
-                                }
-                                if eff_wiki {
-                                    upsert_single_miss_entry(&db, &req.album_key, "wiki", backoff_ts);
-                                }
-                                if eff_mb {
-                                    upsert_single_miss_entry(&db, &req.album_key, "mb", backoff_ts);
-                                }
-                            }
-
-                            idx += 1;
-                            retried_current = false;
-                            let step_ms = match res.source.as_deref() {
-                                Some("wikipedia") => 500,
-                                Some("tidal") => 400,
-                                _ if eff_mb => 500,
-                                _ => 250,
-                            };
-                            tokio::time::sleep(Duration::from_millis(step_ms)).await;
+                        };
+                        let found = res.source.is_some() && !res.credits.is_empty();
+                        match res.source.as_deref() {
+                            Some("tidal") if found => local_tidal_done += 1,
+                            Some("wikipedia") if found => local_wiki_done += 1,
+                            Some("musicbrainz") if found => local_mb_done += 1,
+                            _ => {}
                         }
+
+                        let after_now = now_unix_secs();
+                        let busy = ProviderSet {
+                            tidal: res.tidal_rate_limited,
+                            wiki: res.wiki_rate_limited,
+                            mb: res.mb_rate_limited,
+                        };
+                        // MusicBrainz is skipped when TIDAL or Wikipedia already had a match
+                        let mb_asked = eff.mb && (!found || res.source.as_deref() == Some("musicbrainz"));
+                        for (used, is_busy, failed, pause) in [
+                            (eff.tidal, busy.tidal, res.network_failed.tidal, &mut tidal_pause),
+                            (eff.wiki, busy.wiki, res.network_failed.wiki, &mut wiki_pause),
+                            (mb_asked, busy.mb, res.network_failed.mb, &mut mb_pause),
+                        ] {
+                            if is_busy {
+                                pause.on_busy(after_now);
+                            } else if used && failed {
+                                pause.on_network_error(after_now);
+                            } else if used {
+                                pause.on_ok();
+                            }
+                        }
+                        queue.settle(idx, eff.without(busy), found);
+
+                        let step_ms = if eff.tidal { 1500 } else { 500 };
+                        tokio::time::sleep(Duration::from_millis(step_ms)).await;
                     }
                 }
+            }
+
+            if is_canceled() || !rescan_requested() {
+                break;
             }
         }
 
@@ -2985,5 +3165,127 @@ mod tests {
         assert!(is_single_miss_fresh(Some(&entry), "mb", now));
         assert!(is_single_miss_fresh(Some(&entry), "mb", now + 5 * 3600));
         assert!(!is_single_miss_fresh(Some(&entry), "mb", now + 6 * 3600 + 1));
+    }
+
+    const ALL: ProviderSet = ProviderSet { tidal: true, wiki: true, mb: true };
+    const MB: ProviderSet = ProviderSet { tidal: false, wiki: false, mb: true };
+
+    fn queue_from_db(db: &LibraryDatabase, tidal_on: bool, now: u64) -> CreditLookupQueue {
+        let mut tracks = db.get_all_tracks().unwrap();
+        let catalog = roo_library::LibraryCatalog::build_from_tracks(&mut tracks);
+        build_credit_lookup_queue(db, &catalog, tidal_on, now)
+    }
+
+    fn library_with_albums(count: usize) -> LibraryDatabase {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let tracks: Vec<_> = (0..count)
+            .map(|i| {
+                roo_library::TrackRecord::from_json_value(&serde_json::json!({
+                    "id": format!("t{i}"),
+                    "filePath": format!("C:\\nonexistent\\{i}.flac"),
+                    "title": format!("Song {i}"),
+                    "artist": format!("Artist {i}"),
+                    "albumArtist": format!("Artist {i}"),
+                    "album": format!("Album {i}")
+                }))
+            })
+            .collect();
+        db.bulk_upsert_tracks(&tracks).unwrap();
+        db
+    }
+
+    /// Serves up to `max` albums with the `ready` providers, all answering "no match".
+    fn answer_no_match(db: &LibraryDatabase, queue: &mut CreditLookupQueue, ready: ProviderSet, max: usize, now: u64) {
+        for _ in 0..max {
+            let Some((idx, eff)) = queue.next(ready) else { break };
+            let key = queue.items[idx].req.album_key.clone();
+            for (used, provider) in [(eff.tidal, "tidal"), (eff.wiki, "wiki"), (eff.mb, "mb")] {
+                if used {
+                    upsert_single_miss_entry(db, &key, provider, now);
+                }
+            }
+            queue.settle(idx, eff, false);
+        }
+    }
+
+    #[test]
+    fn test_credit_queue_counts_whole_library_and_survives_restart() {
+        let now = 2_000_000_000u64;
+        let db = library_with_albums(400);
+        let mut first = queue_from_db(&db, true, now);
+        assert_eq!(first.len(), 400);
+        answer_no_match(&db, &mut first, ALL, 170, now);
+        assert_eq!(first.len(), 230);
+
+        let mut second = queue_from_db(&db, true, now + 60);
+        assert_eq!(second.len(), 230);
+        answer_no_match(&db, &mut second, ALL, usize::MAX, now + 60);
+        assert_eq!(second.len(), 0);
+        assert_eq!(queue_from_db(&db, true, now + 120).len(), 0);
+    }
+
+    #[test]
+    fn test_busy_provider_does_not_block_other_providers() {
+        let now = 2_000_000_000u64;
+        let db = library_with_albums(200);
+        let mut queue = queue_from_db(&db, true, now);
+        let mb_busy = ProviderSet { mb: false, ..ALL };
+        answer_no_match(&db, &mut queue, mb_busy, usize::MAX, now);
+
+        // TIDAL was asked for every album; all of them still wait for MusicBrainz only
+        assert_eq!(queue.len(), 200);
+        assert_eq!(queue.needed(), MB);
+        assert!(queue.next(mb_busy).is_none());
+        assert_eq!((queue.count_ready(mb_busy), queue.count_ready(ALL)), (0, 200));
+        let restarted = queue_from_db(&db, true, now + 60);
+        assert_eq!(restarted.len(), 200);
+        assert_eq!(restarted.needed(), MB);
+    }
+
+    #[test]
+    fn test_credit_queue_settle() {
+        let now = 2_000_000_000u64;
+        let db = library_with_albums(3);
+        let mut queue = queue_from_db(&db, true, now);
+        // A busy provider keeps its album in the queue
+        queue.settle(0, ProviderSet::default(), false);
+        assert_eq!(queue.len(), 3);
+        // A match ends the lookup even though other providers were not asked
+        queue.settle(0, ProviderSet { tidal: true, ..Default::default() }, true);
+        assert_eq!(queue.len(), 2);
+        queue.drop_tidal();
+        assert_eq!(queue.needed(), MB);
+    }
+
+    #[test]
+    fn test_provider_pause_grows_and_resets() {
+        let mut pause = ProviderPause::new(48);
+        let waits: Vec<u64> = (0..6)
+            .map(|_| {
+                pause.on_busy(1000);
+                pause.until - 1000
+            })
+            .collect();
+        assert_eq!(waits, [48, 120, 300, 600, 600, 600]);
+        pause.on_ok();
+        assert_eq!(pause.until, 0);
+        pause.on_network_error(1000);
+        pause.on_network_error(1000);
+        assert_eq!(pause.until, 0);
+        pause.on_network_error(1000);
+        assert_eq!(pause.until, 1048);
+    }
+
+    #[test]
+    fn test_timeout_backs_off_only_unanswered_providers() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let now = now_unix_secs();
+        upsert_single_miss_entry(&db, "local:a||b", "tidal", now);
+        let failed = back_off_unanswered_providers(&db, "local:a||b", ProviderSet { wiki: false, ..ALL });
+        assert_eq!(failed, MB);
+        let misses = load_json_cache_map(&db, CREDIT_MISS_CACHE_KEY);
+        assert!(is_miss_fresh(&misses, "local:a||b", "tidal", now + 7 * 3600));
+        assert!(is_miss_fresh(&misses, "local:a||b", "mb", now));
+        assert!(!is_miss_fresh(&misses, "local:a||b", "mb", now + 7 * 3600));
     }
 }
