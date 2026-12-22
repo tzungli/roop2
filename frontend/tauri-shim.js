@@ -686,6 +686,8 @@
     onDlnaDevicesChanged: (callback) => listen('dlna:devicesChanged', callback),
     onDlnaProgress: (callback) => listen('dlna:progress', callback),
     onDlnaTrackEnded: (callback) => listen('dlna:trackEnded', callback),
+    onDlnaLiveProgress: (callback) => listen('dlna:liveProgress', callback),
+    onDlnaLiveEnded: (callback) => listen('dlna:liveEnded', callback),
     onDlnaGaplessAdvanced: (callback) => listen('dlna:gaplessAdvanced', callback),
     onDlnaPrepareStatus: (callback) => listen('dlna:prepareStatus', callback),
     getFakeDlnaRendererActions: () => invoke('dlna_fake_renderer_actions'),

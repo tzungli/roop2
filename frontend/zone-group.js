@@ -466,7 +466,7 @@
     if (drawer) drawer.style.display = 'none';
 
     // If currently playing, immediately sync followers to current track & timestamp
-    if (typeof state !== 'undefined' && state.isPlaying && state.queue && state.currentTrackIndex >= 0) {
+    if (typeof state !== 'undefined' && state.isPlaying && !onlineBarMode() && state.queue && state.currentTrackIndex >= 0) {
       const trk = state.queue[state.currentTrackIndex];
       const curSec = (typeof getCurrentPlaybackTime === 'function') ? getCurrentPlaybackTime() : 0;
       if (trk) zoneGroupOnPlay(trk, curSec);

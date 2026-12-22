@@ -6,8 +6,7 @@
 function isNonQueueSourceActive() {
   return !!(
     (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive())
-    || (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey)
-    || (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0)
+    || (typeof onlineBarMode === 'function' && onlineBarMode())
     || (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource())
   );
 }

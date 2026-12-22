@@ -35,6 +35,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['網路電台 · ‖', 'Internet Radio · ‖'],
   ['網路電台僅支援桌面版執行環境', 'Internet radio requires the desktop app'],
   ['無效的電台串流網址', 'Invalid station stream URL'],
+['裝置無法跳到指定位置：‖', 'The device could not seek: ‖'],
   ['無法播放電台：‖', 'Could not play the station: ‖'],
   ['已停止網路電台', 'Internet radio stopped'],
   ['載入電台失敗：‖', 'Could not load stations: ‖'],

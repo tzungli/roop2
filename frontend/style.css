@@ -5613,9 +5613,10 @@ body.table-col-resizing * {
   background-color: var(--bg-player);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.35);
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(210px, 1fr) minmax(0, 440px) minmax(210px, 1fr);
+  column-gap: 8px;
   align-items: center;
-  justify-content: space-between;
   padding: 0 16px;
   z-index: 1000;
   min-width: 840px;
@@ -5827,10 +5828,7 @@ body.table-col-resizing * {
   display: flex;
   flex-direction: column;
   align-items: center;
-  flex: 1;
-  max-width: 440px;
-  min-width: 260px;
-  margin: 0 8px;
+  min-width: 0;
 }
 
 .signal-path-btn {
@@ -5904,7 +5902,21 @@ body.table-col-resizing * {
   display: flex;
   align-items: center;
   gap: 16px;
+  width: 100%;
   margin-bottom: 6px;
+}
+
+/* 兩側等寬，播放鍵固定在正中央 */
+.player-controls-side {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: inherit;
+  flex: 1 1 0;
+}
+
+.ctrl-play + .player-controls-side {
+  justify-content: flex-start;
 }
 
 .ctrl-btn {
@@ -7173,6 +7185,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   justify-content: flex-end;
   gap: 12px;
   min-width: 200px;
+  justify-self: end;
 }
 
 .roo-bottom-btn {
@@ -16817,22 +16830,30 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   justify-content: space-between;
   gap: 12px;
   padding: 15px 18px;
-  border-radius: 7px;
-  border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.03);
-  transition: background 0.16s ease, border-color 0.16s ease;
+  border-radius: 2px;
+  border: none;
+  background: var(--overview-tonal);
   min-width: 0;
   min-height: 70px;
 }
 
-.roo-device-manage-row.is-enabled {
-  background: rgba(124, 92, 255, 0.12);
-  border-color: transparent;
+.roo-device-manage-row.is-enabled .roo-device-manage-icon {
+  color: var(--album-accent);
 }
 
-.roo-device-manage-row.is-disabled {
-  background: rgba(255, 255, 255, 0.02);
-  border-color: var(--border-color);
+.roo-device-manage-row.is-disabled .roo-device-manage-icon,
+.roo-device-manage-row.is-disabled .roo-device-manage-name {
+  color: var(--text-sub);
+}
+
+.roo-device-manage-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 8px;
+  vertical-align: bottom;
+  font-weight: 600;
+  color: var(--album-accent);
 }
 
 .roo-device-manage-left {
@@ -16882,6 +16903,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 .roo-device-manage-right {
   display: flex;
+  align-items: center;
   gap: 6px;
 }
 
@@ -16902,6 +16924,15 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .roo-device-enable-btn:hover,
 .roo-device-disable-btn:hover {
   background: color-mix(in srgb, var(--text-main) 16%, transparent);
+}
+
+.roo-device-disable-btn {
+  background: var(--album-accent);
+  color: var(--album-accent-fg);
+}
+
+.roo-device-disable-btn:hover {
+  background: color-mix(in srgb, var(--album-accent) 85%, var(--text-main));
 }
 
 .roo-device-gear-wrap {
@@ -17014,16 +17045,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 
 [data-theme="light"] .roo-settings-row.roo-settings-row-no-divider {
   border-bottom-color: transparent;
-}
-
-[data-theme="light"] .roo-device-manage-row.is-enabled {
-  background: #dfe4ec;
-  border-color: transparent;
-}
-
-[data-theme="light"] .roo-device-manage-row.is-disabled {
-  background: #ffffff;
-  border-color: #d6dce5;
 }
 
 [data-theme="light"] .roo-device-gear-menu {
@@ -22512,97 +22533,6 @@ body.roo-window-hidden *::after {
   background: rgba(220, 38, 38, 0.28);
 }
 
-.radio-now-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 16px;
-  background: var(--overview-tonal, rgba(255, 255, 255, 0.05));
-  border-left: 3px solid var(--album-accent, #6366f1);
-  border-radius: 2px;
-}
-
-.radio-now-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1;
-}
-
-.radio-now-art {
-  width: 44px;
-  height: 44px;
-  border-radius: 2px;
-  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
-  overflow: hidden;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-}
-
-.radio-now-art img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.radio-now-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.radio-now-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.radio-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
-  background: var(--album-accent, #6366f1);
-  flex-shrink: 0;
-}
-
-.radio-now-station {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-main);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.radio-now-tech {
-  font-size: 11px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.radio-now-track {
-  font-size: 12.5px;
-  color: var(--text-secondary, var(--text-muted));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.radio-now-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
 .radio-tabs {
   display: flex;
   align-items: center;
@@ -22768,135 +22698,6 @@ body.roo-window-hidden *::after {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.podcast-player-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 16px;
-  background: var(--overview-tonal, rgba(255, 255, 255, 0.05));
-  border-left: 3px solid var(--album-accent, #6366f1);
-  border-radius: 2px;
-}
-
-.podcast-player-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.podcast-player-info {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1;
-}
-
-.podcast-player-art {
-  width: 44px;
-  height: 44px;
-  border-radius: 2px;
-  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.podcast-player-art img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.podcast-player-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.podcast-player-ep {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--text-main);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.podcast-player-show {
-  font-size: 12px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.podcast-player-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.podcast-speed-select {
-  background: var(--overview-tonal-hover, rgba(255, 255, 255, 0.08));
-  color: var(--text-main);
-  border: none;
-  border-radius: 2px;
-  padding: 7px 8px;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  outline: none;
-}
-
-.podcast-seek-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.podcast-time {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  min-width: 44px;
-}
-
-.podcast-time:last-child {
-  text-align: right;
-}
-
-.podcast-seek-slider {
-  -webkit-appearance: none;
-  appearance: none;
-  flex: 1;
-  height: 4px;
-  border-radius: 2px;
-  background: linear-gradient(
-    to right,
-    var(--album-accent, #6366f1) 0%,
-    var(--album-accent, #6366f1) var(--pod-pct, 0%),
-    var(--overview-tonal-hover, rgba(255, 255, 255, 0.14)) var(--pod-pct, 0%),
-    var(--overview-tonal-hover, rgba(255, 255, 255, 0.14)) 100%
-  );
-  outline: none;
-  cursor: pointer;
-}
-
-.podcast-seek-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 10px;
-  height: 12px;
-  border-radius: 2px;
-  background: var(--album-accent, #6366f1);
-  cursor: pointer;
 }
 
 .podcast-toolbar-row {
@@ -23208,22 +23009,79 @@ body.roo-window-hidden *::after {
   cursor: pointer;
 }
 
-.ctrl-pod-speed {
-  font-size: 11px !important;
-  font-weight: 700 !important;
-  font-variant-numeric: tabular-nums;
-  padding: 3px 7px !important;
-  border-radius: 2px !important;
-  background: var(--overview-tonal, rgba(255, 255, 255, 0.08)) !important;
-  color: var(--text-main) !important;
-  width: auto !important;
-  height: 24px !important;
-  line-height: 1 !important;
+/* 播放列：網路電台與 Podcast */
+#playerBar:not([data-online]) .only-online,
+#playerBar:not([data-online="radio"]) .only-radio,
+#playerBar:not([data-online="podcast"]) .only-podcast,
+#playerBar[data-online] #btnShuffle,
+#playerBar[data-online] #btnRepeat,
+#playerBar[data-online="radio"] .scrubber-handle {
+  display: none;
 }
 
-.ctrl-pod-speed.is-fast {
-  background: var(--album-accent, #6366f1) !important;
-  color: #fff !important;
+#playerBar[data-online] .player-controls {
+  gap: 8px;
+}
+
+#playerBar[data-online] .player-left {
+  width: 100%;
+  max-width: 420px;
+}
+
+#playerBar[data-online] .player-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+#playerBar[data-online] .time-label {
+  width: 46px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+#playerBar[data-online="radio"] .time-label {
+  width: 80px;
+}
+
+#playerBar[data-online="radio"] #currentTimeLabel {
+  text-align: right;
+}
+
+#playerBar[data-online="radio"] .scrubber-bar {
+  cursor: default;
+}
+
+.ctrl-btn.online-btn {
+  width: auto;
+  min-width: 32px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-main) 8%, transparent);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ctrl-btn.online-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-main) 15%, transparent);
+}
+
+.ctrl-btn.online-btn.is-on,
+.ctrl-btn.online-btn.is-on:hover:not(:disabled) {
+  background: var(--album-accent);
+  color: var(--album-accent-fg);
+}
+
+#playerBar .ctrl-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .win-format-pills {

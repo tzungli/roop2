@@ -1664,7 +1664,7 @@ function initGlobalPlaybackShortcuts() {
         playNextTrack(false);
       } else {
         const track = state.queue && state.queue[state.currentTrackIndex];
-        const total = (track && track.duration) || (nativeAudio && nativeAudio.duration) || 300;
+        const total = onlineBarMode() ? Infinity : ((track && track.duration) || (nativeAudio && nativeAudio.duration) || 300);
         const cur = Number(getCurrentPlaybackTime()) || 0;
         seekPlaybackTo(Math.min(total, cur + 5));
       }
@@ -3318,7 +3318,7 @@ function tickListeningTimeLedger() {
   let anyPlaying = false;
 
   // 1. Active audio zone
-  if (state.isPlaying && state.queue && state.currentTrackIndex >= 0) {
+  if (state.isPlaying && !onlineBarMode() && state.queue && state.currentTrackIndex >= 0) {
     const activeTrack = state.queue[state.currentTrackIndex];
     if (activeTrack && !activeTrack.isDemo) {
       anyPlaying = true;
@@ -3381,7 +3381,7 @@ function isTrackFromTidal(track) {
 }
 
 function isAnyZonePlayingTidal() {
-  if (state.isPlaying && Array.isArray(state.queue) && state.currentTrackIndex >= 0) {
+  if (state.isPlaying && !onlineBarMode() && Array.isArray(state.queue) && state.currentTrackIndex >= 0) {
     if (isTrackFromTidal(state.queue[state.currentTrackIndex])) return true;
   }
   if (state.zones && typeof state.zones === 'object') {
@@ -4349,7 +4349,9 @@ function syncAllFavoriteUIs() {
   updateBadgesAndStats();
 
   // If playing, update player heart
-  if (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) {
+  if (onlineBarMode()) {
+    syncBottomPlayerHeartForRadioOrPodcast();
+  } else if (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) {
     const isFav = isTrackFavorite(state.queue[state.currentTrackIndex]);
     const playerHeartBtn = document.getElementById('btnPlayerHeart');
     if (playerHeartBtn) {
@@ -17291,8 +17293,11 @@ async function playCurrentTrack() {
   if (state.currentTrackIndex < 0 || state.currentTrackIndex >= state.queue.length) return;
   if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
     await yieldAirplayForAppPlayback();
+  } else if (onlineBarMode()) {
+    await yieldExternalSources(null);
   }
   const track = state.queue[state.currentTrackIndex];
+  if (!track) return;
   cancelPendingStartupZoneRestore();
   schedulePersistPlaybackState();
 
@@ -18598,7 +18603,9 @@ function updateSignalPathUI(track = null) {
 
     if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta) {
       const isOffline = !!(_podcastDownloadsMap && _podcastDownloadsMap[_podcastActiveEpKey]);
-      const speed = (_podcastAudioEl && _podcastAudioEl.playbackRate) || 1.0;
+      const podDlna = podcastOnDlna();
+      const podOutName = podDlna ? ((state.activeDlnaDevice && state.activeDlnaDevice.name) || 'DLNA') : 'System Output';
+      const speed = podDlna ? 1.0 : _podcastSpeed;
       const hasSpeed = Math.abs(speed - 1.0) > 0.05;
       const dotColor = hasSpeed ? 'blue' : 'green';
       const qualityTitle = hasSpeed ? `訊號路徑: Podcast (${speed}x)` : '訊號路徑: Podcast';
@@ -18613,7 +18620,7 @@ function updateSignalPathUI(track = null) {
       const popTitle = document.getElementById('signalPopoverQualityTitle');
       if (popTitle) popTitle.textContent = qualityTitle;
       const popZone = document.getElementById('signalPopoverZoneName');
-      if (popZone) popZone.textContent = 'System Output';
+      if (popZone) popZone.textContent = podOutName;
       const popDot = document.getElementById('signalPopoverZoneDot');
       if (popDot) popDot.className = `signal-popover-dot ${dotColor}`;
 
@@ -18645,16 +18652,16 @@ function updateSignalPathUI(track = null) {
       const trDesc = document.getElementById('timelineTransportDesc');
       if (trDesc) trDesc.textContent = 'rooPlayer';
       const outTitle = document.getElementById('timelineOutputTitle');
-      if (outTitle) outTitle.textContent = 'System Output';
+      if (outTitle) outTitle.textContent = podOutName;
       const outDot = document.getElementById('timelineOutputDot');
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
-      if (outDesc) outDesc.textContent = sharedMixerLabel();
+      if (outDesc) outDesc.textContent = podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel();
       return;
     }
 
     // 0b. Internet Radio active: show exact live radio codec, Smart DSP & output zone
-    if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && _radioLastStatus && _radioLastStatus.active) {
+    if (onlineBarMode() === 'radio' && _radioLastStatus) {
       const st = _radioLastStatus;
       const codec = String(st.codec || 'STREAM').toUpperCase();
       const isLosslessRadio = ['FLAC', 'WAV', 'ALAC', 'PCM'].includes(codec);
@@ -19176,8 +19183,7 @@ function peqScheduleReapply() {
     peqReapplyTimer = null;
     if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
     if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
-    if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0) return;
-    if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey) return;
+    if (onlineBarMode()) return;
     if (!state.isPlaying) return;
     restartCurrentStreamWithDsp();
   }, 220);
@@ -20320,7 +20326,7 @@ function updatePlayerReplayGainBadge(track = undefined) {
   }
 
   // Internet Radio active: show broadcast auto-leveling badge for lossy radio, hide for lossless FLAC
-  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && _radioLastStatus && _radioLastStatus.active) {
+  if (onlineBarMode() === 'radio' && _radioLastStatus) {
     const codec = String(_radioLastStatus.codec || '').toUpperCase();
     const isLossless = ['FLAC', 'WAV', 'ALAC', 'PCM'].includes(codec);
     if (!isLossless) {
@@ -20943,6 +20949,7 @@ function renderConvInfo(info) {
 // Restart the active stream with the current DSP stage configuration (conv card controls).
 // Falls back to bit-perfect passthrough when nothing is active anymore.
 async function restartCurrentStreamWithDsp() {
+  if (onlineBarMode()) return;
   const track = state.queue[state.currentTrackIndex];
   if (!track || track.isDemo || !state.isPlaying) return;
   if (!track.filePath && !track.isTidal) return;
@@ -22145,8 +22152,7 @@ function triggerLiveDspUpdate(options = {}) {
   } catch (e) {}
   if (typeof syncSubsonicDspProfile === 'function') syncSubsonicDspProfile();
   if (typeof syncRadioDsp === 'function') syncRadioDsp();
-  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0) return;
-  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey) return;
+  if (onlineBarMode()) return;
   if (!state.isPlaying) return;
   const track = state.queue[state.currentTrackIndex];
   if (!track || track.isDemo || !track.filePath) return;
@@ -23066,7 +23072,7 @@ function getActiveNowPlayingTrack() {
 function updateNowPlayingPlaybackProgress() {
   if (document.hidden) return;
   const modal = document.getElementById('nowPlayingModal');
-  if (!modal || modal.style.display === 'none') return;
+  if (!modal || modal.style.display === 'none' || onlineBarMode()) return;
   const track = getActiveNowPlayingTrack();
   if (!track) return;
 
@@ -23124,6 +23130,8 @@ function getCurrentPlaybackTime() {
   if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive() && typeof getSpotifyCurrentPositionSec === 'function') {
     return getSpotifyCurrentPositionSec();
   }
+  const online = onlineBarMode();
+  if (online) return online === 'podcast' ? podcastPos() : 0;
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     return dlnaSmoothedPosSec(); // DLNA：連續推算的位置（裝置位置輪詢每 1 秒才一次）
   }
@@ -23143,6 +23151,11 @@ function getCurrentPlaybackTime() {
 function seekPlaybackTo(targetSec) {
   if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive() && typeof spotifyConnectSeekSec === 'function') {
     spotifyConnectSeekSec(targetSec);
+    return;
+  }
+  const online = onlineBarMode();
+  if (online) {
+    if (online === 'podcast') podcastSeek(targetSec);
     return;
   }
   const track = state.queue[state.currentTrackIndex];
@@ -23857,22 +23870,15 @@ function togglePlayPause() {
     spotifyConnectTogglePlayPause();
     return;
   }
-  // Bottom player bar integration: Podcast play/pause
-  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
-    if (_podcastAudioEl.paused) _podcastAudioEl.play().catch(() => {});
-    else _podcastAudioEl.pause();
+  // 網路電台與 Podcast
+  const online = onlineBarMode();
+  if (online === 'podcast') {
+    podcastSetPlaying(!podcastIsPlaying());
     return;
   }
-  // Bottom player bar integration: Internet Radio stop / resume
-  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stopInternetRadio === 'function') {
-    if (_radioLastStation) _radioPausedStation = _radioLastStation;
-    stopInternetRadio(false);
-    return;
-  }
-  if (typeof _radioPausedStation === 'object' && _radioPausedStation && typeof playInternetRadioStation === 'function') {
-    const st = _radioPausedStation;
-    _radioPausedStation = null;
-    playInternetRadioStation(st);
+  if (online === 'radio') {
+    if (_radioPausedStation) playInternetRadioStation(_radioPausedStation);
+    else pauseInternetRadio();
     return;
   }
   if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
@@ -23950,7 +23956,10 @@ function togglePlayPause() {
           });
       } else {
         // If not playing or starting from 0, properly initiate playback with URI
+        const resumeAt = Number(currentTrack._resumeAtSec) || 0;
+        delete currentTrack._resumeAtSec;
         playCurrentTrack();
+        if (resumeAt > 0) seekWhenPlaying(currentTrack, resumeAt);
       }
     }
     return;
@@ -24178,15 +24187,7 @@ function playNextTrack(fromAutoEnd = false) {
     spotifyConnectNext();
     return;
   }
-  if (!fromAutoEnd && typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
-    const dur = Number.isFinite(_podcastAudioEl.duration) ? _podcastAudioEl.duration : Infinity;
-    _podcastAudioEl.currentTime = Math.min(dur, (_podcastAudioEl.currentTime || 0) + 30);
-    return;
-  }
-  if (!fromAutoEnd && typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stepRadioStation === 'function') {
-    stepRadioStation(1);
-    return;
-  }
+  if (!fromAutoEnd && stepOnlineSource(1)) return;
   if (!state.queue.length) return;
 
   if (state.isShuffle) {
@@ -24244,14 +24245,7 @@ function playPrevTrack() {
     spotifyConnectPrev();
     return;
   }
-  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
-    _podcastAudioEl.currentTime = Math.max(0, (_podcastAudioEl.currentTime || 0) - 15);
-    return;
-  }
-  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stepRadioStation === 'function') {
-    stepRadioStation(-1);
-    return;
-  }
+  if (stepOnlineSource(-1)) return;
   if (!state.queue.length) return;
 
   const track = state.queue[state.currentTrackIndex];
@@ -24359,7 +24353,7 @@ function stopPlaybackAtEnd() {
 let isTrackEndingHandled = false;
 
 function onTrackEnded() {
-  if (isTrackEndingHandled) return;
+  if (isTrackEndingHandled || onlineBarMode()) return;
   isTrackEndingHandled = true;
   setTimeout(() => { isTrackEndingHandled = false; }, 600);
 
@@ -24397,7 +24391,7 @@ function onTrackEnded() {
 let timeUpdateRaf = null;
 
 nativeAudio.addEventListener('timeupdate', () => {
-  if (!isLocalOrAsioZone(state.activeAudioZone)) return;
+  if (!isLocalOrAsioZone(state.activeAudioZone) || onlineBarMode()) return;
   const track = state.queue[state.currentTrackIndex];
   if (!track) return;
 
@@ -24421,7 +24415,7 @@ nativeAudio.addEventListener('timeupdate', () => {
   if (!timeUpdateRaf && !document.hidden) {
     timeUpdateRaf = requestAnimationFrame(() => {
       timeUpdateRaf = null;
-      if (document.hidden) return;
+      if (document.hidden || onlineBarMode()) return;
       if (isCurrentDsd) {
         const current = currentDsdOffset + nativeAudio.currentTime;
         const total = track.duration || 300;
@@ -24503,6 +24497,24 @@ function stopVirtualProgress() {
 }
 
 // ----------------- Scrubber & Volume -----------------
+// 拖曳時先預覽位置，放開後由 click 事件跳轉
+let _scrubDragging = false;
+scrubberBar.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || onlineBarMode() === 'radio') return;
+  _scrubDragging = true;
+  try { scrubberBar.setPointerCapture(e.pointerId); } catch (_) {}
+});
+scrubberBar.addEventListener('pointermove', (e) => {
+  if (!_scrubDragging) return;
+  const rect = scrubberBar.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  setScrubberFillPercent(ratio * 100, true);
+  if (onlineBarMode() === 'podcast') currentTimeLabel.textContent = formatOnlineTime(ratio * podcastDur());
+});
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach((type) => {
+  scrubberBar.addEventListener(type, () => { _scrubDragging = false; });
+});
+
 scrubberBar.addEventListener('click', (e) => {
   const rect = scrubberBar.getBoundingClientRect();
   const clickX = e.clientX - rect.left;
@@ -24517,19 +24529,9 @@ scrubberBar.addEventListener('click', (e) => {
     }
     return;
   }
-  // Bottom player bar integration: Podcast seek / Radio live non-seekable
-  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastAudioEl) {
-    const dur = Number.isFinite(_podcastAudioEl.duration) && _podcastAudioEl.duration > 0
-      ? _podcastAudioEl.duration
-      : ((_podcastActiveEpMeta && _podcastActiveEpMeta.durationSecs) || 0);
-    if (dur > 0) {
-      const targetSec = Math.max(0, Math.min(dur, ratio * dur));
-      try { _podcastAudioEl.currentTime = targetSec; } catch (_) {}
-      updatePodcastSeekUI(targetSec, dur);
-    }
-    return;
-  }
-  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0) {
+  const online = onlineBarMode();
+  if (online) {
+    if (online === 'podcast' && podcastDur() > 0) podcastSeek(ratio * podcastDur());
     return;
   }
 
@@ -25559,8 +25561,8 @@ if (typeof document !== 'undefined') {
 }
 
 let _lastScrubberPctKey = -1;
-function setScrubberFillPercent(pct) {
-  if (!scrubberFill || document.hidden) return;
+function setScrubberFillPercent(pct, fromDrag = false) {
+  if (!scrubberFill || document.hidden || (_scrubDragging && !fromDrag)) return;
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
   const rounded = Math.round(clamped * 20) / 20;
   if (rounded === _lastScrubberPctKey) return;
@@ -25569,7 +25571,7 @@ function setScrubberFillPercent(pct) {
 }
 
 function renderExclusiveProgress() {
-  if (document.hidden) return;
+  if (document.hidden || onlineBarMode()) return;
   const track = state.queue[state.currentTrackIndex];
   if (!track) return;
   const total = (track.duration && track.duration > 0) ? track.duration : 0;
@@ -25597,7 +25599,7 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       const audible = Number(ev.audible) || 0;
       const curSec = exclusiveStreamStartSec + audible / exclusiveRate;
       exclusiveSetAuthoritativePos(curSec);
-      if (!isLocalOrAsioZone(state.activeAudioZone)) return;
+      if (!isLocalOrAsioZone(state.activeAudioZone) || onlineBarMode()) return;
       renderExclusiveProgress();
       const track = state.queue[state.currentTrackIndex];
       const total = (track && track.duration) ? track.duration : 0;
@@ -25610,7 +25612,9 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
         else applyExclusiveGaplessAdvanceUI();
       }
     } else if (ev.ev === 'eof') {
-      if (exclusiveActive) {
+      if (exclusiveActive && _radioUsingExclusive) {
+        failInternetRadio('電台播放中斷：輸出串流已結束');
+      } else if (exclusiveActive) {
         if (isLocalOrAsioZone(state.activeAudioZone)) {
           exclusiveHandleEnded();
         } else {
@@ -25624,7 +25628,13 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       const track = state.queue[state.currentTrackIndex];
       const wasPlaying = state.isPlaying;
       const wasAsio = isAsioZone(state.activeAudioZone);
+      const wasRadio = _radioUsingExclusive;
       exclusiveFallbackShared(ev.msg);
+      if (wasRadio) {
+        if (wasAsio) pauseInternetRadio();
+        else routeRadioToActiveZone(_radioLastStatus).catch(() => {});
+        return;
+      }
       if (isViewingLocalOrAsio && !wasAsio && wasPlaying && track && track.filePath) {
         if (isDsdFilePath(track.filePath)) playDsdTrack(track, resumeSec);
         else playSoxTrack(track, resumeSec);
@@ -25638,13 +25648,16 @@ function setExclusiveOff(note) {
   state.exclusive = false;
   try { localStorage.setItem('rooplayer_exclusive_output', '0'); } catch (err) {}
   const resumeSec = exclusiveActive ? exclusivePosSec : 0;
-  const wasPlaying = state.isPlaying;
+  const wasRadio = _radioUsingExclusive;
+  const wasPlaying = state.isPlaying && !onlineBarMode();
   const track = state.queue[state.currentTrackIndex];
   exclusiveStopStream();
   releaseExclusiveLineOut();
   updateExclusiveBtnState();
   updateSignalPathUI();
-  if (wasPlaying && track && track.filePath) {
+  if (wasRadio) {
+    routeRadioToActiveZone(_radioLastStatus).catch(() => {});
+  } else if (wasPlaying && track && track.filePath) {
     if (isDsdFilePath(track.filePath)) playDsdTrack(track, resumeSec);
     else playSoxTrack(track, resumeSec);
   }
@@ -25703,7 +25716,7 @@ updateSignalPathUI = function (track = null) {
   baseUpdateSignalPathUI(track);
   if (exclusiveActive && exclusiveRate) {
     const curTrk = track || ((state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) || null);
-    const isRadio = typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0;
+    const isRadio = !!onlineBarMode();
     const dspActive = localDspActive(curTrk);
     const isBitPerfect = !dspActive && exclusiveOutputMatchesSource(curTrk);
     const signalLightDot = document.getElementById('signalLightDot');
@@ -25788,7 +25801,9 @@ if (btnExclusive) {
         const nativePick = exclusiveChooseRate(44100, 44100) || rates[0];
         showToast(`🎚️ WASAPI 獨佔模式已啟用：本機播放改以 ${formatKhz(nativePick)} 24-bit 直出（最高 ${formatKhz(rates[0])}，系統音效暫停）`);
         // 正在播放 → 立刻以獨佔從目前位置續播
-        if (state.isPlaying && state.currentTrackIndex >= 0) {
+        if (onlineBarMode()) {
+          if (_radioActiveSessionId && _radioRoutedOutRate) routeRadioToActiveZone(_radioLastStatus).catch(() => {});
+        } else if (state.isPlaying && state.currentTrackIndex >= 0) {
           const track = state.queue[state.currentTrackIndex];
           if (track && track.filePath) {
             const at = getCurrentPlaybackTime();
@@ -29144,30 +29159,15 @@ function setupPlayerControls() {
   const playerCoverBox = document.getElementById('playerCoverBox');
   if (playerCoverBox) {
     playerCoverBox.addEventListener('click', () => {
-      if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0) {
-        if (typeof navigateTo === 'function') navigateTo('radio');
-        return;
-      }
-      if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey) {
-        if (typeof navigateTo === 'function') navigateTo('podcast');
+      const online = onlineBarMode();
+      if (online) {
+        navigateTo(online);
         return;
       }
       openNowPlayingModal();
     });
   }
-  const btnPlayerPodSpeed = document.getElementById('btnPlayerPodSpeed');
-  if (btnPlayerPodSpeed) {
-    btnPlayerPodSpeed.addEventListener('click', () => {
-      const speeds = [1.0, 1.25, 1.5, 1.75, 2.0, 0.75];
-      const cur = (_podcastAudioEl && _podcastAudioEl.playbackRate) || 1.0;
-      const idx = speeds.findIndex(s => Math.abs(s - cur) < 0.05);
-      const next = speeds[(idx + 1) % speeds.length];
-      if (_podcastAudioEl) _podcastAudioEl.playbackRate = next;
-      const sel = document.getElementById('podcastSpeedSelect');
-      if (sel) sel.value = String(next);
-      if (typeof updatePodcastPlayerBarState === 'function') updatePodcastPlayerBarState();
-    });
-  }
+  setupOnlineBarControls();
   const btnCloseNP = document.getElementById('btnCloseNowPlaying');
   if (btnCloseNP) {
     btnCloseNP.addEventListener('click', closeNowPlayingModal);
@@ -29283,6 +29283,13 @@ function setupPlayerControls() {
       activeZ.currentTrackIndex = -1;
       activeZ._explicitlySavedQueue = true;
     }
+    if (onlineBarMode()) {
+      _queueBeforeOnline = null;
+      renderQueue();
+      updateQueueActiveItem();
+      showToast('已清空播放佇列', { label: '復原', run: undoQueueEdit });
+      return;
+    }
     stopDemoSynth();
     stopVirtualProgress();
     exclusiveStopStream();
@@ -29327,12 +29334,13 @@ function setupPlayerControls() {
         return;
       }
       // Internet Radio active: toggle favorite for active station
-      if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && _radioLastStation) {
+      if (onlineBarMode() === 'radio' && _radioLastStation) {
         const fav = toggleRadioFavorite(_radioLastStation);
         if (typeof syncBottomPlayerHeartForRadioOrPodcast === 'function') syncBottomPlayerHeartForRadioOrPodcast();
         showToast(fav ? `已收藏電台：${_radioLastStation.name}` : `已移除電台收藏：${_radioLastStation.name}`);
         return;
       }
+      if (onlineBarMode()) return;
       if (state.currentTrackIndex !== -1 && state.queue[state.currentTrackIndex]) {
         toggleTrackFavorite(state.queue[state.currentTrackIndex], playerHeartBtn);
       } else {
@@ -30294,7 +30302,7 @@ function formatZoneDspSummary(dspObj, isLocalZone = false, isAirPlayZone = false
 
 function getZoneLiveInfo(zoneId) {
   if (zoneId === state.activeAudioZone) {
-    const trk = (state.queue && state.queue[state.currentTrackIndex]) || null;
+    const trk = onlineSourceTrack() || (state.queue && state.queue[state.currentTrackIndex]) || null;
     return {
       isPlaying: !!state.isPlaying,
       track: trk,
@@ -30875,16 +30883,15 @@ async function yieldExternalSources(except = null) {
     yielded = true;
     await setAudioCaptureEnabled(false, false, false);
   }
-  if (except !== 'radio') {
-    if (typeof _radioPausedStation !== 'undefined') _radioPausedStation = null;
-    if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && typeof stopInternetRadio === 'function') {
-      yielded = true;
-      await stopInternetRadio(false);
-    }
-  }
-  if (except !== 'podcast' && typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && typeof stopPodcastPlayback === 'function') {
+  // except 為 null 代表接著要播佇列裡的曲目，不需要把佇列還原成待播狀態
+  const primeQueue = except !== null;
+  if (except !== 'radio' && radioInBar()) {
     yielded = true;
-    stopPodcastPlayback(false);
+    await stopInternetRadio(false, primeQueue);
+  }
+  if (except !== 'podcast' && _podcastActiveEpKey) {
+    yielded = true;
+    await stopPodcastPlayback(false, primeQueue);
   }
   return yielded;
 }
@@ -32629,13 +32636,13 @@ function renderSettingsDevicesList() {
         <span class="roo-device-manage-icon">${getRoonDeviceIconSvg(iconTarget, false)}</span>
         <div class="roo-device-manage-text">
           <div class="roo-device-manage-name" title="${escapeXml(name)}">${escapeXml(name)}</div>
-          ${subtitle ? `<div class="roo-device-manage-sub" title="${escapeXml(subtitle)}">${escapeXml(subtitle)}</div>` : ''}
+          <div class="roo-device-manage-sub">${disabled ? '' : '<span class="roo-device-manage-state"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>已啟用</span></span>'}<span title="${escapeXml(subtitle)}">${escapeXml(subtitle)}</span></div>
         </div>
       </div>
       <div class="roo-device-manage-right">
         ${showControlPanel ? '<button type="button" class="roo-device-enable-btn roo-asio-cp-btn">控制台</button>' : ''}
         <button type="button" class="${disabled ? 'roo-device-enable-btn' : 'roo-device-disable-btn'} roo-device-toggle-btn">
-          ${disabled ? '啟用' : '停用'}
+          <span data-i18n-en="${disabled ? 'Enable' : 'Disable'}">${disabled ? '啟用' : '停用'}</span>
         </button>
       </div>
     `;
@@ -32793,10 +32800,11 @@ function syncWebDisplayState(force = false) {
   if (!window.electronAPI || !window.electronAPI.updateDisplayState) return;
   if (!getWebDisplayEnabledPref() && !force) return;
 
-  const track = (state.currentTrackIndex >= 0 && state.queue && state.queue[state.currentTrackIndex]) || null;
+  const online = onlineSourceTrack();
+  const track = online || (state.currentTrackIndex >= 0 && state.queue && state.queue[state.currentTrackIndex]) || null;
   const isPlaying = !!state.isPlaying;
   const curSec = track ? (Number(getCurrentPlaybackTime()) || 0) : 0;
-  const durSec = track ? (Number(track.duration) || Number(nativeAudio && nativeAudio.duration) || 0) : 0;
+  const durSec = online ? online.duration : (track ? (Number(track.duration) || Number(nativeAudio && nativeAudio.duration) || 0) : 0);
 
   let zoneName = 'System Output';
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice && state.activeDlnaDevice.name) {
@@ -32817,7 +32825,7 @@ function syncWebDisplayState(force = false) {
     if (/^https?:\/\//i.test(src)) coverSrc = src;
   }
 
-  const lyrics = Array.isArray(currentSyncedLyrics)
+  const lyrics = !online && Array.isArray(currentSyncedLyrics)
     ? currentSyncedLyrics.map(l => ({
         timeSec: Number(l.time) || 0,
         text: String(l.text || ''),
@@ -33675,7 +33683,7 @@ function saveActiveZoneSnapshot() {
   const z = ensureZoneState(zId, state.activeDlnaDevice);
   z.queue = Array.isArray(state.queue) ? state.queue.slice() : [];
   z.currentTrackIndex = state.currentTrackIndex;
-  z.isPlaying = !!state.isPlaying;
+  z.isPlaying = !!state.isPlaying && !onlineBarMode();
   z.volume = state.volume;
   z.lineOut = !!state.lineOut;
   z.lineOutRestoreVolume = (lineOutRestoreVolume !== null)
@@ -33688,7 +33696,13 @@ function saveActiveZoneSnapshot() {
   z.dsp = cloneDspConfig(state.dsp);
   saveZoneDspProfile(zId, z.dsp, null, { skipReceiverSync: true });
   schedulePersistPlaybackState();
-  if (isLocalOrAsioZone(zId)) {
+  if (onlineBarMode()) {
+    z.currentSec = 0;
+    z.durationSec = 0;
+    z.dlnaPosEstSec = 0;
+    z.dlnaHasStartedPlaying = false;
+    z.dlnaMaxProgressSec = 0;
+  } else if (isLocalOrAsioZone(zId)) {
     const baseOff = isCurrentDsd ? currentDsdOffset : (isCurrentSox ? currentSoxOffset : 0);
     z.currentSec = exclusiveActive
       ? (exclusiveSmoothedPosSec() || 0)
@@ -33774,6 +33788,10 @@ function syncPlayerBarForActiveZone() {
     }
   }
   if (typeof updateNowPlayingPlaybackProgress === 'function') updateNowPlayingPlaybackProgress();
+  if (onlineBarMode()) {
+    renderOnlineBar();
+    updatePodcastTimeUI();
+  }
 }
 
 function restoreZoneSnapshot(zoneId, deviceObj = null) {
@@ -33925,6 +33943,8 @@ async function switchAudioZone(target, options = {}) {
     return;
   }
   const myZoneSwitchSeq = ++_zoneSwitchSeq;
+  const zoneBeforeSwitch = state.activeAudioZone;
+  if (onlineBarMode()) primeQueueBeforeOnline();
   if (!isAutoRestore) {
     cancelPendingStartupZoneRestore();
     saveLastSelectedAudioZone(target);
@@ -33985,7 +34005,7 @@ async function switchAudioZone(target, options = {}) {
     const dev = asioTarget;
     if (state.activeAudioZone !== dev.id) {
       const prevWasLocalOrAsio = isLocalOrAsioZone(state.activeAudioZone);
-      const prevWasPlaying = !!state.isPlaying;
+      const prevWasPlaying = !!state.isPlaying && !onlineBarMode();
       const prevQueue = Array.isArray(state.queue) ? state.queue.slice() : [];
       const prevIdx = state.currentTrackIndex;
       if (prevWasLocalOrAsio) {
@@ -34046,7 +34066,7 @@ async function switchAudioZone(target, options = {}) {
     const dev = target;
     if (state.activeAudioZone !== dev.id) {
       // Multi-Zone Phase 1: keep local / other DLNA zones playing independently — just snapshot!
-      const prevWasPlaying = !!state.isPlaying;
+      const prevWasPlaying = !!state.isPlaying && !onlineBarMode();
       const prevQueue = Array.isArray(state.queue) ? state.queue.slice() : [];
       const prevIdx = state.currentTrackIndex;
       saveActiveZoneSnapshot();
@@ -34164,6 +34184,10 @@ async function switchAudioZone(target, options = {}) {
     const pos = typeof getCurrentPlaybackTime === 'function' ? Number(getCurrentPlaybackTime()) || 0 : 0;
     routeDlnaRxTrackToActiveZone(_dlnaRxCurrentTrack, pos).catch(() => {});
     updateDlnaReceiverStatusUI({ running: true, streaming: true, title: _dlnaRxCurrentTrack.title });
+  }
+
+  if (onlineBarMode() && state.activeAudioZone !== zoneBeforeSwitch) {
+    moveOnlineSourceToActiveZone().catch((err) => console.warn('[OnlineBar] zone switch failed:', err));
   }
 
   // Close output popover after selection
@@ -34330,7 +34354,7 @@ function handleDlnaProgress(prog) {
     return;
   }
 
-  if (isLocalOrAsioZone(state.activeAudioZone)) return;
+  if (isLocalOrAsioZone(state.activeAudioZone) || onlineBarMode()) return;
 
   if (dlnaPreparing) {
     clearDlnaPrepareUi();
@@ -37414,6 +37438,256 @@ function openAlbumEditModal(album) {
 }
 
 // ============================================================================
+// 底部播放列：網路電台與 Podcast 共用
+// ============================================================================
+let _onlineKind = '';            // 最近一次啟動的線上來源：'radio' | 'podcast'
+let _onlineBarShown = '';
+let _queueBeforeOnline = null;   // 播線上來源之前，音樂佇列停在哪裡：{ track, sec, playing }
+let _onlineDlnaChain = Promise.resolve();
+
+function radioInBar() {
+  return !!(_radioStarting || _radioActiveSessionId !== 0 || _radioPausedStation);
+}
+
+// 播放列目前屬於哪個線上來源（'' 代表音樂佇列或其他來源）；暫停中也算
+function onlineBarMode() {
+  const radio = radioInBar();
+  const podcast = !!(_podcastActiveEpKey && _podcastActiveEpMeta);
+  if (radio && podcast) return _onlineKind;
+  return radio ? 'radio' : (podcast ? 'podcast' : '');
+}
+
+// 給裝置清單與網頁顯示器使用的曲目資訊
+function onlineSourceTrack() {
+  const mode = onlineBarMode();
+  if (!mode) return null;
+  const view = mode === 'podcast' ? podcastBarView() : radioBarView();
+  return {
+    id: mode === 'podcast' ? _podcastActiveEpKey : radioBarStationUrl(),
+    title: view.title,
+    artist: mode === 'podcast' ? _podcastActiveEpMeta.showTitle : view.station,
+    album: '',
+    cover: view.cover,
+    duration: mode === 'podcast' ? podcastDur() : 0,
+  };
+}
+
+function stepOnlineSource(delta) {
+  const mode = onlineBarMode();
+  if (mode === 'podcast') stepPodcastEpisode(delta);
+  else if (mode === 'radio') stepRadioStation(delta);
+  return !!mode;
+}
+
+function formatOnlineTime(secs) {
+  return formatPodcastTime(secs).replace(/^0(\d:)/, '$1');
+}
+
+// 同一台裝置的推送、停止、暫停與跳轉依序送出，避免較晚到的停止指令關掉新的串流
+function queueOnlineDlna(task) {
+  const run = _onlineDlnaChain.then(task);
+  _onlineDlnaChain = run.catch(() => {});
+  return run;
+}
+
+function stopOnlineDlna(deviceId) {
+  return queueOnlineDlna(() => Promise.race([
+    window.electronAPI.stopDlna(deviceId).catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 4000)),
+  ]));
+}
+
+function pushOnlineDlna(payload, isCurrent) {
+  return queueOnlineDlna(async () => {
+    if (!isCurrent()) return false;
+    await window.electronAPI.dlnaPlayLiveUrl(payload);
+    return true;
+  });
+}
+
+function rememberQueueBeforeOnline() {
+  if (isNonQueueSourceActive()) return;
+  const track = state.queue[state.currentTrackIndex];
+  _queueBeforeOnline = track
+    ? { track, sec: Number(getCurrentPlaybackTime()) || Number(track._resumeAtSec) || 0, playing: !!state.isPlaying }
+    : null;
+}
+
+function stopLocalQueueAudio() {
+  stopDemoSynth();
+  stopVirtualProgress();
+  exclusiveStopStream();
+  if (nativeAudio.getAttribute('src')) {
+    nativeAudio.pause();
+    nativeAudio.removeAttribute('src');
+    nativeAudio.load();
+  }
+  isCurrentDsd = false;
+  isCurrentSox = false;
+  currentDsdOffset = 0;
+  currentSoxOffset = 0;
+  virtualCurrentSec = 0;
+  if (!isLocalOrAsioZone(state.activeAudioZone) && state.zones && state.zones.local) state.zones.local.isPlaying = false;
+}
+
+async function stopQueueForOnline() {
+  if (_queueBeforeOnline && _queueBeforeOnline.playing && window.RooZoneGroup) window.RooZoneGroup.onStop();
+  if (isLocalOrAsioZone(state.activeAudioZone)) {
+    stopLocalQueueAudio();
+    return;
+  }
+  clearDlnaPrepareUi();
+  const back = _queueBeforeOnline;
+  if (!back || !back.playing) return;
+  back.playing = false;
+  await stopOnlineDlna(state.activeAudioZone);
+}
+
+// 把佇列設回待播：按下播放會從離開時的位置接續
+function primeQueueBeforeOnline() {
+  const back = _queueBeforeOnline;
+  _queueBeforeOnline = null;
+  const i = state.currentTrackIndex;
+  const track = state.queue[i];
+  if (!track) return 0;
+  state.queue[i] = Object.assign({}, track, { _restoredSession: true });
+  if (back && back.track === track && back.sec > 2) state.queue[i]._resumeAtSec = back.sec;
+  return Number(state.queue[i]._resumeAtSec) || 0;
+}
+
+function renderOnlineBar() {
+  const bar = document.getElementById('playerBar');
+  const mode = onlineBarMode();
+  _onlineBarShown = mode;
+  if (!mode) {
+    bar.removeAttribute('data-online');
+    return;
+  }
+  bar.setAttribute('data-online', mode);
+  const view = mode === 'podcast' ? podcastBarView() : radioBarView();
+  playerTitle.textContent = view.title;
+  playerArtist.textContent = view.detail;
+  playerArtist.onclick = () => navigateTo(mode);
+  const cover = view.cover || 'icon.png';
+  if (playerCoverImg.getAttribute('src') !== cover) {
+    playerCoverImg.onerror = () => {
+      playerCoverImg.onerror = null;
+      playerCoverImg.src = 'icon.png';
+    };
+    playerCoverImg.src = cover;
+  }
+  btnPrev.title = view.prevTitle;
+  btnNext.title = view.nextTitle;
+  btnPrev.disabled = !view.canPrev;
+  btnNext.disabled = !view.canNext;
+  document.getElementById('btnOnlineStop').title = view.stopTitle;
+  if (mode === 'radio') {
+    currentTimeLabel.textContent = view.live ? 'LIVE' : '';
+    totalTimeLabel.textContent = view.format;
+    setScrubberFillPercent(view.live ? 100 : 0);
+  } else {
+    updatePodcastBarOptions();
+  }
+  state.isPlaying = view.playing;
+  updatePlayPauseBtnUI();
+  syncBottomPlayerHeartForRadioOrPodcast();
+  updatePlayerReplayGainBadge();
+  updateSignalPathUI();
+}
+
+// 線上來源結束後把播放列還給音樂佇列
+function leaveOnlineBar(primeQueue = true) {
+  if (onlineBarMode()) {
+    renderOnlineBar();
+    return;
+  }
+  if (!_onlineBarShown) return;
+  renderOnlineBar();
+  btnPrev.title = '上一首';
+  btnNext.title = '下一首';
+  btnPrev.disabled = false;
+  btnNext.disabled = false;
+  state.isPlaying = false;
+  _lastCurTimeText = '';
+  _lastTotalTimeText = '';
+  if (!primeQueue) {
+    _queueBeforeOnline = null;
+    currentTimeLabel.textContent = '0:00';
+    totalTimeLabel.textContent = '0:00';
+    setScrubberFillPercent(0);
+    updatePlayPauseBtnUI();
+    return;
+  }
+  const resumeAt = primeQueueBeforeOnline();
+  const track = state.queue[state.currentTrackIndex];
+  playerArtist.onclick = track ? () => openArtistDetail(track.artist) : null;
+  if (!track) playerCoverImg.src = 'icon.png';
+  if (!isLocalOrAsioZone(state.activeAudioZone)) dlnaResetPosClock(0);
+  syncPlayerBarForActiveZone();
+  syncBottomPlayerHeartForRadioOrPodcast();
+  if (track && resumeAt > 0 && track.duration > 0) {
+    currentTimeLabel.textContent = formatDuration(resumeAt);
+    setScrubberFillPercent((resumeAt / track.duration) * 100);
+  }
+}
+
+// 切換輸出裝置時，播放中的電台或 Podcast 跟著換到新裝置
+async function moveOnlineSourceToActiveZone() {
+  const z = state.zones && state.zones[state.activeAudioZone];
+  const track = state.queue[state.currentTrackIndex];
+  _queueBeforeOnline = track ? { track, sec: Number((z && z.currentSec) || track._resumeAtSec) || 0, playing: !!(z && z.isPlaying) } : null;
+  if (z) z.isPlaying = false;
+  if (onlineBarMode() === 'podcast') {
+    if (podcastIsPlaying()) {
+      await startPodcastOutput(podcastPos());
+      return;
+    }
+    const oldDevice = detachPodcastOutput();
+    renderOnlineBar();
+    if (oldDevice) await stopOnlineDlna(oldDevice);
+    return;
+  }
+  const sid = _radioActiveSessionId;
+  if (!sid || !_radioLastStatus) return;
+  await stopQueueForOnline();
+  const st = await window.electronAPI.radioUpdateDsp(buildAudioCaptureDspConfig(Number(_radioLastStatus.inputRate) || 44100)).catch(() => null);
+  if (sid !== _radioActiveSessionId) return;
+  if (st && Number(st.sessionId) === sid && st.active) _radioLastStatus = st;
+  if (_radioLastStatus.state === 'playing') await routeRadioToActiveZone(_radioLastStatus);
+}
+
+function setupOnlineBarControls() {
+  const on = (id, run) => document.getElementById(id).addEventListener('click', run);
+  on('btnOnlineStop', () => {
+    if (onlineBarMode() === 'podcast') stopPodcastPlayback(true);
+    else stopInternetRadio(true);
+  });
+  on('btnPodcastBack15', () => podcastSeek(podcastPos() - 15));
+  on('btnPodcastFwd30', () => podcastSeek(podcastPos() + 30));
+  on('btnPlayerPodSpeed', () => {
+    const speeds = [1, 1.25, 1.5, 1.75, 2, 0.75];
+    _podcastSpeed = speeds[(speeds.indexOf(_podcastSpeed) + 1) % speeds.length];
+    if (_podcastAudioEl) {
+      _podcastAudioEl.defaultPlaybackRate = _podcastSpeed;
+      _podcastAudioEl.playbackRate = _podcastSpeed;
+    }
+    renderOnlineBar();
+  });
+  on('btnPodcastVoiceBoost', () => {
+    const next = !getPodcastVoiceBoostPref();
+    setPodcastVoiceBoostPref(next);
+    showToast(next ? '已啟用 Podcast 人聲清晰與音量平衡' : '已停用 Podcast 人聲強化');
+  });
+  // 標題被截斷時，懸停可看到完整文字
+  const syncTooltips = () => [playerTitle, playerArtist].forEach((el) => {
+    if (el.title !== el.textContent) el.title = el.textContent;
+  });
+  const observer = new MutationObserver(syncTooltips);
+  [playerTitle, playerArtist].forEach((el) => observer.observe(el, { childList: true, characterData: true, subtree: true }));
+  syncTooltips();
+}
+
+// ============================================================================
 // Internet Radio Module (Radio Browser + Live ICY + Full Zone/DSP Routing)
 // ============================================================================
 const RADIO_FAVORITES_STORAGE_KEY = 'rooplayer_radio_favorites_v1';
@@ -37426,7 +37700,14 @@ let _radioCurrentCategory = 'audiophile';
 let _radioCurrentStations = [];
 let _radioUsingExclusive = false;
 let _radioActiveDlnaDeviceId = null;
-let _radioUsingAirplay = false;
+let _radioAirplayId = '';
+let _radioStarting = false;       // 已按下播放，還沒拿到工作階段編號
+let _radioStartSeq = 0;
+let _radioRouteSeq = 0;
+let _radioEarlyStatus = null;     // 啟動期間先到的狀態事件
+let _radioReconnectAt = 0;
+let _radioPlayList = [];          // 開始播放時的電台清單，供上一台／下一台使用
+let _radioCommandChain = Promise.resolve();
 let _radioEventsSubscribed = false;
 let _radioRoutedOutRate = 0;
 let _radioRoutedDsdRate = 0;
@@ -37494,26 +37775,23 @@ function toggleRadioFavorite(st) {
 function syncBottomPlayerHeartForRadioOrPodcast() {
   const playerHeartBtn = document.getElementById('btnPlayerHeart');
   if (!playerHeartBtn) return;
-  if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta && _podcastActiveEpMeta.feedUrl) {
-    const sub = isPodcastSubscribed(_podcastActiveEpMeta.feedUrl);
-    playerHeartBtn.classList.toggle('active', sub);
-    playerHeartBtn.innerHTML = getHeartSvg(sub, 16);
-    playerHeartBtn.title = sub ? '取消訂閱此 Podcast' : '訂閱此 Podcast';
-    return;
+  const mode = onlineBarMode();
+  let on = false;
+  let title = '加入最愛歌曲';
+  if (mode === 'podcast') {
+    on = isPodcastSubscribed(_podcastActiveEpMeta.feedUrl);
+    title = on ? '取消訂閱此 Podcast' : '訂閱此 Podcast';
+  } else if (mode === 'radio') {
+    on = isRadioFavorite(_radioLastStation);
+    title = on ? '從電台收藏移除' : '加入電台收藏';
+  } else {
+    const track = state.queue[state.currentTrackIndex];
+    on = !!track && isTrackFavorite(track);
+    if (on) title = '從最愛歌曲移除';
   }
-  if (typeof _radioActiveSessionId === 'number' && _radioActiveSessionId !== 0 && _radioLastStation) {
-    const fav = isRadioFavorite(_radioLastStation);
-    playerHeartBtn.classList.toggle('active', fav);
-    playerHeartBtn.innerHTML = getHeartSvg(fav, 16);
-    playerHeartBtn.title = fav ? '從電台收藏移除' : '加入電台收藏';
-    return;
-  }
-  if (state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) {
-    const isFav = isTrackFavorite(state.queue[state.currentTrackIndex]);
-    playerHeartBtn.classList.toggle('active', isFav);
-    playerHeartBtn.innerHTML = getHeartSvg(isFav, 16);
-    playerHeartBtn.title = isFav ? '從最愛歌曲移除' : '加入最愛歌曲';
-  }
+  playerHeartBtn.classList.toggle('active', on);
+  playerHeartBtn.innerHTML = getHeartSvg(on, 16);
+  playerHeartBtn.title = title;
 }
 
 function updateRadioFavCountBadge() {
@@ -37547,7 +37825,7 @@ function renderRadioStationsGrid(stations) {
   }
   if (statusLine) statusLine.style.display = 'none';
 
-  const activeUrl = _radioLastStatus && _radioLastStatus.active ? String(_radioLastStatus.stationUrl || '').trim() : '';
+  const activeUrl = radioBarStationUrl();
   const favSet = new Set(loadRadioFavorites().map(getRadioStationUrl));
 
   grid.innerHTML = list.map((st, idx) => {
@@ -37584,143 +37862,117 @@ function renderRadioStationsGrid(stations) {
   }).join('');
 }
 
-function updateRadioLiveUI(status) {
-  const st = status || _radioLastStatus;
-  const isActive = !!(st && st.active && _radioActiveSessionId !== 0);
-  const nowBar = document.getElementById('radioNowBar');
+function radioBarStationUrl() {
+  return radioInBar() ? getRadioStationUrl(_radioPausedStation || _radioLastStation) : '';
+}
+
+function radioBarView() {
+  const st = _radioLastStatus || {};
+  const station = _radioPausedStation || _radioLastStation || {};
+  const name = st.stationName || station.name || '網路電台';
+  const live = !_radioPausedStation && st.state === 'playing';
+  const title = (live && st.nowPlaying) || name;
+  const codec = String(st.codec || station.codec || '').toUpperCase();
+  const kbps = Number(st.bitrateKbps) || Number(station.bitrate) || 0;
+  const dsdRate = Number(st.dsdRate) || 0;
+  const outRate = Number(st.outputRate) || 0;
+  let rate = '';
+  if (live || _radioPausedStation) rate = dsdRate > 0 ? `DSD${Math.round(dsdRate / 44100)}` : (outRate > 0 ? `${formatKhzLabel(outRate)} kHz` : '');
+  let detail;
+  if (_radioPausedStation) detail = '網路電台 · 已暫停';
+  else if (!live) detail = st.state === 'reconnecting' ? '網路電台 · 重新連線中...' : '網路電台 · 連線中...';
+  else detail = [title === name ? '網路電台' : name, kbps > 0 ? `${kbps} kbps` : ''].filter(Boolean).join(' · ');
+  return {
+    title,
+    station: name,
+    detail,
+    cover: st.stationCover || station.favicon || '',
+    live,
+    playing: !_radioPausedStation,
+    format: [codec, rate].filter(Boolean).join(' '),
+    prevTitle: '上一台電台',
+    nextTitle: '下一台電台',
+    canPrev: true,
+    canNext: true,
+    stopTitle: '停止網路電台',
+  };
+}
+
+function updateRadioLiveUI() {
+  const isActive = radioInBar() && !_radioPausedStation;
   const navBadge = document.getElementById('radioLiveNavBadge');
   const hdrPill = document.getElementById('radioHeaderLivePill');
-
   if (navBadge) navBadge.style.display = isActive ? '' : 'none';
   if (hdrPill) hdrPill.style.display = isActive ? '' : 'none';
-  if (nowBar) nowBar.style.display = isActive ? 'flex' : 'none';
-
-  if (isActive) {
-    const stEl = document.getElementById('radioNowStation');
-    const techEl = document.getElementById('radioNowTech');
-    const trkEl = document.getElementById('radioNowTrack');
-    const artEl = document.getElementById('radioNowArt');
-
-    const name = st.stationName || '網路電台';
-    const codec = st.codec ? String(st.codec).toUpperCase() : 'STREAM';
-    const br = Number(st.bitrateKbps) > 0 ? `${st.bitrateKbps} kbps` : '';
-    const outRate = Number(st.outputRate) > 0 ? `${(st.outputRate / 1000).toFixed(1).replace(/\.0$/, '')} kHz` : '';
-    const stateLabel = st.state === 'connecting'
-      ? '連線中...'
-      : (st.state === 'reconnecting' ? '重新連線中...' : '');
-    const techText = [codec, br, outRate, stateLabel].filter(Boolean).join(' · ');
-    const trackText = st.nowPlaying || (st.state === 'connecting' ? '正在緩衝串流...' : 'LIVE 直播中');
-
-    if (stEl) stEl.textContent = name;
-    if (techEl) techEl.textContent = techText;
-    if (trkEl) trkEl.textContent = trackText;
-    if (artEl) {
-      if (st.stationCover) {
-        artEl.innerHTML = `<img src="${escapeRadioHtml(st.stationCover)}" alt="" onerror="this.remove();">`;
-      } else {
-        artEl.textContent = (name.charAt(0) || 'R').toUpperCase();
-      }
-    }
-
-    // Mirror to bottom player bar
-    const pTitle = document.getElementById('playerTitle');
-    const pArtist = document.getElementById('playerArtist');
-    const pCover = document.getElementById('playerCoverImg');
-    const pPodSpeed = document.getElementById('btnPlayerPodSpeed');
-    if (pTitle) pTitle.textContent = st.nowPlaying || name;
-    if (pArtist) pArtist.textContent = st.nowPlaying ? `${name} · LIVE · ${techText}` : `網路電台 · ${techText || 'LIVE'}`;
-    if (pCover) pCover.src = st.stationCover || 'icon.png';
-    if (pPodSpeed) pPodSpeed.style.display = 'none';
-    if (typeof currentTimeLabel !== 'undefined' && currentTimeLabel) currentTimeLabel.textContent = 'LIVE';
-    if (typeof totalTimeLabel !== 'undefined' && totalTimeLabel) totalTimeLabel.textContent = codec || 'LIVE';
-    if (typeof setScrubberFillPercent === 'function') setScrubberFillPercent(100);
-    if (typeof btnPrev !== 'undefined' && btnPrev) btnPrev.title = '上一台電台';
-    if (typeof btnNext !== 'undefined' && btnNext) btnNext.title = '下一台電台';
-    state.isPlaying = true;
-    if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
-    syncBottomPlayerHeartForRadioOrPodcast();
-    updatePlayerReplayGainBadge();
-    updateSignalPathUI();
-  } else if (!_podcastActiveEpKey) {
-    if (typeof btnPrev !== 'undefined' && btnPrev) btnPrev.title = '上一首';
-    if (typeof btnNext !== 'undefined' && btnNext) btnNext.title = '下一首';
-    state.isPlaying = false;
-    if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
-    syncBottomPlayerHeartForRadioOrPodcast();
-    updatePlayerReplayGainBadge();
-    updateSignalPathUI();
-  }
-
-  if (state.currentView === 'radio') {
-    syncRadioPlayingCardClass();
-  }
+  if (onlineBarMode() === 'radio') renderOnlineBar();
+  if (state.currentView === 'radio') syncRadioPlayingCardClass();
 }
 
 function syncRadioPlayingCardClass() {
   const grid = document.getElementById('radioStationGrid');
   if (!grid) return;
-  const activeUrl = (_radioLastStatus && _radioLastStatus.active && _radioActiveSessionId !== 0)
-    ? String(_radioLastStatus.stationUrl || '').trim()
-    : '';
+  const activeUrl = radioBarStationUrl();
   grid.querySelectorAll('.radio-card[data-radio-idx]').forEach(card => {
-    const idx = parseInt(card.getAttribute('data-radio-idx'), 10);
-    const st = _radioCurrentStations[idx];
-    const isPlaying = !!(activeUrl && st && getRadioStationUrl(st) === activeUrl);
-    card.classList.toggle('is-playing', isPlaying);
+    const st = _radioCurrentStations[parseInt(card.getAttribute('data-radio-idx'), 10)];
+    card.classList.toggle('is-playing', !!(activeUrl && st && getRadioStationUrl(st) === activeUrl));
   });
 }
 
 function stepRadioStation(delta) {
-  const list = (_radioCurrentStations && _radioCurrentStations.length > 0)
-    ? _radioCurrentStations
-    : loadRadioFavorites();
-  if (!list || list.length === 0) return;
-  const curUrl = _radioLastStatus ? String(_radioLastStatus.stationUrl || '').trim() : '';
-  const curIdx = list.findIndex(s => getRadioStationUrl(s) === curUrl);
-  const nextIdx = curIdx >= 0 ? (curIdx + delta + list.length) % list.length : 0;
+  const list = [_radioPlayList, _radioCurrentStations, loadRadioFavorites()].find((l) => l.length > 0);
+  if (!list) return;
+  const curIdx = list.findIndex(s => getRadioStationUrl(s) === radioBarStationUrl());
+  const nextIdx = curIdx >= 0 ? (curIdx + delta + list.length) % list.length : (delta > 0 ? 0 : list.length - 1);
   playInternetRadioStation(list[nextIdx]);
 }
 
 async function routeRadioToActiveZone(status) {
-  if (!status || !status.active) return;
+  if (!status || !status.active || !_radioActiveSessionId) return;
   const sid = Number(status.sessionId) || Date.now();
   const outRate = Number(status.outputRate) || 44100;
   const dsdRate = Number(status.dsdRate) || 0;
   const isDsdOut = dsdRate > 0;
   const displayTitle = status.nowPlaying || status.stationName || '網路電台';
   const displayArtist = status.stationName || 'Internet Radio';
+  const zoneId = state.activeAudioZone;
+  const isAirplay = isActiveZoneAirplayTarget();
+  const isDlna = isActiveZoneDlnaTarget();
 
-  // Stop any previous radio playback transport without killing the Rust decoder
-  stopRadioTransportOnly();
   _radioRoutedOutRate = outRate;
   _radioRoutedDsdRate = dsdRate;
-
-  const isAirplay = typeof isActiveZoneAirplayTarget === 'function' && isActiveZoneAirplayTarget();
-  const isDlna = typeof isActiveZoneDlnaTarget === 'function' && isActiveZoneDlnaTarget();
+  _radioReconnectAt = 0;
+  // Stop the previous radio transport without killing the Rust decoder; a push to the same device replaces it by itself
+  const stopped = stopRadioTransport(isAirplay || isDlna ? zoneId : '');
+  const routeSeq = _radioRouteSeq;
+  const isCurrent = () => routeSeq === _radioRouteSeq;
+  await stopped;
+  if (!isCurrent()) return;
 
   // 1. AirPlay target
-  if (isAirplay && window.electronAPI && typeof window.electronAPI.radioRouteAirplay === 'function') {
+  if (isAirplay) {
+    _radioAirplayId = zoneId;
     try {
-      await window.electronAPI.radioRouteAirplay(state.activeAudioZone, displayTitle, displayArtist);
-      _radioUsingAirplay = true;
-      updateRadioLiveUI(status);
+      await window.electronAPI.radioRouteAirplay(zoneId, displayTitle, displayArtist);
       return;
     } catch (err) {
+      if (!isCurrent()) return;
+      _radioAirplayId = '';
       console.warn('[Radio] AirPlay route failed:', err);
       showToast(`AirPlay 轉送失敗，改由本機播放：${err?.message || err}`);
     }
   }
 
   // 2. DLNA target
-  if (isDlna && window.electronAPI && typeof window.electronAPI.dlnaPlayLiveUrl === 'function') {
+  if (isDlna) {
     const lanHost = status.localIp || '127.0.0.1';
     const wavMetaQs = `&title=${encodeURIComponent(displayTitle)}&artist=${encodeURIComponent(displayArtist)}&album=${encodeURIComponent('Internet Radio')}`;
-  const liveUrl = isDsdOut
+    const liveUrl = isDsdOut
       ? `http://${lanHost}:39840/radio-rx/live.dsf?sid=${sid}&rate=${dsdRate}&preroll_ms=400`
       : `http://${lanHost}:39840/radio-rx/live.wav?sid=${sid}&rate=${outRate}&preroll_ms=400${wavMetaQs}`;
+    _radioActiveDlnaDeviceId = zoneId;
     try {
-      await window.electronAPI.dlnaPlayLiveUrl({
-        deviceId: state.activeAudioZone,
+      await pushOnlineDlna({
+        deviceId: zoneId,
         streamUrl: liveUrl,
         title: displayTitle,
         artist: displayArtist,
@@ -37728,21 +37980,25 @@ async function routeRadioToActiveZone(status) {
         coverUrl: status.stationCover || null,
         sampleRate: isDsdOut ? 352800 : outRate,
         dsdHz: isDsdOut ? dsdRate : null,
-      });
-      _radioActiveDlnaDeviceId = state.activeAudioZone;
-      updateRadioLiveUI(status);
+      }, isCurrent);
       return;
     } catch (err) {
+      if (!isCurrent()) return;
+      _radioActiveDlnaDeviceId = null;
       console.warn('[Radio] DLNA route failed:', err);
       showToast(`DLNA 轉送失敗，改由本機播放：${err?.message || err}`);
+      await stopOnlineDlna(zoneId);
+      if (!isCurrent()) return;
     }
   }
 
   // 3. System Output (WASAPI Exclusive / ASIO preferred, else nativeAudio)
-  const useExclusive = !!(typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
-  const exBits = (useExclusive && typeof exclusiveSupportedBits === 'function' && exclusiveSupportedBits() === 32) ? 32 : 24;
+  stopLocalQueueAudio();
+  const useExclusive = exclusiveShouldUse() && exclusiveZoneOk();
+  const exBits = (useExclusive && exclusiveSupportedBits() === 32) ? 32 : 24;
   const localUrl = `http://127.0.0.1:39840/radio-rx/live.wav?sid=${sid}&rate=${outRate}&preroll_ms=400${exBits === 32 ? '&bits=32' : ''}`;
-  if (useExclusive && typeof exclusiveStartStream === 'function') {
+  if (useExclusive) {
+    _radioUsingExclusive = true;
     const ok = await exclusiveStartStream(
       {
         id: `radio-rx-${sid}`,
@@ -37758,46 +38014,99 @@ async function routeRadioToActiveZone(status) {
       outRate,
       { pcmBits: exBits }
     );
+    if (!isCurrent()) {
+      if (ok && !state.isPlaying) exclusiveStopStream();
+      return;
+    }
     if (ok) {
-      _radioUsingExclusive = true;
-      updateRadioLiveUI(status);
+      updateRadioLiveUI();
+      return;
+    }
+    _radioUsingExclusive = false;
+    if (isAsioZone(zoneId)) {
+      failInternetRadio('ASIO 輸出無法使用');
       return;
     }
   }
 
-  _radioUsingExclusive = false;
-  if (nativeAudio) {
-    nativeAudio.src = localUrl;
-    nativeAudio.play().catch((err) => {
-      console.warn('[Radio] nativeAudio.play failed:', err);
-    });
-  }
-  updateRadioLiveUI(status);
+  nativeAudio.src = localUrl;
+  nativeAudio.play().catch((err) => {
+    if (isCurrent() && err && err.name !== 'AbortError') console.warn('[Radio] nativeAudio.play failed:', err);
+  });
+  updateRadioLiveUI();
 }
 
-function stopRadioTransportOnly() {
-  if (_radioUsingExclusive && typeof exclusiveStop === 'function') {
-    exclusiveStop().catch(() => {});
-  }
+async function stopRadioTransport(keepDeviceId = '') {
+  _radioRouteSeq++;
+  if (_radioUsingExclusive) exclusiveStopStream();
   _radioUsingExclusive = false;
-  if (_radioActiveDlnaDeviceId && window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
-    window.electronAPI.stopDlna(_radioActiveDlnaDeviceId).catch(() => {});
+  if (String(nativeAudio.src || '').includes('/radio-rx/live.wav')) {
+    nativeAudio.pause();
+    nativeAudio.removeAttribute('src');
+    nativeAudio.load();
   }
+  const devices = [_radioActiveDlnaDeviceId, _radioAirplayId].filter((id) => id && id !== keepDeviceId);
   _radioActiveDlnaDeviceId = null;
-  if (_radioUsingAirplay && window.electronAPI && typeof window.electronAPI.airplayStop === 'function' && state.activeAudioZone) {
-    window.electronAPI.airplayStop(state.activeAudioZone).catch(() => {});
-  }
-  _radioUsingAirplay = false;
-  if (nativeAudio && String(nativeAudio.src || '').includes('/radio-rx/live.wav')) {
-    try {
-      nativeAudio.pause();
-      nativeAudio.removeAttribute('src');
-      nativeAudio.load();
-    } catch (_) {}
-  }
+  _radioAirplayId = '';
+  await Promise.all(devices.map(stopOnlineDlna));
 }
 
-async function playInternetRadioStation(station) {
+// 啟動與停止依序送到後端；連按換台時，中間的電台會直接略過
+function queueRadioCommand(task) {
+  const run = _radioCommandChain.then(task);
+  _radioCommandChain = run.catch(() => {});
+  return run;
+}
+
+async function endRadioSession() {
+  _radioStartSeq++;
+  _radioStarting = false;
+  _radioActiveSessionId = 0;
+  _radioRoutedOutRate = 0;
+  _radioRoutedDsdRate = 0;
+  _radioReconnectAt = 0;
+  await Promise.all([
+    stopRadioTransport(),
+    queueRadioCommand(() => window.electronAPI.radioStop()).catch(() => {}),
+  ]);
+}
+
+// 直播無法從暫停處接續：暫停即中斷連線，再按播放會重新連到目前的直播
+async function pauseInternetRadio() {
+  _radioPausedStation = _radioLastStation;
+  const ended = endRadioSession();
+  updateRadioLiveUI();
+  await ended;
+}
+
+function failInternetRadio(message) {
+  pauseInternetRadio();
+  showToast(message);
+}
+
+function handleRadioStatus(st) {
+  _radioLastStatus = st;
+  if (!st.active) {
+    if (st.state === 'error') failInternetRadio(`電台播放中斷：${st.error || ''}`);
+    else pauseInternetRadio();
+    return;
+  }
+  if (st.state === 'reconnecting') {
+    if (!_radioReconnectAt) _radioReconnectAt = Date.now();
+  } else if (st.state === 'playing') {
+    const nextOut = Number(st.outputRate) || 44100;
+    const nextDsd = Number(st.dsdRate) || 0;
+    // DLNA 裝置收不到資料一段時間後多半已放棄串流，重新連上後要再推送一次
+    const deviceStarved = _radioActiveDlnaDeviceId && _radioReconnectAt && Date.now() - _radioReconnectAt > 5000;
+    _radioReconnectAt = 0;
+    if (deviceStarved || _radioRoutedOutRate !== nextOut || _radioRoutedDsdRate !== nextDsd) {
+      routeRadioToActiveZone(st).catch((err) => console.warn('[Radio] route failed:', err));
+    }
+  }
+  updateRadioLiveUI();
+}
+
+async function playInternetRadioStation(station, list = null) {
   if (!window.electronAPI || typeof window.electronAPI.radioStart !== 'function') {
     showToast('網路電台僅支援桌面版執行環境');
     return;
@@ -37808,87 +38117,71 @@ async function playInternetRadioStation(station) {
     return;
   }
 
-  // Stop normal playback & other live sources cleanly
-  try {
-    if (typeof yieldExternalSources === 'function') {
-      await yieldExternalSources('radio');
-    }
-    if (nativeAudio && !nativeAudio.paused) {
-      nativeAudio.pause();
-    }
-    if (typeof exclusiveStop === 'function') {
-      await exclusiveStop().catch(() => {});
-    }
-  } catch (_) {}
-
-  const dspCfg = typeof buildAudioCaptureDspConfig === 'function'
-    ? buildAudioCaptureDspConfig(44100)
-    : null;
-
-  _radioLastStation = station;
+  const seq = ++_radioStartSeq;
+  rememberQueueBeforeOnline();
+  cancelPendingStartupZoneRestore();
+  if (list) _radioPlayList = list.slice();
+  _onlineKind = 'radio';
+  _radioStarting = true;
+  _radioActiveSessionId = 0;
+  _radioEarlyStatus = null;
   _radioPausedStation = null;
+  _radioLastStation = station;
+  _radioLastStatus = {
+    active: true,
+    state: 'connecting',
+    sessionId: 0,
+    stationName: station.name || url,
+    stationUrl: url,
+    stationCover: station.favicon || '',
+    codec: station.codec || '',
+    bitrateKbps: Number(station.bitrate) || 0,
+  };
+  updateRadioLiveUI();
+
   try {
-    const status = await window.electronAPI.radioStart(
+    await stopRadioTransport();
+    await yieldExternalSources('radio');
+    await stopQueueForOnline();
+    const status = await queueRadioCommand(() => (seq === _radioStartSeq ? window.electronAPI.radioStart(
       url,
       station.name || url,
       station.favicon || '',
       station.codec || '',
       Number(station.bitrate) || 0,
-      dspCfg
-    );
-    _radioLastStatus = status;
-    _radioActiveSessionId = Number(status && status.sessionId) || Date.now();
+      buildAudioCaptureDspConfig(44100)
+    ) : null));
+    if (!status || seq !== _radioStartSeq) return;
+    _radioStarting = false;
+    _radioActiveSessionId = Number(status.sessionId) || Date.now();
     _radioRoutedOutRate = 0;
     _radioRoutedDsdRate = 0;
-    updateRadioLiveUI(status);
-    // Wait for Rust decoder to probe actual sample rate & emit "playing" before opening WAV stream,
-    // so the WAV header sample rate ALWAYS matches the real decoded stream (zero 2x speed mismatch).
-    if (status && status.state === 'playing') {
-      await routeRadioToActiveZone(status);
-    }
+    // The output opens on "playing": only then is the real sample rate known, so the WAV header always matches the stream.
+    const early = _radioEarlyStatus;
+    handleRadioStatus(early && Number(early.sessionId) === _radioActiveSessionId ? early : status);
   } catch (err) {
+    if (seq !== _radioStartSeq) return;
     console.error('[Radio] start failed:', err);
-    showToast(`無法播放電台：${err?.message || err}`);
+    failInternetRadio(`無法播放電台：${err?.message || err}`);
   }
 }
 
-async function stopInternetRadio(showFeedback = false) {
-  _radioActiveSessionId = 0;
-  stopRadioTransportOnly();
-  if (window.electronAPI && typeof window.electronAPI.radioStop === 'function') {
-    try {
-      _radioLastStatus = await window.electronAPI.radioStop();
-    } catch (_) {
-      _radioLastStatus = null;
-    }
-  } else {
-    _radioLastStatus = null;
-  }
-  updateRadioLiveUI(_radioLastStatus);
+async function stopInternetRadio(showFeedback = false, primeQueue = true) {
+  _radioPausedStation = null;
+  const ended = endRadioSession();
+  leaveOnlineBar(primeQueue);
+  updateRadioLiveUI();
   if (showFeedback) showToast('已停止網路電台');
+  await ended;
 }
 
 function syncRadioDsp() {
-  if (_radioActiveSessionId === 0 || !_radioLastStatus || !_radioLastStatus.active) return;
-  if (!window.electronAPI || typeof window.electronAPI.radioUpdateDsp !== 'function') return;
+  const sid = _radioActiveSessionId;
+  if (!sid || !_radioLastStatus || !_radioLastStatus.active) return;
   const inRate = Number(_radioLastStatus.inputRate) || 44100;
-  const prevDsdRate = Number(_radioLastStatus.dsdRate) || 0;
-  const prevOutRate = Number(_radioLastStatus.outputRate) || inRate;
-  const cfg = typeof buildAudioCaptureDspConfig === 'function'
-    ? buildAudioCaptureDspConfig(inRate)
-    : null;
-  if (!cfg) return;
-  window.electronAPI.radioUpdateDsp(cfg)
+  window.electronAPI.radioUpdateDsp(buildAudioCaptureDspConfig(inRate))
     .then((st) => {
-      if (st) {
-        _radioLastStatus = st;
-        updateRadioLiveUI(st);
-        const nextDsdRate = Number(st.dsdRate) || 0;
-        const nextOutRate = Number(st.outputRate) || inRate;
-        if (_radioActiveSessionId !== 0 && st.active && (prevDsdRate !== nextDsdRate || prevOutRate !== nextOutRate)) {
-          routeRadioToActiveZone(st).catch(() => {});
-        }
-      }
+      if (st && sid === _radioActiveSessionId && Number(st.sessionId) === sid) handleRadioStatus(st);
     })
     .catch(() => {});
 }
@@ -37963,39 +38256,21 @@ async function runRadioSearch() {
 }
 
 function initRadioEventsOnce() {
-  if (_radioEventsSubscribed || !window.electronAPI) return;
+  if (_radioEventsSubscribed || !window.electronAPI || typeof window.electronAPI.onRadioStatus !== 'function') return;
   _radioEventsSubscribed = true;
-  if (typeof window.electronAPI.onRadioStatus === 'function') {
-    window.electronAPI.onRadioStatus((st) => {
-      if (!st || (st.sessionId && _radioActiveSessionId && st.sessionId !== _radioActiveSessionId)) return;
-      _radioLastStatus = st;
-      if (!st.active) {
-        _radioActiveSessionId = 0;
-        _radioRoutedOutRate = 0;
-        _radioRoutedDsdRate = 0;
-        stopRadioTransportOnly();
-        if (st.state === 'error' && st.error) {
-          showToast(`電台播放中斷：${st.error}`);
-        }
-      } else if (st.state === 'playing') {
-        const nextOut = Number(st.outputRate) || 44100;
-        const nextDsd = Number(st.dsdRate) || 0;
-        if (_radioRoutedOutRate !== nextOut || _radioRoutedDsdRate !== nextDsd) {
-          routeRadioToActiveZone(st).catch(() => {});
-        }
-      }
-      updateRadioLiveUI(st);
-    });
-  }
-  if (typeof window.electronAPI.onRadioMetadata === 'function') {
-    window.electronAPI.onRadioMetadata((meta) => {
-      if (!meta || (meta.sessionId && _radioActiveSessionId && meta.sessionId !== _radioActiveSessionId)) return;
-      if (_radioLastStatus) {
-        _radioLastStatus.nowPlaying = String(meta.nowPlaying || '');
-        updateRadioLiveUI(_radioLastStatus);
-      }
-    });
-  }
+  window.electronAPI.onRadioStatus((st) => {
+    if (!st) return;
+    if (_radioStarting) {
+      if (!_radioEarlyStatus || Number(st.sessionId) >= Number(_radioEarlyStatus.sessionId)) _radioEarlyStatus = st;
+      return;
+    }
+    if (_radioActiveSessionId && Number(st.sessionId) === _radioActiveSessionId) handleRadioStatus(st);
+  });
+  window.electronAPI.onRadioMetadata((meta) => {
+    if (!meta || !_radioActiveSessionId || Number(meta.sessionId) !== _radioActiveSessionId) return;
+    _radioLastStatus.nowPlaying = String(meta.nowPlaying || '');
+    updateRadioLiveUI();
+  });
 }
 
 function bindRadioViewUIOnce() {
@@ -38031,7 +38306,7 @@ function bindRadioViewUIOnce() {
       if (!card) return;
       const idx = parseInt(card.getAttribute('data-radio-idx'), 10);
       const st = _radioCurrentStations[idx];
-      if (st) playInternetRadioStation(st);
+      if (st) playInternetRadioStation(st, _radioCurrentStations);
     });
   }
 
@@ -38088,25 +38363,15 @@ function bindRadioViewUIOnce() {
       if (nameEl) nameEl.value = '';
       if (urlEl) urlEl.value = '';
       if (customBar) customBar.style.display = 'none';
-      playInternetRadioStation(customStation);
+      playInternetRadioStation(customStation, loadRadioFavorites());
     });
   }
 
-  const stopBtn = document.getElementById('btnRadioStop');
-  if (stopBtn) stopBtn.addEventListener('click', () => stopInternetRadio(true));
-
-  const dspBtn = document.getElementById('btnRadioOpenDsp');
-  if (dspBtn) {
-    dspBtn.addEventListener('click', () => {
-      if (typeof navigateTo === 'function') navigateTo('dsp');
-      if (typeof switchMuseTab === 'function') switchMuseTab('analog');
-    });
-  }
 }
 
 function onOpenRadioView() {
   bindRadioViewUIOnce();
-  updateRadioLiveUI(_radioLastStatus);
+  updateRadioLiveUI();
   if (_radioCurrentStations.length === 0) {
     loadRadioCategory(_radioCurrentCategory || 'featured');
   }
@@ -38126,10 +38391,20 @@ let _podcastFeedCache = new Map(); // feedUrl -> { ts, feed }
 let _podcastProgressCache = null;
 let _podcastProgressDirty = false;
 let _podcastLastFlushMs = 0;
-let _podcastActiveDlnaDeviceId = null;
+// 目前的輸出：{ kind: 'local', el, chain, startPos, ready } 或 { kind: 'dlna', deviceId, pos, playing, … }；null 代表沒有載入
+let _podcastOut = null;
+let _podcastPending = false;      // 已按下播放，輸出尚未建立
+let _podcastPlaySeq = 0;
+let _podcastIdlePos = 0;          // 沒有輸出時的停留位置
+let _podcastFinished = false;
+let _podcastPlayList = [];        // 開始播放時的單集清單，供上一集／下一集使用
+let _podcastSpeed = 1;
+let _podcastUiTimer = null;
+let _podcastDlnaEventsBound = false;
+const _podcastEls = {};
+const _podcastNoCorsHosts = new Set();
 let _podcastVoiceCtx = null;
 let _podcastVoiceNodes = null;
-let _podcastAudioWebAudioAttached = false;
 
 function getPodcastVoiceBoostPref() {
   try {
@@ -38150,18 +38425,30 @@ function setPodcastVoiceBoostPref(enabled) {
 }
 
 function updatePodcastVoiceBoostBtnUI() {
-  const btn = document.getElementById('btnPodcastVoiceBoost');
-  if (!btn) return;
-  const on = getPodcastVoiceBoostPref();
-  btn.classList.toggle('radio-btn-accent', on);
-  btn.title = on ? '人聲清晰與音量平衡：已啟用' : '人聲清晰與音量平衡：已停用';
+  updatePodcastBarOptions();
+}
+
+function updatePodcastBarOptions() {
+  const onDevice = podcastOnDlna() || (_podcastPending && isActiveZoneDlnaTarget());
+  const speedBtn = document.getElementById('btnPlayerPodSpeed');
+  speedBtn.textContent = `${onDevice ? 1 : _podcastSpeed}x`;
+  speedBtn.classList.toggle('is-on', !onDevice && _podcastSpeed !== 1);
+  speedBtn.disabled = onDevice;
+  speedBtn.title = onDevice ? 'DLNA 裝置不支援調整播放速度' : '切換 Podcast 播放速度';
+
+  const voiceBtn = document.getElementById('btnPodcastVoiceBoost');
+  const usable = !onDevice && !(_podcastOut && _podcastOut.kind === 'local' && !_podcastOut.chain);
+  const on = usable && getPodcastVoiceBoostPref();
+  voiceBtn.disabled = !usable;
+  voiceBtn.classList.toggle('is-on', on);
+  voiceBtn.setAttribute('aria-pressed', String(on));
+  if (onDevice) voiceBtn.title = 'DLNA 裝置不支援人聲強化';
+  else if (!usable) voiceBtn.title = '此節目的網站不允許處理音訊，下載單集後即可使用人聲強化';
+  else voiceBtn.title = on ? '人聲清晰與音量平衡：已啟用' : '人聲清晰與音量平衡：已停用';
 }
 
 function ensurePodcastVoiceChain(audioEl) {
-  if (_podcastAudioWebAudioAttached && _podcastVoiceNodes) {
-    applyPodcastVoiceChainState(getPodcastVoiceBoostPref());
-    return true;
-  }
+  if (_podcastVoiceNodes) return true;
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return false;
@@ -38192,7 +38479,6 @@ function ensurePodcastVoiceChain(audioEl) {
     comp.connect(ctx.destination);
 
     _podcastVoiceNodes = { src, hpf, presence, deess, comp };
-    _podcastAudioWebAudioAttached = true;
     applyPodcastVoiceChainState(getPodcastVoiceBoostPref());
     return true;
   } catch (err) {
@@ -38255,7 +38541,6 @@ let _podcastDownloadingPct = {}; // episodeKey -> pct
 let _podcastActiveEpKey = '';
 let _podcastActiveEpMeta = null;
 let _podcastAudioEl = null;
-let _podcastSeekDragging = false;
 let _podcastLastSavedSec = 0;
 
 function loadPodcastSubs() {
@@ -38490,7 +38775,7 @@ function renderPodcastDownloadsList() {
             </div>
           </div>
           <div class="podcast-ep-actions">
-            <button class="radio-btn radio-btn-accent" data-dl-play="${escapeRadioHtml(k)}">${isPlaying ? '播放中' : '播放'}</button>
+            <button class="radio-btn radio-btn-accent" data-dl-play="${escapeRadioHtml(k)}">${isPlaying && podcastIsPlaying() ? '播放中' : '播放'}</button>
             <button class="radio-btn radio-btn-danger" data-dl-del="${escapeRadioHtml(k)}">刪除</button>
           </div>
         </div>
@@ -38551,7 +38836,7 @@ function renderPodcastEpisodesList() {
             </div>
           </div>
           <div class="podcast-ep-actions">
-            <button class="radio-btn radio-btn-accent" data-ep-play="${idx}">${isPlaying ? '播放中' : '播放'}</button>
+            <button class="radio-btn radio-btn-accent" data-ep-play="${idx}">${isPlaying && podcastIsPlaying() ? '播放中' : '播放'}</button>
             ${dlBtnHtml}
             ${ep.description ? `<button class="radio-btn" data-ep-notes="${idx}">簡介</button>` : ''}
           </div>
@@ -38650,146 +38935,314 @@ async function openPodcastShowDetail(show, forceRefresh = false) {
   }
 }
 
-function ensurePodcastAudioElement() {
-  if (_podcastAudioEl) return _podcastAudioEl;
+function podcastOnDlna() {
+  return !!(_podcastOut && _podcastOut.kind === 'dlna');
+}
+
+function podcastIsPlaying() {
+  const out = _podcastOut;
+  if (!out) return _podcastPending;
+  if (out.kind === 'dlna') return out.playing;
+  return !out.el.paused && !out.el.ended && !out.el.error;
+}
+
+function podcastDur() {
+  const out = _podcastOut;
+  let dur = 0;
+  if (out && out.kind === 'dlna') dur = out.dur;
+  else if (out && Number.isFinite(out.el.duration)) dur = out.el.duration;
+  return dur > 0 ? dur : ((_podcastActiveEpMeta && _podcastActiveEpMeta.durationSecs) || 0);
+}
+
+function podcastPos() {
+  const out = _podcastOut;
+  if (!out) return _podcastIdlePos;
+  if (out.kind === 'local') return out.ready ? out.el.currentTime : out.startPos;
+  // 裝置約每秒回報一次，中間以時鐘補足
+  const extra = out.playing && out.posAt ? Math.min(3, (Date.now() - out.posAt) / 1000) : 0;
+  const dur = podcastDur();
+  return dur > 0 ? Math.min(dur, out.pos + extra) : out.pos + extra;
+}
+
+function podcastBarView() {
+  const meta = _podcastActiveEpMeta;
+  const at = _podcastPlayList.findIndex((it) => getPodcastEpisodeKey(it.feedUrl, it.ep) === _podcastActiveEpKey);
+  return {
+    title: meta.title,
+    detail: `${meta.showTitle} · Podcast`,
+    cover: meta.artworkUrl,
+    playing: podcastIsPlaying(),
+    prevTitle: '上一集',
+    nextTitle: '下一集',
+    canPrev: at > 0,
+    canNext: at >= 0 && at < _podcastPlayList.length - 1,
+    stopTitle: '停止 Podcast',
+  };
+}
+
+function updatePodcastTimeUI() {
+  if (onlineBarMode() !== 'podcast' || _scrubDragging) return;
+  const cur = podcastPos();
+  const dur = podcastDur();
+  currentTimeLabel.textContent = formatOnlineTime(cur);
+  totalTimeLabel.textContent = formatOnlineTime(dur);
+  setScrubberFillPercent(dur > 0 ? (cur / dur) * 100 : 0);
+}
+
+// 就地更新清單的播放標示，不重建清單（保留已展開的簡介）
+function syncPodcastRows() {
+  const playing = podcastIsPlaying();
+  document.querySelectorAll('.podcast-ep-row').forEach((row) => {
+    let key = row.getAttribute('data-dl-key');
+    if (key === null) {
+      const ep = _podcastActiveEpisodes[Number(row.getAttribute('data-ep-idx'))];
+      if (!ep || !_podcastActiveShow) return;
+      key = getPodcastEpisodeKey(_podcastActiveShow.feedUrl, ep);
+    }
+    const current = !!_podcastActiveEpKey && key === _podcastActiveEpKey;
+    row.classList.toggle('is-playing', current);
+    const btn = row.querySelector('[data-ep-play], [data-dl-play]');
+    if (btn) btn.textContent = current && playing ? '播放中' : '播放';
+  });
+}
+
+function refreshPodcastUI() {
+  renderOnlineBar();
+  updatePodcastTimeUI();
+  syncPodcastRows();
+}
+
+function savePodcastPosition(force = false) {
+  const out = _podcastOut;
+  if (!out || !_podcastActiveEpKey || _podcastFinished) return;
+  // 續播位置尚未到達前不寫入，以免蓋掉原本的進度
+  if (out.kind === 'local' ? !out.ready : (out.pushing || out.resumeAt > 0)) return;
+  const pos = podcastPos();
+  if (pos <= 1 || (out.saveFloor && pos < out.saveFloor)) return;
+  if (!force && Math.abs(pos - _podcastLastSavedSec) < 3) return;
+  _podcastLastSavedSec = pos;
+  const dur = podcastDur();
+  savePodcastProgressEntry(_podcastActiveEpKey, pos, dur, dur > 30 && pos >= dur * 0.95, force);
+}
+
+// 卸下目前的輸出並記住位置；回傳需要停止的 DLNA 裝置
+function detachPodcastOutput() {
+  const out = _podcastOut;
+  if (!out) return '';
+  savePodcastPosition(true);
+  _podcastIdlePos = podcastPos();
+  _podcastOut = null;
+  if (out.kind === 'dlna') {
+    clearTimeout(out.seekTimer);
+    return out.deviceId;
+  }
+  out.el.pause();
+  out.el.removeAttribute('src');
+  out.el.load();
+  return '';
+}
+
+function finishPodcastEpisode() {
+  const dur = podcastDur() || podcastPos();
+  savePodcastProgressEntry(_podcastActiveEpKey, dur, dur, true, true);
+  _podcastFinished = true;
+  detachPodcastOutput();
+  _podcastIdlePos = dur;
+  renderPodcastEpisodesList();
+  if (_podcastCurrentTab === 'downloads') renderPodcastDownloadsList();
+  refreshPodcastUI();
+}
+
+function podcastElement(chain) {
+  const kind = chain ? 'voice' : 'plain';
+  if (_podcastEls[kind]) return _podcastEls[kind];
   const el = document.createElement('audio');
   el.preload = 'auto';
-  el.addEventListener('timeupdate', () => {
-    if (!_podcastActiveEpKey) return;
-    const cur = el.currentTime || 0;
-    const dur = Number.isFinite(el.duration) && el.duration > 0
-      ? el.duration
-      : ((_podcastActiveEpMeta && _podcastActiveEpMeta.durationSecs) || 0);
-    updatePodcastSeekUI(cur, dur);
-    if (Math.abs(cur - _podcastLastSavedSec) >= 3) {
-      _podcastLastSavedSec = cur;
-      const played = dur > 30 && cur >= dur * 0.95;
-      savePodcastProgressEntry(_podcastActiveEpKey, cur, dur, played);
+  el.preservesPitch = true;
+  if (chain) el.crossOrigin = 'anonymous';
+  const on = (type, run) => el.addEventListener(type, () => {
+    if (_podcastOut && _podcastOut.el === el) run(_podcastOut);
+  });
+  on('loadedmetadata', (out) => {
+    out.ready = true;
+    if (out.startPos > 0) el.currentTime = Number.isFinite(el.duration) ? Math.min(out.startPos, Math.max(0, el.duration - 1)) : out.startPos;
+    updatePodcastTimeUI();
+  });
+  on('timeupdate', () => {
+    updatePodcastTimeUI();
+    savePodcastPosition();
+  });
+  on('play', refreshPodcastUI);
+  on('pause', () => {
+    savePodcastPosition(true);
+    refreshPodcastUI();
+  });
+  on('ended', finishPodcastEpisode);
+  on('error', (out) => {
+    const pos = podcastPos();
+    if (chain && !out.ready) {
+      // 節目網站不允許跨來源處理時，改用一般播放
+      try { _podcastNoCorsHosts.add(new URL(out.src).host); } catch (_) {}
+      loadPodcastLocal(pos, true);
+      return;
     }
+    const message = (el.error && el.error.message) || '';
+    detachPodcastOutput();
+    _podcastIdlePos = pos;
+    refreshPodcastUI();
+    showToast(`無法播放單集：${message || '連線中斷'}`);
   });
-  el.addEventListener('loadedmetadata', () => {
-    if (!_podcastActiveEpKey) return;
-    const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-    updatePodcastSeekUI(el.currentTime || 0, dur);
-  });
-  el.addEventListener('play', () => updatePodcastPlayerBarState());
-  el.addEventListener('pause', () => {
-    flushPodcastProgressCache(true);
-    updatePodcastPlayerBarState();
-  });
-  el.addEventListener('ended', () => {
-    if (_podcastActiveEpKey) {
-      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-      savePodcastProgressEntry(_podcastActiveEpKey, dur, dur, true, true);
-    }
-    updatePodcastPlayerBarState();
-    renderPodcastEpisodesList();
-  });
-  _podcastAudioEl = el;
+  _podcastEls[kind] = el;
   return el;
 }
 
-function updatePodcastSeekUI(cur, dur) {
-  const curEl = document.getElementById('podcastTimeCur');
-  const durEl = document.getElementById('podcastTimeDur');
-  const slider = document.getElementById('podcastSeekSlider');
-  const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
-  if (curEl) curEl.textContent = formatPodcastTime(cur);
-  if (durEl) durEl.textContent = formatPodcastTime(dur);
-  if (slider && !_podcastSeekDragging) {
-    slider.value = String(Math.round(pct * 10));
-    slider.style.setProperty('--pod-pct', `${pct.toFixed(1)}%`);
-  }
-  // Sync bottom player bar scrubber & timestamps
-  if (_podcastActiveEpKey) {
-    if (typeof currentTimeLabel !== 'undefined' && currentTimeLabel) currentTimeLabel.textContent = formatPodcastTime(cur);
-    if (typeof totalTimeLabel !== 'undefined' && totalTimeLabel) totalTimeLabel.textContent = formatPodcastTime(dur);
-    if (typeof setScrubberFillPercent === 'function') setScrubberFillPercent(pct);
-  }
+function playPodcastElement(out) {
+  if (out.chain && _podcastVoiceCtx && _podcastVoiceCtx.state === 'suspended') _podcastVoiceCtx.resume().catch(() => {});
+  out.el.play().catch((err) => {
+    if (_podcastOut !== out || !err || err.name !== 'NotAllowedError') return;
+    showToast(`無法播放單集：${err.message || err}`);
+    refreshPodcastUI();
+  });
 }
 
-function updatePodcastPlayerBarState() {
-  const bar = document.getElementById('podcastPlayerBar');
-  const ppBtn = document.getElementById('btnPodcastPlayPause');
-  const pPodSpeed = document.getElementById('btnPlayerPodSpeed');
-  if (!bar) return;
-  const active = !!(_podcastActiveEpKey && _podcastActiveEpMeta);
-  bar.style.display = active ? 'flex' : 'none';
-  if (!active) {
-    if (pPodSpeed) pPodSpeed.style.display = 'none';
-    if (!_radioActiveSessionId) {
-      if (typeof btnPrev !== 'undefined' && btnPrev) btnPrev.title = '上一首';
-      if (typeof btnNext !== 'undefined' && btnNext) btnNext.title = '下一首';
-      state.isPlaying = false;
-      if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
-      syncBottomPlayerHeartForRadioOrPodcast();
-      updatePlayerReplayGainBadge();
-      updateSignalPathUI();
+function loadPodcastLocal(startPos, plain = false) {
+  const meta = _podcastActiveEpMeta;
+  const dl = _podcastDownloadsMap[_podcastActiveEpKey];
+  let src = meta.audioUrl;
+  if (dl && dl.filePath) {
+    src = window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.convertFileSrc === 'function'
+      ? window.__TAURI__.core.convertFileSrc(dl.filePath)
+      : `file:///${String(dl.filePath).replace(/\\/g, '/')}`;
+  }
+  let host = '';
+  try { host = new URL(src).host; } catch (_) {}
+  const chain = !plain && !_podcastNoCorsHosts.has(host) && ensurePodcastVoiceChain(podcastElement(true));
+  const el = podcastElement(chain);
+  const out = { kind: 'local', el, chain, src, startPos, ready: false };
+  _podcastOut = out;
+  _podcastPending = false;
+  _podcastAudioEl = el;
+  const volume = Number(state.volume);
+  el.volume = state.lineOut || !Number.isFinite(volume) ? 1 : Math.max(0, Math.min(1, volume));
+  el.src = src;
+  el.defaultPlaybackRate = _podcastSpeed;
+  el.playbackRate = _podcastSpeed;
+  playPodcastElement(out);
+  refreshPodcastUI();
+}
+
+async function startPodcastOutput(startPos) {
+  const seq = ++_podcastPlaySeq;
+  const meta = _podcastActiveEpMeta;
+  const oldDevice = detachPodcastOutput();
+  const zoneId = state.activeAudioZone;
+  const target = isActiveZoneDlnaTarget() && /^https?:\/\//i.test(meta.audioUrl) ? zoneId : '';
+  _podcastFinished = false;
+  _podcastPending = true;
+  _podcastIdlePos = startPos;
+  refreshPodcastUI();
+
+  if (oldDevice && oldDevice !== target) await stopOnlineDlna(oldDevice);
+  await yieldExternalSources('podcast');
+  await stopQueueForOnline();
+  if (seq !== _podcastPlaySeq) return;
+
+  if (target) {
+    bindPodcastDlnaEventsOnce();
+    const out = {
+      kind: 'dlna', deviceId: target, streamUrl: meta.audioUrl,
+      pos: startPos, posAt: 0, dur: 0, maxPos: startPos, saveFloor: 0,
+      playing: true, pushing: true, started: false, commandAt: 0,
+      resumeAt: startPos, resumeTries: 0, resumeSentAt: 0,
+      seekTo: null, seekUntil: 0, seekTimer: 0,
+    };
+    _podcastOut = out;
+    _podcastPending = false;
+    refreshPodcastUI();
+    try {
+      await pushOnlineDlna({
+        deviceId: target,
+        streamUrl: meta.audioUrl,
+        title: meta.title,
+        artist: meta.showTitle,
+        album: 'Podcast',
+        coverUrl: meta.artworkUrl || null,
+        sampleRate: 44100,
+        dsdHz: null,
+        trackProgress: true,
+      }, () => _podcastOut === out);
+      if (_podcastOut !== out) return;
+      out.pushing = false;
+      out.commandAt = Date.now();
+      showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
+      return;
+    } catch (err) {
+      if (_podcastOut !== out) return;
+      console.warn('[Podcast] DLNA push failed, falling back to local output:', err);
+      _podcastOut = null;
+      _podcastPending = true;
+      showToast(`DLNA 轉送失敗，改由本機播放：${err?.message || err}`);
+      await stopOnlineDlna(target);
+      if (seq !== _podcastPlaySeq) return;
+      startPos = Math.max(out.resumeAt, 0);
+      if (!out.playing) {
+        _podcastPending = false;
+        _podcastIdlePos = startPos;
+        refreshPodcastUI();
+        return;
+      }
     }
+  }
+  stopLocalQueueAudio();
+  loadPodcastLocal(startPos);
+}
+
+function podcastShowPlayList() {
+  return _podcastActiveEpisodes.map((ep) => ({ feedUrl: _podcastActiveShow.feedUrl, show: _podcastActiveShow, ep }));
+}
+
+function podcastDownloadsPlayList() {
+  const metaMap = loadPodcastDlMetaMap();
+  return Object.keys(_podcastDownloadsMap).filter((key) => metaMap[key]).map((key) => {
+    const meta = metaMap[key];
+    return {
+      feedUrl: meta.feedUrl || '',
+      show: { title: meta.showTitle, artworkUrl: meta.artworkUrl },
+      ep: {
+        id: key.slice(key.indexOf('::') + 2),
+        title: meta.title,
+        audioUrl: meta.audioUrl,
+        artworkUrl: meta.artworkUrl,
+        durationSecs: meta.durationSecs,
+      },
+    };
+  });
+}
+
+// 清單上的播放鍵：正在播的那一集改為暫停／繼續
+function playPodcastListItem(item, list) {
+  if (_podcastActiveEpKey && getPodcastEpisodeKey(item.feedUrl, item.ep) === _podcastActiveEpKey) {
+    podcastSetPlaying(!podcastIsPlaying());
     return;
   }
-
-  const epEl = document.getElementById('podcastPlayerEp');
-  const showEl = document.getElementById('podcastPlayerShow');
-  const artEl = document.getElementById('podcastPlayerArt');
-  if (epEl) epEl.textContent = _podcastActiveEpMeta.title || '';
-  if (showEl) showEl.textContent = _podcastActiveEpMeta.showTitle || 'Podcast';
-  if (artEl) {
-    artEl.innerHTML = _podcastActiveEpMeta.artworkUrl
-      ? `<img src="${escapeRadioHtml(_podcastActiveEpMeta.artworkUrl)}" alt="" onerror="this.remove();">`
-      : '';
-  }
-  const isPaused = !_podcastAudioEl || _podcastAudioEl.paused;
-  if (ppBtn) ppBtn.textContent = isPaused ? '播放' : '暫停';
-
-  const speed = (_podcastAudioEl && _podcastAudioEl.playbackRate) || 1.0;
-  if (pPodSpeed) {
-    pPodSpeed.style.display = '';
-    pPodSpeed.textContent = `${speed}x`;
-    pPodSpeed.classList.toggle('is-fast', Math.abs(speed - 1.0) > 0.05);
-  }
-
-  // Mirror to bottom player bar
-  const pTitle = document.getElementById('playerTitle');
-  const pArtist = document.getElementById('playerArtist');
-  const pCover = document.getElementById('playerCoverImg');
-  if (pTitle) pTitle.textContent = _podcastActiveEpMeta.title || '';
-  if (pArtist) pArtist.textContent = `${_podcastActiveEpMeta.showTitle || 'Podcast'} · Podcast`;
-  if (pCover) pCover.src = _podcastActiveEpMeta.artworkUrl || 'icon.png';
-  if (typeof btnPrev !== 'undefined' && btnPrev) btnPrev.title = '倒退 15 秒';
-  if (typeof btnNext !== 'undefined' && btnNext) btnNext.title = '快轉 30 秒';
-  state.isPlaying = !isPaused;
-  if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
-  syncBottomPlayerHeartForRadioOrPodcast();
-  updatePlayerReplayGainBadge();
-  updateSignalPathUI();
+  playPodcastEpisode(item.feedUrl, item.show, item.ep, null, list);
 }
 
-async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null) {
+async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null, list = null) {
   if (!ep || !ep.audioUrl) return;
   const key = getPodcastEpisodeKey(feedUrl, ep);
+  rememberQueueBeforeOnline();
+  cancelPendingStartupZoneRestore();
+  savePodcastPosition(true);
+  if (list) _podcastPlayList = list;
 
-  // Yield other sources (local music, radio, capture)
-  try {
-    if (typeof yieldExternalSources === 'function') {
-      await yieldExternalSources('podcast');
-    }
-    if (nativeAudio && !nativeAudio.paused) nativeAudio.pause();
-    if (typeof exclusiveStop === 'function') await exclusiveStop().catch(() => {});
-  } catch (_) {}
+  const prog = loadPodcastProgressMap()[key];
+  const startPos = seekToSec !== null
+    ? Math.max(0, Number(seekToSec) || 0)
+    : ((prog && !prog.played && prog.pos > 5) ? prog.pos : 0);
 
-  const dlInfo = _podcastDownloadsMap[key];
-  const isDlna = typeof isActiveZoneDlnaTarget === 'function' && isActiveZoneDlnaTarget();
-  let playSrc = ep.audioUrl;
-  const isLocalOffline = !!(dlInfo && dlInfo.filePath);
-  if (isLocalOffline) {
-    if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.convertFileSrc === 'function') {
-      playSrc = window.__TAURI__.core.convertFileSrc(dlInfo.filePath);
-    } else if (window.electronAPI && typeof window.electronAPI.getSoxStreamUrl === 'function') {
-      playSrc = `file:///${String(dlInfo.filePath).replace(/\\/g, '/')}`;
-    }
-  }
-
+  const oldDevice = detachPodcastOutput();
+  _onlineKind = 'podcast';
   _podcastActiveEpKey = key;
   _podcastActiveEpMeta = {
     title: ep.title || 'Podcast',
@@ -38800,98 +39253,204 @@ async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null) {
     feedUrl,
   };
   _podcastLastSavedSec = 0;
-
-  // Direct DLNA push when active zone is DLNA (zero transcoding, remote HTTP URL)
-  if (isDlna && /^https?:\/\//i.test(ep.audioUrl) && window.electronAPI && typeof window.electronAPI.dlnaPlayLiveUrl === 'function') {
-    try {
-      await window.electronAPI.dlnaPlayLiveUrl({
-        deviceId: state.activeAudioZone,
-        streamUrl: ep.audioUrl,
-        title: _podcastActiveEpMeta.title,
-        artist: _podcastActiveEpMeta.showTitle,
-        album: 'Podcast',
-        coverUrl: _podcastActiveEpMeta.artworkUrl || null,
-        sampleRate: 44100,
-        dsdHz: null,
-      });
-      _podcastActiveDlnaDeviceId = state.activeAudioZone;
-      updatePodcastPlayerBarState();
-      renderPodcastEpisodesList();
-      showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
-      return;
-    } catch (err) {
-      console.warn('[Podcast] DLNA direct push failed, falling back to local:', err);
-      _podcastActiveDlnaDeviceId = null;
-    }
-  }
-
-  const el = ensurePodcastAudioElement();
-  const prog = loadPodcastProgressMap()[key];
-  const startPos = seekToSec !== null
-    ? Math.max(0, Number(seekToSec) || 0)
-    : ((prog && !prog.played && prog.pos > 5) ? prog.pos : 0);
-
-  const speedSel = document.getElementById('podcastSpeedSelect');
-  const speed = speedSel ? (parseFloat(speedSel.value) || 1.0) : 1.0;
-
-  // Safe CORS-aware WebAudio Voice Clarity + Dynamics Leveling:
-  // Offline files are always same-origin (asset://), so attach WebAudio cleanly.
-  // For remote streams, only attach WebAudio if not yet attached and keep direct fallback on CORS error.
-  if (isLocalOffline && getPodcastVoiceBoostPref()) {
-    el.crossOrigin = 'anonymous';
-    ensurePodcastVoiceChain(el);
-    if (_podcastVoiceCtx && _podcastVoiceCtx.state === 'suspended') {
-      _podcastVoiceCtx.resume().catch(() => {});
-    }
-  } else if (!_podcastAudioWebAudioAttached) {
-    el.removeAttribute('crossorigin');
-  } else if (_podcastVoiceCtx && _podcastVoiceCtx.state === 'suspended') {
-    _podcastVoiceCtx.resume().catch(() => {});
-  }
-
-  el.src = playSrc;
-  el.playbackRate = speed;
-  el.volume = state.lineOut ? 1.0 : Math.max(0, Math.min(1, Number(state.volume) || 1.0));
-  if (startPos > 0) {
-    const onMeta = () => {
-      try { el.currentTime = startPos; } catch (_) {}
-      el.removeEventListener('loadedmetadata', onMeta);
-    };
-    el.addEventListener('loadedmetadata', onMeta);
-  }
-  el.play().catch((err) => {
-    console.warn('[Podcast] play failed:', err);
-    showToast(`無法播放單集：${err?.message || err}`);
-  });
-
-  updatePodcastVoiceBoostBtnUI();
-  updatePodcastPlayerBarState();
-  renderPodcastEpisodesList();
-  if (_podcastCurrentTab === 'downloads') renderPodcastDownloadsList();
+  if (oldDevice && oldDevice !== state.activeAudioZone) stopOnlineDlna(oldDevice);
+  await startPodcastOutput(startPos);
 }
 
-function stopPodcastPlayback(showFeedback = false) {
-  if (_podcastActiveDlnaDeviceId && window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
-    window.electronAPI.stopDlna(_podcastActiveDlnaDeviceId).catch(() => {});
-  }
-  _podcastActiveDlnaDeviceId = null;
-  if (_podcastAudioEl) {
-    if (_podcastActiveEpKey && _podcastAudioEl.currentTime > 1) {
-      const dur = Number.isFinite(_podcastAudioEl.duration) ? _podcastAudioEl.duration : 0;
-      savePodcastProgressEntry(_podcastActiveEpKey, _podcastAudioEl.currentTime, dur, dur > 30 && _podcastAudioEl.currentTime >= dur * 0.95, true);
+function stepPodcastEpisode(delta) {
+  const at = _podcastPlayList.findIndex((it) => getPodcastEpisodeKey(it.feedUrl, it.ep) === _podcastActiveEpKey);
+  const item = at >= 0 ? _podcastPlayList[at + delta] : null;
+  if (item) playPodcastEpisode(item.feedUrl, item.show, item.ep);
+}
+
+function podcastSetPlaying(on) {
+  const out = _podcastOut;
+  if (!on) {
+    if (_podcastPending) {
+      _podcastPlaySeq++;
+      _podcastPending = false;
+    } else if (out && out.kind === 'local') {
+      out.el.pause();
+    } else if (out && out.playing) {
+      savePodcastPosition(true);
+      out.pos = podcastPos();
+      out.posAt = 0;
+      out.playing = false;
+      sendPodcastDlnaCommand(out, () => window.electronAPI.pauseDlna(out.deviceId))
+        .catch((err) => console.warn('[Podcast] DLNA pause failed:', err));
     }
-    try {
-      _podcastAudioEl.pause();
-      _podcastAudioEl.removeAttribute('src');
-      _podcastAudioEl.load();
-    } catch (_) {}
+    refreshPodcastUI();
+    return;
   }
+  if (_podcastPending) return;
+  if (!out) {
+    startPodcastOutput(_podcastFinished ? 0 : _podcastIdlePos);
+    return;
+  }
+  if (out.kind === 'local') {
+    if (out.el.paused) playPodcastElement(out);
+    return;
+  }
+  if (out.playing) return;
+  out.playing = true;
+  out.posAt = out.resumeAt > 0 ? 0 : Date.now();
+  refreshPodcastUI();
+  sendPodcastDlnaCommand(out, () => window.electronAPI.resumeDlna(out.deviceId)).catch((err) => {
+    if (_podcastOut !== out) return;
+    console.warn('[Podcast] DLNA resume failed, pushing again:', err);
+    startPodcastOutput(podcastPos());
+  });
+}
+
+function sendPodcastDlnaCommand(out, command) {
+  out.commandAt = Date.now();
+  return queueOnlineDlna(async () => {
+    if (_podcastOut !== out) return;
+    out.commandAt = Date.now();
+    await command();
+    out.commandAt = Date.now();
+  });
+}
+
+function podcastSeek(sec) {
+  const out = _podcastOut;
+  const dur = podcastDur();
+  let target = Math.max(0, Number(sec) || 0);
+  if (dur > 0) target = Math.min(target, Math.max(0, dur - (out && out.kind === 'local' ? 0 : 1)));
+  _podcastFinished = false;
+  if (!out) {
+    _podcastIdlePos = target;
+  } else if (out.kind === 'local') {
+    if (out.ready) out.el.currentTime = target;
+    else out.startPos = target;
+  } else {
+    out.pos = target;
+    out.maxPos = target;
+    out.saveFloor = 0;
+    if (out.pushing || out.resumeAt > 0) {
+      out.resumeAt = target;
+      out.resumeTries = 0;
+      out.resumeSentAt = 0;
+    } else {
+      out.posAt = out.playing ? Date.now() : 0;
+      out.seekTo = target;
+      out.seekUntil = Date.now() + 8000;
+      clearTimeout(out.seekTimer);
+      // 連按或拖曳時只送出最後的位置
+      out.seekTimer = setTimeout(() => {
+        queueOnlineDlna(async () => {
+          if (_podcastOut === out && out.seekTo === target) await window.electronAPI.seekDlna(out.deviceId, target);
+        }).then(() => {
+          if (out.seekTo === target) out.seekUntil = Date.now() + 4000;
+        }).catch((err) => {
+          if (_podcastOut !== out || out.seekTo !== target) return;
+          out.seekTo = null;
+          showToast(`裝置無法跳到指定位置：${err?.message || err}`);
+        });
+      }, 250);
+    }
+  }
+  updatePodcastTimeUI();
+}
+
+function bindPodcastDlnaEventsOnce() {
+  if (_podcastDlnaEventsBound || typeof window.electronAPI.onDlnaLiveProgress !== 'function') return;
+  _podcastDlnaEventsBound = true;
+  const match = (ev) => {
+    const out = _podcastOut;
+    return ev && out && out.kind === 'dlna' && !out.pushing && ev.deviceId === out.deviceId && ev.streamUrl === out.streamUrl ? out : null;
+  };
+  window.electronAPI.onDlnaLiveProgress((ev) => {
+    const out = match(ev);
+    if (out) handlePodcastDlnaProgress(out, ev);
+  });
+  window.electronAPI.onDlnaLiveEnded((ev) => {
+    const out = match(ev);
+    if (!out) return;
+    const dur = podcastDur();
+    if (dur > 5 && out.maxPos < dur - 15) interruptPodcastDlna();
+    else finishPodcastEpisode();
+  });
+  if (!_podcastUiTimer) {
+    _podcastUiTimer = setInterval(() => {
+      if (podcastOnDlna() && _podcastOut.playing) updatePodcastTimeUI();
+    }, 500);
+  }
+}
+
+// 裝置中途停止：保留位置，再按播放會重新推送並從這裡接續
+function interruptPodcastDlna() {
+  detachPodcastOutput();
+  refreshPodcastUI();
+}
+
+function handlePodcastDlnaProgress(out, ev) {
+  const now = Date.now();
+  const deviceState = String(ev.state || '').toUpperCase();
+  const pos = Number(ev.currentSec) || 0;
+  if (Number(ev.durationSec) > 0) out.dur = Number(ev.durationSec);
+
+  if (deviceState === 'STOPPED' || deviceState === 'NO_MEDIA_PRESENT') {
+    if (!out.started || now - out.commandAt < 1500) return;
+    const dur = podcastDur();
+    if (dur > 5 && out.maxPos >= dur - 5) finishPodcastEpisode();
+    else interruptPodcastDlna();
+    return;
+  }
+
+  const isPlaying = deviceState === 'PLAYING';
+  const isPaused = deviceState.startsWith('PAUSED');
+  if (isPlaying) out.started = true;
+
+  // 使用者也可能在裝置或它自己的 App 上暫停；剛送出指令時先不採信舊狀態
+  if ((isPlaying || isPaused) && now - out.commandAt > 1500 && out.playing !== isPlaying) {
+    out.playing = isPlaying;
+    refreshPodcastUI();
+  }
+
+  if (out.resumeAt > 0) {
+    if (out.resumeTries > 0 && pos >= out.resumeAt - 3 && pos <= out.resumeAt + 15) {
+      out.resumeAt = 0;
+    } else {
+      if (isPlaying && now - out.resumeSentAt > 3000) {
+        if (out.resumeTries >= 3) {
+          out.saveFloor = out.resumeAt;
+          out.resumeAt = 0;
+          showToast('裝置無法從上次的位置接續，改從頭播放');
+        } else {
+          out.resumeTries++;
+          out.resumeSentAt = now;
+          queueOnlineDlna(async () => {
+            if (_podcastOut === out && out.resumeAt > 0) await window.electronAPI.seekDlna(out.deviceId, out.resumeAt);
+          }).catch((err) => console.warn('[Podcast] DLNA resume seek failed:', err));
+        }
+      }
+      if (out.resumeAt > 0) return;
+    }
+  }
+  if (out.seekTo !== null) {
+    if ((pos < out.seekTo - 3 || pos > out.seekTo + 12) && now < out.seekUntil) return;
+    out.seekTo = null;
+  }
+  out.pos = pos;
+  out.posAt = out.playing ? now : 0;
+  out.maxPos = Math.max(out.maxPos, pos);
+  updatePodcastTimeUI();
+  savePodcastPosition();
+}
+
+async function stopPodcastPlayback(showFeedback = false, primeQueue = true) {
+  _podcastPlaySeq++;
+  _podcastPending = false;
+  const device = detachPodcastOutput();
   _podcastActiveEpKey = '';
   _podcastActiveEpMeta = null;
-  updatePodcastPlayerBarState();
+  _podcastFinished = false;
+  leaveOnlineBar(primeQueue);
   renderPodcastEpisodesList();
   if (_podcastCurrentTab === 'downloads') renderPodcastDownloadsList();
   if (showFeedback) showToast('已停止 Podcast 播放');
+  if (device) await stopOnlineDlna(device);
 }
 
 async function downloadPodcastEpisode(feedUrl, showMeta, ep) {
@@ -39077,16 +39636,9 @@ function bindPodcastViewUIOnce() {
       const dlPlay = e.target.closest('[data-dl-play]');
       if (dlPlay) {
         const key = dlPlay.getAttribute('data-dl-play');
-        const meta = loadPodcastDlMetaMap()[key];
-        if (meta) {
-          playPodcastEpisode(meta.feedUrl || '', { title: meta.showTitle, artworkUrl: meta.artworkUrl }, {
-            id: key.split('::')[1] || key,
-            title: meta.title,
-            audioUrl: meta.audioUrl,
-            artworkUrl: meta.artworkUrl,
-            durationSecs: meta.durationSecs,
-          });
-        }
+        const list = podcastDownloadsPlayList();
+        const item = list.find((it) => getPodcastEpisodeKey(it.feedUrl, it.ep) === key);
+        if (item) playPodcastListItem(item, list);
         return;
       }
       const dlDel = e.target.closest('[data-dl-del]');
@@ -39114,11 +39666,11 @@ function bindPodcastViewUIOnce() {
           const ep = _podcastActiveEpisodes[idx];
           if (ep) {
             const key = getPodcastEpisodeKey(_podcastActiveShow.feedUrl, ep);
-            if (_podcastActiveEpKey === key && _podcastAudioEl) {
-              _podcastAudioEl.currentTime = sec;
-              if (_podcastAudioEl.paused) _podcastAudioEl.play().catch(() => {});
+            if (_podcastActiveEpKey === key) {
+              podcastSeek(sec);
+              podcastSetPlaying(true);
             } else {
-              playPodcastEpisode(_podcastActiveShow.feedUrl, _podcastActiveShow, ep, sec);
+              playPodcastEpisode(_podcastActiveShow.feedUrl, _podcastActiveShow, ep, sec, podcastShowPlayList());
             }
           }
         }
@@ -39128,7 +39680,7 @@ function bindPodcastViewUIOnce() {
       if (playBtn && _podcastActiveShow) {
         const idx = parseInt(playBtn.getAttribute('data-ep-play'), 10);
         const ep = _podcastActiveEpisodes[idx];
-        if (ep) playPodcastEpisode(_podcastActiveShow.feedUrl, _podcastActiveShow, ep);
+        if (ep) playPodcastListItem({ feedUrl: _podcastActiveShow.feedUrl, show: _podcastActiveShow, ep }, podcastShowPlayList());
         return;
       }
       const dlBtn = e.target.closest('[data-ep-dl]');
@@ -39282,72 +39834,12 @@ function bindPodcastViewUIOnce() {
     });
   }
 
-  // Player controls
-  const ppBtn = document.getElementById('btnPodcastPlayPause');
-  if (ppBtn) {
-    ppBtn.addEventListener('click', () => {
-      if (!_podcastAudioEl) return;
-      if (_podcastAudioEl.paused) _podcastAudioEl.play().catch(() => {});
-      else _podcastAudioEl.pause();
-    });
-  }
-  const back15 = document.getElementById('btnPodcastBack15');
-  if (back15) {
-    back15.addEventListener('click', () => {
-      if (_podcastAudioEl) _podcastAudioEl.currentTime = Math.max(0, (_podcastAudioEl.currentTime || 0) - 15);
-    });
-  }
-  const fwd30 = document.getElementById('btnPodcastFwd30');
-  if (fwd30) {
-    fwd30.addEventListener('click', () => {
-      if (_podcastAudioEl) {
-        const dur = Number.isFinite(_podcastAudioEl.duration) ? _podcastAudioEl.duration : Infinity;
-        _podcastAudioEl.currentTime = Math.min(dur, (_podcastAudioEl.currentTime || 0) + 30);
-      }
-    });
-  }
-  const speedSel = document.getElementById('podcastSpeedSelect');
-  if (speedSel) {
-    speedSel.addEventListener('change', () => {
-      if (_podcastAudioEl) _podcastAudioEl.playbackRate = parseFloat(speedSel.value) || 1.0;
-    });
-  }
-  const voiceBtn = document.getElementById('btnPodcastVoiceBoost');
-  if (voiceBtn) {
-    voiceBtn.addEventListener('click', () => {
-      const next = !getPodcastVoiceBoostPref();
-      setPodcastVoiceBoostPref(next);
-      showToast(next ? '已啟用 Podcast 人聲清晰與音量平衡' : '已停用 Podcast 人聲強化');
-    });
-  }
-  updatePodcastVoiceBoostBtnUI();
-  const stopBtn = document.getElementById('btnPodcastStop');
-  if (stopBtn) stopBtn.addEventListener('click', () => stopPodcastPlayback(true));
-
-  const seekSlider = document.getElementById('podcastSeekSlider');
-  if (seekSlider) {
-    seekSlider.addEventListener('input', () => {
-      _podcastSeekDragging = true;
-      const pct = Number(seekSlider.value) / 10;
-      seekSlider.style.setProperty('--pod-pct', `${pct.toFixed(1)}%`);
-      const dur = (_podcastAudioEl && Number.isFinite(_podcastAudioEl.duration)) ? _podcastAudioEl.duration : 0;
-      const curEl = document.getElementById('podcastTimeCur');
-      if (curEl && dur > 0) curEl.textContent = formatPodcastTime((pct / 100) * dur);
-    });
-    seekSlider.addEventListener('change', () => {
-      _podcastSeekDragging = false;
-      if (_podcastAudioEl && Number.isFinite(_podcastAudioEl.duration) && _podcastAudioEl.duration > 0) {
-        _podcastAudioEl.currentTime = (Number(seekSlider.value) / 1000) * _podcastAudioEl.duration;
-      }
-    });
-  }
 }
 
 async function onOpenPodcastView() {
   bindPodcastViewUIOnce();
   await refreshPodcastDownloadsIndex();
   updatePodcastBadges();
-  updatePodcastPlayerBarState();
   if (!_podcastActiveShow && _podcastCurrentShows.length === 0) {
     loadPodcastTab(_podcastCurrentTab || 'tw');
   }
