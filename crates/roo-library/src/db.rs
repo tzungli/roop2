@@ -2067,6 +2067,35 @@ impl LibraryDatabase {
         Ok(summary)
     }
 
+    /// 名稱包含 `query` 的作曲家：回傳（曲目 id → 人名, 專輯鍵 → 人名），後者為未指定曲目的專輯層級名單。
+    pub fn find_composer_matches(
+        &self,
+        query: &str,
+    ) -> Result<(HashMap<String, String>, HashMap<String, String>)> {
+        let mut by_track = HashMap::new();
+        let mut by_album = HashMap::new();
+        let q_norm = normalize_person_name(query);
+        if q_norm.is_empty() {
+            return Ok((by_track, by_album));
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT track_id, album_key, person_name FROM track_credits
+             WHERE role = 'composer' AND instr(person_norm, ?1) > 0",
+        )?;
+        let rows = stmt.query_map([q_norm], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })?;
+        for (track_id, album_key, name) in rows.flatten() {
+            if track_id.is_empty() {
+                by_album.entry(album_key).or_insert(name);
+            } else {
+                by_track.entry(track_id).or_insert(name);
+            }
+        }
+        Ok((by_track, by_album))
+    }
+
     pub fn list_credit_people(
         &self,
         role_filter: Option<&str>,
@@ -4117,6 +4146,36 @@ mod tests {
         assert_eq!(p1_after.album_artist, "A-Mei");
         assert_eq!(p2_after.artist, "Guest Vocal");
         assert_eq!(p2_after.album_artist, "A-Mei");
+    }
+
+    #[test]
+    fn test_find_composer_matches() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let credit = |track_id: &str, album_key: &str, name: &str, role: &str| CreditRecord {
+            track_id: track_id.into(),
+            album_key: album_key.into(),
+            person_name: name.into(),
+            person_norm: normalize_person_name(name),
+            role: role.into(),
+            role_raw: String::new(),
+            source: "local_tag".into(),
+            updated_at: 1,
+        };
+        db.upsert_credits(
+            &[
+                credit("t1", "local:a||x", "Johann Sebastian Bach", "composer"),
+                credit("", "local:b||x", "C.P.E. Bach", "composer"),
+                credit("t3", "local:c||x", "Bach Collegium", "producer"),
+            ],
+            &[],
+        )
+        .unwrap();
+        let (by_track, by_album) = db.find_composer_matches(" BACH ").unwrap();
+        assert_eq!(by_track.get("t1").map(String::as_str), Some("Johann Sebastian Bach"));
+        assert_eq!(by_track.len(), 1);
+        assert_eq!(by_album.get("local:b||x").map(String::as_str), Some("C.P.E. Bach"));
+        assert!(db.find_composer_matches("%").unwrap().0.is_empty());
+        assert!(db.find_composer_matches("  ").unwrap().0.is_empty());
     }
 
     #[test]

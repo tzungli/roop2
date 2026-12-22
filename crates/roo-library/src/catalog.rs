@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use crate::analytics::{artist_keys_match, normalize_song_key, SongMatchHit, SongMatchQuery};
+use crate::credits::canonical_album_key;
 use crate::db::TrackRecord;
 use crate::genre::{canonicalize_genre, get_roon_genre_zh_name, CANONICAL_GENRES};
 use crate::playlist::{build_unmatched_m3u_entry, normalize_track_path_key, parse_m3u_text, ResolvedM3uEntry};
@@ -113,6 +114,21 @@ pub struct RecommendedAlbumHit {
     pub shared: usize,
     pub reason_label: String,
     pub reason_detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackSearchHit {
+    pub index: u32,
+    /// 只有「因作曲家相符」而命中時才有值
+    pub composer: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackSearchResult {
+    pub total: usize,
+    pub hits: Vec<TrackSearchHit>,
 }
 
 #[derive(Debug, Clone)]
@@ -1399,6 +1415,52 @@ impl LibraryCatalog {
         out
     }
 
+    /// 曲目搜尋：依「曲名完全相符 → 曲名開頭 → 曲名包含 → 藝術家 → 作曲家」排序。
+    /// 作曲家由呼叫端自 `track_credits` 查好傳入（曲目層級以 track id、專輯層級以 album key 為鍵）。
+    pub fn search_tracks(
+        &self,
+        query: &str,
+        composers_by_track: &HashMap<String, String>,
+        composers_by_album: &HashMap<String, String>,
+        limit: usize,
+    ) -> TrackSearchResult {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return TrackSearchResult::default();
+        }
+        let mut ranked: Vec<(u8, TrackSearchHit)> = Vec::new();
+        for (idx, tr) in self.track_records.iter().enumerate() {
+            let title = tr.title.to_lowercase();
+            let mut composer = None;
+            let rank = if title == q {
+                0
+            } else if title.starts_with(&q) {
+                1
+            } else if title.contains(&q) {
+                2
+            } else if tr.artist.to_lowercase().contains(&q) || tr.album_artist.to_lowercase().contains(&q) {
+                3
+            } else {
+                composer = composers_by_track.get(&tr.id).cloned();
+                if composer.is_none() && !composers_by_album.is_empty() {
+                    let artist = if tr.album_artist.trim().is_empty() { &tr.artist } else { &tr.album_artist };
+                    let key = canonical_album_key(tr.is_tidal, tr.tidal_album_id.as_deref(), &tr.album, artist);
+                    composer = composers_by_album.get(&key).cloned();
+                }
+                if composer.is_none() {
+                    continue;
+                }
+                4
+            };
+            ranked.push((rank, TrackSearchHit { index: idx as u32, composer }));
+        }
+        ranked.sort_by_key(|(rank, _)| *rank);
+        TrackSearchResult {
+            total: ranked.len(),
+            hits: ranked.into_iter().take(limit).map(|(_, hit)| hit).collect(),
+        }
+    }
+
     /// Fast O(Q) batch song matching using the pre-built catalog index (prioritizing fullest albums).
     pub fn match_songs(&self, queries: &[SongMatchQuery]) -> Vec<SongMatchHit> {
         let mut hits = Vec::new();
@@ -1615,6 +1677,29 @@ mod tests {
         // Search handles 2-char CJK substrings and Chinese genre names ("爵士")
         assert_eq!(catalog.search_albums("清芳").len(), 1);
         assert_eq!(catalog.search_albums("爵士").len(), 1);
+
+        // 曲目搜尋：曲名優先於藝術家，作曲家由曲目或專輯層級的製作名單帶入
+        let none = HashMap::new();
+        let title_of = |i: u32| catalog.track_records[i as usize].title.clone();
+        let by_title = catalog.search_tracks("每一刻", &none, &none, 50);
+        assert_eq!(by_title.total, 1);
+        assert_eq!(title_of(by_title.hits[0].index), "串起每一刻");
+        assert!(by_title.hits[0].composer.is_none());
+        assert_eq!(catalog.search_tracks("張清芳", &none, &none, 50).total, 2);
+        let limited = catalog.search_tracks("張清芳", &none, &none, 1);
+        assert_eq!((limited.total, limited.hits.len()), (2, 1));
+        assert_eq!(catalog.search_tracks("  ", &none, &none, 50).total, 0);
+
+        let by_track = HashMap::from([("t2".to_string(), "陳志遠".to_string())]);
+        let hit = catalog.search_tracks("陳志遠", &by_track, &none, 50);
+        assert_eq!(hit.total, 1);
+        assert_eq!(title_of(hit.hits[0].index), "不想你也難");
+        assert_eq!(hit.hits[0].composer.as_deref(), Some("陳志遠"));
+
+        let by_album = HashMap::from([("tidal:888".to_string(), "Bill Evans".to_string())]);
+        let hit = catalog.search_tracks("bill evans", &none, &by_album, 50);
+        assert_eq!(hit.total, 1);
+        assert_eq!(title_of(hit.hits[0].index), "Blue in Green");
         assert_eq!(
             catalog.query_albums(Some("Jazz"), Some("tidal"), "title").len(),
             1

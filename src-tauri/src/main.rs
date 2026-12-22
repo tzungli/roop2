@@ -578,6 +578,7 @@ async fn main() {
             library_query_albums,
             library_query_tracks,
             library_search_albums,
+            library_search_tracks,
             library_recommend_similar_albums,
             library_get_under_explored_pools,
             library_generate_daily_mixes,

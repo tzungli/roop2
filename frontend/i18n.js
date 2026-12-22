@@ -23,6 +23,127 @@
 
   // ---------------- 文字對照表（鍵為正規化後的繁體中文原文） ----------------
   const I18N_TEXT = {
+    '網路電台': 'Internet Radio',
+    '+ 新增串流': '+ Add stream',
+    '新增串流': 'Add stream',
+    '音質強化': 'Enhance',
+    '加入並播放': 'Add & play',
+    '發燒精選': 'Audiophile',
+    '精選熱門': 'Popular',
+    '台灣': 'Taiwan',
+    '無損 FLAC': 'Lossless FLAC',
+    '爵士': 'Jazz',
+    '古典': 'Classical',
+    '日本': 'Japan',
+    '搖滾': 'Rock',
+    '搜尋電台名稱、國家或曲風...': 'Search stations by name, country or genre...',
+    '開啟電台音質強化設定': 'Open radio enhancement settings',
+    '電台名稱': 'Station name',
+    '匯入 OPML': 'Import OPML',
+    '匯出 OPML': 'Export OPML',
+    '暫停': 'Pause',
+    '停止': 'Stop',
+    '人聲強化': 'Voice boost',
+    '載入並訂閱': 'Load & subscribe',
+    '台灣熱門': 'Top in Taiwan',
+    '美國熱門': 'Top in US',
+    '日本熱門': 'Top in Japan',
+    '我的訂閱': 'Subscriptions',
+    '離線下載': 'Downloads',
+    '訂閱': 'Subscribe',
+    '重新整理單集': 'Refresh episodes',
+    '搜尋節目名稱或主持人...': 'Search podcasts by title or host...',
+    '倒退 15 秒': 'Back 15 seconds',
+    '快轉 30 秒': 'Forward 30 seconds',
+    '播放速度': 'Playback speed',
+    '人聲清晰與音量平衡': 'Voice clarity and loudness leveling',
+    'https://... (RSS XML 訂閱網址)': 'https://... (RSS feed URL)',
+    '訊號路徑: Podcast': 'Signal path: Podcast',
+    'Podcast 倍速播放': 'Podcast playback speed',
+    '訊號路徑: 無損直通 (網路電台)': 'Signal path: Lossless (Internet radio)',
+    '訊號路徑: 高音質 (網路電台)': 'Signal path: High quality (Internet radio)',
+    'WASAPI Exclusive / ASIO 獨佔直出': 'WASAPI Exclusive / ASIO direct output',
+    '電台強化': 'Radio enhancer',
+    'Podcast 本機離線單集（無需網路）': 'Downloaded podcast episode (no network needed)',
+    '取消訂閱此 Podcast': 'Unsubscribe from this podcast',
+    '訂閱此 Podcast': 'Subscribe to this podcast',
+    '從電台收藏移除': 'Remove from favorite stations',
+    '加入電台收藏': 'Add to favorite stations',
+    '尚未收藏任何電台': 'No favorite stations yet',
+    '找不到符合條件的電台': 'No matching stations',
+    '移除收藏': 'Remove favorite',
+    '加入收藏': 'Add to favorites',
+    '連線中...': 'Connecting...',
+    '重新連線中...': 'Reconnecting...',
+    '正在緩衝串流...': 'Buffering...',
+    'LIVE 直播中': 'LIVE',
+    '上一台電台': 'Previous station',
+    '下一台電台': 'Next station',
+    '載入電台清單中...': 'Loading stations...',
+    '此功能需要桌面版環境': 'This feature requires the desktop app',
+    '已訂閱': 'Subscribed',
+    '尚未訂閱任何 Podcast，可從排行榜搜尋、貼上 RSS 或匯入 OPML': 'No subscriptions yet. Search the charts, paste an RSS feed or import OPML',
+    '找不到符合條件的 Podcast': 'No matching podcasts',
+    '尚未下載任何離線單集': 'No downloaded episodes yet',
+    '離線單集': 'Downloaded episode',
+    '已下載': 'Downloaded',
+    '播放中': 'Playing',
+    '此節目目前沒有可播放的單集': 'This podcast has no playable episodes',
+    '已下載 ✕': 'Downloaded ✕',
+    '下載': 'Download',
+    '已聽完': 'Played',
+    '簡介': 'About',
+    '載入單集清單中...': 'Loading episodes...',
+    '載入 Podcast 排行榜中...': 'Loading podcast charts...',
+    '← 返回': '← Back',
+    'Windows 裝置格式快捷切換': 'Windows device format',
+    '預設播放裝置': 'Default playback device',
+    '最大化': 'Maximize',
+    '下一首': 'Next',
+    '改名': 'Rename',
+    '下一首播放': 'Play next',
+    '從佇列移除': 'Remove from queue',
+    '復原': 'Undo',
+    '復原佇列': 'Undo queue',
+    '獨佔': 'Exclusive',
+    '目前停用': 'Currently off',
+    '改用這個': 'Use this instead',
+    '類比處理使用中，此功能已停用': 'Off while analog processing is in use',
+    '類比處理使用中，取樣率轉換已停用': 'Sample rate conversion is off while analog processing is in use',
+    '取樣率轉換使用中，類比處理已停用': 'Analog processing is off while sample rate conversion is in use',
+    '啟用 WASAPI 獨佔輸出': 'Turn on WASAPI exclusive output',
+    '以 100% 輸出': 'Output at 100%',
+    '本機音樂庫': 'Local Library',
+    '本機端曲目': 'Local Tracks',
+    '未在本機音樂庫找到相符的曲目或專輯，您可透過下方各大線上串流平台進行搜尋與試聽。': 'No matching tracks or albums in your local library. Search and preview them on the streaming services below.',
+    '線上資料庫暫無直接相符之完整作品，建議更換關鍵字或檢查拼寫。': 'No direct matches online. Try another keyword or check the spelling.',
+    '開啟 Spotify Soloist 官方申請與下載頁面': 'Open the official Spotify Soloist page',
+    'Windows ASIO 原生位元完美輸出': 'Windows ASIO native bit-perfect output',
+    '建立多區群組同步播放（DLNA＋本機／多台 DLNA）': 'Group zones for synchronized playback (DLNA + local / multiple DLNA)',
+    '共享模式不支援 DSD，改以 PCM 輸出': 'Shared mode does not support DSD, output as PCM',
+    '共享模式上限 96 kHz': 'Shared mode is limited to 96 kHz',
+    'DoP 固定為 DSD64': 'DoP is fixed at DSD64',
+    'WASAPI 不支援原生 DSD，改以 PCM 輸出': 'WASAPI does not support native DSD, output as PCM',
+    'DSD 檔案固定轉為 88.2kHz': 'DSD files are always converted to 88.2kHz',
+    '關閉電台音質強化（原始訊號直通）': 'Radio enhancement off (original signal)',
+    '輕度：溫和補回高頻空氣感與微動態，同時抑制 FM 19 kHz 導頻與底噪嘶聲': 'Light: gently restores treble air and micro-dynamics while suppressing the FM 19 kHz pilot and hiss',
+    '標準：針對 FM 廣播與 96–128 kbps 網路電台，平衡重建 12–20 kHz 泛音與打擊動態': 'Standard: for FM and 96–128 kbps streams, balanced rebuilding of 12–20 kHz harmonics and transients',
+    '強力：針對 48–64 kbps 低碼率串流或悶濁廣播，加強高頻諧波重建與動態拉開': 'Strong: for 48–64 kbps streams or dull broadcasts, stronger harmonic rebuilding and dynamics',
+    '關閉類比模擬（原始訊號直通）': 'Analog character off (original signal)',
+    '黑膠唱放：偶次諧波溫暖感、140 Hz 以下單聲道凝聚、柔順唱頭高頻滾降': 'Vinyl: warm even harmonics, mono bass below 140 Hz, smooth cartridge treble roll-off',
+    '盤帶 15 ips：78 Hz 磁頭低頻隆起、動態高頻磁通壓縮與寬鬆母帶飽和': 'Tape 15 ips: 78 Hz head bump, dynamic treble compression and relaxed master-tape saturation',
+    '懷舊卡帶：105 Hz 溫厚中低頻、11.5 kHz 復古滾降、濃郁磁帶飽和與輕微串音': 'Cassette: warm 105 Hz lower mids, 11.5 kHz roll-off, rich tape saturation and slight crosstalk',
+    'Kaiser-Lin：Kaiser 窗線性相位 FIR，極陡峭滾降、-140dB 深度阻帶抑制，絕對零相位失真（旗艦預設推薦）': 'Kaiser-Lin: Kaiser-window linear-phase FIR, very steep roll-off, -140 dB stopband, no phase distortion (recommended default)',
+    'Kaiser-Min：Kaiser 窗最小相位 FIR，極陡峭滾降且零預響鈴，打擊樂瞬態衝擊力強、結像鮮明凝聚': 'Kaiser-Min: Kaiser-window minimum-phase FIR, very steep roll-off with no pre-ringing, strong transients and focused imaging',
+    'Spline-Lin：平滑滾降線性相位濾波，極低響鈴震盪，聲音寬鬆大氣、泛音自然流暢': 'Spline-Lin: smooth linear-phase roll-off, very low ringing, relaxed and natural',
+    'Spline-Min：平滑滾降最小相位濾波，無預響鈴且極低後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽': 'Spline-Min: smooth minimum-phase roll-off, no pre-ringing and very low post-ringing, warm and vinyl-like',
+    'Gauss-L：長階高精度高斯窗多相濾波，20kHz 內極致平坦、奈奎斯特 -140dB 深度阻帶，純高斯包絡極低自然響鈴，音場寬鬆立體': 'Gauss-L: long Gaussian-window polyphase filter, flat to 20 kHz, -140 dB at Nyquist, very low natural ringing',
+    'Gauss-XL：超長階切趾高斯窗線性相位濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 內零衰減、21.7kHz 提前深壓 -195dB，自然平滑響鈴並消除老 CD 母帶殘留毛躁': 'Gauss-XL: extra-long apodizing Gaussian linear-phase filter (16,385 taps at 4x / 65,537 at 16x), no loss to 21 kHz, -195 dB at 21.7 kHz, smooths old CD masters',
+    'Gauss-S：短暫態純高斯窗多相線性相位濾波，專為高解析母帶調校，極短自然響鈴與寬鬆空氣感': 'Gauss-S: short Gaussian linear-phase filter tuned for hi-res masters, very short ringing and open air',
+    'Apod-2：溫和切趾均衡濾波，1,281 階超陡峭磚牆，通帶延伸至 21kHz 零衰減、奈奎斯特 -170dB 徹底抑鏡，通透高密度微細節': 'Apod-2: gentle apodizing filter, 1,281-tap brickwall, no loss to 21 kHz, -170 dB at Nyquist, transparent and detailed',
+    'Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁': 'Apod-3: deep apodizing brickwall (16,385 taps at 4x / 65,537 at 16x), no loss to 21 kHz, -210 dB at 21.6 kHz, removes ADC ringing from old CD masters',
+    'Sinc-1M：百萬階 FFT 分段多相卷積磚牆，22kHz 零衰減、奈奎斯特 -175dB 垂直截止，極致空間解析力': 'Sinc-1M: million-tap partitioned-FFT brickwall, no loss to 22 kHz, -175 dB at Nyquist',
+    'Sinc-2M：兩百萬階 FFT 分段多相卷積超長階磚牆（16x 達 210 萬階），22.02kHz 零衰減、奈奎斯特 -180dB 垂直截止，極致音場深度與空間解析': 'Sinc-2M: two-million-tap partitioned-FFT brickwall (2.1M taps at 16x), no loss to 22.02 kHz, -180 dB at Nyquist',
     // ===== 視窗與頂欄 =====
     '返回': 'Back', '前進': 'Forward',
     '搜尋藝術家、專輯、曲目、作曲家...': 'Search artists, albums, tracks, composers...',
@@ -1288,7 +1409,50 @@
   };
 
   // ---------------- 已知含動態内容的字串（regex → 英文，$1… 取自原文） ----------------
+  const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const SIMILAR_REASONS = [
+    [/^同藝術家\s*(.*)$/, 'Same artist $1'],
+    [/^收錄 (\d+) 首相同曲目$/, '$1 tracks in common'],
+    [/^同為 Hi-Res 高解析版本$/, 'Both Hi-Res'],
+    [/^同為 (\d+) 年發行$/, 'Both released in $1'],
+    [/^相近年代 (\d+)$/, 'Similar era $1'],
+    [/^同曲風 (.+)$/, 'Same genre $1'],
+    [/^(.+) 相近曲風 (.+)$/, '$1 is close to $2'],
+  ];
   const I18N_PATTERNS = [
+    // 由已知片段組成的字串：各片段再查一次字典
+    [/^(\d+) 月 (\d+) 日$/, (m, mo, d) => EN_MONTHS[mo - 1] + ' ' + d],
+    [/^(\d+) 年 (\d+) 月(新增|播放|發行)$/, (m, y, mo, v) => ({ 新增: 'Added ', 播放: 'Played ', 發行: 'Released ' })[v] + EN_MONTHS[mo - 1] + ' ' + y],
+    [/^(\d{4}) 年$/, '$1'],
+    [/^(\d+) 首歌曲 • (?:(\d+) 小時 )?(\d+) 分(?: (\d+) 秒)?$/, (m, n, h, mi, s) => n + ' tracks • ' + (h ? h + ' hr ' : '') + mi + ' min' + (s ? ' ' + s + ' sec' : '')],
+    [/^(\d+) 張專輯 • (\d+) 首曲目$/, (m, a, t) => a + (a === '1' ? ' album • ' : ' albums • ') + t + (t === '1' ? ' track' : ' tracks')],
+    [/^顯示全部 (\d+) 首$/, 'Show all $1 tracks'],
+    [/^顯示前 (\d+) 首$/, 'Show first $1 tracks'],
+    [/^(.+) • (\d+) 首$/, (m, name, n) => (translateString(name) || name) + ' • ' + n + (n === '1' ? ' track' : ' tracks')],
+    [/^精選自(《.+》)$/, (m, list) => 'Featuring ' + list.replace(/[《》]/g, '').replace(/、/g, ', ')],
+    [/^(.+) 精選曲風$/, (m, g) => (translateString(g) || g) + ' Mix'],
+    [/^(\d{4}) 年 • 延伸專輯 • (.+)$/, (m, y, g) => y + ' • More like this • ' + (translateString(g) || g)],
+    [/^同風格推薦 • (.+)$/, (m, g) => 'Similar style • ' + (translateString(g) || g)],
+    [/^根據你聆聽過的《(.*?)》，推薦你探索 (.*?) 的《(.*)》（(.+?) • 共 (\d+) 首）。$/, (m, a, artist, b, g, n) => 'Based on “' + a + '”, explore “' + b + '” by ' + artist + ' (' + (translateString(g) || g) + ' • ' + n + ' tracks).'],
+    [/^與 (.+) 同屬「(.+)」風格$/, (m, a, g) => 'Shares “' + (translateString(g) || g) + '” genre with ' + a],
+    [/^(流行 \/ 搖滾|爵士樂|節奏藍調|國際音樂|古典樂|電子音樂|民謠|[\u4e00-\u9fff]+) • (.*\(.*\))$/, (m, g, rest) => (translateString(g) || g) + ' • ' + rest],
+    [/^關聯原因：(.+)｜關聯分 (-?\d+)$/, (m, reasons, score) => 'Reason: ' + reasons.split('、').map((r) => {
+      const x = r.match(/^(.+?)\s*（([+-]\d+)）$/);
+      if (!x) return r;
+      const rule = SIMILAR_REASONS.find(([re]) => re.test(x[1]));
+      return (rule ? x[1].replace(rule[0], rule[1]) : x[1]) + ' (' + x[2] + ')';
+    }).join(', ') + ' | Score ' + score],
+    [/^音訊路徑 \(Signal Path\): (.+)$/, (m, rest) => 'Signal path: ' + (translateString(rest) || rest)],
+    [/^在 YouTube 搜尋播放「(.*)」$/, 'Search “$1” on YouTube'],
+    [/^曲目 (\S+ dB) · 專輯 (\S+ dB) · 峰值 (\S+)$/, 'Track $1 · Album $2 · Peak $3'],
+    [/^本機 (.+)$/, 'Local $1'],
+    [/^(.+) ➔ Windows 混音器(.*)$/, (m, a, b) => (translateString(a) || a) + ' ➔ Windows mixer' + b],
+    [/^Windows 混音器(.*)$/, 'Windows mixer$1'],
+    [/^ASIO 裝置不支援 (.+)，改以 PCM 輸出$/, 'The ASIO device does not support $1, output as PCM'],
+    [/^裝置不支援 (.+)$/, 'The device does not support $1'],
+    [/^喇叭 (\(.+\) · .+)$/, 'Speakers $1'],
+    [/^WASAPI Exclusive 獨佔模式(.*)$/, 'WASAPI Exclusive$1'],
+    [/^WASAPI 獨佔模式：最高 (.+) (\d+)-bit 直出，繞過 Windows 混音器（獨佔期間系統音效暫停、音量鎖定最大）$/, 'WASAPI exclusive: up to $1 $2-bit, bypassing the Windows mixer (system sounds pause and volume locks at maximum)'],
     [/^源 Nyquist ([\d.]+)k$/, 'Source Nyquist $1k'],
     [/^截止 ([\d.]+)k ←拖曳$/, 'Cutoff $1k ←drag'],
     [/^止帶 ↓(\d+)k$/, 'Stop band ↓$1k'],
@@ -1660,7 +1824,7 @@
       const translated = translateString(value);
       if (translated === null) continue;
       const store = saved || {};
-      if (!(attr in store)) store[attr] = value;
+      store[attr] = value;
       originalAttr.set(el, store);
       el.setAttribute(attr, translated);
     }
@@ -1770,6 +1934,10 @@
     observer = new MutationObserver((records) => {
       if (currentLang !== 'en') return;
       for (const rec of records) {
+        if (rec.type === 'attributes') {
+          applyToAttributes(rec.target);
+          continue;
+        }
         if (rec.type === 'characterData') {
           const p = rec.target.parentElement;
           if (p && !SKIP_TAGS[p.tagName] && !p.closest('[data-i18n-skip]')) {
@@ -1791,7 +1959,7 @@
         }
       }
     });
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: TRANSLATE_ATTRS });
   }
 
   let englishBundlesPromise = null;

@@ -863,6 +863,15 @@ function hslToRgb(h, s, l) {
   return { r: Math.round(r * 255), g: Math.round(g * 255), b: Math.round(b * 255) };
 }
 
+function contrastRatio(a, b) {
+  const lum = (c) => [c.r, c.g, c.b].reduce((sum, v, i) => {
+    const x = v / 255;
+    return sum + (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i];
+  }, 0);
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 function applyAlbumAccentRgb(rgb) {
   const rootStyle = document.documentElement.style;
   if (!rgb) {
@@ -876,15 +885,17 @@ function applyAlbumAccentRgb(rgb) {
   const [h, rawS, rawL] = rgbToHsl(rgb.r, rgb.g, rgb.b);
   // Preserve muted/sepia/monochrome album tones without forcing artificial saturation
   const s = rawS < 0.08 ? Math.min(rawS, 0.1) : Math.min(0.84, Math.max(0.32, rawS * 1.12));
-  const l = isLightTheme
+  let l = isLightTheme
     ? Math.min(0.46, Math.max(0.28, rawL * 0.88))
     : Math.min(0.76, Math.max(0.56, rawL * 1.18));
+  // 主色也用於文字：依主題加深或調亮，直到與介面底色的對比達 4.5:1
+  const surface = isLightTheme ? { r: 234, g: 236, b: 241 } : { r: 32, g: 36, b: 51 };
+  while (l > 0.12 && l < 0.92 && contrastRatio(hslToRgb(h, s, l), surface) < 4.5) l += isLightTheme ? -0.02 : 0.02;
   const hoverL = isLightTheme ? Math.max(0.20, l - 0.08) : Math.min(0.86, l + 0.08);
 
   const mainRgb = hslToRgb(h, s, l);
   const hoverRgb = hslToRgb(h, s, hoverL);
-  const relLum = (0.2126 * mainRgb.r + 0.7152 * mainRgb.g + 0.0722 * mainRgb.b) / 255;
-  const fgColor = relLum > 0.56 ? '#0f172a' : '#ffffff';
+  const fgColor = contrastRatio(mainRgb, { r: 15, g: 23, b: 42 }) >= contrastRatio(mainRgb, { r: 255, g: 255, b: 255 }) ? '#0f172a' : '#ffffff';
 
   rootStyle.setProperty('--album-accent', `rgb(${mainRgb.r}, ${mainRgb.g}, ${mainRgb.b})`);
   rootStyle.setProperty('--album-accent-hover', `rgb(${hoverRgb.r}, ${hoverRgb.g}, ${hoverRgb.b})`);
@@ -6093,7 +6104,9 @@ function formatRelativeActivityTime(ts, verb) {
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `在 ${diffHr} 小時前${verb}`;
   const diffDay = Math.floor(diffHr / 24);
-  return `在 ${diffDay} 天前${verb}`;
+  if (diffDay < 30) return `在 ${diffDay} 天前${verb}`;
+  const d = new Date(ms);
+  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月${verb}`;
 }
 
 // ----------------- 專輯評分系統 (5-Star Album Rating) -----------------
@@ -6936,12 +6949,7 @@ let dailyPickCandidates = [];
 let dailyPickIndex = 0;
 
 function formatRoonChineseDate(dateObj = new Date()) {
-  const zhMonths = ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'];
-  const day = dateObj.getDate();
-  const suffix = (day % 10 === 1 && day !== 11) ? 'ST'
-    : (day % 10 === 2 && day !== 12) ? 'ND'
-    : (day % 10 === 3 && day !== 13) ? 'RD' : 'TH';
-  return `${zhMonths[dateObj.getMonth()]} ${day}${suffix} 日`;
+  return `${dateObj.getMonth() + 1} 月 ${dateObj.getDate()} 日`;
 }
 
 function renderDailyPickCard(entry) {
@@ -11871,6 +11879,7 @@ function createTrackVirtualRow(track, idx) {
   tr.className = 'tracks-virtual-row';
   tr.setAttribute('data-track-idx', String(idx));
   tr._track = track;
+  syncPlayingRow(tr);
   const trackChipText = formatTrackDetailChipText(track);
   const isFav = isTrackFavorite(track);
   const onlineLinksHtml = generateTrackOnlineLinks(track);
@@ -13309,8 +13318,7 @@ function bindGenreDetailEventsOnce() {
           playTrackList(genreDetailState.tracks, r);
           showToast(`🔀 隨機播放「${genreDetailState.zhName}」(${genreDetailState.tracks.length} 首)`);
         } else if (act === 'queue') {
-          state.queue = state.queue.concat(genreDetailState.tracks);
-          if (typeof renderQueue === 'function') renderQueue();
+          addToQueue(genreDetailState.tracks);
           showToast(`➕ 已將 ${genreDetailState.tracks.length} 首曲目加入待播清單`);
         }
       });
@@ -14445,6 +14453,7 @@ function renderLabelAlbumGrid(gridId, countId, emptyId, albums, emptyText) {
 function createLabelTidalCard(alb) {
   const card = document.createElement('div');
   card.className = 'album-card tidal-discography-card';
+  card._album = alb;
   card.dataset.tidalId = String(alb.tidalId);
 
   const defaultCover = createSvgCover(alb.title, alb.artist, '#27272a', '#09090b');
@@ -15919,6 +15928,7 @@ async function loadArtistDetailCredits(artistName, { localAlbums = [], initialTa
 
           const tr = document.createElement('tr');
           if (playable) tr._track = playable;
+          syncPlayingRow(tr);
           tr.innerHTML = `
             <td>${idx + 1}</td>
             <td style="text-align: center;"><button type="button" class="btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? '取消最愛歌曲' : '加入最愛歌曲'}"${playable ? '' : ' disabled style="opacity:0.35;cursor:default;"'}>${getHeartSvg(isFav, 14)}</button></td>
@@ -16866,6 +16876,7 @@ function renderDetailTracklist(album) {
   album.tracks.forEach((t, idx) => {
     const tr = document.createElement('tr');
     tr._track = t;
+    syncPlayingRow(tr);
     const isFav = isTrackFavorite(t);
     const trackWithArtist = t.artist ? t : { ...t, artist: album.artist };
     const onlineLinksHtml = generateTrackOnlineLinks(trackWithArtist);
@@ -18241,6 +18252,7 @@ async function playAlbum(album) {
 }
 
 function playTrackList(tracks, startIndex = 0) {
+  if (typeof captureQueueSession === 'function') captureQueueSession('replace');
   state.queue = [...tracks];
   state.currentTrackIndex = startIndex;
   if (state.isShuffle) {
@@ -18955,6 +18967,98 @@ function formatKhz(rateHz) {
   return Number.isInteger(khz) ? `${khz}kHz` : `${khz.toFixed(1)}kHz`;
 }
 
+// 本機共享模式（WebView2 <audio>）的取樣率安全上限為 96kHz；播放與訊號路徑共用同一套規則
+function sharedOutputTargetRate(srcRate, rawTargetRate, requestedDsd) {
+  if (requestedDsd) {
+    return srcRate >= 88200 ? Math.min(srcRate, 96000) : calculateTargetSampleRate(srcRate, '2x');
+  }
+  if (rawTargetRate > 96000) return (srcRate % 48000 === 0) ? 96000 : 88200;
+  return rawTargetRate;
+}
+
+// 本機輸出（共享 / WASAPI 獨佔 / ASIO）實際送出的規格；reason 為與設定不同時的一行原因
+function resolveLocalOutputPlan(track) {
+  const dsp = state.dsp || {};
+  const srcRate = Number(track && track.sampleRate) || 44100;
+  const isAsio = isAsioZone(state.activeAudioZone);
+  const isDsdFile = isDsdFilePath(track && track.filePath);
+  const engineBypassed = !!(track && (track.isKkbox || track.isDemo));
+  const srcOn = !engineBypassed && !isAnalogExclusiveMode() && !!dsp.enabled;
+  const mode = String(dsp.rateMode || '4x').toLowerCase();
+  const wantDsd = srcOn && !isDsdFile && isDsdRateMode(mode);
+  const wantDop = dsp.dsdTransport === 'dop';
+  const wantRate = isDsdFile ? 88200 : (srcOn ? calculateTargetSampleRate(srcRate, mode) : srcRate);
+  const plan = { srcOn: srcOn && !isDsdFile, isDsdFile, exclusive: false, rate: wantRate, bits: 24, dsd: '', dop: false, reason: '' };
+  const noDsdReason = isAsio ? `ASIO 裝置不支援 ${mode.toUpperCase()}` : 'WASAPI 不支援原生 DSD';
+
+  if (!engineBypassed && exclusiveActive && exclusiveRate) {
+    plan.exclusive = true;
+    plan.rate = exclusiveRate;
+    plan.bits = exclusiveBits;
+    if (exclusiveDsdNative) {
+      plan.dsd = `DSD${Math.max(64, Math.round(exclusiveRate / 44100 / 64) * 64)}`;
+    } else if (wantDop && (wantDsd || isDsdFile) && exclusiveRate === 176400) {
+      plan.dop = true;
+    }
+  } else if (!engineBypassed && !state.isPlaying && exclusiveShouldUse() && exclusiveZoneOk()) {
+    plan.exclusive = true;
+    plan.bits = isDsdFile ? 24 : exclusiveSupportedBits();
+    const dsdRates = exclusiveSupportedDsdRates();
+    const dsdMult = Number(mode.replace('dsd', '')) || 64;
+    const dsdBase = (dsp.dsd48k && srcRate % 48000 === 0) ? 48000 : 44100;
+    if (wantDsd && isAsio && !wantDop && dsdRates.includes(dsdBase * dsdMult)) {
+      plan.dsd = mode.toUpperCase();
+      plan.rate = dsdBase * dsdMult;
+      plan.bits = 1;
+    } else if (wantDop && (wantDsd || isDsdFile) && exclusiveSupportedRates().includes(176400)) {
+      plan.dop = true;
+      plan.rate = 176400;
+      plan.bits = 24;
+    } else {
+      const target = wantDsd ? calculateTargetSampleRate(srcRate, '4x') : wantRate;
+      plan.rate = exclusiveChooseRate(isDsdFile ? 88200 : srcRate, target) || target;
+    }
+  } else {
+    if (!isDsdFile && !engineBypassed && localDspActive(track)) {
+      plan.rate = sharedOutputTargetRate(srcRate, wantRate, wantDsd);
+    }
+    if (wantDsd) plan.reason = '共享模式不支援 DSD，改以 PCM 輸出';
+    else if (plan.rate !== wantRate) plan.reason = '共享模式上限 96 kHz';
+  }
+
+  if (plan.exclusive && !plan.reason) {
+    if (wantDsd && plan.dop && mode !== 'dsd64') plan.reason = 'DoP 固定為 DSD64';
+    else if (wantDsd && !plan.dsd && !plan.dop) plan.reason = `${noDsdReason}，改以 PCM 輸出`;
+    else if (!wantDsd && !isDsdFile && plan.rate !== wantRate) plan.reason = `裝置不支援 ${formatKhz(wantRate)}`;
+  }
+  if (!plan.reason && isDsdFile && srcOn && !plan.dsd && !plan.dop) plan.reason = 'DSD 檔案固定轉為 88.2kHz';
+  plan.label = plan.dsd || (plan.dop ? 'DSD64 DoP' : formatKhz(plan.rate));
+  return plan;
+}
+
+// Windows 混音器目前的格式（共享模式會被系統轉成這個取樣率）
+let _winMixerFormat = null;
+function sharedMixerLabel() {
+  const f = _winMixerFormat;
+  if (!f || !f.supported || !Number(f.sampleRate)) return '作業系統混音器(OS Mixer)';
+  const bits = Number(f.bitsPerSample) || 0;
+  return `Windows 混音器 ${formatKhz(Number(f.sampleRate))}${bits ? ` ${bits}bit` : ''}`;
+}
+
+function setTimelineNote(stepDescEl, noteId, text) {
+  if (!stepDescEl) return;
+  let note = document.getElementById(noteId);
+  if (!note) {
+    if (!text) return;
+    note = document.createElement('div');
+    note.id = noteId;
+    note.className = 'timeline-step-note';
+    stepDescEl.after(note);
+  }
+  note.textContent = text || '';
+  note.style.display = text ? '' : 'none';
+}
+
 async function playSoxTrack(track, startSec = 0, opts = {}) {
   isCurrentSox = true;
   isCurrentDsd = false;
@@ -18980,17 +19084,10 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     // - 共享模式（WebView2 <audio>）：安全上限 96kHz（44.1k→88.2kHz、48k→96kHz，避免 176.4k/192k/384k 觸發瀏覽器不支援錯誤）
     // - WASAPI 獨佔模式：以 4x 整數倍 24-bit PCM（由 exclusiveChooseRate 依裝置支援上限裁切）
     // 全程不覆寫 state.dsp.rateMode，切回 DLNA 立即恢復原生 DSD 串流。
+    // WebView2 <audio> 共享模式對 >96kHz 24-bit WAV 常回報 MEDIA_ERR_SRC_NOT_SUPPORTED，安全夾限至 2x (88.2k / 96k)
     let targetRate = rawTargetRate;
-    if (requestedDsd) {
-      if (useExclusive) {
-        targetRate = calculateTargetSampleRate(srcRate, '4x');
-      } else {
-        targetRate = srcRate >= 88200 ? Math.min(srcRate, 96000) : calculateTargetSampleRate(srcRate, '2x');
-      }
-    } else if (!useExclusive && targetRate > 96000) {
-      // WebView2 <audio> 共享模式對 >96kHz 24-bit WAV 常回報 MEDIA_ERR_SRC_NOT_SUPPORTED，安全夾限至 2x (88.2k / 96k)
-      targetRate = (srcRate % 48000 === 0) ? 96000 : 88200;
-    }
+    if (!useExclusive) targetRate = sharedOutputTargetRate(srcRate, rawTargetRate, requestedDsd);
+    else if (requestedDsd) targetRate = calculateTargetSampleRate(srcRate, '4x');
     const isDsd = false;
     const dsdMode = '';
     const dsdOrder = state.dsp.dsdOrder || 5;
@@ -19536,6 +19633,8 @@ function updateSignalPathUI(track = null) {
 
   // ----------------- Signal Path & Badge Presentation -----------------
   try {
+    setTimelineNote(document.getElementById('timelineDspDesc'), 'timelineDspNote', '');
+    setTimelineNote(document.getElementById('timelineOutputDesc'), 'timelineOutputNote', '');
     // 0a. Podcast active: show exact Podcast signal path instead of previous music track
     if (typeof _podcastActiveEpKey === 'string' && _podcastActiveEpKey && _podcastActiveEpMeta) {
       const isOffline = !!(_podcastDownloadsMap && _podcastDownloadsMap[_podcastActiveEpKey]);
@@ -19590,7 +19689,7 @@ function updateSignalPathUI(track = null) {
       const outDot = document.getElementById('timelineOutputDot');
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
-      if (outDesc) outDesc.textContent = '作業系統混音器 (OS Mixer)';
+      if (outDesc) outDesc.textContent = sharedMixerLabel();
       return;
     }
 
@@ -19717,7 +19816,7 @@ function updateSignalPathUI(track = null) {
         if (isAirPlayZone) outDesc.textContent = 'AirPlay 44.1kHz / 16-bit ALAC（Kaiser Sinc + TPDF Dither）';
         else if (isDlna) outDesc.textContent = `DLNA / UPnP 即時串流 (${state.activeDlnaDevice.ip || ''})`;
         else if (_radioUsingExclusive) outDesc.textContent = 'WASAPI Exclusive / ASIO 獨佔直出';
-        else outDesc.textContent = '作業系統混音器 (OS Mixer)';
+        else outDesc.textContent = sharedMixerLabel();
       }
       return;
     }
@@ -19747,7 +19846,12 @@ function updateSignalPathUI(track = null) {
     let bitDepthStr = circleFmt === 'DSD' ? '1bit' : `${track.bitDepth || track.bitsPerSample || 16}bit`;
 
     const analogLock = isAnalogExclusiveMode();
-    const srcOn = !analogLock && !!(state.dsp && state.dsp.enabled);
+    const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
+    const isAirPlayOut = isDlna && isAirplayOutputZone();
+    const plan = isDlna ? null : resolveLocalOutputPlan(track);
+    const srcOn = isDlna
+      ? (!isAirPlayOut && !analogLock && !!(state.dsp && state.dsp.enabled))
+      : plan.srcOn;
     const peqN = countActivePeqBands();
     const peqOn = peqN > 0;
     const convOn = !!buildConvPayload();
@@ -19770,9 +19874,9 @@ function updateSignalPathUI(track = null) {
     if (convOn) procParts.push('卷積 IR');
     const procLabel = procParts.join(' + ');
 
-    const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
-    const isLocalExclusive = !isDlna && !!state.exclusive;
-    const isDsp = srcOn || headroomOn || analogProcActive || crossfeedOn || peqOn || convOn || rgOnPop || (isNativeDsd && !isDlna);
+    const isLocalExclusive = !!(plan && plan.exclusive);
+    const isLocalDsdPcm = !!(plan && isNativeDsd && !plan.dsd && !plan.dop);
+    const isDsp = srcOn || headroomOn || analogProcActive || crossfeedOn || peqOn || convOn || rgOnPop || isLocalDsdPcm;
 
     let qualityTitle = '訊號路徑: 高音質';
     let dotColor = 'green';
@@ -19781,15 +19885,15 @@ function updateSignalPathUI(track = null) {
     if (isDsp) {
       qualityTitle = '訊號路徑: 加強';
       dotColor = 'blue';
-      if (srcOn) {
+      if (plan && (srcOn || isNativeDsd)) {
+        badgeText = `${circleFmt} ➔ ${plan.label} (DSP)`;
+      } else if (srcOn) {
         if (isDsdRateMode(curRateMode)) {
-          badgeText = `${circleFmt} ➔ ${curRateMode.toUpperCase()} (DSP)`;
+          badgeText = `${circleFmt} ➔ ${state.dsp.dsdTransport === 'dop' ? 'DSD64 DoP' : curRateMode.toUpperCase()} (DSP)`;
         } else {
           const tgtRate = calculateTargetSampleRate(srcRate, curRateMode);
           badgeText = `${circleFmt} ➔ ${formatKhz(tgtRate)} (DSP)`;
         }
-      } else if (isNativeDsd && !isDlna) {
-        badgeText = `${circleFmt} ➔ 88.2kHz (DSP)`;
       } else if (procLabel) {
         badgeText = `${circleFmt} ${srcKhz} ${bitDepthStr} (${procLabel})`;
       }
@@ -19798,7 +19902,7 @@ function updateSignalPathUI(track = null) {
       dotColor = isNativeDsd ? 'gold' : 'purple';
       if (isNativeDsd) {
         const dsdMhz = track.sampleRate ? (track.sampleRate / 1000000).toFixed(1) + 'MHz' : '2.8MHz';
-        badgeText = `DSD64 ${dsdMhz} 1bit`;
+        badgeText = `DSD${Math.max(64, Math.round((Number(track.sampleRate) || 2822400) / 44100 / 64) * 64)} ${dsdMhz} 1bit`;
       } else {
         badgeText = `${circleFmt} ${srcKhz} ${bitDepthStr}`;
       }
@@ -19830,7 +19934,9 @@ function updateSignalPathUI(track = null) {
 
     const signalPopoverZoneName = document.getElementById('signalPopoverZoneName');
     if (signalPopoverZoneName) {
-      signalPopoverZoneName.textContent = isDlna ? state.activeDlnaDevice.name : 'System Output';
+      signalPopoverZoneName.textContent = isDlna
+        ? state.activeDlnaDevice.name
+        : ((isAsioZone(state.activeAudioZone) && state.activeAsioDevice) ? state.activeAsioDevice.name : 'System Output');
     }
 
     const signalPopoverZoneDot = document.getElementById('signalPopoverZoneDot');
@@ -19960,30 +20066,33 @@ function updateSignalPathUI(track = null) {
     const timelineDspCircle = document.getElementById('timelineDspCircle');
     const timelineDspTitle = document.getElementById('timelineDspTitle');
     const timelineDspDesc = document.getElementById('timelineDspDesc');
-    const isDsdDsp = isDspActive && isDsdRateMode(curRateMode);
-    const hasSrcStage = isDspActive || (isNativeDsd && !isDlna);
+    const isDsdDsp = plan ? (srcOn && !!(plan.dsd || plan.dop)) : (srcOn && isDsdRateMode(curRateMode));
+    const hasSrcStage = srcOn || isLocalDsdPcm;
     if (timelineStepDsp) {
       if (hasSrcStage) {
         timelineStepDsp.style.display = 'flex';
         if (timelineDspCircle) timelineDspCircle.textContent = isDsdDsp ? 'DSD' : 'PCM';
-        if (timelineDspTitle) timelineDspTitle.textContent = isDspActive ? '取樣率轉換' : 'DSD 降採樣轉換';
+        if (timelineDspTitle) timelineDspTitle.textContent = srcOn ? '取樣率轉換' : 'DSD 降採樣轉換';
         if (timelineDspDesc) {
-          if (isDspActive) {
+          if (srcOn) {
             const phaseName = filterLabel(curPhase);
             if (isDsdDsp) {
-              const mhz = getDsdMhz(curRateMode);
-              const modeUpper = curRateMode.toUpperCase();
+              const dopOut = plan ? plan.dop : state.dsp.dsdTransport === 'dop';
+              const outMode = dopOut ? 'dsd64' : curRateMode;
+              const mhz = getDsdMhz(outMode);
+              const modeUpper = dopOut ? 'DSD64 DoP' : outMode.toUpperCase();
               const orderStr = dsdOrderLabel(state.dsp.dsdOrder);
               const ultrasonic = ultrasonicMode !== 'none' ? ` • 防護 ${ultrasonicMode}` : '';
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName}${ultrasonic})`;
             } else {
-              const tgtRate = calculateTargetSampleRate(srcRate, curRateMode);
-              const outBitsLabel = (exclusiveActive && !exclusiveDsdNative) ? exclusiveBits : 24;
+              const tgtRate = plan ? plan.rate : calculateTargetSampleRate(srcRate, curRateMode);
+              const outBitsLabel = plan ? plan.bits : 24;
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣升頻 ➔ ${formatKhz(tgtRate)} ${outBitsLabel}bit (${phaseName})`;
             }
           } else {
             timelineDspDesc.textContent = '64-bit 浮點降採樣 (Decimation Filter) ➔ 24-bit 88.2kHz';
           }
+          setTimelineNote(timelineDspDesc, 'timelineDspNote', plan ? plan.reason : '');
         }
       } else {
         timelineStepDsp.style.display = 'none';
@@ -19999,7 +20108,9 @@ function updateSignalPathUI(track = null) {
     // Node 4: Output Zone
     const timelineOutputTitle = document.getElementById('timelineOutputTitle');
     if (timelineOutputTitle) {
-      timelineOutputTitle.textContent = isDlna ? state.activeDlnaDevice.name : 'System Output';
+      timelineOutputTitle.textContent = isDlna
+        ? state.activeDlnaDevice.name
+        : ((isAsioZone(state.activeAudioZone) && state.activeAsioDevice) ? state.activeAsioDevice.name : 'System Output');
     }
     const timelineOutputDot = document.getElementById('timelineOutputDot');
     if (timelineOutputDot) {
@@ -20013,12 +20124,13 @@ function updateSignalPathUI(track = null) {
           ? `AirPlay (RAOP) 44.1kHz ALAC 無損串流 (${state.activeDlnaDevice.ip})`
           : `UPnP AVTransport 區網串流 (${state.activeDlnaDevice.ip})`;
       } else if (isLocalExclusive) {
-        const bitsLabel = (typeof exclusiveSupportedBits === 'function') ? exclusiveSupportedBits() : 24;
-        timelineOutputDesc.textContent = `WASAPI Exclusive 獨佔模式 ${bitsLabel}-bit`;
-      } else if (state.lineOut) {
-        timelineOutputDesc.textContent = 'Line Out 100% 輸出鎖定';
+        const spec = plan.dsd ? `${plan.dsd} 1-bit` : `${plan.dop ? 'DSD64 DoP ' : ''}${formatKhz(plan.rate)} ${plan.bits}-bit`;
+        timelineOutputDesc.textContent = isAsioZone(state.activeAudioZone) ? `ASIO 原生直出 (${spec})` : `WASAPI Exclusive 獨佔模式 (${spec})`;
       } else {
-        timelineOutputDesc.textContent = '作業系統混音器(OS Mixer)';
+        const mixRate = _winMixerFormat && _winMixerFormat.supported ? Number(_winMixerFormat.sampleRate) || 0 : 0;
+        const label = sharedMixerLabel();
+        timelineOutputDesc.textContent = (mixRate && mixRate !== plan.rate) ? `${formatKhz(plan.rate)} ➔ ${label}` : label;
+        if (state.lineOut) setTimelineNote(timelineOutputDesc, 'timelineOutputNote', 'Line Out 100% 輸出鎖定');
       }
     }
     if (typeof renderReplayGainReadoutOnly === 'function') {
@@ -21809,7 +21921,7 @@ function syncConvModalUI() {
   const cStatus = document.getElementById('museConvStatus');
   if (cStatus) cStatus.textContent = conv.enabled ? '啟用' : '停用';
   if (card) card.classList.toggle('active', !!conv.enabled);
-  if (editor) editor.style.display = conv.enabled ? 'block' : 'none';
+  if (editor) editor.style.display = 'block';
   if (badge) {
     badge.textContent = active ? '作用中' : (conv.enabled ? '未載入 IR' : '關閉');
     badge.style.color = active ? '#fb923c' : '';
@@ -22954,6 +23066,48 @@ function isAirplayOutputZone() {
   );
 }
 
+function switchDspBlock(offToggleId, onToggleId) {
+  const set = (id, on) => {
+    const el = id && document.getElementById(id);
+    if (!el || el.checked === on) return;
+    el.checked = on;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  set(offToggleId, false);
+  set(onToggleId, true);
+  syncDspInteractionConstraints();
+}
+
+function setDspPanelNote(panelId, text, actionLabel = '', run = null) {
+  const panel = document.getElementById(panelId);
+  const header = panel && panel.querySelector('.muse-panel-header');
+  if (!header) return;
+  let note = panel.querySelector('.muse-panel-note');
+  if (!text) {
+    if (note) note.remove();
+    return;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'muse-panel-note';
+    note.innerHTML = '<span></span><button type="button"></button>';
+    header.after(note);
+  }
+  const [label, btn] = note.children;
+  if (label.dataset.src !== text) {
+    label.dataset.src = text;
+    label.textContent = text;
+  }
+  if (btn.dataset.src !== actionLabel) {
+    btn.dataset.src = actionLabel;
+    btn.textContent = actionLabel;
+  }
+  btn.style.display = actionLabel ? '' : 'none';
+  btn.disabled = false;
+  btn.removeAttribute('data-pre-analog-disabled');
+  btn.onclick = run;
+}
+
 function syncDspInteractionConstraints() {
   if (!state.dsp) return false;
   let changed = false;
@@ -23233,6 +23387,24 @@ function syncDspInteractionConstraints() {
   lockNonAnalogBlock('museCardConv', 'musePanelConv', 'toggleMuseConv', 'museConvStatus', !!(state.dsp && state.dsp.conv && state.dsp.conv.enabled));
   const bypassAllEl = document.getElementById('toggleMuseBypassAll');
   if (bypassAllEl) bypassAllEl.disabled = analogExclusive;
+
+  // 9. 面板頂端以一行文字說明目前為何停用，並可直接切換
+  if (isAirplay) setDspPanelNote('musePanelSrc', airplaySrcReason);
+  else if (analogExclusive) setDspPanelNote('musePanelSrc', '類比處理使用中，取樣率轉換已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', 'toggleMuseSrc'));
+  else if (!srcExclusive) setDspPanelNote('musePanelSrc', '目前停用', '啟用', () => switchDspBlock(null, 'toggleMuseSrc'));
+  else setDspPanelNote('musePanelSrc', '');
+  if (srcExclusive) setDspPanelNote('musePanelAnalog', '取樣率轉換使用中，類比處理已停用', '改用這個', () => switchDspBlock('toggleMuseSrc', 'toggleMuseAnalog'));
+  else setDspPanelNote('musePanelAnalog', '');
+  [
+    ['musePanelHeadroom', 'toggleMuseHeadroom'],
+    ['musePanelReplayGain', 'toggleMuseReplayGain'],
+    ['musePanelCrossfeed', 'toggleMuseCrossfeed'],
+    ['musePanelPeq', 'toggleMusePeq'],
+    ['musePanelConv', 'toggleMuseConv'],
+  ].forEach(([panelId, toggleId]) => {
+    if (analogExclusive) setDspPanelNote(panelId, '類比處理使用中，此功能已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', toggleId));
+    else setDspPanelNote(panelId, '');
+  });
 
   if (changed) {
     try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (_) {}
@@ -24174,8 +24346,8 @@ async function loadLyricsForNowPlaying(track) {
     container.innerHTML = `
       <div class="lyrics-empty-state">
         <div class="lyrics-empty-icon">🎶</div>
-        <div style="font-size: 15px; font-weight: 600; color: var(--text-main);">未找到動態歌詞</div>
-        <div style="font-size: 12px; color: var(--text-muted); line-height: 1.6;">此曲目可能為純音樂演奏，或線上音樂資料庫中尚未建立歌詞。</div>
+        <div class="lyrics-empty-title">未找到動態歌詞</div>
+        <div class="lyrics-empty-desc">此曲目可能為純音樂演奏，或線上音樂資料庫中尚未建立歌詞。</div>
         <button class="lyrics-empty-btn" id="btnGoogleLyrics">🌐 在 Google 搜尋此曲歌詞</button>
       </div>
     `;
@@ -24341,6 +24513,7 @@ const NP_PLAY_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="curre
 const NP_PAUSE_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" style="pointer-events:none;"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`;
 
 function updatePlayPauseBtnUI() {
+  if (typeof markPlayingRows === 'function') markPlayingRows();
   syncTidalBackgroundPauseState();
   syncReplayGainPlaybackPauseState();
   if (document.body) {
@@ -25123,7 +25296,10 @@ function togglePlayPause() {
     if (currentTrack._restoredSession) {
       // Restored at startup but never played this session: start it through the full flow
       currentTrack._restoredSession = false;
+      const resumeAt = Number(currentTrack._resumeAtSec) || 0;
+      delete currentTrack._resumeAtSec;
       playCurrentTrack();
+      if (resumeAt > 0) seekWhenPlaying(currentTrack, resumeAt);
       return;
     }
     if (exclusiveActive) {
@@ -25253,7 +25429,11 @@ function updateRepeatUI() {
 
 // Audiophile Floating Toast
 let toastTimer = null;
-function showToast(message) {
+let _toastAction = null; // { label, run, until }：可復原的操作會在期限內留在提示上
+function showToast(message, action = null) {
+  if (action) _toastAction = { ...action, until: Date.now() + 6000 };
+  const activeAction = _toastAction && Date.now() < _toastAction.until ? _toastAction : null;
+  if (!activeAction) _toastAction = null;
   // 英文介面下把 Toast 訊息先翻好再顯示（找不到對應文案就保持原文）
   if (window.I18N && window.I18N.isEnglish && window.I18N.isEnglish()) {
     try { message = window.I18N.translate(message) || message; } catch (e) {}
@@ -25266,11 +25446,49 @@ function showToast(message) {
     document.body.appendChild(toastEl);
   }
   toastEl.textContent = message;
+  toastEl.classList.toggle('has-action', !!activeAction);
+  if (activeAction) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'app-toast-action';
+    btn.textContent = activeAction.label;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismissToastAction();
+      activeAction.run();
+    });
+    toastEl.appendChild(btn);
+  }
+  positionToast(toastEl);
   toastEl.classList.add('show');
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    toastEl.classList.remove('show');
-  }, 2200);
+    toastEl.classList.remove('show', 'has-action');
+    _toastAction = null;
+  }, activeAction ? Math.max(2200, activeAction.until - Date.now()) : 2200);
+}
+
+function dismissToastAction() {
+  _toastAction = null;
+  const toastEl = document.getElementById('appToast');
+  if (toastEl) toastEl.classList.remove('show', 'has-action');
+}
+
+// 底部彈出面板開著時，提示移到面板上方；放不下就改到視窗頂端
+function positionToast(toastEl) {
+  let bottom = 104;
+  let useTop = false;
+  const w = toastEl.offsetWidth;
+  const left = (window.innerWidth - w) / 2;
+  for (const id of ['rooSignalPathPopover', 'rooVolumePopover', 'rooOutputPopover']) {
+    const el = document.getElementById(id);
+    const r = el && el.offsetParent !== undefined && getComputedStyle(el).display !== 'none' ? el.getBoundingClientRect() : null;
+    if (!r || !r.width || r.right < left || r.left > left + w) continue;
+    bottom = Math.max(bottom, window.innerHeight - r.top + 10);
+    if (r.top < toastEl.offsetHeight + 70) useTop = true;
+  }
+  toastEl.style.bottom = useTop ? 'auto' : `${bottom}px`;
+  toastEl.style.top = useTop ? '58px' : 'auto';
 }
 
 function playNextTrack(fromAutoEnd = false) {
@@ -25753,7 +25971,7 @@ function sendDlnaVolumeThrottled(devId, devProto, targetVol) {
 }
 
 function applyVolume(v) {
-  if (v > 0) lastVolume = v;
+  if (v > 0 && !state.lineOut) lastVolume = v;
   state.volume = v;
   lastUserVolumeWriteMs = Date.now();
   const activeZ = state.activeAudioZone || 'local';
@@ -25851,6 +26069,7 @@ btnLineOut.addEventListener('click', () => {
     showToast('🔌 Line Out 已啟用：此裝置輸出音量鎖定為最大');
   } else {
     state.lineOut = false;
+    if (activeZ === 'local') setExclusiveOwnsLineOut(false);
     if (typeof saveZoneLineOut === 'function') saveZoneLineOut(activeZ, false);
     syncLineOutUI(false);
     const fallbackVol = (typeof getSavedZoneVolume === 'function') ? getSavedZoneVolume(activeZ, 1.0) : 1.0;
@@ -26052,6 +26271,7 @@ function initRooSignalPathControls() {
 
     if (shouldOpen) {
       updateSignalPathUI();
+      refreshWinDeviceFormatUI();
       // Close volume popover if open so they don't overlap
       const rooVolumePopover = document.getElementById('rooVolumePopover');
       if (rooVolumePopover && rooVolumePopover.style.display !== 'none') {
@@ -26158,6 +26378,7 @@ let exclusivePosSec = 0;           // helper 位置事件換算出的絕對播�
 let exclusiveEndedFired = false;
 let exclusiveFallbackAt = 0;       // 最近一次退回共享的時間戳（避免每首都重試、每首都跳訊息）
 let exclusiveEventTap = null;      // 自我測試攔截點：回傳 true 表示事件已由測試接管
+let _queueEditEpoch = 0; // 佇列順序每次編輯遞增，讓進行中的預掛作廢
 let exclusiveGaplessQueuedFor = -1; // 已預掛 True Gapless 的曲目索引
 let exclusiveGaplessNextIdx = -1;   // 預掛下一首佇列索引
 let exclusiveGaplessNextTrack = null; // 預掛下一首曲目物件
@@ -26363,6 +26584,39 @@ function exclusiveStopStream() {
   }
 }
 
+// LINE OUT 鎖定是否由獨佔模式自動開啟：是的話，解除獨佔時一併還原原本音量（重新啟動後仍有效）
+const EXCLUSIVE_LINEOUT_KEY = 'rooplayer_exclusive_owns_lineout';
+function setExclusiveOwnsLineOut(owns) {
+  try {
+    if (owns) localStorage.setItem(EXCLUSIVE_LINEOUT_KEY, '1');
+    else localStorage.removeItem(EXCLUSIVE_LINEOUT_KEY);
+  } catch (err) {}
+}
+
+function releaseExclusiveLineOut() {
+  let owns = false;
+  try { owns = localStorage.getItem(EXCLUSIVE_LINEOUT_KEY) === '1'; } catch (err) {}
+  if (!owns) return;
+  setExclusiveOwnsLineOut(false);
+  const z = state.zones && state.zones.local;
+  if ((state.activeAudioZone || 'local') !== 'local') {
+    saveZoneLineOut('local', false);
+    if (z) z.lineOut = false;
+    return;
+  }
+  if (!state.lineOut) return;
+  const restore = lineOutRestoreVolume === null ? getSavedZoneVolume('local', 1.0) : lineOutRestoreVolume;
+  lineOutRestoreVolume = null;
+  state.lineOut = false;
+  saveZoneLineOut('local', false);
+  if (z) {
+    z.lineOut = false;
+    z.lineOutRestoreVolume = restore;
+  }
+  syncLineOutUI(false);
+  applyVolume(restore);
+}
+
 // 獨佔失敗：WASAPI 退回共享模式並關閉開關；ASIO 失敗則停止播放並明確提示（不誤播本機喇叭、不覆寫本機獨佔設定）
 function exclusiveFallbackShared(msg) {
   const now = Date.now();
@@ -26378,7 +26632,9 @@ function exclusiveFallbackShared(msg) {
   }
   state.exclusive = false;
   try { localStorage.setItem('rooplayer_exclusive_output', '0'); } catch (err) {}
+  releaseExclusiveLineOut();
   updateExclusiveBtnState();
+  updateSignalPathUI();
   if (notify) showToast(`⚠️ WASAPI 獨佔輸出無法使用（${msg || '裝置不支援'}），已退回共享模式播放`);
 }
 
@@ -26426,6 +26682,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
   if (exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
   if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= 10.0)) return;
   exclusiveGaplessQueuedFor = state.currentTrackIndex;
+  const queueEpoch = _queueEditEpoch;
 
   const nextIdx = computeNextQueueIndexForGapless();
   if (nextIdx < 0 || nextIdx >= state.queue.length) return;
@@ -26495,13 +26752,18 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
       }
     }
 
-    if (!nextUrl) return;
+    if (!nextUrl || queueEpoch !== _queueEditEpoch) return;
     const qRes = await window.electronAPI.exclusiveQueueNext({
       url: nextUrl,
       rate: exclusiveRate,
       dsdNative: exclusiveDsdNative,
       pcmBits: exclusiveBits
     });
+    if (queueEpoch !== _queueEditEpoch) {
+      // 預掛期間佇列被更動：撤回，等下一次進度事件依新順序重新預掛
+      try { window.electronAPI.exclusiveClearNext(); } catch (err) {}
+      return;
+    }
     if (qRes && qRes.ok) {
       exclusiveGaplessNextIdx = nextIdx;
       exclusiveGaplessNextTrack = nextTrack;
@@ -26641,7 +26903,11 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       if (total > 0) maybeQueueExclusiveGapless(curSec, total);
       if (total > 0 && exclusivePosSec >= total && exclusiveGaplessNextIdx < 0) exclusiveHandleEnded();
     } else if (ev.ev === 'gapless_advance') {
-      if (exclusiveActive && isLocalOrAsioZone(state.activeAudioZone)) applyExclusiveGaplessAdvanceUI();
+      if (exclusiveActive && isLocalOrAsioZone(state.activeAudioZone)) {
+        // 撤回預掛前裝置端已接到下一首：改播佇列目前真正的下一首
+        if (exclusiveGaplessNextIdx < 0) onTrackEnded();
+        else applyExclusiveGaplessAdvanceUI();
+      }
     } else if (ev.ev === 'eof') {
       if (exclusiveActive) {
         if (isLocalOrAsioZone(state.activeAudioZone)) {
@@ -26674,12 +26940,25 @@ function setExclusiveOff(note) {
   const wasPlaying = state.isPlaying;
   const track = state.queue[state.currentTrackIndex];
   exclusiveStopStream();
+  releaseExclusiveLineOut();
   updateExclusiveBtnState();
+  updateSignalPathUI();
   if (wasPlaying && track && track.filePath) {
     if (isDsdFilePath(track.filePath)) playDsdTrack(track, resumeSec);
     else playSoxTrack(track, resumeSec);
   }
   if (note) showToast('🎚️ ' + note);
+}
+
+function syncLocalZoneCardExclusive() {
+  const card = document.getElementById('localAudioCard');
+  const btn = card && card.querySelector('.roon-zone-exclusive-btn');
+  if (!btn) return;
+  btn.classList.toggle('active', !!state.exclusive);
+  btn.setAttribute('aria-pressed', String(!!state.exclusive));
+  btn.disabled = !!(btnExclusive && btnExclusive.disabled);
+  const pill = card.querySelector('.roon-zone-dsp-pill');
+  if (pill) pill.textContent = formatZoneDspSummary(state.dsp, true);
 }
 
 function updateExclusiveBtnState() {
@@ -26701,6 +26980,7 @@ function updateExclusiveBtnState() {
       ? `WASAPI 獨佔模式：最高 ${formatKhz(rates[0])} ${bits}-bit 直出，繞過 Windows 混音器（獨佔期間系統音效暫停、音量鎖定最大）`
       : (exclusiveCapChecked ? 'WASAPI 獨佔模式：目前輸出裝置未回報可用格式' : 'WASAPI 獨佔模式：正在探測輸出裝置能力');
   }
+  syncLocalZoneCardExclusive();
 }
 
 // 獨佔輸出的格式是否能原封不動承載來源（取樣率相同、位元深度足夠；DSD 須為 Native 或 DSD64 DoP）
@@ -26776,6 +27056,14 @@ if (btnExclusive) {
           showToast(`❌ 目前輸出裝置不支援 WASAPI 獨佔模式：${(cap && cap.msg) || '無可用格式'}`);
           return;
         }
+        if (!state.lineOut && state.volume < 1) {
+          const ok = await showAppConfirm({
+            title: '啟用 WASAPI 獨佔輸出',
+            message: `目前音量 ${Math.round(state.volume * 100)}%，獨佔輸出會以 100% 音量播放。請先調低擴大機或耳擴音量。`,
+            confirmText: '以 100% 輸出',
+          });
+          if (!ok || (state.activeAudioZone || 'local') !== 'local') return;
+        }
         state.exclusive = true;
         try { localStorage.setItem('rooplayer_exclusive_output', '1'); } catch (err) {}
         // 獨佔輸出由裝置決定音量：同步啟用本機 LINE OUT 鎖定，音量滑桿停用
@@ -26784,6 +27072,7 @@ if (btnExclusive) {
           lineOutRestoreVolume = state.volume;
           if (typeof saveZoneVolume === 'function') saveZoneVolume(activeZ, state.volume);
           state.lineOut = true;
+          setExclusiveOwnsLineOut(true);
           if (typeof saveZoneLineOut === 'function') saveZoneLineOut(activeZ, true);
           if (state.zones && state.zones[activeZ]) {
             state.zones[activeZ].lineOut = true;
@@ -26794,6 +27083,7 @@ if (btnExclusive) {
           applyVolume(1);
         }
         updateExclusiveBtnState();
+        updateSignalPathUI();
         const nativePick = exclusiveChooseRate(44100, 44100) || rates[0];
         showToast(`🎚️ WASAPI 獨佔模式已啟用：本機播放改以 ${formatKhz(nativePick)} 24-bit 直出（最高 ${formatKhz(rates[0])}，系統音效暫停）`);
         // 正在播放 → 立刻以獨佔從目前位置續播
@@ -26844,6 +27134,12 @@ function renderQueue(force = false) {
       if (!row) return;
       const idx = parseInt(row.getAttribute('data-qidx'), 10);
       if (!Number.isFinite(idx) || idx < 0 || idx >= state.queue.length) return;
+      if (e.target.closest('.queue-item-remove')) {
+        e.stopPropagation();
+        removeFromQueue(idx);
+        return;
+      }
+      if (e.target.closest('.queue-item-grip')) return;
       state.currentTrackIndex = idx;
       if (state.isShuffle) {
         const existingPos = state.shuffleOrder.indexOf(idx);
@@ -26895,13 +27191,16 @@ function renderQueue(force = false) {
     const item = document.createElement('div');
     item.className = `queue-item ${idx === state.currentTrackIndex ? 'current' : ''}`;
     item.setAttribute('data-qidx', String(idx));
+    item._track = t;
     item.innerHTML = `
-      <div style="font-size: 11px; width: 20px; color: var(--text-sub);">${idx + 1}</div>
+      <span class="queue-item-grip" title="拖曳排序" aria-hidden="true"><svg viewBox="0 0 10 16" width="8" height="13" fill="currentColor"><rect x="1" y="2" width="2" height="2"/><rect x="7" y="2" width="2" height="2"/><rect x="1" y="7" width="2" height="2"/><rect x="7" y="7" width="2" height="2"/><rect x="1" y="12" width="2" height="2"/><rect x="7" y="12" width="2" height="2"/></svg></span>
+      <div class="queue-item-index">${idx + 1}</div>
       <div class="queue-item-meta">
         <div class="queue-item-title">${escapeXml(t.title)}</div>
         <div class="queue-item-artist">${escapeXml(t.artist)}</div>
       </div>
-      <div style="font-size: 11px; color: var(--text-sub);">${formatDuration(t.duration)}</div>
+      <div class="queue-item-duration">${formatDuration(t.duration)}</div>
+      <button type="button" class="queue-item-remove" title="從佇列移除" aria-label="從佇列移除"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     `;
     frag.appendChild(item);
   }
@@ -26915,6 +27214,7 @@ function renderQueue(force = false) {
 }
 
 function updateQueueActiveItem() {
+  if (typeof markPlayingRows === 'function') markPlayingRows();
   if (queueList) {
     const isOpen = queueDrawer && queueDrawer.classList.contains('open');
     const curIdx = state.currentTrackIndex;
@@ -27096,6 +27396,9 @@ function applyView(viewId, updateNav = true, options = {}) {
       }
       matchingNav.classList.add('active');
       _activeNavBtnEl = matchingNav;
+    } else if (viewId === 'settings' || viewId === 'dsp') {
+      document.querySelectorAll('.nav-item.active').forEach(btn => btn.classList.remove('active'));
+      _activeNavBtnEl = null;
     }
     const settingsBtn = document.getElementById('btnOpenSettings');
     if (settingsBtn) {
@@ -27536,6 +27839,7 @@ function renderPlaylistDetail(id) {
   items.forEach((track, idx) => {
     const tr = document.createElement('tr');
     tr._track = track;
+    syncPlayingRow(tr);
     const isFav = isTrackFavorite(track);
     const trackChipText = formatTrackDetailChipText(track);
     const onlineLinksHtml = generateTrackOnlineLinks(track);
@@ -27973,6 +28277,7 @@ function renderPlaybackHistory() {
     historyList.forEach((track, idx) => {
       const tr = document.createElement('tr');
       tr._track = track;
+      syncPlayingRow(tr);
       const isFav = isTrackFavorite(track);
       const trackChipText = formatTrackDetailChipText(track);
       const onlineLinksHtml = generateTrackOnlineLinks(track);
@@ -28125,6 +28430,7 @@ function renderFavTracks() {
     favList.forEach((track, idx) => {
       const tr = document.createElement('tr');
       tr._track = track;
+      syncPlayingRow(tr);
       const isHires = (track.bitsPerSample >= 24) || (track.sampleRate > 48000);
       const specLabel = `${track.formatName || 'PCM'} ${track.bitsPerSample ? track.bitsPerSample + 'b/' : ''}${Math.round((track.sampleRate || 44100)/1000)}k`;
       const onlineLinksHtml = generateTrackOnlineLinks(track);
@@ -28915,9 +29221,102 @@ function renderOnlineStreamingAlbums(albums, query) {
 }
 
 let _localAlbumSearchSeq = 0;
+const LOCAL_TRACK_SEARCH_PREVIEW = 8;
+const LOCAL_TRACK_SEARCH_LIMIT = 200;
+const _localSearchCounts = { albums: null, tracks: null };
+
+// 專輯與曲目都沒有結果時才顯示空狀態
+function syncLocalSearchEmptyState() {
+  const { albums, tracks } = _localSearchCounts;
+  const box = document.getElementById('searchLocalEmptyBox');
+  const albumsHeader = document.getElementById('searchLocalAlbumsHeader');
+  if (box) box.style.display = (albums === 0 && tracks === 0) ? 'block' : 'none';
+  if (albumsHeader) albumsHeader.style.display = (albums === 0 && tracks > 0) ? 'none' : '';
+}
+
+function searchLocalTracksJs(q) {
+  const qLower = q.toLowerCase();
+  const ranked = [];
+  (state.tracks || []).forEach((t) => {
+    const title = String(t.title || '').toLowerCase();
+    const rank = title === qLower ? 0
+      : title.startsWith(qLower) ? 1
+      : title.includes(qLower) ? 2
+      : `${t.artist || ''}\n${t.albumArtist || ''}`.toLowerCase().includes(qLower) ? 3 : -1;
+    if (rank >= 0) ranked.push({ rank, track: t, composer: '' });
+  });
+  ranked.sort((a, b) => a.rank - b.rank);
+  return { total: ranked.length, hits: ranked.slice(0, LOCAL_TRACK_SEARCH_LIMIT) };
+}
+
+function createSearchTrackRow({ track, composer }, idx, tracks) {
+  const row = document.createElement('div');
+  row.className = 'search-track-row';
+  row._track = track;
+  syncPlayingRow(row);
+  const album = findAlbumForTrack(track);
+  const fallback = createSvgCover(track.album, track.artist, '#27272a', '#09090b');
+  row.innerHTML = `
+    <span class="search-track-play" aria-hidden="true"></span>
+    <img class="search-track-cover" alt="" loading="lazy" decoding="async">
+    <div class="search-track-meta">
+      <div class="search-track-title" data-i18n-skip="1">${escapeXml(track.title || '')}</div>
+      <div class="search-track-sub" data-i18n-skip="1">${escapeXml([track.artist, track.album].filter(Boolean).join(' • '))}</div>
+    </div>
+    ${composer ? `<div class="search-track-composer"><span>作曲</span> <span data-i18n-skip="1">${escapeXml(composer)}</span></div>` : ''}
+    <div class="search-track-duration">${formatDuration(track.duration)}</div>
+  `;
+  const img = row.querySelector('img');
+  img.onerror = () => { img.onerror = null; img.src = fallback; };
+  img.src = formatCoverSrc(track.cover || (album && album.cover), 96) || fallback;
+  row.addEventListener('click', () => playTrackList(tracks, idx));
+  return row;
+}
+
+function renderLocalSearchTracks({ total, hits }) {
+  const section = document.getElementById('searchLocalTracksBlock');
+  const list = document.getElementById('searchLocalTracksList');
+  const badge = document.getElementById('searchLocalTracksCount');
+  const btnMore = document.getElementById('btnSearchLocalTracksMore');
+  if (!section || !list) return;
+  _localSearchCounts.tracks = total;
+  section.style.display = total ? '' : 'none';
+  syncLocalSearchEmptyState();
+  if (badge) badge.textContent = total;
+  const tracks = hits.map((h) => h.track);
+  const fill = (count) => {
+    const frag = document.createDocumentFragment();
+    hits.slice(0, count).forEach((hit, i) => frag.appendChild(createSearchTrackRow(hit, i, tracks)));
+    list.replaceChildren(frag);
+    if (btnMore) btnMore.style.display = hits.length > count ? '' : 'none';
+  };
+  fill(LOCAL_TRACK_SEARCH_PREVIEW);
+  if (btnMore) {
+    btnMore.textContent = hits.length < total ? `顯示前 ${hits.length} 首` : `顯示全部 ${total} 首`;
+    btnMore.onclick = () => fill(hits.length);
+  }
+}
+
+async function runLocalTrackSearch(q, searchSeq) {
+  let result = null;
+  if (state._catalogSynced && window.electronAPI && typeof window.electronAPI.searchLibraryTracksNative === 'function') {
+    try {
+      const res = await window.electronAPI.searchLibraryTracksNative(q, LOCAL_TRACK_SEARCH_LIMIT);
+      if (res && Array.isArray(res.hits)) {
+        const hits = res.hits
+          .map((h) => ({ track: state.tracks[h.index], composer: h.composer || '' }))
+          .filter((h) => h.track);
+        result = { total: res.total, hits };
+      }
+    } catch (err) {
+      console.warn('Native track search failed:', err);
+    }
+  }
+  if (_localAlbumSearchSeq !== searchSeq || currentSearchQuery !== q) return;
+  renderLocalSearchTracks(result || searchLocalTracksJs(q));
+}
 
 function renderLocalSearchAlbumsGrid(matchedAlbums, q, searchSeq, searchStatText, albumsHeaderCount) {
-  const searchLocalEmptyBox = document.getElementById('searchLocalEmptyBox');
   const searchLocalCountBadge = document.getElementById('searchLocalCountBadge');
   const searchLocalAlbumsGrid = document.getElementById('searchLocalAlbumsGrid');
 
@@ -28931,13 +29330,13 @@ function renderLocalSearchAlbumsGrid(matchedAlbums, q, searchSeq, searchStatText
   searchLocalAlbumsGrid.classList.remove('cover-size-xsmall', 'cover-size-small', 'cover-size-medium', 'cover-size-large');
   searchLocalAlbumsGrid.classList.add(`cover-size-${curSize}`);
 
+  _localSearchCounts.albums = matchedAlbums.length;
+  syncLocalSearchEmptyState();
   if (matchedAlbums.length === 0) {
-    if (searchLocalEmptyBox) searchLocalEmptyBox.style.display = 'block';
     searchLocalAlbumsGrid.style.display = 'none';
     return;
   }
 
-  if (searchLocalEmptyBox) searchLocalEmptyBox.style.display = 'none';
   searchLocalAlbumsGrid.style.display = 'grid';
 
   const INITIAL_BATCH = 60;
@@ -29035,6 +29434,10 @@ function handleSearch(query) {
       matchItemGenre(a, qLower)
     );
   };
+
+  _localSearchCounts.albums = null;
+  _localSearchCounts.tracks = null;
+  runLocalTrackSearch(q, myLocalSearchSeq);
 
   // 1. Local Albums Filtering (Native Rust search when synced, JS fallback otherwise)
   if (
@@ -30161,6 +30564,8 @@ function setupPlayerControls() {
     queueDrawer.classList.remove('open');
   });
   btnClearQueue.addEventListener('click', () => {
+    if (!state.queue.length) return;
+    captureQueueSession('clear');
     state.queue = [];
     state.currentTrackIndex = -1;
     state.shuffleOrder = [];
@@ -30189,6 +30594,8 @@ function setupPlayerControls() {
     if (playerCoverImg) playerCoverImg.src = 'icon.png';
     updatePlayerReplayGainBadge(null);
     renderQueue();
+    updateQueueActiveItem();
+    showToast('已清空播放佇列', { label: '復原', run: undoQueueEdit });
   });
 
   // Heart Favorite Button in Bottom Player Bar
@@ -30752,8 +31159,17 @@ function initAudioZones() {
         if (!queued || typeof queued.nextIdx !== 'number') return;
 
         if (devId === state.activeAudioZone) {
+          if (queued.stale) {
+            // 裝置接到的是編輯前的下一首：改播佇列目前真正的下一首
+            onTrackEnded();
+            return;
+          }
           if (!state.queue || !state.queue[queued.nextIdx]) return;
           state.currentTrackIndex = queued.nextIdx;
+          if (state.isShuffle) {
+            const pos = state.shuffleOrder.indexOf(queued.nextIdx);
+            if (pos >= 0) state.shufflePointer = pos;
+          }
           state.isPlaying = true;
           state.dlnaTrackStartTime = Date.now();
           state.dlnaHasStartedPlaying = true;
@@ -31151,15 +31567,21 @@ function syncDspControlsFromState() {
   if (typeof updateSignalPathUI === 'function') updateSignalPathUI();
 }
 
-function formatZoneDspSummary(dspObj, isLocalZone = false, isAirPlayZone = false) {
+function formatZoneDspSummary(dspObj, isLocalZone = false, isAirPlayZone = false, zoneId = '') {
   if (isAirPlayZone) return 'AirPlay';
+  if (isAsioZone(zoneId)) {
+    const srcOn = !!(dspObj && dspObj.enabled && !dspObj.analogProcessingEnabled);
+    const m = String((dspObj && dspObj.rateMode) || '2x').toUpperCase();
+    return srcOn ? `${isDsdRateMode(m) ? m : `${m} PCM`} • ASIO` : 'ASIO';
+  }
   const protoSuffix = isLocalZone ? '' : ' • DLNA';
   if (!dspObj || !dspObj.enabled) return isLocalZone ? '原生直通' : 'DLNA';
   const mode = String(dspObj.rateMode || '2x').toLowerCase();
   if (isDsdRateMode(mode)) {
-    if (isLocalZone) return '2x PCM';
+    if (isLocalZone) return state.exclusive ? '4x PCM' : '2x PCM';
     return `${mode.toUpperCase()}${protoSuffix}`;
   }
+  if (isLocalZone && !state.exclusive && !['2x', '96k'].includes(mode)) return '≤ 96 kHz PCM';
   return `${mode.toUpperCase()} PCM${protoSuffix}`;
 }
 
@@ -31428,7 +31850,7 @@ function startDlnaVolumeSyncLoop(dev) {
 function buildZoneCardElement({ zoneId, name, iconKind, device, tooltip, isActive, onSelect }) {
   const info = getZoneLiveInfo(zoneId);
   const isAirPlayZone = iconKind === 'airplay' || String(zoneId || '').startsWith('airplay:');
-  const dspTag = formatZoneDspSummary(info.dsp, zoneId === 'local', isAirPlayZone);
+  const dspTag = formatZoneDspSummary(info.dsp, zoneId === 'local', isAirPlayZone, zoneId);
   const volBadge = formatZoneVolumeBadge(zoneId, isAirPlayZone);
   const hasTrack = !!info.track;
 
@@ -31495,6 +31917,34 @@ function buildZoneCardElement({ zoneId, name, iconKind, device, tooltip, isActiv
       </div>
     </div>
   `;
+
+  if (isActive && !blockedBySpotify) {
+    const actions = document.createElement('div');
+    actions.className = 'roon-zone-actions';
+    actions.addEventListener('click', (e) => e.stopPropagation());
+    if (zoneId === 'local') {
+      const exBtn = document.createElement('button');
+      exBtn.type = 'button';
+      exBtn.className = `roon-zone-action-btn roon-zone-exclusive-btn ${state.exclusive ? 'active' : ''}`;
+      exBtn.textContent = '獨佔';
+      exBtn.title = btnExclusive ? btnExclusive.title : '';
+      exBtn.disabled = !!(btnExclusive && btnExclusive.disabled);
+      exBtn.setAttribute('aria-pressed', String(!!state.exclusive));
+      exBtn.addEventListener('click', () => btnExclusive && btnExclusive.click());
+      actions.appendChild(exBtn);
+    }
+    const dspBtn = document.createElement('button');
+    dspBtn.type = 'button';
+    dspBtn.className = 'roon-zone-action-btn';
+    dspBtn.textContent = 'DSP';
+    dspBtn.addEventListener('click', () => {
+      toggleRooOutputPopover(false);
+      navigateTo('dsp');
+      switchMuseTab('src');
+    });
+    actions.appendChild(dspBtn);
+    card.appendChild(actions);
+  }
 
   const miniImg = card.querySelector('.roon-zone-mini-cover');
   if (miniImg) {
@@ -35125,20 +35575,22 @@ function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
 
   const curIdx = z.currentTrackIndex;
   const prev = dlnaGaplessQueuedByZone.get(zoneId);
-  if (prev && prev.fromIdx === curIdx) return;
+  if (prev && !prev.stale && prev.fromIdx === curIdx) return;
 
-  const nextIdx = nextIndexForZone({
-    queue: z.queue,
-    currentTrackIndex: curIdx,
-    repeatMode: z.repeatMode || 'none',
-    isShuffling: !!z.isShuffling,
-  });
+  const nextIdx = (isActive && state.isShuffle)
+    ? computeNextQueueIndexForGapless()
+    : nextIndexForZone({
+      queue: z.queue,
+      currentTrackIndex: curIdx,
+      repeatMode: z.repeatMode || 'none',
+      isShuffling: !!z.isShuffling,
+    });
   if (nextIdx < 0 || !z.queue[nextIdx]) return;
 
   const nextTrack = z.queue[nextIdx];
   if (!nextTrack || !nextTrack.filePath || nextTrack.isDemo) return;
 
-  const entry = { fromIdx: curIdx, nextIdx, supported: false };
+  const entry = { fromIdx: curIdx, nextIdx, track: nextTrack, supported: !!(prev && prev.supported) };
   dlnaGaplessQueuedByZone.set(zoneId, entry);
 
   const zoneDsp = isActive ? state.dsp : getZoneDspProfile(zoneId);
@@ -35975,7 +36427,7 @@ function initKkboxStreaming() {
       loadChartTracks(charts[0]);
     } catch (err) {
       console.error('Error loading KKBOX charts:', err);
-      tracksContainer.innerHTML = `<div class="empty-hint" style="color:#ef4444;">連線 KKBOX API 發生錯誤：${escapeXml(err.message)}</div>`;
+      tracksContainer.innerHTML = `<div class="empty-hint" style="color:var(--text-main);">連線 KKBOX API 發生錯誤：${escapeXml(err.message)}</div>`;
     }
   }
 
@@ -36023,8 +36475,7 @@ function initKkboxStreaming() {
         const btnImportWhole = headerCard.querySelector('#btnImportWholeChart');
         if (btnImportWhole) {
           btnImportWhole.addEventListener('click', () => {
-            state.queue.push(...formattedTracks);
-            renderQueue();
+            addToQueue(formattedTracks);
             showToast(`已將《${chart.title}》共 ${formattedTracks.length} 首曲目匯入至播放佇列`);
           });
         }
@@ -36161,19 +36612,14 @@ function initKkboxStreaming() {
       }
       if (btnImportQueue) {
         btnImportQueue.onclick = () => {
-          state.queue.push(...formattedTracks);
-          renderQueue();
+          addToQueue(formattedTracks);
           showToast(`已將《${pl.title}》共 ${formattedTracks.length} 首歌曲匯入至播放佇列`);
         };
       }
       if (btnShuffle) {
         btnShuffle.onclick = () => {
-          state.queue = [...formattedTracks];
-          state.isShuffle = true;
-          generateShuffleOrder(0);
-          state.currentTrackIndex = state.shuffleOrder[0] || 0;
-          renderQueue();
-          playCurrentTrack();
+          setShuffleState(true);
+          playTrackList(formattedTracks, Math.floor(Math.random() * formattedTracks.length));
           showToast(`已為您隨機播放《${pl.title}》`);
         };
       }
@@ -36224,6 +36670,7 @@ function initKkboxStreaming() {
       const row = document.createElement('div');
       row.className = 'kkbox-track-row';
       row._kkboxTrack = track;
+      syncPlayingRow(row);
       const isFav = isTrackFavorite(track);
 
       row.innerHTML = `
@@ -36267,8 +36714,7 @@ function initKkboxStreaming() {
       if (btnAddQueue) {
         btnAddQueue.addEventListener('click', (e) => {
           e.stopPropagation();
-          state.queue.push(track);
-          renderQueue();
+          addToQueue(track);
           showToast(`已將《${track.title}》加入播放佇列`);
         });
       }
@@ -36777,7 +37223,7 @@ function setupTidalExplorerUI() {
   if (btnImportFavTracks) {
     btnImportFavTracks.addEventListener('click', () => {
       if (tidalCachedFavorites && tidalCachedFavorites.tracks && tidalCachedFavorites.tracks.length > 0) {
-        tidalCachedFavorites.tracks.forEach(t => addToQueue(t));
+        addToQueue(tidalCachedFavorites.tracks);
         showToast(`已將 ${tidalCachedFavorites.tracks.length} 首 TIDAL 最愛歌曲加入播放佇列`);
       } else {
         showToast('尚未載入或無最愛歌曲');
@@ -36924,6 +37370,7 @@ function switchTidalTab(tabName) {
 function createTidalAlbumCard(alb) {
   const card = document.createElement('div');
   card.className = 'album-card tidal-discography-card';
+  card._album = alb;
   card.dataset.tidalId = String(alb.tidalId);
 
   const defaultCover = createSvgCover(alb.title, alb.artist, '#27272a', '#09090b');
@@ -37049,6 +37496,8 @@ function createTidalPlaylistCard(playlist) {
 function createTidalTrackRow(track, idx, parentList = []) {
   const row = document.createElement('div');
   row.className = 'tidal-track-row';
+  row._track = track;
+  syncPlayingRow(row);
   const isHiRes = (track.sampleRate > 48000 || track.bitsPerSample >= 24 || track.audioQuality === 'HI_RES_LOSSLESS');
   const specLabel = isHiRes ? 'Hi-Res 24-bit' : 'FLAC 16-bit';
 
@@ -37218,6 +37667,7 @@ async function loadTidalCollection(force = false) {
           favTracks.forEach((t, idx) => {
             const tr = document.createElement('tr');
             tr._track = t;
+            syncPlayingRow(tr);
             const isHiRes = (t.sampleRate > 48000 || t.bitsPerSample >= 24 || t.audioQuality === 'HI_RES_LOSSLESS');
             const specLabel = isHiRes ? 'Hi-Res 24-bit' : 'FLAC 16-bit';
             const isFav = isTrackFavorite(t);
@@ -37351,7 +37801,7 @@ async function openTidalPlaylistDetail(playlist) {
     const btnImport = document.getElementById('btnTidalImportPlaylistToQueue');
     if (btnImport) {
       btnImport.onclick = () => {
-        tracks.forEach(t => addToQueue(t));
+        addToQueue(tracks);
         showToast(`已將《${playlist.title}》${tracks.length} 首歌曲加入播放佇列`);
       };
     }
@@ -40204,6 +40654,10 @@ let _winDeviceFormatBound = false;
 let _winDeviceFormatBusy = false;
 
 function renderWinDeviceFormatInfo(info) {
+  const mixerKey = (f) => (f ? `${f.supported}|${f.sampleRate}|${f.bitsPerSample}` : '');
+  const mixerChanged = mixerKey(info) !== mixerKey(_winMixerFormat);
+  _winMixerFormat = info || null;
+  if (mixerChanged) updateSignalPathUI();
   const row = document.getElementById('winDeviceFormatRow');
   const meta = document.getElementById('winDeviceFormatMeta');
   const pillsWrap = document.getElementById('winDeviceFormatPills');

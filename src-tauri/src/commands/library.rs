@@ -1575,6 +1575,20 @@ pub async fn library_search_albums(
 }
 
 #[tauri::command]
+pub async fn library_search_tracks(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, LibraryState>,
+) -> Result<roo_library::TrackSearchResult, String> {
+    let catalog = state.get_or_build_catalog().await?;
+    let (by_track, by_album) = state
+        .db
+        .find_composer_matches(&query)
+        .map_err(|e| e.to_string())?;
+    Ok(catalog.search_tracks(&query, &by_track, &by_album, limit.unwrap_or(200)))
+}
+
+#[tauri::command]
 pub async fn library_recommend_similar_albums(
     album_id: String,
     title: Option<String>,

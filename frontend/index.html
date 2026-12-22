@@ -877,14 +877,25 @@
             </div>
             <div class="pill-group search-filter-pills" id="searchFilterPills">
               <button class="pill active" data-search-tab="all">全部結果</button>
-              <button class="pill" data-search-tab="local">本機端專輯</button>
+              <button class="pill" data-search-tab="local">本機音樂庫</button>
               <button class="pill" data-search-tab="streaming">線上串流 (KKBOX • TIDAL • QOBUZ • SPOTIFY)</button>
             </div>
           </div>
 
-          <!-- Section 1: Local Albums -->
+          <!-- Section 1: Local Tracks & Albums -->
           <div class="search-section" id="searchLocalSection">
-            <div class="search-section-header">
+            <div id="searchLocalTracksBlock" class="search-local-tracks" style="display: none;">
+              <div class="search-section-header">
+                <div class="search-section-title">
+                  <span class="search-section-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></span>
+                  <span>本機端曲目</span>
+                  <span class="badge" id="searchLocalTracksCount">0</span>
+                </div>
+              </div>
+              <div id="searchLocalTracksList"></div>
+              <button type="button" class="search-tracks-more" id="btnSearchLocalTracksMore" style="display: none;"></button>
+            </div>
+            <div class="search-section-header" id="searchLocalAlbumsHeader">
               <div class="search-section-title">
                 <span class="search-section-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg></span>
                 <span>本機端音樂庫專輯</span>
@@ -893,7 +904,7 @@
             </div>
             <div class="album-grid" id="searchLocalAlbumsGrid"></div>
             <div class="search-empty-box" id="searchLocalEmptyBox" style="display: none;">
-              未在本機音樂庫找到相符的專輯，您可透過下方各大線上串流平台進行搜尋與試聽。
+              未在本機音樂庫找到相符的曲目或專輯，您可透過下方各大線上串流平台進行搜尋與試聽。
             </div>
           </div>
 
@@ -1464,7 +1475,7 @@
             <table class="tracklist-table" id="allTracksTable">
               <thead>
                 <tr>
-                  <th scope="col" style="width: 45px;">#</th>
+                  <th scope="col" style="width: 58px;">#</th>
                   <th scope="col" style="width: 42px;" aria-label="最愛"></th>
                   <th scope="col">曲目名稱</th>
                   <th scope="col" style="width: 24%;">專輯名稱</th>
@@ -2529,7 +2540,7 @@
                     <div class="roo-settings-row-label">Discogs Personal Access Token</div>
                     <div class="roo-settings-row-desc" id="discogsKeyStatusText" style="display: none;"></div>
                     <div class="roo-settings-row-desc">
-                      <a id="discogsDeveloperUrlLink" class="roo-settings-ext-link" style="font-size: 12.5px; color: var(--accent-primary, #5b6cf9); text-decoration: none; word-break: break-all;" href="https://www.discogs.com/settings/developers">https://www.discogs.com/settings/developers ↗</a>
+                      <a id="discogsDeveloperUrlLink" class="roo-settings-ext-link" style="font-size: 12.5px; color: var(--album-accent); text-decoration: none; word-break: break-all;" href="https://www.discogs.com/settings/developers">https://www.discogs.com/settings/developers ↗</a>
                     </div>
                   </div>
                   <div class="roo-settings-discogs-controls">
@@ -2651,7 +2662,7 @@
                     </div>
                   </div>
                   <div class="roo-settings-spotify-field" style="justify-content: flex-start;">
-                    <a href="https://developer.spotify.com/personal/documentation/soloist" id="linkSpotifySoloistApply" class="roo-settings-ext-link" style="font-size: 12.5px; color: var(--accent-primary, #5b6cf9); text-decoration: none; word-break: break-all;" title="開啟 Spotify Soloist 官方申請與下載頁面">https://developer.spotify.com/personal/documentation/soloist ↗</a>
+                    <a href="https://developer.spotify.com/personal/documentation/soloist" id="linkSpotifySoloistApply" class="roo-settings-ext-link" style="font-size: 12.5px; color: var(--album-accent); text-decoration: none; word-break: break-all;" title="開啟 Spotify Soloist 官方申請與下載頁面">https://developer.spotify.com/personal/documentation/soloist ↗</a>
                   </div>
                   <div class="roo-settings-spotify-field">
                     <label class="roo-settings-spotify-label" for="spotifyApiKeyInput">API Key</label>
@@ -3799,7 +3810,6 @@
               <div class="muse-filter-list" id="museFilterList">
                 <!-- Filter 1: Crossfeed -->
                 <div class="muse-chain-card muse-filter-item" data-tab="crossfeed" id="museCardCrossfeed">
-                  <span class="muse-drag-grip" title="拖曳排序">⋮⋮</span>
                   <span class="muse-filter-circle-icon crossfeed-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path></svg>
                   </span>
@@ -3818,7 +3828,6 @@
 
                 <!-- Filter 2: 參數等化器 (PEQ) Active by default -->
                 <div class="muse-chain-card muse-filter-item active" data-tab="peq" id="museCardPeq">
-                  <span class="muse-drag-grip" title="拖曳排序">⋮⋮</span>
                   <span class="muse-filter-circle-icon peq-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 7-7 6 14 10 14 3-7 3-7"></path></svg>
                   </span>
@@ -3837,7 +3846,6 @@
 
                 <!-- Filter 3: 卷積濾波器 (Convolution) -->
                 <div class="muse-chain-card muse-filter-item" data-tab="conv" id="museCardConv">
-                  <span class="muse-drag-grip" title="拖曳排序">⋮⋮</span>
                   <span class="muse-filter-circle-icon conv-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"></path></svg>
                   </span>
@@ -5231,6 +5239,7 @@
   <div id="queueDrawer" class="queue-drawer">
     <div class="queue-header">
       <h3>播放隊列 (<span id="queueCount">0</span>)</h3>
+      <button class="btn-clear-queue" id="btnUndoQueue" style="display: none;">復原</button>
       <button class="btn-save-queue-playlist" id="btnSaveQueuePlaylist" title="將目前播放隊列的所有歌曲依序加入一個播放清單並命名儲存">儲存清單</button>
       <button class="btn-clear-queue" id="btnClearQueue">清空</button>
       <button class="btn-close-queue" id="btnCloseQueue">✕</button>
@@ -5958,6 +5967,7 @@
   <script defer src="i18n.js"></script>
   <script defer src="device-icons.js"></script>
   <script defer src="cache-settings.js"></script>
+  <script defer src="track-actions.js"></script>
   <script defer src="app.js"></script>
   <script defer src="spotify-connect.js"></script>
   <script defer src="zone-group.js"></script>
