@@ -5,6 +5,7 @@ pub mod exclusive;
 pub mod dlna;
 pub mod library;
 pub mod tidal;
+pub mod media_cache;
 pub mod http;
 pub mod updater;
 pub mod metadata;

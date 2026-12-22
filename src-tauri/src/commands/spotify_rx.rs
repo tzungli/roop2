@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 
+use crate::commands::media_cache::MediaCache;
+
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
@@ -131,6 +133,37 @@ mod soloist_job {
     }
 }
 
+/// False only when `soloist.exe --help` answers without listing `--cache-size`: an unknown option
+/// would stop it from starting at all.
+#[cfg(target_os = "windows")]
+fn soloist_supports_cache_size(exe: &Path) -> bool {
+    let Ok(mut child) = Command::new(exe)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    else {
+        return true;
+    };
+    soloist_job::assign_child(&child);
+    for _ in 0..40 {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let Ok(out) = child.wait_with_output() else { return true };
+                let help = [out.stdout, out.stderr].concat();
+                let help = String::from_utf8_lossy(&help);
+                return help.trim().is_empty() || help.contains("cache-size");
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    true
+}
+
 const KV_NAMESPACE: &str = "app";
 const KV_KEY: &str = "spotify_connect_config";
 
@@ -199,11 +232,19 @@ impl SpotifyConnectController {
         }
     }
 
-    fn soloist_dirs() -> (PathBuf, PathBuf) {
-        let base = dirs::data_local_dir()
+    fn soloist_data_dir() -> PathBuf {
+        dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("rooPlayer");
-        (base.join("soloist_data"), base.join("soloist_cache"))
+            .join("rooPlayer")
+            .join("soloist_data")
+    }
+
+    /// True while a soloist.exe started by this controller is alive (and owns the cache folder).
+    pub fn is_running(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|mut g| g.as_mut().map(|r| matches!(r.child.try_wait(), Ok(None))).unwrap_or(false))
+            .unwrap_or(false)
     }
 
     fn set_last_error(&self, err: Option<String>) {
@@ -367,6 +408,7 @@ impl SpotifyConnectController {
     pub fn start(
         &self,
         capture_ctrl: &AudioCaptureController,
+        media_cache: &MediaCache,
         soloist_path: String,
         api_key: String,
         device_name: Option<String>,
@@ -375,7 +417,7 @@ impl SpotifyConnectController {
     ) -> Result<SpotifyConnectStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (capture_ctrl, soloist_path, api_key, device_name, dsp_config, app_handle);
+            let _ = (capture_ctrl, media_cache, soloist_path, api_key, device_name, dsp_config, app_handle);
             return Err("Spotify Connect (Soloist + Process Loopback) 目前僅支援 Windows".to_string());
         }
 
@@ -406,7 +448,8 @@ impl SpotifyConnectController {
             self.stop(Some(capture_ctrl));
             self.set_last_error(None);
 
-            let (data_dir, cache_dir) = Self::soloist_dirs();
+            let data_dir = Self::soloist_data_dir();
+            let (cache_dir, cache_limit_mb) = media_cache.prepare_spotify();
             std::fs::create_dir_all(&data_dir)
                 .map_err(|e| format!("建立 Soloist 資料目錄失敗：{}", e))?;
             std::fs::create_dir_all(&cache_dir)
@@ -429,6 +472,10 @@ impl SpotifyConnectController {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .creation_flags(CREATE_NO_WINDOW);
+
+            if cache_limit_mb > 0 && soloist_supports_cache_size(&exe_path) {
+                cmd.arg("-z").arg(cache_limit_mb.to_string());
+            }
 
             if let Some(parent) = exe_path.parent() {
                 if parent.is_dir() {
@@ -830,6 +877,7 @@ pub async fn spotify_connect_start(
     ctrl: State<'_, SpotifyConnectController>,
     capture_ctrl: State<'_, AudioCaptureController>,
     lib_state: State<'_, crate::commands::library::LibraryState>,
+    media_cache: State<'_, Arc<MediaCache>>,
     soloist_path: String,
     api_key: String,
     device_name: Option<String>,
@@ -842,9 +890,11 @@ pub async fn spotify_connect_start(
 
     let ctrl = ctrl.inner().clone();
     let cap = capture_ctrl.inner().clone();
+    let media_cache = media_cache.inner().clone();
     let res = tokio::task::spawn_blocking(move || {
         ctrl.start(
             &cap,
+            &media_cache,
             cfg.soloist_path,
             cfg.api_key,
             device_name,

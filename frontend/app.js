@@ -18318,56 +18318,88 @@ function applyTidalStreamInfoToTrack(track, info) {
   }
 }
 
+// TIDAL tracks each zone is playing or will play next. Cache cleanup must not delete these files.
+function upcomingTidalTracks(count = 2) {
+  const queue = state.queue || [];
+  const upcoming = [];
+  if (state.isShuffle && state.shuffleOrder && state.shuffleOrder.length) {
+    const start = (state.shufflePointer || 0) + 1;
+    for (const idx of state.shuffleOrder.slice(start, start + count)) upcoming.push(queue[idx]);
+  } else {
+    const start = (state.currentTrackIndex || 0) + 1;
+    upcoming.push(...queue.slice(start, start + count));
+  }
+  return upcoming.filter(t => t && t.isTidal && t.tidalId);
+}
+
+window.getTidalProtectedIds = () => {
+  const tracks = [state.queue && state.queue[state.currentTrackIndex], ...upcomingTidalTracks()];
+  for (const z of Object.values(state.zones || {})) {
+    if (z && Array.isArray(z.queue) && z.currentTrackIndex >= 0) {
+      tracks.push(...z.queue.slice(z.currentTrackIndex, z.currentTrackIndex + 3));
+    }
+  }
+  const ids = tracks.filter(t => t && t.isTidal && t.tidalId).map(t => String(t.tidalId).replace(/^tidal_/, ''));
+  return Array.from(new Set(ids));
+};
+
+// Points the track at its cached file, if one is still on disk. Returns true when that file can be
+// played as is, false when it is missing or a 16-bit copy where Hi-Res is wanted.
+async function syncTidalCachedFile(track, wantHires) {
+  const hit = await window.electronAPI.tidalCacheLookup(track.tidalId, wantHires);
+  if (!hit) {
+    // Evicted since it was last played: the stream URL pointed at the same file
+    track.filePath = null;
+    track.streamUrl = null;
+    return false;
+  }
+  track.filePath = hit.filePath;
+  if (hit.sampleRate) track.sampleRate = hit.sampleRate;
+  if (hit.bitDepth) track.bitDepth = hit.bitDepth;
+  return hit.satisfied;
+}
+
+// Local FLAC path for a TIDAL track, downloading it (or a better version) when needed.
+// Falls back to a cached 16-bit copy if the Hi-Res download fails; null when nothing is playable.
+async function resolveTidalCachedFile(track, quality) {
+  if (!window.electronAPI || !window.electronAPI.tidalCacheLookup) return track.filePath || null;
+  try {
+    if (await syncTidalCachedFile(track, quality === 'HI_RES_LOSSLESS')) return track.filePath;
+    if (window.tidalService) {
+      const info = await window.tidalService.getTrackStreamUrl(track.tidalId, quality);
+      if (info && info.url) {
+        applyTidalStreamInfoToTrack(track, info);
+        if (!info.filePath) {
+          const cached = await window.electronAPI.tidalCacheTrack(track.tidalId, info.url, info.manifest ? {
+            manifest: info.manifest,
+            manifestMimeType: info.manifestMimeType,
+            bitDepth: info.bitDepth,
+            sampleRate: info.sampleRate,
+            audioQuality: info.audioQuality
+          } : undefined);
+          if (cached) track.filePath = cached;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[TIDAL] Cache resolve failed:', err);
+  }
+  return track.filePath || null;
+}
+
 let tidalPrefetchActive = false;
 function prefetchNextTidalTracks(count = 2) {
   if (tidalPrefetchActive) return;
-  if (!window.electronAPI || !window.electronAPI.tidalCacheTrack) return;
-
-  const queue = state.queue || [];
-  const targets = [];
-  const pushTarget = (t) => {
-    if (t && t.isTidal && t.tidalId && !(t.filePath && String(t.filePath).endsWith('.flac')) && targets.length < count) {
-      targets.push(t);
-    }
-  };
-  if (state.isShuffle && state.shuffleOrder && state.shuffleOrder.length) {
-    for (let p = (state.shufflePointer || 0) + 1; p < state.shuffleOrder.length && targets.length < count; p++) {
-      pushTarget(queue[state.shuffleOrder[p]]);
-    }
-  } else {
-    for (let i = (state.currentTrackIndex || 0) + 1; i < queue.length && targets.length < count; i++) {
-      pushTarget(queue[i]);
-    }
-  }
+  const targets = upcomingTidalTracks(count);
   if (!targets.length) return;
 
   tidalPrefetchActive = true;
   (async () => {
     try {
       for (const t of targets) {
-        try {
-          const cachedFast = await window.electronAPI.tidalCacheTrack(t.tidalId);
-          if (cachedFast) { t.filePath = cachedFast; continue; }
-          let sInfo = null;
-          if (!t.streamUrl && window.tidalService) {
-            const quality = ((localDspActive(t) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse())) && isLocalOrAsioZone(state.activeAudioZone)) ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
-            sInfo = await window.tidalService.getTrackStreamUrl(t.tidalId, quality);
-            if (sInfo && sInfo.url) {
-              applyTidalStreamInfoToTrack(t, sInfo);
-            }
-          }
-          if (t.streamUrl) {
-            const optionalInfo = (sInfo && sInfo.manifest) ? {
-              manifest: sInfo.manifest,
-              manifestMimeType: sInfo.manifestMimeType,
-              bitDepth: sInfo.bitDepth,
-              sampleRate: sInfo.sampleRate,
-              audioQuality: sInfo.audioQuality
-            } : undefined;
-            const cached = await window.electronAPI.tidalCacheTrack(t.tidalId, t.streamUrl, optionalInfo);
-            if (cached) t.filePath = cached;
-          }
-        } catch (_) {}
+        const exclusiveNext = typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && isLocalOrAsioZone(state.activeAudioZone);
+        const wantHires = localDspActive(t) || exclusiveNext;
+        await resolveTidalCachedFile(t, wantHires ? 'HI_RES_LOSSLESS' : 'LOSSLESS');
       }
     } finally {
       tidalPrefetchActive = false;
@@ -18483,52 +18515,9 @@ async function playCurrentTrack() {
 
     // Resolve TIDAL streamUrl and cache file for DLNA streaming
     if (track.isTidal) {
-      const tidalQuality = localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
-      let streamInfo = null;
-
-      // Fast path: file already cached on disk (or manifest already registered in the
-      // main process) — skip the TIDAL API + manifest round-trip entirely.
-      if (!track.filePath || !String(track.filePath).endsWith('.flac')) {
-        try {
-          const cachedFast = await window.electronAPI.tidalCacheTrack(track.tidalId);
-          if (cachedFast) track.filePath = cachedFast;
-        } catch (e) {
-          console.warn('[DLNA] TIDAL cache fast path failed:', e);
-        }
-      }
-
-      // Resolve a fresh stream info whenever the cache file is missing — even if a
-      // prefetch attempt already left a (possibly expired) streamUrl on this track.
-      if ((!track.streamUrl || !track.filePath || !String(track.filePath).endsWith('.flac')) && window.tidalService) {
-        playerArtist.textContent = `⏳ 正在取得 TIDAL 串流資訊...`;
-        try {
-          streamInfo = await window.tidalService.getTrackStreamUrl(track.tidalId, tidalQuality);
-          if (streamInfo && streamInfo.url) {
-            applyTidalStreamInfoToTrack(track, streamInfo);
-          }
-        } catch (e) {
-          console.warn('[DLNA] TIDAL stream resolve failed:', e);
-        }
-      }
-
-      // Assemble the cache file, passing the freshly fetched manifest explicitly so the
-      // main process never depends on a previously registered (possibly stale) entry.
-      if (track.streamUrl && (!track.filePath || !String(track.filePath).endsWith('.flac'))) {
-        playerArtist.textContent = `⏳ 正在快取 TIDAL 曲目以供串流轉換...`;
-        const optionalInfo = (streamInfo && streamInfo.manifest) ? {
-          manifest: streamInfo.manifest,
-          manifestMimeType: streamInfo.manifestMimeType,
-          bitDepth: streamInfo.bitDepth,
-          sampleRate: streamInfo.sampleRate,
-          audioQuality: streamInfo.audioQuality
-        } : undefined;
-        try {
-          const cached = await window.electronAPI.tidalCacheTrack(track.tidalId, track.streamUrl, optionalInfo);
-          if (cached) track.filePath = cached;
-        } catch (e) {
-          console.warn('[DLNA] TIDAL cache assembly failed:', e);
-        }
-      }
+      playerArtist.textContent = `⏳ 正在取得 TIDAL 串流資訊...`;
+      await resolveTidalCachedFile(track, localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS');
+      if (state.queue[state.currentTrackIndex] !== track) return;
       playerArtist.textContent = `${track.artist} — ${track.title}`;
 
       // No cached file = nothing the DLNA streaming server can serve; fail with a clear
@@ -18620,13 +18609,14 @@ async function playCurrentTrack() {
     // Fast path for DSP upsampling: a cached local FLAC file needs no stream URL
     // or TIDAL API round-trip — go straight into the progressive DSP session.
     const needSoxOrExclusiveFast = localDspActive(track) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
-    if (needSoxOrExclusiveFast && window.electronAPI && window.electronAPI.getSoxStreamUrl && window.electronAPI.tidalCacheTrack) {
-      if (!track.filePath || !String(track.filePath).endsWith('.flac')) {
-        try {
-          const cachedFast = await window.electronAPI.tidalCacheTrack(track.tidalId);
-          if (cachedFast) track.filePath = cachedFast;
-        } catch (_) {}
-      }
+    if (!needSoxOrExclusiveFast && window.electronAPI && window.electronAPI.tidalCacheLookup) {
+      await syncTidalCachedFile(track, false).catch(() => {});
+      if (state.queue[state.currentTrackIndex] !== track) return;
+    }
+    if (needSoxOrExclusiveFast && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
+      playerArtist.textContent = `⏳ 正在連接 TIDAL Hi-Res 官方音訊串流...`;
+      await resolveTidalCachedFile(track, 'HI_RES_LOSSLESS');
+      if (state.queue[state.currentTrackIndex] !== track) return;
       if (track.filePath && String(track.filePath).endsWith('.flac')) {
         playerArtist.textContent = `⚡ 正在透過 DSP 升頻引擎調變 TIDAL 音訊...`;
         await playSoxTrack(track, 0);
@@ -21892,30 +21882,9 @@ async function restartCurrentStreamWithDsp() {
   if (isDsd) { playDsdTrack(track, Math.floor(curSec)); return; }
   const useEx = typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk();
   if (localDspActive(track) || useEx) {
-    if (track.isTidal && (!track.filePath || !String(track.filePath).endsWith('.flac'))) {
-      if (window.electronAPI && window.electronAPI.tidalCacheTrack) {
-        try {
-          let cached = await window.electronAPI.tidalCacheTrack(track.tidalId, track.streamUrl || undefined);
-          if (!cached && window.tidalService) {
-            const freshInfo = await window.tidalService.getTrackStreamUrl(track.tidalId, 'HI_RES_LOSSLESS');
-            if (freshInfo && freshInfo.url) {
-              if (typeof applyTidalStreamInfoToTrack === 'function') applyTidalStreamInfoToTrack(track, freshInfo);
-              const optInfo = freshInfo.manifest ? {
-                manifest: freshInfo.manifest,
-                manifestMimeType: freshInfo.manifestMimeType,
-                bitDepth: freshInfo.bitDepth,
-                sampleRate: freshInfo.sampleRate,
-                audioQuality: freshInfo.audioQuality,
-              } : undefined;
-              cached = await window.electronAPI.tidalCacheTrack(track.tidalId, freshInfo.url, optInfo);
-            }
-          }
-          if (cached) track.filePath = cached;
-        } catch (err) {
-          console.warn('[TIDAL] Mid-track DSP cache failed:', err);
-        }
-      }
-      if (!track.filePath) return;
+    if (track.isTidal) {
+      await resolveTidalCachedFile(track, 'HI_RES_LOSSLESS');
+      if (!track.filePath || state.queue[state.currentTrackIndex] !== track || !state.isPlaying) return;
     }
     const resumedSec = Math.floor(getCurrentPlaybackTime() || curSec);
     playSoxTrack(track, resumedSec);
@@ -31241,21 +31210,7 @@ function getZoneLiveInfo(zoneId) {
 }
 
 async function resolveBackgroundTrackFilePath(track) {
-  if (!track) return;
-  if (track.isTidal && (!track.filePath || !String(track.filePath).endsWith('.flac')) && window.electronAPI && window.electronAPI.tidalCacheTrack) {
-    let cached = await window.electronAPI.tidalCacheTrack(track.tidalId);
-    if (!cached && window.tidalService) {
-      const info = await window.tidalService.getTrackStreamUrl(track.tidalId, 'HI_RES_LOSSLESS');
-      if (info && info.url) {
-        applyTidalStreamInfoToTrack(track, info);
-        cached = await window.electronAPI.tidalCacheTrack(track.tidalId, info.url, info.manifest ? {
-          manifest: info.manifest, manifestMimeType: info.manifestMimeType,
-          bitDepth: info.bitDepth, sampleRate: info.sampleRate, audioQuality: info.audioQuality
-        } : undefined);
-      }
-    }
-    if (cached) track.filePath = cached;
-  }
+  if (track && track.isTidal) await resolveTidalCachedFile(track, 'HI_RES_LOSSLESS');
 }
 
 async function stepZoneInlineTrack(zoneId, direction) {
@@ -34067,6 +34022,7 @@ function initAdvancedSettingsUI() {
   bindAudioCaptureEvents();
   bindSpotifyConnectEvents();
   loadSpotifyConnectConfig().catch(() => {});
+  initCacheSettingsUI();
   initSubsonicSettingsUI();
   setWebDisplayEnabledPref(getWebDisplayEnabledPref());
 
@@ -34449,6 +34405,7 @@ function switchSettingsTab(tabName) {
 
 function openAdvancedSettings(tabName = 'general') {
   initAdvancedSettingsUI();
+  refreshCacheSettings().catch(() => {});
   switchSettingsTab(tabName);
   navigateTo('settings');
   const mainContentEl = document.getElementById('mainContent');
@@ -34789,20 +34746,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
   schedulePersistPlaybackState();
 
   try {
-    if (track.isTidal && (!track.filePath || !String(track.filePath).endsWith('.flac')) && window.electronAPI && window.electronAPI.tidalCacheTrack) {
-      let cached = await window.electronAPI.tidalCacheTrack(track.tidalId);
-      if (!cached && window.tidalService) {
-        const info = await window.tidalService.getTrackStreamUrl(track.tidalId, 'HI_RES_LOSSLESS');
-        if (info && info.url) {
-          applyTidalStreamInfoToTrack(track, info);
-          cached = await window.electronAPI.tidalCacheTrack(track.tidalId, info.url, info.manifest ? {
-            manifest: info.manifest, manifestMimeType: info.manifestMimeType,
-            bitDepth: info.bitDepth, sampleRate: info.sampleRate, audioQuality: info.audioQuality
-          } : undefined);
-        }
-      }
-      if (cached) track.filePath = cached;
-    }
+    await resolveBackgroundTrackFilePath(track);
     if (window.electronAPI && window.electronAPI.playDlnaTrack) {
       const zoneDsp = getZoneDspProfile(deviceId);
       const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track, zoneDsp) : null;

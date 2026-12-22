@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::Semaphore;
 use anyhow::Result;
+use crate::commands::media_cache::{read_flac_quality, CachedTrack, MediaCache, TrackQuality};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedTidalEntry {
@@ -29,6 +30,7 @@ pub struct TidalState {
     pub rate_limit_until: Arc<Mutex<Option<Instant>>>,
     pub playback_rate_limit_until: Arc<Mutex<Option<Instant>>>,
     pub active_queries: Arc<AtomicUsize>,
+    pub media_cache: Arc<MediaCache>,
 }
 
 struct TidalQueryGuard<'a> {
@@ -114,7 +116,9 @@ impl TidalState {
             reqwest::header::HeaderName::from_static("sec-fetch-site"),
             reqwest::header::HeaderValue::from_static("same-site"),
         );
+        let media_cache = Arc::new(MediaCache::new(&cache_dir));
         Self {
+            media_cache,
             cache_file,
             api_cache_file,
             http_client: reqwest::Client::builder()
@@ -1260,29 +1264,44 @@ pub fn parse_tidal_manifest(manifest_str: &str) -> Option<ManifestSegments> {
     })
 }
 
+/// Quality TIDAL offers for this track according to its playback info.
+fn playback_info_quality(info: &serde_json::Value) -> TrackQuality {
+    let num = |key: &str| info.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    TrackQuality { bit_depth: num("bitDepth"), sample_rate: num("sampleRate") }
+}
+
+async fn find_cached_tidal_track(cache: &Arc<MediaCache>, safe_id: &str, want_hires: bool) -> Option<CachedTrack> {
+    let cache = cache.clone();
+    let id = safe_id.to_string();
+    tokio::task::spawn_blocking(move || cache.find_tidal(&id, want_hires)).await.ok().flatten()
+}
+
+fn register_tidal_stream(safe_id: &str, path: &std::path::Path) {
+    let _ = roo_streamer::register_direct_file_stream(&format!("tidal_{}", safe_id), path, "audio/flac");
+}
+
 async fn ensure_tidal_track_cached(
     app: Option<&AppHandle>,
     state: &TidalState,
     safe_id: &str,
     playback_info: Option<&serde_json::Value>,
-) -> Result<PathBuf, String> {
-    let cache_dir = state
-        .cache_file
-        .parent()
-        .map(|p| p.join("tidal_cache"))
-        .unwrap_or_else(|| PathBuf::from("tidal_cache"));
+) -> Result<CachedTrack, String> {
+    let offered = playback_info.map(playback_info_quality).unwrap_or_default();
+    let hires_requested = playback_info
+        .and_then(|i| i.get("requestedQuality"))
+        .and_then(|v| v.as_str())
+        .map(|q| q.starts_with("HI_RES"))
+        .unwrap_or(false);
+    if hires_requested && offered.bit_depth > 0 && !offered.is_hires() {
+        state.media_cache.mark_lossless_only(safe_id);
+    }
 
-    let _ = fs::create_dir_all(&cache_dir);
-    let target_file = cache_dir.join(format!("{}.flac", safe_id));
-
-    // Fast check if already cached
-    if target_file.exists() {
-        if let Ok(meta) = fs::metadata(&target_file) {
-            if meta.len() > 64 * 1024 {
-                let token = format!("tidal_{}", safe_id);
-                let _ = roo_streamer::register_direct_file_stream(&token, &target_file, "audio/flac");
-                return Ok(target_file);
-            }
+    // Reuse the cached file unless TIDAL now offers a better version of it.
+    let cached = find_cached_tidal_track(&state.media_cache, safe_id, offered.is_hires()).await;
+    if let Some(hit) = &cached {
+        if !offered.is_better_than(hit.quality) {
+            register_tidal_stream(safe_id, &hit.path);
+            return Ok(hit.clone());
         }
     }
 
@@ -1452,14 +1471,48 @@ async fn ensure_tidal_track_cached(
         concatenated
     };
 
-    let temp_path = cache_dir.join(format!("{}.tmp_{}.flac", safe_id, std::process::id()));
-    fs::write(&temp_path, &flac_bytes).map_err(|e| format!("寫入快取檔案失敗: {}", e))?;
-    fs::rename(&temp_path, &target_file).map_err(|e| format!("覆寫快取檔案失敗: {}", e))?;
+    let cache = state.media_cache.clone();
+    let id = safe_id.to_string();
+    let stored = tokio::task::spawn_blocking(move || {
+        let path = cache.store_tidal(&id, &flac_bytes)?;
+        let quality = read_flac_quality(&path).unwrap_or_default();
+        Ok::<_, String>(CachedTrack { path, quality, satisfied: true })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
-    let token = format!("tidal_{}", safe_id);
-    let _ = roo_streamer::register_direct_file_stream(&token, &target_file, "audio/flac");
+    register_tidal_stream(safe_id, &stored.path);
+    Ok(stored)
+}
 
-    Ok(target_file)
+fn protect_tidal_tracks(state: &TidalState, ids: Option<Vec<String>>) {
+    if let Some(ids) = ids {
+        state.media_cache.set_protected(ids);
+    }
+}
+
+/// Cached file for a track, without contacting TIDAL. `satisfied` is false when Hi-Res is wanted
+/// but only a 16-bit copy is on disk and TIDAL may have a better one.
+#[tauri::command]
+pub async fn tidal_cache_lookup(
+    state: State<'_, TidalState>,
+    track_id: serde_json::Value,
+    want_hires: bool,
+    protect_ids: Option<Vec<String>>,
+) -> Result<Option<serde_json::Value>, String> {
+    let safe_id = clean_track_id(&track_id);
+    protect_tidal_tracks(&state, protect_ids);
+    if safe_id.is_empty() {
+        return Ok(None);
+    }
+    Ok(find_cached_tidal_track(&state.media_cache, &safe_id, want_hires).await.map(|hit| {
+        serde_json::json!({
+            "filePath": hit.path.to_string_lossy(),
+            "bitDepth": hit.quality.bit_depth,
+            "sampleRate": hit.quality.sample_rate,
+            "satisfied": hit.satisfied,
+        })
+    }))
 }
 
 #[tauri::command]
@@ -1468,16 +1521,21 @@ pub async fn tidal_get_stream_url(
     state: State<'_, TidalState>,
     track_id: serde_json::Value,
     playback_info: Option<serde_json::Value>,
+    protect_ids: Option<Vec<String>>,
 ) -> Result<serde_json::Value, String> {
     let safe_id = clean_track_id(&track_id);
     if safe_id.is_empty() {
         return Err("缺少有效的曲目 ID".to_string());
     }
 
-    let target_file = ensure_tidal_track_cached(Some(&app), &state, &safe_id, playback_info.as_ref()).await?;
+    protect_tidal_tracks(&state, protect_ids);
+    let track = ensure_tidal_track_cached(Some(&app), &state, &safe_id, playback_info.as_ref()).await?;
 
-    let bit_depth = playback_info.as_ref().and_then(|i| i.get("bitDepth")).and_then(|v| v.as_u64()).unwrap_or(16);
-    let sample_rate = playback_info.as_ref().and_then(|i| i.get("sampleRate")).and_then(|v| v.as_u64()).unwrap_or(44100);
+    // Prefer what the file really contains: a cached copy can differ from the offered quality.
+    let offered = playback_info.as_ref().map(playback_info_quality).unwrap_or_default();
+    let pick = |file: u32, info: u32, fallback: u32| [file, info].into_iter().find(|v| *v > 0).unwrap_or(fallback);
+    let bit_depth = pick(track.quality.bit_depth, offered.bit_depth, 16);
+    let sample_rate = pick(track.quality.sample_rate, offered.sample_rate, 44100);
     let audio_quality = playback_info.as_ref().and_then(|i| i.get("audioQuality")).and_then(|v| v.as_str()).unwrap_or("LOSSLESS");
     let rg_track_gain = playback_info
         .as_ref()
@@ -1511,7 +1569,7 @@ pub async fn tidal_get_stream_url(
 
     Ok(serde_json::json!({
         "streamUrl": stream_url,
-        "filePath": target_file.to_string_lossy(),
+        "filePath": track.path.to_string_lossy(),
         "bitDepth": bit_depth,
         "sampleRate": sample_rate,
         "audioQuality": audio_quality,
@@ -1530,36 +1588,24 @@ pub async fn tidal_cache_track(
     track_id: serde_json::Value,
     stream_url_or_info: Option<serde_json::Value>,
     optional_info: Option<serde_json::Value>,
+    protect_ids: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
     let safe_id = clean_track_id(&track_id);
     if safe_id.is_empty() {
         return Ok(None);
     }
-
-    let cache_dir = state
-        .cache_file
-        .parent()
-        .map(|p| p.join("tidal_cache"))
-        .unwrap_or_else(|| PathBuf::from("tidal_cache"));
-
-    let target_file = cache_dir.join(format!("{}.flac", safe_id));
-    if target_file.exists() {
-        if let Ok(meta) = fs::metadata(&target_file) {
-            if meta.len() > 64 * 1024 {
-                let token = format!("tidal_{}", safe_id);
-                let _ = roo_streamer::register_direct_file_stream(&token, &target_file, "audio/flac");
-                return Ok(Some(target_file.to_string_lossy().into_owned()));
-            }
-        }
-    }
+    protect_tidal_tracks(&state, protect_ids);
 
     if stream_url_or_info.is_none() && optional_info.is_none() {
-        return Ok(None);
+        return Ok(find_cached_tidal_track(&state.media_cache, &safe_id, false).await.map(|hit| {
+            register_tidal_stream(&safe_id, &hit.path);
+            hit.path.to_string_lossy().into_owned()
+        }));
     }
 
     let info_ref = optional_info.as_ref().or(stream_url_or_info.as_ref());
     match ensure_tidal_track_cached(Some(&app), &state, &safe_id, info_ref).await {
-        Ok(path) => Ok(Some(path.to_string_lossy().into_owned())),
+        Ok(track) => Ok(Some(track.path.to_string_lossy().into_owned())),
         Err(e) => {
             tracing::warn!("[TIDAL] Cache track {} error: {}", safe_id, e);
             Ok(None)

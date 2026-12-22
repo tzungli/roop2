@@ -131,6 +131,8 @@ async fn main() {
     let window_state_path = app_data_dir.join("window_state.json");
     let portrait_cache_state = PortraitCacheState::new(app_data_dir.clone());
     let tidal_state = TidalState::new(app_data_dir);
+    let media_cache = tidal_state.media_cache.clone();
+    commands::media_cache::spawn_tidal_migration(media_cache.clone(), None);
 
     #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
     struct WindowSizeState {
@@ -493,6 +495,7 @@ async fn main() {
         .manage(spotify_connect)
         .manage(subsonic_state)
         .manage(tidal_state)
+        .manage(media_cache)
         .manage(portrait_cache_state)
         .manage(EnrichControlState::new())
         .manage(RadioController::new())
@@ -677,6 +680,12 @@ async fn main() {
             tidal_search_normalized,
             tidal_get_stream_url,
             tidal_cache_track,
+            tidal_cache_lookup,
+            // Playback cache location & size limits
+            commands::media_cache::media_cache_get,
+            commands::media_cache::media_cache_pick_dir,
+            commands::media_cache::media_cache_set_dir,
+            commands::media_cache::media_cache_set_limit,
             // Auto-updater commands (GitHub Releases + SHA-256 verification)
             updater_check,
             updater_download_and_install,

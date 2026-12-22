@@ -2540,6 +2540,62 @@
                 </div>
               </div>
 
+              <div class="roo-settings-group-title" style="margin-top: 14px;">播放快取</div>
+              <div class="roo-settings-list">
+                <div class="roo-settings-row roo-settings-row-no-divider">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">TIDAL 快取上限</div>
+                    <div class="roo-settings-row-desc" id="tidalCacheUsage"></div>
+                  </div>
+                  <select id="tidalCacheLimit" class="roo-settings-select" aria-label="TIDAL 快取上限">
+                    <option value="1024">1 GB</option>
+                    <option value="2048">2 GB</option>
+                    <option value="5120">5 GB</option>
+                    <option value="10240">10 GB</option>
+                    <option value="20480">20 GB</option>
+                    <option value="51200">50 GB</option>
+                    <option value="102400">100 GB</option>
+                    <option value="0">不限</option>
+                  </select>
+                </div>
+                <div class="roo-settings-row roo-settings-row-no-divider">
+                  <div class="roo-settings-spotify-field roo-settings-cache-field">
+                    <label class="roo-settings-spotify-label" for="tidalCacheDir">TIDAL 快取資料夾</label>
+                    <div class="roo-settings-spotify-input-row">
+                      <input type="text" id="tidalCacheDir" class="roo-settings-input roo-settings-input-wide" readonly spellcheck="false" />
+                      <button type="button" class="btn btn-secondary btn-compact" id="tidalCacheBrowse">瀏覽</button>
+                      <button type="button" class="btn btn-secondary btn-compact" id="tidalCacheReset">恢復預設</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="roo-settings-row roo-settings-row-no-divider">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">Spotify 快取上限</div>
+                    <div class="roo-settings-row-desc" id="spotifyCacheUsage"></div>
+                  </div>
+                  <select id="spotifyCacheLimit" class="roo-settings-select" aria-label="Spotify 快取上限">
+                    <option value="1024">1 GB</option>
+                    <option value="2048">2 GB</option>
+                    <option value="5120">5 GB</option>
+                    <option value="10240">10 GB</option>
+                    <option value="20480">20 GB</option>
+                    <option value="51200">50 GB</option>
+                    <option value="102400">100 GB</option>
+                    <option value="0">不限</option>
+                  </select>
+                </div>
+                <div class="roo-settings-row">
+                  <div class="roo-settings-spotify-field roo-settings-cache-field">
+                    <label class="roo-settings-spotify-label" for="spotifyCacheDir">Spotify 快取資料夾</label>
+                    <div class="roo-settings-spotify-input-row">
+                      <input type="text" id="spotifyCacheDir" class="roo-settings-input roo-settings-input-wide" readonly spellcheck="false" />
+                      <button type="button" class="btn btn-secondary btn-compact" id="spotifyCacheBrowse">瀏覽</button>
+                      <button type="button" class="btn btn-secondary btn-compact" id="spotifyCacheReset">恢復預設</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <div class="roo-settings-group-title" style="margin-top: 14px;">無線串流接收</div>
               <div class="roo-settings-list">
                 <div class="roo-settings-row roo-settings-row-no-divider">
@@ -5921,6 +5977,7 @@
   <script defer src="tidal-service.js"></script>
   <script defer src="i18n.js"></script>
   <script defer src="device-icons.js"></script>
+  <script defer src="cache-settings.js"></script>
   <script defer src="app.js"></script>
   <script defer src="spotify-connect.js"></script>
   <script defer src="zone-group.js"></script>

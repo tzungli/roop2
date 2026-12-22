@@ -20,6 +20,9 @@
     return null;
   }
 
+  // TIDAL tracks in use (see app.js): cache cleanup on the Rust side keeps these files
+  const tidalProtectIds = () => (typeof window.getTidalProtectedIds === 'function' ? window.getTidalProtectedIds() : null);
+
   async function invoke(cmd, args = {}) {
     let core = getTauriCore();
     if (!core) {
@@ -645,8 +648,16 @@
       invoke('tidal_search_normalized', { query: String(query || ''), limit, types }),
     onTidalFavAlbumsProgress: (callback) => listen('tidal:favAlbumsProgress', callback),
     onTidalFavTracksProgress: (callback) => listen('tidal:favTracksProgress', callback),
-    tidalGetStreamUrl: (trackId, playbackInfo) => invoke('tidal_get_stream_url', { trackId, playbackInfo }),
-    tidalCacheTrack: (trackId, streamUrlOrInfo, optionalInfo) => invoke('tidal_cache_track', { trackId, streamUrlOrInfo, optionalInfo }),
+    tidalGetStreamUrl: (trackId, playbackInfo) => invoke('tidal_get_stream_url', { trackId, playbackInfo, protectIds: tidalProtectIds() }),
+    tidalCacheTrack: (trackId, streamUrlOrInfo, optionalInfo) => invoke('tidal_cache_track', { trackId, streamUrlOrInfo, optionalInfo, protectIds: tidalProtectIds() }),
+    tidalCacheLookup: (trackId, wantHires) => invoke('tidal_cache_lookup', { trackId, wantHires: !!wantHires, protectIds: tidalProtectIds() }),
+
+    // Playback cache location & size limits (kind: 'tidal' | 'spotify')
+    mediaCacheGet: () => invoke('media_cache_get'),
+    mediaCachePickDir: (current) => invoke('media_cache_pick_dir', { current: current || null }),
+    mediaCacheSetDir: (kind, dir) => invoke('media_cache_set_dir', { kind, dir: dir || null }),
+    mediaCacheSetLimit: (kind, limitMb) => invoke('media_cache_set_limit', { kind, limitMb, protectIds: tidalProtectIds() }),
+    onMediaCacheUpdated: (callback) => listen('media-cache:updated', callback),
     onTidalQueryState: (callback) => listen('tidal:queryState', callback),
 
     // DLNA / UPnP Subsystem

@@ -1216,6 +1216,7 @@ class TidalService {
     try {
       const info = await this.api(endpoint, params);
       if (!info) throw new Error('無法取得串流播放資訊');
+      info.requestedQuality = preferredQuality;
 
       // 1. DASH / BTS Manifest via Native Stream Resolver & Demuxer
       if ((info.manifestMimeType === 'application/dash+xml' || info.manifestMimeType === 'application/vnd.tidal.bts' || info.manifest) && info.manifest) {
@@ -1228,8 +1229,8 @@ class TidalService {
                 filePath: res.filePath || null,
                 mimeType: 'audio/flac',
                 codecs: 'flac',
-                bitDepth: info.bitDepth || res.bitDepth || 16,
-                sampleRate: info.sampleRate || res.sampleRate || 44100,
+                bitDepth: res.bitDepth || info.bitDepth || 16,
+                sampleRate: res.sampleRate || info.sampleRate || 44100,
                 audioQuality: info.audioQuality || res.audioQuality || preferredQuality,
                 manifest: info.manifest,
                 manifestMimeType: info.manifestMimeType,
