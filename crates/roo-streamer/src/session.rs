@@ -1538,9 +1538,10 @@ pub fn start_progressive_stream_after(
         let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, DitherType::Gauss, None);
         modulator.set_dsd_rate(dsd_rate);
 
-        // Shorten initial synchronous pre-render: 0.6s on mid-track DSP switches/seeks (start_sec > 0),
-        // 1.5s on cold track start, while background worker immediately renders ahead up to 25s.
-        let initial_dsd_secs = if opts.start_sec > 0.0 { 0.6 } else { 1.5 };
+        // Render only the first 0.6s synchronously, on a cold start as on a seek or DSP switch: heavy
+        // modulators at DSD512 take most of a second per second of audio, and the background worker
+        // renders ahead from here while the renderer fills its buffer.
+        let initial_dsd_secs = 0.6;
         let target_initial_blocks = ((initial_dsd_secs * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
         let initial_blocks = num_blocks.min(target_initial_blocks.max(16));
         let mut initial_data = vec![0u8; initial_blocks * 8192];
