@@ -14,7 +14,7 @@
 
 use crate::commands::radio_aac_mft::parse_adts_header;
 use roo_airplay::AirPlayManager;
-use roo_dsp::{LiveDeclipper, RealtimeDspConfig, RealtimeDspPipeline, StreamingHermiteResampler};
+use roo_dsp::{LiveChunk, LiveDeclipper, LiveFormat, RealtimeDspConfig, RealtimeDspPipeline, StreamingHermiteResampler};
 use roo_output::{AirPlay44kResampler, AudioCaptureDspConfig};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -78,7 +78,7 @@ pub struct RadioStatus {
 }
 
 struct RadioInner {
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
     output_rate: Arc<AtomicU32>,
     dsd_rate: Arc<AtomicU32>,
@@ -591,7 +591,12 @@ impl RadioPlaybackEngine {
         if has_pcm_subs {
             self.pipeline.output_effects_into(1.0, &mut self.out_bytes);
             if !self.out_bytes.is_empty() {
-                let _ = inner.pcm_tx.send(self.out_bytes.clone());
+                let format = LiveFormat {
+                    rate: self.pipeline.output_rate(),
+                    dsd_rate: self.pipeline.dsd_rate(),
+                    bits: self.pipeline.pcm_bits(),
+                };
+                let _ = inner.pcm_tx.send(LiveChunk { format, data: self.out_bytes.clone() });
             }
         }
 

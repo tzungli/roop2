@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use roo_streamer::DspStreamOptions;
+use roo_streamer::{DspStreamOptions, OnlineAudio};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedReadHalf;
@@ -41,7 +41,12 @@ const SQUEEZELITE: u8 = 12;
 #[derive(Debug, Clone, PartialEq)]
 pub enum SlimEvent {
     DevicesChanged,
-    Player { device_id: String, event: PlayerEvent },
+    Player {
+        device_id: String,
+        event: PlayerEvent,
+        /// The address of the episode if this is about a podcast.
+        episode: Option<String>,
+    },
 }
 
 type Sink = Arc<dyn Fn(SlimEvent) + Send + Sync>;
@@ -66,9 +71,16 @@ pub struct Request {
     pub opts: DspStreamOptions,
     /// A DSD file that nothing changes.
     pub direct_dsd: bool,
+    /// A podcast episode. Of `opts` only `start_sec` counts then, and `file_path` holds its address.
+    pub episode: Option<OnlineAudio>,
 }
 
 impl Request {
+    pub fn episode(address: &str, audio: OnlineAudio, start_sec: f64) -> Result<Self> {
+        let opts = serde_json::from_value(serde_json::json!({ "file_path": address, "start_sec": start_sec }))?;
+        Ok(Self { opts, direct_dsd: false, episode: Some(audio) })
+    }
+
     pub fn wants_dsd(&self) -> bool {
         self.direct_dsd || self.opts.dsd_mode.as_deref().is_some_and(|m| !m.trim().is_empty())
     }
@@ -76,7 +88,7 @@ impl Request {
 
 impl From<DspStreamOptions> for Request {
     fn from(opts: DspStreamOptions) -> Self {
-        Self { opts, direct_dsd: false }
+        Self { opts, direct_dsd: false, episode: None }
     }
 }
 
@@ -156,11 +168,14 @@ struct Prepared {
     start_sec: f64,
     lead_sec: f64,
     total_sec: f64,
+    /// Set at the end of an episode, whose length is only an estimate.
+    finished: Option<Arc<AtomicBool>>,
 }
 
 impl Prepared {
     fn into_stream(self, retries: u8) -> Stream {
         let request = match self.format {
+            AudioFormat::Pcm(_) if self.source.episode.is_some() => http_request(&format!("/stream/{}/audio.pcm", self.token), None),
             // The 44-byte WAV header would be heard as a click
             AudioFormat::Pcm(_) => http_request(&format!("/stream/{}/audio.wav", self.token), Some("bytes=44-")),
             AudioFormat::Dsd { .. } => http_request(&format!("/stream/{}/audio.dsf", self.token), None),
@@ -170,6 +185,7 @@ impl Prepared {
         s.lead_sec = self.lead_sec;
         s.total_sec = self.total_sec;
         s.retries = retries;
+        s.finished = self.finished;
         s
     }
 }
@@ -212,6 +228,20 @@ fn new_token() -> String {
 /// Starts the audio in a format that the player can take. Slow: reads and may measure the whole track.
 /// DSD cannot be made quieter, so it is only sent at full volume.
 fn prepare(source: &Request, device: &SlimDevice, full_volume: bool, previous: Option<(&str, AudioFormat)>) -> Result<Prepared> {
+    if let Some(audio) = &source.episode {
+        let token = new_token();
+        let i = roo_streamer::register_online_stream(&token, audio, source.opts.start_sec, device.max_sample_rate)?;
+        let format = AudioFormat::Pcm(PcmFormat { rate: i.rate, bits: 24 });
+        return Ok(Prepared {
+            token,
+            format,
+            source: source.clone(),
+            start_sec: i.start_sec,
+            lead_sec: 0.0,
+            total_sec: i.total_sec,
+            finished: Some(i.finished),
+        });
+    }
     if source.wants_dsd() && full_volume && device.takes_dsd {
         if let Some(p) = prepare_dsd(source, device.max_sample_rate, previous)? {
             return Ok(p);
@@ -228,7 +258,7 @@ fn prepare_dsd(source: &Request, max: u32, previous: Option<(&str, AudioFormat)>
         return Ok(match roo_streamer::register_dsd_file_stream(&token, std::path::Path::new(&opts.file_path), opts.start_sec) {
             Ok(i) if protocol::dsd_fits(i.rate, max) => {
                 let format = AudioFormat::Dsd { rate: i.rate };
-                Some(Prepared { token, format, source: source.clone(), start_sec: i.start_sec, lead_sec: 0.0, total_sec: i.total_sec })
+                Some(Prepared { token, format, source: source.clone(), start_sec: i.start_sec, lead_sec: 0.0, total_sec: i.total_sec, finished: None })
             }
             Ok(_) => {
                 roo_streamer::cancel_progressive_stream(&token);
@@ -278,7 +308,7 @@ fn prepare_dsd(source: &Request, max: u32, previous: Option<(&str, AudioFormat)>
         let lead_sec = if follows.is_some() { 0.0 } else { roo_streamer::stream_lead_in_sec(&opts) };
         let start_sec = opts.start_sec.max(0.0);
         let total_sec = start_sec + samples as f64 / rate as f64 - lead_sec;
-        return Ok(Some(Prepared { token, format, source: source.clone(), start_sec, lead_sec, total_sec }));
+        return Ok(Some(Prepared { token, format, source: source.clone(), start_sec, lead_sec, total_sec, finished: None }));
     }
 }
 
@@ -315,7 +345,7 @@ fn prepare_pcm(source: &Request, device: &SlimDevice, previous: Option<(&str, Au
             let secs = (session.total_bytes.saturating_sub(44) / frame) as f64 / format.rate as f64;
             let start_sec = opts.start_sec.max(0.0);
             let format = AudioFormat::Pcm(format);
-            return Ok(Prepared { token, format, source: source.clone(), start_sec, lead_sec, total_sec: start_sec + secs - lead_sec });
+            return Ok(Prepared { token, format, source: source.clone(), start_sec, lead_sec, total_sec: start_sec + secs - lead_sec, finished: None });
         }
         roo_streamer::cancel_progressive_stream(&token);
     }
@@ -464,7 +494,8 @@ impl SlimManager {
         for (id, mut p) in players {
             let actions = p.playback.stop();
             // The connection closes by itself once the last message is written
-            self.run_actions(&id, p.connection.as_ref(), actions);
+            send_all(p.connection.as_ref(), &actions);
+            self.finish_actions(&id, None, actions);
         }
         self.emit(SlimEvent::DevicesChanged);
         true
@@ -543,7 +574,10 @@ impl SlimManager {
                         }
                     },
                     _ = tick.tick() => {
-                        if ticks % STATUS_INTERVAL_TICKS == 0 {
+                        let live = locked(&self.inner.players)
+                            .get(&device_id)
+                            .is_some_and(|p| p.playback.current.as_ref().is_some_and(player::Stream::is_live));
+                        if live || ticks % STATUS_INTERVAL_TICKS == 0 {
                             writer.write_all(&protocol::query_status()).await?;
                         }
                         ticks = ticks.wrapping_add(1);
@@ -565,6 +599,7 @@ impl SlimManager {
             protocol::set_volume(self.inner.volumes.get(device_id)),
         ];
         let mut actions = Vec::new();
+        let episode;
         {
             let mut players = locked(&self.inner.players);
             if !self.inner.accepting.load(Ordering::SeqCst) {
@@ -585,6 +620,7 @@ impl SlimManager {
                 playback: Playback::default(),
                 request: 0,
             });
+            episode = player.playback.episode.clone();
             player.device.ip = ip.to_string();
             player.device.max_sample_rate = hello.max_rate;
             player.device.takes_dsd = hello.takes_dsd;
@@ -607,7 +643,7 @@ impl SlimManager {
             }
             player.connection = Some(connection);
         }
-        self.run_actions(device_id, None, actions);
+        self.finish_actions(device_id, episode, actions);
         self.emit(SlimEvent::DevicesChanged);
         true
     }
@@ -642,7 +678,7 @@ impl SlimManager {
         if was_sounding {
             actions.push(Action::Emit(PlayerEvent::Failed("播放器已離線".to_string())));
         }
-        self.run_actions(device_id, None, actions);
+        self.finish_actions(device_id, p.playback.episode, actions);
         self.emit(SlimEvent::DevicesChanged);
     }
 
@@ -678,7 +714,7 @@ impl SlimManager {
 
     /// Runs `f` unless the player has a newer connection.
     fn with_connection(&self, device_id: &str, connection: u64, f: impl FnOnce(&mut Player) -> Vec<Action>) {
-        let actions = {
+        let (episode, actions) = {
             let mut players = locked(&self.inner.players);
             let Some(p) = players.get_mut(device_id) else { return };
             if p.connection.as_ref().map(|c| c.id) != Some(connection) {
@@ -686,23 +722,18 @@ impl SlimManager {
             }
             let actions = f(p);
             send_all(p.connection.as_ref(), &actions);
-            actions
+            (p.playback.episode.clone(), actions)
         };
-        self.finish_actions(device_id, actions);
-    }
-
-    fn run_actions(&self, device_id: &str, connection: Option<&Connection>, actions: Vec<Action>) {
-        send_all(connection, &actions);
-        self.finish_actions(device_id, actions);
+        self.finish_actions(device_id, episode, actions);
     }
 
     /// Everything but the messages, which are sent while the player is locked to keep their order.
-    fn finish_actions(&self, device_id: &str, actions: Vec<Action>) {
+    fn finish_actions(&self, device_id: &str, episode: Option<String>, actions: Vec<Action>) {
         for action in actions {
             match action {
                 Action::Send(_) => {}
                 Action::Release(token) => roo_streamer::cancel_progressive_stream(&token),
-                Action::Emit(event) => self.emit(SlimEvent::Player { device_id: device_id.to_string(), event }),
+                Action::Emit(event) => self.emit(SlimEvent::Player { device_id: device_id.to_string(), event, episode: episode.clone() }),
                 Action::Restart { position, retries } => {
                     tracing::warn!("[SlimProto] {device_id}: the transfer broke off, going on from {position:.1} s");
                     let (manager, id) = (self.clone(), device_id.to_string());
@@ -726,14 +757,14 @@ impl SlimManager {
 
     /// Runs a request for a player that is connected.
     fn control(&self, device_id: &str, f: impl FnOnce(&mut Player) -> Result<Vec<Action>>) -> Result<()> {
-        let actions = {
+        let (episode, actions) = {
             let mut players = locked(&self.inner.players);
             let p = players.get_mut(device_id).filter(|p| p.connection.is_some()).ok_or_else(offline)?;
             let actions = f(p)?;
             send_all(p.connection.as_ref(), &actions);
-            actions
+            (p.playback.episode.clone(), actions)
         };
-        self.finish_actions(device_id, actions);
+        self.finish_actions(device_id, episode, actions);
         Ok(())
     }
 
@@ -877,17 +908,25 @@ impl SlimManager {
         Ok(outcome)
     }
 
-    /// Plays one of this program's live sources. `path` must give raw 24-bit samples.
-    pub fn play_live(&self, device_id: &str, path: &str, rate: u32) -> Result<()> {
+    /// Plays one of this program's live sources. `path` must give raw samples of a PCM format, or a
+    /// DSF stream.
+    pub fn play_live(&self, device_id: &str, path: &str, format: AudioFormat) -> Result<()> {
+        let full_volume = self.volume(device_id) >= 100;
         self.control(device_id, |p| {
             let max = p.device.max_sample_rate;
-            let format = PcmFormat { rate, bits: 24 };
-            if rate > max || !format.is_supported() {
-                bail!("播放器最高支援 {} kHz，請調整取樣率轉換", max as f64 / 1000.0);
+            match format {
+                AudioFormat::Pcm(f) if f.rate > max || !f.is_supported() => {
+                    bail!("播放器最高支援 {} kHz，請調整取樣率轉換", max as f64 / 1000.0)
+                }
+                AudioFormat::Dsd { rate } if !p.device.takes_dsd || !protocol::dsd_fits(rate, max) => {
+                    bail!("播放器不支援這個 DSD 規格")
+                }
+                AudioFormat::Dsd { .. } if !full_volume => bail!("音量 100% 時才能傳送 DSD"),
+                _ => {}
             }
             p.request += 1;
             p.playback.paused = false;
-            let stream = Stream::new(None, http_request(path, None), AudioFormat::Pcm(format), None);
+            let stream = Stream::new(None, http_request(path, None), format, None);
             Ok(p.playback.start(stream, self.inner.stream_port, Instant::now()))
         })
     }

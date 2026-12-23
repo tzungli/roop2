@@ -132,6 +132,8 @@ fn clean_text(s: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stat {
     pub event: [u8; 4],
+    /// Bytes that are not decoded yet.
+    pub stream_fullness: u32,
     pub output_fullness: u32,
     pub elapsed_ms: u32,
 }
@@ -144,6 +146,7 @@ impl Stat {
         let u32_at = |i: usize| u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
         Ok(Self {
             event: [data[0], data[1], data[2], data[3]],
+            stream_fullness: u32_at(11),
             output_fullness: u32_at(33),
             elapsed_ms: u32_at(43),
         })
@@ -250,6 +253,13 @@ pub fn pause() -> Vec<u8> {
     message(b"strm", &strm(b'p'))
 }
 
+/// Plays silence for this long while the audio that arrives is kept.
+pub fn pause_for(ms: u32) -> Vec<u8> {
+    let mut p = strm(b'p');
+    p[14..18].copy_from_slice(&ms.to_be_bytes());
+    message(b"strm", &p)
+}
+
 pub fn resume() -> Vec<u8> {
     message(b"strm", &strm(b'u'))
 }
@@ -340,9 +350,10 @@ mod tests {
     fn status_and_name_are_read() {
         let mut d = vec![0u8; 53];
         d[..4].copy_from_slice(b"STMt");
+        d[11..15].copy_from_slice(&5u32.to_be_bytes());
         d[33..37].copy_from_slice(&77u32.to_be_bytes());
         d[43..47].copy_from_slice(&12_345u32.to_be_bytes());
-        assert_eq!(Stat::parse(&d).unwrap(), Stat { event: *b"STMt", output_fullness: 77, elapsed_ms: 12_345 });
+        assert_eq!(Stat::parse(&d).unwrap(), Stat { event: *b"STMt", stream_fullness: 5, output_fullness: 77, elapsed_ms: 12_345 });
         assert!(Stat::parse(&d[..40]).is_err());
 
         assert_eq!(parse_name(b"\0Living\x07 room\0").as_deref(), Some("Living room"));

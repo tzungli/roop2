@@ -97,6 +97,10 @@ fn load_downloads_index() -> HashMap<String, PodcastDownloadInfo> {
     map
 }
 
+pub(super) fn downloaded_episode(episode_key: &str) -> Option<PathBuf> {
+    load_downloads_index().remove(episode_key).map(|info| PathBuf::from(info.file_path))
+}
+
 fn save_downloads_index(map: &HashMap<String, PodcastDownloadInfo>) {
     if let Ok(path) = podcast_downloads_index_path() {
         if let Ok(json) = serde_json::to_string_pretty(map) {

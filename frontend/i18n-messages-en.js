@@ -615,6 +615,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['接收中‖‖ · ‖', 'Receiving‖‖ · ‖'],
   ['已待機 · ‖‖‖', 'Standby · ‖‖‖'],
   ['DLNA 轉送失敗，改由本機播放：‖', 'DLNA routing failed, playing locally: ‖'],
+  ['Squeezelite 轉送失敗，改由本機播放：‖', 'Squeezelite routing failed, playing locally: ‖'],
   ['已中斷 AirPlay 連線', 'Disconnected AirPlay'],
   ['AirPlay 接收器啟動失敗：‖', 'Failed to start AirPlay Receiver: ‖'],
   ['接收中 · ‖‖', 'Receiving · ‖‖'],

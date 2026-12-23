@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 pub use roo_dsp::StreamingHermiteResampler;
 use roo_dsp::{
+    LiveChunk, LiveFormat,
     DitherType, RealtimeDspConfig, RealtimeDspPipeline, StereoPcmDitherer, StereoTruePeakLimiter,
 };
 use serde::{Deserialize, Serialize};
@@ -772,7 +773,7 @@ pub fn list_capture_devices() -> Vec<CaptureAudioDevice> {
 
 #[derive(Clone)]
 pub struct AudioCaptureController {
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
     output_rate: Arc<AtomicU32>,
     dsd_rate: Arc<AtomicU32>,
@@ -813,7 +814,7 @@ impl AudioCaptureController {
         }
     }
 
-    pub fn pcm_sender(&self) -> broadcast::Sender<Vec<u8>> {
+    pub fn pcm_sender(&self) -> broadcast::Sender<LiveChunk> {
         self.pcm_tx.clone()
     }
 
@@ -867,7 +868,7 @@ impl AudioCaptureController {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
                 // Ends the players' streams, which would otherwise stay open without data
-                let _ = self.pcm_tx.send(Vec::new());
+                let _ = self.pcm_tx.send(LiveChunk::default());
             }
         }
         {
@@ -1041,7 +1042,7 @@ fn probe_capture_endpoint(device_id: &str, is_loopback: bool) -> Result<(String,
 
 #[cfg(target_os = "windows")]
 #[derive(Clone, Copy)]
-enum WasapiSampleFormat {
+pub(crate) enum WasapiSampleFormat {
     Float32,
     Pcm16,
     Pcm24In32,
@@ -1050,7 +1051,7 @@ enum WasapiSampleFormat {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSampleFormat {
+pub(crate) unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSampleFormat {
     let wf = &*fmt_ptr;
     if wf.wFormatTag == 3 {
         return WasapiSampleFormat::Float32;
@@ -1082,7 +1083,7 @@ unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSam
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn decode_wasapi_packet_to_stereo_f64(
+pub(crate) unsafe fn decode_wasapi_packet_to_stereo_f64(
     data_ptr: *const u8,
     num_frames: u32,
     channels: usize,
@@ -1294,7 +1295,7 @@ fn run_wasapi_capture_loop(
     device_id: &str,
     is_loopback: bool,
     running: Arc<AtomicBool>,
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
     dsp_cfg_arc: Arc<RwLock<AudioCaptureDspConfig>>,
     dsp_gen_arc: Arc<AtomicU64>,
@@ -1651,7 +1652,7 @@ struct CaptureDspWorker {
     in_rate: u32,
     is_loopback: bool,
     running: Arc<AtomicBool>,
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
     dsp_cfg: Arc<RwLock<AudioCaptureDspConfig>>,
     dsp_gen: Arc<AtomicU64>,
@@ -1661,6 +1662,11 @@ struct CaptureDspWorker {
     pcm_bits: Arc<AtomicU16>,
     /// Captured frames that have not been processed yet
     backlog: Arc<AtomicU64>,
+}
+
+#[cfg(target_os = "windows")]
+fn live_format(dsp: &RealtimeCaptureDsp) -> LiveFormat {
+    LiveFormat { rate: dsp.output_rate(), dsd_rate: dsp.dsd_rate(), bits: dsp.pcm_bits() }
 }
 
 #[cfg(target_os = "windows")]
@@ -1796,7 +1802,7 @@ impl CaptureDspWorker {
                     if to_player {
                         let out_bytes = dsp.output_effects();
                         if !out_bytes.is_empty() {
-                            let _ = self.pcm_tx.send(out_bytes);
+                            let _ = self.pcm_tx.send(LiveChunk { format: live_format(&dsp), data: out_bytes });
                         }
                     }
                 }
@@ -1819,12 +1825,12 @@ impl CaptureDspWorker {
                             if dsp.dsd_rate() > 0 {
                                 let out_bytes = dsp.process_to_output(&silence, &silence, 1.0);
                                 if !out_bytes.is_empty() {
-                                    let _ = self.pcm_tx.send(out_bytes);
+                                    let _ = self.pcm_tx.send(LiveChunk { format: live_format(&dsp), data: out_bytes });
                                 }
                             } else {
                                 let out_frames = (dsp.output_rate() as usize / 50).max(64);
                                 let bpf = if dsp.pcm_bits() == 32 { 8 } else { 6 };
-                                let _ = self.pcm_tx.send(vec![0u8; out_frames * bpf]);
+                                let _ = self.pcm_tx.send(LiveChunk { format: live_format(&dsp), data: vec![0u8; out_frames * bpf] });
                             }
                         }
                         if self.airplay_tx.receiver_count() > 0 {
@@ -1901,8 +1907,9 @@ mod tests {
         assert_eq!(ctrl.dsd_rate.load(Ordering::Acquire), 2_822_400);
         let mut bytes = 0;
         while let Ok(chunk) = out.try_recv() {
-            assert!(chunk.len() % 8192 == 0 && !chunk.is_empty());
-            bytes += chunk.len();
+            assert_eq!(chunk.format.dsd_rate, 2_822_400);
+            assert!(chunk.data.len() % 8192 == 0 && !chunk.data.is_empty());
+            bytes += chunk.data.len();
         }
         let secs = bytes as f64 * 4.0 / 2_822_400.0;
         assert!((0.95..=1.0).contains(&secs), "{secs} s of output");

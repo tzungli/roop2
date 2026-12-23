@@ -1,0 +1,322 @@
+/* rooDSP ➔ 卷積濾波器 (IR) ➔ 量測校正：匯入 REW 量測檔，算出低頻校正檔並套用到目前的設備。
+ * 計算都在 crates/roo-dsp/src/room_correction.rs，這裡只負責選檔、預覽與套用。
+ */
+(function () {
+  'use strict';
+
+  const root = document.getElementById('roomCorrectionRoot');
+  const api = window.electronAPI;
+  if (!root || !api || !api.roomCorrectionAnalyze) return;
+
+  const EN = {
+    '量測校正': 'Measurement Correction', '匯入量測檔…': 'Import Measurements…', '用麥克風量測': 'Measure with a Microphone', '麥克風校正檔…': 'Microphone Calibration…',
+    '如何用 REW 量測': 'How to measure with REW',
+    '麥克風放在聆聽位置，與耳朵同高。左右喇叭分開，各量一次，音量保持不變。': 'Put the microphone at the listening position, at ear height. Measure the left and right speakers separately at the same volume.',
+    '每次量測都用 File → Export → Export impulse response as WAV 匯出，檔名以 L 或 R 開頭。': 'Export every measurement with File → Export → Export impulse response as WAV. Start the file names with L or R.',
+    '一次選取所有檔案匯入。多量幾個位置（例如往左、右、前、後各移 20 公分）會自動平均，結果更可靠。': 'Import all files at once. Extra positions (for example 20 cm to the left, right, front and back) are averaged and make the result more reliable.',
+    '選填：REW 匯出的 WAV 不含麥克風校正，可另外載入麥克風的 .txt 或 .cal 檔。麥克風朝上時請用 90° 的檔案。': 'Optional: WAV files from REW do not include the microphone calibration, so you can load its .txt or .cal file here. Use the 90° file if the microphone points up.',
+    '左': 'Left', '右': 'Right', '左＋右': 'Left + Right', '移除': 'Remove', '聲道': 'Channel',
+    '左聲道': 'Left channel', '右聲道': 'Right channel', '個位置平均': 'positions averaged',
+    '校正前': 'Before', '校正後（預估）': 'After (estimated)', '校正量': 'Correction',
+    '平坦': 'Flat', '衰減快': 'Fast decay', '平坦與衰減的取捨': 'Balance between flat response and fast decay',
+    '文字檔沒有時間資訊，無法調整衰減。': 'Text files hold no timing, so the decay cannot be adjusted.',
+    '這組量測沒有能靠濾波器縮短的共振，調整不會改變結果。': 'These measurements hold no resonance that a filter can shorten, so there is nothing to adjust.',
+    '頻率': 'Frequency', '衰減時間': 'Decay time', '不需要校正': 'No correction needed',
+    '產生並套用': 'Create and Apply', '計算中…': 'Calculating…', '已套用量測校正': 'Measurement correction applied',
+    '輸出成 Roon 校正檔': 'Export for Roon', '已儲存 Roon 校正檔': 'Roon correction file saved',
+    '在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。': 'In Roon, add Convolution in MUSE and choose this zip without unpacking it. Setting Headroom Management to −3 dB is recommended.',
+    '低頻校正前後的頻率響應': 'Frequency response before and after correction',
+    '讀不到這個檔案': 'This file cannot be read',
+    '這個文字檔沒有頻率響應資料，請在 REW 用 Export measurement as text 匯出': 'This text file holds no frequency response. Use Export measurement as text in REW',
+    '頻率範圍不足，需要涵蓋 40 到 1000 Hz': 'The frequency range is too small, it must cover 40 to 1000 Hz',
+    '檔案沒有聲音': 'The file is silent',
+    '這不是脈衝響應，請在 REW 用 Export impulse response as WAV 匯出': 'This is not an impulse response. Use Export impulse response as WAV in REW',
+    '衝擊之後的錄音太短，至少需要 0.3 秒': 'The recording after the impulse is too short, at least 0.3 s is needed',
+    '衝擊之後的錄音偏短，最低頻的結果較不準': 'The recording after the impulse is rather short, the lowest frequencies are less accurate',
+    '波形有削波，請降低音量再量一次': 'The waveform is clipped. Lower the volume and measure again',
+    '雜訊太大，請提高音量或在安靜時重量': 'Too much noise. Raise the volume or measure again when it is quiet',
+    '低頻雜訊偏大，結果可能不準': 'Rather noisy in the bass, the result may be inaccurate',
+    '信噪比': 'S/N',
+    '缺少左聲道的量測檔': 'A measurement of the left channel is missing', '缺少右聲道的量測檔': 'A measurement of the right channel is missing',
+    '有兩份內容完全相同的量測，請確認左右沒有選到同一個檔案': 'Two measurements are identical. Check that left and right are not the same file',
+    '檔案的長度或取樣率不同，仍可計算，建議用相同設定重新匯出': 'The files differ in length or sample rate. The result is still valid, but exporting with the same settings is better',
+    '左右音量相差很多，請確認量測時音量沒有改變': 'Left and right differ a lot in level. Check that the volume was not changed between measurements',
+    '麥克風校正檔無法辨識，這次沒有使用': 'The microphone calibration file was not recognized and is not used',
+    '麥克風校正只套用到 WAV，REW 的文字檔視為已包含校正': 'The microphone calibration is applied to WAV files only, REW text files are taken as already calibrated'
+  };
+  const PROBLEMS = {
+    unreadable: '讀不到這個檔案',
+    notResponse: '這個文字檔沒有頻率響應資料，請在 REW 用 Export measurement as text 匯出',
+    range: '頻率範圍不足，需要涵蓋 40 到 1000 Hz',
+    silent: '檔案沒有聲音',
+    notImpulse: '這不是脈衝響應，請在 REW 用 Export impulse response as WAV 匯出',
+    short: '衝擊之後的錄音太短，至少需要 0.3 秒',
+    shortish: '衝擊之後的錄音偏短，最低頻的結果較不準',
+    clipped: '波形有削波，請降低音量再量一次',
+    noise: '雜訊太大，請提高音量或在安靜時重量',
+    noisy: '低頻雜訊偏大，結果可能不準',
+    missingLeft: '缺少左聲道的量測檔',
+    missingRight: '缺少右聲道的量測檔',
+    duplicate: '有兩份內容完全相同的量測，請確認左右沒有選到同一個檔案',
+    lengths: '檔案的長度或取樣率不同，仍可計算，建議用相同設定重新匯出',
+    balance: '左右音量相差很多，請確認量測時音量沒有改變',
+    badCal: '麥克風校正檔無法辨識，這次沒有使用',
+    calText: '麥克風校正只套用到 WAV，REW 的文字檔視為已包含校正'
+  };
+
+  const isEn = () => document.documentElement.getAttribute('data-lang') === 'en';
+  const T = (s) => (isEn() ? (EN[s] || s) : s);
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const baseName = (p) => p.replace(/\\/g, '/').split('/').pop();
+  const signed = (v) => `${v < -0.05 ? '−' : v > 0.05 ? '+' : ''}${Math.abs(v).toFixed(1)}`;
+
+  let files = []; // { path, channels, side }
+  let calPath = null;
+  let decay = 0;
+  let analysis = null;
+  let runId = 0;
+  let timer = null;
+  let roonFile = null; // last exported zip
+  let guideOpen = null; // null = open until there are files
+
+  function guessSide(file) {
+    if (file.channels >= 2) return 'both';
+    const name = baseName(file.path).replace(/\.[^.]+$/, '');
+    const has = (word) => new RegExp(`(^|[^a-z])(${word})(?![a-z])`, 'i').test(name);
+    const left = has('l|left') || name.includes('左');
+    const right = has('r|right') || name.includes('右');
+    if (left !== right) return left ? 'left' : 'right';
+    const count = (side) => files.filter((f) => f.side === side).length;
+    return count('left') <= count('right') ? 'left' : 'right';
+  }
+
+  const request = () => ({ files: files.map(({ path, side }) => ({ path, side })), calPath, decay: decay / 100 });
+
+  async function analyze() {
+    clearTimeout(timer);
+    const id = ++runId;
+    // The exported file belongs to the previous settings.
+    roonFile = null;
+    const roonNote = root.querySelector('.rc-roon');
+    if (roonNote) roonNote.remove();
+    if (!files.length) {
+      analysis = null;
+      render();
+      return;
+    }
+    let result;
+    try {
+      result = await api.roomCorrectionAnalyze(request());
+    } catch (err) {
+      showToast(String((err && err.message) || err));
+      return;
+    }
+    if (id !== runId) return;
+    const had = !!(analysis && analysis.correction);
+    analysis = result;
+    // Keep the slider element while it is being dragged.
+    if (had && result.correction && root.querySelector('.rc-range')) renderResult();
+    else render();
+  }
+
+  const problemText = (p) => {
+    const snr = (p.code === 'noise' || p.code === 'noisy') && p.value !== null ? `（${T('信噪比')} ${Math.round(p.value)} dB）` : '';
+    const level = p.code === 'balance' ? `（${Math.abs(p.value).toFixed(1)} dB）` : '';
+    const extra = snr || level;
+    return esc(T(PROBLEMS[p.code] || p.code) + (isEn() ? extra.replace('（', ' (').replace('）', ')') : extra));
+  };
+  const problemLine = (p) => `<div class="rc-problem${p.fatal ? ' fatal' : ''}">${p.fatal ? '✕' : '⚠'} ${problemText(p)}</div>`;
+
+  function fileRow(file, i) {
+    const problems = ((analysis && analysis.problems) || []).filter((p) => p.index === i);
+    const sides = file.channels >= 2 ? [['both', '左＋右'], ['left', '左'], ['right', '右']] : [['left', '左'], ['right', '右']];
+    return `<li class="rc-file"><div class="rc-file-main"><span class="rc-file-name" title="${esc(file.path)}">${esc(baseName(file.path))}</span>`
+      + `<span class="rc-sides" role="group" aria-label="${T('聲道')}">${sides.map(([id, t]) =>
+        `<button type="button" class="${file.side === id ? 'active' : ''}" data-rc="side" data-i="${i}" data-side="${id}" aria-pressed="${file.side === id}">${T(t)}</button>`).join('')}</span>`
+      + `<button type="button" class="rc-remove" data-rc="remove" data-i="${i}" title="${T('移除')}" aria-label="${T('移除')}">✕</button></div>${problems.map(problemLine).join('')}</li>`;
+  }
+
+  // Chart geometry, in viewBox units
+  const W = 560, H = 250, L = 38, R = 10, TOP = 10, BOTTOM = 26, MIN = -25, MAX = 13;
+  const px = (f) => L + (W - L - R) * Math.log(f / 20) / Math.log(50);
+  const py = (v) => TOP + (H - TOP - BOTTOM) * (MAX - v) / (MAX - MIN);
+
+  function chart(id, channel, freqs) {
+    const line = (values, cls) => `<path class="${cls}" d="${values.map((v, i) => `${i ? 'L' : 'M'}${px(freqs[i]).toFixed(1)} ${py(v).toFixed(1)}`).join('')}"/>`;
+    const cut = channel.after.map((v, i) => v - channel.before[i]);
+    const grid = [-20, -10, 0, 10].map((v) => `<path class="rc-grid" d="M${L} ${py(v)}H${W - R}"/><text x="${L - 6}" y="${py(v) + 4}" text-anchor="end">${v < 0 ? '−' : ''}${Math.abs(v)}</text>`).join('')
+      + [20, 50, 100, 200, 500, 1000].map((f) => `<path class="rc-grid" d="M${px(f)} ${TOP}V${H - BOTTOM}"/><text x="${px(f)}" y="${H - 8}" text-anchor="${f === 1000 ? 'end' : 'middle'}">${f}${f === 1000 ? ' Hz' : ''}</text>`).join('');
+    const name = T(id === 'left' ? '左聲道' : '右聲道');
+    const positions = channel.positions > 1 ? `<span class="rc-positions">${channel.positions} ${T('個位置平均')}</span>` : '';
+    const rows = channel.bands.map((b) => {
+      const t = (v) => (v === null ? '' : v.toFixed(2));
+      const times = b.decayBefore !== null && b.decayAfter !== null ? `${t(b.decayBefore)} → ${t(b.decayAfter)} s` : '–';
+      return `<tr><td>${Math.round(b.freq)} Hz</td><td>${signed(b.gainDb)} dB</td><td>${times}</td></tr>`;
+    }).join('');
+    return `<figure class="rc-chart" data-side="${id}"><figcaption><strong>${name}</strong>${positions}<span class="rc-readout"></span></figcaption>`
+      + `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${name} ${T('低頻校正前後的頻率響應')}"><clipPath id="rcClip-${id}"><rect x="${L}" y="${TOP}" width="${W - L - R}" height="${H - TOP - BOTTOM}"/></clipPath>${grid}`
+      + `<g clip-path="url(#rcClip-${id})">${line(channel.before, 'rc-before')}${line(cut, 'rc-cut')}${line(channel.after, 'rc-after')}</g><path class="rc-cursor" d=""/></svg>`
+      + (rows ? `<table class="rc-table"><thead><tr><th>${T('頻率')}</th><th>${T('校正量')}</th><th>${T('衰減時間')}</th></tr></thead><tbody>${rows}</tbody></table>`
+        : `<div class="rc-none">${T('不需要校正')}</div>`) + '</figure>';
+  }
+
+  function renderResult() {
+    const c = analysis.correction;
+    root.querySelector('.rc-charts').innerHTML = chart('left', c.left, c.freqs) + chart('right', c.right, c.freqs);
+  }
+
+  function decayControl(c) {
+    const reason = !c.hasDecay ? '文字檔沒有時間資訊，無法調整衰減。' : (c.adjustable ? '' : '這組量測沒有能靠濾波器縮短的共振，調整不會改變結果。');
+    if (reason) return `<div class="rc-note">${T(reason)}</div>`;
+    return `<div class="rc-decay"><span>${T('平坦')}</span><input type="range" class="rc-range" min="0" max="100" step="5" value="${decay}" style="--rc-pct:${decay}%" aria-label="${T('平坦與衰減的取捨')}"><span>${T('衰減快')}</span></div>`;
+  }
+
+  function render() {
+    const open = guideOpen === null ? !files.length : guideOpen;
+    const c = analysis && analysis.correction;
+    const general = ((analysis && analysis.problems) || []).filter((p) => p.index === null);
+    root.innerHTML = `<h3 class="rc-title">${T('量測校正')}</h3>
+      <div class="rc-actions">${api.roomMeasureMics ? `<button type="button" class="dsp-pill win-only" data-rc="measure">${T('用麥克風量測')}</button>` : ''}
+      <button type="button" class="dsp-pill" data-rc="pick">${T('匯入量測檔…')}</button>
+      <button type="button" class="dsp-pill" data-rc="cal">${T('麥克風校正檔…')}</button>
+      ${calPath ? `<span class="rc-cal"><span class="rc-file-name" title="${esc(calPath)}">${esc(baseName(calPath))}</span><button type="button" class="rc-remove" data-rc="cal-remove" title="${T('移除')}" aria-label="${T('移除')}">✕</button></span>` : ''}</div>
+      <details class="rc-guide"${open ? ' open' : ''}><summary>${T('如何用 REW 量測')}</summary><ol>
+        <li>${T('麥克風放在聆聽位置，與耳朵同高。左右喇叭分開，各量一次，音量保持不變。')}</li>
+        <li>${T('每次量測都用 File → Export → Export impulse response as WAV 匯出，檔名以 L 或 R 開頭。')}</li>
+        <li>${T('一次選取所有檔案匯入。多量幾個位置（例如往左、右、前、後各移 20 公分）會自動平均，結果更可靠。')}</li>
+        <li>${T('選填：REW 匯出的 WAV 不含麥克風校正，可另外載入麥克風的 .txt 或 .cal 檔。麥克風朝上時請用 90° 的檔案。')}</li></ol></details>
+      ${files.length ? `<ul class="rc-files">${files.map(fileRow).join('')}</ul>` : ''}
+      ${general.map(problemLine).join('')}
+      ${files.length && !analysis ? `<div class="rc-note">${T('計算中…')}</div>` : ''}
+      ${c ? `<div class="rc-legend"><span><i class="rc-key-before"></i>${T('校正前')}</span><span><i class="rc-key-after"></i>${T('校正後（預估）')}</span><span><i class="rc-key-cut"></i>${T('校正量')}</span></div>
+      <div class="rc-charts"></div>
+      <div class="rc-footer">${decayControl(c)}<div class="rc-output"><button type="button" class="dsp-pill" data-rc="roon">${T('輸出成 Roon 校正檔')}</button><button type="button" class="rc-apply" data-rc="apply">${T('產生並套用')}</button></div></div>
+      ${roonFile ? `<div class="rc-roon"><strong title="${esc(roonFile)}">${esc(baseName(roonFile))}</strong><br>${T('在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。')}</div>` : ''}` : ''}`;
+    if (c) renderResult();
+  }
+
+  async function pick() {
+    const picked = await api.roomCorrectionPickFiles();
+    for (const file of picked || []) {
+      if (files.some((f) => f.path === file.path)) continue;
+      files.push({ ...file, side: guessSide(file) });
+    }
+    if (!picked || !picked.length) return;
+    render();
+    await analyze();
+  }
+
+  function fileStamp() {
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+  }
+
+  async function exportRoon(btn) {
+    btn.disabled = true;
+    try {
+      const saved = await api.roomCorrectionExportRoon(request(), fileStamp());
+      if (!saved) return;
+      roonFile = saved;
+      render();
+      showToast(T('已儲存 Roon 校正檔'));
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function apply(btn) {
+    btn.disabled = true;
+    try {
+      applyConvIr(await api.roomCorrectionSave(request(), fileStamp()));
+      showToast(T('已套用量測校正'));
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function pickCal() {
+    const path = await api.roomCorrectionPickCal();
+    if (!path) return;
+    calPath = path;
+    render();
+    await analyze();
+  }
+
+  function removeCal() {
+    calPath = null;
+    render();
+    return analyze();
+  }
+
+  // For room-measure.js
+  window.RoomCorrection = {
+    pickCal,
+    removeCal,
+    fileStamp,
+    calName: () => (calPath ? baseName(calPath) : ''),
+    addMeasurement: (path) => {
+      files.push({ path, channels: 2, side: 'both' });
+      render();
+      return analyze();
+    },
+    show: () => root.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  };
+
+  const ACTIONS = {
+    measure: () => window.RoomMeasure.open(),
+    pick,
+    apply,
+    roon: exportRoon,
+    cal: pickCal,
+    'cal-remove': removeCal,
+    side: (btn) => { files[btn.dataset.i].side = btn.dataset.side; render(); return analyze(); },
+    remove: (btn) => { files.splice(btn.dataset.i, 1); analysis = null; render(); return analyze(); }
+  };
+
+  root.addEventListener('click', async (e) => {
+    if (e.target.closest('.rc-guide summary')) {
+      guideOpen = !root.querySelector('.rc-guide').open;
+      return;
+    }
+    const btn = e.target.closest('[data-rc]');
+    if (!btn) return;
+    try {
+      await ACTIONS[btn.dataset.rc](btn);
+    } catch (err) {
+      showToast(String((err && err.message) || err));
+    }
+  });
+
+  root.addEventListener('input', (e) => {
+    if (!e.target.matches('.rc-range')) return;
+    decay = Number(e.target.value);
+    e.target.style.setProperty('--rc-pct', `${decay}%`);
+    clearTimeout(timer);
+    timer = setTimeout(analyze, 120);
+  });
+
+  // Values at the pointer
+  root.addEventListener('pointermove', (e) => {
+    const svg = e.target.closest('.rc-chart svg');
+    if (!svg || !analysis || !analysis.correction) return;
+    const figure = svg.closest('.rc-chart');
+    const { freqs } = analysis.correction;
+    const channel = analysis.correction[figure.dataset.side];
+    const box = svg.getBoundingClientRect();
+    const share = ((e.clientX - box.left) / box.width * W - L) / (W - L - R);
+    const i = Math.round(Math.max(0, Math.min(1, share)) * (freqs.length - 1));
+    svg.querySelector('.rc-cursor').setAttribute('d', `M${px(freqs[i])} ${TOP}V${H - BOTTOM}`);
+    figure.querySelector('.rc-readout').textContent =
+      `${Math.round(freqs[i])} Hz　${signed(channel.before[i])} → ${signed(channel.after[i])} dB`;
+  });
+  root.addEventListener('pointerout', (e) => {
+    const svg = e.target.closest('.rc-chart svg');
+    if (!svg || svg.contains(e.relatedTarget)) return;
+    svg.querySelector('.rc-cursor').setAttribute('d', '');
+    svg.closest('.rc-chart').querySelector('.rc-readout').textContent = '';
+  });
+
+  new MutationObserver(render).observe(document.documentElement, { attributes: true, attributeFilter: ['data-lang'] });
+  render();
+})();

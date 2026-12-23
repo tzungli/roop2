@@ -14,7 +14,7 @@ use base64::Engine;
 use roo_dsp::live_bridge::{
     parse_query_rate, register_live_reader_factory, unregister_live_reader_factory, LiveAudioRingFeed,
 };
-use roo_dsp::{get_dsd_rate, RealtimeDspConfig, RealtimeDspPipeline};
+use roo_dsp::{get_dsd_rate, LiveChunk, LiveFormat, RealtimeDspConfig, RealtimeDspPipeline};
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::{Oaep, RsaPrivateKey};
@@ -552,7 +552,7 @@ pub struct AirPlayReceiverController {
     dsp_gen: Arc<AtomicU64>,
     status: Arc<RwLock<AirPlayReceiverStatus>>,
     volume_linear: Arc<RwLock<f64>>,
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     live_feed: Arc<LiveAudioRingFeed>,
     event_cb: Arc<Mutex<Option<Arc<dyn Fn(AirPlayReceiverEvent) + Send + Sync>>>>,
 }
@@ -565,7 +565,7 @@ impl Default for AirPlayReceiverController {
 
 impl AirPlayReceiverController {
     pub fn new() -> Self {
-        let (pcm_tx, _) = broadcast::channel::<Vec<u8>>(1024);
+        let (pcm_tx, _) = broadcast::channel::<LiveChunk>(1024);
         let live_feed = LiveAudioRingFeed::new(44_100, 44_100 * 6 * 3);
         Self {
             running: Arc::new(AtomicBool::new(false)),
@@ -609,12 +609,12 @@ impl AirPlayReceiverController {
         }
     }
 
-    pub fn subscribe_pcm(&self) -> (u32, broadcast::Receiver<Vec<u8>>) {
+    pub fn subscribe_pcm(&self) -> (u32, broadcast::Receiver<LiveChunk>) {
         let rate = self.output_rate.load(Ordering::Relaxed).max(44100);
         (rate, self.pcm_tx.subscribe())
     }
 
-    pub fn pcm_sender(&self) -> broadcast::Sender<Vec<u8>> {
+    pub fn pcm_sender(&self) -> broadcast::Sender<LiveChunk> {
         self.pcm_tx.clone()
     }
 
@@ -1804,12 +1804,13 @@ fn run_rtp_dsp_worker(
                 let is_streaming = ctrl.status.read().map(|s| s.streaming).unwrap_or(false);
                 if is_streaming && ctrl.client_gen.load(Ordering::Relaxed) == my_gen {
                     last_keepalive_at = Instant::now();
+                    let format = LiveFormat { rate: active_out_rate, dsd_rate: active_dsd_rate, bits: active_pcm_bits };
                     if active_dsd_rate > 0 {
-                        let _ = ctrl.pcm_tx.send(vec![0x69u8; 8192]);
+                        let _ = ctrl.pcm_tx.send(LiveChunk { format, data: vec![0x69u8; 8192] });
                     } else {
                         let frame_bytes = if active_pcm_bits == 32 { 8usize } else { 6usize };
                         let silence_bytes = ((active_out_rate as usize) / 10).max(441) * frame_bytes;
-                        let _ = ctrl.pcm_tx.send(vec![0u8; silence_bytes]);
+                        let _ = ctrl.pcm_tx.send(LiveChunk { format, data: vec![0u8; silence_bytes] });
                     }
                 }
             }
@@ -1883,7 +1884,8 @@ fn run_rtp_dsp_worker(
                 ctrl.live_feed.push_bytes(feed_gen, &out_buf);
             }
             if ctrl.pcm_tx.receiver_count() > 0 {
-                let _ = ctrl.pcm_tx.send(out_buf.clone());
+                let format = LiveFormat { rate: active_out_rate, dsd_rate: active_dsd_rate, bits: active_pcm_bits };
+                let _ = ctrl.pcm_tx.send(LiveChunk { format, data: out_buf.clone() });
             }
         }
     }

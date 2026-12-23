@@ -1,11 +1,13 @@
 //! Squeezelite players. They share the `dlna_*` commands of the other network outputs; only what
 //! differs is here.
 
+use roo_slimproto::protocol::{AudioFormat, PcmFormat};
 use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, Request, SlimDevice, SlimEvent, SlimManager, SlimStatus};
+use roo_streamer::{OnlineAudio, OnlineSource};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-const LIVE_PATHS: [&str; 3] = ["/radio-rx/live.wav", "/capture-rx/live.wav", "/airplay-receiver/live.wav"];
+const LIVE_SOURCES: [&str; 3] = ["/radio-rx/live", "/capture-rx/live", "/airplay-receiver/live"];
 
 pub fn new_manager() -> SlimManager {
     SlimManager::new(dirs::data_local_dir().map(|d| d.join("rooPlayer").join("squeezelite_players.json")))
@@ -14,11 +16,35 @@ pub fn new_manager() -> SlimManager {
 pub fn forward_events(app: AppHandle) {
     let handle = app.clone();
     app.state::<SlimManager>().on_event(move |event| match event {
+        SlimEvent::Player { device_id, .. } if handle.state::<super::room_measure::RoomMeasure>().uses(&device_id) => {}
         SlimEvent::DevicesChanged => {
             let _ = handle.emit("slim:status", handle.state::<SlimManager>().status());
             super::dlna::emit_merged_devices(&handle, &handle.state(), &handle.state());
         }
-        SlimEvent::Player { device_id, event } => {
+        SlimEvent::Player { event: PlayerEvent::LiveBuffered { stream, ms }, .. } => {
+            roo_output::publish_player_buffered_ms(stream, ms);
+        }
+        // Separate names keep podcasts away from what advances the music queue
+        SlimEvent::Player { device_id, event, episode: Some(url) } => {
+            let _ = match event {
+                PlayerEvent::Progress { position, duration, state } => handle.emit("dlna:liveProgress", json!({
+                    "deviceId": device_id,
+                    "streamUrl": url,
+                    "currentSec": position,
+                    "durationSec": duration,
+                    "state": state
+                })),
+                PlayerEvent::Ended | PlayerEvent::Advanced => {
+                    handle.emit("dlna:liveEnded", json!({ "deviceId": device_id, "streamUrl": url, "complete": true }))
+                }
+                PlayerEvent::Failed(error) => {
+                    tracing::warn!("[SlimProto] {device_id}: {error}");
+                    handle.emit("slim:playbackFailed", json!({ "deviceId": device_id, "streamUrl": url, "error": error }))
+                }
+                PlayerEvent::LiveBuffered { .. } => Ok(()),
+            };
+        }
+        SlimEvent::Player { device_id, event, episode: None } => {
             let _ = match event {
                 PlayerEvent::Progress { position, duration, state } => handle.emit("dlna:progress", json!({
                     "deviceId": device_id,
@@ -36,6 +62,7 @@ pub fn forward_events(app: AppHandle) {
                     tracing::warn!("[SlimProto] {device_id}: {error}");
                     handle.emit("slim:playbackFailed", json!({ "deviceId": device_id, "error": error }))
                 }
+                PlayerEvent::LiveBuffered { .. } => Ok(()),
             };
         }
     });
@@ -73,7 +100,7 @@ fn request(path: &str, track: &Value, dsp: &Option<Value>, start_sec: f64) -> (R
             r => r,
         };
     }
-    (Request { opts, direct_dsd: plan.is_direct_dsd }, plan.pcm_hz.filter(|_| !plan.is_dsd))
+    (Request { opts, direct_dsd: plan.is_direct_dsd, episode: None }, plan.pcm_hz.filter(|_| !plan.is_dsd))
 }
 
 fn playable_file(track: &Value) -> Result<&str, String> {
@@ -130,27 +157,60 @@ pub async fn queue_next(slim: &SlimManager, device_id: &str, track: &Value, dsp:
 }
 
 /// Only this program's own live sources can be played, as raw samples.
-fn live_request(stream_url: &str, sample_rate: Option<u32>) -> Result<(String, u32), String> {
-    let unsupported = || "Squeezelite 輸出目前只支援 PCM 即時串流".to_string();
+fn live_request(stream_url: &str, sample_rate: Option<u32>) -> Result<(String, AudioFormat), String> {
+    let unsupported = || "Squeezelite 無法播放這個即時串流".to_string();
     let url = reqwest::Url::parse(stream_url).map_err(|e| e.to_string())?;
-    if url.port() != Some(39840) || !LIVE_PATHS.contains(&url.path()) {
+    let (source, kind) = url.path().rsplit_once('.').ok_or_else(unsupported)?;
+    if url.port() != Some(39840) || !LIVE_SOURCES.contains(&source) || !["wav", "dsf"].contains(&kind) {
         return Err(unsupported());
     }
     let number = |key: &str| url.query_pairs().find(|(k, _)| k == key).and_then(|(_, v)| v.parse::<u64>().ok());
-    let rate = number("rate").map(|r| r as u32).or(sample_rate).ok_or_else(unsupported)?;
-    let mut path = format!("{}?rate={rate}&bits=24&raw=1", url.path());
+    let rate = number("rate").map(|r| r as u32);
+    let (format, mut path) = if kind == "dsf" {
+        let rate = rate.filter(|r| *r >= 2_822_400).ok_or_else(unsupported)?;
+        (AudioFormat::Dsd { rate }, format!("{}?rate={rate}", url.path()))
+    } else {
+        let rate = rate.or(sample_rate).ok_or_else(unsupported)?;
+        (AudioFormat::Pcm(PcmFormat { rate, bits: 24 }), format!("{}?rate={rate}&bits=24&raw=1", url.path()))
+    };
     for key in ["sid", "preroll_ms", "song"] {
         if let Some(v) = number(key) {
             path.push_str(&format!("&{key}={v}"));
         }
     }
-    Ok((path, rate))
+    Ok((path, format))
 }
 
 pub fn play_live(slim: &SlimManager, device_id: &str, stream_url: &str, sample_rate: Option<u32>) -> Result<Value, String> {
-    let (path, rate) = live_request(stream_url, sample_rate)?;
-    slim.play_live(device_id, &path, rate).map_err(|e| e.to_string())?;
+    let (path, format) = live_request(stream_url, sample_rate)?;
+    slim.play_live(device_id, &path, format).map_err(|e| e.to_string())?;
     Ok(json!({ "success": true, "ok": true, "protocol": "slimproto" }))
+}
+
+/// Plays an episode from any position, from its download if there is one.
+#[tauri::command]
+pub async fn slim_play_podcast(
+    slim: State<'_, SlimManager>,
+    device_id: String,
+    stream_url: String,
+    episode_key: String,
+    start_sec: f64,
+    speed: f64,
+    voice_boost: bool,
+) -> Result<Value, String> {
+    let source = match super::podcast::downloaded_episode(&episode_key) {
+        Some(path) => OnlineSource::File(path),
+        None => OnlineSource::Url(stream_url.clone()),
+    };
+    let audio = OnlineAudio { source, speed: if speed.is_finite() { speed.clamp(0.5, 3.0) } else { 1.0 }, voice_boost };
+    let request = Request::episode(&stream_url, audio, start_sec.max(0.0)).map_err(|e| e.to_string())?;
+    match slim.play(&device_id, request).await {
+        Ok(outcome) => Ok(json!({ "ok": true, "cancelled": outcome == PlayOutcome::Superseded })),
+        Err(e) => {
+            tracing::warn!("[SlimProto] podcast failed on {device_id}: {e:#}");
+            Err(e.to_string())
+        }
+    }
 }
 
 pub fn volume_json(slim: &SlimManager, device_id: &str) -> Value {
@@ -198,10 +258,14 @@ mod tests {
 
     #[test]
     fn only_own_live_sources_are_accepted() {
-        let (path, rate) = live_request("http://192.168.1.5:39840/capture-rx/live.wav?sid=7&rate=96000&song=1&title=a%0D%0Ab", None).unwrap();
-        assert_eq!((path.as_str(), rate), ("/capture-rx/live.wav?rate=96000&bits=24&raw=1&sid=7&song=1", 96_000));
+        let pcm = |rate| AudioFormat::Pcm(PcmFormat { rate, bits: 24 });
+        let (path, format) = live_request("http://192.168.1.5:39840/capture-rx/live.wav?sid=7&rate=96000&song=1&title=a%0D%0Ab", None).unwrap();
+        assert_eq!((path.as_str(), format), ("/capture-rx/live.wav?rate=96000&bits=24&raw=1&sid=7&song=1", pcm(96_000)));
+        let (path, format) = live_request("http://192.168.1.5:39840/radio-rx/live.dsf?sid=7&rate=2822400&preroll_ms=400", Some(352_800)).unwrap();
+        assert_eq!((path.as_str(), format), ("/radio-rx/live.dsf?rate=2822400&sid=7&preroll_ms=400", AudioFormat::Dsd { rate: 2_822_400 }));
         for url in [
-            "http://192.168.1.5:39840/radio-rx/live.dsf?rate=2822400",
+            "http://192.168.1.5:39840/radio-rx/live.dsf?rate=44100",
+            "http://192.168.1.5:39840/radio-rx/live.mp3?rate=44100",
             "http://192.168.1.5:39840/sox-stream?path=C%3A%5Ca.wav&rate=44100",
             "https://example.com/radio-rx/live.wav?rate=44100",
         ] {

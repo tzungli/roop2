@@ -24,7 +24,7 @@
     '檔案與 TIDAL': 'Files & TIDAL', 'KKBOX 試聽': 'KKBOX previews', '遠端 App': 'Remote app', 'WASAPI 獨佔': 'WASAPI Exclusive',
     '削波修復': 'De-Clip', '音量平衡': 'ReplayGain', '等化器': 'PEQ', '等響度': 'Loudness', '卷積': 'IR',
     '聲道調整': 'Channel', '超音波防護': 'Ultrasonic', '真峰值餘裕': 'Headroom', '取樣率轉換': 'SRC', '限幅': 'Limiter', '抖動': 'Dither',
-    '人聲強化（僅本機）': 'Voice boost (local only)',
+    '人聲強化（DLNA 除外）': 'Voice boost (not on DLNA)',
     '本機 PCM 檔、TIDAL、DLNA 接收器': 'PCM files, TIDAL, DLNA receiver',
     '解碼': 'Decode', '64-bit 浮點': '64-bit float', '直通': 'Pass through',
     '取樣率與數值不變': 'Rate and samples unchanged', '不加餘裕、限幅、抖動': 'No headroom, limiter, dither',
@@ -43,7 +43,6 @@
     '輸出': 'Output', '到這裡會再發生的事': 'What happens next',
     '取樣率與 DSD 規格不超過播放器回報的上限。音量不是 100% 時，DSD 升頻改以 4x PCM 輸出；音量 100% 時不更動數值。': 'Rate and DSD format stay within what the player reports. Below 100% volume, DSD upsampling becomes 4x PCM. Samples are unchanged at 100% volume.',
     '用原生 DSD 還是 DoP 由播放器的設定決定。音量不是 100% 或超過播放器的上限時轉成 PCM。': 'The player decides between native DSD and DoP. Files become PCM below 100% volume or above what the player supports.',
-    '取樣率不超過播放器回報的上限，DSD 升頻改以 4x PCM 輸出。音量 100% 時不更動數值。': 'The rate stays within what the player reports. DSD upsampling becomes 4x PCM. Samples are unchanged at 100% volume.',
     '裝置不收所選格式時，自動改為 88.2／96 kHz，再不行改為 48 kHz，都是 24-bit PCM。': 'If the device rejects the format, it falls back to 88.2/96 kHz, then 48 kHz, both 24-bit PCM.',
     '有處理時最高 88.2／96 kHz，DSD 升頻改以 2x PCM 輸出，之後由系統混音器再轉一次取樣率。': 'Up to 88.2/96 kHz when processing. DSD upsampling becomes 2x PCM. The system mixer then resamples again.',
     '繞過 Windows 混音器，取樣率依裝置支援選擇。DSD 升頻走 DoP，否則改以 4x PCM 輸出。': 'Bypasses the Windows mixer at a rate the device supports. DSD upsampling uses DoP, otherwise 4x PCM.',
@@ -65,7 +64,7 @@
     '44.1／48 kHz': '44.1/48 kHz', '電台前處理': 'Radio conditioning',
     '有損電台自動經過：削波修復、−1.5 dB、緩慢調平音量': 'Automatic for lossy stations: De-Clip, −1.5 dB, slow leveling',
     '不再更動': 'No further changes', '只有最小相位': 'Minimum phase only', '取樣率轉換開啟時預設 −3 dB': 'Default −3 dB with SRC on', 'DSD 升頻時預設 −4 dB': 'Default −4 dB with DSD upsampling', '最高 384 kHz': 'Up to 384 kHz',
-    '只在輸出到 DLNA 時': 'DLNA output only', '256 kbps 以上最多輕度': 'Light at most from 256 kbps',
+    '只在 DLNA 與 Squeezelite': 'DLNA and Squeezelite only', '256 kbps 以上最多輕度': 'Light at most from 256 kbps',
     '無損電台不作用': 'Off for lossless stations', '開啟時上列處理停用': 'When on, the above are off', '開啟時其他處理停用': 'When on, the rest are off',
     '百萬階 Sinc 改用切趾・陡降': 'Sinc-1M/2M use Apod-3',
     '電台做完音效後直接轉成 44.1 kHz，經限幅與極零點整形，以 16-bit ALAC 送出。': 'After the effects, radio is resampled straight to 44.1 kHz, limited, Pole-Zero shaped and sent as 16-bit ALAC.',
@@ -80,7 +79,7 @@
     '44.1 kHz 24／32-bit': '44.1 kHz 24/32-bit', '遠端 App 播放曲庫': 'Remote apps playing the library',
     '不套用 rooDSP': 'rooDSP off', '套用 rooDSP': 'rooDSP on', '原始檔直接送出': 'Original file is sent', '原始檔': 'Original file',
     'PCM 或 DSD 升頻': 'PCM or DSD upsampling', '限幅與量化抖動': 'Limiter and dither', 'PCM 才有': 'PCM only', 'PCM 或 DSD': 'PCM or DSD',
-    'Podcast 與 KKBOX 試聽': 'Podcasts & KKBOX previews', 'Podcast 在本機': 'Podcast, local', 'Podcast 在 DLNA': 'Podcast, DLNA', '人聲強化': 'Voice boost',
+    'Podcast 與 KKBOX 試聽': 'Podcasts & KKBOX previews', 'Podcast 在本機': 'Podcast, local', 'Podcast 在 DLNA': 'Podcast, DLNA', 'Podcast 在 Squeezelite': 'Podcast, Squeezelite', '人聲強化': 'Voice boost',
     '80 Hz 以下濾除': 'Cut below 80 Hz', '3 kHz 提升、7.5 kHz 降低': '3 kHz up, 7.5 kHz down', '動態壓縮': 'Compression', '播放速度': 'Playback speed',
     '裝置直接向節目網站': 'Device reads the original', '讀取原始檔': 'from the podcast site', '30 秒 AAC 試聽': '30-second AAC preview',
     'PCM 檔、TIDAL': 'PCM, TIDAL', '檔案到 AirPlay': 'Files to AirPlay', '擷取、Spotify': 'Capture, Spotify',
@@ -121,7 +120,7 @@
     ['取樣率轉換', 'o', ['百萬階 Sinc 改用切趾・陡降'], '最高 384 kHz']
   ];
   const LIVE_PCM = { head: 'PCM', st: [['真峰值限幅', 'a', ['−0.5 dBTP']], ['量化抖動', 'a', ['依「DAC 位元深度」'], '24／32-bit']] };
-  const LIVE_DSD = { col: 2, from: 1, c: 'main', head: ['DSD 升頻', '只在輸出到 DLNA 時'], st: [['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512']], out: ['DSD', 'DLNA'] };
+  const LIVE_DSD = { col: 2, from: 1, c: 'main', head: ['DSD 升頻', '只在 DLNA 與 Squeezelite'], st: [['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512']], out: ['DSD', 'DLNA', 'Squeezelite'] };
   const liveAnalog = (enhancerNotes) => [
     ['電台音質強化', 'o', enhancerNotes], ['類比模擬', 'o', ['黑膠、盤帶、卡帶']], ['真峰值限幅', 'a', ['−0.5 dBTP']], ['量化抖動', 'a', [], '24／32-bit']
   ];
@@ -130,8 +129,7 @@
   const SEVEN = ['削波修復到聲道調整', 'o', ['八項處理，順序與', 'PCM 檔相同']];
   const LOCAL_DOP = ['DSD64 DoP', 'o', ['固定 5 階標準調變器'], '176.4 kHz／24-bit'];
 
-  const SLIM_FILE = '取樣率與 DSD 規格不超過播放器回報的上限。音量不是 100% 時，DSD 升頻改以 4x PCM 輸出；音量 100% 時不更動數值。';
-  const SLIM_LIVE = '取樣率不超過播放器回報的上限，DSD 升頻改以 4x PCM 輸出。音量 100% 時不更動數值。';
+  const SLIM_DSD = '取樣率與 DSD 規格不超過播放器回報的上限。音量不是 100% 時，DSD 升頻改以 4x PCM 輸出；音量 100% 時不更動數值。';
 
   const ROUTES = [
     {
@@ -151,7 +149,7 @@
       ],
       table: [
         ['DLNA', '裝置不收所選格式時，自動改為 88.2／96 kHz，再不行改為 48 kHz，都是 24-bit PCM。'],
-        ['Squeezelite', SLIM_FILE],
+        ['Squeezelite', SLIM_DSD],
         ['System Output', '有處理時最高 88.2／96 kHz，DSD 升頻改以 2x PCM 輸出，之後由系統混音器再轉一次取樣率。'],
         ['WASAPI 獨佔', '繞過 Windows 混音器，取樣率依裝置支援選擇。DSD 升頻走 DoP，否則改以 4x PCM 輸出。'],
         ['ASIO', '裝置支援時直接送原生 DSD，否則改 DoP 或 PCM。']
@@ -186,7 +184,7 @@
       ],
       table: [
         ['AirPlay', '電台做完音效後直接轉成 44.1 kHz，經限幅與極零點整形，以 16-bit ALAC 送出。'],
-        ['Squeezelite', SLIM_LIVE],
+        ['Squeezelite', SLIM_DSD],
         ['System Output', '取樣率轉換最高 96 kHz，之後經過系統混音器。']
       ]
     },
@@ -200,7 +198,7 @@
         { col: 3, c: 'ana', head: ANALOG, st: [DC, ...liveAnalog(['與類比模擬二選一'])], out: ['原取樣率 24／32-bit', ...LOCAL] },
         { col: 4, c: 'air', head: ['輸出到 AirPlay', 'Spotify 不支援'], st: [DECLIP, DC, ['類比處理與模擬', 'o', ['開啟時其他處理停用']], ...LIVE_EFFECTS, ['預設動態餘量', 'o', ['取樣率轉換開啟時預設 −3 dB']], ['轉換取樣率', 'a', [], '44.1 kHz'], ['真峰值限幅', 'a', ['−0.5 dBTP']], ['極零點整形', 'a', [], '16-bit']], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
       ],
-      table: [['Squeezelite', SLIM_LIVE], ['System Output', '取樣率轉換最高 96 kHz，之後經過系統混音器。']]
+      table: [['Squeezelite', SLIM_DSD], ['System Output', '取樣率轉換最高 96 kHz，之後經過系統混音器。']]
     },
     {
       id: 'airplay', nav: 'AirPlay 接收器', src: '手機或電腦以 AirPlay 送來',
@@ -211,7 +209,7 @@
         LIVE_DSD,
         { col: 3, c: 'ana', head: ANALOG, st: liveAnalog(['與類比模擬二選一']), out: ['44.1 kHz 24／32-bit', ...LOCAL] }
       ],
-      table: [['Squeezelite', SLIM_LIVE], ['System Output', '取樣率轉換最高 88.2 kHz，之後經過系統混音器。']]
+      table: [['Squeezelite', SLIM_DSD], ['System Output', '取樣率轉換最高 88.2 kHz，之後經過系統混音器。']]
     },
     {
       id: 'subsonic', nav: 'OpenSubsonic', src: '遠端 App 播放曲庫',
@@ -225,7 +223,8 @@
       lanes: [
         { col: 0, c: 'trunk', head: ['Podcast 在本機'], st: [['人聲強化', 'o', ['80 Hz 以下濾除', '3 kHz 提升、7.5 kHz 降低', '動態壓縮']], ['播放速度', 'o']], out: ['System Output'] },
         { col: 1, c: 'trunk', head: ['Podcast 在 DLNA'], st: [['直通', 'a', ['裝置直接向節目網站', '讀取原始檔']]], out: ['DLNA'] },
-        { col: 2, c: 'trunk', head: ['KKBOX 試聽'], st: [['直通', 'a', ['30 秒 AAC 試聽']]], out: ['System Output'] }
+        { col: 2, c: 'trunk', head: ['Podcast 在 Squeezelite'], st: [['解碼', 'a'], ['播放速度', 'o'], ['人聲強化', 'o', ['80 Hz 以下濾除', '3 kHz 提升、7.5 kHz 降低', '動態壓縮']]], out: ['PCM', 'Squeezelite'] },
+        { col: 3, c: 'trunk', head: ['KKBOX 試聽'], st: [['直通', 'a', ['30 秒 AAC 試聽']]], out: ['System Output'] }
       ]
     }
   ].filter((r) => !(isMac && r.win));
@@ -237,7 +236,7 @@
     { c: 'main', src: ['網路電台', ...(isMac ? [] : ['系統音訊擷取', 'Spotify Connect']), 'AirPlay 接收器'], on: 'oo.ooooo..oaa', out: OUTS },
     { c: 'main', src: ['OpenSubsonic'], on: '.o.o..o.oaoaa', out: ['遠端 App'] },
     { c: 'air', src: ['檔案與 TIDAL'], on: 'oooooooo..aaa', out: ['AirPlay'] },
-    { c: 'trunk', src: ['Podcast'], on: '', out: ['System Output', 'DLNA'], mid: '人聲強化（僅本機）' },
+    { c: 'trunk', src: ['Podcast'], on: '', out: ['System Output', 'DLNA', 'Squeezelite'], mid: '人聲強化（DLNA 除外）' },
     { c: 'trunk', src: ['KKBOX 試聽'], on: '', out: ['System Output'] }
   ];
 

@@ -31,6 +31,8 @@ use commands::enrich::*;
 use commands::perf_offload::*;
 use commands::radio::*;
 use commands::podcast::*;
+use commands::room_correction::*;
+use commands::room_measure::*;
 
 use roo_dlna::{DlnaManager, DlnaReceiverController, DlnaReceiverEvent};
 use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
@@ -519,6 +521,7 @@ async fn main() {
         .manage(dlna_manager)
         .manage(airplay_manager)
         .manage(slim_manager)
+        .manage(RoomMeasure::default())
         .manage(airplay_receiver)
         .manage(dlna_receiver)
         .manage(audio_capture)
@@ -554,6 +557,16 @@ async fn main() {
             audio_update_live_analog,
             conv_get_ir_info,
             conv_pick_ir_file,
+            room_correction_pick_files,
+            room_correction_pick_cal,
+            room_correction_analyze,
+            room_correction_save,
+            room_correction_export_roon,
+            room_measure_mics,
+            room_measure_level,
+            room_measure_sweep,
+            room_measure_cancel,
+            room_measure_export,
             // DSP commands
             dsp_list_filter_plugins,
             filters_list_slots,
@@ -594,6 +607,7 @@ async fn main() {
             dlna_fake_renderer_actions,
             slim_server_start,
             slim_server_stop,
+            slim_play_podcast,
             // Library & Samba commands
             dialog_select_folder,
             dialog_select_network_folder,

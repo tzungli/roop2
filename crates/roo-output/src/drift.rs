@@ -1,4 +1,4 @@
-//! Keeps captured audio in step with the clock of the ASIO device that plays it.
+//! Keeps captured audio in step with the clock of the ASIO device or network player that plays it.
 //!
 //! The capture runs on the Windows audio clock and the DAC on its own. A difference of 50 ppm
 //! fills or drains the ASIO buffer by 180 ms an hour, until it runs dry or overflows.
@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 static LATEST: Mutex<Option<(u64, f64, Instant)>> = Mutex::new(None);
+/// Sessions of network players, apart from those of the ASIO output.
+const NETWORK_SESSIONS: u64 = 1 << 63;
 
 /// Identifies one run of the ASIO output.
 pub(crate) fn new_output_session() -> u64 {
@@ -20,11 +22,18 @@ pub(crate) fn publish_buffered_ms(session: u64, ms: f64) {
     *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some((session, ms, Instant::now()));
 }
 
+/// Called about once a second for a network player that plays live audio.
+pub fn publish_player_buffered_ms(stream: u64, ms: f64) {
+    publish_buffered_ms(NETWORK_SESSIONS | stream, ms);
+}
+
 /// Output session and its buffered audio, unless the output has gone quiet.
 pub(crate) fn latest_buffered_ms() -> Option<(u64, f64)> {
     let latest = *LATEST.lock().unwrap_or_else(|e| e.into_inner());
     latest
-        .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(1))
+        .filter(|(session, _, at)| {
+            at.elapsed() < Duration::from_secs(if session & NETWORK_SESSIONS != 0 { 3 } else { 1 })
+        })
         .map(|(session, ms, _)| (session, ms))
 }
 
@@ -66,7 +75,9 @@ impl DriftControl {
         self.age += dt;
         self.smoothed += (ms - self.smoothed) * (dt / SMOOTHING_SECS).min(1.0);
         if self.target.is_none() && self.age >= SETTLE_SECS {
-            self.target = Some(self.smoothed.clamp(400.0, 1500.0));
+            // A network player can have several seconds, which is no reason to change the signal
+            let most = if session & NETWORK_SESSIONS != 0 { f64::MAX } else { 1500.0 };
+            self.target = Some(self.smoothed.clamp(400.0, most));
         }
     }
 
@@ -115,6 +126,15 @@ mod tests {
             assert!(worst < 120.0, "{ppm} ppm: worst {worst}");
             assert!((last - ppm / PPM_PER_MS).abs() < 15.0, "{ppm} ppm: settled at {last}");
         }
+    }
+
+    #[test]
+    fn long_buffer_of_a_network_player_is_kept() {
+        let mut ctl = DriftControl::default();
+        for _ in 0..600 {
+            ctl.update(Some((NETWORK_SESSIONS | 1, 5000.0)), 1.0);
+        }
+        assert_eq!(ctl.trim_ppm(true), None);
     }
 
     #[test]

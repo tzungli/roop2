@@ -3977,6 +3977,7 @@ name = "rooplayer"
 version = "0.3.6"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "dirs 5.0.1",
  "lofty",
  "open",

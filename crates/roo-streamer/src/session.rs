@@ -267,7 +267,8 @@ impl LiveByteReader for ProgressiveSessionReader {
                 break;
             }
             if self.session.is_completed.load(Ordering::Acquire) {
-                if offset >= written {
+                // The last part may have been written since `written` was read
+                if offset >= self.session.bytes_written.load(Ordering::Acquire) {
                     return Ok(0);
                 }
                 break;
@@ -373,6 +374,7 @@ pub fn get_progressive_session(token: &str) -> Option<Arc<ProgressiveSession>> {
 
 pub fn cancel_all_progressive_streams() {
     crate::dsd_file_stream::cancel_all();
+    crate::online_stream::cancel_all();
     let mut write = PROGRESSIVE_SESSIONS.write().unwrap();
     for session in write.values() {
         session.is_cancelled.store(true, Ordering::Relaxed);
@@ -386,6 +388,7 @@ pub fn cancel_all_progressive_streams() {
 
 pub fn cancel_progressive_stream(token: &str) {
     crate::dsd_file_stream::cancel(token);
+    crate::online_stream::cancel(token);
     let mut write = PROGRESSIVE_SESSIONS.write().unwrap();
     if let Some(session) = write.remove(token) {
         session.is_cancelled.store(true, Ordering::Relaxed);

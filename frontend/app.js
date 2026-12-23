@@ -152,13 +152,7 @@ function slimSendsFileDsd(track, zoneId) {
   return isDsdFilePath(track && track.filePath) && (Number(track.sampleRate) || 2822400) <= slimMaxDsdRate(zoneId);
 }
 
-// 即時來源在 Squeezelite 只送 PCM：選擇 DSD 升頻時改用 4x PCM，與不支援 DSD 的本機裝置相同
-function liveDspForZone(cfg, zoneId) {
-  const out = dspForZone(cfg, zoneId);
-  return out && isSlimZone(zoneId) && isDsdRateMode(out.rateMode) ? { ...out, rateMode: '4x' } : out;
-}
-
-// 顯示用：Squeezelite 播放器實際收到的升頻規格
+// Squeezelite 播放器實際收到的升頻規格，用於顯示與即時來源；不能送 DSD 時改用 4x PCM
 function shownDspForZone(cfg, zoneId) {
   const out = dspForZone(cfg, zoneId);
   if (!out || !isSlimZone(zoneId) || !isDsdRateMode(out.rateMode)) return out;
@@ -17418,6 +17412,7 @@ function prefetchNextTidalTracks(count = 2) {
 }
 
 async function playCurrentTrack() {
+  if (_roomMeasuring) return;
   if (state.currentTrackIndex < 0 || state.currentTrackIndex >= state.queue.length) return;
   if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
     await yieldAirplayForAppPlayback();
@@ -18760,7 +18755,8 @@ function updateSignalPathUI(track = null) {
       const isOffline = !!(_podcastDownloadsMap && _podcastDownloadsMap[_podcastActiveEpKey]);
       const podDlna = podcastOnDlna();
       const podOutName = podDlna ? ((state.activeDlnaDevice && state.activeDlnaDevice.name) || 'DLNA') : 'System Output';
-      const speed = podDlna ? 1.0 : _podcastSpeed;
+      const podSlim = podcastOnSlim();
+      const speed = podDlna && !podSlim ? 1.0 : _podcastSpeed;
       const hasSpeed = Math.abs(speed - 1.0) > 0.05;
       const dotColor = hasSpeed ? 'blue' : 'green';
       const qualityTitle = hasSpeed ? `訊號路徑: Podcast (${speed}x)` : '訊號路徑: Podcast';
@@ -18811,7 +18807,7 @@ function updateSignalPathUI(track = null) {
       const outDot = document.getElementById('timelineOutputDot');
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
-      if (outDesc) outDesc.textContent = podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel();
+      if (outDesc) outDesc.textContent = podSlim ? 'SlimProto 區網串流' : (podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel());
       return;
     }
 
@@ -21189,6 +21185,18 @@ async function restartCurrentStreamWithDsp() {
   nativeAudio.play().catch(e => console.error(e));
 }
 
+// Use an IR file on the current device. Loading one implies wanting it active.
+function applyConvIr(irPath) {
+  state.dsp.conv.irPath = irPath;
+  state.dsp.conv.enabled = true;
+  convInfoCache = null;
+  localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+  if (typeof saveZoneDspProfile === 'function' && state.activeAudioZone) saveZoneDspProfile(state.activeAudioZone, state.dsp);
+  syncConvModalUI();
+  updateSignalPathUI();
+  if (state.isPlaying) restartCurrentStreamWithDsp();
+}
+
 function initConvControls() {
   const toggleConv = document.getElementById('toggleConv');
   const pickBtn = document.getElementById('convPickIr');
@@ -21211,14 +21219,7 @@ function initConvControls() {
       let picked = null;
       try { picked = await window.electronAPI.pickIrFile(); } catch (e) { return; }
       if (!picked) return;
-      state.dsp.conv.irPath = picked;
-      if (!state.dsp.conv.enabled) state.dsp.conv.enabled = true; // loading an IR implies wanting it active
-      convInfoCache = null;
-      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      if (typeof saveZoneDspProfile === 'function' && state.activeAudioZone) saveZoneDspProfile(state.activeAudioZone, state.dsp);
-      syncConvModalUI();
-      updateSignalPathUI();
-      if (state.isPlaying) restartCurrentStreamWithDsp();
+      applyConvIr(picked);
       showToast('🌊 卷積 IR 已載入');
     });
   }
@@ -24851,6 +24852,14 @@ let lastVolume = 1; // 解除靜音時回復的音量（預設最大）
 let lineOutRestoreVolume = null; // 解除 Line Out 時回復的音量
 let lastUserVolumeWriteMs = 0;
 
+// DSD 不能調音量，所以離開或回到 100% 時，即時來源要改送 PCM 或 DSD
+function onSlimFullVolumeChanged() {
+  updateSignalPathUI();
+  if (!state.dsp || !state.dsp.enabled || !isDsdRateMode(state.dsp.rateMode)) return;
+  syncAudioCaptureDsp();
+  syncAirplayReceiverDsp();
+}
+
 function applySyncedVolumeFromDevice(volPct, force = false) {
   if (typeof volPct !== 'number' || !Number.isFinite(volPct)) return;
   if (state.lineOut) return;
@@ -24863,7 +24872,7 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
   if (v > 0) lastVolume = v;
   const wasFull = state.volume >= 0.995;
   state.volume = v;
-  if (isActiveZoneSlim() && wasFull !== (vol100 >= 100)) updateSignalPathUI();
+  if (isActiveZoneSlim() && wasFull !== (vol100 >= 100)) onSlimFullVolumeChanged();
   if (typeof followSpotifyVolume === 'function') followSpotifyVolume(vol100);
   const activeZ = state.activeAudioZone || 'local';
   if (typeof saveZoneVolume === 'function') saveZoneVolume(activeZ, v);
@@ -24941,7 +24950,7 @@ function applyVolume(v) {
   if (v > 0 && !state.lineOut) lastVolume = v;
   const wasFull = state.volume >= 0.995;
   state.volume = v;
-  if (isActiveZoneSlim() && wasFull !== (v >= 0.995)) updateSignalPathUI();
+  if (isActiveZoneSlim() && wasFull !== (v >= 0.995)) onSlimFullVolumeChanged();
   lastUserVolumeWriteMs = Date.now();
   const activeZ = state.activeAudioZone || 'local';
   if (activeZ === 'local') {
@@ -30144,7 +30153,11 @@ function initAudioZones() {
     }
 
     if (window.electronAPI.onSlimPlaybackFailed) {
-      window.electronAPI.onSlimPlaybackFailed(({ deviceId, error }) => {
+      window.electronAPI.onSlimPlaybackFailed(({ deviceId, error, streamUrl }) => {
+        if (streamUrl) {
+          failPodcastOnSlim(deviceId, streamUrl, error);
+          return;
+        }
         dlnaGaplessQueuedByZone.delete(deviceId);
         showToast(`❌ Squeezelite 播放失敗: ${error}`);
         const z = deviceId === state.activeAudioZone ? state : (state.zones && state.zones[deviceId]);
@@ -31225,7 +31238,7 @@ function buildLiveCrossfeedConfig() {
 }
 
 function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false } = {}) {
-  const dsp = liveDspForZone(state.dsp, state.activeAudioZone) || {};
+  const dsp = shownDspForZone(state.dsp, state.activeAudioZone) || {};
   const enabled = !!dsp.enabled;
   const isDlna = isActiveZoneDlnaTarget();
   const isAirplay = respectAirplayZone && isActiveZoneAirplayTarget();
@@ -31246,6 +31259,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
       targetRate = sharedMaxRate;
     }
   }
+  const dsd48kFits = !wantsDsd || !isActiveZoneSlim() || sampleRateForMode(baseIn, dsdMode) * 48 / 44.1 <= slimMaxDsdRate(state.activeAudioZone);
   const pcmBits = (useExclusive && !wantsDsd && typeof exclusiveSupportedBits === 'function' && exclusiveSupportedBits() === 32) ? 32 : 24;
   const analogProcOn = !!dsp.analogProcessingEnabled;
   const effEnabled = !analogProcOn && enabled;
@@ -31273,7 +31287,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     headroomDb: (!analogProcOn && dsp.headroomEnabled) ? normalizeHeadroomDb(dsp.headroomDb) : (effDsdMode ? DEFAULT_DSD_HEADROOM_DB : (effEnabled ? -3.0 : 0.0)),
     dsdMode: effDsdMode,
     dsdOrder,
-    dsd48k: !!(effEnabled && dsp.dsd48k && dsp.dsdTransport !== 'dop'),
+    dsd48k: !!(effEnabled && dsp.dsd48k && dsp.dsdTransport !== 'dop' && dsd48kFits),
     pcmBits,
     radioEnhance: (analogProcOn && !effEnabled && ['light', 'medium', 'strong'].includes(String(dsp.radioEnhance || '').toLowerCase())) ? String(dsp.radioEnhance).toLowerCase() : 'off',
     analogMode: (analogProcOn && !effEnabled && ['vinyl', 'tape', 'cassette'].includes(String(dsp.analogMode || '').toLowerCase())) ? String(dsp.analogMode).toLowerCase() : 'off',
@@ -37978,10 +37992,15 @@ function leaveOnlineBar(primeQueue = true) {
     updatePlayPauseBtnUI();
     return;
   }
-  const resumeAt = primeQueueBeforeOnline();
   const track = state.queue[state.currentTrackIndex];
   playerArtist.onclick = track ? () => openArtistDetail(track.artist) : null;
   if (!track) playerCoverImg.src = 'icon.png';
+  showPrimedQueue();
+}
+
+function showPrimedQueue() {
+  const resumeAt = primeQueueBeforeOnline();
+  const track = state.queue[state.currentTrackIndex];
   if (!isLocalOrAsioZone(state.activeAudioZone)) dlnaResetPosClock(0);
   syncPlayerBarForActiveZone();
   syncBottomPlayerHeartForRadioOrPodcast();
@@ -37989,6 +38008,47 @@ function leaveOnlineBar(primeQueue = true) {
     currentTimeLabel.textContent = formatDuration(resumeAt);
     setScrubberFillPercent((resumeAt / track.duration) * 100);
   }
+}
+
+// 麥克風量測（room-measure.js）：測試音走目前的輸出設備，期間不播放音樂
+let _roomMeasuring = false;
+
+async function roomMeasureOutput() {
+  const zone = state.activeAudioZone || 'local';
+  const device = state.activeDlnaDevice;
+  const name = zone !== 'local' && device && device.name ? device.name : 'System Output';
+  const base = { name, deviceId: '', volume: 1, rate: 48000, bits: 24 };
+  if (!isLocalOrAsioZone(zone)) return { ...base, kind: zone.startsWith('airplay:') ? 'airplay' : 'network', deviceId: zone };
+  if (!exclusiveShouldUse()) return { ...base, kind: 'shared', volume: state.lineOut ? 1 : state.volume };
+  await exclusiveEnsureCapability();
+  const rates = exclusiveSupportedRates();
+  const rate = [48000, 96000, 44100].find((r) => rates.includes(r)) || rates[rates.length - 1] || 48000;
+  const deviceId = isAsioZone(zone)
+    ? zone
+    : ((exclusiveCap && !isAsioZone(exclusiveCap.deviceId) && exclusiveCap.deviceId) || '');
+  return { ...base, kind: 'exclusive', deviceId, rate, bits: exclusiveSupportedBits() };
+}
+
+// 停下所有音樂並回傳量測用的輸出。佇列設回待播，之後按播放會從原處接續
+async function beginRoomMeasure() {
+  _roomMeasuring = true;
+  cancelPendingStartupZoneRestore();
+  await yieldExternalSources('measure');
+  const track = state.queue[state.currentTrackIndex];
+  if (track && !track._restoredSession) {
+    rememberQueueBeforeOnline();
+    await stopQueueForOnline();
+    state.isPlaying = false;
+    showPrimedQueue();
+    updatePlayPauseBtnUI();
+  }
+  const output = await roomMeasureOutput();
+  if (output.kind === 'exclusive') exclusiveReleaseSharedDevice();
+  return output;
+}
+
+function endRoomMeasure() {
+  _roomMeasuring = false;
 }
 
 // 切換輸出裝置時，播放中的電台或 Podcast 跟著換到新裝置
@@ -38031,7 +38091,9 @@ function setupOnlineBarControls() {
       _podcastAudioEl.defaultPlaybackRate = _podcastSpeed;
       _podcastAudioEl.playbackRate = _podcastSpeed;
     }
+    applyPodcastSlimOptions();
     renderOnlineBar();
+    updateSignalPathUI();
   });
   on('btnPodcastVoiceBoost', () => {
     const next = !getPodcastVoiceBoostPref();
@@ -38784,6 +38846,7 @@ function setPodcastVoiceBoostPref(enabled) {
     localStorage.setItem(PODCAST_VOICE_BOOST_KEY, val ? '1' : '0');
   } catch (_) {}
   applyPodcastVoiceChainState(val);
+  applyPodcastSlimOptions();
   updatePodcastVoiceBoostBtnUI();
 }
 
@@ -38792,7 +38855,7 @@ function updatePodcastVoiceBoostBtnUI() {
 }
 
 function updatePodcastBarOptions() {
-  const onDevice = podcastOnDlna() || (_podcastPending && isActiveZoneDlnaTarget() && !isActiveZoneSlim());
+  const onDevice = (podcastOnDlna() && !podcastOnSlim()) || (_podcastPending && isActiveZoneDlnaTarget() && !isActiveZoneSlim());
   const speedBtn = document.getElementById('btnPlayerPodSpeed');
   speedBtn.textContent = `${onDevice ? 1 : _podcastSpeed}x`;
   speedBtn.classList.toggle('is-on', !onDevice && _podcastSpeed !== 1);
@@ -39302,6 +39365,11 @@ function podcastOnDlna() {
   return !!(_podcastOut && _podcastOut.kind === 'dlna');
 }
 
+// Squeezelite 由電腦解碼後傳送，所以速度與人聲強化和本機播放一樣可用
+function podcastOnSlim() {
+  return podcastOnDlna() && isSlimZone(_podcastOut.deviceId);
+}
+
 function podcastIsPlaying() {
   const out = _podcastOut;
   if (!out) return _podcastPending;
@@ -39322,7 +39390,7 @@ function podcastPos() {
   if (!out) return _podcastIdlePos;
   if (out.kind === 'local') return out.ready ? out.el.currentTime : out.startPos;
   // 裝置約每秒回報一次，中間以時鐘補足
-  const extra = out.playing && out.posAt ? Math.min(3, (Date.now() - out.posAt) / 1000) : 0;
+  const extra = out.playing && out.posAt ? Math.min(3, (Date.now() - out.posAt) / 1000) * (out.speed || 1) : 0;
   const dur = podcastDur();
   return dur > 0 ? Math.min(dur, out.pos + extra) : out.pos + extra;
 }
@@ -39397,6 +39465,7 @@ function detachPodcastOutput() {
   _podcastOut = null;
   if (out.kind === 'dlna') {
     clearTimeout(out.seekTimer);
+    clearTimeout(out.optionsTimer);
     return out.deviceId;
   }
   out.el.pause();
@@ -39499,7 +39568,7 @@ async function startPodcastOutput(startPos) {
   const meta = _podcastActiveEpMeta;
   const oldDevice = detachPodcastOutput();
   const zoneId = state.activeAudioZone;
-  const target = isActiveZoneDlnaTarget() && !isActiveZoneSlim() && /^https?:\/\//i.test(meta.audioUrl) ? zoneId : '';
+  const target = isActiveZoneDlnaTarget() && /^https?:\/\//i.test(meta.audioUrl) ? zoneId : '';
   _podcastFinished = false;
   _podcastPending = true;
   _podcastIdlePos = startPos;
@@ -39519,11 +39588,15 @@ async function startPodcastOutput(startPos) {
       resumeAt: startPos, resumeTries: 0, resumeSentAt: 0,
       seekTo: null, seekUntil: 0, seekTimer: 0,
     };
+    const onSlim = isSlimZone(target);
+    // Squeezelite 直接從指定的位置開始，不必等播放後再跳轉
+    if (onSlim) out.resumeAt = 0;
     _podcastOut = out;
     _podcastPending = false;
     refreshPodcastUI();
     try {
-      await pushOnlineDlna({
+      if (onSlim) await pushPodcastToSlim(out);
+      else await pushOnlineDlna({
         deviceId: target,
         streamUrl: meta.audioUrl,
         title: meta.title,
@@ -39537,17 +39610,17 @@ async function startPodcastOutput(startPos) {
       if (_podcastOut !== out) return;
       out.pushing = false;
       out.commandAt = Date.now();
-      showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
+      if (!onSlim) showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
       return;
     } catch (err) {
       if (_podcastOut !== out) return;
-      console.warn('[Podcast] DLNA push failed, falling back to local output:', err);
+      console.warn('[Podcast] push failed, falling back to local output:', err);
       _podcastOut = null;
       _podcastPending = true;
-      showToast(`DLNA 轉送失敗，改由本機播放：${err?.message || err}`);
+      showToast(`${onSlim ? 'Squeezelite' : 'DLNA'} 轉送失敗，改由本機播放：${err?.message || err}`);
       await stopOnlineDlna(target);
       if (seq !== _podcastPlaySeq) return;
-      startPos = Math.max(out.resumeAt, 0);
+      startPos = Math.max(onSlim ? out.pos : out.resumeAt, 0);
       if (!out.playing) {
         _podcastPending = false;
         _podcastIdlePos = startPos;
@@ -39558,6 +39631,51 @@ async function startPodcastOutput(startPos) {
   }
   stopLocalQueueAudio();
   loadPodcastLocal(startPos);
+}
+
+function pushPodcastToSlim(out) {
+  return queueOnlineDlna(async () => {
+    if (_podcastOut !== out) return;
+    // 準備期間可能又跳轉、暫停或改了速度，重送到一致為止
+    for (;;) {
+      const { pos } = out;
+      out.speed = _podcastSpeed;
+      out.voice = getPodcastVoiceBoostPref();
+      await window.electronAPI.slimPlayPodcast({
+        deviceId: out.deviceId,
+        streamUrl: out.streamUrl,
+        episodeKey: _podcastActiveEpKey,
+        startSec: pos,
+        speed: out.speed,
+        voiceBoost: out.voice,
+      });
+      if (_podcastOut !== out || (out.pos === pos && podcastSlimOptionsCurrent(out))) break;
+    }
+    if (_podcastOut !== out) return;
+    out.maxPos = out.pos;
+    if (!out.playing) await window.electronAPI.pauseDlna(out.deviceId);
+  });
+}
+
+function podcastSlimOptionsCurrent(out) {
+  return out.speed === _podcastSpeed && out.voice === getPodcastVoiceBoostPref();
+}
+
+// 已送出的聲音無法再改，所以從目前位置重新傳送；暫停中等繼續播放時才送
+function applyPodcastSlimOptions() {
+  if (!podcastOnSlim()) return;
+  const out = _podcastOut;
+  clearTimeout(out.optionsTimer);
+  out.optionsTimer = setTimeout(() => {
+    if (_podcastOut === out && out.playing && !out.pushing && !podcastSlimOptionsCurrent(out)) startPodcastOutput(podcastPos());
+  }, 400);
+}
+
+function failPodcastOnSlim(deviceId, streamUrl, error) {
+  const out = _podcastOut;
+  if (!podcastOnSlim() || out.deviceId !== deviceId || out.streamUrl !== streamUrl) return;
+  interruptPodcastDlna();
+  showToast(`無法播放單集：${error}`);
 }
 
 function podcastShowPlayList() {
@@ -39636,7 +39754,7 @@ function podcastSetPlaying(on) {
       out.el.pause();
     } else if (out && out.playing) {
       savePodcastPosition(true);
-      out.pos = podcastPos();
+      if (!out.pushing) out.pos = podcastPos();
       out.posAt = 0;
       out.playing = false;
       sendPodcastDlnaCommand(out, () => window.electronAPI.pauseDlna(out.deviceId))
@@ -39655,6 +39773,10 @@ function podcastSetPlaying(on) {
     return;
   }
   if (out.playing) return;
+  if (podcastOnSlim() && !out.pushing && !podcastSlimOptionsCurrent(out)) {
+    startPodcastOutput(podcastPos());
+    return;
+  }
   out.playing = true;
   out.posAt = out.resumeAt > 0 ? 0 : Date.now();
   refreshPodcastUI();
@@ -39690,7 +39812,9 @@ function podcastSeek(sec) {
     out.pos = target;
     out.maxPos = target;
     out.saveFloor = 0;
-    if (out.pushing || out.resumeAt > 0) {
+    if (out.pushing && podcastOnSlim()) {
+      // 推送中：準備好之後會改從新的位置開始
+    } else if (out.pushing || out.resumeAt > 0) {
       out.resumeAt = target;
       out.resumeTries = 0;
       out.resumeSentAt = 0;
@@ -39731,7 +39855,7 @@ function bindPodcastDlnaEventsOnce() {
     const out = match(ev);
     if (!out) return;
     const dur = podcastDur();
-    if (dur > 5 && out.maxPos < dur - 15) interruptPodcastDlna();
+    if (!ev.complete && dur > 5 && out.maxPos < dur - 15) interruptPodcastDlna();
     else finishPodcastEpisode();
   });
   if (!_podcastUiTimer) {
