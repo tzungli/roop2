@@ -920,6 +920,7 @@
     '音訊裝置': 'Audio Devices',
     '外部顯示器': 'External Display',
     '支援的裝置': 'Supported Devices',
+    '音訊處理流程': 'Signal Flow',
     '此 電腦': 'This PC',
     '音訊輸出': 'Audio Output',
     '曲庫': 'Library',

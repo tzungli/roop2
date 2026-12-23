@@ -46,5 +46,6 @@ fn main() {
     println!("cargo:rerun-if-changed=../frontend/genre-utils.js");
     println!("cargo:rerun-if-changed=../frontend/device-icons.js");
     println!("cargo:rerun-if-changed=../frontend/credits-matcher.js");
+    println!("cargo:rerun-if-changed=../frontend/signal-flow.js");
     tauri_build::build()
 }

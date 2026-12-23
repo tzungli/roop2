@@ -2412,6 +2412,7 @@
             <button type="button" class="roo-settings-tab" data-settings-tab="receivers">接收與擷取</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="sharing">分享與顯示</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="supportedDevices">支援的裝置</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="signalFlow">音訊處理流程</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="about">說明</button>
           </aside>
 
@@ -2835,6 +2836,11 @@
               <div class="supported-devices-brands" id="supportedDevicesBrandList">
                 <!-- Injected via JS -->
               </div>
+            </div>
+            <!-- Tab: Signal Flow (rendered by signal-flow.js in both languages) -->
+            <div class="roo-settings-panel" id="settingsPanelSignalFlow">
+              <h2 class="roo-settings-section-heading">音訊處理流程</h2>
+              <div class="signal-flow" id="signalFlowRoot" data-i18n-skip></div>
             </div>
             <!-- Tab: About & User Manual -->
             <div class="roo-settings-panel" id="settingsPanelAbout">
@@ -5957,6 +5963,7 @@
   <script defer src="app.js"></script>
   <script defer src="spotify-connect.js"></script>
   <script defer src="zone-group.js"></script>
+  <script defer src="signal-flow.js"></script>
   <script defer src="deck-visualizer.js"></script>
 </body>
 </html>
