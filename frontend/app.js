@@ -159,6 +159,11 @@ function isAnalogExclusiveMode(dspOverride = null) {
   return !!cfg.analogProcessingEnabled;
 }
 
+function normalizeHeadroomDb(db) {
+  const n = Number(db ?? -3);
+  return Number.isFinite(n) ? Math.max(-12, Math.min(0, Math.round(n * 10) / 10)) : -3;
+}
+
 function buildDspExtraPayload(dspOverride = null) {
   const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
   const dsdHrRaw = Number(cfg.dsdHeadroomDb);
@@ -194,6 +199,7 @@ function buildDspExtraPayload(dspOverride = null) {
     // Analog exclusive mode: only Analog Processing is active; all other blocks (including PEQ) are disabled & bypassed
     return {
       dsdHeadroomDb: -3,
+      headroomDb: 0,
       declip: false,
       delayLMs: 0,
       delayRMs: 0,
@@ -220,6 +226,7 @@ function buildDspExtraPayload(dspOverride = null) {
   }
   return {
     dsdHeadroomDb,
+    headroomDb: cfg.headroomEnabled ? normalizeHeadroomDb(cfg.headroomDb) : 0,
     declip: !!cfg.declip,
     delayLMs: numClamp(cfg.delayLMs, 0, 0, 20),
     delayRMs: numClamp(cfg.delayRMs, 0, 0, 20),
@@ -367,6 +374,7 @@ function syncAnalogCharacterUI() {
 function hasActiveDspExtra(dspOverride = null) {
   const e = buildDspExtraPayload(dspOverride);
   return e.declip
+    || e.headroomDb < 0
     || Math.abs(e.delayLMs) >= 1e-4
     || Math.abs(e.delayRMs) >= 1e-4
     || Math.abs(e.balanceDb) >= 1e-4
@@ -599,7 +607,9 @@ function filterPluginList() {
 }
 
 function isValidFilterPhaseId(id) {
-  return filterPluginList().some(p => p.id === id);
+  if (filterPluginList().some(p => p.id === id)) return true;
+  // 清單載入前還不知道有哪些自訂濾波器
+  return !(filterPlugins && filterPlugins.length) && /^uf-\d+$/.test(String(id || ''));
 }
 
 // 「7 階輕量補償」(78) 因不穩定已移除，舊設定改用 7 階延伸補償
@@ -770,6 +780,8 @@ const state = {
         dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'shibata', 'shibata-safe', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
         dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(saved.dacBits, 10)) ? parseInt(saved.dacBits, 10) : 0,
         dsdHeadroomDb: [-6, -3, -0.5].includes(Number(saved.dsdHeadroomDb)) ? Number(saved.dsdHeadroomDb) : -3,
+        headroomEnabled: saved.headroomEnabled === true,
+        headroomDb: normalizeHeadroomDb(saved.headroomDb),
         declip: saved.declip === true,
         radioEnhance: ['light', 'medium', 'strong'].includes(String(saved.radioEnhance || '').toLowerCase()) ? String(saved.radioEnhance).toLowerCase() : 'off',
         analogProcessingEnabled: loadedAnalogOn,
@@ -798,7 +810,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, headroomEnabled: false, headroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -18882,7 +18894,7 @@ function updateSignalPathUI(track = null) {
     const convOn = !!buildConvPayload(dspNow);
     const rgInfoPop = computeReplayGainInfo(track);
     const rgOnPop = rgInfoPop.active && rgInfoPop.hasGainOffset;
-    const headroomOn = !analogLock && !!(dspNow && dspNow.headroomEnabled && Number(dspNow.headroomDb || 0) < 0);
+    const headroomOn = !analogLock && !!(dspNow && dspNow.headroomEnabled && normalizeHeadroomDb(dspNow.headroomDb) < 0);
     const crossfeedOn = !analogLock && !!(dspNow && dspNow.crossfeedEnabled);
     const dspExtraPop = buildDspExtraPayload(dspNow);
     const radioModePop = dspExtraPop.radioEnhance && dspExtraPop.radioEnhance !== 'off' ? dspExtraPop.radioEnhance : '';
@@ -18986,7 +18998,7 @@ function updateSignalPathUI(track = null) {
       if (headroomOn) {
         timelineStepHeadroom.style.display = 'flex';
         if (timelineHeadroomDesc) {
-          const hrDb = Number(dspNow.headroomDb || -3);
+          const hrDb = normalizeHeadroomDb(dspNow.headroomDb);
           timelineHeadroomDesc.textContent = `64-bit 浮點動態餘量調整 ${hrDb.toFixed(1)} dB`;
         }
       } else {
@@ -19226,6 +19238,17 @@ function scheduleLiveAnalogUpdate() {
     return;
   }
   peqScheduleReapply();
+}
+
+function syncHeadroomGainUI() {
+  const db = normalizeHeadroomDb(state.dsp.headroomDb);
+  const slider = document.getElementById('museHeadroomGainSlider');
+  const input = document.getElementById('museHeadroomGainInput');
+  if (slider) {
+    slider.value = String(db);
+    slider.style.setProperty('--rg-pct', `${((db + 12) / 12) * 100}%`);
+  }
+  if (input) input.value = String(db);
 }
 
 function peqScheduleReapply() {
@@ -19903,6 +19926,24 @@ function initMuseControls() {
     slider.setAttribute('aria-valuetext', valStr);
     if (outputEl) outputEl.textContent = valStr;
   };
+
+  const museHeadroomGainSlider = document.getElementById('museHeadroomGainSlider');
+  const museHeadroomGainInput = document.getElementById('museHeadroomGainInput');
+  const setHeadroomDb = (value) => {
+    state.dsp.headroomDb = normalizeHeadroomDb(value);
+    syncHeadroomGainUI();
+  };
+  if (museHeadroomGainSlider) {
+    museHeadroomGainSlider.addEventListener('input', () => setHeadroomDb(museHeadroomGainSlider.value));
+    museHeadroomGainSlider.addEventListener('change', () => peqScheduleReapply());
+  }
+  if (museHeadroomGainInput) {
+    museHeadroomGainInput.addEventListener('change', () => {
+      setHeadroomDb(museHeadroomGainInput.value === '' ? state.dsp.headroomDb : museHeadroomGainInput.value);
+      peqScheduleReapply();
+    });
+  }
+
   const fmtSignedDb = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
 
   const toggleMuseReplayGain = document.getElementById('toggleMuseReplayGain');
@@ -20517,6 +20558,7 @@ function renderDspView() {
     const statusEl = document.getElementById('museHeadroomStatus');
     if (statusEl) statusEl.textContent = toggleMuseHeadroom.checked ? '啟用' : '停用';
   }
+  syncHeadroomGainUI();
 
   const toggleMuseAnalog = document.getElementById('toggleMuseAnalog');
   if (toggleMuseAnalog) {
@@ -21677,7 +21719,7 @@ function closeUfEditor() {
 async function ufSaveFlow() {
   const spec = ufSpecFromForm();
   if (!spec.name) { showToast('⚠️ 請先為濾波器取名稱'); return; }
-  const r = await window.electronAPI.saveFilterSlot(spec);
+  const r = await window.electronAPI.saveFilterSlot(spec).catch(e => ({ ok: false, error: e && e.message }));
   if (!r || (!r.ok && !Array.isArray(r.slots) && !Array.isArray(r))) {
     showToast('⚠️ 儲存失敗：' + ((r && r.error) || '未知錯誤'));
     return;
@@ -21695,7 +21737,7 @@ async function ufSaveFlow() {
 }
 
 async function ufDeleteFlow(slotId) {
-  const r = await window.electronAPI.deleteFilterSlot(slotId);
+  const r = await window.electronAPI.deleteFilterSlot(slotId).catch(() => null);
   if (!r || (!r.ok && !Array.isArray(r.slots) && !Array.isArray(r))) {
     showToast('⚠️ 刪除失敗');
     return;
@@ -21769,7 +21811,7 @@ function ufCopyFlow(slotId) {
       loadFilterPluginsUI();
       showToast(`已複製到槽 ${target.slice(3)}`);
     }
-  });
+  }).catch(e => showToast('⚠️ 儲存失敗：' + ((e && e.message) || '未知錯誤')));
 }
 
 function initUserFilterControls() {
@@ -30154,11 +30196,13 @@ function cloneDspConfig(dspObj) {
     dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
     dsfDirect: src.dsfDirect === true,
     dsd48k: !!src.dsd48k,
-    filterPhase: src.filterPhase || 'precise-linear',
+    filterPhase: isValidFilterPhaseId(src.filterPhase) ? src.filterPhase : 'precise-linear',
     ultrasonicFilter: normalizeUltrasonicFilter(src.ultrasonicFilter),
     dither: src.dither || 'tpdf',
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
     dsdHeadroomDb: [-6, -3, -0.5].includes(Number(src.dsdHeadroomDb)) ? Number(src.dsdHeadroomDb) : -3,
+    headroomEnabled: !!src.headroomEnabled,
+    headroomDb: normalizeHeadroomDb(src.headroomDb),
     declip: !!src.declip,
     analogProcessingEnabled: analogOn,
     radioEnhance: ['light', 'medium', 'strong'].includes(String(src.radioEnhance || '').toLowerCase()) ? String(src.radioEnhance).toLowerCase() : 'off',
@@ -31044,7 +31088,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     crossfeed: buildLiveCrossfeedConfig(),
     targetRate: effTargetRate,
     filterName: dsp.filterPhase || 'precise-linear',
-    headroomDb: effEnabled ? -3.0 : 0.0,
+    headroomDb: (!analogProcOn && dsp.headroomEnabled) ? normalizeHeadroomDb(dsp.headroomDb) : (effEnabled ? -3.0 : 0.0),
     dsdMode: effDsdMode,
     dsdOrder,
     dsd48k: !!(effEnabled && dsp.dsd48k && dsp.dsdTransport !== 'dop'),
@@ -32952,6 +32996,7 @@ function buildSubsonicDspProfile() {
     peqJson: peqStr || null,
     convJson: convStr || null,
     dop: dspCfg.dsdTransport === 'dop',
+    headroomDb: buildDspExtraPayload(dspCfg).headroomDb,
   };
 }
 

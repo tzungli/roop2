@@ -151,7 +151,7 @@ impl Default for RealtimeDspConfig {
             enabled: false,
             target_rate: 44_100,
             filter_name: "gauss".to_string(),
-            headroom_db: -3.0,
+            headroom_db: 0.0,
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
@@ -704,11 +704,7 @@ impl RealtimeDspPipeline {
             .crossfeed
             .as_ref()
             .map(|c| Crossfeed::new(base_in as f64, &c.preset, c.level));
-        let headroom_gain = if cfg.enabled {
-            10.0f64.powf(cfg.headroom_db.clamp(-12.0, 0.0) / 20.0)
-        } else {
-            1.0
-        };
+        let headroom_gain = 10.0f64.powf(cfg.headroom_db.clamp(-12.0, 0.0) / 20.0);
 
         let stage1_in_rate = if need_pre_resample {
             Self::compute_pre_rate(base_in, output_rate)
@@ -1373,6 +1369,23 @@ mod tests {
             assert!((corrected.0 / plain.0 - 0.5).abs() < 0.005, "{enabled}: {corrected:?} {plain:?}");
             assert!((corrected.1 / plain.1 - 0.5).abs() < 0.005, "{enabled}: {corrected:?} {plain:?}");
         }
+    }
+
+    #[test]
+    fn test_live_headroom_works_without_upsampling() {
+        let input: Vec<f64> = (0..44_100).map(|i| 0.5 * (i as f64 * 0.05).sin()).collect();
+        let peak = |headroom_db: f64| {
+            let cfg = RealtimeDspConfig { headroom_db, ..Default::default() };
+            let out = RealtimeDspPipeline::new(44_100, &cfg).process_to_pcm24(&input, &input, 1.0);
+            let max = out
+                .chunks_exact(3)
+                .map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8).unsigned_abs())
+                .max()
+                .unwrap();
+            20.0 * (max as f64 / 8_388_608.0).log10()
+        };
+        assert!((peak(0.0) + 6.02).abs() < 0.01);
+        assert!((peak(-6.0) + 12.02).abs() < 0.01);
     }
 
     #[test]

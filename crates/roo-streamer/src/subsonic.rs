@@ -72,6 +72,8 @@ pub struct SubsonicDspProfile {
     pub conv_json: Option<String>,
     #[serde(default)]
     pub dop: bool,
+    #[serde(default)]
+    pub headroom_db: f64,
 }
 
 impl Default for SubsonicDspProfile {
@@ -86,6 +88,7 @@ impl Default for SubsonicDspProfile {
             peq_json: None,
             conv_json: None,
             dop: false,
+            headroom_db: 0.0,
         }
     }
 }
@@ -198,7 +201,8 @@ pub fn build_subsonic_dsp_options(song_path: &str, src_rate: u32, profile: &Subs
         gain_db: None,
         pcm_bits: None,
         gapless: None,
-        dsp_extra_json: None,
+        dsp_extra_json: (profile.headroom_db < 0.0)
+            .then(|| serde_json::json!({ "headroomDb": profile.headroom_db }).to_string()),
     }
 }
 

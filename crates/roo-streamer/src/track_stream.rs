@@ -10,7 +10,7 @@ use roo_decoder::PcmSource;
 
 use crate::session::{
     apply_declipper_if_enabled, apply_gain_db_stereo, apply_pre_upsample_dsp, configured_ir,
-    has_active_dsp_or_gain, parse_dsp_extra, DspStreamOptions,
+    has_active_dsp_or_gain, parse_dsp_extra, total_gain_db, DspStreamOptions,
 };
 
 pub(crate) type StereoWindow = (Vec<f64>, Vec<f64>);
@@ -28,6 +28,7 @@ const SCAN_SETTLE_SECS: usize = 2;
 fn processing_before_peak(opts: &DspStreamOptions) -> Option<DspStreamOptions> {
     let mut extra = parse_dsp_extra(opts);
     extra.dsd_headroom_db = None;
+    extra.headroom_db = 0.0;
     extra.dac_bits = 0;
     extra.analog_mode = String::new(); // runs after the measurement
     let mut only = opts.clone();
@@ -48,7 +49,7 @@ fn context_secs(opts: &DspStreamOptions, src_rate: u32, settle: usize) -> (usize
 
 fn process_for_measuring(opts: &DspStreamOptions, src_rate: u32, l: &mut Vec<f64>, r: &mut Vec<f64>) {
     apply_declipper_if_enabled(opts, l, r);
-    apply_gain_db_stereo(l, r, opts.gain_db);
+    apply_gain_db_stereo(l, r, total_gain_db(opts));
     apply_pre_upsample_dsp(opts, src_rate, l, r, false, false, true);
 }
 
@@ -80,7 +81,7 @@ pub(crate) fn spawn_windows(
             |raw_l, raw_r, pre, n| {
                 let (mut l, mut r) = (raw_l.to_vec(), raw_r.to_vec());
                 apply_declipper_if_enabled(&opts, &mut l, &mut r);
-                apply_gain_db_stereo(&mut l, &mut r, opts.gain_db);
+                apply_gain_db_stereo(&mut l, &mut r, total_gain_db(&opts));
                 let (own_l, own_r) = (&l[pre..pre + n], &r[pre..pre + n]);
                 if offset == 0 {
                     vu_id = roo_dsp::vu_meter::set_timeline_from_stereo(own_l, own_r, rate, opts.start_sec);
@@ -121,13 +122,11 @@ pub(crate) fn spawn_windows(
 pub(crate) fn whole_track_true_peak(src: &PcmSource, opts: &DspStreamOptions) -> Option<f64> {
     static KNOWN: LazyLock<Mutex<HashMap<String, f64>>> = LazyLock::new(Default::default);
 
-    let gain = opts
-        .gain_db
-        .filter(|db| db.is_finite() && db.abs() >= 1e-4)
+    let gain = total_gain_db(opts)
         .map_or(1.0, |db| 10.0f64.powf(db.clamp(-60.0, 60.0) / 20.0));
     let mut measured = processing_before_peak(opts);
     if let Some(m) = measured.as_mut() {
-        m.gain_db = opts.gain_db; // not every processor is linear
+        m.gain_db = total_gain_db(opts); // not every processor is linear
     }
     let meta = std::fs::metadata(&opts.file_path).ok()?;
     let settings = measured.as_ref().map(|m| {

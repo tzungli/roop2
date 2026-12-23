@@ -1223,7 +1223,7 @@ impl LongTrackWorker {
                 |raw_l, raw_r, pre, n| {
                     let (mut l, mut r) = (raw_l.to_vec(), raw_r.to_vec());
                     apply_declipper_if_enabled(&opts, &mut l, &mut r);
-                    apply_gain_db_stereo(&mut l, &mut r, opts.gain_db);
+                    apply_gain_db_stereo(&mut l, &mut r, total_gain_db(&opts));
                     roo_dsp::vu_meter::extend_timeline_from_stereo(
                         &l[pre..pre + n],
                         &r[pre..pre + n],
@@ -1411,7 +1411,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let long_tail = LongTail::detect(&opts.file_path, opts.start_sec, src_rate, &left, &right);
         // E1: Run the declipper on untouched raw PCM before ReplayGain/gain scaling or padding
         apply_declipper_if_enabled(opts, &mut left, &mut right);
-        apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
+        apply_gain_db_stereo(&mut left, &mut right, total_gain_db(opts));
         let vu_id = roo_dsp::vu_meter::set_timeline_from_stereo(&left, &right, src_rate, opts.start_sec);
         if lead_in_frames > 0 {
             let orig_l = left.len();
@@ -2051,6 +2051,13 @@ fn apply_true_peak_headroom(
     1.0
 }
 
+/// ReplayGain and the headroom setting together.
+pub(crate) fn total_gain_db(opts: &DspStreamOptions) -> Option<f64> {
+    let headroom = parse_dsp_extra(opts).headroom_db.clamp(-12.0, 0.0);
+    let gain = opts.gain_db.filter(|g| g.is_finite()).unwrap_or(0.0) + headroom;
+    (gain.abs() >= 1e-4).then_some(gain)
+}
+
 pub(crate) fn apply_gain_db_stereo(left: &mut [f64], right: &mut [f64], gain_db: Option<f64>) {
     if let Some(db) = gain_db {
         if db.is_finite() && db.abs() >= 1e-4 {
@@ -2074,6 +2081,9 @@ fn default_phase() -> String { "precise-linear".to_string() }
 pub struct DspExtraConfig {
     #[serde(alias = "dsd_headroom_db", default)]
     pub dsd_headroom_db: Option<f64>,
+    /// Fixed attenuation ahead of the processors, `-12.0..=0.0`
+    #[serde(alias = "headroom_db", default)]
+    pub headroom_db: f64,
     #[serde(default)]
     pub declip: bool,
     #[serde(alias = "delay_l_ms", default)]
@@ -2144,6 +2154,7 @@ impl DspExtraConfig {
     }
     pub fn is_active(&self) -> bool {
         self.declip
+            || self.headroom_db <= -1e-4
             || self.delay_l_ms.abs() >= 1e-4
             || self.delay_r_ms.abs() >= 1e-4
             || self.balance_db.abs() >= 1e-4
@@ -2327,7 +2338,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     let opts = &with_resolved_ultrasonic(opts, src_rate);
     // E1: Run the declipper on untouched raw PCM before ReplayGain/gain scaling
     apply_declipper_if_enabled(opts, &mut left, &mut right);
-    apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
+    apply_gain_db_stereo(&mut left, &mut right, total_gain_db(opts));
 
     // 2. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
     apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, true, false, false);
@@ -3234,6 +3245,61 @@ mod tests {
         let (out_l, out_r) = resampler.upsample_range_stereo(&in_l, &in_r, stage1_rate as f64 / src_rate as f64, 0, 512);
         assert_eq!(out_l.len(), 512);
         assert_eq!(out_r.len(), 512);
+    }
+
+    #[test]
+    fn test_headroom_setting_lowers_the_level_once() {
+        let rate = 44_100u32;
+        let render = |name: &str, amp: f64, extra: &str, gain_db: Option<f64>| {
+            let path = std::env::temp_dir().join(format!("roo_headroom_{}_{name}.wav", std::process::id()));
+            let mut wav = Vec::new();
+            let frames = rate as usize;
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + frames as u32 * 6).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&rate.to_le_bytes());
+            wav.extend_from_slice(&(rate * 6).to_le_bytes());
+            wav.extend_from_slice(&6u16.to_le_bytes());
+            wav.extend_from_slice(&24u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&(frames as u32 * 6).to_le_bytes());
+            for i in 0..frames {
+                let v = amp * (i as f64 * 441.0 * std::f64::consts::TAU / rate as f64).sin();
+                let q = ((v * 8_388_607.0).round() as i32).to_le_bytes();
+                wav.extend_from_slice(&q[..3]);
+                wav.extend_from_slice(&q[..3]);
+            }
+            std::fs::write(&path, &wav).unwrap();
+            let opts: DspStreamOptions = serde_json::from_value(serde_json::json!({
+                "filePath": path.to_string_lossy(), "file_path": path.to_string_lossy(),
+            }))
+            .map(|o: DspStreamOptions| DspStreamOptions {
+                dither: Some("none".to_string()),
+                gain_db,
+                dsp_extra_json: Some(extra.to_string()),
+                ..o
+            })
+            .unwrap();
+            let gen = generate_audio_stream(&opts).unwrap();
+            std::fs::remove_file(&path).ok();
+            let peak = gen.data[44..]
+                .chunks_exact(3)
+                .map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8).unsigned_abs())
+                .max()
+                .unwrap();
+            20.0 * (peak as f64 / 8_388_607.0).log10()
+        };
+        let on = r#"{"headroomDb":-3.0}"#;
+        assert!((render("a", 0.5, on, None) - (-6.02 - 3.0)).abs() < 0.02);
+        // Together with ReplayGain
+        assert!((render("b", 0.5, on, Some(-4.0)) - (-6.02 - 7.0)).abs() < 0.02);
+        // The room is already there, so the true-peak protection adds nothing
+        assert!((render("c", 1.0, on, None) - (-3.0)).abs() < 0.02);
+        // Off: untouched
+        assert!((render("d", 0.5, r#"{"headroomDb":0.0}"#, None) - (-6.02)).abs() < 0.01);
     }
 
     #[test]

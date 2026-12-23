@@ -858,10 +858,16 @@ pub async fn dlna_play_track(
             .and_then(|o| o.get("conv"))
             .map(|v| v.to_string())
             .filter(|s| !s.is_empty() && s != "null");
+        let ap_headroom_db = dsp_options
+            .as_ref()
+            .and_then(|o| o.get("dspExtra")?.get("headroomDb")?.as_f64())
+            .map_or(0.0, |db| db.clamp(-12.0, 0.0));
         let ap_gain_db = dsp_options
             .as_ref()
             .and_then(|o| o.get("gainDb"))
             .and_then(|v| v.as_f64())
+            .or(Some(0.0))
+            .map(|g| g + ap_headroom_db)
             .filter(|g| g.is_finite() && g.abs() >= 1e-4);
 
         let app_prog = app.clone();

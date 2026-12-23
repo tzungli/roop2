@@ -191,7 +191,7 @@ impl Default for AirPlayReceiverDspConfig {
             enabled: false,
             target_rate: 44100,
             filter_name: "gauss".to_string(),
-            headroom_db: -3.0,
+            headroom_db: 0.0,
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
