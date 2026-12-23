@@ -1,7 +1,7 @@
 // ============================================================================
 // rooPlayer — Dynamic lyrics backdrops
 //
-// Each song gets one randomly chosen scene, coloured from its album cover. The scene stays for the
+// Each song gets one randomly chosen scene, made from its album cover. The scene stays for the
 // whole song and cross-fades slowly to the next one. "drift" is the original slow pan over the
 // blurred cover: it is drawn by app.js, and this canvas is simply transparent for it.
 //
@@ -31,7 +31,8 @@ uniform float T;     // scene time in seconds
 uniform vec4 S;      // random numbers of this song, 0..1
 uniform vec3 C0, C1, C2, C3; // cover colours: main, second, third, light
 uniform vec2 B;      // left and right edge of the lyrics, 0..1
-uniform sampler2D K; // cover, blurred
+uniform sampler2D K; // cover, with smaller copies for blurring
+uniform float E;     // exposure: 1 / brightness of the light parts of the cover
 
 float h1(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 vec2 h2(vec2 p) { vec3 q = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973)); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy); }
@@ -46,21 +47,30 @@ float fbm(vec2 p) {
   return v / .9375;
 }
 mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
-vec3 cover(vec2 uv) { uv = abs(fract(uv * .5) * 2. - 1.); return texture(K, uv).rgb; }
-vec3 coverSoft(vec2 uv, float r) {
-  return (cover(uv) * 2. + cover(uv + vec2(r, r * .6)) + cover(uv - vec2(r, r * .6))
-    + cover(uv + vec2(-r * .6, r)) + cover(uv + vec2(r * .6, -r))) / 6.;
+// Cover at a blur level: 0 is sharp, each step doubles the blur
+vec3 pic(vec2 uv, float blur) {
+  uv = 1. - abs(1. - mod(uv, 2.));
+  float r = .7 * exp2(blur) / 512.;
+  return (textureLod(K, uv, blur).rgb * 2. + textureLod(K, uv + vec2(r, r * .5), blur).rgb + textureLod(K, uv - vec2(r, r * .5), blur).rgb
+    + textureLod(K, uv + vec2(-r * .5, r), blur).rgb + textureLod(K, uv + vec2(r * .5, -r), blur).rgb) / 6.;
+}
+// Where a point of the screen lies on the cover, which fills the screen and drifts a little
+vec2 frame(vec2 p) {
+  float w = max(R.x / R.y, 1.), part = .92 / w;
+  vec2 drift = vec2(sin(T * .021 + S.x * 6.), cos(T * .017 + S.y * 6.)) * .03;
+  return vec2(.5, 1. - mix(part * .5, 1. - part * .5, .3)) + p * part + drift;
 }
 vec3 finish(vec3 c) {
   c = max(c, 0.);
   float x = gl_FragCoord.x / R.x;
   float outside = max(smoothstep(-.03, .25, B.x - x), smoothstep(-.03, .25, x - B.y));
-  float cap = mix(.026, .055, outside);
+  float cap = mix(.042, .1, outside);
   float lum = dot(pow(c, vec3(2.2)), vec3(.2126, .7152, .0722));
-  float lim = cap * (1. - exp(-lum / cap));
+  // Compresses the brightness but keeps the light and dark of the cover apart
+  float lim = cap * pow(min(lum * E, 1.), .62);
   c *= pow(lim / max(lum, 1e-5), 1. / 2.2);
   // Still grain, so that dark gradients show no steps
-  return min(c, .8) + (h1(gl_FragCoord.xy) - .5) / 200.;
+  return min(c, .85) + (h1(gl_FragCoord.xy) - .5) / 200.;
 }
 vec3 scene(vec2 uv, vec2 p);
 void main() {
@@ -69,39 +79,36 @@ void main() {
 }
 `;
 
+  // Every scene is made from the album cover itself, which has to stay recognisable
   const SCENES = {
-    // Curtains of light with fine vertical rays
+    // Curtains of light drawn out of the cover's own columns
     aurora: `vec3 scene(vec2 uv, vec2 p) {
-      vec3 c = mix(C1 * .16, C0 * .05, uv.y);
+      vec2 u = frame(p);
+      vec3 c = pic(u, 2.) * .5;
       float side = S.x < .5 ? -1. : 1.;
       for (int i = 0; i < 3; i++) {
         float n = float(i), sd = S.y * 40. + n * 13.7;
         float x = p.x * side + .12 * sin(p.y * 2.5 + T * .05 + n);
-        float base = -.42 + n * .2 + .42 * (noise(vec2(x * 1.1 + sd, T * .022 + n)) - .5) + x * .12;
-        float d = p.y - base;
+        float d = p.y + .42 - n * .2 - .42 * (noise(vec2(x * 1.1 + sd, T * .022 + n)) - .5) - x * .12;
         float body = smoothstep(-.02, .07, d) * exp(-max(d, 0.) * (3.1 - n * .4));
-        float ray = noise(vec2(x * 17. + sd + 2. * noise(vec2(x * 3., T * .04)), T * .07));
-        ray = mix(ray, noise(vec2(x * 5. - sd, T * .05)), .5);
-        vec3 k = mix(i == 1 ? C2 : C0, i == 2 ? C0 : C3, clamp(d * 1.5, 0., 1.));
-        c += k * body * (.18 + .95 * ray * ray) * (1. - n * .16);
+        float ray = mix(noise(vec2(x * 17. + sd, T * .07)), noise(vec2(x * 5. - sd, T * .05)), .5);
+        c += pic(vec2(u.x + .1 * (ray - .5), .3 + n * .2), 4.) * body * (.1 + .9 * ray * ray);
       }
       return c;
     }`,
-    // Ink spreading in water
+    // The cover soaking through paper like ink
     ink: `vec3 scene(vec2 uv, vec2 p) {
-      p = rot(S.x * 6.28) * p * (1.25 + S.y * .5) + S.zw * 30.;
+      vec2 u = frame(p), q = rot(S.x * 6.28) * p * (1.25 + S.y * .5) + S.zw * 30.;
       float t = T * .007;
-      vec2 q = vec2(fbm(p + vec2(0., t)), fbm(p + vec2(5.2, 1.3 - t)));
-      vec2 r = vec2(fbm(p + 2.6 * q + vec2(1.7 - t, 9.2)), fbm(p + 2.6 * q + vec2(8.3, 2.8 + t)));
-      float f = fbm(p + 2.4 * r);
-      vec3 c = mix(C1 * .08, C0 * .75, smoothstep(.3, .72, f));
-      c = mix(c, C2 * .8, smoothstep(.45, .8, r.x) * .75);
-      c += C3 * .55 * smoothstep(.58, .85, f) * smoothstep(.4, .7, q.y);
-      return c * (.35 + 1.1 * smoothstep(.25, .7, f));
+      vec2 a = vec2(fbm(q + vec2(0., t)), fbm(q + vec2(5.2, 1.3 - t)));
+      vec2 b = vec2(fbm(q + 2.4 * a + vec2(1.7 - t, 9.2)), fbm(q + 2.4 * a + vec2(8.3, 2.8 + t)));
+      float f = fbm(q + 2. * b), m = smoothstep(.3, .56, f);
+      vec3 c = pic(u + (b - .5) * .025, mix(4.5, 1., m));
+      return c * mix(.12, 1., m) + c * .35 * smoothstep(.1, 0., abs(f - .42));
     }`,
-    // Out-of-focus lights floating at several depths
+    // Out-of-focus lights that take their colour from the cover behind them
     bokeh: `vec3 scene(vec2 uv, vec2 p) {
-      vec3 c = mix(C1 * .1, C0 * .2, smoothstep(.0, 1., uv.y + .25 * p.x));
+      vec3 c = pic(frame(p), 2.5) * .5;
       float w = R.x / R.y;
       for (int i = 0; i < 22; i++) {
         float n = float(i);
@@ -112,14 +119,13 @@ void main() {
         vec2 pos = vec2((o.x - .5) * (w + .3), o.y - .5 + (f - .5) * .35 * depth);
         pos.x += .05 * sin(T * .06 * depth + n);
         float d = length(p - pos), e = mix(.006, .03, abs(g.x - .45) * 1.8);
-        float disc = 1. - smoothstep(r - e, r + e, d);
-        float rim = disc * smoothstep(r * .72, r, d);
-        vec3 k = i % 3 == 0 ? C2 : (i % 3 == 1 ? C0 : C3);
-        c += k * (disc * .2 + rim * .16) * smoothstep(0., .3, f) * smoothstep(1., .7, f) * mix(1.4, .7, g.x);
+        float disc = 1. - smoothstep(r - e, r + e, d), rim = disc * smoothstep(r * .72, r, d);
+        vec3 k = pic(frame(pos), 5.) + .12;
+        c += k * (disc * .38 + rim * .3) * smoothstep(0., .3, f) * smoothstep(1., .7, f) * mix(1.4, .7, g.x);
       }
       return c;
     }`,
-    // Folds of silk with a sheen that wanders along them
+    // The cover printed on silk
     silk: `float fold(vec2 q) {
       float t = T * .02;
       q.x += .5 * noise(q * vec2(.9, .7) + vec2(t, S.y * 20.)) + .16 * sin(q.y * 1.7 + t);
@@ -127,52 +133,43 @@ void main() {
       return .62 * a + .24 * sin(q.x * 11. - q.y * 1.1 + 2.5 * noise(q * .8 + 9.));
     }
     vec3 scene(vec2 uv, vec2 p) {
-      vec2 q = rot(mix(-.95, .95, S.x)) * p + S.zw * 12.;
+      mat2 m = rot(mix(-.95, .95, S.x));
+      vec2 q = m * p + S.zw * 12.;
       float e = .004, f = fold(q);
       vec2 g = vec2(fold(q + vec2(e, 0.)) - f, fold(q + vec2(0., e)) - f) / e;
       vec3 n = normalize(vec3(-g * .17, 1.));
       float a = .8 + .35 * sin(T * .04);
       vec3 l = normalize(vec3(cos(a), sin(a), .75));
       float dif = max(dot(n, l), 0.), sp = pow(max(dot(n, normalize(l + vec3(0., 0., 1.))), 0.), 26.);
-      vec3 k = mix(C0, C1, .5 + .5 * sin(q.x * 1.3 + S.y * 6.));
-      return k * (.07 + .75 * dif * dif) + C3 * sp * .5;
+      return pic(frame(p) + g * m * .0045, 1.3) * (.16 + 1.15 * dif * dif) + C3 * sp * .16;
     }`,
-    // Night sky: a faint nebula and stars that slowly turn
+    // The cover drawn with thousands of slowly twinkling stars
     stars: `vec3 scene(vec2 uv, vec2 p) {
-      vec2 pole = vec2(mix(-.6, .6, S.x), -.75);
-      vec2 q = rot(T * .002 * (S.y < .5 ? -1. : 1.)) * (p - pole);
-      float band = q.x * cos(S.z * 6.28) + q.y * sin(S.z * 6.28);
-      float cloud = fbm(q * 2.3 + S.w * 30.), dust = fbm(q * 4.6 + 11.);
-      float glow = exp(-band * band * 5.) * smoothstep(.3, .8, cloud);
-      vec3 c = mix(C1 * .06, C0 * .12, uv.y);
-      c += mix(C0, C2, smoothstep(.35, .7, dust)) * glow * .75 * (1. - .6 * smoothstep(.5, .75, dust));
-      for (int i = 0; i < 3; i++) {
-        float n = float(i), k = 9. + n * 9.;
-        vec2 g = q * k + n * 17.3 + S.w * 9., id = floor(g), f = fract(g) - .5;
-        vec2 h = h2(id + n * 31.);
-        float on = step(.45, h1(id + 5.5 + n)), size = mix(.02, .07, h.x * h.x * h.x) * (1. + n * .5);
-        float d = length(f - (h - .5) * .7);
-        float tw = .78 + .22 * sin(T * mix(.25, .5, h.y) + h.x * 40.);
-        c += mix(C3, vec3(1.), .55) * on * tw * (smoothstep(size, size * .25, d) + .10 * exp(-d * 13.) * h.x) * (.95 - n * .2);
+      vec3 c = pic(frame(p), 3.) * .38;
+      for (int i = 0; i < 2; i++) {
+        float n = float(i), k = 46. - n * 20.;
+        vec2 g = rot((S.x - .5) * 1.5 + n * .6) * p * k + vec2(T * .05, T * .03) * (1. + n) + S.zw * 40., id = floor(g), h = h2(id + n * 31.);
+        vec2 away = fract(g) - .5 - (h - .5) * .5;
+        vec3 col = pic(frame(p - away / k), 4.);
+        float lum = dot(col, vec3(.3, .6, .1)), size = (.05 + .17 * lum) * mix(.45, 1.1, h.x);
+        float d = length(away), tw = .75 + .25 * sin(T * mix(.25, .5, h.y) + h.x * 40.);
+        c += (col * 1.5 + .15 * lum) * tw * (smoothstep(size, size * .3, d) + .3 * exp(-d * 6.) * lum);
       }
       return c;
     }`,
-    // Mountain ridges in the mist, passing at different speeds
+    // Mountain ridges cut out of the cover, passing at different speeds
     ridges: `vec3 scene(vec2 uv, vec2 p) {
-      vec2 sun = vec2(mix(-.55, .55, S.x), .2 + .1 * S.y);
-      float d = length(p - sun);
-      vec3 sky = mix(C3 * .8, C1 * .28, smoothstep(-.15, .55, p.y));
-      vec3 c = sky + C3 * (.3 * exp(-d * 4.5) + .3 * smoothstep(.085, .08, d));
+      vec2 u = frame(p);
+      vec3 c = pic(u, 1.6);
       float dir = S.w < .5 ? -1. : 1.;
-      for (int i = 0; i < 6; i++) {
-        float n = float(i), z = n / 5.;
-        float x = p.x * mix(2.6, 1.05, z) + dir * T * mix(.0025, .012, z * z) + n * 19.1 + S.z * 50.;
-        float h = .16 - n * .105 + .3 * (fbm(vec2(x, n * 3.7)) - .5) * mix(.7, 1.25, z) + .012 * noise(vec2(x * 26., n));
-        float m = smoothstep(.0025, -.0025, p.y - h);
-        vec3 k = mix(mix(C0, sky, .5) * .75, C1 * .05, pow(z, .7));
-        float fog = smoothstep(.0, .34, h - p.y) * (.55 + .45 * noise(vec2(p.x * 1.6 - dir * T * .02 + n * 5., p.y * 5. + n)));
-        k = mix(k, C2 * .5 + sky * .15, fog * mix(.6, .2, z));
-        c = mix(c, k, m);
+      for (int i = 0; i < 5; i++) {
+        float n = float(i), z = n / 4.;
+        float x = p.x * mix(2.4, 1.05, z) + dir * T * mix(.0025, .012, z * z) + n * 19.1 + S.z * 50.;
+        float h = .2 - n * .135 + .3 * (fbm(vec2(x, n * 3.7)) - .5) * mix(.7, 1.25, z);
+        float m = smoothstep(.0025, -.0025, p.y - h), depth = h - p.y;
+        vec3 k = pic(u + vec2(dir * (.05 + .05 * n), .04 + .03 * n), 1.6 + z);
+        k *= mix(.8, .3, z) * (.65 + .6 * exp(-max(depth, 0.) * 14.));
+        c = mix(c * mix(1., .72, smoothstep(.05, 0., -depth) * (1. - m)), k, m);
       }
       return c;
     }`,
@@ -182,7 +179,7 @@ void main() {
       float life = T * mix(.012, .024, h.y) + h.x * 9., cyc = floor(life), a = life - cyc;
       vec2 o = h2(id + seed + cyc * 1.7);
       float r = mix(.08, .3, o.x * o.x) * smoothstep(0., .25, a) * step(.3, o.y);
-      vec2 v = f - (h2(id * 1.3 + cyc) - .5) * (1. - 2. * .3) * .95;
+      vec2 v = f - (h2(id * 1.3 + cyc) - .5) * .38;
       v.y *= .86; v.x += .06 * noise(p * k * 2.);
       float m = smoothstep(r, r * .8, length(v)) * smoothstep(1., .8, a);
       return vec3(v / max(r, .01) * m, m);
@@ -198,82 +195,76 @@ void main() {
       return vec3(v / r * m, max(m, trail * .5));
     }
     vec3 scene(vec2 uv, vec2 p) {
-      vec2 pan = vec2(sin(T * .02 + S.x * 6.), cos(T * .017 + S.y * 6.)) * .08;
-      vec2 b = p * .42 + .5 + pan;
-      vec3 back = coverSoft(b, .09) * .5 + C0 * .05;
+      vec2 u = frame(p);
+      vec3 back = pic(u, 2.8) * .72;
       vec3 a = drops(p, 7., S.z * 40.), d = drops(p + 3.3, 15., S.w * 40. + 7.), r = runner(p, S.x * 30.);
       vec3 q = a.z > d.z ? a : d; if (r.z > q.z) q = r;
-      vec3 lens = cover(b - q.xy * .33) * .95 + C3 * (.55 * pow(max(dot(q.xy, vec2(-.5, .7)), 0.), 3.) + .05);
-      lens *= .55 + .55 * smoothstep(1.1, .3, length(q.xy + vec2(0., .25)));
+      vec3 lens = pic(u - q.xy * .2, 2.) * 1.15 + C3 * (.5 * pow(max(dot(q.xy, vec2(-.5, .7)), 0.), 3.) + .04);
+      lens *= .6 + .5 * smoothstep(1.1, .3, length(q.xy + vec2(0., .25)));
       return mix(back, lens, q.z);
     }`,
-    // Shafts of light with floating dust
+    // Shafts of light falling across the cover, with floating dust
     shafts: `vec3 scene(vec2 uv, vec2 p) {
+      vec2 u = frame(p);
       if (S.x < .5) p.x = -p.x;
       vec2 src = vec2(-.75 - S.y * .35, .85), v = p - src;
       float a = atan(v.y, v.x), d = length(v), t = T * .014;
       float ray = noise(vec2(a * 9. + t + S.z * 20., S.w * 9.)) * .6 + noise(vec2(a * 23. - t * 1.6, 4. + t)) * .4;
-      ray = smoothstep(.36, .82, ray);
-      float air = .7 + .5 * fbm(p * 2. + vec2(-t * 1.5, t));
-      vec3 c = mix(C1 * .1, C0 * .24, exp(-d * .9));
-      c += mix(C3, C0, smoothstep(.2, 1.7, d)) * ray * air * exp(-d * .75) * 1.5;
+      ray = smoothstep(.36, .8, ray) * exp(-d * .35);
+      vec3 c = pic(u, 1.5) * (.3 + 1.25 * ray) + C3 * ray * .14;
       for (int i = 0; i < 2; i++) {
         float k = 6. + 6. * float(i);
         vec2 g = p * k + vec2(T * .035, -T * .025) * (1. + float(i)) + 7. * float(i), id = floor(g), h = h2(id + S.w * 20.);
         vec2 f = fract(g) - .5 - (h - .5) * .6;
         float r = .018 + .05 * h.x * h.x;
-        c += C3 * smoothstep(r, r * .2, length(f)) * step(.5, h.y) * (.12 + ray) * .7 * exp(-d * .4);
+        c += C3 * smoothstep(r, r * .2, length(f)) * step(.5, h.y) * (.1 + ray) * .7;
       }
       return c;
     }`,
-    // Slow rings on a dark water surface that reflects the cover
+    // The cover lying under water, with slow rings
     ripples: `vec3 scene(vec2 uv, vec2 p) {
       vec2 g = vec2(0.); float w = R.x / R.y;
       for (int i = 0; i < 5; i++) {
-        float n = float(i), life = T * .018 + n / 5. + S.x, cyc = floor(life), f = life - cyc;
+        float n = float(i), life = T * .014 + n / 5. + S.x, cyc = floor(life), f = life - cyc;
         vec2 o = (h2(vec2(cyc * 5.3 + n, S.y * 80. + n)) - .5) * vec2(w, 1.);
         vec2 v = p - o; float d = length(v) + 1e-3, front = f * 1.25;
         float env = exp(-pow((d - front) * 7.5, 2.)) * smoothstep(0., .12, f) * smoothstep(1., .55, f);
-        g += v / d * cos((d - front) * 44.) * env;
+        g += v / d * cos((d - front) * 40.) * env;
       }
-      g += .35 * (vec2(noise(p * 3.2 + T * .05), noise(p * 3.2 + 9. - T * .04)) - .5);
-      vec2 b = rot(S.z * .8 - .4) * p * .5 + .5 + g * .085;
-      vec3 c = coverSoft(b, .06) * .55 + C1 * .06;
-      vec3 n = normalize(vec3(-g * .55, 1.));
+      g += .5 * (vec2(noise(p * 3.2 + T * .04), noise(p * 3.2 + 9. - T * .03)) - .5);
+      vec3 n = normalize(vec3(-g * .5, 1.));
       float sp = pow(max(dot(n, normalize(vec3(-.35, .5, .9))), 0.), 34.);
-      return c * (.75 + .5 * g.y) + C3 * sp * .42;
+      return pic(frame(p) + g * .014, 1.6) * (.75 + .35 * g.y) + C3 * sp * .16;
     }`,
-    // Large painted fields of colour that slowly breathe
-    fields: `float box(vec2 p, vec2 c, vec2 h, float e) {
-      p += (vec2(fbm(p * 5. + c * 9.), fbm(p * 5. + 7. + c * 9.)) - .5) * .03;
-      vec2 d = abs(p - c) - h;
-      return smoothstep(e, -e, max(d.x, d.y));
-    }
-    vec3 scene(vec2 uv, vec2 p) {
-      float w = R.x / R.y; vec2 q = p; vec2 hs = vec2(w * .5 - .1, .5);
-      if (S.x < .4) { q = vec2(p.y, p.x) * vec2(w, 1. / w); }
-      float brush = .72 + .5 * fbm(q * vec2(2.2, 16.) + S.w * 20.);
-      vec3 c = C1 * .2 * brush;
-      float a = -.1 + .25 * S.y + .035 * sin(T * .045), b = a - .3 + .02 * sin(T * .035 + 2.);
-      float l1 = .8 + .2 * sin(T * .05 + S.z * 6.), l2 = .8 + .2 * sin(T * .04 + 2. + S.z * 6.), l3 = .8 + .2 * sin(T * .045 + 4.);
-      c = mix(c, C0 * .75 * l1 * brush, box(q, vec2(0., (a + .48) * .5), vec2(hs.x, (.42 - a) * .5), .022));
-      c = mix(c, C3 * .6 * l2 * brush, box(q, vec2(0., (a + b) * .5), vec2(hs.x, (a - b) * .5 - .025), .02));
-      c = mix(c, C2 * .6 * l3 * brush, box(q, vec2(0., (b - .48) * .5), vec2(hs.x, (b + .42) * .5), .022));
+    // Pictures cut from the cover, hung over the cover itself
+    collage: `vec3 scene(vec2 uv, vec2 p) {
+      vec3 c = pic(frame(p), 3.4) * .42;
+      float w = R.x / R.y;
+      for (int i = 0; i < 6; i++) {
+        float n = float(i); vec2 h = h2(vec2(n * 3.7 + S.x * 50., S.y * 50. + n)), g = h2(vec2(S.z * 40. + n * 5.1, n));
+        float side = i % 2 == 0 ? -1. : 1.;
+        vec2 o = vec2(side * w * mix(.27, .45, h.x), mix(.33, -.33, (floor(n * .5) + .5 * h.y + .25) / 3.));
+        o += vec2(sin(T * .03 + n * 2.), cos(T * .025 + n)) * .025;
+        vec2 half2 = vec2(mix(.13, .24, g.x), mix(.12, .2, g.y)), q = p - o, d2 = abs(q) - half2;
+        float d = max(d2.x, d2.y);
+        c *= 1. - .5 * smoothstep(.05, 0., d);
+        vec2 focus = mix(vec2(.3), vec2(.7), h2(vec2(n, S.w * 30.))) + .04 * vec2(sin(T * .02 + n), cos(T * .017 + n));
+        c = mix(c, pic(focus + q * mix(.7, 1.3, h.y), 1.) * .95, smoothstep(.0015, -.0015, d));
+      }
       return c;
     }`,
-    // Contour lines of a landscape that slowly changes shape
+    // Contour lines that follow the light and dark of the cover
     contour: `vec3 scene(vec2 uv, vec2 p) {
-      vec2 q = rot(S.x * 6.28) * p * (1.05 + .5 * S.y) + S.zw * 25.;
-      float t = T * .005;
-      float h = (noise(q * 1.5 + t) * .62 + noise(q * 3.1 - t * 1.4 + 5.) * .28 + noise(q * 6. + 3.) * .05) * 15.;
+      vec2 u = frame(p);
+      vec3 k = pic(u, 4.) * .4 + (pic(u + vec2(.02, .01), 4.) + pic(u - vec2(.02, .01), 4.) + pic(u + vec2(-.01, .02), 4.)) * .2;
+      float h = dot(k, vec3(.3, .6, .1)) * 11. + (noise(p * 2.2 + S.xy * 30. + T * .008) + .4 * noise(p * 5. - T * .01)) * 3.;
       float w = max(fwidth(h), 1e-4), id = floor(h + .5);
-      float ln = 1. - smoothstep(.6, 1.7, abs(h - id) / w);
-      float major = step(abs(mod(id, 4.)), .5), z = h / 14.;
-      vec3 c = mix(C1 * .1, C0 * .42, smoothstep(.2, .85, z));
-      c += C2 * .1 * fract(h + .5);
-      return c + mix(C0, C3, major) * ln * mix(.32, .75, major);
+      float ln = 1. - smoothstep(.6, 1.7, abs(h - id) / w), major = step(abs(mod(id, 4.)), .5);
+      ln *= smoothstep(.7, .3, w);
+      vec3 c = pic(u, 2.) * (.42 + .3 * fract(h + .5));
+      return c + (pic(u, 4.) + C3 * .35) * ln * mix(.35, .7, major);
     }`,
-    // Folded paper facets under a light that moves round slowly
+    // The cover on folded paper, under a light that moves round slowly
     facets: `vec3 scene(vec2 uv, vec2 p) {
       vec2 q = (rot(S.x * 3.) * p) * (2.5 + S.y) + S.zw * 30. + T * .003;
       vec2 i = floor(q), f = fract(q), best = vec2(0.); float d1 = 9., d2 = 9.;
@@ -283,25 +274,21 @@ void main() {
         if (d < d1) { d2 = d1; d1 = d; best = i + g; } else if (d < d2) d2 = d;
       }
       vec2 h = h2(best + 41.); float side = atan(q.y - best.y - .5, q.x - best.x - .5);
-      float wedge = floor((side / 6.2832 + h.x) * 5.);
-      vec2 k = h2(best * 1.7 + wedge * 3.1);
+      vec2 k = h2(best * 1.7 + floor((side / 6.2832 + h.x) * 5.) * 3.1);
       vec3 n = normalize(vec3((k - .5) * 1.7, 1.));
       float a = T * .04 + S.w * 6.28;
       float l = max(dot(n, normalize(vec3(cos(a), sin(a), .8))), 0.);
-      vec3 col = mix(mix(C0, C2, step(.62, h.y)), C1, h.x * .6);
-      vec3 c = col * (.14 + .5 * l * l) + C3 * .22 * pow(l, 12.);
+      vec3 c = pic(frame(p) + (k - .5) * .045, 1.4) * (.25 + 1. * l * l) + C3 * .08 * pow(l, 12.);
       return c + C3 * .05 * (1. - smoothstep(.0, .035, d2 - d1));
     }`,
     // The cover behind reeded glass
     reeded: `vec3 scene(vec2 uv, vec2 p) {
-      vec2 q = rot(S.x < .5 ? 0. : (S.x - .75) * 1.1) * p;
-      float k = mix(8., 15., S.y), x = q.x * k, f = fract(x) - .5;
-      vec2 pan = vec2(.2 * sin(T * .027 + S.z * 6.), .1 * cos(T * .021 + S.w * 6.));
-      vec2 b = vec2((floor(x) + .5) / k * .5 + f * .34, q.y * .5) + .5 + pan;
-      vec3 c = coverSoft(b, .035);
+      float tilt = S.x < .5 ? 0. : (S.x - .75) * 1.1, k = mix(9., 16., S.y);
+      vec2 q = rot(tilt) * p; float x = q.x * k + T * .01, f = fract(x) - .5;
+      vec2 u = frame(p + vec2(f * 1.9 / k, 0.) * rot(tilt));
       float shade = .62 + .5 * cos(f * 3.14159) - .22 * f;
       float glint = smoothstep(.06, 0., abs(f + .3)) * (.35 + .65 * noise(vec2(floor(x) * 3.7, q.y * 1.4 + T * .03)));
-      return c * shade * .8 + C3 * glint * .16;
+      return pic(u, 1.6) * shade + C3 * glint * .1;
     }`,
   };
   const DRIFT = 'drift';
@@ -473,7 +460,7 @@ void main() {
     context.deleteShader(vs);
     context.deleteShader(fs);
     const u = {};
-    for (const name of ['R', 'T', 'S', 'C0', 'C1', 'C2', 'C3', 'B', 'K']) u[name] = context.getUniformLocation(program, name);
+    for (const name of ['R', 'T', 'S', 'C0', 'C1', 'C2', 'C3', 'B', 'K', 'E']) u[name] = context.getUniformLocation(program, name);
     const entry = { program, u };
     programs.set(style, entry);
     return entry;
@@ -491,36 +478,53 @@ void main() {
     });
   }
 
-  // The 64 px cover the player already uses for its accent colour is enough: every scene blurs it
+  // The same 360 px file as the picture on screen, through the player's cover server where needed
+  function coverUrl(src) {
+    if (typeof buildSampleableCoverUrl !== 'function') return src;
+    return /^https?:/i.test(src) ? buildSampleableCoverUrl(src).replace(/([?&])size=64\b/, '$1size=360') : src;
+  }
+
   async function loadCover(src) {
     let palette = null;
+    let exposure = 1.6;
     const surface = document.createElement('canvas');
-    surface.width = surface.height = 64;
-    const ctx = surface.getContext('2d', { willReadFrequently: true });
+    surface.width = surface.height = 512;
+    const ctx = surface.getContext('2d');
     if (src && !src.startsWith('data:image/svg')) {
-      const image = await loadImage(typeof buildSampleableCoverUrl === 'function' ? buildSampleableCoverUrl(src) : src);
+      const image = await loadImage(coverUrl(src));
       if (image) {
         try {
-          ctx.filter = 'blur(1.5px)';
-          ctx.drawImage(image, -2, -2, 68, 68);
-          palette = paletteFromPixels(ctx.getImageData(0, 0, 64, 64).data);
+          const side = Math.min(image.naturalWidth, image.naturalHeight);
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, 512, 512);
+          const small = document.createElement('canvas');
+          small.width = small.height = 64;
+          const smallCtx = small.getContext('2d', { willReadFrequently: true });
+          smallCtx.drawImage(surface, 0, 0, 64, 64);
+          const { data } = smallCtx.getImageData(0, 0, 64, 64);
+          palette = paletteFromPixels(data);
+          const lums = [];
+          for (let i = 0; i < data.length; i += 4) {
+            lums.push(0.2126 * (data[i] / 255) ** 2.2 + 0.7152 * (data[i + 1] / 255) ** 2.2 + 0.0722 * (data[i + 2] / 255) ** 2.2);
+          }
+          lums.sort((x, y) => x - y);
+          exposure = Math.min(6, 1 / Math.max(0.05, lums[Math.floor(lums.length * 0.95)]));
         } catch (e) { palette = null; }
       }
     }
     if (!palette) {
       palette = FALLBACK_PALETTES[Math.floor(Math.random() * FALLBACK_PALETTES.length)];
-      ctx.filter = 'none';
       const css = palette.map((c) => `rgb(${c.map(Math.round).join(',')})`);
-      const base = ctx.createLinearGradient(0, 0, 64, 64);
+      const base = ctx.createLinearGradient(0, 0, 512, 512);
       base.addColorStop(0, css[1]); base.addColorStop(0.5, css[0]); base.addColorStop(1, css[2]);
       ctx.fillStyle = base;
-      ctx.fillRect(0, 0, 64, 64);
-      const light = ctx.createRadialGradient(44, 18, 0, 44, 18, 26);
+      ctx.fillRect(0, 0, 512, 512);
+      const light = ctx.createRadialGradient(350, 150, 0, 350, 150, 210);
       light.addColorStop(0, css[3]); light.addColorStop(1, 'transparent');
       ctx.fillStyle = light;
-      ctx.fillRect(0, 0, 64, 64);
+      ctx.fillRect(0, 0, 512, 512);
     }
-    return { surface, colors: palette.map((c) => c.map((v) => v / 255)) };
+    return { surface, exposure, colors: palette.map((c) => c.map((v) => v / 255)) };
   }
 
   function makeTexture(surface) {
@@ -528,7 +532,8 @@ void main() {
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, surface);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -571,7 +576,7 @@ void main() {
       if (id !== request || !gl) return;
       if (entry) {
         layer = {
-          style, entry, colors: cover.colors, texture: makeTexture(cover.surface),
+          style, entry, colors: cover.colors, exposure: cover.exposure, texture: makeTexture(cover.surface),
           seed: [Math.random(), Math.random(), Math.random(), Math.random()],
           time: Math.random() * 400,
         };
@@ -689,6 +694,7 @@ void main() {
     gl.uniform3fv(u.C3, layer.colors[3]);
     gl.uniform2fv(u.B, box);
     gl.uniform1i(u.K, 0);
+    gl.uniform1f(u.E, layer.exposure);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
