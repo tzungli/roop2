@@ -1008,7 +1008,8 @@ pub(crate) async fn serve_progressive_stream(
                     break;
                 }
                 if state.is_completed.load(std::sync::atomic::Ordering::Acquire) {
-                    if state.current_pos >= written {
+                    // The last part may have been written since `written` was read
+                    if state.current_pos >= state.bytes_written.load(std::sync::atomic::Ordering::Acquire) {
                         return None;
                     }
                     break;

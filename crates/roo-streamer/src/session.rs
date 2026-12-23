@@ -267,7 +267,8 @@ impl LiveByteReader for ProgressiveSessionReader {
                 break;
             }
             if self.session.is_completed.load(Ordering::Acquire) {
-                if offset >= written {
+                // The last part may have been written since `written` was read
+                if offset >= self.session.bytes_written.load(Ordering::Acquire) {
                     return Ok(0);
                 }
                 break;
