@@ -3467,13 +3467,11 @@
                     在數位音訊處理中，由 64 位元浮點數轉化為 24 位元 / 16 位元 PCM 整數，或進入 1 位元 Delta-Sigma DSD 調變器時，必須進行「字長縮減 (Wordlength Reduction)」。
                     若直接捨入或截斷（Truncation），量化誤差將與音訊訊號高度相關，在微弱樂音、殘響消散與空間泛音尾端退化為方波階梯，產生高達 20%~30% 的奇次諧波失真與粗糙刺耳的量化底噪（Quantization Distortion）。
                     根據 <strong>Lipshitz &amp; Vanderkooy 定理</strong>，注入適當機率密度函數（PDF）的抖動訊號，能將量化誤差的一階矩與二階矩與訊號<strong>完全解耦</strong>，將失真徹底轉化為平坦或形狀可控的良性背景白噪聲：
-                    <br>• <strong>關閉 (Off)</strong>：零抖動直出（直接截斷），僅適合測試或 32-bit 原生直通；低電平微弱細節易出現量化失真。
+                    <br>• <strong>關閉 (Off)</strong>：不加抖動、直接捨入，僅適合測試；音效全部關閉時本來就是位元完美，不需要選此項。低電平微弱細節易出現量化失真。
                     <br>• <strong>三角分佈 (TPDF)</strong>：標準三角形機率密度抖動（2 LSB 峰值），誤差相關係數 r → 0.000。<strong>聲音特性</strong>：中性無音染、絕對線性，錄音室標準基準。
                     <br>• <strong>高通三角分佈 (HP-TPDF)</strong>：一階高通塑形三角抖動，將抖動能量推向高頻，1k~4kHz 人耳敏感區底噪再降 <strong>4.1 dB</strong>。<strong>聲音特性</strong>：人聲與中頻背景更為安靜、高頻細節更細膩。
                     <br>• <strong>15 階極致整形 (NS-15)</strong>：取樣率自適應 15 階 Terhardt / ISO-226 心理聲學噪聲整形＋超聲保護階梯。<strong>聲音特性</strong>：將可聽頻段底噪深挖至極限漆黑，錄音室殘響尾音與空間空氣感纖毫畢現。
-                    <br>• <strong>極零點整形 (Pole-Zero)</strong>：44.1/48k 使用 15 階心理聲學整形，≥88.2k 啟用 6/8 階 Chebyshev-Butterworth 極零點共振整形＋防飽和保護（可聽帶底噪比 TPDF 低 21.8 dB @88.2 kHz、52.7 dB @176.4 kHz、89.5 dB @384 kHz）。<strong>聲音特性</strong>：高取樣率 PCM 與 16/18/20-bit R2R DAC 終極利器，密度高且背景如深海般漆黑。（與安全極零點整形比較，44.1/48 kHz 輸出時，兩者效果相同。）
-                    <br>• <strong>安全極零點整形 (Pole-Zero Safe)</strong>：雙頻段非對稱極零點整形，176.4 kHz 時帶內底噪比 TPDF 低 42.1 dB，20–50 kHz 噪聲比極零點整形低 4.6 dB（88.2 kHz 時低 6.3 dB）。<strong>聲音特性</strong>：兼顧極致漆黑背景與溫和柔順的高頻能量，對靜電耳機、氣動高音與膽機系統格外友善。（與極零點整形比較，44.1/48 kHz 輸出時，兩者效果相同。）
-                    <br>• <strong>高通高斯 (HP-Gauss)</strong>：256-bit Xoshiro256++ 高通高斯分佈抖動。<strong>聲音特性</strong>：音色溫潤滑順、無毛刺感。用於 DSD 時，各種抖動的訊噪比差異低於 0.5 dB。
+                    <br>DSD 升頻時，調變器固定使用內建的高通高斯抖動，此選項不作用；實測各種抖動用於 DSD 時，訊噪比差異低於 0.5 dB。
                   </p>
 
                   <!-- 表 4-1: 抖動實測表 -->
@@ -3519,7 +3517,7 @@
                           <td style="padding: 8px 10px;">-103.9 dBFS</td>
                           <td style="padding: 8px 10px;">-99.0 dBFS</td>
                         </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
+                        <tr>
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">15 階極致整形 (NS-15)</td>
                           <td style="padding: 8px 10px;">-51.6 dB</td>
                           <td style="padding: 8px 10px;">-117.3 dBFS</td>
@@ -3527,33 +3525,6 @@
                           <td style="padding: 8px 10px;">-136.5 dBFS</td>
                           <td style="padding: 8px 10px;">-126.0 dBFS</td>
                           <td style="padding: 8px 10px;">-93.6 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">極零點整形 (Pole-Zero)</td>
-                          <td style="padding: 8px 10px;">-56.0 dB</td>
-                          <td style="padding: 8px 10px;">-118.0 dBFS</td>
-                          <td style="padding: 8px 10px;">-84.0 dBFS</td>
-                          <td style="padding: 8px 10px;">-163.3 dBFS</td>
-                          <td style="padding: 8px 10px;">-152.5 dBFS</td>
-                          <td style="padding: 8px 10px;">-80.6 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">安全極零點整形 (Pole-Zero Safe)</td>
-                          <td style="padding: 8px 10px;">-56.0 dB</td>
-                          <td style="padding: 8px 10px;">-118.0 dBFS</td>
-                          <td style="padding: 8px 10px;">-84.0 dBFS</td>
-                          <td style="padding: 8px 10px;">-149.7 dBFS</td>
-                          <td style="padding: 8px 10px;">-141.9 dBFS</td>
-                          <td style="padding: 8px 10px;">-85.2 dBFS</td>
-                        </tr>
-                        <tr>
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">高通高斯 (HP-Gauss)</td>
-                          <td style="padding: 8px 10px;">-38.5 dB</td>
-                          <td style="padding: 8px 10px;">-100.7 dBFS</td>
-                          <td style="padding: 8px 10px;">-92.5 dBFS</td>
-                          <td style="padding: 8px 10px;">-106.8 dBFS</td>
-                          <td style="padding: 8px 10px;">-98.6 dBFS</td>
-                          <td style="padding: 8px 10px;">-96.8 dBFS</td>
                         </tr>
                       </tbody>
                     </table>
@@ -3563,16 +3534,16 @@
                   <!-- 區塊五：發燒全鏈路聲音搭配指南 -->
                   <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">五、發燒最佳全鏈路聲音搭配指南 (Acoustic Matching Guide)</h4>
                   <ul>
-                    <li><strong>最高保真監聽組合（旗艦推薦預設）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>三角分佈 (TPDF) 或 高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。全頻段絕對零相位失真、阻帶衰減 &gt;140 dB，音場定位如刀刻清晰，忠實呈現交響樂與母帶細節。</li>
-                    <li><strong>極致漆黑背景與微弱細節挖掘（PCM / R2R 推薦）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>4x / 8x PCM</code> ➔ <code>15 階極致整形 (NS-15) 或 極零點整形 (Pole-Zero)</code> ➔ <code>關閉</code>。高階心理聲學與極零點整形將敏感頻段底噪深挖至極限漆黑，殘響與空間空氣感纖毫畢現。</li>
-                    <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準・最小相位 (Kaiser-Min)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>高通三角分佈 (HP-TPDF)</code> ➔ <code>DSD128</code> ➔ <code>關閉</code>。極短的前鈴振讓能量集中於脈衝起始，爵士鼓點與低頻下潛凝聚結實、速度感凌厲。</li>
-                    <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑・線性相位 (Spline-Lin)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。泛音溫暖厚實自然、消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
-                    <li><strong>黑膠老類比韻味組合</strong>：<code>平滑・最小相位 (Spline-Min)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD64 / DSD128</code> ➔ <code>關閉</code>。極短前鈴振加短後鈴振，徹底消除數位硬邊，重現經典類比溫潤厚重感。</li>
-                    <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階延伸補償 (EC-7)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。純高斯平滑包絡搭配 7 階 Trellis 強化修正，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
-                    <li><strong>高線性溫潤平衡組合</strong>：<code>切趾・均衡 (Apod-2)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。人聲與微細節透明自然、超聲噪聲更低且 CPU 負載輕盈。</li>
-                    <li><strong>老 CD 母帶淨化組合</strong>：<code>切趾・陡降 (Apod-3) 或 高斯・極致長階 (Gauss-XL)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD256</code>。提前於奈奎斯特前垂直切趾，徹底抹除早期 CD 錄音預響鈴與毛躁感。</li>
-                    <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM 或 DSD256</code> ➔ <code>15 階極致整形 (NS-15) / 高通高斯 (HP-Gauss)</code> ➔ <code>關閉</code>。Partitioned FFT 百萬階多相卷積提供平坦至 22.02 kHz 的通帶與針點結像。</li>
-                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>關閉</code>。262k-pt FFT 兩百萬階磚牆結合 7 階超淨 Trellis（DSD512 訊噪比 232.4 dB），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
+                    <li><strong>最高保真監聽組合（旗艦推薦預設）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。全頻段絕對零相位失真、阻帶衰減 &gt;140 dB，音場定位如刀刻清晰，忠實呈現交響樂與母帶細節。</li>
+                    <li><strong>極致漆黑背景與微弱細節挖掘（PCM / R2R 推薦）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>4x / 8x PCM</code> ➔ <code>15 階極致整形 (NS-15)</code> ➔ <code>關閉</code>。高階心理聲學整形將敏感頻段底噪深挖至極限漆黑，殘響與空間空氣感纖毫畢現。</li>
+                    <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準・最小相位 (Kaiser-Min)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>DSD128</code> ➔ <code>關閉</code>。極短的前鈴振讓能量集中於脈衝起始，爵士鼓點與低頻下潛凝聚結實、速度感凌厲。</li>
+                    <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑・線性相位 (Spline-Lin)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。泛音溫暖厚實自然、消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
+                    <li><strong>黑膠老類比韻味組合</strong>：<code>平滑・最小相位 (Spline-Min)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>DSD64 / DSD128</code> ➔ <code>關閉</code>。極短前鈴振加短後鈴振，徹底消除數位硬邊，重現經典類比溫潤厚重感。</li>
+                    <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階延伸補償 (EC-7)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。純高斯平滑包絡搭配 7 階 Trellis 強化修正，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
+                    <li><strong>高線性溫潤平衡組合</strong>：<code>切趾・均衡 (Apod-2)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。人聲與微細節透明自然、超聲噪聲更低且 CPU 負載輕盈。</li>
+                    <li><strong>老 CD 母帶淨化組合</strong>：<code>切趾・陡降 (Apod-3) 或 高斯・極致長階 (Gauss-XL)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD256</code>。提前於奈奎斯特前垂直切趾，徹底抹除早期 CD 錄音預響鈴與毛躁感。</li>
+                    <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM（搭配 15 階極致整形 NS-15）或 DSD256</code> ➔ <code>關閉</code>。Partitioned FFT 百萬階多相卷積提供平坦至 22.02 kHz 的通帶與針點結像。</li>
+                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>關閉</code>。262k-pt FFT 兩百萬階磚牆結合 7 階超淨 Trellis（DSD512 訊噪比 232.4 dB），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
                   </ul>
 
                   <!-- 區塊六：電台音質強化與類比模擬模組 -->
@@ -4499,13 +4470,10 @@
                       <span class="roon-src-label-sub">Quantization Dither</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDitherSelector">
-                      <button class="dsp-pill" data-dither="none" title="Off：零抖動直出（直通截斷）">關閉</button>
+                      <button class="dsp-pill" data-dither="none" title="Off：不加抖動，直接捨入">關閉</button>
                       <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動（錄音室標準，絕對線性）">三角分佈</button>
                       <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高通塑形三角抖動（降低人耳敏感區底噪 ~4.3dB）">高通三角分佈</button>
                       <button class="dsp-pill" data-dither="shaped" title="NS-15：取樣率自適應 15 階高階心理聲學噪聲整形（Terhardt / ISO-226）＋超聲保護階梯">15 階極致整形</button>
-                      <button class="dsp-pill" data-dither="shibata" title="Pole-Zero：44.1/48k 使用 15 階心理聲學整形；>=88.2k 啟用 6/8 階極零點共振整形（可聽帶噪底狂降 >25–89 dB）與防飽和保護。與安全極零點整形比較，44.1/48 kHz 輸出時，兩者效果相同">極零點整形</button>
-                      <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體更友善。與極零點整形比較，44.1/48 kHz 輸出時，兩者效果相同">安全極零點整形</button>
-                      <button class="dsp-pill" data-dither="gauss" title="HP-Gauss：256-bit Xoshiro256++ 高通高斯分佈抖動（打散 DSD 極限環與閒置雜音並壓低音頻噪底）">高通高斯</button>
                     </div>
                   </div>
 

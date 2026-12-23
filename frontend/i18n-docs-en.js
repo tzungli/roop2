@@ -811,13 +811,11 @@
                 When reducing 64-bit floating-point audio to 24-bit/16-bit PCM or feeding a 1-bit Delta-Sigma DSD modulator, wordlength reduction is required.
                 Without dither, quantization error correlates strongly with the input signal, creating severe harmonic distortion and audible harshness at low signal levels.
                 By Lipshitz &amp; Vanderkooy's Theorem, applying the correct Probability Density Function (PDF) completely decorrelates error from signal:
-                <br>• <strong>Off</strong>: Zero-dither direct truncation; only for testing or 32-bit native pass-through.
+                <br>• <strong>Off</strong>: Rounds without dither; only for testing. With all effects off the output is already bit-perfect, so this is not needed for that.
                 <br>• <strong>TPDF</strong>: Standard 2 LSB triangular PDF dither (THD 26 dB below Off at -90 dBFS). <strong>Sonic Character</strong>: Neutral, uncolored studio linearity.
                 <br>• <strong>HP-TPDF</strong>: High-pass shaped triangular dither lowering sensitive 1–4 kHz noise by <strong>4.1 dB</strong>. <strong>Sonic Character</strong>: Quieter vocal midrange and finer treble texture.
                 <br>• <strong>NS-15</strong>: Sample-rate adaptive 15-tap Terhardt / ISO-226 psychoacoustic noise shaping with ultrasonic guard. <strong>Sonic Character</strong>: Inky-black audible background revealing room decay and micro-details.
-                <br>• <strong>Pole-Zero</strong>: 15-tap shaping at 44.1/48 kHz; 6th/8th-order Chebyshev-Butterworth pole-zero shaping at &ge;88.2 kHz (in-band noise below TPDF by 21.8 dB at 88.2 kHz, 52.7 dB at 176.4 kHz and 89.5 dB at 384 kHz) with anti-windup. <strong>Sonic Character</strong>: Reference density and deep silence for high-rate PCM and 16/18/20-bit R2R DACs. (Same result as Pole-Zero Safe at 44.1/48 kHz output.)
-                <br>• <strong>Pole-Zero Safe</strong>: Tweeter-safe dual-band pole-zero shaping with in-band noise 42.1 dB below TPDF at 176.4 kHz and 20–50 kHz noise 4.6 dB below Pole-Zero (6.3 dB at 88.2 kHz). <strong>Sonic Character</strong>: Pitch-black background with gentle ultrasonic energy ideal for ribbon/electrostatic tweeters and tube amps. (Same result as Pole-Zero at 44.1/48 kHz output.)
-                <br>• <strong>HP-Gauss</strong>: 256-bit Xoshiro256++ high-pass Gaussian dither. <strong>Sonic Character</strong>: Warm, grain-free presentation. For DSD, the SNR differs by less than 0.5 dB between dither modes.
+                <br>For DSD upsampling, the modulators always use a built-in high-pass Gaussian dither and this option has no effect; measured for DSD, the SNR differs by less than 0.5 dB between dither modes.
               </p>
 
               <!-- Table 4-1: Dither -->
@@ -863,7 +861,7 @@
                       <td style="padding: 8px 10px;">-103.9 dBFS</td>
                       <td style="padding: 8px 10px;">-99.0 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
+                    <tr>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">NS-15</td>
                       <td style="padding: 8px 10px;">-51.6 dB</td>
                       <td style="padding: 8px 10px;">-117.3 dBFS</td>
@@ -871,33 +869,6 @@
                       <td style="padding: 8px 10px;">-136.5 dBFS</td>
                       <td style="padding: 8px 10px;">-126.0 dBFS</td>
                       <td style="padding: 8px 10px;">-93.6 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Pole-Zero</td>
-                      <td style="padding: 8px 10px;">-56.0 dB</td>
-                      <td style="padding: 8px 10px;">-118.0 dBFS</td>
-                      <td style="padding: 8px 10px;">-84.0 dBFS</td>
-                      <td style="padding: 8px 10px;">-163.3 dBFS</td>
-                      <td style="padding: 8px 10px;">-152.5 dBFS</td>
-                      <td style="padding: 8px 10px;">-80.6 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Pole-Zero Safe</td>
-                      <td style="padding: 8px 10px;">-56.0 dB</td>
-                      <td style="padding: 8px 10px;">-118.0 dBFS</td>
-                      <td style="padding: 8px 10px;">-84.0 dBFS</td>
-                      <td style="padding: 8px 10px;">-149.7 dBFS</td>
-                      <td style="padding: 8px 10px;">-141.9 dBFS</td>
-                      <td style="padding: 8px 10px;">-85.2 dBFS</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">HP-Gauss</td>
-                      <td style="padding: 8px 10px;">-38.5 dB</td>
-                      <td style="padding: 8px 10px;">-100.7 dBFS</td>
-                      <td style="padding: 8px 10px;">-92.5 dBFS</td>
-                      <td style="padding: 8px 10px;">-106.8 dBFS</td>
-                      <td style="padding: 8px 10px;">-98.6 dBFS</td>
-                      <td style="padding: 8px 10px;">-96.8 dBFS</td>
                     </tr>
                   </tbody>
                 </table>
@@ -907,14 +878,14 @@
               <!-- Section 5: Audiophile Synergy Matching Guide -->
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">5. Full-Chain Audiophile Acoustic Synergy Matching Guide</h4>
               <ul>
-                <li><strong>Ultimate Master Monitoring (Flagship Default)</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>TPDF / HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
-                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15 / Pole-Zero</code> &rarr; <code>Off</code>. High-order psychoacoustic and pole-zero shaping digs deep into the audible floor to expose delicate hall decay.</li>
-                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>HP-TPDF</code> &rarr; <code>DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
-                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Velvety treble and natural harmonics without digital hardness.</li>
-                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
-                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
-                <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
-                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with the 7th-order Ultra Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
+                <li><strong>Ultimate Master Monitoring (Flagship Default)</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
+                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15</code> &rarr; <code>Off</code>. High-order psychoacoustic shaping digs deep into the audible floor to expose delicate hall decay.</li>
+                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
+                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Velvety treble and natural harmonics without digital hardness.</li>
+                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
+                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
+                <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
+                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with the 7th-order Ultra Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
               </ul>
 
               <!-- Section 6: Radio Enhancer & Analog Character Modules -->

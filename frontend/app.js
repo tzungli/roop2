@@ -213,9 +213,32 @@ function migrateDsdHeadroomDefault() {
   const upgrade = (dsp) => {
     if (dsp && typeof dsp === 'object' && Number(dsp.dsdHeadroomDb) === -3) dsp.dsdHeadroomDb = DEFAULT_DSD_HEADROOM_DB;
   };
+  updateSavedDspSettings(upgrade);
+  localStorage.setItem(doneKey, '1');
+}
+
+function normalizeDither(mode) {
+  const m = String(mode || '').toLowerCase();
+  if (m === 'shibata' || m === 'shibata-safe') return 'shaped';
+  return ['none', 'hp-tpdf', 'shaped'].includes(m) ? m : 'tpdf';
+}
+
+// Choosing a DAC bit depth of 32 used to force the dither off; undo that once
+function migrateForcedDitherOff() {
+  const doneKey = 'rooplayer_dither_modes_v2';
+  if (localStorage.getItem(doneKey)) return;
+  const restore = (dsp) => {
+    if (dsp && typeof dsp === 'object' && Number(dsp.dacBits) === 32 && dsp.dither === 'none') dsp.dither = 'tpdf';
+  };
+  updateSavedDspSettings(restore);
+  localStorage.setItem(doneKey, '1');
+}
+
+// Applies a change to the main DSP settings and to those saved for each output device
+function updateSavedDspSettings(change) {
   for (const [key, each] of [
-    ['rooplayer_dsp_settings', upgrade],
-    ['rooplayer_zone_dsp_profiles', (all) => Object.values(all).forEach(upgrade)],
+    ['rooplayer_dsp_settings', change],
+    ['rooplayer_zone_dsp_profiles', (all) => Object.values(all).forEach(change)],
   ]) {
     try {
       const saved = JSON.parse(localStorage.getItem(key) || 'null');
@@ -224,7 +247,6 @@ function migrateDsdHeadroomDefault() {
       localStorage.setItem(key, JSON.stringify(saved));
     } catch (_) {}
   }
-  localStorage.setItem(doneKey, '1');
 }
 
 function normalizeHeadroomDb(db) {
@@ -824,6 +846,7 @@ const state = {
   dsp: (() => {
     try {
       migrateDsdHeadroomDefault();
+      migrateForcedDitherOff();
     } catch (_) {}
     try {
       const saved = JSON.parse(localStorage.getItem('rooplayer_dsp_settings') || '{}');
@@ -845,7 +868,7 @@ const state = {
         dsd48k: saved.dsd48k === true,
         filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
         ultrasonicFilter: normalizeUltrasonicFilter(saved.ultrasonicFilter),
-        dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'shibata', 'shibata-safe', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
+        dither: normalizeDither(saved.dither),
         dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(saved.dacBits, 10)) ? parseInt(saved.dacBits, 10) : 0,
         dsdHeadroomDb: normalizeDsdHeadroomDb(saved.dsdHeadroomDb),
         headroomEnabled: saved.headroomEnabled === true,
@@ -18932,7 +18955,7 @@ function updateSignalPathUI(track = null) {
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
       if (outDesc) {
-        if (isAirPlayZone) outDesc.textContent = 'AirPlay 44.1kHz / 16-bit ALAC（Kaiser Sinc + Pole-Zero Dither）';
+        if (isAirPlayZone) outDesc.textContent = 'AirPlay 44.1kHz / 16-bit ALAC（Kaiser Sinc + NS-15 Dither）';
         else if (isDlna) outDesc.textContent = `${networkProtocolLabel(state.activeDlnaDevice)} 即時串流 (${state.activeDlnaDevice.ip || ''})`;
         else if (_radioUsingExclusive) outDesc.textContent = 'WASAPI Exclusive / ASIO 獨佔直出';
         else outDesc.textContent = sharedMixerLabel();
@@ -22064,7 +22087,6 @@ function syncDspInteractionConstraints() {
   if (toggleDsfDirect) toggleDsfDirect.checked = dsfDirect;
   const dsfDirectStatus = document.getElementById('museDsfDirectStatus');
   if (dsfDirectStatus) dsfDirectStatus.textContent = dsfDirect ? '啟用' : '停用';
-  const dacBits = Number(state.dsp.dacBits || 0);
 
   // 1. PCM vs DSD exclusive parameter groups
   const orderGroup = document.getElementById('dspOrderGroup');
@@ -22134,26 +22156,14 @@ function syncDspInteractionConstraints() {
     setDspPillDisabled(p, isDsd, msg('DSD 為 1-bit 串流，不適用 PCM 位元深度量化', 'DSD is 1-bit; PCM bit-depth quantization does not apply'));
   });
 
-  // 4. Quantization Dither vs DSD & 32-bit PCM
-  const pcmOnlyShapers = ['shaped', 'shibata', 'shibata-safe'];
-  const lockAllNonNoneDither = !isDsd && dacBits === 32;
+  // 4. Quantization dither applies to PCM output; the DSD modulators have their own.
+  // The saved choice stays, so it is back when DSD upsampling is turned off.
+  const ditherLocked = isDsd && !!state.dsp.enabled && !state.dsp.analogProcessingEnabled;
+  const ditherGroup = document.getElementById('dspDitherGroup');
+  if (ditherGroup) ditherGroup.classList.toggle('is-dsp-locked', ditherLocked);
   document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
-    const dm = String(p.getAttribute('data-dither') || '');
-    if (isDsd && pcmOnlyShapers.includes(dm)) {
-      setDspPillDisabled(p, true, msg('DSD 模式停用高階 PCM 噪聲整形，避免超聲噪聲灌入調變器失真', 'High-order PCM noise shaping is disabled in DSD mode to prevent modulator overload'));
-    } else if (lockAllNonNoneDither && dm !== 'none') {
-      setDspPillDisabled(p, true, msg('32-bit 原生輸出無需額外量化抖動', '32-bit native output requires no quantization dither'));
-    } else {
-      setDspPillDisabled(p, false);
-    }
+    setDspPillDisabled(p, ditherLocked, msg('DSD 升頻使用內建抖動，此選項僅適用 PCM 輸出', 'DSD upsampling uses its own dither; this option applies to PCM output only'));
   });
-  if (isDsd && pcmOnlyShapers.includes(String(state.dsp.dither || ''))) {
-    state.dsp.dither = 'gauss';
-    changed = true;
-  } else if (lockAllNonNoneDither && state.dsp.dither !== 'none') {
-    state.dsp.dither = 'none';
-    changed = true;
-  }
   document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dither') === String(state.dsp.dither || 'tpdf'));
   });
@@ -22742,7 +22752,7 @@ function initDspControls() {
     });
   }
 
-  // 量化抖動演算法選擇 (gauss1, tpdf, none)
+  // 量化抖動演算法選擇
   const dspDitherSelector = document.getElementById('dspDitherSelector');
   const dspActiveDitherHint = document.getElementById('dspActiveDitherHint');
   if (dspDitherSelector) {
@@ -30371,7 +30381,7 @@ function cloneDspConfig(dspObj) {
     dsd48k: !!src.dsd48k,
     filterPhase: isValidFilterPhaseId(src.filterPhase) ? src.filterPhase : 'precise-linear',
     ultrasonicFilter: normalizeUltrasonicFilter(src.ultrasonicFilter),
-    dither: src.dither || 'tpdf',
+    dither: normalizeDither(src.dither),
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
     dsdHeadroomDb: normalizeDsdHeadroomDb(src.dsdHeadroomDb),
     headroomEnabled: !!src.headroomEnabled,

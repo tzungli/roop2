@@ -773,8 +773,7 @@ impl RealtimeDspPipeline {
         };
 
         let (dsd_mod, dsd_stage2_ratio, dsd_samples_per_block, s1_buf_l, s1_buf_r) = if dsd_rate > 0 {
-            let dither = DitherType::from_str_opt(&cfg.extra.dither).unwrap_or(DitherType::Gauss);
-            let mut m = DsdModulator::new(cfg.dsd_order, &cfg.filter_name, dither, None);
+            let mut m = DsdModulator::new(cfg.dsd_order, &cfg.filter_name, DitherType::Gauss, None);
             m.set_dsd_rate(dsd_rate);
             let s2_ratio = (dsd_rate / output_rate).max(1) as usize;
             let spb = (32_768 / s2_ratio).max(1);

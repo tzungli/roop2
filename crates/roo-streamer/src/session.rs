@@ -1548,7 +1548,6 @@ pub fn start_progressive_stream_after(
             file.flush()?;
         }
 
-        let dither_type = opts.dither.as_deref().and_then(DitherType::from_str_opt).unwrap_or(DitherType::Gauss);
         // Two-stage audiophile DSD upsampling:
         // Stage 1: Polyphase FIR anti-imaging filter (176.4 kHz for DSD64, 352.8 kHz for DSD128/256/512)
         // Stage 2: Forward-difference 64-bit Hermite + parallel L/R AVX2+FMA CLANS modulator.
@@ -1562,7 +1561,7 @@ pub fn start_progressive_stream_after(
         let stage1_ratio = stage1_rate as f64 / src_rate as f64;
         let stage2_ratio: usize = (dsd_rate / stage1_rate) as usize; // exact integer: 8, 16, 32, or 64
 
-        let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, dither_type, None);
+        let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, DitherType::Gauss, None);
         modulator.set_dsd_rate(dsd_rate);
 
         // Shorten initial synchronous pre-render: 0.6s on mid-track DSP switches/seeks (start_sec > 0),
@@ -2455,7 +2454,6 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         let ratio = dsd_rate as f64 / src_rate as f64;
         let inv_ratio = 1.0 / ratio;
 
-        let dither_type = opts.dither.as_deref().and_then(DitherType::from_str_opt).unwrap_or(DitherType::Gauss);
         let stage1_rate: u32 = if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
             dsd_base * 4
         } else {
@@ -2469,7 +2467,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         let stage1_ratio = stage1_rate as f64 / src_rate as f64;
         let stage2_ratio: usize = (dsd_rate / stage1_rate) as usize;
 
-        let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, dither_type, None);
+        let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, DitherType::Gauss, None);
         modulator.set_dsd_rate(dsd_rate);
 
         let total_dsd_samples = (left.len() as f64 * ratio).round() as usize;
