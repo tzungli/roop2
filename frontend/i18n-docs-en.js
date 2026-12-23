@@ -220,13 +220,13 @@
                 <span class="spec-value">FLAC (24/192), WAV (32-bit Float), AIFF, DSF (DSD64/128/256/512), DFF, MP3, M4A, AAC, OGG</span>`,
 
     'about.tech.s2': `<span class="spec-label">PCM Upsampling Engine</span>
-                <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 11 filters including Sinc-2M, Sinc-1M, Apod-3, Gauss-XL, and Gauss-L (stopband down to -229 dB)</span>`,
+                <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 11 filters including Sinc-2M, Sinc-1M, Apod-3, Gauss-XL, and Gauss-L (residue above 22.05 kHz as low as -255 dB)</span>`,
 
     'about.tech.s3': `<span class="spec-label">DSD Modulator</span>
-                <span class="spec-value">7 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, EC-5/7 Ultra, and Trellis-7 M8 (DSD64 to DSD512, in-band SNR up to 254.30 dB)</span>`,
+                <span class="spec-value">7 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, EC-5/7 Ultra, and Trellis-7 M8 (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
-                <span class="spec-value">Headroom management (-24dB to 0dB), Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), 30k/40k ultrasonic filter (optional)</span>`,
+                <span class="spec-value">Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), 30k/40k ultrasonic filter (optional)</span>`,
 
     'about.tech.s5': `<span class="spec-label">Audio Output Architecture</span>
                 <span class="spec-value"><span class="win-only">WASAPI Exclusive Mode, native ASIO output, </span>DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay<span class="win-only"> &amp; Spotify Connect</span> receiver streaming</span>`,
@@ -254,318 +254,522 @@
               <p style="font-size: 12.5px; margin-bottom: 8px;">
                 <code>rooUpscaler</code> combines four foundational orthogonal profiles (<strong>Frequency Roll-off</strong> &times; <strong>Phase Profile</strong>) with seven flagship long-tap linear-phase filters, each tuned with a distinct sonic signature:
                 <br>• <strong>Kaiser-Lin</strong>: Kaiser-window linear-phase FIR (&beta; &approx; 14.47, A<sub>s</sub> &ge; 140 dB), dead-flat 0–20 kHz with absolute zero phase distortion. <strong>Sonic Character</strong>: Neutral, transparent, wide soundstage with surgical imaging—ideal for reference monitoring and orchestral works.
-                <br>• <strong>Kaiser-Min</strong>: Kaiser-window minimum-phase FIR with strictly zero pre-ringing (0.00%). <strong>Sonic Character</strong>: Explosive transient snap on drums and plucked strings, tight punchy bass, and focused front-to-back impact.
-                <br>• <strong>Spline-Lin</strong>: Smooth Gaussian-roll-off linear-phase FIR cutting ringing duration by &gt;55%. <strong>Sonic Character</strong>: Silky treble, relaxed natural harmonics, zero digital glare, and an airy, effortless hall presence.
-                <br>• <strong>Spline-Min</strong>: Zero pre-ringing plus ultra-short post-ringing aligned with psychoacoustic masking. <strong>Sonic Character</strong>: Warm, organic, fatigue-free analog character reminiscent of classic vinyl—superb for vocals and jazz.
+                <br>• <strong>Kaiser-Min</strong>: Kaiser-window minimum-phase FIR with only 0.08 ms of pre-ringing. <strong>Sonic Character</strong>: Explosive transient snap on drums and plucked strings, tight punchy bass, and focused front-to-back impact.
+                <br>• <strong>Spline-Lin</strong>: Smooth Gaussian-roll-off linear-phase FIR cutting ringing duration by about 55%. <strong>Sonic Character</strong>: Silky treble, relaxed natural harmonics, zero digital glare, and an airy, effortless hall presence.
+                <br>• <strong>Spline-Min</strong>: Very short pre-ringing (0.06 ms) plus short post-ringing aligned with psychoacoustic masking. <strong>Sonic Character</strong>: Warm, organic, fatigue-free analog character reminiscent of classic vinyl—superb for vocals and jazz.
                 <br>• <strong>Gauss-S</strong>: Short-transient pure Gaussian polyphase linear-phase filter tailored for 88.2/96/192 kHz hi-res masters. <strong>Sonic Character</strong>: Ultra-short natural ringing, agile micro-dynamics, and light, open airiness.
                 <br>• <strong>Gauss-L</strong>: Pure Gaussian window (&sigma; = 0.17L) with 449 input taps, flat through 20 kHz, -166.6 dB at Nyquist, and smooth ringing envelope with no sharp truncation edges. <strong>Sonic Character</strong>: Versatile all-rounder balancing high resolution with lush vocals and a spacious 3D stage.
-                <br>• <strong>Gauss-XL</strong>: Ultra-long apodizing Gaussian linear-phase filter (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x), flat to 21 kHz and -195 dB by 21.7 kHz. <strong>Sonic Character</strong>: Pairs Gaussian smoothness with deep apodizing cleanup of early-CD harshness for a refined, velvety presentation.
+                <br>• <strong>Gauss-XL</strong>: Ultra-long apodizing Gaussian linear-phase filter (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x), flat to 21 kHz and -253.5 dB by 21.6 kHz. <strong>Sonic Character</strong>: Pairs Gaussian smoothness with deep apodizing cleanup of early-CD harshness for a refined, velvety presentation.
                 <br>• <strong>Apod-2</strong>: 1,281-tap extended apodizing brickwall (A<sub>s</sub> = 175 dB), flat to 20.8 kHz (0.000 dB) and -183.0 dB right at Nyquist. <strong>Sonic Character</strong>: High micro-detail density, crisp articulation, and crystal-clear spatial layering.
-                <br>• <strong>Apod-3</strong>: Ultra-long steep apodizing brickwall (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x, A<sub>s</sub> = 195 dB) via 16k-pt Partitioned FFT (<strong>7.65 ms/s at 4x</strong>). Flat to <strong>21.00 kHz</strong>, plunging to <strong>-210.42 dB by 21.60 kHz</strong> (-229.08 dB at 22.05 kHz). <strong>Sonic Character</strong>: Rescues 1980s/1990s CD masters by erasing legacy ADC pre-ringing and digital grain for a silky, pitch-black background.
-                <br>• <strong>Sinc-1M</strong>: <strong>Partitioned FFT Polyphase Convolution</strong> with 65,535 taps/phase (<strong>1,048,545 taps</strong> at 16x), flat to 21.95 kHz, -205.3 dB first-image rejection at 22.15 kHz, and 242.5 dB 1 kHz SNR (17.0 ms/s at 4x). <strong>Sonic Character</strong>: Pinpoint imaging, cavernous hall decay, and dramatic instrument separation.
-                <br>• <strong>Sinc-2M</strong>: 262,144-pt <strong>Partitioned FFT Overlap-Save Polyphase Convolution</strong> with <strong>131,071 taps/phase</strong> (<strong>2,097,121 taps</strong> at 16x), flat to <strong>22.00 kHz (0.0000 dB)</strong> and <strong>-209.97 dB</strong> rejection at 22.10 kHz (14.0 ms/s at 4x). <strong>Sonic Character</strong>: Flagship reference brickwall delivering holographic 3D soundstage depth and lifelike room envelopment.
+                <br>• <strong>Apod-3</strong>: Ultra-long steep apodizing brickwall (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x, A<sub>s</sub> = 195 dB) via 16k-pt Partitioned FFT (<strong>7.65 ms/s at 4x</strong>). Flat to <strong>21.00 kHz</strong>, plunging to <strong>-210.2 dB by 21.60 kHz</strong> (-227.3 dB at 22.05 kHz). <strong>Sonic Character</strong>: Rescues 1980s/1990s CD masters by erasing legacy ADC pre-ringing and digital grain for a silky, pitch-black background.
+                <br>• <strong>Sinc-1M</strong>: <strong>Partitioned FFT Polyphase Convolution</strong> with 65,535 taps/phase (<strong>1,048,545 taps</strong> at 16x), flat to 22.02 kHz and -191.0 dB at 22.05 kHz (17.0 ms/s at 4x). <strong>Sonic Character</strong>: Pinpoint imaging, cavernous hall decay, and dramatic instrument separation.
+                <br>• <strong>Sinc-2M</strong>: 262,144-pt <strong>Partitioned FFT Overlap-Save Polyphase Convolution</strong> with <strong>131,071 taps/phase</strong> (<strong>2,097,121 taps</strong> at 16x), flat to <strong>22.03 kHz</strong> and <strong>-196.0 dB</strong> at 22.05 kHz (14.0 ms/s at 4x). <strong>Sonic Character</strong>: Flagship reference brickwall delivering holographic 3D soundstage depth and lifelike room envelopment.
               </p>
 
-              <!-- Table 1-1: Frequency Response Attenuation Benchmark -->
-              <div style="overflow-x: auto; margin-bottom: 12px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 1-1: Frequency Response Attenuation (Benchmark: 44.1 kHz input &rarr; 4x PCM upsampling to 176.4 kHz, Nyquist = 22.05 kHz)</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+              <!-- Tables 1-1 and 1-2: Frequency Response and Ringing -->
+              <div style="overflow-x: auto; margin-bottom: 16px;">
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 1-1: Measured Frequency Response (44.1 kHz input, 4x upsampling to 176.4 kHz, impulse-response FFT)</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
                       <th style="padding: 8px 10px;">SRC Filter</th>
-                      <th style="padding: 8px 10px;">10 kHz</th>
                       <th style="padding: 8px 10px;">18 kHz</th>
                       <th style="padding: 8px 10px;">20 kHz</th>
+                      <th style="padding: 8px 10px;">21 kHz</th>
                       <th style="padding: 8px 10px;">22.05 kHz (Nyquist)</th>
-                      <th style="padding: 8px 10px;">24 kHz (Stopband)</th>
-                      <th style="padding: 8px 10px;">30 kHz (Ultrasonic)</th>
+                      <th style="padding: 8px 10px;">24 kHz</th>
+                      <th style="padding: 8px 10px;">30 kHz</th>
+                      <th style="padding: 8px 10px;">Highest residue above 22.05 kHz</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">Kaiser-Lin</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-142.55 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-151.01 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-161.50 dB</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Lin</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-5.373 dB</td>
+                      <td style="padding: 8px 10px;">-142.6 dB</td>
+                      <td style="padding: 8px 10px;">-150.7 dB</td>
+                      <td style="padding: 8px 10px;">-160.5 dB</td>
+                      <td style="padding: 8px 10px;">-141.2 dB</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">Kaiser-Min</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.008 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-140.61 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-152.02 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-165.14 dB</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Min</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-5.373 dB</td>
+                      <td style="padding: 8px 10px;">-142.4 dB</td>
+                      <td style="padding: 8px 10px;">-152.3 dB</td>
+                      <td style="padding: 8px 10px;">-163.4 dB</td>
+                      <td style="padding: 8px 10px;">-141.1 dB</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Spline-Lin</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.016 dB</td>
-                      <td style="padding: 8px 10px; color: #fbbf24;">-7.902 dB</td>
-                      <td style="padding: 8px 10px;">-77.62 dB</td>
-                      <td style="padding: 8px 10px;">-73.48 dB</td>
-                      <td style="padding: 8px 10px;">-83.73 dB</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Spline-Lin</td>
+                      <td style="padding: 8px 10px;">-0.016 dB</td>
+                      <td style="padding: 8px 10px;">-7.902 dB</td>
+                      <td style="padding: 8px 10px;">-29.8 dB</td>
+                      <td style="padding: 8px 10px;">-77.6 dB</td>
+                      <td style="padding: 8px 10px;">-73.4 dB</td>
+                      <td style="padding: 8px 10px;">-84.7 dB</td>
+                      <td style="padding: 8px 10px;">-70.5 dB</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Spline-Min</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.002 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-0.016 dB</td>
-                      <td style="padding: 8px 10px; color: #fbbf24;">-7.902 dB</td>
-                      <td style="padding: 8px 10px;">-76.94 dB</td>
-                      <td style="padding: 8px 10px;">-73.86 dB</td>
-                      <td style="padding: 8px 10px;">-85.96 dB</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Spline-Min</td>
+                      <td style="padding: 8px 10px;">-0.016 dB</td>
+                      <td style="padding: 8px 10px;">-7.902 dB</td>
+                      <td style="padding: 8px 10px;">-29.8 dB</td>
+                      <td style="padding: 8px 10px;">-77.1 dB</td>
+                      <td style="padding: 8px 10px;">-73.5 dB</td>
+                      <td style="padding: 8px 10px;">-87.7 dB</td>
+                      <td style="padding: 8px 10px;">-70.4 dB</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">Gauss-L</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-166.61 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-200.09 dB (@23k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-237.20 dB</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-S</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-4.919 dB</td>
+                      <td style="padding: 8px 10px;">-42.4 dB</td>
+                      <td style="padding: 8px 10px;">-137.9 dB</td>
+                      <td style="padding: 8px 10px;">-166.1 dB</td>
+                      <td style="padding: 8px 10px;">-180.1 dB</td>
+                      <td style="padding: 8px 10px;">-137.9 dB</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">Apod-2</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB (0dB @20.8k)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-183.01 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-192.71 dB (@23k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-213.26 dB</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-L</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-6.339 dB</td>
+                      <td style="padding: 8px 10px;">-166.6 dB</td>
+                      <td style="padding: 8px 10px;">-210.8 dB</td>
+                      <td style="padding: 8px 10px;">-217.8 dB</td>
+                      <td style="padding: 8px 10px;">-166.6 dB</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">Apod-3</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (0dB @21.0k)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-229.08 dB (-210.4dB @21.6k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-227.46 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-234.67 dB</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-XL</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-268.3 dB</td>
+                      <td style="padding: 8px 10px;">-267.3 dB</td>
+                      <td style="padding: 8px 10px;">-281.1 dB</td>
+                      <td style="padding: 8px 10px;">-255.1 dB</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">Sinc-1M</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (0dB @21.95k)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">&lt; -175 dB (-205.29 dB @22.15k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">&lt; -205 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">&lt; -210 dB</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-2</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-183.0 dB</td>
+                      <td style="padding: 8px 10px;">-204.9 dB</td>
+                      <td style="padding: 8px 10px;">-209.0 dB</td>
+                      <td style="padding: 8px 10px;">-182.6 dB</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-3</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-227.3 dB</td>
+                      <td style="padding: 8px 10px;">-229.6 dB</td>
+                      <td style="padding: 8px 10px;">-235.5 dB</td>
+                      <td style="padding: 8px 10px;">-214.4 dB</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Sinc-1M</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-191.0 dB</td>
+                      <td style="padding: 8px 10px;">-226.7 dB</td>
+                      <td style="padding: 8px 10px;">-237.2 dB</td>
+                      <td style="padding: 8px 10px;">-191.0 dB</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">Sinc-2M</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.000 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.000 dB (0.0000dB @22.00k)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">&lt; -180 dB (-209.97 dB @22.10k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">&lt; -210 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">&lt; -215 dB</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Sinc-2M</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-196.0 dB</td>
+                      <td style="padding: 8px 10px;">-240.8 dB</td>
+                      <td style="padding: 8px 10px;">-254.6 dB</td>
+                      <td style="padding: 8px 10px;">-196.0 dB</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
 
-              <!-- Table 1-2: Time-Domain Ringing Benchmark -->
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 1-2: Time-Domain Transient Response &amp; Ringing Energy Distribution</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 1-2: Measured Roll-off Points and Ringing Length (same conditions; ringing is the time above -60 dB before and after the main peak)</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
                       <th style="padding: 8px 10px;">SRC Filter</th>
-                      <th style="padding: 8px 10px;">Total Taps</th>
-                      <th style="padding: 8px 10px;">Pre-Ringing Energy</th>
-                      <th style="padding: 8px 10px;">Post-Ringing Energy</th>
-                      <th style="padding: 8px 10px;">-60dB Ringing Duration</th>
-                      <th style="padding: 8px 10px;">Phase Profile</th>
-                      <th style="padding: 8px 10px;">Acoustic Signature</th>
+                      <th style="padding: 8px 10px;">-0.1 dB point</th>
+                      <th style="padding: 8px 10px;">-3 dB point</th>
+                      <th style="padding: 8px 10px;">-100 dB point</th>
+                      <th style="padding: 8px 10px;">Pre-ringing</th>
+                      <th style="padding: 8px 10px;">Post-ringing</th>
+                      <th style="padding: 8px 10px;">Phase</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">Kaiser-Lin</td>
-                      <td style="padding: 8px 10px;">929</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">2.494 ms</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>Absolute Zero Phase Distortion</strong></td>
-                      <td style="padding: 8px 10px;"><strong>Master Monitoring Purity</strong>: Expansive pinpoint soundstage, surgical instrument separation.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Lin</td>
+                      <td style="padding: 8px 10px;">20,519 Hz</td>
+                      <td style="padding: 8px 10px;">20,896 Hz</td>
+                      <td style="padding: 8px 10px;">21,840 Hz</td>
+                      <td style="padding: 8px 10px;">1.247 ms</td>
+                      <td style="padding: 8px 10px;">1.247 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">Kaiser-Min</td>
-                      <td style="padding: 8px 10px;">929</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.00% (Strictly Zero Pre-Ringing)</td>
-                      <td style="padding: 8px 10px;">100.00%</td>
-                      <td style="padding: 8px 10px;">3.005 ms</td>
-                      <td style="padding: 8px 10px;">Causal Minimum Delay</td>
-                      <td style="padding: 8px 10px;"><strong>Explosive Transient Punch</strong>: Energy concentrated at the leading edge, tight punchy bass and drum slam.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Min</td>
+                      <td style="padding: 8px 10px;">20,519 Hz</td>
+                      <td style="padding: 8px 10px;">20,896 Hz</td>
+                      <td style="padding: 8px 10px;">21,840 Hz</td>
+                      <td style="padding: 8px 10px;">0.079 ms</td>
+                      <td style="padding: 8px 10px;">2.925 ms</td>
+                      <td style="padding: 8px 10px;">Minimum phase</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">Spline-Lin</td>
-                      <td style="padding: 8px 10px;">257</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">1.134 ms (-55% duration)</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>Absolute Zero Phase Distortion</strong></td>
-                      <td style="padding: 8px 10px;"><strong>Lush &amp; Organic Staging</strong>: Ultra-short ringing, velvety smooth treble, lush natural harmonics.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Spline-Lin</td>
+                      <td style="padding: 8px 10px;">18,409 Hz</td>
+                      <td style="padding: 8px 10px;">19,501 Hz</td>
+                      <td style="padding: 8px 10px;">21,980 Hz</td>
+                      <td style="padding: 8px 10px;">0.567 ms</td>
+                      <td style="padding: 8px 10px;">0.567 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">Spline-Min</td>
-                      <td style="padding: 8px 10px;">257</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.00% (Strictly Zero Pre-Ringing)</td>
-                      <td style="padding: 8px 10px;">100.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">1.009 ms (-60% duration)</td>
-                      <td style="padding: 8px 10px;">Causal Minimum Delay</td>
-                      <td style="padding: 8px 10px;"><strong>Audiophile Vinyl Warmth</strong>: Zero pre-ringing plus short decay, zero digital edge, fatigue-free musicality.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Spline-Min</td>
+                      <td style="padding: 8px 10px;">18,409 Hz</td>
+                      <td style="padding: 8px 10px;">19,501 Hz</td>
+                      <td style="padding: 8px 10px;">22,375 Hz</td>
+                      <td style="padding: 8px 10px;">0.062 ms</td>
+                      <td style="padding: 8px 10px;">0.947 ms</td>
+                      <td style="padding: 8px 10px;">Minimum phase</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #2dd4bf;">Gauss-L</td>
-                      <td style="padding: 8px 10px;">1,793 (4x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399;">Smooth Gaussian Envelope</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>Absolute Zero Phase Distortion</strong></td>
-                      <td style="padding: 8px 10px;"><strong>All-Round Natural Staging</strong>: Zero truncation glare, spacious 3D soundstage with natural harmonics.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-S</td>
+                      <td style="padding: 8px 10px;">19,190 Hz</td>
+                      <td style="padding: 8px 10px;">19,855 Hz</td>
+                      <td style="padding: 8px 10px;">21,707 Hz</td>
+                      <td style="padding: 8px 10px;">0.862 ms</td>
+                      <td style="padding: 8px 10px;">0.862 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #f472b6;">Apod-2</td>
-                      <td style="padding: 8px 10px;">5,121 (4x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">High-Order Symmetric Brickwall</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>Absolute Zero Phase Distortion</strong></td>
-                      <td style="padding: 8px 10px;"><strong>Ultra-Transparent Detail</strong>: Extended 20.8kHz flat passband, -183dB Nyquist rejection, crisp micro-detail.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-L</td>
+                      <td style="padding: 8px 10px;">20,572 Hz</td>
+                      <td style="padding: 8px 10px;">20,891 Hz</td>
+                      <td style="padding: 8px 10px;">21,778 Hz</td>
+                      <td style="padding: 8px 10px;">1.536 ms</td>
+                      <td style="padding: 8px 10px;">1.536 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #e879f9;">Apod-3</td>
-                      <td style="padding: 8px 10px; font-weight: 600;">16,385 (4x)<br>65,537 (16x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399;">Apodizing Pre-Nyquist Cut<br>(7.65 ms / 1s stereo)</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>Absolute Zero Phase Distortion</strong><br>(-210.4 dB @21.6k)</td>
-                      <td style="padding: 8px 10px;"><strong>Early CD Master Cure</strong>: Cuts -210dB before 22.05kHz to erase vintage ADC Nyquist ringing, silky smooth clarity.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-XL</td>
+                      <td style="padding: 8px 10px;">21,248 Hz</td>
+                      <td style="padding: 8px 10px;">21,288 Hz</td>
+                      <td style="padding: 8px 10px;">21,399 Hz</td>
+                      <td style="padding: 8px 10px;">5.363 ms</td>
+                      <td style="padding: 8px 10px;">5.363 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fb923c;">Sinc-1M</td>
-                      <td style="padding: 8px 10px; font-weight: 600;">262,137 (4x)<br>1,048,545 (16x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399;">Partitioned FFT Zero-Shift<br>(17.0 ms / 1s stereo)</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>Absolute Zero Phase Distortion</strong><br>(242.48 dB SNR)</td>
-                      <td style="padding: 8px 10px;"><strong>Million-Tap Spatial Precision</strong>: Flat to 21.95kHz, -205dB image cut at 22.15kHz, deep hall ambiance.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-2</td>
+                      <td style="padding: 8px 10px;">21,395 Hz</td>
+                      <td style="padding: 8px 10px;">21,473 Hz</td>
+                      <td style="padding: 8px 10px;">21,673 Hz</td>
+                      <td style="padding: 8px 10px;">3.872 ms</td>
+                      <td style="padding: 8px 10px;">3.872 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-3</td>
+                      <td style="padding: 8px 10px;">21,222 Hz</td>
+                      <td style="padding: 8px 10px;">21,248 Hz</td>
+                      <td style="padding: 8px 10px;">21,315 Hz</td>
+                      <td style="padding: 8px 10px;">6.173 ms</td>
+                      <td style="padding: 8px 10px;">6.173 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Sinc-1M</td>
+                      <td style="padding: 8px 10px;">22,022 Hz</td>
+                      <td style="padding: 8px 10px;">22,023 Hz</td>
+                      <td style="padding: 8px 10px;">22,027 Hz</td>
+                      <td style="padding: 8px 10px;">6.774 ms</td>
+                      <td style="padding: 8px 10px;">6.774 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #c084fc;">Sinc-2M</td>
-                      <td style="padding: 8px 10px; font-weight: 600;">524,281 (4x)<br>2,097,121 (16x)</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px;">50.00%</td>
-                      <td style="padding: 8px 10px; color: #34d399;">262k-pt FFT Zero-Shift<br>(14.0 ms / 1s stereo)</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>Absolute Zero Phase Distortion</strong><br>(238.17 dB SNR)</td>
-                      <td style="padding: 8px 10px;"><strong>2.1M-Tap Ultimate Brickwall</strong>: 131,070&times;ratio taps, flat to 22.00kHz, -210dB cut at 22.10kHz, holographic 3D stage.</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Sinc-2M</td>
+                      <td style="padding: 8px 10px;">22,036 Hz</td>
+                      <td style="padding: 8px 10px;">22,037 Hz</td>
+                      <td style="padding: 8px 10px;">22,039 Hz</td>
+                      <td style="padding: 8px 10px;">7.069 ms</td>
+                      <td style="padding: 8px 10px;">7.069 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
 
-              <!-- Section 2: rooUpscaler 8 DSD Modulators: Sonic Character & Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 8 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
+              <!-- Section 2: rooUpscaler 7 DSD Modulators: Sonic Character & Benchmarks -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 7 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
                 rooPlayer features a pure 64-bit floating-point <strong>Three-Stage Polyphase Anti-Imaging Sigma-Delta Architecture</strong>: <strong>Stage 1</strong> upsamples to 352.8 kHz via the selected FIR / Partitioned FFT filter &rarr; <strong>Stage 1B</strong> upsamples 4x to <strong>1.4112 MHz</strong> via an <strong>AVX2 4-phase 16-tap Kaiser Anti-Imaging FIR</strong> (0.00000 dB flat 0–50 kHz, -135.44 dB image suppression) &rarr; <strong>Stage 2</strong> feeds parallel AVX2 modulators into native DSD rates:
                 <br>• <strong>SDM-5</strong>: 5th-order CRFB modulator (H<sub>&infin;</sub> = 1.55), ultra-low CPU load (3.7x real-time at DSD512). <strong>Sonic Character</strong>: Warm, full-bodied midrange with inviting analog musicality.
                 <br>• <strong>SDM-7</strong>: 7th-order CLANS modulator (H<sub>&infin;</sub> = 1.50, <strong>52.6 dB/oct</strong> noise-shaping slope). <strong>Sonic Character</strong>: Pitch-black background, crisp micro-dynamics, and expanded soundstage width.
-                <br>• <strong>EC-5</strong>: High-gain 5th-order NTF (H<sub>&infin;</sub> = 1.88) with AVX2 M=4 / L=32 Trellis error compensation (-12.1 to -13.5 dB lower ultrasonic noise). <strong>Sonic Character</strong>: Preserves 5th-order warmth while markedly improving treble clarity and tonal density.
-                <br>• <strong>EC-5 Ultra</strong>: Dual-band asymmetric 5th-order Trellis (H<sub>&infin;</sub> = 1.82, 14.5k/36kHz notches) tuned for DSD256/DSD512 (-186.38 dBFS ultrasonic floor, 1.66x real-time). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone paired with an ultra-clean ultrasonic floor friendly to sensitive tweeters.
-                <br>• <strong>EC-7</strong>: High-gain 7th-order NTF (H<sub>&infin;</sub> = 1.78) with 4-wide AVX2 M=4 / L=32 Trellis (245.48 dB SNR at DSD256). <strong>Sonic Character</strong>: Ultra-pure transparency with lifelike room reverberation and micro-detail.
-                <br>• <strong>EC-7 Ultra</strong>: Flagship dual-band asymmetric 7th-order Trellis (9.5k/18.5k/38kHz notches), achieving <strong>254.26 dB SNR</strong> and <strong>-222.68 dBFS ultrasonic floor</strong> at DSD512 (1.52x real-time). <strong>Sonic Character</strong>: Maximum resolution, deepest soundstage, and cleanest ultrasonic spectrum for DSD256/DSD512.
+                <br>• <strong>EC-5</strong>: High-gain 5th-order NTF (H<sub>&infin;</sub> = 1.88) with AVX2 M=4 / L=32 Trellis error compensation (20–50 kHz noise 12.6 to 12.7 dB below SDM-5 at DSD64 to DSD256). <strong>Sonic Character</strong>: Preserves 5th-order warmth while markedly improving treble clarity and tonal density.
+                <br>• <strong>EC-5 Ultra</strong>: Dual-band asymmetric 5th-order Trellis (H<sub>&infin;</sub> = 1.82, 14.5k/36kHz notches) tuned for DSD256/DSD512 (-139.0 dB of 20–50 kHz noise at DSD256). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone paired with an ultra-clean ultrasonic floor friendly to sensitive tweeters.
+                <br>• <strong>EC-7</strong>: High-gain 7th-order NTF (H<sub>&infin;</sub> = 1.78) with 4-wide AVX2 M=4 / L=32 Trellis (232.3 dB SNR at DSD256). <strong>Sonic Character</strong>: Ultra-pure transparency with lifelike room reverberation and micro-detail.
+                <br>• <strong>EC-7 Ultra</strong>: Flagship dual-band asymmetric 7th-order Trellis (9.5k/18.5k/38kHz notches), with <strong>-162.0 dB</strong> of 20–50 kHz noise and <strong>226.5 dB SNR</strong> at DSD256. <strong>Sonic Character</strong>: Maximum resolution, deepest soundstage, and cleanest ultrasonic spectrum for DSD256/DSD512.
                 <br>• <strong>Trellis-7 M8</strong>: 7th-order dual-band asymmetric resonator with AVX2 dual <strong>M=8 / L=64 8-path look-ahead Trellis</strong> (DSD64–DSD256). <strong>Sonic Character</strong>: Deepest look-ahead optimization for the lowest switching noise, supreme low-level linearity, and tactile, holographic air.
               </p>
 
-              <!-- Table 2-1: DSD 5th vs 7th Order Benchmark Table -->
+              <!-- Tables 2-1 and 2-2: DSD Modulators and DSD Headroom -->
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 2-1: DSD 5th vs 7th Order &amp; EC Modulator Objective Measurements (DSD64 / DSD128 / DSD256 / DSD512)</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 2-1: Measurements of the 7 DSD Modulators (44.1 kHz source, 1 kHz at -6 dBFS, Kaiser-Lin, HP-Gauss dither, full playback path)</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">Sample Rate</th>
-                      <th style="padding: 8px 10px;">Measured Metric</th>
-                      <th style="padding: 8px 10px;">SDM-5</th>
-                      <th style="padding: 8px 10px;">SDM-7</th>
-                      <th style="padding: 8px 10px;">Validation &amp; Acoustic Meaning</th>
+                      <th style="padding: 8px 10px;">Rate</th>
+                      <th style="padding: 8px 10px;">Modulator</th>
+                      <th style="padding: 8px 10px;">SNR (20 Hz–20 kHz)</th>
+                      <th style="padding: 8px 10px;">THD</th>
+                      <th style="padding: 8px 10px;">20–50 kHz noise</th>
+                      <th style="padding: 8px 10px;">Silence noise (20 Hz–20 kHz)</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: #fbbf24; vertical-align: top;">DSD64<br>(2.8224 MHz)</td>
-                      <td style="padding: 8px 10px;">Hamming Bit Distance</td>
-                      <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">48.48% Bit Difference (96.69% Byte Difference)</td>
-                      <td style="padding: 8px 10px;"><strong>100% Active Autonomy</strong>: Proves completely distinct, independent bitstreams.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td rowspan="7" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD64<br>(2.82 MHz)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
+                      <td style="padding: 8px 10px;">116.2 dB</td>
+                      <td style="padding: 8px 10px;">-136.0 dB</td>
+                      <td style="padding: 8px 10px;">-57.9 dB</td>
+                      <td style="padding: 8px 10px;">-134.9 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">Audio Band SNR / THD+N</td>
-                      <td style="padding: 8px 10px;">86.69 dB / -86.69 dB</td>
-                      <td style="padding: 8px 10px;">86.70 dB / -86.69 dB</td>
-                      <td style="padding: 8px 10px;">THD &lt; 0.00017%, pristine linearity without harmonic spurs.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-7</td>
+                      <td style="padding: 8px 10px;">135.2 dB</td>
+                      <td style="padding: 8px 10px;">-155.9 dB</td>
+                      <td style="padding: 8px 10px;">-51.3 dB</td>
+                      <td style="padding: 8px 10px;">-153.6 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">NTF Noise Shaping Slope</td>
-                      <td style="padding: 8px 10px; color: #38bdf8;">36.0 dB/oct</td>
-                      <td style="padding: 8px 10px; color: #a78bfa; font-weight: 600;">52.6 dB/oct</td>
-                      <td style="padding: 8px 10px;">7th order delivers steep 52.6 dB/oct out-of-band noise rejection.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5</td>
+                      <td style="padding: 8px 10px;">130.3 dB</td>
+                      <td style="padding: 8px 10px;">-153.4 dB</td>
+                      <td style="padding: 8px 10px;">-70.6 dB</td>
+                      <td style="padding: 8px 10px;">-143.6 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px;">Integrator State (Stability)</td>
-                      <td style="padding: 8px 10px;">0.4523 (Max)</td>
-                      <td style="padding: 8px 10px;">0.5398 (Max)</td>
-                      <td style="padding: 8px 10px;">Well below 6.0 threshold, <strong>guaranteed stable with zero overload</strong>.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
+                      <td style="padding: 8px 10px;">129.4 dB</td>
+                      <td style="padding: 8px 10px;">-152.5 dB</td>
+                      <td style="padding: 8px 10px;">-69.9 dB</td>
+                      <td style="padding: 8px 10px;">-141.9 dBFS</td>
                     </tr>
-
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="3" style="padding: 8px 10px; font-weight: 600; color: #38bdf8; vertical-align: top;">DSD128<br>(5.6448 MHz)</td>
-                      <td style="padding: 8px 10px;">Hamming Bit Distance</td>
-                      <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">47.80% Bit Difference (96.44% Byte Difference)</td>
-                      <td style="padding: 8px 10px;">Independent dynamic bitstream, vibrant acoustic energy.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
+                      <td style="padding: 8px 10px;">156.6 dB</td>
+                      <td style="padding: 8px 10px;">-180.3 dB</td>
+                      <td style="padding: 8px 10px;">-71.2 dB</td>
+                      <td style="padding: 8px 10px;">-169.8 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px;">Audio Band SNR / THD+N</td>
-                      <td style="padding: 8px 10px; color: #34d399;">90.60 dB / -90.57 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399;">90.60 dB / -90.57 dB</td>
-                      <td style="padding: 8px 10px;">High dynamic headroom, micro-details fully preserved.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
+                      <td style="padding: 8px 10px;">155.5 dB</td>
+                      <td style="padding: 8px 10px;">-180.2 dB</td>
+                      <td style="padding: 8px 10px;">-69.9 dB</td>
+                      <td style="padding: 8px 10px;">-168.5 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px;">Ultrasonic Noise (20k - 50k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-90.92 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-96.76 dB</td>
-                      <td style="padding: 8px 10px;">7th order pushes near-band ultrasonic noise down to -96.76 dB.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
+                      <td style="padding: 8px 10px;">160.7 dB</td>
+                      <td style="padding: 8px 10px;">-184.1 dB</td>
+                      <td style="padding: 8px 10px;">-75.6 dB</td>
+                      <td style="padding: 8px 10px;">-174.0 dBFS</td>
                     </tr>
-
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="2" style="padding: 8px 10px; font-weight: 600; color: #a78bfa; vertical-align: top;">DSD256<br>(11.2896 MHz)</td>
-                      <td style="padding: 8px 10px;">Hamming Bit Distance</td>
-                      <td colspan="2" style="padding: 8px 10px; color: #34d399; font-weight: 600;">47.97% Bit Difference (96.64% Byte Difference)</td>
-                      <td style="padding: 8px 10px;">High-density 1-bit stream with massive micro-harmonic information.</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td rowspan="7" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD128<br>(5.64 MHz)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
+                      <td style="padding: 8px 10px;">149.2 dB</td>
+                      <td style="padding: 8px 10px;">-168.5 dB</td>
+                      <td style="padding: 8px 10px;">-91.0 dB</td>
+                      <td style="padding: 8px 10px;">-167.7 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.15);">
-                      <td style="padding: 8px 10px;">Ultrasonic Noise (20k - 50k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-118.60 dB</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-120.21 dB (EC-7 Ultra: -172.95 dB)</td>
-                      <td style="padding: 8px 10px;">Ultrasonic noise suppressed past -120 dB (-172.95 dB with EC-7 Ultra).</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-7</td>
+                      <td style="padding: 8px 10px;">180.5 dB</td>
+                      <td style="padding: 8px 10px;">-197.9 dB</td>
+                      <td style="padding: 8px 10px;">-96.3 dB</td>
+                      <td style="padding: 8px 10px;">-198.6 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td rowspan="2" style="padding: 8px 10px; font-weight: 600; color: #34d399; vertical-align: top;">DSD512<br>(22.5792 MHz)</td>
-                      <td style="padding: 8px 10px;">Audio Band SNR (0 - 20k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">216.90 dB (EC-5: 198.45 dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">244.30 dB EC-7 / 254.26 dB EC-7 Ultra</td>
-                      <td style="padding: 8px 10px;">254.26 dB SNR &amp; -271.63 dB THD at 1.52x real-time (659.0 ms/s).</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5</td>
+                      <td style="padding: 8px 10px;">163.3 dB</td>
+                      <td style="padding: 8px 10px;">-185.8 dB</td>
+                      <td style="padding: 8px 10px;">-103.7 dB</td>
+                      <td style="padding: 8px 10px;">-175.7 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
+                      <td style="padding: 8px 10px;">156.2 dB</td>
+                      <td style="padding: 8px 10px;">-179.3 dB</td>
+                      <td style="padding: 8px 10px;">-103.8 dB</td>
+                      <td style="padding: 8px 10px;">-168.7 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
+                      <td style="padding: 8px 10px;">201.8 dB</td>
+                      <td style="padding: 8px 10px;">-226.1 dB</td>
+                      <td style="padding: 8px 10px;">-116.1 dB</td>
+                      <td style="padding: 8px 10px;">-214.8 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
+                      <td style="padding: 8px 10px;">191.1 dB</td>
+                      <td style="padding: 8px 10px;">-218.0 dB</td>
+                      <td style="padding: 8px 10px;">-116.0 dB</td>
+                      <td style="padding: 8px 10px;">-204.0 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
+                      <td style="padding: 8px 10px;">195.1 dB</td>
+                      <td style="padding: 8px 10px;">-219.9 dB</td>
+                      <td style="padding: 8px 10px;">-122.0 dB</td>
+                      <td style="padding: 8px 10px;">-208.7 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td rowspan="7" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD256<br>(11.29 MHz)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
+                      <td style="padding: 8px 10px;">182.4 dB</td>
+                      <td style="padding: 8px 10px;">-202.2 dB</td>
+                      <td style="padding: 8px 10px;">-124.0 dB</td>
+                      <td style="padding: 8px 10px;">-200.7 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-7</td>
+                      <td style="padding: 8px 10px;">224.7 dB</td>
+                      <td style="padding: 8px 10px;">-243.7 dB</td>
+                      <td style="padding: 8px 10px;">-141.3 dB</td>
+                      <td style="padding: 8px 10px;">-243.7 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5</td>
+                      <td style="padding: 8px 10px;">196.5 dB</td>
+                      <td style="padding: 8px 10px;">-218.3 dB</td>
+                      <td style="padding: 8px 10px;">-136.6 dB</td>
+                      <td style="padding: 8px 10px;">-208.6 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
+                      <td style="padding: 8px 10px;">180.9 dB</td>
+                      <td style="padding: 8px 10px;">-204.7 dB</td>
+                      <td style="padding: 8px 10px;">-139.0 dB</td>
+                      <td style="padding: 8px 10px;">-193.4 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
+                      <td style="padding: 8px 10px;">232.3 dB</td>
+                      <td style="padding: 8px 10px;">-270.2 dB</td>
+                      <td style="padding: 8px 10px;">-160.0 dB</td>
+                      <td style="padding: 8px 10px;">-259.9 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
+                      <td style="padding: 8px 10px;">226.5 dB</td>
+                      <td style="padding: 8px 10px;">-254.2 dB</td>
+                      <td style="padding: 8px 10px;">-162.0 dB</td>
+                      <td style="padding: 8px 10px;">-240.8 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
+                      <td style="padding: 8px 10px;">229.2 dB</td>
+                      <td style="padding: 8px 10px;">-257.1 dB</td>
+                      <td style="padding: 8px 10px;">-164.5 dB</td>
+                      <td style="padding: 8px 10px;">-245.4 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD512<br>(22.58 MHz)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
+                      <td style="padding: 8px 10px;">215.5 dB</td>
+                      <td style="padding: 8px 10px;">-233.5 dB</td>
+                      <td style="padding: 8px 10px;">-156.6 dB</td>
+                      <td style="padding: 8px 10px;">-234.1 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-7</td>
+                      <td style="padding: 8px 10px;">232.4 dB</td>
+                      <td style="padding: 8px 10px;">-277.5 dB</td>
+                      <td style="padding: 8px 10px;">-165.9 dB</td>
+                      <td style="padding: 8px 10px;">-288.7 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5</td>
+                      <td style="padding: 8px 10px;">227.9 dB</td>
+                      <td style="padding: 8px 10px;">-252.4 dB</td>
+                      <td style="padding: 8px 10px;">-164.4 dB</td>
+                      <td style="padding: 8px 10px;">-241.6 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
+                      <td style="padding: 8px 10px;">208.4 dB</td>
+                      <td style="padding: 8px 10px;">-231.3 dB</td>
+                      <td style="padding: 8px 10px;">-165.5 dB</td>
+                      <td style="padding: 8px 10px;">-220.9 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
+                      <td style="padding: 8px 10px;">232.4 dB</td>
+                      <td style="padding: 8px 10px;">-278.0 dB</td>
+                      <td style="padding: 8px 10px;">-165.9 dB</td>
+                      <td style="padding: 8px 10px;">-302.7 dBFS</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px;">Ultrasonic Noise (20k - 50k)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">-165.04 dB (EC-5: -178.53 / Ultra: -186.38 dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-194.85 dB (EC-7: -213.17 / Ultra: -222.68 dB)</td>
-                      <td style="padding: 8px 10px;">Ultrasonic band down to -186.38 dBFS (EC-5 Ultra) / -222.68 dBFS (EC-7 Ultra).</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
+                      <td style="padding: 8px 10px;">232.4 dB</td>
+                      <td style="padding: 8px 10px;">-277.9 dB</td>
+                      <td style="padding: 8px 10px;">-165.9 dB</td>
+                      <td style="padding: 8px 10px;">-281.3 dBFS</td>
                     </tr>
                   </tbody>
                 </table>
+                <div style="font-size: 12px; margin-top: 6px;">SNR, THD and 20–50 kHz noise are relative to the 1 kHz tone. At DSD512 several modulators stop at 232.4 dB and -165.9 dB; that is the residue of the upsampling filter, not the limit of the modulator. The 7th-order family plays 0.35 dB lower than the 5th-order family.</div>
+              </div>
+
+              <div style="overflow-x: auto; margin-bottom: 16px;">
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 2-2: DSD Headroom and Distortion of Full-Scale Signals (DSD64 to DSD512, same for every modulator)</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
+                  <thead>
+                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                      <th style="padding: 8px 10px;">DSD headroom</th>
+                      <th style="padding: 8px 10px;">1 kHz full-scale sine</th>
+                      <th style="padding: 8px 10px;">60 Hz + 1 kHz + 7 kHz full-scale mix</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">-6 dB</td>
+                      <td style="padding: 8px 10px;">Below -116 dB</td>
+                      <td style="padding: 8px 10px;">Below -112 dB</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">-3 dB (default)</td>
+                      <td style="padding: 8px 10px;">-36.6 dB (1.5%)</td>
+                      <td style="padding: 8px 10px;">-44.8 dB (0.6%)</td>
+                    </tr>
+                    <tr>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">-0.5 dB</td>
+                      <td style="padding: 8px 10px;">-18.9 dB (11%)</td>
+                      <td style="padding: 8px 10px;">-21.5 dB (8.4%)</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div style="font-size: 12px; margin-top: 6px;">Peaks above the DSD modulation ceiling first pass a soft limiter, so only passages close to full scale show this distortion.</div>
               </div>
 
               <!-- Section 3: Ultrasonic Protection Filter Benchmarks -->
@@ -602,7 +806,7 @@
                       <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz</td>
                       <td style="padding: 8px 10px;">30,000 Hz</td>
                       <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;">-133.8 dB</td>
+                      <td style="padding: 8px 10px;">-133.7 dB</td>
                       <td style="padding: 8px 10px;">-127.2 dB</td>
                       <td style="padding: 8px 10px;">Hi-res sources with obvious ultrasonic noise, or amplifiers and tweeters sensitive to it.</td>
                     </tr>
@@ -611,7 +815,7 @@
                       <td style="padding: 8px 10px;">40,000 Hz</td>
                       <td style="padding: 8px 10px;">0.00 dB</td>
                       <td style="padding: 8px 10px;">-6.02 dB</td>
-                      <td style="padding: 8px 10px;">-142.5 dB</td>
+                      <td style="padding: 8px 10px;">-142.3 dB</td>
                       <td style="padding: 8px 10px;">Same, while keeping more high-frequency extension.</td>
                     </tr>
                   </tbody>
@@ -625,77 +829,96 @@
                 Without dither, quantization error correlates strongly with the input signal, creating severe harmonic distortion and audible harshness at low signal levels.
                 By Lipshitz &amp; Vanderkooy's Theorem, applying the correct Probability Density Function (PDF) completely decorrelates error from signal:
                 <br>• <strong>Off</strong>: Zero-dither direct truncation; only for testing or 32-bit native pass-through.
-                <br>• <strong>TPDF</strong>: Standard 2 LSB triangular PDF dither (r &rarr; 0.000, 17.8 dB THD drop). <strong>Sonic Character</strong>: Neutral, uncolored studio linearity.
-                <br>• <strong>HP-TPDF</strong>: High-pass shaped triangular dither lowering sensitive 1–4 kHz noise by <strong>4.3 dB</strong>. <strong>Sonic Character</strong>: Quieter vocal midrange and finer treble texture.
+                <br>• <strong>TPDF</strong>: Standard 2 LSB triangular PDF dither (THD 26 dB below Off at -90 dBFS). <strong>Sonic Character</strong>: Neutral, uncolored studio linearity.
+                <br>• <strong>HP-TPDF</strong>: High-pass shaped triangular dither lowering sensitive 1–4 kHz noise by <strong>4.1 dB</strong>. <strong>Sonic Character</strong>: Quieter vocal midrange and finer treble texture.
                 <br>• <strong>NS-15</strong>: Sample-rate adaptive 15-tap Terhardt / ISO-226 psychoacoustic noise shaping with ultrasonic guard. <strong>Sonic Character</strong>: Inky-black audible background revealing room decay and micro-details.
-                <br>• <strong>Pole-Zero</strong>: 15-tap shaping at 44.1/48 kHz; 6th/8th-order Chebyshev-Butterworth pole-zero shaping at &ge;88.2 kHz (&gt;25–89 dB in-band reduction) with anti-windup. <strong>Sonic Character</strong>: Reference density and deep silence for high-rate PCM and 16/18/20-bit R2R DACs.
-                <br>• <strong>Pole-Zero Safe</strong>: Tweeter-safe dual-band pole-zero shaping keeping &gt;44–78 dB in-band reduction while suppressing 20–50 kHz energy. <strong>Sonic Character</strong>: Pitch-black background with gentle ultrasonic energy ideal for ribbon/electrostatic tweeters and tube amps.
-                <br>• <strong>HP-Gauss</strong>: 256-bit Xoshiro256++ high-pass Gaussian dither. <strong>Sonic Character</strong>: Breaks DSD limit cycles and idle tones cleanly for a warm, grain-free presentation.
+                <br>• <strong>Pole-Zero</strong>: 15-tap shaping at 44.1/48 kHz; 6th/8th-order Chebyshev-Butterworth pole-zero shaping at &ge;88.2 kHz (in-band noise below TPDF by 21.8 dB at 88.2 kHz, 52.7 dB at 176.4 kHz and 89.5 dB at 384 kHz) with anti-windup. <strong>Sonic Character</strong>: Reference density and deep silence for high-rate PCM and 16/18/20-bit R2R DACs.
+                <br>• <strong>Pole-Zero Safe</strong>: Tweeter-safe dual-band pole-zero shaping with in-band noise 42.1 dB below TPDF at 176.4 kHz and 20–50 kHz noise 4.6 dB below Pole-Zero (6.3 dB at 88.2 kHz). <strong>Sonic Character</strong>: Pitch-black background with gentle ultrasonic energy ideal for ribbon/electrostatic tweeters and tube amps.
+                <br>• <strong>HP-Gauss</strong>: 256-bit Xoshiro256++ high-pass Gaussian dither. <strong>Sonic Character</strong>: Warm, grain-free presentation. For DSD, the SNR differs by less than 0.5 dB between dither modes.
               </p>
 
-              <!-- Table 4-1: Low-Level Linearity & Distortion Table -->
-              <div style="overflow-x: auto; margin-bottom: 12px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 4-1: Low-Level Linearity, THD &amp; Error Correlation (16-bit PCM @ 1kHz Sine)</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+              <!-- Table 4-1: Dither -->
+              <div style="overflow-x: auto; margin-bottom: 16px;">
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 4-1: Measured Distortion and Noise when Quantizing to 16 Bits (1 kHz at -90 dBFS)</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">Dither Mode</th>
-                      <th style="padding: 8px 10px;">-80dBFS THD</th>
-                      <th style="padding: 8px 10px;">-80dBFS Corr. r</th>
-                      <th style="padding: 8px 10px;">-90dBFS THD</th>
-                      <th style="padding: 8px 10px;">-90dBFS Corr. r</th>
-                      <th style="padding: 8px 10px;">1k~4kHz Noise Floor</th>
-                      <th style="padding: 8px 10px;">Characteristics</th>
+                      <th style="padding: 8px 10px;">Dither mode</th>
+                      <th style="padding: 8px 10px;">THD (44.1 kHz output)</th>
+                      <th style="padding: 8px 10px;">1–4 kHz noise (44.1 kHz)</th>
+                      <th style="padding: 8px 10px;">20 Hz–20 kHz noise (44.1 kHz)</th>
+                      <th style="padding: 8px 10px;">1–4 kHz noise (upsampled to 176.4 kHz)</th>
+                      <th style="padding: 8px 10px;">20 Hz–20 kHz noise (176.4 kHz)</th>
+                      <th style="padding: 8px 10px;">20–50 kHz noise (176.4 kHz)</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">Off (Truncation)</td>
-                      <td style="padding: 8px 10px; color: #ef4444;">6.28% (-24.0dB)</td>
-                      <td style="padding: 8px 10px; color: #ef4444;">0.1682</td>
-                      <td style="padding: 8px 10px; color: #ef4444; font-weight: 600;">26.79% (-11.4dB)</td>
-                      <td style="padding: 8px 10px; color: #ef4444;">0.2267</td>
-                      <td style="padding: 8px 10px;">-105.95 dBFS</td>
-                      <td style="padding: 8px 10px; color: #ef4444;">Severe odd-harmonic distortion</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Off</td>
+                      <td style="padding: 8px 10px;">-12.3 dB</td>
+                      <td style="padding: 8px 10px;">-118.7 dBFS</td>
+                      <td style="padding: 8px 10px;">-108.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-129.3 dBFS</td>
+                      <td style="padding: 8px 10px;">-121.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-109.4 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">TPDF (Triangular)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">1.06% (-39.5dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0009</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">3.44% (-29.3dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0028</td>
-                      <td style="padding: 8px 10px;">-99.15 dBFS</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>17.8dB THD drop</strong>, zero distortion</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">TPDF</td>
+                      <td style="padding: 8px 10px;">-38.5 dB</td>
+                      <td style="padding: 8px 10px;">-102.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-93.8 dBFS</td>
+                      <td style="padding: 8px 10px;">-108.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-99.8 dBFS</td>
+                      <td style="padding: 8px 10px;">-98.0 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #a78bfa;">HP-TPDF (High-Pass)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.83% (-41.6dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.0013</td>
-                      <td style="padding: 8px 10px; color: #34d399;">2.22% (-33.1dB)</td>
-                      <td style="padding: 8px 10px;">0.0037</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-103.05 dBFS</td>
-                      <td style="padding: 8px 10px;">Sensitive band <strong>4.3dB quieter</strong></td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">HP-TPDF</td>
+                      <td style="padding: 8px 10px;">-43.0 dB</td>
+                      <td style="padding: 8px 10px;">-106.1 dBFS</td>
+                      <td style="padding: 8px 10px;">-94.1 dBFS</td>
+                      <td style="padding: 8px 10px;">-112.8 dBFS</td>
+                      <td style="padding: 8px 10px;">-103.9 dBFS</td>
+                      <td style="padding: 8px 10px;">-99.0 dBFS</td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">NS-15</td>
-                      <td style="padding: 8px 10px; color: #34d399;">1.37% (-37.3dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0001</td>
-                      <td style="padding: 8px 10px; color: #34d399;">3.45% (-29.2dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">0.0001</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">-114.02 dBFS</td>
-                      <td style="padding: 8px 10px; color: #34d399;"><strong>14.87dB reduction</strong>, inky black background</td>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">NS-15</td>
+                      <td style="padding: 8px 10px;">-51.6 dB</td>
+                      <td style="padding: 8px 10px;">-117.3 dBFS</td>
+                      <td style="padding: 8px 10px;">-84.9 dBFS</td>
+                      <td style="padding: 8px 10px;">-136.5 dBFS</td>
+                      <td style="padding: 8px 10px;">-126.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-93.6 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Pole-Zero</td>
+                      <td style="padding: 8px 10px;">-56.0 dB</td>
+                      <td style="padding: 8px 10px;">-118.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-84.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-163.3 dBFS</td>
+                      <td style="padding: 8px 10px;">-152.5 dBFS</td>
+                      <td style="padding: 8px 10px;">-80.6 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Pole-Zero Safe</td>
+                      <td style="padding: 8px 10px;">-56.0 dB</td>
+                      <td style="padding: 8px 10px;">-118.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-84.0 dBFS</td>
+                      <td style="padding: 8px 10px;">-149.7 dBFS</td>
+                      <td style="padding: 8px 10px;">-141.9 dBFS</td>
+                      <td style="padding: 8px 10px;">-85.2 dBFS</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #fbbf24;">HP-Gauss</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.95% (-40.4dB)</td>
-                      <td style="padding: 8px 10px; color: #34d399;">0.0064</td>
-                      <td style="padding: 8px 10px; color: #34d399; font-weight: 600;">3.26% (-29.7dB)</td>
-                      <td style="padding: 8px 10px;">0.0047</td>
-                      <td style="padding: 8px 10px;">-97.85 dBFS</td>
-                      <td style="padding: 8px 10px; color: #fbbf24;"><strong>DSD limit cycles eliminated</strong>, warm analog tone</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">HP-Gauss</td>
+                      <td style="padding: 8px 10px;">-38.5 dB</td>
+                      <td style="padding: 8px 10px;">-100.7 dBFS</td>
+                      <td style="padding: 8px 10px;">-92.5 dBFS</td>
+                      <td style="padding: 8px 10px;">-106.8 dBFS</td>
+                      <td style="padding: 8px 10px;">-98.6 dBFS</td>
+                      <td style="padding: 8px 10px;">-96.8 dBFS</td>
                     </tr>
                   </tbody>
                 </table>
+                <div style="font-size: 12px; margin-top: 6px;">With dither on, the THD reading is limited by the noise floor. Noise shaping moves noise out of 1–4 kHz, so total noise is higher at 44.1 kHz output and drops only when upsampling.</div>
               </div>
 
               <!-- Section 5: Audiophile Synergy Matching Guide -->
@@ -703,12 +926,12 @@
               <ul>
                 <li><strong>Ultimate Master Monitoring (Flagship Default)</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>TPDF / HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
                 <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15 / Pole-Zero</code> &rarr; <code>Off</code>. High-order psychoacoustic and pole-zero shaping digs deep into the audible floor to expose delicate hall decay.</li>
-                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>HP-TPDF</code> &rarr; <code>DSD128</code> &rarr; <code>Off</code>. Zero pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
+                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>HP-TPDF</code> &rarr; <code>DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
                 <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Velvety treble and natural harmonics without digital hardness.</li>
-                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>Off</code>. Zero pre-ringing plus minimal post-decay for organic, fatigue-free warmth.</li>
+                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
                 <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
                 <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra / Trellis-7 M8</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
-                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with dual-band 7th-order Trellis (254.26 dB SNR, -222.68 dBFS ultrasonic floor) for holographic 3D soundstage depth.</li>
+                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with dual-band 7th-order Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
               </ul>
 
               <!-- Section 6: Radio Enhancer & Analog Character Modules -->
@@ -718,11 +941,158 @@
               </p>
               <ul>
                 <li><strong>Radio Enhancer</strong>: Four-stage time-domain restoration chain tailored for FM broadcasts, internet radio, and low-bitrate streams (48–128 kbps), combining a <strong>19 kHz FM pilot notch</strong>, <strong>adaptive HF de-hiss</strong>, <strong>12–20 kHz harmonic bandwidth extension (BWE)</strong>, and <strong>micro-dynamic expansion</strong>. Offers <code>Light</code> (gentle air restoration), <code>Medium</code> (balanced harmonics and punch), and <code>Strong</code> (rescues dull 48–64 kbps streams).</li>
-                <li><strong>Analog Character — Vinyl</strong>: Side-channel elliptical high-pass filter below 140 Hz (focused mono bass), warm phono low-mid body, 2x oversampled asymmetric even-harmonic saturation, and smooth cartridge HF roll-off. <strong>Sonic Character</strong>: Tight, centered bass and rich, dense vocals free of digital glare.</li>
+                <li><strong>Analog Character — Vinyl</strong>: Side-channel elliptical high-pass filter below 140 Hz (focused mono bass), warm phono low-mid body, 4x oversampled asymmetric saturation, and smooth cartridge HF roll-off. <strong>Sonic Character</strong>: Tight, centered bass and rich, dense vocals free of digital glare.</li>
                 <li><strong>Analog Character — Open-Reel (15 ips)</strong>: Classic 78 Hz tape head bump, dynamic high-frequency flux compression, and symmetric magnetic hysteresis saturation. <strong>Sonic Character</strong>: Crisp at low levels while naturally taming hot treble transients for effortless studio-master glue.</li>
                 <li><strong>Analog Character — Cassette</strong>: Warm 105 Hz low-mid focus, 52 Hz sub-cut, vintage ~11.5 kHz roll-off, richer magnetic saturation, and subtle narrow-track stereo crosstalk. <strong>Sonic Character</strong>: Nostalgic, warm, fatigue-free midrange charm.</li>
                 <li><strong>Independent Depth &amp; Physical Texture</strong>: Adjust <strong>Depth (10%–100%)</strong> per mode and toggle <strong>Noise / Wow</strong> independently (off by default; when enabled, adds 33⅓ RPM eccentricity wow, pink surface noise, and sparse dust crackle for Vinyl, or wow/flutter and tape hiss for Open-Reel/Cassette, fading smoothly during digital silence).</li>
               </ul>
+
+              <div style="overflow-x: auto; margin-bottom: 16px;">
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 6-1: Radio Enhancer Measurements (44.1 kHz signal cut off above 11 kHz)</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
+                  <thead>
+                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                      <th style="padding: 8px 10px;">Setting</th>
+                      <th style="padding: 8px 10px;">12–16 kHz restored</th>
+                      <th style="padding: 8px 10px;">16–20 kHz restored</th>
+                      <th style="padding: 8px 10px;">6–16 kHz hiss</th>
+                      <th style="padding: 8px 10px;">Dynamic range</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Light</td>
+                      <td style="padding: 8px 10px;">+4.7 dB</td>
+                      <td style="padding: 8px 10px;">+7.0 dB</td>
+                      <td style="padding: 8px 10px;">-2.2 dB</td>
+                      <td style="padding: 8px 10px;">+0.5 dB</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Medium</td>
+                      <td style="padding: 8px 10px;">+8.5 dB</td>
+                      <td style="padding: 8px 10px;">+11.4 dB</td>
+                      <td style="padding: 8px 10px;">-3.0 dB</td>
+                      <td style="padding: 8px 10px;">+0.9 dB</td>
+                    </tr>
+                    <tr>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Strong</td>
+                      <td style="padding: 8px 10px;">+11.9 dB</td>
+                      <td style="padding: 8px 10px;">+15.3 dB</td>
+                      <td style="padding: 8px 10px;">-3.6 dB</td>
+                      <td style="padding: 8px 10px;">+1.4 dB</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div style="font-size: 12px; margin-top: 6px;">A 19 kHz pilot tone in a 48 kHz source drops by more than 160 dB at all three settings.</div>
+              </div>
+
+              <div style="overflow-x: auto; margin-bottom: 16px;">
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 6-2: Analog Character Measurements (65% depth, other settings at default; response relative to 1 kHz)</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
+                  <thead>
+                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                      <th style="padding: 8px 10px;">Mode</th>
+                      <th style="padding: 8px 10px;">100 Hz</th>
+                      <th style="padding: 8px 10px;">12 kHz</th>
+                      <th style="padding: 8px 10px;">20 kHz</th>
+                      <th style="padding: 8px 10px;">2nd / 3rd harmonic (1 kHz at -6 dBFS)</th>
+                      <th style="padding: 8px 10px;">Crosstalk (1 kHz)</th>
+                      <th style="padding: 8px 10px;">Wow/flutter (slider 65%)</th>
+                      <th style="padding: 8px 10px;">Noise (slider 65%)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Vinyl</td>
+                      <td style="padding: 8px 10px;">+0.95 dB</td>
+                      <td style="padding: 8px 10px;">-0.22 dB</td>
+                      <td style="padding: 8px 10px;">-0.49 dB</td>
+                      <td style="padding: 8px 10px;">-44.4 / -36.7 dB</td>
+                      <td style="padding: 8px 10px;">-38.6 dB (-10.2 dB at 60 Hz)</td>
+                      <td style="padding: 8px 10px;">±0.14%</td>
+                      <td style="padding: 8px 10px;">-53.9 dBFS</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Open-Reel</td>
+                      <td style="padding: 8px 10px;">+1.01 dB</td>
+                      <td style="padding: 8px 10px;">-1.19 dB</td>
+                      <td style="padding: 8px 10px;">-2.42 dB</td>
+                      <td style="padding: 8px 10px;">-68.5 / -31.0 dB</td>
+                      <td style="padding: 8px 10px;">None</td>
+                      <td style="padding: 8px 10px;">±0.14%</td>
+                      <td style="padding: 8px 10px;">-59.1 dBFS</td>
+                    </tr>
+                    <tr>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Cassette</td>
+                      <td style="padding: 8px 10px;">+1.44 dB</td>
+                      <td style="padding: 8px 10px;">-3.50 dB</td>
+                      <td style="padding: 8px 10px;">-9.89 dB</td>
+                      <td style="padding: 8px 10px;">-58.1 / -31.3 dB</td>
+                      <td style="padding: 8px 10px;">-34.6 dB</td>
+                      <td style="padding: 8px 10px;">±0.57%</td>
+                      <td style="padding: 8px 10px;">-51.8 dBFS</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div style="font-size: 12px; margin-top: 6px;">The 1 kHz level drops by 1.2 to 1.5 dB. The noise disappears completely during digital silence.</div>
+              </div>
+
+              <!-- Section 7: PEQ, Convolution & Acoustics -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">7. PEQ, Convolution &amp; Acoustics Measurements</h4>
+              <p style="font-size: 12.5px; margin-bottom: 8px;">Values measured with test signals during file playback.</p>
+              <ul>
+                <li><strong>Bit-perfect pass-through</strong>: With all processing off, every output sample of 16-bit / 44.1 kHz and 24-bit / 96 kHz files equals the source.</li>
+                <li><strong>Parametric EQ (PEQ)</strong>: Peaking and shelf bands at 40 Hz–3.5 kHz, ±12 dB and Q 0.5–1.41 stay within 0.75 dB of the standard analog curve for 44.1 kHz sources and within 0.21 dB for 96 kHz sources. Minimum phase and linear phase give the same result, and linear phase leaves the signal phase unchanged.</li>
+                <li><strong>Convolution (IR)</strong>: IR files at 44.1, 48, 96 and 192 kHz give the same level on 44.1 kHz music (within 0.01 dB). IR gain is adjusted so that the highest gain is 0 dB, so an IR with boost lowers the overall level instead of overloading. The lead-in delay of a linear-phase IR is removed (0.00 ms for a 65,536-tap IR), and the time difference between left and right is kept. The first 10 seconds of an IR are used.</li>
+                <li><strong>Loudness</strong>: At -15 dB, 1 kHz drops by 6.0 dB and 20 Hz rises by 1.9 dB. Relative to 1 kHz the compensation is 7.9 dB at 20 Hz, 4.6 dB at 100 Hz and 3.5 dB at 16 kHz. At 0 dB the sound is unchanged.</li>
+                <li><strong>Time alignment, balance and polarity</strong>: Delays of 0.01–20 ms are accurate to within 0.0001 ms with no level change up to 20 kHz. Balance only lowers the other channel; a 3 dB setting gives 3.00 dB.</li>
+                <li><strong>DAC bit depth</strong>: With 16, 18, 20 or 24 bit selected, the number of effective output bits equals the setting.</li>
+                <li><strong>Gain and true-peak protection</strong>: Gain is accurate to within 0.001 dB. When gain would overload, it is reduced and the output peak stops at -0.5 dBFS. A signal with +3 dB inter-sample peaks stops at -0.50 dBFS after 8x upsampling, or -1.00 dBFS with Apod-2 and Sinc-1M.</li>
+              </ul>
+
+              <div style="overflow-x: auto; margin-bottom: 16px;">
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 7-1: Crossfeed Measurements (level 5)</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
+                  <thead>
+                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
+                      <th style="padding: 8px 10px;">Preset</th>
+                      <th style="padding: 8px 10px;">Opposite channel at 300 Hz</th>
+                      <th style="padding: 8px 10px;">Opposite channel at 2 kHz</th>
+                      <th style="padding: 8px 10px;">Opposite channel at 10 kHz</th>
+                      <th style="padding: 8px 10px;">Opposite-channel delay</th>
+                      <th style="padding: 8px 10px;">Centre image at 10 kHz</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Chu Moy</td>
+                      <td style="padding: 8px 10px;">-6.9 dB</td>
+                      <td style="padding: 8px 10px;">-17.2 dB</td>
+                      <td style="padding: 8px 10px;">-30.2 dB</td>
+                      <td style="padding: 8px 10px;">0.21 ms</td>
+                      <td style="padding: 8px 10px;">-1.48 dB</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Bauer</td>
+                      <td style="padding: 8px 10px;">-5.5 dB</td>
+                      <td style="padding: 8px 10px;">-15.9 dB</td>
+                      <td style="padding: 8px 10px;">-29.0 dB</td>
+                      <td style="padding: 8px 10px;">0.21 ms</td>
+                      <td style="padding: 8px 10px;">-1.75 dB</td>
+                    </tr>
+                    <tr>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Jan Meier</td>
+                      <td style="padding: 8px 10px;">-10.5 dB</td>
+                      <td style="padding: 8px 10px;">-20.8 dB</td>
+                      <td style="padding: 8px 10px;">-33.8 dB</td>
+                      <td style="padding: 8px 10px;">0.21 ms</td>
+                      <td style="padding: 8px 10px;">-1.06 dB</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div style="font-size: 12px; margin-top: 6px;">Each level step from 1 to 10 changes the opposite channel by about 0.7 dB.</div>
+              </div>
+
             </div>`,
   };
 
