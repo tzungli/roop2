@@ -254,6 +254,148 @@ void main() {
       }
       return c;
     }`,
+    // Instant photos of the cover on a table, passing under a patch of sunlight
+    photos: `vec3 scene(vec2 uv, vec2 p) {
+      float a = S.x * 6.28, cell = .52; vec2 s = p;
+      p = rot(.2 + .04 * sin(T * .05)) * p * (1. + .07 * sin(T * .08 + S.y * 6.)) + vec2(cos(a), sin(a) * .6) * T * .016 + S.zw * 20.;
+      vec2 id = floor(p / cell), h = h2(id + 3.), q = p - (id + .5) * cell - (h - .5) * .03;
+      float turn = (h.x - .5) * .34 + .025 * sin(T * .2 + h.y * 40.);
+      vec3 c = mix(C1, C0, .25) * (.3 + .05 * noise(p * vec2(6., 70.)));
+      vec2 r = rot(turn) * q, d = abs(r + vec2(0., .022)) - vec2(.187, .213);
+      vec2 sh = max(abs(rot(turn) * (q + vec2(-.012, .02)) + vec2(0., .022)) - vec2(.175, .2), 0.);
+      c *= 1. - .7 * exp(-dot(sh, sh) / .0012);
+      c = mix(c, vec3(.8, .78, .74), smoothstep(.0014, -.0014, max(d.x, d.y)));
+      float e = max(abs(r.x), abs(r.y)) - .165;
+      c = mix(c, pic(.5 + r * .5 / .165, .6), smoothstep(.0014, -.0014, e));
+      float x = s.x + s.y * .5 - R.x / R.y * .45 * sin(T * .1 + S.w * 6.);
+      return c * (.3 + 1.05 * exp(-x * x * 5.));
+    }`,
+    // The cover among stars that wheel slowly round it
+    stars: `vec3 scene(vec2 uv, vec2 p) {
+      vec2 o = vec2(R.x / R.y * .22 * sin(T * .05 + S.x * 6.), .03 * sin(T * .15));
+      vec2 q = p - o;
+      float cloud = fbm(rot(T * .012) * q * 1.9 + S.zw * 20.);
+      vec3 c = C1 * .1 + mix(C0, C2, smoothstep(.35, .65, cloud)) * .5 * smoothstep(.38, .8, cloud);
+      for (int i = 0; i < 3; i++) {
+        float n = float(i), k = 22. - n * 6.;
+        vec2 g = rot(T * (.012 + .008 * n) + n) * q * k + S.yz * 30. + n * 9., id = floor(g), h = h2(id + n * 31.);
+        float d = length(fract(g) - .5 - (h - .5) * .6), tw = .65 + .35 * sin(T * mix(.4, .9, h.y) + h.x * 40.);
+        c += mix(C3, vec3(1.), .5) * tw * step(.45, h.x) * (smoothstep(.07, .015, d) + .25 * exp(-d * 11.)) * (.4 + .3 * n);
+      }
+      c += mix(C0, C3, .4) * .3 * exp(-dot(q, q) * 5.) * (.8 + .3 * sin(T * .35));
+      put(c, p, o, .25 + .02 * sin(T * .14), .04 * sin(T * .11), 0., 1.);
+      return c;
+    }`,
+    // Strips of film with the cover in every frame, running past each other
+    film: `void strip(inout vec3 c, vec2 q, float h, float blur, float light) {
+      float edge = abs(q.y) - h * 1.36, soft = .0014 + .006 * blur, cell = h * 2.2;
+      c *= 1. - .6 * exp(-max(edge, 0.) * 26.);
+      float x = fract(q.x / (h * .37)) - .5; vec2 k = abs(vec2(x * h * .37, abs(q.y) - h * 1.19)) - vec2(h * .085, h * .065);
+      vec3 f = mix(vec3(.02), c * 1.5 + C3 * .1, smoothstep(soft, -soft, max(k.x, k.y)));
+      vec2 l = vec2((fract(q.x / cell) - .5) * cell, q.y);
+      f = mix(f, pic(.5 + l * .5 / h, .3 + blur) * light, smoothstep(soft, -soft, max(abs(l.x), abs(l.y)) - h));
+      c = mix(c, f, smoothstep(soft, -soft, edge));
+    }
+    vec3 scene(vec2 uv, vec2 p) {
+      vec3 c = base(p) * 1.1; float way = S.x < .5 ? -1. : 1.;
+      strip(c, rot(-.16 * way) * (p - vec2(0., .26)) + vec2(way * T * .018 + S.y * 9., 0.), .13, 1.4, .5);
+      strip(c, rot(.09 * way + .015 * sin(T * .1)) * (p + vec2(0., .06 + .02 * sin(T * .13))) - vec2(way * T * .024 + S.z * 9., 0.), .25, 0., 1.);
+      float x = p.x - R.x / R.y * .4 * sin(T * .12 + S.w * 6.);
+      return c * (.5 + .7 * exp(-x * x * 3.));
+    }`,
+    // The cover in the glow of a fire, with sparks rising
+    embers: `vec3 scene(vec2 uv, vec2 p) {
+      float glow = .8 + .22 * (noise(vec2(T * .22, S.x * 40.)) - .5) + .1 * sin(T * .3);
+      float fire = exp(-(p.y + .5) * 1.7) * (.7 + .5 * noise(vec2(p.x * 2.2 + T * .12, T * .13)));
+      vec3 warm = mix(vec3(1., .5, .2), C3, .3);
+      vec3 c = pic(view(p), .9) * (.22 + 1.15 * fire * glow) * mix(vec3(1.), vec3(1.15, .95, .75), .8) + warm * fire * glow * .1;
+      for (int i = 0; i < 4; i++) {
+        float n = float(i), z = n / 3., k = mix(11., 4.5, z);
+        vec2 g = (p - vec2(.05 * sin(T * .2 + p.y * 3. + n * 2.), T * mix(.03, .075, z))) * k + S.yz * 30. + n * 7.3, id = floor(g), h = h2(id + n * 13.);
+        float d = length(fract(g) - .5 - (h - .5) * .5 - .1 * vec2(sin(T * .5 + h.x * 40.), 0.));
+        float live = smoothstep(.45, -.35, p.y + (h.y - .5) * .5) * (.7 + .3 * sin(T * mix(.7, 1.2, h.x) + h.y * 40.));
+        c += warm * step(.55, h.x) * live * (1.3 * smoothstep(.055, .015, d) + .35 * exp(-d * 13.));
+      }
+      return c;
+    }`,
+    // Mist drifting in front of the cover, thinning and closing again
+    mist: `vec3 scene(vec2 uv, vec2 p) {
+      float way = S.x < .5 ? -1. : 1.;
+      vec2 a = p * vec2(1.7, 3.) + vec2(way * T * .045, T * .008) + S.yz * 30., b = p * vec2(3., 5.) + vec2(way * T * .085, -T * .012) + S.wz * 30.;
+      float m = .62 * fbm(a) + .38 * fbm(b), open = .06 * sin(T * .13 + S.w * 6.) + .1 * p.y;
+      m = .72 * smoothstep(.4 + open, .64 + open, m);
+      vec3 k = pic(view(p), .9);
+      return k * (.8 - .68 * m) * (1. - .35 * m) + mix(C3, vec3(.85), .45) * m * .85;
+    }`,
+    // Neon frames in the cover's colours, spreading out from the whole cover
+    neon: `vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y, h = .235 + .015 * sin(T * .2);
+      vec2 o = vec2(w * .2 * sin(T * .06 + S.x * 6.), .035 * sin(T * .16));
+      vec3 c = base(p) * .45;
+      float d = length(max(abs(p - o) - h, 0.)), x = d * 6.5 - T * .115, id = floor(x), f = abs(fract(x) - .5) / 6.5;
+      float pick = mod(id, 3.), fade = smoothstep(.0, .1, d) * exp(-d * 1.5);
+      vec3 col = pick < .5 ? C0 : pick < 1.5 ? C2 : C3;
+      c += (col * 1.5 * smoothstep(.0045, .0015, f) + col * .75 * exp(-f * 52.)) * fade;
+      put(c, p, o, h, 0., 0., 1.05);
+      return c;
+    }`,
+    // Northern lights in the cover's colours above the cover
+    aurora: `vec3 scene(vec2 uv, vec2 p) {
+      vec3 c = pic(view(p), .9) * .36;
+      float side = S.x < .5 ? -1. : 1.;
+      for (int i = 0; i < 3; i++) {
+        float n = float(i), sd = S.y * 40. + n * 13.7;
+        float x = p.x * side + .17 * sin(p.y * 2.5 + T * .14 + n);
+        float d = p.y + .3 - n * .2 - .6 * (noise(vec2(x * 1.1 + sd, T * .07 + n)) - .5) - x * .12;
+        float body = smoothstep(-.02, .08, d) * exp(-max(d, 0.) * (3.2 - n * .4));
+        float ray = mix(noise(vec2(x * 17. + sd + T * .1, T * .16)), noise(vec2(x * 5. - sd - T * .08, T * .13)), .5);
+        c += (i == 0 ? C0 : i == 1 ? C2 : C3) * body * (.08 + 1.5 * ray * ray);
+      }
+      return c;
+    }`,
+    // Petals in the cover's colours, turning as they fall
+    petals: `float r0(float h) { return .075 + .035 * h; }
+    vec3 scene(vec2 uv, vec2 p) {
+      vec3 c = pic(view(p), 1.) * (.68 + .2 * sin(p.x * 1.2 - T * .16));
+      float way = S.x < .5 ? -1. : 1.;
+      for (int i = 0; i < 4; i++) {
+        float n = float(i), z = n / 3., k = mix(5.4, 2.1, z);
+        vec2 g = (p + vec2(-way * T * mix(.018, .045, z), T * mix(.03, .07, z))) * k + S.yz * 30. + n * 5.7, id = floor(g), h = h2(id + n * 17.);
+        vec2 f = fract(g) - .5 - (h - .5) * .35 - .1 * vec2(sin(T * .45 + h.x * 40.), 0.);
+        f = rot(T * mix(-.35, .35, h.y) + h.x * 40.) * f;
+        f.y /= .55 + .4 * abs(sin(T * .3 + h.y * 40.));
+        f.x += r0(h.y) * .35; float r = r0(h.y) * (1. - .45 * smoothstep(0., 1.6, f.x / r0(h.y))), body = length(vec2(f.x + 1.6 * f.y * f.y, f.y)), soft = mix(.03, .012, z) + .02 * step(.9, z);
+        float m = smoothstep(r + soft, r - soft, body) * step(.5, h.x);
+        vec3 col = mix(vec3(1., .56, .64), C3, .25) * (.82 + .18 * smoothstep(-r, r * .6, f.x));
+        c = mix(c * (1. - .2 * step(.5, h.x) * smoothstep(r * 1.7, r, body)), col * mix(.6, .95, z), m * .88);
+      }
+      return c;
+    }`,
+    // The cover in the dark, lit by fireflies
+    fireflies: `vec3 scene(vec2 uv, vec2 p) {
+      vec3 k = pic(view(p), .9), c = k * .16, warm = mix(vec3(.95, .9, .45), C3, .35); float w = R.x / R.y;
+      for (int i = 0; i < 11; i++) {
+        float n = float(i); vec2 h = h2(vec2(n * 5.3 + S.x * 60., S.y * 60. + n)), g = h2(vec2(S.z * 60. + n, n * 2.7));
+        vec2 o = vec2((fract(n * .618 + S.w) - .5) * w, (h.y - .5) * .85);
+        o += vec2(.2 * sin(T * mix(.1, .19, h.x) + g.x * 6.28), .13 * sin(T * mix(.13, .23, g.y) + h.y * 6.28)) + .02 * vec2(sin(T * .6 + n), cos(T * .5 + n));
+        float d = length(p - o), on = smoothstep(-.5, .7, sin(T * mix(.3, .5, g.x) + n * 2.4));
+        c += k * warm * on * 1.15 * exp(-d * d * 22.) + warm * on * (1.1 * smoothstep(.009, .003, d) + .3 * exp(-d * 34.));
+      }
+      return c;
+    }`,
+    // The whole cover inside the whole cover, coming closer without end
+    endless: `vec3 scene(vec2 uv, vec2 p) {
+      float t = T * .04, f = fract(t), k = floor(t);
+      vec2 o = vec2(R.x / R.y * .1 * sin(T * .05 + S.x * 6.), .04 * sin(T * .07 + S.y * 6.));
+      vec3 c = vec3(0.);
+      for (int i = 5; i >= 0; i--) {
+        float n = float(i), h = .05 * pow(2.3, n + f); vec3 behind = c;
+        put(c, p, o, h, .05 * sin((k - n) * 2.4 + S.z * 6.) + .02 * sin(T * .1), 0., mix(1., .55, smoothstep(.35, 1.6, h)));
+        if (i == 0) c = mix(behind, c, smoothstep(0., .6, f));
+      }
+      float x = p.x + p.y * .4 - R.x / R.y * .6 * sin(T * .11 + S.w * 6.);
+      return c * (.72 + .45 * exp(-x * x * 6.));
+    }`,
   };
   const DRIFT = 'drift';
   const STYLES = Object.keys(SCENES);
