@@ -3159,6 +3159,8 @@
                   </div>
 
                   <!-- 區塊二：DSD 7 款調變器聲音特性與實測驗證 -->
+                  <p style="font-size: 12.5px; margin-bottom: 8px;"><strong>自訂濾波器</strong>：新建時的預設值（Blackman-Harris 窗、128 階、截止 0.95）在 44.1 kHz 音樂 4x 升頻時，20 kHz 衰減 0.03 dB，24 kHz 以上低於 -114 dB。自訂濾波器會保存，重新啟動後仍可使用。</p>
+
                   <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、rooUpscaler 7 款 DSD 調變器聲音特性與實測驗證 (DSD64 ~ DSD512)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
                     rooPlayer 內建純 64 位元浮點<strong>三級多相抗鏡像 Sigma-Delta 調變架構</strong>：<strong>Stage 1</strong> 以所選旗艦 FIR / Partitioned FFT 升頻至 352.8 kHz 消除近端鏡像（&lt; -180 ~ -210 dB）➔ <strong>Stage 1B</strong> 以 <strong>AVX2 四相轉置 16-tap Kaiser 多相抗鏡像 FIR</strong> 升頻 4x 至 <strong>1.4112 MHz</strong>（0~50 kHz 維持 <strong>0.00000 dB</strong> 平坦、超聲鏡像壓制至 <strong>-135.44 dB</strong>）➔ <strong>Stage 2</strong> 以 AVX2 多核心平行調變直入 DSD 頻率。各款調變器特性與聽感如下：
@@ -3687,11 +3689,13 @@
                   <p style="font-size: 12.5px; margin-bottom: 8px;">以下為播放檔案時以測試訊號量得的數值。</p>
                   <ul>
                     <li><strong>位元精確直通</strong>：所有處理關閉時，16-bit / 44.1 kHz 與 24-bit / 96 kHz 檔案輸出的每個取樣都與來源相同。</li>
-                    <li><strong>參數等化 (PEQ)</strong>：峰值與高、低架濾波在中心頻率 40 Hz–3.5 kHz、增益 ±12 dB、Q 0.5–1.41 時，與標準類比曲線的最大誤差為 0.75 dB（44.1 kHz 來源）與 0.21 dB（96 kHz 來源）。最小相位與線性相位的結果相同，線性相位不改變訊號相位。</li>
+                    <li><strong>參數等化 (PEQ)</strong>：峰值與高、低架濾波在中心頻率 40 Hz–20 kHz、增益 ±12 dB、Q 0.5–1.41 時，20 kHz 內與標準類比曲線的最大誤差為 0.24 dB（44.1 kHz 來源）與 0.20 dB（48、96 kHz 來源）。最小相位與線性相位的結果相同，線性相位不改變訊號相位。</li>
                     <li><strong>卷積濾波 (IR)</strong>：44.1、48、96、192 kHz 的 IR 檔在 44.1 kHz 音樂上音量一致（誤差低於 0.01 dB）。IR 會自動調整增益，使最大增益為 0 dB，因此含增益的 IR 會降低整體音量而不會過載。線性相位 IR 的前置延遲會自動扣除（65,536 階 IR 為 0.00 ms），左右聲道間的時間差會保留。IR 使用前 10 秒。</li>
                     <li><strong>等響度</strong>：設定為 -15 dB 時，1 kHz 降低 6.0 dB，20 Hz 提高 1.9 dB，相對 1 kHz 的補償在 20 Hz 為 7.9 dB、100 Hz 為 4.6 dB、16 kHz 為 3.5 dB。設定為 0 dB 時不改變聲音。</li>
                     <li><strong>時間對齊、平衡與極性</strong>：0.01–20 ms 的延遲誤差低於 0.0001 ms，20 kHz 內音量不變；平衡只降低另一側聲道，設定 3 dB 即為 3.00 dB。</li>
                     <li><strong>DAC 位元深度</strong>：選擇 16、18、20、24 bit 時，輸出的有效位元數與設定相同。</li>
+                    <li><strong>預設動態餘量</strong>：開啟後可固定降低 0–12 dB，並與 ReplayGain 相加。降低後已有足夠餘裕時，真峰值保護不會再降低音量。</li>
+                    <li><strong>削波修復</strong>：峰值應為 1.2 倍、在滿刻度被切平的混合音，修復後與原始訊號的誤差由 -28.7 dB 降為 -59.5 dB，重建峰值為 1.195。重建的峰值超過滿刻度，因此整首音量會降低 2.05 dB。訊號越密集，改善越少：同樣被切平的雜訊只改善約 1 dB。</li>
                     <li><strong>音量增益與真峰值保護</strong>：增益誤差低於 0.001 dB；增益會造成過載時自動降低，輸出峰值停在 -0.5 dBFS。取樣間峰值為 +3 dB 的訊號在 8x 升頻後停在 -0.50 dBFS，切趾・均衡與百萬階 Sinc 為 -1.00 dBFS。</li>
                   </ul>
 
@@ -3762,7 +3766,7 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s4">
                     <span class="spec-label">專屬 rooDSP</span>
-                    <span class="spec-value">電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、30k/40k 超音波防護（選用）</span>
+                    <span class="spec-value">電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、動態餘量 (-12–0 dB)、30k/40k 超音波防護（選用）</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s5">
                     <span class="spec-label">音訊輸出架構</span>

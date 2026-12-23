@@ -226,7 +226,7 @@
                 <span class="spec-value">7 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, EC-5/7 Ultra, and Trellis-7 M8 (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
-                <span class="spec-value">Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), 30k/40k ultrasonic filter (optional)</span>`,
+                <span class="spec-value">Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), headroom (-12–0 dB), 30k/40k ultrasonic filter (optional)</span>`,
 
     'about.tech.s5': `<span class="spec-label">Audio Output Architecture</span>
                 <span class="spec-value"><span class="win-only">WASAPI Exclusive Mode, native ASIO output, </span>DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay<span class="win-only"> &amp; Spotify Connect</span> receiver streaming</span>`,
@@ -516,6 +516,8 @@
               </div>
 
               <!-- Section 2: rooUpscaler 7 DSD Modulators: Sonic Character & Benchmarks -->
+              <p style="font-size: 12.5px; margin-bottom: 8px;"><strong>Custom filters</strong>: The starting values of a new filter (Blackman-Harris window, 128 taps, cutoff 0.95) give -0.03 dB at 20 kHz and stay below -114 dB from 24 kHz when upsampling 44.1 kHz music 4x. Custom filters are saved and remain available after a restart.</p>
+
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 7 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
                 rooPlayer features a pure 64-bit floating-point <strong>Three-Stage Polyphase Anti-Imaging Sigma-Delta Architecture</strong>: <strong>Stage 1</strong> upsamples to 352.8 kHz via the selected FIR / Partitioned FFT filter &rarr; <strong>Stage 1B</strong> upsamples 4x to <strong>1.4112 MHz</strong> via an <strong>AVX2 4-phase 16-tap Kaiser Anti-Imaging FIR</strong> (0.00000 dB flat 0–50 kHz, -135.44 dB image suppression) &rarr; <strong>Stage 2</strong> feeds parallel AVX2 modulators into native DSD rates:
@@ -1042,11 +1044,13 @@
               <p style="font-size: 12.5px; margin-bottom: 8px;">Values measured with test signals during file playback.</p>
               <ul>
                 <li><strong>Bit-perfect pass-through</strong>: With all processing off, every output sample of 16-bit / 44.1 kHz and 24-bit / 96 kHz files equals the source.</li>
-                <li><strong>Parametric EQ (PEQ)</strong>: Peaking and shelf bands at 40 Hz–3.5 kHz, ±12 dB and Q 0.5–1.41 stay within 0.75 dB of the standard analog curve for 44.1 kHz sources and within 0.21 dB for 96 kHz sources. Minimum phase and linear phase give the same result, and linear phase leaves the signal phase unchanged.</li>
+                <li><strong>Parametric EQ (PEQ)</strong>: Peaking and shelf bands at 40 Hz–20 kHz, ±12 dB and Q 0.5–1.41 stay within 0.24 dB of the standard analog curve up to 20 kHz for 44.1 kHz sources and within 0.20 dB for 48 and 96 kHz sources. Minimum phase and linear phase give the same result, and linear phase leaves the signal phase unchanged.</li>
                 <li><strong>Convolution (IR)</strong>: IR files at 44.1, 48, 96 and 192 kHz give the same level on 44.1 kHz music (within 0.01 dB). IR gain is adjusted so that the highest gain is 0 dB, so an IR with boost lowers the overall level instead of overloading. The lead-in delay of a linear-phase IR is removed (0.00 ms for a 65,536-tap IR), and the time difference between left and right is kept. The first 10 seconds of an IR are used.</li>
                 <li><strong>Loudness</strong>: At -15 dB, 1 kHz drops by 6.0 dB and 20 Hz rises by 1.9 dB. Relative to 1 kHz the compensation is 7.9 dB at 20 Hz, 4.6 dB at 100 Hz and 3.5 dB at 16 kHz. At 0 dB the sound is unchanged.</li>
                 <li><strong>Time alignment, balance and polarity</strong>: Delays of 0.01–20 ms are accurate to within 0.0001 ms with no level change up to 20 kHz. Balance only lowers the other channel; a 3 dB setting gives 3.00 dB.</li>
                 <li><strong>DAC bit depth</strong>: With 16, 18, 20 or 24 bit selected, the number of effective output bits equals the setting.</li>
+                <li><strong>Default headroom</strong>: When on, it lowers the level by a fixed 0–12 dB, added to ReplayGain. If that leaves enough room, true-peak protection lowers the level no further.</li>
+                <li><strong>De-Clip</strong>: For a tone mix that should peak at 1.2 times full scale but was cut flat, the error against the original drops from -28.7 dB to -59.5 dB, with a rebuilt peak of 1.195. The rebuilt peaks exceed full scale, so the whole track is lowered by 2.05 dB. The denser the signal, the smaller the gain: clipped noise improves by only about 1 dB.</li>
                 <li><strong>Gain and true-peak protection</strong>: Gain is accurate to within 0.001 dB. When gain would overload, it is reduced and the output peak stops at -0.5 dBFS. A signal with +3 dB inter-sample peaks stops at -0.50 dBFS after 8x upsampling, or -1.00 dBFS with Apod-2 and Sinc-1M.</li>
               </ul>
 

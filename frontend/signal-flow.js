@@ -52,7 +52,7 @@
     '無法傳送 DSD。開啟 DSF 直通時只轉成 44.1 kHz，不套用音效。': 'Cannot carry DSD. With DSF Direct on, files are only converted to 44.1 kHz, with no effects.', '不解碼、不降採樣': 'No decoding or decimation', '僅 .dsf 的 DSD64': 'DSD64 .dsf only',
     '位元不變': 'Bits unchanged', '原生 DSD 或 DoP': 'Native DSD or DoP',
     '在本機播放': 'Local playback', '降採樣': 'Decimate', '88.2／96 kHz PCM': '88.2/96 kHz PCM',
-    '削波修復到聲道調整': 'De-Clip to channel', '七項處理，順序與': 'Seven stages, same', 'PCM 檔相同': 'order as PCM files',
+    '削波修復到聲道調整': 'De-Clip to channel', '八項處理，順序與': 'Eight stages, same', 'PCM 檔相同': 'order as PCM files',
     '對 DSD 檔不作用': 'No effect on DSD files', '固定 5 階標準調變器': 'Always SDM-5', '限幅與三角分佈抖動': 'Limiter, TPDF dither',
     '沒走 DoP 時': 'When not using DoP', '88.2／96 kHz 24-bit': '88.2/96 kHz 24-bit', 'PCM 或 DoP': 'PCM or DoP',
     'System Output（PCM）': 'System Output (PCM)', '在 DLNA 播放': 'DLNA playback', '且任一處理開啟': 'with any processing on',
@@ -61,7 +61,7 @@
     '低取樣率補足': 'Raise low rates', '只有低於 44.1 kHz 的電台自動經過': 'Automatic, only for stations below 44.1 kHz',
     '44.1／48 kHz': '44.1/48 kHz', '電台前處理': 'Radio conditioning',
     '有損電台自動經過：削波修復、−1.5 dB、緩慢調平音量': 'Automatic for lossy stations: De-Clip, −1.5 dB, slow leveling',
-    '不再更動': 'No further changes', '只有最小相位': 'Minimum phase only', '先降 3 dB 餘裕': '−3 dB headroom first', '最高 384 kHz': 'Up to 384 kHz',
+    '不再更動': 'No further changes', '只有最小相位': 'Minimum phase only', '取樣率轉換開啟時預設 −3 dB': 'Default −3 dB with SRC on', '最高 384 kHz': 'Up to 384 kHz',
     '只在輸出到 DLNA 時': 'DLNA output only', '高通高斯抖動': 'HP-Gauss dither', '256 kbps 以上最多輕度': 'Light at most from 256 kbps',
     '無損電台不作用': 'Off for lossless stations', '直接量化': 'Direct quantize', '沒有限幅與抖動': 'No limiter or dither',
     '電台做完上面的處理，再轉成 44.1 kHz，加三角分佈抖動，以 16-bit ALAC 送出。': 'After the stages above, radio is resampled to 44.1 kHz, TPDF dithered and sent as 16-bit ALAC.',
@@ -71,7 +71,7 @@
     '擷取': 'Capture', 'Windows 混音器的取樣率，32-bit 浮點': 'Windows mixer rate, 32-bit float', '音量': 'Volume',
     'Spotify 的音量與淡入淡出': 'Spotify volume and fades', '濾除直流': 'DC blocker', '只有實體輸入自動經過': 'Physical inputs only',
     '音量不是 100% 時': 'Below 100% volume,', '才限幅並加抖動': 'limiter and dither apply', 'Spotify 不支援': 'Not for Spotify',
-    '等化器、Crossfeed': 'EQ, Crossfeed', '卷積、類比處理': 'Convolution, analog', '取樣率轉換開啟時': 'With SRC on,', '再降 3 dB': 'another −3 dB',
+    '等化器、Crossfeed': 'EQ, Crossfeed', '卷積、類比處理': 'Convolution, analog', 
     '手機或電腦以 AirPlay 送來': 'Sent from a phone or computer', '解碼 ALAC': 'Decode ALAC', '44.1 kHz／16-bit': '44.1 kHz/16-bit',
     '傳送端音量': 'Sender volume', '只有 WASAPI 獨佔與 ASIO 在這裡調整': 'Applied here only for WASAPI Exclusive and ASIO',
     '44.1 kHz 24／32-bit': '44.1 kHz 24/32-bit', '遠端 App 播放曲庫': 'Remote apps playing the library',
@@ -81,8 +81,8 @@
     '80 Hz 以下濾除': 'Cut below 80 Hz', '3 kHz 提升、7.5 kHz 降低': '3 kHz up, 7.5 kHz down', '動態壓縮': 'Compression', '播放速度': 'Playback speed',
     '裝置直接向節目網站': 'Device reads the original', '讀取原始檔': 'from the podcast site', '30 秒 AAC 試聽': '30-second AAC preview',
     'PCM 檔、TIDAL': 'PCM, TIDAL', '檔案到 AirPlay': 'Files to AirPlay', '擷取、Spotify': 'Capture, Spotify',
-    '預設動態餘量': 'Default Headroom', 'DSD 餘裕': 'DSD Headroom', 'DAC 位元深度': 'DAC Bits',
-    '可用': 'Yes', '不作用': 'No effect', '自動': 'Auto', '僅 DLNA': 'DLNA only', '固定': 'Fixed', '固定 44.1 kHz': 'Fixed 44.1 kHz', '固定 −3 dB': 'Fixed −3 dB',
+    '預設動態餘量': 'Default Headroom', '動態餘量': 'Headroom', 'DSD 餘裕': 'DSD Headroom', 'DAC 位元深度': 'DAC Bits',
+    '可用': 'Yes', '不作用': 'No effect', '自動': 'Auto', '僅 DLNA': 'DLNA only', '固定': 'Fixed', '固定 44.1 kHz': 'Fixed 44.1 kHz', '固定 −3 dB': 'Fixed −3 dB', '預設 −3 dB': 'Default −3 dB',
     '音源': 'Source', '處理流程圖': 'signal flow'
   };
   // 圖中完整名稱與總覽縮寫共用同一個中文詞時，流程圖改用完整英文
@@ -97,19 +97,19 @@
   const LOCAL = ['DLNA', 'System Output', 'WASAPI 獨佔、ASIO'];
   const ANALOG = ['類比處理與模擬', '其他處理全部停用'];
   const FILE_FX = [
-    ['削波修復', 'o'], ['ReplayGain 音量平衡', 'o'],
+    ['削波修復', 'o'], ['預設動態餘量', 'o'], ['ReplayGain 音量平衡', 'o'],
     ['參數等化器', 'o', ['最小或線性相位', '依最大增益自動預降']],
     ['ISO 226 等響度', 'o'], ['Crossfeed', 'o'], ['卷積濾波器 (IR)', 'o'],
     ['聲道延遲、平衡、極性', 'o'], ['超音波防護', 'o', ['來源 48 kHz 以下略過']]
   ];
   const AIRPLAY_FILE = [
-    ['ReplayGain 音量平衡', 'o'], ['參數等化器', 'o'], ['卷積濾波器 (IR)', 'o'],
+    ['預設動態餘量', 'o'], ['ReplayGain 音量平衡', 'o'], ['參數等化器', 'o'], ['卷積濾波器 (IR)', 'o'],
     ['轉換取樣率', 'a', ['固定用高斯・長階'], '44.1 kHz'],
     ['真峰值餘裕', 'a', ['−0.5 dBTP']], ['極零點整形', 'a', [], '16-bit']
   ];
   const LIVE_FX = [
     ['參數等化器', 'o', ['只有最小相位']], ['Crossfeed', 'o'], ['卷積濾波器 (IR)', 'o'],
-    ['取樣率轉換', 'o', ['先降 3 dB 餘裕'], '最高 384 kHz']
+    ['預設動態餘量', 'o', ['取樣率轉換開啟時預設 −3 dB']], ['取樣率轉換', 'o', [], '最高 384 kHz']
   ];
   const LIVE_PCM = { head: 'PCM', st: [['真峰值限幅', 'a', ['−0.5 dBTP']], ['極零點整形', 'a', [], '24／32-bit']] };
   const LIVE_DSD = { col: 2, from: 1, c: 'main', head: ['DSD 升頻', '只在輸出到 DLNA 時'], st: [['調變器', 'a', ['依「調變器階數」', '高通高斯抖動'], '1-bit DSD64–512']], out: ['DSD', 'DLNA'] };
@@ -118,7 +118,7 @@
   ];
   const DC = ['濾除直流', 'o', ['只有實體輸入自動經過']];
   const DECIMATE = ['降採樣', 'a', [], '88.2／96 kHz PCM'];
-  const SEVEN = ['削波修復到聲道調整', 'o', ['七項處理，順序與', 'PCM 檔相同']];
+  const SEVEN = ['削波修復到聲道調整', 'o', ['八項處理，順序與', 'PCM 檔相同']];
   const LOCAL_DOP = ['DSD64 DoP', 'o', ['固定 5 階標準調變器'], '176.4 kHz／24-bit'];
 
   const ROUTES = [
@@ -183,7 +183,7 @@
         { col: 1, c: 'main', head: ['任一處理開啟'], st: [DC, ...LIVE_FX], tail: LIVE_PCM, out: ['PCM', ...LOCAL] },
         LIVE_DSD,
         { col: 3, c: 'ana', head: ANALOG, st: [DC, ...liveAnalog(['與類比模擬二選一'])], out: ['原取樣率 24／32-bit', ...LOCAL] },
-        { col: 4, c: 'air', head: ['輸出到 AirPlay', 'Spotify 不支援'], st: [['等化器、Crossfeed', 'x'], ['卷積、類比處理', 'x'], ['轉換取樣率', 'a', ['取樣率轉換開啟時', '再降 3 dB'], '44.1 kHz'], ['真峰值限幅', 'a', ['−0.5 dBTP']], ['極零點整形', 'a', [], '16-bit']], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
+        { col: 4, c: 'air', head: ['輸出到 AirPlay', 'Spotify 不支援'], st: [['等化器、Crossfeed', 'x'], ['卷積、類比處理', 'x'], ['預設動態餘量', 'o', ['取樣率轉換開啟時預設 −3 dB']], ['轉換取樣率', 'a', [], '44.1 kHz'], ['真峰值限幅', 'a', ['−0.5 dBTP']], ['極零點整形', 'a', [], '16-bit']], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
       ],
       table: [['System Output', '取樣率轉換最高 96 kHz，之後經過系統混音器。']]
     },
@@ -202,7 +202,7 @@
       id: 'subsonic', nav: 'OpenSubsonic', src: '遠端 App 播放曲庫',
       lanes: [
         { col: 0, c: 'bit', head: ['不套用 rooDSP'], st: [['直通', 'a', ['原始檔直接送出']]], out: ['原始檔', '遠端 App'] },
-        { col: 1, c: 'main', head: ['套用 rooDSP'], st: [['解碼', 'a'], ['參數等化器', 'o'], ['卷積濾波器 (IR)', 'o'], ['超音波防護', 'o'], ['真峰值餘裕', 'a'], ['取樣率轉換', 'o', ['PCM 或 DSD 升頻']], ['限幅與量化抖動', 'a', ['PCM 才有']]], out: ['PCM 或 DSD', '遠端 App'] }
+        { col: 1, c: 'main', head: ['套用 rooDSP'], st: [['解碼', 'a'], ['預設動態餘量', 'o'], ['參數等化器', 'o'], ['卷積濾波器 (IR)', 'o'], ['超音波防護', 'o'], ['真峰值餘裕', 'a'], ['取樣率轉換', 'o', ['PCM 或 DSD 升頻']], ['限幅與量化抖動', 'a', ['PCM 才有']]], out: ['PCM 或 DSD', '遠端 App'] }
       ]
     },
     {
@@ -215,19 +215,19 @@
     }
   ].filter((r) => !(isMac && r.win));
 
-  const COLS = ['削波修復', '音量平衡', '等化器', '等響度', 'Crossfeed', '卷積', '聲道調整', '超音波防護', '真峰值餘裕', '取樣率轉換', '限幅', '抖動'];
+  const COLS = ['削波修復', '動態餘量', '音量平衡', '等化器', '等響度', 'Crossfeed', '卷積', '聲道調整', '超音波防護', '真峰值餘裕', '取樣率轉換', '限幅', '抖動'];
   const OUTS = ['DLNA', 'System Output', 'WASAPI 獨佔', 'ASIO'];
   const LINES = [
-    { c: 'main', src: ['本機 PCM 檔', 'DSD 檔', 'TIDAL', 'DLNA 接收器'], on: 'ooooooooaoaa', out: OUTS },
-    { c: 'main', src: ['網路電台', ...(isMac ? [] : ['系統音訊擷取', 'Spotify Connect'])], on: '..o.oo...oaa', out: OUTS },
-    { c: 'main', src: ['AirPlay 接收器'], on: '..x.xo...oaa', out: OUTS },
-    { c: 'main', src: ['OpenSubsonic'], on: '..o..o.oaoaa', out: ['遠端 App'] },
-    { c: 'air', src: ['檔案與 TIDAL'], on: '.oo..o...aaa', out: ['AirPlay'] },
+    { c: 'main', src: ['本機 PCM 檔', 'DSD 檔', 'TIDAL', 'DLNA 接收器'], on: 'oooooooooaoaa', out: OUTS },
+    { c: 'main', src: ['網路電台', ...(isMac ? [] : ['系統音訊擷取', 'Spotify Connect'])], on: '.o.o.oo...oaa', out: OUTS },
+    { c: 'main', src: ['AirPlay 接收器'], on: '.o.x.xo...oaa', out: OUTS },
+    { c: 'main', src: ['OpenSubsonic'], on: '.o.o..o.oaoaa', out: ['遠端 App'] },
+    { c: 'air', src: ['檔案與 TIDAL'], on: '.ooo..o...aaa', out: ['AirPlay'] },
     { c: 'trunk', src: ['Podcast'], on: '', out: ['System Output', 'DLNA'], mid: '人聲強化（僅本機）' },
     { c: 'trunk', src: ['KKBOX 試聽'], on: '', out: ['System Output'] }
   ];
 
-  const Y = '可用', N = '–', B = '不作用', D = '僅 DLNA', F = '固定', F3 = '固定 −3 dB';
+  const Y = '可用', N = '–', B = '不作用', D = '僅 DLNA', F = '固定', F3 = '固定 −3 dB', P3 = '預設 −3 dB';
   const CAPTURE_COL = 5;
   const MATRIX = [
     ['', 'PCM 檔、TIDAL', 'DSD 檔', '檔案到 AirPlay', '網路電台', '擷取、Spotify', 'AirPlay 接收器', 'OpenSubsonic'],
@@ -239,11 +239,11 @@
     ['卷積濾波器 (IR)', Y, Y, Y, Y, Y, Y, Y],
     ['聲道延遲、平衡、極性', Y, Y, N, N, N, N, N],
     ['超音波防護', Y, D, N, N, N, N, Y],
-    ['預設動態餘量', B, B, B, B, B, B, B],
+    ['預設動態餘量', Y, Y, Y, Y, Y, Y, Y],
     ['類比處理與模擬', Y, Y, N, Y, Y, Y, N],
     ['取樣率轉換', Y, D, '固定 44.1 kHz', Y, Y, Y, Y],
     ['DSD 升頻', Y, D, N, D, D, D, Y],
-    ['DSD 餘裕', Y, Y, N, F3, F3, F3, F3],
+    ['DSD 餘裕', Y, Y, N, P3, P3, P3, F3],
     ['量化抖動', Y, D, F, F, F, F, Y],
     ['DAC 位元深度', Y, Y, N, N, N, N, N]
   ].map((row) => (isMac ? row.filter((_, i) => i !== CAPTURE_COL) : row));
@@ -261,7 +261,7 @@
   }
 
   function drawOverview() {
-    const X = (i) => 184 + i * 50;
+    const X = (i) => 184 + i * 46;
     const endX = X(COLS.length - 1) + 26;
     const W = endX + 146;
     let g = '';
