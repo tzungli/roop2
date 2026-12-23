@@ -138,7 +138,7 @@ pub async fn room_measure_mics() -> Result<Vec<Microphone>, String> {
             .filter(|d| !d.is_loopback)
             .map(|d| Microphone { kind: microphone_kind(&d.name), id: d.id, name: d.name })
             .collect();
-        mics.sort_by_key(|m| ["measurement", "unknown", "poor"].iter().position(|k| *k == m.kind));
+        mics.sort_by_key(|m| ["measurement", "unknown", "poor", "virtual"].iter().position(|k| *k == m.kind));
         mics
     })
     .await

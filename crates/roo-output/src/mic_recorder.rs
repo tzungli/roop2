@@ -76,9 +76,11 @@ pub fn microphone_kind(name: &str) -> &'static str {
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     if has(&["umik", "minidsp", "umm-6", "dayton", "omnimic", "imm-6", "emm-6", "xtz", "measurement", "量測"]) {
         "measurement"
+    } else if has(&["virtual", "虛擬", "cable output", "voicemeeter", "steam streaming", "stereo mix", "立體聲混音"]) {
+        // Sound of programs, not of the room
+        "virtual"
     } else if has(&[
         "array", "陣列", "realtek", "webcam", "camera", "headset", "耳機", "hands-free", "bluetooth", "internal", "內建",
-        "stereo mix", "立體聲混音", "cable output", "voicemeeter", "steam streaming",
     ]) {
         "poor"
     } else {
@@ -295,6 +297,9 @@ mod tests {
             ("Microphone (UMM-6 Dayton Audio)", "measurement"),
             ("麥克風排列 (Realtek(R) Audio)", "poor"),
             ("Microphone Array (Intel Smart Sound)", "poor"),
+            ("Line 1 (Virtual Audio Cable)", "virtual"),
+            ("CABLE Output (VB-Audio Virtual Cable)", "virtual"),
+            ("麥克風 (Steam Streaming Microphone)", "virtual"),
             ("Analogue 1 + 2 (Focusrite USB Audio)", "unknown"),
         ] {
             assert_eq!(microphone_kind(name), kind, "{name}");

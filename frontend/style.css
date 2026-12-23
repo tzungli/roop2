@@ -23547,6 +23547,13 @@ html:not([data-os="mac"]) .mac-only {
   margin-left: auto;
 }
 
+.rc-target,
+.rc-file-device {
+  color: var(--text-sub);
+}
+
+.rc-target strong { color: var(--text-main); }
+
 .rc-roon {
   margin-top: 14px;
   color: var(--text-sub);
@@ -23696,14 +23703,30 @@ html:not([data-os="mac"]) .mac-only {
   font-weight: 600;
 }
 
+.rm-mic:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.rm-mic:disabled:hover { color: var(--text-sub); }
+
+.rm-heading {
+  margin: 6px 0 -6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .rm-badge {
+  margin-left: auto;
+  color: var(--text-muted);
   flex: none;
   font-size: 12px;
   font-weight: 500;
 }
 
 .rm-badge.measurement { color: var(--rm-good); }
-.rm-badge.poor { color: var(--rm-fair); }
+.rm-badge.poor,
+.rm-badge.virtual { color: var(--rm-fair); }
 
 .rm-output {
   display: flex;

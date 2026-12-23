@@ -20771,8 +20771,19 @@ async function restartCurrentStreamWithDsp() {
   nativeAudio.play().catch(e => console.error(e));
 }
 
-// Use an IR file on the current device. Loading one implies wanting it active.
-function applyConvIr(irPath) {
+// Changes the settings of a device that the player bar does not show.
+function changeZoneDsp(zoneId, change) {
+  const dsp = getZoneDspProfile(zoneId);
+  change(dsp);
+  saveZoneDspProfile(zoneId, dsp);
+}
+
+// Use an IR file, on the current device unless another is given. Loading one implies wanting it active.
+function applyConvIr(irPath, zoneId = state.activeAudioZone) {
+  if (zoneId !== state.activeAudioZone) {
+    changeZoneDsp(zoneId, (dsp) => { dsp.conv = { enabled: true, irPath }; });
+    return;
+  }
   state.dsp.conv.irPath = irPath;
   state.dsp.conv.enabled = true;
   convInfoCache = null;
@@ -24976,9 +24987,9 @@ function isDsdFilePath(filePath) {
   return /\.(dsf|dff)$/i.test(String(filePath || ''));
 }
 
-function exclusiveSupportedRates() {
-  if (!exclusiveCap || !exclusiveCap.ok || !Array.isArray(exclusiveCap.supported)) return [];
-  const rates = exclusiveCap.supported
+function exclusiveSupportedRates(cap = exclusiveCap) {
+  if (!cap || !cap.ok || !Array.isArray(cap.supported)) return [];
+  const rates = cap.supported
     .filter(s => s && s.sub !== 'asio-dsd')
     .map(s => Number(s.rate) || 0)
     .filter(r => r > 0);
@@ -24994,8 +25005,8 @@ function exclusiveSupportedDsdRates() {
   return Array.from(new Set(rates)).sort((a, b) => b - a);
 }
 
-function exclusiveSupportedBits() {
-  if (exclusiveCap && exclusiveCap.ok && Number(exclusiveCap.mixBits) >= 32) return 32;
+function exclusiveSupportedBits(cap = exclusiveCap) {
+  if (cap && cap.ok && Number(cap.mixBits) >= 32) return 32;
   return 24;
 }
 
@@ -37559,45 +37570,152 @@ function showPrimedQueue() {
   }
 }
 
-// 麥克風量測（room-measure.js）：測試音走目前的輸出設備，期間不播放音樂
+// 麥克風量測（room-measure.js）：測試音走量測視窗選的設備，不改變播放列的設備、音量與佇列
 let _roomMeasuring = false;
+let _roomMeasureHeld = []; // 量測前停下的播放，關閉量測視窗時逐一接續
 
-async function roomMeasureOutput() {
-  const zone = state.activeAudioZone || 'local';
-  const device = state.activeDlnaDevice;
-  const name = zone !== 'local' && device && device.name ? device.name : 'System Output';
-  const base = { name, deviceId: '', volume: 1, rate: 48000, bits: 24 };
-  if (!isLocalOrAsioZone(zone)) return { ...base, kind: zone.startsWith('airplay:') ? 'airplay' : 'network', deviceId: zone };
-  if (!exclusiveShouldUse()) return { ...base, kind: 'shared', volume: state.lineOut ? 1 : state.volume };
-  await exclusiveEnsureCapability();
-  const rates = exclusiveSupportedRates();
-  const rate = [48000, 96000, 44100].find((r) => rates.includes(r)) || rates[rates.length - 1] || 48000;
-  const deviceId = isAsioZone(zone)
-    ? zone
-    : ((exclusiveCap && !isAsioZone(exclusiveCap.deviceId) && exclusiveCap.deviceId) || '');
-  return { ...base, kind: 'exclusive', deviceId, rate, bits: exclusiveSupportedBits() };
+// 可以選來量測的設備，與播放列的設備清單相同
+function roomMeasureTargets() {
+  const network = (state.availableDevices || [])
+    .filter((d) => !d.isLocal && isAudioRendererDevice(d))
+    .map((d) => ({ id: d.id, name: d.name || 'UPnP MediaRenderer', type: networkProtocolLabel(d), usable: !d.id.startsWith('airplay:') }));
+  const asio = (state.asioDevices || []).map((d) => ({ id: d.id, name: d.name, type: 'ASIO', usable: true }));
+  return [{ id: 'local', name: 'System Output', type: '', usable: true }, ...asio, ...network]
+    .filter((d) => !isAudioDeviceDisabled(d.id));
 }
 
-// 停下所有音樂並回傳量測用的輸出。佇列設回待播，之後按播放會從原處接續
-async function beginRoomMeasure() {
+async function roomMeasureOutput(zone) {
+  const base = { deviceId: '', volume: 1, rate: 48000, bits: 24 };
+  if (!isLocalOrAsioZone(zone)) return { ...base, kind: 'network', deviceId: zone };
+  if (isAsioZone(zone) || state.exclusive) {
+    const cap = await window.electronAPI.exclusiveProbe(false, isAsioZone(zone) ? zone : null);
+    const rates = exclusiveSupportedRates(cap);
+    if (rates.length || isAsioZone(zone)) {
+      const rate = [48000, 96000, 44100].find((r) => rates.includes(r)) || rates[rates.length - 1] || 48000;
+      return { ...base, kind: 'exclusive', deviceId: isAsioZone(zone) ? zone : (cap.deviceId || ''), rate, bits: exclusiveSupportedBits(cap) };
+    }
+  }
+  const z = (state.zones && state.zones.local) || {};
+  const active = state.activeAudioZone === 'local';
+  const full = active ? state.lineOut : (typeof z.lineOut === 'boolean' ? z.lineOut : getSavedZoneLineOut('local', false));
+  const volume = active ? state.volume : (typeof z.volume === 'number' ? z.volume : getSavedZoneVolume('local', 1.0));
+  return { ...base, kind: 'shared', volume: full ? 1 : volume };
+}
+
+// 停下所有音樂（在其他設備上的也會被麥克風收到），回傳量測用的輸出
+async function beginRoomMeasure(zone) {
   _roomMeasuring = true;
   cancelPendingStartupZoneRestore();
+  const active = state.activeAudioZone || 'local';
+  if (_radioActiveSessionId && _radioLastStation) {
+    const station = _radioLastStation;
+    _roomMeasureHeld.push(() => playInternetRadioStation(station));
+  } else if (podcastIsPlaying()) {
+    const meta = _podcastActiveEpMeta;
+    const item = _podcastPlayList.find((it) => getPodcastEpisodeKey(it.feedUrl, it.ep) === _podcastActiveEpKey)
+      || { feedUrl: meta.feedUrl, show: { title: meta.showTitle, artworkUrl: meta.artworkUrl }, ep: meta };
+    const pos = podcastPos();
+    _roomMeasureHeld.push(() => playPodcastEpisode(item.feedUrl, item.show, item.ep, pos));
+  }
   await yieldExternalSources('measure');
   const track = state.queue[state.currentTrackIndex];
-  if (track && !track._restoredSession) {
+  const sameOutput = zone === active || (isLocalOrAsioZone(zone) && isLocalOrAsioZone(active));
+  if (track && !track._restoredSession && (state.isPlaying || sameOutput)) {
+    const playing = state.isPlaying;
     rememberQueueBeforeOnline();
     await stopQueueForOnline();
     state.isPlaying = false;
     showPrimedQueue();
     updatePlayPauseBtnUI();
+    const primed = state.queue[state.currentTrackIndex];
+    if (playing) {
+      _roomMeasureHeld.push(() => {
+        if (state.activeAudioZone === active && state.queue[state.currentTrackIndex] === primed && !state.isPlaying) togglePlayPause();
+      });
+    }
   }
-  const output = await roomMeasureOutput();
+  for (const id of Object.keys(state.zones || {})) {
+    if (id !== active && state.zones[id].isPlaying) await holdBackgroundZone(id);
+  }
+  const output = await roomMeasureOutput(zone);
   if (output.kind === 'exclusive') exclusiveReleaseSharedDevice();
   return output;
 }
 
+// 停下在背景播放的設備，之後從同一位置接續
+async function holdBackgroundZone(id) {
+  const z = state.zones[id];
+  z.isPlaying = false;
+  dlnaGaplessQueuedByZone.delete(id);
+  const local = isLocalOrAsioZone(id);
+  let sec = z.currentSec;
+  if (local) {
+    sec = exclusiveActive
+      ? exclusiveSmoothedPosSec()
+      : (isCurrentDsd ? currentDsdOffset : (isCurrentSox ? currentSoxOffset : 0)) + nativeAudio.currentTime;
+  }
+  if (local && exclusiveActive) stopLocalQueueAudio();
+  else if (local) nativeAudio.pause();
+  else await stopOnlineDlna(id);
+  const track = z.queue[z.currentTrackIndex];
+  if (!track) return;
+  const primed = Object.assign({}, track, { _restoredSession: true });
+  if (sec > 2) primed._resumeAtSec = sec;
+  z.queue[z.currentTrackIndex] = primed;
+  z.currentSec = 0;
+  z.dlnaPosEstSec = 0;
+  renderAudioDevicesList();
+  _roomMeasureHeld.push(() => resumeBackgroundZone(id, primed));
+}
+
+async function resumeBackgroundZone(id, primed) {
+  const z = state.zones[id];
+  if (id === state.activeAudioZone || z.isPlaying || z.queue[z.currentTrackIndex] !== primed) return;
+  // ASIO 只在它是播放列的設備時才能播放，留在待播位置
+  if (isAsioZone(id)) return;
+  const sec = primed._resumeAtSec || 0;
+  try {
+    await resolveBackgroundTrackFilePath(primed);
+    if (id === 'local') {
+      if (!nativeAudio.getAttribute('src')) {
+        // The measurement needed the device for itself
+        const url = primed.filePath ? window.electronAPI.getMediaUrl(primed.filePath) : primed.streamUrl;
+        if (!url) return;
+        nativeAudio.src = url;
+        nativeAudio.currentTime = sec;
+      }
+      await nativeAudio.play();
+    } else {
+      const dspOpts = buildDspOptions(primed, dspForZone(getZoneDspProfile(id), id));
+      await window.electronAPI.playDlnaTrack(id, getEnrichedTrack(primed), Math.floor(sec), dspOpts);
+    }
+    delete primed._restoredSession;
+    delete primed._resumeAtSec;
+    z.isPlaying = true;
+    z.currentSec = sec;
+    z.dlnaTrackStartTime = Date.now();
+    z.dlnaHasStartedPlaying = true;
+  } catch (err) {
+    console.warn(`[Room measure] ${id} did not go on:`, err);
+  }
+  renderAudioDevicesList();
+}
+
 function endRoomMeasure() {
   _roomMeasuring = false;
+}
+
+// 量測視窗關閉而且測試音已停止
+async function resumeAfterRoomMeasure() {
+  const held = _roomMeasureHeld;
+  _roomMeasureHeld = [];
+  for (const resume of held) {
+    try {
+      await resume();
+    } catch (err) {
+      console.warn('[Room measure] The music did not go on:', err);
+    }
+  }
 }
 
 // 切換輸出裝置時，播放中的電台或 Podcast 跟著換到新裝置

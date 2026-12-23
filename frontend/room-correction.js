@@ -10,7 +10,7 @@
   if (!root || !api || !api.roomCorrectionAnalyze) return;
 
   const EN = {
-    '量測校正': 'Measurement Correction', '匯入量測檔…': 'Import Measurements…', '用麥克風量測': 'Measure with a Microphone', '麥克風校正檔…': 'Microphone Calibration…',
+    '量測校正': 'Measurement Correction', '匯入量測檔…': 'Import Measurements…', '用麥克風量測': 'Measure with a Microphone', '套用到': 'Apply to', '麥克風校正檔…': 'Microphone Calibration…',
     '如何用 REW 量測': 'How to measure with REW',
     '麥克風放在聆聽位置，與耳朵同高。左右喇叭分開，各量一次，音量保持不變。': 'Put the microphone at the listening position, at ear height. Measure the left and right speakers separately at the same volume.',
     '每次量測都用 File → Export → Export impulse response as WAV 匯出，檔名以 L 或 R 開頭。': 'Export every measurement with File → Export → Export impulse response as WAV. Start the file names with L or R.',
@@ -168,7 +168,7 @@
   function fileRow(file, i) {
     const problems = ((analysis && analysis.problems) || []).filter((p) => p.index === i);
     const sides = file.channels >= 2 ? [['both', '左＋右'], ['left', '左'], ['right', '右']] : [['left', '左'], ['right', '右']];
-    return `<li class="rc-file"><div class="rc-file-main"><span class="rc-file-name" title="${esc(file.path)}">${esc(baseName(file.path))}</span>`
+    return `<li class="rc-file"><div class="rc-file-main"><span class="rc-file-name" title="${esc(file.path)}">${esc(baseName(file.path))}</span>${file.device ? `<span class="rc-file-device">${esc(file.device.name)}</span>` : ''}`
       + `<span class="rc-sides" role="group" aria-label="${T('聲道')}">${sides.map(([id, t]) =>
         `<button type="button" class="${file.side === id ? 'active' : ''}" data-rc="side" data-i="${i}" data-side="${id}" aria-pressed="${file.side === id}">${T(t)}</button>`).join('')}</span>`
       + `<button type="button" class="rc-remove" data-rc="remove" data-i="${i}" title="${T('移除')}" aria-label="${T('移除')}">✕</button></div>${problems.map(problemLine).join('')}</li>`;
@@ -211,7 +211,31 @@
 
   // Bands of the user that would act on the range of the suggestion as well
   const actsAbove = (b) => b.on && (b.freq >= 300 || b.type === 'highshelf' || b.type === 'lowpass');
-  const peqNow = () => (typeof state !== 'undefined' && state.dsp && state.dsp.peq) || null;
+  // The device of the microphone measurement; imported files belong to the device of the player bar.
+  const measuredOn = () => (files.find((f) => f.device) || {}).device || null;
+  const dspNow = () => {
+    if (typeof state === 'undefined' || !state.dsp) return null;
+    const device = measuredOn();
+    return device && device.id !== state.activeAudioZone ? getZoneDspProfile(device.id) : state.dsp;
+  };
+  const peqNow = () => (dspNow() || {}).peq || null;
+  const targetLabel = () => {
+    const device = measuredOn();
+    return device ? `<span class="rc-target">${T('套用到')} <strong>${esc(device.name)}</strong></span>` : '';
+  };
+  const appliedText = (text) => {
+    const device = measuredOn();
+    return device ? `${T(text)}${isEn() ? ': ' : '：'}${device.name}` : T(text);
+  };
+
+  function changePeq(change, options = {}) {
+    const device = measuredOn();
+    if (!device || device.id === state.activeAudioZone) return editPeq(change, options);
+    changeZoneDsp(device.id, (dsp) => {
+      change(dsp.peq);
+      dsp.peq.preset = options.preset || 'custom';
+    });
+  }
 
   function trebleChart(t) {
     const line = (values, cls) => `<path class="${cls}" d="${values.map((v, i) => `${i ? 'L' : 'M'}${tx(t.freqs[i]).toFixed(1)} ${ty(v).toFixed(1)}`).join('')}"/>`;
@@ -248,7 +272,7 @@
     const usable = !!(analysis && analysis.correction && treble && treble.bands.length);
     return (usable && replaced ? `<span class="rc-note">${esc(fill('套用時會關閉 PEQ 現有的 {n} 個 300 Hz 以上頻段', replaced))}</span>` : '')
       + (peq && peq.undo ? `<button type="button" class="dsp-pill" data-rc="peq-undo">${T('還原套用前的 PEQ')}</button>` : '')
-      + (usable ? `<button type="button" class="rc-apply" data-rc="peq-apply">${T('套用到 PEQ')}</button>` : '');
+      + (usable ? `${targetLabel()}<button type="button" class="rc-apply" data-rc="peq-apply">${T('套用到 PEQ')}</button>` : '');
   }
 
   const slopeText = () => `${signed(slope)} ${T('dB／倍頻程')}`;
@@ -271,7 +295,7 @@
   }
 
   function applyTreble() {
-    if (isAnalogExclusiveMode()) return showToast(T('類比處理開啟時無法使用 PEQ'));
+    if (isAnalogExclusiveMode(dspNow())) return showToast(T('類比處理開啟時無法使用 PEQ'));
     const current = peqNow();
     // A switched-off equalizer keeps bands that nobody hears, they must not come back with it.
     const keep = current.bands.map((b) => current.enabled && b.on && !actsAbove(b));
@@ -279,27 +303,27 @@
     if (free.length < treble.bands.length) return showToast(T('PEQ 沒有足夠的空頻段，請先關閉幾段'));
     // Bands that are off already are used first.
     free.sort((a, b) => current.bands[a].on - current.bands[b].on || a - b);
-    editPeq((peq) => {
+    changePeq((peq) => {
       if (!peq.undo) peq.undo = { enabled: peq.enabled, preset: peq.preset, bands: peq.bands.map((b) => ({ ...b })) };
       peq.bands.forEach((b, i) => { b.on = keep[i]; });
       treble.bands.forEach((b, i) => { peq.bands[free[i]] = { on: true, type: b.type, freq: b.freq, gain: b.gain, q: b.q }; });
       peq.enabled = true;
     });
     const bypass = document.getElementById('toggleMuseBypassAll');
-    if (bypass) bypass.checked = false;
+    if (bypass && dspNow() === state.dsp) bypass.checked = false;
     syncPeq();
-    showToast(T('已套用到 PEQ'));
+    showToast(appliedText('已套用到 PEQ'));
   }
 
   function undoTreble() {
     const { undo } = peqNow();
-    editPeq((peq) => {
+    changePeq((peq) => {
       peq.enabled = undo.enabled;
       peq.bands = undo.bands;
       delete peq.undo;
     }, { preset: undo.preset });
     syncPeq();
-    showToast(T('已還原 PEQ'));
+    showToast(appliedText('已還原 PEQ'));
   }
 
   // The equalizer or the device changed.
@@ -341,7 +365,7 @@
       ${files.length && !analysis ? `<div class="rc-note">${T('計算中…')}</div>` : ''}
       ${c ? `<div class="rc-legend"><span><i class="rc-key-before"></i>${T('校正前')}</span><span><i class="rc-key-after"></i>${T('校正後（預估）')}</span><span><i class="rc-key-cut"></i>${T('校正量')}</span></div>
       <div class="rc-charts"></div>
-      <div class="rc-footer">${decayControl(c)}<div class="rc-output"><button type="button" class="dsp-pill" data-rc="roon">${T('輸出成 Roon 校正檔')}</button><button type="button" class="rc-apply" data-rc="apply">${T('產生並套用')}</button></div></div>
+      <div class="rc-footer">${decayControl(c)}<div class="rc-output"><button type="button" class="dsp-pill" data-rc="roon">${T('輸出成 Roon 校正檔')}</button>${targetLabel()}<button type="button" class="rc-apply" data-rc="apply">${T('產生並套用')}</button></div></div>
       ${roonFile ? `<div class="rc-roon"><strong title="${esc(roonFile)}">${esc(baseName(roonFile))}</strong><br>${T('在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。')}</div>` : ''}` : ''}
       ${trebleSection(c)}`;
     if (c) renderResult();
@@ -380,8 +404,9 @@
   async function apply(btn) {
     btn.disabled = true;
     try {
-      applyConvIr(await api.roomCorrectionSave(request(), fileStamp()));
-      showToast(T('已套用量測校正'));
+      const device = measuredOn();
+      applyConvIr(await api.roomCorrectionSave(request(), fileStamp()), device ? device.id : undefined);
+      showToast(appliedText('已套用量測校正'));
     } finally {
       btn.disabled = false;
     }
@@ -408,8 +433,10 @@
     syncPeq,
     fileStamp,
     calName: () => (calPath ? baseName(calPath) : ''),
-    addMeasurement: (path) => {
-      files.push({ path, channels: 2, side: 'both' });
+    // Measurements of different devices must not be averaged.
+    addMeasurement: (path, device) => {
+      files = files.filter((f) => !f.device || f.device.id === device.id);
+      files.push({ path, channels: 2, side: 'both', device });
       render();
       return analyze();
     },
