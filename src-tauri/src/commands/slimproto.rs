@@ -2,6 +2,7 @@
 //! differs is here.
 
 use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, Request, SlimDevice, SlimEvent, SlimManager, SlimStatus};
+use roo_streamer::{OnlineAudio, OnlineSource};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -18,7 +19,26 @@ pub fn forward_events(app: AppHandle) {
             let _ = handle.emit("slim:status", handle.state::<SlimManager>().status());
             super::dlna::emit_merged_devices(&handle, &handle.state(), &handle.state());
         }
-        SlimEvent::Player { device_id, event } => {
+        // Separate names keep podcasts away from what advances the music queue
+        SlimEvent::Player { device_id, event, episode: Some(url) } => {
+            let _ = match event {
+                PlayerEvent::Progress { position, duration, state } => handle.emit("dlna:liveProgress", json!({
+                    "deviceId": device_id,
+                    "streamUrl": url,
+                    "currentSec": position,
+                    "durationSec": duration,
+                    "state": state
+                })),
+                PlayerEvent::Ended | PlayerEvent::Advanced => {
+                    handle.emit("dlna:liveEnded", json!({ "deviceId": device_id, "streamUrl": url, "complete": true }))
+                }
+                PlayerEvent::Failed(error) => {
+                    tracing::warn!("[SlimProto] {device_id}: {error}");
+                    handle.emit("slim:playbackFailed", json!({ "deviceId": device_id, "streamUrl": url, "error": error }))
+                }
+            };
+        }
+        SlimEvent::Player { device_id, event, episode: None } => {
             let _ = match event {
                 PlayerEvent::Progress { position, duration, state } => handle.emit("dlna:progress", json!({
                     "deviceId": device_id,
@@ -73,7 +93,7 @@ fn request(path: &str, track: &Value, dsp: &Option<Value>, start_sec: f64) -> (R
             r => r,
         };
     }
-    (Request { opts, direct_dsd: plan.is_direct_dsd }, plan.pcm_hz.filter(|_| !plan.is_dsd))
+    (Request { opts, direct_dsd: plan.is_direct_dsd, episode: None }, plan.pcm_hz.filter(|_| !plan.is_dsd))
 }
 
 fn playable_file(track: &Value) -> Result<&str, String> {
@@ -151,6 +171,32 @@ pub fn play_live(slim: &SlimManager, device_id: &str, stream_url: &str, sample_r
     let (path, rate) = live_request(stream_url, sample_rate)?;
     slim.play_live(device_id, &path, rate).map_err(|e| e.to_string())?;
     Ok(json!({ "success": true, "ok": true, "protocol": "slimproto" }))
+}
+
+/// Plays an episode from any position, from its download if there is one.
+#[tauri::command]
+pub async fn slim_play_podcast(
+    slim: State<'_, SlimManager>,
+    device_id: String,
+    stream_url: String,
+    episode_key: String,
+    start_sec: f64,
+    speed: f64,
+    voice_boost: bool,
+) -> Result<Value, String> {
+    let source = match super::podcast::downloaded_episode(&episode_key) {
+        Some(path) => OnlineSource::File(path),
+        None => OnlineSource::Url(stream_url.clone()),
+    };
+    let audio = OnlineAudio { source, speed: if speed.is_finite() { speed.clamp(0.5, 3.0) } else { 1.0 }, voice_boost };
+    let request = Request::episode(&stream_url, audio, start_sec.max(0.0)).map_err(|e| e.to_string())?;
+    match slim.play(&device_id, request).await {
+        Ok(outcome) => Ok(json!({ "ok": true, "cancelled": outcome == PlayOutcome::Superseded })),
+        Err(e) => {
+            tracing::warn!("[SlimProto] podcast failed on {device_id}: {e:#}");
+            Err(e.to_string())
+        }
+    }
 }
 
 pub fn volume_json(slim: &SlimManager, device_id: &str) -> Value {

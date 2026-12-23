@@ -593,6 +593,7 @@ async fn main() {
             dlna_fake_renderer_actions,
             slim_server_start,
             slim_server_stop,
+            slim_play_podcast,
             // Library & Samba commands
             dialog_select_folder,
             dialog_select_network_folder,

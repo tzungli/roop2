@@ -24,7 +24,7 @@
     '檔案與 TIDAL': 'Files & TIDAL', 'KKBOX 試聽': 'KKBOX previews', '遠端 App': 'Remote app', 'WASAPI 獨佔': 'WASAPI Exclusive',
     '削波修復': 'De-Clip', '音量平衡': 'ReplayGain', '等化器': 'PEQ', '等響度': 'Loudness', '卷積': 'IR',
     '聲道調整': 'Channel', '超音波防護': 'Ultrasonic', '真峰值餘裕': 'Headroom', '取樣率轉換': 'SRC', '限幅': 'Limiter', '抖動': 'Dither',
-    '人聲強化（僅本機）': 'Voice boost (local only)',
+    '人聲強化（DLNA 除外）': 'Voice boost (not on DLNA)',
     '本機 PCM 檔、TIDAL、DLNA 接收器': 'PCM files, TIDAL, DLNA receiver',
     '解碼': 'Decode', '64-bit 浮點': '64-bit float', '直通': 'Pass through',
     '取樣率與數值不變': 'Rate and samples unchanged', '不加餘裕、限幅、抖動': 'No headroom, limiter, dither',
@@ -80,7 +80,7 @@
     '44.1 kHz 24／32-bit': '44.1 kHz 24/32-bit', '遠端 App 播放曲庫': 'Remote apps playing the library',
     '不套用 rooDSP': 'rooDSP off', '套用 rooDSP': 'rooDSP on', '原始檔直接送出': 'Original file is sent', '原始檔': 'Original file',
     'PCM 或 DSD 升頻': 'PCM or DSD upsampling', '限幅與量化抖動': 'Limiter and dither', 'PCM 才有': 'PCM only', 'PCM 或 DSD': 'PCM or DSD',
-    'Podcast 與 KKBOX 試聽': 'Podcasts & KKBOX previews', 'Podcast 在本機': 'Podcast, local', 'Podcast 在 DLNA': 'Podcast, DLNA', '人聲強化': 'Voice boost',
+    'Podcast 與 KKBOX 試聽': 'Podcasts & KKBOX previews', 'Podcast 在本機': 'Podcast, local', 'Podcast 在 DLNA': 'Podcast, DLNA', 'Podcast 在 Squeezelite': 'Podcast, Squeezelite', '人聲強化': 'Voice boost',
     '80 Hz 以下濾除': 'Cut below 80 Hz', '3 kHz 提升、7.5 kHz 降低': '3 kHz up, 7.5 kHz down', '動態壓縮': 'Compression', '播放速度': 'Playback speed',
     '裝置直接向節目網站': 'Device reads the original', '讀取原始檔': 'from the podcast site', '30 秒 AAC 試聽': '30-second AAC preview',
     'PCM 檔、TIDAL': 'PCM, TIDAL', '檔案到 AirPlay': 'Files to AirPlay', '擷取、Spotify': 'Capture, Spotify',
@@ -225,7 +225,8 @@
       lanes: [
         { col: 0, c: 'trunk', head: ['Podcast 在本機'], st: [['人聲強化', 'o', ['80 Hz 以下濾除', '3 kHz 提升、7.5 kHz 降低', '動態壓縮']], ['播放速度', 'o']], out: ['System Output'] },
         { col: 1, c: 'trunk', head: ['Podcast 在 DLNA'], st: [['直通', 'a', ['裝置直接向節目網站', '讀取原始檔']]], out: ['DLNA'] },
-        { col: 2, c: 'trunk', head: ['KKBOX 試聽'], st: [['直通', 'a', ['30 秒 AAC 試聽']]], out: ['System Output'] }
+        { col: 2, c: 'trunk', head: ['Podcast 在 Squeezelite'], st: [['解碼', 'a'], ['播放速度', 'o'], ['人聲強化', 'o', ['80 Hz 以下濾除', '3 kHz 提升、7.5 kHz 降低', '動態壓縮']]], out: ['PCM', 'Squeezelite'] },
+        { col: 3, c: 'trunk', head: ['KKBOX 試聽'], st: [['直通', 'a', ['30 秒 AAC 試聽']]], out: ['System Output'] }
       ]
     }
   ].filter((r) => !(isMac && r.win));
@@ -237,7 +238,7 @@
     { c: 'main', src: ['網路電台', ...(isMac ? [] : ['系統音訊擷取', 'Spotify Connect']), 'AirPlay 接收器'], on: 'oo.ooooo..oaa', out: OUTS },
     { c: 'main', src: ['OpenSubsonic'], on: '.o.o..o.oaoaa', out: ['遠端 App'] },
     { c: 'air', src: ['檔案與 TIDAL'], on: 'oooooooo..aaa', out: ['AirPlay'] },
-    { c: 'trunk', src: ['Podcast'], on: '', out: ['System Output', 'DLNA'], mid: '人聲強化（僅本機）' },
+    { c: 'trunk', src: ['Podcast'], on: '', out: ['System Output', 'DLNA', 'Squeezelite'], mid: '人聲強化（DLNA 除外）' },
     { c: 'trunk', src: ['KKBOX 試聽'], on: '', out: ['System Output'] }
   ];
 

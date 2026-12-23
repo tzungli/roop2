@@ -1,5 +1,7 @@
 //! What one connected player is doing. No I/O: messages and events are returned to the caller.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::protocol::{self, AudioFormat, Stat, StreamStart};
@@ -48,6 +50,8 @@ pub struct Stream {
     /// End of the track; 0 for live audio.
     pub total_sec: f64,
     pub retries: u8,
+    /// For a podcast episode: set once it was handed over to its end.
+    pub finished: Option<Arc<AtomicBool>>,
     sent_at: Option<Instant>,
     started: bool,
     decoded_at: Option<Instant>,
@@ -66,6 +70,7 @@ impl Stream {
             lead_sec: 0.0,
             total_sec: 0.0,
             retries: 0,
+            finished: None,
             sent_at: None,
             started: false,
             decoded_at: None,
@@ -84,11 +89,18 @@ impl Stream {
     }
 
     fn position_at(&self, elapsed_ms: u32) -> f64 {
-        let pos = self.start_sec + (elapsed_ms as f64 / 1000.0 - self.lead_sec).max(0.0);
+        let pos = self.start_sec + (elapsed_ms as f64 / 1000.0 - self.lead_sec).max(0.0) * self.speed();
         if self.total_sec > 0.0 { pos.min(self.total_sec) } else { pos }
     }
 
+    fn speed(&self) -> f64 {
+        self.source.as_ref().and_then(|s| s.episode.as_ref()).map_or(1.0, |e| e.speed)
+    }
+
     fn was_cut_short(&self) -> bool {
+        if let Some(finished) = &self.finished {
+            return !finished.load(Ordering::SeqCst);
+        }
         !self.is_live() && self.position + CUT_SHORT_SECS < self.total_sec
     }
 }
@@ -102,6 +114,8 @@ pub struct Playback {
     pub switching: bool,
     /// Where to start when playback resumes, after a jump during the pause.
     pub restart_at: Option<f64>,
+    /// The address of the podcast episode that plays or played last.
+    pub episode: Option<String>,
     /// Start messages the player has not confirmed yet. Until then its reports are about an older stream.
     unconfirmed: u32,
 }
@@ -109,7 +123,11 @@ pub struct Playback {
 impl Playback {
     fn start_message(stream: &mut Stream, stream_port: u16, now: Instant) -> Option<Action> {
         let live = stream.is_live();
-        let left = stream.total_sec - stream.start_sec + stream.lead_sec;
+        let left = if stream.finished.is_some() && stream.total_sec <= 0.0 {
+            f64::INFINITY
+        } else {
+            (stream.total_sec - stream.start_sec) / stream.speed() + stream.lead_sec
+        };
         // Half a second of DSD512 nearly fills the default buffer of the player
         let reserve = if matches!(stream.format, AudioFormat::Dsd { rate } if rate > 6_144_000) { 3 } else { 5 };
         let msg = protocol::start_stream(&StreamStart {
@@ -137,6 +155,7 @@ impl Playback {
         let mut out = self.release_all();
         self.switching = false;
         self.restart_at = None;
+        self.episode = stream.source.as_ref().filter(|s| s.episode.is_some()).map(|s| s.opts.file_path.clone());
         out.push(Action::Send(protocol::stop()));
         if self.paused {
             // Paused while the audio was being prepared

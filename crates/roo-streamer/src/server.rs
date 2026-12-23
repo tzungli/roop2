@@ -878,6 +878,9 @@ async fn handle_stream_for_token(token: &str, method: axum::http::Method, header
     if let Some(file) = crate::dsd_file_stream::get(token) {
         return crate::dsd_file_stream::serve(token, file);
     }
+    if crate::online_stream::exists(token) {
+        return crate::online_stream::serve(token, method);
+    }
 
     let stream = {
         let read = STREAM_CACHE.read().unwrap();

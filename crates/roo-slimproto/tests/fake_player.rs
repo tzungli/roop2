@@ -370,7 +370,7 @@ async fn dsd_files_arrive_untouched_from_any_position() {
     let path = std::env::temp_dir().join(format!("roo_slim_{}_direct.dsf", std::process::id()));
     std::fs::write(&path, &file).unwrap();
     let f = TempWav(path);
-    let request = roo_slimproto::Request { opts: f.opts(), direct_dsd: true };
+    let request = roo_slimproto::Request { opts: f.opts(), direct_dsd: true, episode: None };
 
     let mut p = FakePlayer::connect(&s, 705_600).await;
     s.manager.set_volume(ID, 100).unwrap();
@@ -393,6 +393,59 @@ async fn dsd_files_arrive_untouched_from_any_position() {
     assert_eq!(p.expect(b"strm").await[0], b'q');
     p.expect(b"audg").await;
     assert_eq!(&p.fetch().await.0[..2], "1p");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn podcast_episode_reports_its_own_position_and_goes_on_after_a_break() {
+    let mut s = setup().await;
+    let f = TempWav::new("episode", 44_100, 24, &samples(5, 44_100 * 60, 24));
+    let whole = std::fs::read(&f.0).unwrap()[44..].to_vec();
+    let audio = |speed| roo_streamer::OnlineAudio { source: roo_streamer::OnlineSource::File(f.0.clone()), speed, voice_boost: false };
+    let request = |speed, start| roo_slimproto::Request::episode("https://example.com/1.mp3", audio(speed), start).unwrap();
+    let mut p = FakePlayer::connect(&s, 192_000).await;
+
+    assert_eq!(s.manager.play(ID, request(1.0, 40.0)).await.unwrap(), PlayOutcome::Playing { rate: 44_100, bits: 24 });
+    let (format, got) = p.fetch().await;
+    assert_eq!(format, "1p2321");
+    same(&got, &whole[44_100 * 40 * 6..]);
+    p.stat(b"STMs", 0).await;
+
+    // Twice the speed from 30 s: one second at the player is two of the episode
+    assert_eq!(s.manager.play(ID, request(2.0, 30.0)).await.unwrap(), PlayOutcome::Playing { rate: 44_100, bits: 24 });
+    let (_, got) = p.fetch().await;
+    assert!((got.len() as f64 / 6.0 / 44_100.0 - 15.0).abs() < 0.05);
+    p.stat(b"STMs", 0).await;
+    p.stat(b"STMt", 5_000).await;
+    assert_eq!(next_event(&mut s).await, PlayerEvent::Progress { position: 40.0, duration: 60.0, state: "PLAYING" });
+
+    s.manager.seek(ID, 50.0).await.unwrap();
+    let strm = loop {
+        let d = p.expect(b"strm").await;
+        if d[0] == b's' {
+            break d;
+        }
+    };
+    // Only the beginning is fetched, then the connection breaks off
+    let mut http = TcpStream::connect(("127.0.0.1", p.stream_port)).await.unwrap();
+    http.write_all(&strm[24..]).await.unwrap();
+    let mut part = vec![0u8; 1000];
+    http.read_exact(&mut part).await.unwrap();
+    drop(http);
+    p.stat(b"STMc", 0).await;
+    p.stat(b"STMs", 0).await;
+    p.stat(b"STMt", 1_000).await;
+    assert_eq!(next_event(&mut s).await, PlayerEvent::Progress { position: 52.0, duration: 60.0, state: "PLAYING" });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let finished_early = tokio::time::timeout(Duration::from_millis(1), s.events.recv()).await;
+    assert!(finished_early.is_err());
+    p.stat(b"STMd", 1_100).await;
+    p.stat(b"STMu", 1_200).await;
+    let (_, got) = p.fetch().await;
+    assert!((got.len() as f64 / 6.0 / 44_100.0 - 4.0).abs() < 0.05);
+    p.stat(b"STMs", 0).await;
+    p.stat(b"STMd", 4_000).await;
+    p.stat(b"STMu", 4_000).await;
+    assert_eq!(next_event(&mut s).await, PlayerEvent::Ended);
 }
 
 #[tokio::test(flavor = "multi_thread")]

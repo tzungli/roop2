@@ -18760,7 +18760,8 @@ function updateSignalPathUI(track = null) {
       const isOffline = !!(_podcastDownloadsMap && _podcastDownloadsMap[_podcastActiveEpKey]);
       const podDlna = podcastOnDlna();
       const podOutName = podDlna ? ((state.activeDlnaDevice && state.activeDlnaDevice.name) || 'DLNA') : 'System Output';
-      const speed = podDlna ? 1.0 : _podcastSpeed;
+      const podSlim = podcastOnSlim();
+      const speed = podDlna && !podSlim ? 1.0 : _podcastSpeed;
       const hasSpeed = Math.abs(speed - 1.0) > 0.05;
       const dotColor = hasSpeed ? 'blue' : 'green';
       const qualityTitle = hasSpeed ? `訊號路徑: Podcast (${speed}x)` : '訊號路徑: Podcast';
@@ -18811,7 +18812,7 @@ function updateSignalPathUI(track = null) {
       const outDot = document.getElementById('timelineOutputDot');
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
-      if (outDesc) outDesc.textContent = podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel();
+      if (outDesc) outDesc.textContent = podSlim ? 'SlimProto 區網串流' : (podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel());
       return;
     }
 
@@ -30124,7 +30125,11 @@ function initAudioZones() {
     }
 
     if (window.electronAPI.onSlimPlaybackFailed) {
-      window.electronAPI.onSlimPlaybackFailed(({ deviceId, error }) => {
+      window.electronAPI.onSlimPlaybackFailed(({ deviceId, error, streamUrl }) => {
+        if (streamUrl) {
+          failPodcastOnSlim(deviceId, streamUrl, error);
+          return;
+        }
         dlnaGaplessQueuedByZone.delete(deviceId);
         showToast(`❌ Squeezelite 播放失敗: ${error}`);
         const z = deviceId === state.activeAudioZone ? state : (state.zones && state.zones[deviceId]);
@@ -38011,7 +38016,9 @@ function setupOnlineBarControls() {
       _podcastAudioEl.defaultPlaybackRate = _podcastSpeed;
       _podcastAudioEl.playbackRate = _podcastSpeed;
     }
+    applyPodcastSlimOptions();
     renderOnlineBar();
+    updateSignalPathUI();
   });
   on('btnPodcastVoiceBoost', () => {
     const next = !getPodcastVoiceBoostPref();
@@ -38764,6 +38771,7 @@ function setPodcastVoiceBoostPref(enabled) {
     localStorage.setItem(PODCAST_VOICE_BOOST_KEY, val ? '1' : '0');
   } catch (_) {}
   applyPodcastVoiceChainState(val);
+  applyPodcastSlimOptions();
   updatePodcastVoiceBoostBtnUI();
 }
 
@@ -38772,7 +38780,7 @@ function updatePodcastVoiceBoostBtnUI() {
 }
 
 function updatePodcastBarOptions() {
-  const onDevice = podcastOnDlna() || (_podcastPending && isActiveZoneDlnaTarget() && !isActiveZoneSlim());
+  const onDevice = (podcastOnDlna() && !podcastOnSlim()) || (_podcastPending && isActiveZoneDlnaTarget() && !isActiveZoneSlim());
   const speedBtn = document.getElementById('btnPlayerPodSpeed');
   speedBtn.textContent = `${onDevice ? 1 : _podcastSpeed}x`;
   speedBtn.classList.toggle('is-on', !onDevice && _podcastSpeed !== 1);
@@ -39282,6 +39290,11 @@ function podcastOnDlna() {
   return !!(_podcastOut && _podcastOut.kind === 'dlna');
 }
 
+// Squeezelite 由電腦解碼後傳送，所以速度與人聲強化和本機播放一樣可用
+function podcastOnSlim() {
+  return podcastOnDlna() && isSlimZone(_podcastOut.deviceId);
+}
+
 function podcastIsPlaying() {
   const out = _podcastOut;
   if (!out) return _podcastPending;
@@ -39302,7 +39315,7 @@ function podcastPos() {
   if (!out) return _podcastIdlePos;
   if (out.kind === 'local') return out.ready ? out.el.currentTime : out.startPos;
   // 裝置約每秒回報一次，中間以時鐘補足
-  const extra = out.playing && out.posAt ? Math.min(3, (Date.now() - out.posAt) / 1000) : 0;
+  const extra = out.playing && out.posAt ? Math.min(3, (Date.now() - out.posAt) / 1000) * (out.speed || 1) : 0;
   const dur = podcastDur();
   return dur > 0 ? Math.min(dur, out.pos + extra) : out.pos + extra;
 }
@@ -39377,6 +39390,7 @@ function detachPodcastOutput() {
   _podcastOut = null;
   if (out.kind === 'dlna') {
     clearTimeout(out.seekTimer);
+    clearTimeout(out.optionsTimer);
     return out.deviceId;
   }
   out.el.pause();
@@ -39479,7 +39493,7 @@ async function startPodcastOutput(startPos) {
   const meta = _podcastActiveEpMeta;
   const oldDevice = detachPodcastOutput();
   const zoneId = state.activeAudioZone;
-  const target = isActiveZoneDlnaTarget() && !isActiveZoneSlim() && /^https?:\/\//i.test(meta.audioUrl) ? zoneId : '';
+  const target = isActiveZoneDlnaTarget() && /^https?:\/\//i.test(meta.audioUrl) ? zoneId : '';
   _podcastFinished = false;
   _podcastPending = true;
   _podcastIdlePos = startPos;
@@ -39499,11 +39513,15 @@ async function startPodcastOutput(startPos) {
       resumeAt: startPos, resumeTries: 0, resumeSentAt: 0,
       seekTo: null, seekUntil: 0, seekTimer: 0,
     };
+    const onSlim = isSlimZone(target);
+    // Squeezelite 直接從指定的位置開始，不必等播放後再跳轉
+    if (onSlim) out.resumeAt = 0;
     _podcastOut = out;
     _podcastPending = false;
     refreshPodcastUI();
     try {
-      await pushOnlineDlna({
+      if (onSlim) await pushPodcastToSlim(out);
+      else await pushOnlineDlna({
         deviceId: target,
         streamUrl: meta.audioUrl,
         title: meta.title,
@@ -39517,17 +39535,17 @@ async function startPodcastOutput(startPos) {
       if (_podcastOut !== out) return;
       out.pushing = false;
       out.commandAt = Date.now();
-      showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
+      if (!onSlim) showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
       return;
     } catch (err) {
       if (_podcastOut !== out) return;
-      console.warn('[Podcast] DLNA push failed, falling back to local output:', err);
+      console.warn('[Podcast] push failed, falling back to local output:', err);
       _podcastOut = null;
       _podcastPending = true;
-      showToast(`DLNA 轉送失敗，改由本機播放：${err?.message || err}`);
+      showToast(`${onSlim ? 'Squeezelite' : 'DLNA'} 轉送失敗，改由本機播放：${err?.message || err}`);
       await stopOnlineDlna(target);
       if (seq !== _podcastPlaySeq) return;
-      startPos = Math.max(out.resumeAt, 0);
+      startPos = Math.max(onSlim ? out.pos : out.resumeAt, 0);
       if (!out.playing) {
         _podcastPending = false;
         _podcastIdlePos = startPos;
@@ -39538,6 +39556,51 @@ async function startPodcastOutput(startPos) {
   }
   stopLocalQueueAudio();
   loadPodcastLocal(startPos);
+}
+
+function pushPodcastToSlim(out) {
+  return queueOnlineDlna(async () => {
+    if (_podcastOut !== out) return;
+    // 準備期間可能又跳轉、暫停或改了速度，重送到一致為止
+    for (;;) {
+      const { pos } = out;
+      out.speed = _podcastSpeed;
+      out.voice = getPodcastVoiceBoostPref();
+      await window.electronAPI.slimPlayPodcast({
+        deviceId: out.deviceId,
+        streamUrl: out.streamUrl,
+        episodeKey: _podcastActiveEpKey,
+        startSec: pos,
+        speed: out.speed,
+        voiceBoost: out.voice,
+      });
+      if (_podcastOut !== out || (out.pos === pos && podcastSlimOptionsCurrent(out))) break;
+    }
+    if (_podcastOut !== out) return;
+    out.maxPos = out.pos;
+    if (!out.playing) await window.electronAPI.pauseDlna(out.deviceId);
+  });
+}
+
+function podcastSlimOptionsCurrent(out) {
+  return out.speed === _podcastSpeed && out.voice === getPodcastVoiceBoostPref();
+}
+
+// 已送出的聲音無法再改，所以從目前位置重新傳送；暫停中等繼續播放時才送
+function applyPodcastSlimOptions() {
+  if (!podcastOnSlim()) return;
+  const out = _podcastOut;
+  clearTimeout(out.optionsTimer);
+  out.optionsTimer = setTimeout(() => {
+    if (_podcastOut === out && out.playing && !out.pushing && !podcastSlimOptionsCurrent(out)) startPodcastOutput(podcastPos());
+  }, 400);
+}
+
+function failPodcastOnSlim(deviceId, streamUrl, error) {
+  const out = _podcastOut;
+  if (!podcastOnSlim() || out.deviceId !== deviceId || out.streamUrl !== streamUrl) return;
+  interruptPodcastDlna();
+  showToast(`無法播放單集：${error}`);
 }
 
 function podcastShowPlayList() {
@@ -39616,7 +39679,7 @@ function podcastSetPlaying(on) {
       out.el.pause();
     } else if (out && out.playing) {
       savePodcastPosition(true);
-      out.pos = podcastPos();
+      if (!out.pushing) out.pos = podcastPos();
       out.posAt = 0;
       out.playing = false;
       sendPodcastDlnaCommand(out, () => window.electronAPI.pauseDlna(out.deviceId))
@@ -39635,6 +39698,10 @@ function podcastSetPlaying(on) {
     return;
   }
   if (out.playing) return;
+  if (podcastOnSlim() && !out.pushing && !podcastSlimOptionsCurrent(out)) {
+    startPodcastOutput(podcastPos());
+    return;
+  }
   out.playing = true;
   out.posAt = out.resumeAt > 0 ? 0 : Date.now();
   refreshPodcastUI();
@@ -39670,7 +39737,9 @@ function podcastSeek(sec) {
     out.pos = target;
     out.maxPos = target;
     out.saveFloor = 0;
-    if (out.pushing || out.resumeAt > 0) {
+    if (out.pushing && podcastOnSlim()) {
+      // 推送中：準備好之後會改從新的位置開始
+    } else if (out.pushing || out.resumeAt > 0) {
       out.resumeAt = target;
       out.resumeTries = 0;
       out.resumeSentAt = 0;
@@ -39711,7 +39780,7 @@ function bindPodcastDlnaEventsOnce() {
     const out = match(ev);
     if (!out) return;
     const dur = podcastDur();
-    if (dur > 5 && out.maxPos < dur - 15) interruptPodcastDlna();
+    if (!ev.complete && dur > 5 && out.maxPos < dur - 15) interruptPodcastDlna();
     else finishPodcastEpisode();
   });
   if (!_podcastUiTimer) {

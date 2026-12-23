@@ -696,6 +696,7 @@
     onDlnaPrepareStatus: (callback) => listen('dlna:prepareStatus', callback),
     slimServerStart: () => invoke('slim_server_start'),
     slimServerStop: () => invoke('slim_server_stop'),
+    slimPlayPodcast: (payload) => invoke('slim_play_podcast', payload),
     onSlimStatus: (callback) => listen('slim:status', callback),
     onSlimPlaybackFailed: (callback) => listen('slim:playbackFailed', callback),
     getFakeDlnaRendererActions: () => invoke('dlna_fake_renderer_actions'),
