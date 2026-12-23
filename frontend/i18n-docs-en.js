@@ -223,7 +223,7 @@
                 <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 11 filters including Sinc-2M, Sinc-1M, Apod-3, Gauss-XL, and Gauss-L (residue above 22.05 kHz as low as -255 dB)</span>`,
 
     'about.tech.s3': `<span class="spec-label">DSD Modulator</span>
-                <span class="spec-value">7 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, EC-5/7 Ultra, and Trellis-7 M8 (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
+                <span class="spec-value">6 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, and EC-5/7 Ultra (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
                 <span class="spec-value">Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), headroom (-12–0 dB), 30k/40k ultrasonic filter (optional)</span>`,
@@ -525,7 +525,6 @@
                 <br>• <strong>EC-5 Ultra</strong>: 5th-order Trellis with stronger noise shaping (H<sub>&infin;</sub> = 1.86) that also weighs the integrator states when it chooses a path, so it stays more stable than EC-5 at full scale. Audio-band noise is about 4 dB below EC-5 at every rate (<strong>200.8 dB SNR</strong> at DSD256). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone with a lower noise floor.
                 <br>• <strong>EC-7</strong>: High-gain 7th-order NTF (H<sub>&infin;</sub> = 1.78) with 4-wide AVX2 M=4 / L=32 Trellis (232.3 dB SNR at DSD256). <strong>Sonic Character</strong>: Ultra-pure transparency with lifelike room reverberation and micro-detail.
                 <br>• <strong>EC-7 Ultra</strong>: Flagship 7th-order Trellis with stronger noise shaping (H<sub>&infin;</sub> = 1.85) and the same path selection as EC-5 Ultra. Audio-band noise is about 4 dB below EC-7 at every rate (<strong>205.9 dB SNR</strong> at DSD128). At DSD64 its 50–100 kHz noise is about 6 dB above EC-7. <strong>Sonic Character</strong>: Maximum resolution and the deepest soundstage, best at DSD128 and above.
-                <br>• <strong>Trellis-7 M8</strong>: 7th-order dual-band asymmetric resonator with AVX2 dual <strong>M=8 / L=64 8-path look-ahead Trellis</strong> (DSD64–DSD256). <strong>Sonic Character</strong>: Deepest look-ahead optimization for the lowest switching noise, supreme low-level linearity, and tactile, holographic air.
               </p>
 
               <!-- Tables 2-1 and 2-2: DSD Modulators and DSD Headroom -->
@@ -544,7 +543,7 @@
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td rowspan="7" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD64<br>(2.82 MHz)</td>
+                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD64<br>(2.82 MHz)</td>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
                       <td style="padding: 8px 10px;">116.2 dB</td>
                       <td style="padding: 8px 10px;">-136.0 dB</td>
@@ -587,14 +586,7 @@
                       <td style="padding: 8px 10px;">-174.6 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
-                      <td style="padding: 8px 10px;">160.7 dB</td>
-                      <td style="padding: 8px 10px;">-184.1 dB</td>
-                      <td style="padding: 8px 10px;">-75.6 dB</td>
-                      <td style="padding: 8px 10px;">-174.0 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td rowspan="7" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD128<br>(5.64 MHz)</td>
+                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD128<br>(5.64 MHz)</td>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
                       <td style="padding: 8px 10px;">149.2 dB</td>
                       <td style="padding: 8px 10px;">-168.5 dB</td>
@@ -637,14 +629,7 @@
                       <td style="padding: 8px 10px;">-219.3 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
-                      <td style="padding: 8px 10px;">195.1 dB</td>
-                      <td style="padding: 8px 10px;">-219.9 dB</td>
-                      <td style="padding: 8px 10px;">-122.0 dB</td>
-                      <td style="padding: 8px 10px;">-208.7 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td rowspan="7" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD256<br>(11.29 MHz)</td>
+                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD256<br>(11.29 MHz)</td>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
                       <td style="padding: 8px 10px;">182.4 dB</td>
                       <td style="padding: 8px 10px;">-202.2 dB</td>
@@ -685,13 +670,6 @@
                       <td style="padding: 8px 10px;">-272.3 dB</td>
                       <td style="padding: 8px 10px;">-162.7 dB</td>
                       <td style="padding: 8px 10px;">-264.3 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
-                      <td style="padding: 8px 10px;">229.2 dB</td>
-                      <td style="padding: 8px 10px;">-257.1 dB</td>
-                      <td style="padding: 8px 10px;">-164.5 dB</td>
-                      <td style="padding: 8px 10px;">-245.4 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD512<br>(22.58 MHz)</td>
@@ -935,7 +913,7 @@
                 <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Velvety treble and natural harmonics without digital hardness.</li>
                 <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
                 <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
-                <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra / Trellis-7 M8</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
+                <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
                 <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with the 7th-order Ultra Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
               </ul>
 

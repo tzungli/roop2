@@ -679,11 +679,12 @@ function isValidFilterPhaseId(id) {
   return !(filterPlugins && filterPlugins.length) && /^uf-\d+$/.test(String(id || ''));
 }
 
-// 「7 階輕量補償」(78) 因不穩定已移除，舊設定改用 7 階延伸補償
+// 已移除的調變器，舊設定自動改用：「7 階輕量補償」(78) → 7 階延伸補償、「7 階網格前瞻」(79) → 7 階超淨補償
 function normalizeDsdOrder(order) {
   const n = parseInt(order, 10);
   if (n === 78) return 70;
-  return [5, 7, 50, 55, 70, 75, 79].includes(n) ? n : 5;
+  if (n === 79) return 75;
+  return [5, 7, 50, 55, 70, 75].includes(n) ? n : 5;
 }
 
 function dsdOrderLabel(order) {
@@ -692,7 +693,6 @@ function dsdOrderLabel(order) {
   if (n === 50) return isEn ? 'EC-5' : '5 階延伸補償';
   if (n === 70) return isEn ? 'EC-7' : '7 階延伸補償';
   if (n === 75) return isEn ? 'EC-7 Ultra' : '7 階超淨補償';
-  if (n === 79) return isEn ? 'Trellis-7 M8' : '7 階網格前瞻';
   if (n === 55) return isEn ? 'EC-5 Ultra' : '5 階超淨補償';
   if (n === 7) return isEn ? 'SDM-7' : '7 階標準';
   return isEn ? 'SDM-5' : '5 階標準';
@@ -828,8 +828,6 @@ const state = {
     try {
       const saved = JSON.parse(localStorage.getItem('rooplayer_dsp_settings') || '{}');
       const parsedDsdOrder = normalizeDsdOrder(saved.dsdOrder);
-      const rawRateMode = saved.rateMode || '4x';
-      const sanitizedRateMode = (parsedDsdOrder === 79 && String(rawRateMode).toLowerCase() === 'dsd512') ? 'dsd256' : rawRateMode;
       const loadedAnalogOn = saved.analogProcessingEnabled !== undefined
         ? saved.analogProcessingEnabled === true
         : (['light', 'medium', 'strong'].includes(String(saved.radioEnhance || '').toLowerCase())
@@ -840,7 +838,7 @@ const state = {
       const activeAnalogParams = ANALOG_CHARACTER_MODES.includes(loadedAnalogMode) ? loadedAnalogModeParams[loadedAnalogMode] : loadedTopAnalog;
       return {
         enabled: loadedAnalogOn ? false : saved.enabled === true,
-        rateMode: sanitizedRateMode,
+        rateMode: saved.rateMode || '4x',
         dsdOrder: parsedDsdOrder,
         dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
         dsfDirect: saved.dsfDirect === true,
@@ -22066,7 +22064,6 @@ function syncDspInteractionConstraints() {
   if (toggleDsfDirect) toggleDsfDirect.checked = dsfDirect;
   const dsfDirectStatus = document.getElementById('museDsfDirectStatus');
   if (dsfDirectStatus) dsfDirectStatus.textContent = dsfDirect ? '啟用' : '停用';
-  const isTrellisM8 = Number(state.dsp.dsdOrder) === 79;
   const dacBits = Number(state.dsp.dacBits || 0);
 
   // 1. PCM vs DSD exclusive parameter groups
@@ -22103,13 +22100,11 @@ function syncDspInteractionConstraints() {
     setDspPillDisabled(p, !isDsd, msg('DSD 餘裕僅套用於 1-bit DSD 調變', 'DSD headroom applies to 1-bit DSD modulation only'));
   });
 
-  // 2. DSD rate constraints: DoP supports DSD64 only; Trellis-7 M8 supports up to DSD256
+  // 2. DSD rate constraints: DoP supports DSD64 only
   document.querySelectorAll('#dspDsdRateSelector .dsp-pill[data-rate-mode]').forEach(p => {
     const rm = String(p.getAttribute('data-rate-mode') || '').toLowerCase();
     if (isDsd && isDop && rm !== 'dsd64') {
       setDspPillDisabled(p, true, msg('DoP 176.4 kHz 傳輸僅支援 DSD64', 'DoP 176.4 kHz transport supports DSD64 only'));
-    } else if (isTrellisM8 && rm === 'dsd512') {
-      setDspPillDisabled(p, true, msg('Trellis-7 M8 調變器最高支援 DSD256', 'Trellis-7 M8 modulator supports up to DSD256'));
     } else {
       setDspPillDisabled(p, false);
     }
@@ -22117,9 +22112,6 @@ function syncDspInteractionConstraints() {
 
   if (isDsd && isDop && rateMode !== 'dsd64') {
     state.dsp.rateMode = 'dsd64';
-    changed = true;
-  } else if (isDsd && isTrellisM8 && rateMode === 'dsd512') {
-    state.dsp.rateMode = 'dsd256';
     changed = true;
   }
   if (changed) {
@@ -22509,7 +22501,6 @@ function initDspControls() {
       if (!btn || btn.disabled) return;
       const rateMode = btn.getAttribute('data-rate-mode');
       if (!rateMode) return;
-      if (rateMode === 'dsd512' && Number(state.dsp?.dsdOrder) === 79) return;
 
       document.querySelectorAll('#dspRateSelector .dsp-pill, #dspDsdRateSelector .dsp-pill').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');

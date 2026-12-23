@@ -16,7 +16,7 @@
   - `poly-sinc-ext2`、`poly-sinc-ext3 (apod)`、`poly-sinc-gauss-long`（511-Taps 高斯多相 FIR）、`poly-sinc-gauss-xla`、`sinc-M`、`sinc-L`（131,070x 分段 FFT 多相濾波器）、`pure-flat`（-160 dB 止帶衰減）、Kaiser-Sinc、Gaussian 與 Hermite 插值（含 自迴歸模型削波修復 與真實峰值防削波保護）。
   - 支援 **線性相位 / 最小相位**（FFT 希爾伯特轉換 Hilbert Transform），並提供自訂濾波器參數與即時頻率響應預覽。
 - **1-bit DSD64 ~ DSD512 調變引擎與進階量化抖動**：
-  - 內建旗艦 5 階與 7 階 Trellis 調變器 **`Trellis7-M8`**（AVX2 M=8/L=64 寬束 Trellis，支援 DSD64～DSD256）、**`ASDM5EC-super 512+fs`** 與 **`ASDM7EC-super 512+fs`**（AVX2 FMA 向量化加速、Stage-1B 1.4112 MHz 抗鏡像多相 FIR、`Xoshiro256PlusPlus` + HP-Gauss 抖動、0 dBFS 軟限幅穩定防護）。
+  - 內建旗艦 5 階與 7 階 Trellis 調變器 **`ASDM5EC-super 512+fs`** 與 **`ASDM7EC-super 512+fs`**（AVX2 FMA 向量化加速、Stage-1B 1.4112 MHz 抗鏡像多相 FIR、`Xoshiro256PlusPlus` + HP-Gauss 抖動、0 dBFS 軟限幅穩定防護）。
   - 另提供 5 階 / 7 階 CIFFR 調變器、15-tap Terhardt/ISO-226 LNS15、Pole-Zero / Tweeter-Safe Pole-Zero（`Pole-Zero Safe`）防飽和雜訊整形抖動、R2R `DAC 位元深度`（16/18/20/24/32-bit）量化，以及選用的 30 kHz / 40 kHz 超音波濾波器（預設關閉，僅作用於高解析來源）。
 - **類比處理與模擬（Analog Processing & Emulation）**：整合「電台音質強化（Radio Enhancer）」與「黑膠／盤帶／卡帶」類比音色模擬，採用高速 Padé 運算與漸進式串流游標熱更新技術，播放中切換參數零停頓即時生效，並同步支援本機、DLNA、TIDAL 與 Spotify Connect。
 - **參數化等化器（PEQ）與空間校正卷積（Convolution）**：
