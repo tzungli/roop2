@@ -3603,14 +3603,14 @@
                   <p style="font-size: 12.5px; margin-bottom: 8px;">以下為播放檔案時以測試訊號量得的數值。</p>
                   <ul>
                     <li><strong>位元精確直通</strong>：所有處理關閉時，16-bit / 44.1 kHz 與 24-bit / 96 kHz 檔案輸出的每個取樣都與來源相同。</li>
-                    <li><strong>參數等化 (PEQ)</strong>：峰值與高、低架濾波在中心頻率 40 Hz–20 kHz、增益 ±12 dB、Q 0.5–1.41 時，20 kHz 內與標準類比曲線的最大誤差為 0.24 dB（44.1 kHz 來源）與 0.20 dB（48、96 kHz 來源）。30–200 Hz、Q 10 以內，最小相位的誤差低於 0.01 dB，線性相位低於 0.2 dB（20 Hz 最多 0.65 dB）；線性相位不改變訊號相位。</li>
-                    <li><strong>卷積濾波 (IR)</strong>：44.1、48、96、192 kHz 的 IR 檔在 44.1 kHz 音樂上音量一致（誤差低於 0.01 dB）。IR 會自動調整增益，使最大增益為 0 dB，因此含增益的 IR 會降低整體音量而不會過載。線性相位 IR 的前置延遲會自動扣除（65,536 階 IR 為 0.00 ms），左右聲道間的時間差會保留。IR 使用前 10 秒。</li>
-                    <li><strong>等響度</strong>：設定為 -15 dB 時，1 kHz 降低 6.0 dB，20 Hz 提高 1.9 dB，相對 1 kHz 的補償在 20 Hz 為 7.9 dB、100 Hz 為 4.6 dB、16 kHz 為 3.5 dB。設定為 0 dB 時不改變聲音。</li>
-                    <li><strong>時間對齊、平衡與極性</strong>：0.01–20 ms 的延遲誤差低於 0.0001 ms，20 kHz 內音量不變；平衡只降低另一側聲道，設定 3 dB 即為 3.00 dB。</li>
-                    <li><strong>DAC 位元深度</strong>：選擇 16、18、20、24 bit 時，輸出的有效位元數與設定相同。</li>
-                    <li><strong>預設動態餘量</strong>：開啟後可固定降低 0–12 dB。與 ReplayGain 音量平衡互斥，開啟一方會關閉另一方。降低後已有足夠餘裕時，真峰值保護不會再降低音量。</li>
                     <li><strong>削波修復</strong>：峰值應為 1.2 倍、在滿刻度被切平的混合音，修復後與原始訊號的誤差由 -28.7 dB 降為 -59.5 dB，重建峰值為 1.195。重建的峰值超過滿刻度，因此整首音量會降低 2.05 dB。以真實音樂自製的無損削波檔測試，被切平的樣本誤差中位數改善 7–9 dB，每首由 0 到 19 dB 不等。限幅器壓過、經過取樣率轉換或有損壓縮的削波沒有平頂，因此無法修復。</li>
+                    <li><strong>預設動態餘量</strong>：開啟後可固定降低 0–12 dB。與 ReplayGain 音量平衡互斥，開啟一方會關閉另一方。降低後已有足夠餘裕時，真峰值保護不會再降低音量。</li>
+                    <li><strong>參數等化 (PEQ)</strong>：峰值與高、低架濾波在中心頻率 40 Hz–20 kHz、增益 ±12 dB、Q 0.5–1.41 時，20 kHz 內與標準類比曲線的最大誤差為 0.24 dB（44.1 kHz 來源）與 0.20 dB（48、96 kHz 來源）。30–200 Hz、Q 10 以內，最小相位的誤差低於 0.01 dB，線性相位低於 0.2 dB（20 Hz 最多 0.65 dB）；線性相位不改變訊號相位。</li>
+                    <li><strong>等響度</strong>：設定為 -15 dB 時，1 kHz 降低 6.0 dB，20 Hz 提高 1.9 dB，相對 1 kHz 的補償在 20 Hz 為 7.9 dB、100 Hz 為 4.6 dB、16 kHz 為 3.5 dB。設定為 0 dB 時不改變聲音。</li>
+                    <li><strong>卷積濾波 (IR)</strong>：44.1、48、96、192 kHz 的 IR 檔在 44.1 kHz 音樂上音量一致（誤差低於 0.01 dB）。IR 會自動調整增益，使最大增益為 0 dB，因此含增益的 IR 會降低整體音量而不會過載。線性相位 IR 的前置延遲會自動扣除（65,536 階 IR 為 0.00 ms），左右聲道間的時間差會保留。IR 使用前 10 秒。</li>
+                    <li><strong>時間對齊、平衡與極性</strong>：0.01–20 ms 的延遲誤差低於 0.0001 ms，20 kHz 內音量不變；平衡只降低另一側聲道，設定 3 dB 即為 3.00 dB。</li>
                     <li><strong>音量增益與真峰值保護</strong>：增益誤差低於 0.001 dB；增益會造成過載時自動降低，輸出峰值停在 -0.5 dBFS。取樣間峰值為 +3 dB 的訊號在 8x 升頻後停在 -0.50 dBFS，切趾・均衡與百萬階 Sinc 為 -1.00 dBFS。</li>
+                    <li><strong>DAC 位元深度</strong>：選擇 16、18、20、24 bit 時，輸出的有效位元數與設定相同。</li>
                     <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復只用於無損來源，會增加約 52 ms 延遲，並預留至少 4 dB 餘裕，已開啟預設動態餘量時改用其設定（升頻為 DSD 時仍至少 4 dB）；有損電台會自動略過<span class="win-only">，Spotify 只在無損音質且 Windows 輸出格式為 44.1 kHz 時修復</span>。高斯・極致長階與切趾・陡降則增加約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
                     <li><strong>輸出到 AirPlay</strong>：音效與類比處理都會套用。格式固定為 44.1 kHz / 16-bit，因此取樣率轉換、量化抖動與 DAC 位元深度的設定不作用。</li>
                   </ul>
@@ -3682,7 +3682,7 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s4">
                     <span class="spec-label">專屬 rooDSP</span>
-                    <span class="spec-value">電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)、Crossfeed 耳機互饋、10 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、動態餘量 (-12–0 dB)</span>
+                    <span class="spec-value">動態餘量 (-12–0 dB)、10 段 PEQ (6 組自訂槽)、Crossfeed 耳機互饋、卷積濾波 (IR)、電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s5">
                     <span class="spec-label">音訊輸出架構</span>
@@ -3718,7 +3718,7 @@
                     <ul>
                       <li><strong>Rust + Tauri v2</strong>：現代原生執行架構，具備極致低記憶體佔用與待機 0% CPU 表現。</li>
                       <li class="win-only"><strong>WASAPI Exclusive (cpal / windows-rs)</strong>：Windows 底層獨佔音訊控制，實現位元完美直通輸出。</li>
-                      <li><strong>rooDSP 原生核心 (Rust)</strong>：自研 64-bit 浮點多相 FIR 升頻、Crossfeed、PEQ 參數等化、分割式頻域卷積 (IR) 與 1-bit Delta-Sigma DSD 調變器。</li>
+                      <li><strong>rooDSP 原生核心 (Rust)</strong>：自研 PEQ 參數等化、Crossfeed、分割式頻域卷積 (IR)、64-bit 浮點多相 FIR 升頻與 1-bit Delta-Sigma DSD 調變器。</li>
                       <li><strong>@wasm-audio-decoders/flac</strong>：WebAssembly 高效能本地 FLAC 無損解碼。</li>
                       <li><strong>music-metadata</strong>：音訊標頭解析與母帶元資料讀取引擎。</li>
                     </ul>
@@ -3796,7 +3796,8 @@
                 </button>
               </div>
 
-              <!-- Fixed Processing Block 1: Headroom Management -->
+              <!-- 選單依本機檔案的處理順序排列；類比處理會取代其他處理，放在最後 -->
+              <!-- Headroom Management -->
               <div class="muse-chain-card" data-tab="headroom" id="museCardHeadroom">
                 <div class="muse-card-body">
                   <div class="muse-card-title">動態範圍餘量管理</div>
@@ -3811,37 +3812,7 @@
                 <button class="muse-chevron-btn" type="button">›</button>
               </div>
 
-              <!-- Fixed Processing Block 2: Analog Processing (Radio Enhancer & Analog Character) -->
-              <div class="muse-chain-card" data-tab="analog" id="museCardAnalog">
-                <div class="muse-card-body">
-                  <div class="muse-card-title">類比處理與模擬</div>
-                  <div class="muse-card-toggle-wrap">
-                    <label class="muse-switch" onclick="event.stopPropagation()">
-                      <input type="checkbox" id="toggleMuseAnalog">
-                      <span class="muse-slider"></span>
-                    </label>
-                    <span class="muse-toggle-text" id="museAnalogStatus">停用</span>
-                  </div>
-                </div>
-                <button class="muse-chevron-btn" type="button">›</button>
-              </div>
-
-              <!-- Fixed Processing Block 3: Sample Rate Conversion -->
-              <div class="muse-chain-card" data-tab="src" id="museCardSrc">
-                <div class="muse-card-body">
-                  <div class="muse-card-title">取樣率轉換</div>
-                  <div class="muse-card-toggle-wrap">
-                    <label class="muse-switch" onclick="event.stopPropagation()">
-                      <input type="checkbox" id="toggleMuseSrc">
-                      <span class="muse-slider"></span>
-                    </label>
-                    <span class="muse-toggle-text" id="museSrcStatus">停用</span>
-                  </div>
-                </div>
-                <button class="muse-chevron-btn" type="button">›</button>
-              </div>
-
-              <!-- Fixed Processing Block 3: ReplayGain 音量平衡 -->
+              <!-- ReplayGain 音量平衡 -->
               <div class="muse-chain-card" data-tab="replaygain" id="museCardReplayGain">
                 <div class="muse-card-body">
                   <div class="muse-card-title">ReplayGain 音量平衡</div>
@@ -3868,27 +3839,9 @@
                 </div>
               </div>
 
-              <!-- Reorderable Filters List -->
+              <!-- Filters List -->
               <div class="muse-filter-list" id="museFilterList">
-                <!-- Filter 1: Crossfeed -->
-                <div class="muse-chain-card muse-filter-item" data-tab="crossfeed" id="museCardCrossfeed">
-                  <span class="muse-filter-circle-icon crossfeed-icon">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path></svg>
-                  </span>
-                  <div class="muse-card-body">
-                    <div class="muse-card-title">Crossfeed</div>
-                    <div class="muse-card-toggle-wrap">
-                      <label class="muse-switch" onclick="event.stopPropagation()">
-                        <input type="checkbox" id="toggleMuseCrossfeed">
-                        <span class="muse-slider"></span>
-                      </label>
-                      <span class="muse-toggle-text" id="museCrossfeedStatus">停用</span>
-                    </div>
-                  </div>
-                  <button class="muse-chevron-btn" type="button">›</button>
-                </div>
-
-                <!-- Filter 2: 參數等化器 (PEQ) Active by default -->
+                <!-- 參數等化器 (PEQ) Active by default -->
                 <div class="muse-chain-card muse-filter-item active" data-tab="peq" id="museCardPeq">
                   <span class="muse-filter-circle-icon peq-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 7-7 6 14 10 14 3-7 3-7"></path></svg>
@@ -3906,7 +3859,25 @@
                   <button class="muse-chevron-btn" type="button">›</button>
                 </div>
 
-                <!-- Filter 3: 卷積濾波器 (Convolution) -->
+                <!-- Crossfeed -->
+                <div class="muse-chain-card muse-filter-item" data-tab="crossfeed" id="museCardCrossfeed">
+                  <span class="muse-filter-circle-icon crossfeed-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path></svg>
+                  </span>
+                  <div class="muse-card-body">
+                    <div class="muse-card-title">Crossfeed</div>
+                    <div class="muse-card-toggle-wrap">
+                      <label class="muse-switch" onclick="event.stopPropagation()">
+                        <input type="checkbox" id="toggleMuseCrossfeed">
+                        <span class="muse-slider"></span>
+                      </label>
+                      <span class="muse-toggle-text" id="museCrossfeedStatus">停用</span>
+                    </div>
+                  </div>
+                  <button class="muse-chevron-btn" type="button">›</button>
+                </div>
+
+                <!-- 卷積濾波器 (Convolution) -->
                 <div class="muse-chain-card muse-filter-item" data-tab="conv" id="museCardConv">
                   <span class="muse-filter-circle-icon conv-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"></path></svg>
@@ -3923,6 +3894,36 @@
                   </div>
                   <button class="muse-chevron-btn" type="button">›</button>
                 </div>
+              </div>
+
+              <!-- Sample Rate Conversion -->
+              <div class="muse-chain-card" data-tab="src" id="museCardSrc">
+                <div class="muse-card-body">
+                  <div class="muse-card-title">取樣率轉換</div>
+                  <div class="muse-card-toggle-wrap">
+                    <label class="muse-switch" onclick="event.stopPropagation()">
+                      <input type="checkbox" id="toggleMuseSrc">
+                      <span class="muse-slider"></span>
+                    </label>
+                    <span class="muse-toggle-text" id="museSrcStatus">停用</span>
+                  </div>
+                </div>
+                <button class="muse-chevron-btn" type="button">›</button>
+              </div>
+
+              <!-- Analog Processing (Radio Enhancer & Analog Character) -->
+              <div class="muse-chain-card" data-tab="analog" id="museCardAnalog">
+                <div class="muse-card-body">
+                  <div class="muse-card-title">類比處理與模擬</div>
+                  <div class="muse-card-toggle-wrap">
+                    <label class="muse-switch" onclick="event.stopPropagation()">
+                      <input type="checkbox" id="toggleMuseAnalog">
+                      <span class="muse-slider"></span>
+                    </label>
+                    <span class="muse-toggle-text" id="museAnalogStatus">停用</span>
+                  </div>
+                </div>
+                <button class="muse-chevron-btn" type="button">›</button>
               </div>
             </div>
 

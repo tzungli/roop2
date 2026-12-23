@@ -118,13 +118,13 @@
                   <p>Full-page audiophile DSP tuning environment with preset management:</p>
                   <ul>
                     <li><strong>Headroom Management</strong>: Set 0 to -24dB pre-attenuation to prevent clipping distortion with built-in clip indicator.</li>
+                    <li><strong>Parametric EQ (PEQ)</strong>: Interactive drag-and-drop curve editor with multi-band biquads and 6 named user preset slots.</li>
+                    <li><strong>Crossfeed</strong>: Blends stereo channels to alleviate headphone "in-head" effect and recreate a natural frontal soundstage.</li>
+                    <li><strong>Convolution (IR)</strong>: Load room correction or headphone impulse-response WAVs with 64-bit floating partitioned FFT.</li>
                     <li><strong>Sample Rate Conversion (SRC)</strong>:
                       <br>• <strong>PCM Upsampling</strong>: 2x/4x integer upsampling with high-grade FIR filter phases (Pure-Flat, Linear/Minimum phase, Gaussian, PS-EXT2 with up to -180dB stopband attenuation).
                       <br>• <strong>1-bit DSD Modulation</strong>: 2nd, 5th, and 7th-order resonant noise-shaping Delta-Sigma modulators (DSD64 to DSD512).
                     </li>
-                    <li><strong>Crossfeed</strong>: Blends stereo channels to alleviate headphone "in-head" effect and recreate a natural frontal soundstage.</li>
-                    <li><strong>Parametric EQ (PEQ)</strong>: Interactive drag-and-drop curve editor with multi-band biquads and 6 named user preset slots.</li>
-                    <li><strong>Convolution (IR)</strong>: Load room correction or headphone impulse-response WAVs with 64-bit floating partitioned FFT.</li>
                   </ul>
                 </div>`,
 
@@ -182,7 +182,7 @@
                 <ul>
                   <li><strong>Rust + Tauri v2</strong>: Modern native runtime delivering ultra-low memory footprint and 0% idle CPU usage.</li>
                   <li class="win-only"><strong>WASAPI Exclusive (cpal / windows-rs)</strong>: Low-level Windows audio exclusive mode for bit-perfect output.</li>
-                  <li><strong>rooDSP Native Kernel (Rust)</strong>: 64-bit floating polyphase FIR upsampler, Crossfeed, PEQ biquad chain, partitioned FFT convolution (IR), and 1-bit Delta-Sigma DSD modulators.</li>
+                  <li><strong>rooDSP Native Kernel (Rust)</strong>: PEQ biquad chain, Crossfeed, partitioned FFT convolution (IR), 64-bit floating polyphase FIR upsampler, and 1-bit Delta-Sigma DSD modulators.</li>
                   <li><strong>@wasm-audio-decoders/flac</strong>: High-performance pure-local WebAssembly FLAC decoding.</li>
                   <li><strong>music-metadata</strong>: Audio header parsing and master metadata extraction.</li>
                 </ul>`,
@@ -225,7 +225,7 @@
                 <span class="spec-value">6 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, and EC-5/7 Ultra (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
-                <span class="spec-value">Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 10-band PEQ (6 preset slots), Convolution (IR), headroom (-12–0 dB)</span>`,
+                <span class="spec-value">Headroom (-12–0 dB), 10-band PEQ (6 preset slots), Crossfeed, Convolution (IR), Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter)</span>`,
 
     'about.tech.s5': `<span class="spec-label">Audio Output Architecture</span>
                 <span class="spec-value"><span class="win-only">WASAPI Exclusive Mode, native ASIO output, </span>DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay<span class="win-only"> &amp; Spotify Connect</span> receiver streaming</span>`,
@@ -944,14 +944,14 @@
               <p style="font-size: 12.5px; margin-bottom: 8px;">Values measured with test signals during file playback.</p>
               <ul>
                 <li><strong>Bit-perfect pass-through</strong>: With all processing off, every output sample of 16-bit / 44.1 kHz and 24-bit / 96 kHz files equals the source.</li>
-                <li><strong>Parametric EQ (PEQ)</strong>: Peaking and shelf bands at 40 Hz–20 kHz, ±12 dB and Q 0.5–1.41 stay within 0.24 dB of the standard analog curve up to 20 kHz for 44.1 kHz sources and within 0.20 dB for 48 and 96 kHz sources. At 30–200 Hz and Q up to 10, minimum phase stays within 0.01 dB and linear phase within 0.2 dB (up to 0.65 dB at 20 Hz). Linear phase leaves the signal phase unchanged.</li>
-                <li><strong>Convolution (IR)</strong>: IR files at 44.1, 48, 96 and 192 kHz give the same level on 44.1 kHz music (within 0.01 dB). IR gain is adjusted so that the highest gain is 0 dB, so an IR with boost lowers the overall level instead of overloading. The lead-in delay of a linear-phase IR is removed (0.00 ms for a 65,536-tap IR), and the time difference between left and right is kept. The first 10 seconds of an IR are used.</li>
-                <li><strong>Loudness</strong>: At -15 dB, 1 kHz drops by 6.0 dB and 20 Hz rises by 1.9 dB. Relative to 1 kHz the compensation is 7.9 dB at 20 Hz, 4.6 dB at 100 Hz and 3.5 dB at 16 kHz. At 0 dB the sound is unchanged.</li>
-                <li><strong>Time alignment, balance and polarity</strong>: Delays of 0.01–20 ms are accurate to within 0.0001 ms with no level change up to 20 kHz. Balance only lowers the other channel; a 3 dB setting gives 3.00 dB.</li>
-                <li><strong>DAC bit depth</strong>: With 16, 18, 20 or 24 bit selected, the number of effective output bits equals the setting.</li>
-                <li><strong>Default headroom</strong>: When on, it lowers the level by a fixed 0–12 dB. It and ReplayGain are mutually exclusive: turning one on turns the other off. If that leaves enough room, true-peak protection lowers the level no further.</li>
                 <li><strong>De-Clip</strong>: For a tone mix that should peak at 1.2 times full scale but was cut flat, the error against the original drops from -28.7 dB to -59.5 dB, with a rebuilt peak of 1.195. The rebuilt peaks exceed full scale, so the whole track is lowered by 2.05 dB. On lossless files clipped from real music, the error of the flattened samples improves by a median of 7–9 dB, from 0 to 19 dB depending on the track. Clipping that went through a limiter, sample rate conversion or lossy coding has no flat tops left and cannot be repaired.</li>
+                <li><strong>Default headroom</strong>: When on, it lowers the level by a fixed 0–12 dB. It and ReplayGain are mutually exclusive: turning one on turns the other off. If that leaves enough room, true-peak protection lowers the level no further.</li>
+                <li><strong>Parametric EQ (PEQ)</strong>: Peaking and shelf bands at 40 Hz–20 kHz, ±12 dB and Q 0.5–1.41 stay within 0.24 dB of the standard analog curve up to 20 kHz for 44.1 kHz sources and within 0.20 dB for 48 and 96 kHz sources. At 30–200 Hz and Q up to 10, minimum phase stays within 0.01 dB and linear phase within 0.2 dB (up to 0.65 dB at 20 Hz). Linear phase leaves the signal phase unchanged.</li>
+                <li><strong>Loudness</strong>: At -15 dB, 1 kHz drops by 6.0 dB and 20 Hz rises by 1.9 dB. Relative to 1 kHz the compensation is 7.9 dB at 20 Hz, 4.6 dB at 100 Hz and 3.5 dB at 16 kHz. At 0 dB the sound is unchanged.</li>
+                <li><strong>Convolution (IR)</strong>: IR files at 44.1, 48, 96 and 192 kHz give the same level on 44.1 kHz music (within 0.01 dB). IR gain is adjusted so that the highest gain is 0 dB, so an IR with boost lowers the overall level instead of overloading. The lead-in delay of a linear-phase IR is removed (0.00 ms for a 65,536-tap IR), and the time difference between left and right is kept. The first 10 seconds of an IR are used.</li>
+                <li><strong>Time alignment, balance and polarity</strong>: Delays of 0.01–20 ms are accurate to within 0.0001 ms with no level change up to 20 kHz. Balance only lowers the other channel; a 3 dB setting gives 3.00 dB.</li>
                 <li><strong>Gain and true-peak protection</strong>: Gain is accurate to within 0.001 dB. When gain would overload, it is reduced and the output peak stops at -0.5 dBFS. A signal with +3 dB inter-sample peaks stops at -0.50 dBFS after 8x upsampling, or -1.00 dBFS with Apod-2 and Sinc-1M.</li>
+                <li><strong>DAC bit depth</strong>: With 16, 18, 20 or 24 bit selected, the number of effective output bits equals the setting.</li>
                 <li><strong>Live sources (radio, <span class="win-only">Spotify, audio capture, </span>AirPlay Receiver)</strong>: Everything above applies except ReplayGain, and PEQ always uses minimum phase. With full-scale music and the Radio Enhancer on Strong, the peak drops from 0.5 dB over full scale to -0.5 dBTP, and quieter passages keep their level. De-Clip only runs on lossless sources, where it adds about 52 ms of delay and keeps at least 4 dB of headroom, or the Default Headroom setting when that is on (still at least 4 dB when upsampling to DSD); lossy stations skip it<span class="win-only">, and Spotify is repaired only at lossless quality with the Windows output format set to 44.1 kHz</span>. Gauss-XL and Apod-3 add about 46–70 ms. Sinc-1M and Sinc-2M would add over 0.7 s, so Apod-3 is used instead.</li>
                 <li><strong>AirPlay output</strong>: All effects and Analog Processing apply. The format is fixed at 44.1 kHz / 16-bit, so the sample rate conversion, dither and DAC bit depth settings have no effect.</li>
               </ul>

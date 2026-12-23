@@ -13389,6 +13389,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin-bottom: 10px;
 }
 
 .muse-filter-item {

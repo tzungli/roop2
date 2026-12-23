@@ -246,19 +246,19 @@
   const MATRIX = [
     ['', 'PCM 檔、TIDAL', 'DSD 檔', '檔案到 AirPlay', '網路電台', '擷取、Spotify', 'AirPlay 接收器', 'OpenSubsonic'],
     ['削波修復', Y, Y, Y, Y, Y, Y, N],
+    ['預設動態餘量', Y, Y, Y, Y, Y, Y, Y],
     ['ReplayGain 音量平衡', Y, Y, Y, N, N, N, N],
     ['參數等化器', Y, Y, Y, Y, Y, Y, Y],
     ['ISO 226 等響度', Y, Y, Y, Y, Y, Y, N],
     ['Crossfeed', Y, Y, Y, Y, Y, Y, N],
     ['卷積濾波器 (IR)', Y, Y, Y, Y, Y, Y, Y],
     ['聲道延遲、平衡、極性', Y, Y, Y, Y, Y, Y, N],
-    ['預設動態餘量', Y, Y, Y, Y, Y, Y, Y],
-    ['類比處理與模擬', Y, Y, Y, Y, Y, Y, N],
     ['取樣率轉換', Y, D, '固定 44.1 kHz', Y, Y, Y, Y],
     ['DSD 升頻', Y, D, N, D, D, D, Y],
     ['DSD 餘裕', Y, Y, N, P4, P4, P4, F4],
     ['量化抖動', Y, D, F, Y, Y, Y, Y],
-    ['DAC 位元深度', Y, Y, N, Y, Y, Y, N]
+    ['DAC 位元深度', Y, Y, N, Y, Y, Y, N],
+    ['類比處理與模擬', Y, Y, Y, Y, Y, Y, N]
   ].map((row) => (isMac ? row.filter((_, i) => i !== CAPTURE_COL) : row));
 
   const color = (c) => `var(--sf-${c})`;
