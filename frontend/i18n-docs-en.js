@@ -760,7 +760,12 @@
                       <td style="padding: 8px 10px;">Below -112 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">-3 dB (default)</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">-4 dB (default)</td>
+                      <td style="padding: 8px 10px;">Below -117 dB</td>
+                      <td style="padding: 8px 10px;">Below -113 dB</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">-3 dB</td>
                       <td style="padding: 8px 10px;">-36.6 dB (1.5%)</td>
                       <td style="padding: 8px 10px;">-44.8 dB (0.6%)</td>
                     </tr>

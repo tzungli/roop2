@@ -1239,6 +1239,7 @@
     'DoP v1.1 封裝於 176.4kHz / 24-bit 無損 PCM（適用僅支援 DoP 之 DAC）': 'DoP v1.1 packed in 176.4 kHz / 24-bit lossless PCM (for DoP-only DACs)',
     'DoP v1.1 封裝於 176.4kHz / 24-bit 無損 PCM（適用僅支援 DoP 之 DAC 與 WASAPI 獨佔模式）': 'DoP v1.1 packed in 176.4 kHz / 24-bit lossless PCM (for DoP-only DACs and WASAPI Exclusive)',
     '48k/96k/192k 啟用原生整數倍 48k 家族 DSD (3.072–24.576 MHz，需 DAC 支援)': 'Enable native 48k-family DSD (3.072–24.576 MHz) for 48k/96k/192k sources (requires DAC support)',
+    '滿刻度不壓縮 -4.0 dBTP 餘裕': 'No compression at full scale, -4.0 dBTP headroom',
     'SACD 標準 -3.0 dBTP 餘裕': 'SACD standard -3.0 dBTP headroom',
     '寬鬆 -6.0 dBTP 餘裕': 'Conservative -6.0 dBTP headroom',
     '高電平 -0.5 dBTP 餘裕': 'High-level -0.5 dBTP headroom',

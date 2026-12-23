@@ -2010,7 +2010,8 @@ fn true_peak_headroom_target(opts: &DspStreamOptions, src_rate: u32) -> Option<f
     }
     let extra = parse_dsp_extra(opts);
     Some(if is_dsd {
-        let db = extra.dsd_headroom_db.unwrap_or(-3.0).clamp(-6.0, -0.5);
+        // The modulators compress above -3.74 dBFS
+        let db = extra.dsd_headroom_db.unwrap_or(-4.0).clamp(-6.0, -0.5);
         10.0f64.powf(db / 20.0)
     } else if is_upsampling
         && matches!(
@@ -2407,7 +2408,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
                     stage2_ratio,
                     dsd_multiplier,
                     inv_ratio,
-                    curr_block,
+                    curr_block * samples_per_block,
                     blocks_to_run,
                     slice,
                 );
@@ -3187,6 +3188,105 @@ mod tests {
         let opts: DspStreamOptions =
             serde_json::from_value(serde_json::json!({ "file_path": "dummy.flac" })).unwrap();
         assert!(true_peak_headroom_target(&opts, 88_200).is_none());
+    }
+
+    /// Error in dB of a full-scale mix upsampled to DSD, up to 20 kHz, relative to the mix.
+    fn full_scale_dsd_error_db(mode: &str, order: u8, filter: &str, extra: Option<&str>) -> f64 {
+        const TONES: [(f64, f64); 3] = [(60.0, 0.5), (1000.0, 0.3), (7000.0, 0.2)];
+        let rate = 44_100u32;
+        let ratio = match mode { "dsd64" => 64usize, "dsd128" => 128, _ => 256 };
+        let path = std::env::temp_dir().join(format!(
+            "roo_dsd_error_{}_{mode}_{order}_{filter}_{}.wav", std::process::id(), extra.map_or(0, str::len)
+        ));
+        let mix: Vec<f64> = (0..rate)
+            .map(|i| {
+                let t = i as f64 * std::f64::consts::TAU / rate as f64;
+                TONES.iter().map(|(f, a)| a * (t * f).sin()).sum()
+            })
+            .collect();
+        let max = mix.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + rate * 6).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 6).to_le_bytes());
+        wav.extend_from_slice(&6u16.to_le_bytes());
+        wav.extend_from_slice(&24u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(rate * 6).to_le_bytes());
+        for v in &mix {
+            let q = ((v / max * 8_388_607.0).round() as i32).to_le_bytes();
+            wav.extend_from_slice(&q[..3]);
+            wav.extend_from_slice(&q[..3]);
+        }
+        std::fs::write(&path, &wav).unwrap();
+        let opts = DspStreamOptions {
+            file_path: path.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 0,
+            dsd_mode: Some(mode.to_string()),
+            dsd_order: order,
+            filter_phase: filter.to_string(),
+            peq_json: None,
+            conv_json: None,
+            ultrasonic_filter: None,
+            dop: Some(false),
+            dsd_48k: None,
+            dither: None,
+            gain_db: None,
+            pcm_bits: None,
+            gapless: None,
+            dsp_extra_json: extra.map(str::to_string),
+        };
+        let gen = generate_audio_stream(&opts).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        // Left channel of the DSF blocks, low-passed at 21 kHz and reduced to 88.2 kHz
+        let left: Vec<u8> = gen.data[92..].chunks(8192).flat_map(|b| b[..b.len().min(4096)].iter().copied()).collect();
+        let half = 64 * ratio;
+        let fc = 21_000.0 / (rate as f64 * ratio as f64);
+        let taps: Vec<f64> = (0..2 * half)
+            .map(|k| {
+                let x = k as f64 - half as f64;
+                let sinc = if x == 0.0 { 2.0 * fc } else { (std::f64::consts::TAU * fc * x).sin() / (std::f64::consts::PI * x) };
+                let w = std::f64::consts::PI * k as f64 / half as f64;
+                sinc * (0.35875 - 0.48829 * w.cos() + 0.14128 * (2.0 * w).cos() - 0.01168 * (3.0 * w).cos())
+            })
+            .collect();
+        // 0.2 s hold a whole number of periods of every tone
+        let n = rate as usize * 2 / 5;
+        let start = rate as usize * ratio / 4;
+        let out: Vec<f64> = (0..n)
+            .map(|i| {
+                let from = start + i * ratio / 2 - half;
+                (0..2 * half)
+                    .map(|k| if left[(from + k) >> 3] >> ((from + k) & 7) & 1 == 1 { taps[k] } else { -taps[k] })
+                    .sum()
+            })
+            .collect();
+        let mut rest = out.clone();
+        let mut signal = 0.0;
+        for (f, _) in TONES {
+            let angle = |i: usize| i as f64 * f * std::f64::consts::TAU / (2.0 * rate as f64);
+            let part = |g: fn(f64) -> f64| out.iter().enumerate().map(|(i, v)| v * g(angle(i))).sum::<f64>() * 2.0 / n as f64;
+            let (s, c) = (part(f64::sin), part(f64::cos));
+            rest.iter_mut().enumerate().for_each(|(i, v)| *v -= s * angle(i).sin() + c * angle(i).cos());
+            signal += (s * s + c * c) / 2.0;
+        }
+        let mean = rest.iter().sum::<f64>() / n as f64;
+        10.0 * (rest.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64 / signal).log10()
+    }
+
+    #[test]
+    fn test_default_dsd_headroom_avoids_compression_at_full_scale() {
+        let default = full_scale_dsd_error_db("dsd128", 7, "precise-linear", None);
+        let less = full_scale_dsd_error_db("dsd128", 7, "precise-linear", Some(r#"{"dsdHeadroomDb":-3.0}"#));
+        assert!(default < -110.0, "default: {default:.1} dB");
+        assert!(less > -60.0, "-3 dB: {less:.1} dB");
     }
 
     #[test]

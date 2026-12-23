@@ -135,7 +135,7 @@ function effectiveDspForTrack(track, dspOverride = null) {
     dsd48k: false,
     ultrasonicFilter: 'none',
     dacBits: 0,
-    dsdHeadroomDb: -3,
+    dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB,
     declip: false,
     headroomEnabled: false,
     analogProcessingEnabled: false,
@@ -159,6 +159,35 @@ function isAnalogExclusiveMode(dspOverride = null) {
   return !!cfg.analogProcessingEnabled;
 }
 
+// 調變器從 -3.74 dBFS 起壓縮波形，-4 dB 剛好不會碰到
+const DEFAULT_DSD_HEADROOM_DB = -4;
+
+function normalizeDsdHeadroomDb(db) {
+  const n = Number(db);
+  return [-6, -4, -3, -0.5].includes(n) ? n : DEFAULT_DSD_HEADROOM_DB;
+}
+
+// 舊版預設的 -3 dB 換成新預設值，只做一次，之後仍可選回 -3 dB
+function migrateDsdHeadroomDefault() {
+  const doneKey = 'rooplayer_dsd_headroom_default_v2';
+  if (localStorage.getItem(doneKey)) return;
+  const upgrade = (dsp) => {
+    if (dsp && typeof dsp === 'object' && Number(dsp.dsdHeadroomDb) === -3) dsp.dsdHeadroomDb = DEFAULT_DSD_HEADROOM_DB;
+  };
+  for (const [key, each] of [
+    ['rooplayer_dsp_settings', upgrade],
+    ['rooplayer_zone_dsp_profiles', (all) => Object.values(all).forEach(upgrade)],
+  ]) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (!saved || typeof saved !== 'object') continue;
+      each(saved);
+      localStorage.setItem(key, JSON.stringify(saved));
+    } catch (_) {}
+  }
+  localStorage.setItem(doneKey, '1');
+}
+
 function normalizeHeadroomDb(db) {
   const n = Number(db ?? -3);
   return Number.isFinite(n) ? Math.max(-12, Math.min(0, Math.round(n * 10) / 10)) : -3;
@@ -166,8 +195,7 @@ function normalizeHeadroomDb(db) {
 
 function buildDspExtraPayload(dspOverride = null) {
   const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
-  const dsdHrRaw = Number(cfg.dsdHeadroomDb);
-  const dsdHeadroomDb = [-6, -3, -0.5].includes(dsdHrRaw) ? dsdHrRaw : -3;
+  const dsdHeadroomDb = normalizeDsdHeadroomDb(cfg.dsdHeadroomDb);
   const numClamp = (v, fb, lo, hi) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb;
@@ -198,7 +226,7 @@ function buildDspExtraPayload(dspOverride = null) {
   if (analogProcOn) {
     // Analog exclusive mode: only Analog Processing is active; all other blocks (including PEQ) are disabled & bypassed
     return {
-      dsdHeadroomDb: -3,
+      dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB,
       headroomDb: 0,
       declip: false,
       delayLMs: 0,
@@ -389,7 +417,7 @@ function hasActiveDspExtra(dspOverride = null) {
 
 function dspExtraPayloadJson(dspOverride = null) {
   const e = buildDspExtraPayload(dspOverride);
-  if (!hasActiveDspExtra(dspOverride) && e.dsdHeadroomDb === -3) return '';
+  if (!hasActiveDspExtra(dspOverride) && e.dsdHeadroomDb === DEFAULT_DSD_HEADROOM_DB) return '';
   return JSON.stringify(e);
 }
 
@@ -756,6 +784,9 @@ const state = {
   tidalCoverSize: localStorage.getItem('rooplayer_tidal_cover_size') || 'small',
   dsp: (() => {
     try {
+      migrateDsdHeadroomDefault();
+    } catch (_) {}
+    try {
       const saved = JSON.parse(localStorage.getItem('rooplayer_dsp_settings') || '{}');
       const parsedDsdOrder = normalizeDsdOrder(saved.dsdOrder);
       const rawRateMode = saved.rateMode || '4x';
@@ -779,7 +810,7 @@ const state = {
         ultrasonicFilter: normalizeUltrasonicFilter(saved.ultrasonicFilter),
         dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'shibata', 'shibata-safe', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
         dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(saved.dacBits, 10)) ? parseInt(saved.dacBits, 10) : 0,
-        dsdHeadroomDb: [-6, -3, -0.5].includes(Number(saved.dsdHeadroomDb)) ? Number(saved.dsdHeadroomDb) : -3,
+        dsdHeadroomDb: normalizeDsdHeadroomDb(saved.dsdHeadroomDb),
         headroomEnabled: saved.headroomEnabled === true,
         headroomDb: normalizeHeadroomDb(saved.headroomDb),
         declip: saved.declip === true,
@@ -810,7 +841,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, headroomEnabled: false, headroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB, headroomEnabled: false, headroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -18272,7 +18303,7 @@ function updateSignalPathUI(track = null) {
     if (dspActiveDitherHint) dspActiveDitherHint.textContent = ditherPill.textContent;
   }
 
-  const curDsdHr = String([-6, -3, -0.5].includes(Number(state.dsp.dsdHeadroomDb)) ? Number(state.dsp.dsdHeadroomDb) : -3);
+  const curDsdHr = String(normalizeDsdHeadroomDb(state.dsp.dsdHeadroomDb));
   document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dsd-headroom') === curDsdHr);
   });
@@ -21998,7 +22029,7 @@ function syncDspInteractionConstraints() {
     toggle48k.classList.toggle('active', !!(state.dsp.dsd48k && !lock48k));
   }
 
-  // DSD Headroom buttons (-3 / -6 / -0.5 dB) apply to DSD only; De-Clip stays enabled in both PCM & DSD
+  // DSD Headroom buttons (-4 / -3 / -6 / -0.5 dB) apply to DSD only; De-Clip stays enabled in both PCM & DSD
   document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
     setDspPillDisabled(p, !isDsd, msg('DSD 餘裕僅套用於 1-bit DSD 調變', 'DSD headroom applies to 1-bit DSD modulation only'));
   });
@@ -22591,7 +22622,7 @@ function initDspControls() {
     });
   }
 
-  // DSD 餘裕 (-3 / -6 / -0.5 dB) 與削波修復
+  // DSD 餘裕 (-4 / -3 / -6 / -0.5 dB) 與削波修復
   const dspDsdHeadroomSelector = document.getElementById('dspDsdHeadroomSelector');
   if (dspDsdHeadroomSelector) {
     dspDsdHeadroomSelector.addEventListener('click', (e) => {
@@ -22607,7 +22638,7 @@ function initDspControls() {
       const btn = e.target.closest('.dsp-pill[data-dsd-headroom]');
       if (!btn || btn.disabled) return;
       const val = Number(btn.getAttribute('data-dsd-headroom'));
-      state.dsp.dsdHeadroomDb = [-6, -3, -0.5].includes(val) ? val : -3;
+      state.dsp.dsdHeadroomDb = normalizeDsdHeadroomDb(val);
       dspDsdHeadroomSelector.querySelectorAll('.dsp-pill[data-dsd-headroom]').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
@@ -30200,7 +30231,7 @@ function cloneDspConfig(dspObj) {
     ultrasonicFilter: normalizeUltrasonicFilter(src.ultrasonicFilter),
     dither: src.dither || 'tpdf',
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
-    dsdHeadroomDb: [-6, -3, -0.5].includes(Number(src.dsdHeadroomDb)) ? Number(src.dsdHeadroomDb) : -3,
+    dsdHeadroomDb: normalizeDsdHeadroomDb(src.dsdHeadroomDb),
     headroomEnabled: !!src.headroomEnabled,
     headroomDb: normalizeHeadroomDb(src.headroomDb),
     declip: !!src.declip,
@@ -30387,7 +30418,7 @@ function syncDspControlsFromState() {
     }
   });
 
-  const curDsdHr = String([-6, -3, -0.5].includes(Number(state.dsp.dsdHeadroomDb)) ? Number(state.dsp.dsdHeadroomDb) : -3);
+  const curDsdHr = String(normalizeDsdHeadroomDb(state.dsp.dsdHeadroomDb));
   document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dsd-headroom') === curDsdHr);
   });
@@ -31088,7 +31119,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     crossfeed: buildLiveCrossfeedConfig(),
     targetRate: effTargetRate,
     filterName: dsp.filterPhase || 'precise-linear',
-    headroomDb: (!analogProcOn && dsp.headroomEnabled) ? normalizeHeadroomDb(dsp.headroomDb) : (effEnabled ? -3.0 : 0.0),
+    headroomDb: (!analogProcOn && dsp.headroomEnabled) ? normalizeHeadroomDb(dsp.headroomDb) : (effDsdMode ? DEFAULT_DSD_HEADROOM_DB : (effEnabled ? -3.0 : 0.0)),
     dsdMode: effDsdMode,
     dsdOrder,
     dsd48k: !!(effEnabled && dsp.dsd48k && dsp.dsdTransport !== 'dop'),
