@@ -16,21 +16,24 @@ const PEQ_Q_MIN = 0.1;
 const PEQ_Q_MAX = 10;
 const PEQ_GAIN_TYPES = ['lowshelf', 'peaking', 'highshelf']; // types that add gain (headroom applies)
 
+// Octave centres (ISO 266) from low to high, one octave wide, flat and off
+const PEQ_DEFAULT_FREQS = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
 function defaultPeqBand(i) {
-  const presets = [
-    { type: 'lowshelf', freq: 100, gain: 3, q: 0.707 },
-    { type: 'peaking', freq: 1000, gain: 2, q: 1.0 },
-    { type: 'highshelf', freq: 6000, gain: -2, q: 0.707 },
-    { type: 'peaking', freq: 300, gain: -2, q: 1.0 },
-    { type: 'peaking', freq: 3000, gain: 2, q: 1.2 },
-    { type: 'highpass', freq: 40, gain: 0, q: 0.707 },
-    { type: 'peaking', freq: 60, gain: 0, q: 4 },
-    { type: 'peaking', freq: 120, gain: 0, q: 4 },
-    { type: 'peaking', freq: 200, gain: 0, q: 4 },
-    { type: 'peaking', freq: 8000, gain: 0, q: 1 }
-  ];
-  const p = presets[i] || presets[1];
-  return { on: false, type: p.type, freq: p.freq, gain: p.gain, q: p.q };
+  return { on: false, type: 'peaking', freq: PEQ_DEFAULT_FREQS[i], gain: 0, q: 1.41 };
+}
+
+// Puts each new band in the place of the closest one in `free` (indexes of `bands`) and
+// returns all bands from low to high.
+function placePeqBands(bands, added, free = bands.map((_, i) => i)) {
+  const result = [...bands];
+  const left = [...free];
+  for (const band of added) {
+    const distance = i => Math.abs(Math.log2(bands[i].freq / band.freq));
+    left.sort((a, b) => distance(a) - distance(b));
+    result[left.shift()] = { ...band };
+  }
+  return result.sort((a, b) => a.freq - b.freq);
 }
 
 const PEQ_PRESETS = {
@@ -19868,10 +19871,27 @@ function applyPeqPreset(key) {
   const bands = PEQ_PRESETS[key];
   if (!bands) return;
   editPeq((peq) => {
-    peq.bands = Array.from({ length: PEQ_BAND_COUNT }, (_, i) => (bands[i] ? { ...bands[i] } : defaultPeqBand(i)));
+    peq.bands = placePeqBands(PEQ_DEFAULT_FREQS.map((_, i) => defaultPeqBand(i)), bands);
     if (bands.length) peq.enabled = true;
     fitPeqDbRange();
   }, { preset: key });
+}
+
+// Default bands again; the main switch, linear phase and the saved setups stay as they are
+function resetPeqBands() {
+  if (isAnalogExclusiveMode()) return;
+  const zone = state.activeAudioZone;
+  const { bands, preset } = state.dsp.peq;
+  peqActiveBand = 0;
+  applyPeqPreset('flat');
+  showToast('已恢復預設頻段', {
+    label: '復原',
+    run: () => {
+      const restore = (peq) => { peq.bands = bands; };
+      if (state.activeAudioZone === zone) editPeq(restore, { preset });
+      else changeZoneDsp(zone, (dsp) => { restore(dsp.peq); dsp.peq.preset = preset; });
+    }
+  });
 }
 
 function initMuseControls() {
@@ -20180,6 +20200,7 @@ function initMuseControls() {
     });
   }
 
+  document.getElementById('btnPeqReset')?.addEventListener('click', resetPeqBands);
   document.querySelectorAll('[data-peq-freq]').forEach(btn => btn.addEventListener('click', () => {
     peqFreqView = btn.dataset.peqFreq;
     syncPeqEditor();

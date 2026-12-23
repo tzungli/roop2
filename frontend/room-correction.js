@@ -301,12 +301,11 @@
     const keep = current.bands.map((b) => current.enabled && b.on && !actsAbove(b));
     const free = keep.map((k, i) => i).filter((i) => !keep[i]);
     if (free.length < treble.bands.length) return showToast(T('PEQ 沒有足夠的空頻段，請先關閉幾段'));
-    // Bands that are off already are used first.
-    free.sort((a, b) => current.bands[a].on - current.bands[b].on || a - b);
     changePeq((peq) => {
       if (!peq.undo) peq.undo = { enabled: peq.enabled, preset: peq.preset, bands: peq.bands.map((b) => ({ ...b })) };
-      peq.bands.forEach((b, i) => { b.on = keep[i]; });
-      treble.bands.forEach((b, i) => { peq.bands[free[i]] = { on: true, type: b.type, freq: b.freq, gain: b.gain, q: b.q }; });
+      const unused = peq.bands.filter((b, i) => !keep[i]);
+      peq.bands = placePeqBands(peq.bands, treble.bands.map((b) => ({ on: true, type: b.type, freq: b.freq, gain: b.gain, q: b.q })), free);
+      unused.forEach((b) => { b.on = false; });
       peq.enabled = true;
     });
     const bypass = document.getElementById('toggleMuseBypassAll');

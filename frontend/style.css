@@ -23906,6 +23906,13 @@ html:not([data-os="mac"]) .mac-only {
   font-size: 13px;
 }
 
+.peq-reset-btn {
+  padding: 7px 14px;
+  background: var(--bg-main);
+  font-size: 13px;
+}
+
+.peq-reset-btn:hover,
 .peq-preset-btn:hover {
   background: var(--overview-tonal-hover);
   color: var(--text-main);
