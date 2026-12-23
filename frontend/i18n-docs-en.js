@@ -125,7 +125,6 @@
                     <li><strong>Crossfeed</strong>: Blends stereo channels to alleviate headphone "in-head" effect and recreate a natural frontal soundstage.</li>
                     <li><strong>Parametric EQ (PEQ)</strong>: Interactive drag-and-drop curve editor with multi-band biquads and 6 named user preset slots.</li>
                     <li><strong>Convolution (IR)</strong>: Load room correction or headphone impulse-response WAVs with 64-bit floating partitioned FFT.</li>
-                    <li><strong>Ultrasonic Protection</strong>: Optional 30k / 40k low-pass that removes ultrasonic content from hi-res sources. Off by default; bypassed for 44.1k / 48k sources.</li>
                   </ul>
                 </div>`,
 
@@ -226,7 +225,7 @@
                 <span class="spec-value">6 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, and EC-5/7 Ultra (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
-                <span class="spec-value">Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), headroom (-12–0 dB), 30k/40k ultrasonic filter (optional)</span>`,
+                <span class="spec-value">Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter), Crossfeed, 6-band PEQ (6 preset slots), Convolution (IR), headroom (-12–0 dB)</span>`,
 
     'about.tech.s5': `<span class="spec-label">Audio Output Architecture</span>
                 <span class="spec-value"><span class="win-only">WASAPI Exclusive Mode, native ASIO output, </span>DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay<span class="win-only"> &amp; Spotify Connect</span> receiver streaming</span>`,
@@ -243,10 +242,9 @@
             </div>
             <div class="manual-item-body" style="font-size: 13px; line-height: 1.7; color: var(--text-sub);">
               <p>
-                In rooPlayer's bit-perfect digital audio processing chain, two defensive layers form an uncompromised high-fidelity barrier, with an optional ultrasonic filter:
+                In rooPlayer's bit-perfect digital audio processing chain, two defensive layers form an uncompromised high-fidelity barrier:
                 <br>• <strong>First Line of Defense (SRC Filter)</strong>: Accurately eliminates ultrasonic spectral images during polyphase oversampling, eliminating aliasing fold-back.
                 <br>• <strong>Second Line of Defense (Sigma-Delta Modulator)</strong>: Utilizes 5th-order (CRFB) or 7th-order (CLANS) multi-feedback noise shaping to push 1-bit quantization noise into ultra-high frequencies.
-                <br>• <strong>Ultrasonic Filter (optional, off by default)</strong>: Removes ultrasonic content already present in hi-res source files, before upsampling and modulation. It does not remove the quantization noise that Sigma-Delta modulation adds afterwards; the DAC's analog filter handles that.
               </p>
 
               <!-- Section 1: 11 Core rooUpscaler SRC Filters: Principles, Sonic Character & Benchmarks -->
@@ -755,58 +753,8 @@
                 <div style="font-size: 12px; margin-top: 6px;">Peaks above the DSD modulation ceiling first pass a soft limiter, so only passages close to full scale show this distortion.</div>
               </div>
 
-              <!-- Section 3: Ultrasonic Protection Filter Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">3. Ultrasonic Filter Benchmarks</h4>
-              <p style="font-size: 12.5px; margin-bottom: 8px;">
-                Some hi-res recordings at 88.2 kHz and above carry equipment noise or spurious tones above 20 kHz. This <strong>129-tap linear-phase FIR low-pass</strong> removes them before upsampling and modulation, leaving everything up to 20 kHz untouched.
-                44.1 kHz / 48 kHz sources have no ultrasonic content to remove and always bypass it. Ultrasonic noise added at the output by DSD modulation or noise shaping is outside its scope.
-              </p>
-
-              <!-- Table 3-1: Ultrasonic Filter Specs -->
-              <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 3-1: Ultrasonic Filter Attenuation (192 kHz source)</div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
-                  <thead>
-                    <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                      <th style="padding: 8px 10px;">Setting</th>
-                      <th style="padding: 8px 10px;">-6 dB Cutoff</th>
-                      <th style="padding: 8px 10px;">20 kHz Atten.</th>
-                      <th style="padding: 8px 10px;">40 kHz Atten.</th>
-                      <th style="padding: 8px 10px;">50 kHz Atten.</th>
-                      <th style="padding: 8px 10px;">When to Use</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">Off (default)</td>
-                      <td style="padding: 8px 10px;">None (Direct)</td>
-                      <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;">General listening and all 44.1 kHz / 48 kHz sources.</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz</td>
-                      <td style="padding: 8px 10px;">30,000 Hz</td>
-                      <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;">-133.7 dB</td>
-                      <td style="padding: 8px 10px;">-127.2 dB</td>
-                      <td style="padding: 8px 10px;">Hi-res sources with obvious ultrasonic noise, or amplifiers and tweeters sensitive to it.</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">40 kHz</td>
-                      <td style="padding: 8px 10px;">40,000 Hz</td>
-                      <td style="padding: 8px 10px;">0.00 dB</td>
-                      <td style="padding: 8px 10px;">-6.02 dB</td>
-                      <td style="padding: 8px 10px;">-142.3 dB</td>
-                      <td style="padding: 8px 10px;">Same, while keeping more high-frequency extension.</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <!-- Section 4: Quantization Dither & Noise Shaping Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">4. Quantization Dither &amp; Noise Shaping: Principles &amp; Benchmarks</h4>
+              <!-- Section 3: Quantization Dither & Noise Shaping Benchmarks -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">3. Quantization Dither &amp; Noise Shaping: Principles &amp; Benchmarks</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
                 When reducing 64-bit floating-point audio to 24-bit/16-bit PCM or feeding a 1-bit Delta-Sigma DSD modulator, wordlength reduction is required.
                 Without dither, quantization error correlates strongly with the input signal, creating severe harmonic distortion and audible harshness at low signal levels.
@@ -818,9 +766,9 @@
                 <br>For DSD upsampling, the modulators always use a built-in high-pass Gaussian dither and this option has no effect; measured for DSD, the SNR differs by less than 0.5 dB between dither modes.
               </p>
 
-              <!-- Table 4-1: Dither -->
+              <!-- Table 3-1: Dither -->
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 4-1: Measured Distortion and Noise when Quantizing to 16 Bits (1 kHz at -90 dBFS)</div>
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 3-1: Measured Distortion and Noise when Quantizing to 16 Bits (1 kHz at -90 dBFS)</div>
                 <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -875,8 +823,8 @@
                 <div style="font-size: 12px; margin-top: 6px;">With dither on, the THD reading is limited by the noise floor. Noise shaping moves noise out of 1–4 kHz, so total noise is higher at 44.1 kHz output and drops only when upsampling.</div>
               </div>
 
-              <!-- Section 5: Audiophile Synergy Matching Guide -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">5. Full-Chain Audiophile Acoustic Synergy Matching Guide</h4>
+              <!-- Section 4: Audiophile Synergy Matching Guide -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">4. Full-Chain Audiophile Acoustic Synergy Matching Guide</h4>
               <ul>
                 <li><strong>Ultimate Master Monitoring (Flagship Default)</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
                 <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15</code> &rarr; <code>Off</code>. High-order psychoacoustic shaping digs deep into the audible floor to expose delicate hall decay.</li>
@@ -888,8 +836,8 @@
                 <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with the 7th-order Ultra Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
               </ul>
 
-              <!-- Section 6: Radio Enhancer & Analog Character Modules -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">6. Radio Enhancer &amp; Analog Character Modules</h4>
+              <!-- Section 5: Radio Enhancer & Analog Character Modules -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">5. Radio Enhancer &amp; Analog Character Modules</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
                 Available in real time across local playback, <span class="win-only">WASAPI Exclusive, ASIO, </span>DLNA, <span class="win-only">AirPlay Receiver, Spotify Connect, and external audio capture</span><span class="mac-only">and AirPlay Receiver</span> (bit-exact zero-cost bypass when Off):
               </p>
@@ -902,7 +850,7 @@
               </ul>
 
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 6-1: Radio Enhancer Measurements (44.1 kHz signal cut off above 11 kHz)</div>
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 5-1: Radio Enhancer Measurements (44.1 kHz signal cut off above 11 kHz)</div>
                 <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -941,7 +889,7 @@
               </div>
 
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 6-2: Analog Character Measurements (65% depth, other settings at default; response relative to 1 kHz)</div>
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 5-2: Analog Character Measurements (65% depth, other settings at default; response relative to 1 kHz)</div>
                 <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -991,8 +939,8 @@
                 <div style="font-size: 12px; margin-top: 6px;">The 1 kHz level drops by 1.2 to 1.5 dB. The noise disappears completely during digital silence.</div>
               </div>
 
-              <!-- Section 7: PEQ, Convolution & Acoustics -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">7. PEQ, Convolution &amp; Acoustics Measurements</h4>
+              <!-- Section 6: PEQ, Convolution & Acoustics -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">6. PEQ, Convolution &amp; Acoustics Measurements</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">Values measured with test signals during file playback.</p>
               <ul>
                 <li><strong>Bit-perfect pass-through</strong>: With all processing off, every output sample of 16-bit / 44.1 kHz and 24-bit / 96 kHz files equals the source.</li>
@@ -1004,12 +952,12 @@
                 <li><strong>Default headroom</strong>: When on, it lowers the level by a fixed 0–12 dB, added to ReplayGain. If that leaves enough room, true-peak protection lowers the level no further.</li>
                 <li><strong>De-Clip</strong>: For a tone mix that should peak at 1.2 times full scale but was cut flat, the error against the original drops from -28.7 dB to -59.5 dB, with a rebuilt peak of 1.195. The rebuilt peaks exceed full scale, so the whole track is lowered by 2.05 dB. The denser the signal, the smaller the gain: clipped noise improves by only about 1 dB.</li>
                 <li><strong>Gain and true-peak protection</strong>: Gain is accurate to within 0.001 dB. When gain would overload, it is reduced and the output peak stops at -0.5 dBFS. A signal with +3 dB inter-sample peaks stops at -0.50 dBFS after 8x upsampling, or -1.00 dBFS with Apod-2 and Sinc-1M.</li>
-                <li><strong>Live sources (radio, <span class="win-only">Spotify, audio capture, </span>AirPlay Receiver)</strong>: Everything above applies except ReplayGain and the Ultrasonic Filter, and PEQ always uses minimum phase. With full-scale music and the Radio Enhancer on Strong, the peak drops from 0.5 dB over full scale to -0.5 dBTP, and quieter passages keep their level. De-Clip adds about 52 ms of delay, Gauss-XL and Apod-3 about 46–70 ms. Sinc-1M and Sinc-2M would add over 0.7 s, so Apod-3 is used instead.</li>
+                <li><strong>Live sources (radio, <span class="win-only">Spotify, audio capture, </span>AirPlay Receiver)</strong>: Everything above applies except ReplayGain, and PEQ always uses minimum phase. With full-scale music and the Radio Enhancer on Strong, the peak drops from 0.5 dB over full scale to -0.5 dBTP, and quieter passages keep their level. De-Clip adds about 52 ms of delay, Gauss-XL and Apod-3 about 46–70 ms. Sinc-1M and Sinc-2M would add over 0.7 s, so Apod-3 is used instead.</li>
                 <li><strong>AirPlay output</strong>: All effects and Analog Processing apply. The format is fixed at 44.1 kHz / 16-bit, so the sample rate conversion, dither and DAC bit depth settings have no effect.</li>
               </ul>
 
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 7-1: Crossfeed Measurements (level 5)</div>
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 6-1: Crossfeed Measurements (level 5)</div>
                 <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">

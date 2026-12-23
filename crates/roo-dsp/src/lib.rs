@@ -436,23 +436,6 @@ mod tests {
     }
 
     #[test]
-    fn test_ultrasonic_filter_modes() {
-        let run = |sr: f64, mode: &str| {
-            let mut l: Vec<f64> = (0..2048).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
-            let mut r = l.clone();
-            apply_ultrasonic_fir_zero_phase(sr, mode, &mut l, &mut r);
-            l
-        };
-        // Retired settings behave as the nearest remaining mode.
-        assert_eq!(run(192_000.0, "20k"), run(192_000.0, "30k"));
-        assert_eq!(run(192_000.0, "50k"), run(192_000.0, "40k"));
-        // Content at Nyquist is removed at hi-res rates and passes untouched at CD rate or when off.
-        assert!(run(192_000.0, "30k")[1024].abs() < 1e-4);
-        assert_eq!(run(44_100.0, "20k")[1024], 0.5);
-        assert_eq!(run(192_000.0, "none")[1024], 0.5);
-    }
-
-    #[test]
     fn test_fir_upsample_accuracy() {
         use crate::fir::{build_poly_ext2_filter, fir_sample};
         use std::f64::consts::PI;

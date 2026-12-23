@@ -726,26 +726,6 @@ impl StageResampler {
 
 const POST_UPSAMPLE_CEILING: f64 = 0.98855; // -0.1 dBTP post-upsample true-peak safety guard
 
-/// Ultrasonic guard mode the engine runs for a source rate. Sources up to 48 kHz have nothing above
-/// the guard, so it is skipped. The retired 20k / 50k settings map to their nearest remaining mode.
-fn resolve_ultrasonic_mode(mode: Option<&str>, src_rate: u32) -> Option<&'static str> {
-    if src_rate <= 48_000 {
-        return None;
-    }
-    match mode?.trim().to_ascii_lowercase().as_str() {
-        "20k" | "30k" => Some("30k"),
-        "40k" | "50k" => Some("40k"),
-        _ => None,
-    }
-}
-
-fn with_resolved_ultrasonic(opts: &DspStreamOptions, src_rate: u32) -> DspStreamOptions {
-    let mut resolved = opts.clone();
-    resolved.ultrasonic_filter =
-        resolve_ultrasonic_mode(opts.ultrasonic_filter.as_deref(), src_rate).map(str::to_string);
-    resolved
-}
-
 /// PCM decimated from a DSD file is never bit-perfect: it still needs headroom and dither.
 fn is_dsd_source(opts: &DspStreamOptions) -> bool {
     let path = opts.file_path.to_ascii_lowercase();
@@ -903,12 +883,7 @@ pub(crate) fn has_active_dsp_or_gain(opts: &DspStreamOptions) -> bool {
         .map(|g| g.is_finite() && g.abs() >= 1e-4)
         .unwrap_or(false);
     let has_extra = parse_dsp_extra(opts).is_active();
-    let has_ultrasonic = opts
-        .ultrasonic_filter
-        .as_deref()
-        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "20k" | "30k" | "40k" | "50k"))
-        .unwrap_or(false);
-    has_peq || has_conv || has_gain || has_extra || has_ultrasonic
+    has_peq || has_conv || has_gain || has_extra
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1393,7 +1368,6 @@ pub fn start_progressive_stream_after(
     if source.is_none() && left.is_empty() {
         bail!("No audio samples read from file: {}", opts.file_path);
     }
-    let opts = &with_resolved_ultrasonic(opts, src_rate);
 
     let is_dsd = opts.dsd_mode.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     let use_dop = opts.dop.unwrap_or(false);
@@ -1420,7 +1394,7 @@ pub fn start_progressive_stream_after(
         dsd_multiplier,
     );
     let lead_in_frames = (lead_in_sec * src_rate as f64).round() as usize;
-    // 3-4. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter.
+    // 3-4. Apply PEQ and Convolution (IR).
     // Analog Character is applied incrementally per batch via LiveAnalogCursor so switching
     // Vinyl/Tape/Cassette/Amount/Texture mid-song happens seamlessly with ZERO stream pause!
     //
@@ -1995,8 +1969,6 @@ pub struct DspStreamOptions {
     pub peq_json: Option<String>,
     pub conv_json: Option<String>,
     #[serde(default)]
-    pub ultrasonic_filter: Option<String>,
-    #[serde(default)]
     pub dop: Option<bool>,
     #[serde(default)]
     pub dsd_48k: Option<bool>,
@@ -2017,7 +1989,6 @@ impl DspStreamOptions {
         let peq = self.peq_json.as_deref().unwrap_or("").trim();
         let conv = self.conv_json.as_deref().unwrap_or("").trim();
         let dsd = self.dsd_mode.as_deref().unwrap_or("").trim();
-        let ultra = self.ultrasonic_filter.as_deref().unwrap_or("").trim();
         let dop = self.dop.unwrap_or(false);
         let dsd_48k = self.dsd_48k.unwrap_or(false);
         let dither = self.dither.as_deref().unwrap_or("").trim();
@@ -2027,14 +1998,13 @@ impl DspStreamOptions {
         let extra = self.dsp_extra_json.as_deref().unwrap_or("").trim();
 
         format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             self.file_path,
             (self.start_sec * 10.0).round() as i64,
             self.target_rate,
             dsd,
             self.dsd_order,
             self.filter_phase,
-            ultra,
             peq,
             conv,
             dop,
@@ -2272,7 +2242,6 @@ pub(crate) fn apply_declipper_if_enabled(opts: &DspStreamOptions, left: &mut [f6
 /// All effects ahead of the resampler except the analog character, for outputs that render a track
 /// themselves.
 pub fn apply_track_effects(opts: &DspStreamOptions, src_rate: u32, left: &mut Vec<f64>, right: &mut Vec<f64>) {
-    let opts = &with_resolved_ultrasonic(opts, src_rate);
     apply_declipper_if_enabled(opts, left, right);
     apply_gain_db_stereo(left, right, total_gain_db(opts));
     apply_pre_upsample_dsp(opts, src_rate, left, right, false, false, false);
@@ -2372,10 +2341,6 @@ pub(crate) fn apply_pre_upsample_dsp(
         );
     }
 
-    // 7. Zero-phase 129-tap FIR ultrasonic protection filter
-    if let Some(mode) = &opts.ultrasonic_filter {
-        roo_dsp::apply_ultrasonic_fir_zero_phase(src_rate as f64, mode, left, right);
-    }
 }
 
 /// The configured impulse response at `src_rate`, `None` when convolution is off or the file is unusable.
@@ -2420,12 +2385,11 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     if left.is_empty() {
         bail!("No audio samples read from file");
     }
-    let opts = &with_resolved_ultrasonic(opts, src_rate);
     // E1: Run the declipper on untouched raw PCM before ReplayGain/gain scaling
     apply_declipper_if_enabled(opts, &mut left, &mut right);
     apply_gain_db_stereo(&mut left, &mut right, total_gain_db(opts));
 
-    // 2. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
+    // 2. Apply PEQ and Convolution (IR)
     apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, true, false, false);
     apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
 
@@ -2706,7 +2670,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(true),
             dsd_48k: None,
             dither: None,
@@ -2740,7 +2703,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: None,
             dither: None,
@@ -2805,7 +2767,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: None,
             dither: None,
@@ -2872,7 +2833,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(true),
             dsd_48k: None,
             dither: None,
@@ -2949,7 +2909,6 @@ mod tests {
                 filter_phase: "precise-linear".to_string(),
                 peq_json: peq,
                 conv_json: None,
-                ultrasonic_filter: None,
                 dop: Some(false),
                 dsd_48k: None,
                 dither: None,
@@ -2991,7 +2950,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: Some("none".to_string()),
@@ -3063,7 +3021,6 @@ mod tests {
             filter_phase: "gauss".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: Some("none".to_string()),
@@ -3139,7 +3096,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: Some(false),
             dither: None,
@@ -3164,7 +3120,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: Some(true),
             dither: None,
@@ -3218,55 +3173,17 @@ mod tests {
     }
 
     #[test]
-    fn test_ultrasonic_guard_only_runs_for_hires_sources() {
-        for rate in [44_100, 48_000] {
-            assert_eq!(resolve_ultrasonic_mode(Some("30k"), rate), None);
-        }
-        assert_eq!(resolve_ultrasonic_mode(Some("20k"), 96_000), Some("30k"));
-        assert_eq!(resolve_ultrasonic_mode(Some("30k"), 96_000), Some("30k"));
-        assert_eq!(resolve_ultrasonic_mode(Some("40k"), 192_000), Some("40k"));
-        assert_eq!(resolve_ultrasonic_mode(Some("50k"), 192_000), Some("40k"));
-        assert_eq!(resolve_ultrasonic_mode(Some("none"), 192_000), None);
-        assert_eq!(resolve_ultrasonic_mode(None, 192_000), None);
+    fn test_retired_ultrasonic_guard_setting_is_ignored() {
+        let opts: DspStreamOptions = serde_json::from_value(serde_json::json!({
+            "file_path": "dummy.flac", "ultrasonic_filter": "30k", "ultrasonicFilter": "40k"
+        }))
+        .unwrap();
+        assert!(!has_active_dsp_or_gain(&opts));
+        assert!(true_peak_headroom_target(&opts, 96_000).is_none());
     }
 
     #[test]
-    fn test_ultrasonic_guard_leaves_cd_rate_upsampling_untouched() {
-        let path = std::env::temp_dir().join(format!("roo_ultra_seam_{}.wav", std::process::id()));
-        let sr = 44_100u32;
-        let frames = sr as usize * 3;
-        let mut wav = build_dop_wav_header(sr, frames);
-        for i in 0..frames {
-            let v = 0.5 * (2.0 * std::f64::consts::PI * 10_000.0 * i as f64 / sr as f64).sin();
-            let b = ((v * 8_388_607.0).round() as i32).to_le_bytes();
-            wav.extend_from_slice(&b[..3]);
-            wav.extend_from_slice(&b[..3]);
-        }
-        std::fs::write(&path, wav).unwrap();
-
-        let render = |mode: &str| {
-            let opts: DspStreamOptions = serde_json::from_value(serde_json::json!({
-                "file_path": path.to_string_lossy(),
-                "target_rate": 176_400,
-                "ultrasonic_filter": mode,
-                "dither": "none",
-            }))
-            .unwrap();
-            let session = start_progressive_stream(&opts, &format!("ultra_seam_{mode}")).unwrap();
-            while !session.is_completed.load(Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            let bytes = std::fs::read(&session.temp_file_path).unwrap();
-            let _ = std::fs::remove_file(&session.temp_file_path);
-            bytes
-        };
-        let (off, on) = (render("none"), render("30k"));
-        let _ = std::fs::remove_file(&path);
-        assert!(off == on, "guard must not alter an upsampled 44.1 kHz source");
-    }
-
-    #[test]
-    fn test_dsd_source_keeps_headroom_without_guard() {
+    fn test_dsd_source_keeps_headroom() {
         let opts: DspStreamOptions =
             serde_json::from_value(serde_json::json!({ "file_path": "dummy.DSF" })).unwrap();
         assert!(true_peak_headroom_target(&opts, 88_200).is_some());
@@ -3318,7 +3235,6 @@ mod tests {
             filter_phase: filter.to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: None,
@@ -3386,7 +3302,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: None,
@@ -3527,7 +3442,6 @@ mod tests {
             filter_phase: "gauss".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: Some("none".to_string()),
@@ -3594,7 +3508,6 @@ mod tests {
             filter_phase: "sinc-l".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: None,
             dither: Some("none".to_string()),
@@ -3743,7 +3656,6 @@ mod tests {
             filter_phase: "gauss".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: Some("shibata".to_string()),
@@ -3800,7 +3712,6 @@ mod tests {
             filter_phase: "gauss".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: None,

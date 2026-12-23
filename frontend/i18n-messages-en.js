@@ -556,8 +556,6 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['超取樣升頻規格：‖ ➔ ‖-bit / ‖ (‖)', 'Upsampling: ‖ ➔ ‖-bit / ‖ (‖)'],
   ['64-bit 浮點即時超取樣升頻核心 (‖) ➔ 輸出至 ‖-bit ‖', '64-bit Float Real-Time Upsampling (‖) ➔ Output ‖-bit ‖'],
   ['音量平衡 ‖‖dB', 'Volume Leveling ‖‖ dB'],
-  ['超音波噪聲防護 (‖)', 'Ultrasonic Guard (‖)'],
-  ['‖ 線性相位 FIR 低通濾波：濾除高解析來源的超音波內容', '‖ linear-phase FIR low-pass: removes ultrasonic content from hi-res sources'],
   ['音訊路徑 (Signal Path): ‖', 'Signal Path: ‖'],
   ['64-bit 浮點即時超取樣調變 ➔ ‖ (1-bit / ‖ • ‖ • ‖‖)', '64-bit Float Real-Time Modulation ➔ ‖ (1-bit / ‖ • ‖ • ‖‖)'],
   ['64-bit 浮點即時超取樣升頻 ➔ ‖ ‖bit (‖)', '64-bit Float Real-Time Upsampling ➔ ‖ ‖-bit (‖)'],

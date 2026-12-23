@@ -130,7 +130,7 @@ pub(crate) fn whole_track_true_peak(src: &PcmSource, opts: &DspStreamOptions) ->
     }
     let meta = std::fs::metadata(&opts.file_path).ok()?;
     let settings = measured.as_ref().map(|m| {
-        (&m.peq_json, &m.conv_json, &m.ultrasonic_filter, &m.dsp_extra_json, m.gain_db.map(f64::to_bits))
+        (&m.peq_json, &m.conv_json, &m.dsp_extra_json, m.gain_db.map(f64::to_bits))
     });
     let key = format!("{}|{}|{:?}|{settings:?}", opts.file_path, meta.len(), meta.modified().ok());
     let after_scan = if measured.is_some() { 1.0 } else { gain };

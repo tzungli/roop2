@@ -794,17 +794,11 @@ mod tests {
             ("loudness", 44_100, extra(serde_json::json!({ "loudness_enabled": true, "loudness_attenuation_db": -10.0 }))),
             ("crossfeed", 44_100, extra(serde_json::json!({ "crossfeed_enabled": true, "crossfeed_level": 0.8 }))),
             ("delay", 44_100, extra(serde_json::json!({ "delay_l_ms": 3.21 }))),
-            ("ultrasonic", 96_000, serde_json::json!({ "ultrasonic_filter": "30k" })),
         ];
         for (name, rate, mut settings) in cases {
             settings["gapless"] = true.into();
             let (n, cut) = (rate as usize * 7, rate as usize * 5 + 77);
-            // The high part gives the ultrasonic filter something to do
-            let high = |i: usize| if rate > 48_000 { 0.05 * (i as f64 * 2.1).sin() } else { 0.0 };
-            let make = |from: usize| -> Vec<f64> {
-                tones(from, n, rate, 0.1).into_iter().enumerate().map(|(i, s)| s + high(i)).collect()
-            };
-            let (l, r) = (make(0), make(7000));
+            let (l, r) = (tones(0, n, rate, 0.1), tones(7000, n, rate, 0.1));
             let o = |p: &str| opts(p, None, rate, settings.clone());
             let whole = o(&files.wav("whole.wav", rate, &l, &r));
             let a = o(&files.wav("a.wav", rate, &l[..cut], &r[..cut]));

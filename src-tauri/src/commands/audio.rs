@@ -131,7 +131,6 @@ pub async fn audio_get_dsd_stream_url(
         filter_phase: "precise-linear".to_string(),
         peq_json: peq_clean,
         conv_json: conv_clean,
-        ultrasonic_filter: None,
         dop: Some(use_dop),
         dsd_48k: Some(false),
         dither: Some("tpdf".to_string()),
@@ -158,7 +157,6 @@ pub async fn audio_get_sox_stream_url(
     filter_phase: Option<String>,
     peq_json: Option<String>,
     conv_json: Option<String>,
-    ultrasonic_filter: Option<String>,
     dither: Option<String>,
     gain_db: Option<f64>,
     dop: Option<bool>,
@@ -175,7 +173,6 @@ pub async fn audio_get_sox_stream_url(
     let phase = filter_phase.unwrap_or_else(|| "linear".to_string());
     let peq = peq_json.unwrap_or_default();
     let conv = conv_json.unwrap_or_default();
-    let ultra = ultrasonic_filter.unwrap_or_default();
     let dith = dither.unwrap_or_default();
     let extra_clean = dsp_extra_json
         .as_deref()
@@ -198,7 +195,6 @@ pub async fn audio_get_sox_stream_url(
         filter_phase: phase.clone(),
         peq_json: if peq.trim().is_empty() || peq.trim() == "null" { None } else { Some(peq.clone()) },
         conv_json: if conv.trim().is_empty() || conv.trim() == "null" { None } else { Some(conv.clone()) },
-        ultrasonic_filter: if ultra.trim().is_empty() { None } else { Some(ultra.clone()) },
         dop,
         dsd_48k,
         dither: if dith.trim().is_empty() { None } else { Some(dith.clone()) },

@@ -2899,10 +2899,9 @@
                 </div>
                 <div class="manual-item-body" style="font-size: 13px; line-height: 1.7; color: var(--text-sub);">
                   <p>
-                    在 rooPlayer 的高傳真數位音訊處理鏈路中，由 <strong>取樣率轉換 (SRC) 濾波器</strong> 與 <strong>高階 Sigma-Delta 調變器</strong> 構成兩道堅實防線，另有選用的 <strong>超音波防護濾波器</strong>：
+                    在 rooPlayer 的高傳真數位音訊處理鏈路中，由 <strong>取樣率轉換 (SRC) 濾波器</strong> 與 <strong>高階 Sigma-Delta 調變器</strong> 構成兩道堅實防線：
                     <br>• <strong>第一道防線（SRC 濾波器）</strong>：在多相超取樣升頻時精確濾除鏡像反射（Images），杜絕混疊折返。
                     <br>• <strong>第二道防線（Sigma-Delta 調變器）</strong>：透過 5 階（CRFB）或 7 階（CLANS）多回授噪聲整形（Noise Shaping），將單 bit 量化噪聲全面推移至超高頻。
-                    <br>• <strong>超音波防護濾波器（選用，預設關閉）</strong>：在升頻與調變之前，濾除高解析來源檔本身的超音波內容。它不會濾除之後 Sigma-Delta 調變產生的量化噪聲，那部分由 DAC 的類比濾波處理。
                   </p>
 
                   <!-- 區塊一：11 種核心 SRC 濾波器原理、聲音特性與量測 -->
@@ -3411,58 +3410,8 @@
                     <div style="font-size: 12px; margin-top: 6px;">峰值超過 DSD 調變上限時會先經過柔和限幅，因此只有接近滿刻度的段落會出現這些失真。</div>
                   </div>
 
-                  <!-- 區塊三：超音波防護濾波器實測驗證 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">三、超音波防護濾波器 (Ultrasonic Filter) 實測驗證</h4>
-                  <p style="font-size: 12.5px; margin-bottom: 8px;">
-                    部分 88.2 kHz 以上的高解析錄音在 20 kHz 以上帶有錄音設備噪聲或雜散訊號。此濾波器以 <strong>129-tap 線性相位 FIR 低通</strong> 在升頻與調變之前將其濾除，20 kHz 以內不受影響。
-                    44.1 kHz / 48 kHz 來源沒有可濾除的超音波，一律略過；DSD 與噪聲整形在輸出端產生的超音波噪聲不在其作用範圍內。
-                  </p>
-
-                  <!-- 表 3-1: 超音波濾波器實測規格表 -->
-                  <div style="overflow-x: auto; margin-bottom: 16px;">
-                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 3-1：超音波防護濾波器衰減特性（192 kHz 來源）</div>
-                    <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
-                      <thead>
-                        <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
-                          <th style="padding: 8px 10px;">防護檔位</th>
-                          <th style="padding: 8px 10px;">-6 dB 截止頻率</th>
-                          <th style="padding: 8px 10px;">20 kHz 衰減</th>
-                          <th style="padding: 8px 10px;">40 kHz 衰減</th>
-                          <th style="padding: 8px 10px;">50 kHz 衰減</th>
-                          <th style="padding: 8px 10px;">適用情況</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-muted);">關閉（預設）</td>
-                          <td style="padding: 8px 10px;">無 (直通)</td>
-                          <td style="padding: 8px 10px;">0.00 dB</td>
-                          <td style="padding: 8px 10px;">0.00 dB</td>
-                          <td style="padding: 8px 10px;">0.00 dB</td>
-                          <td style="padding: 8px 10px;">一般聆聽與所有 44.1 kHz / 48 kHz 來源。</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: #34d399;">30 kHz</td>
-                          <td style="padding: 8px 10px;">30,000 Hz</td>
-                          <td style="padding: 8px 10px;">0.00 dB</td>
-                          <td style="padding: 8px 10px;">-133.7 dB</td>
-                          <td style="padding: 8px 10px;">-127.2 dB</td>
-                          <td style="padding: 8px 10px;">高解析來源帶有明顯超音波噪聲，或後級擴大機、高音單元對超音波敏感。</td>
-                        </tr>
-                        <tr>
-                          <td style="padding: 8px 10px; font-weight: 600; color: #38bdf8;">40 kHz</td>
-                          <td style="padding: 8px 10px;">40,000 Hz</td>
-                          <td style="padding: 8px 10px;">0.00 dB</td>
-                          <td style="padding: 8px 10px;">-6.02 dB</td>
-                          <td style="padding: 8px 10px;">-142.3 dB</td>
-                          <td style="padding: 8px 10px;">同上，但保留更多高頻延伸。</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <!-- 區塊四：量化抖動 (Quantization Dither) 原理與實測數據 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">四、量化抖動 (Quantization Dither) 演算法原理與實測驗證</h4>
+                  <!-- 區塊三：量化抖動 (Quantization Dither) 原理與實測數據 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">三、量化抖動 (Quantization Dither) 演算法原理與實測驗證</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
                     在數位音訊處理中，由 64 位元浮點數轉化為 24 位元 / 16 位元 PCM 整數，或進入 1 位元 Delta-Sigma DSD 調變器時，必須進行「字長縮減 (Wordlength Reduction)」。
                     若直接捨入或截斷（Truncation），量化誤差將與音訊訊號高度相關，在微弱樂音、殘響消散與空間泛音尾端退化為方波階梯，產生高達 20%~30% 的奇次諧波失真與粗糙刺耳的量化底噪（Quantization Distortion）。
@@ -3474,9 +3423,9 @@
                     <br>DSD 升頻時，調變器固定使用內建的高通高斯抖動，此選項不作用；實測各種抖動用於 DSD 時，訊噪比差異低於 0.5 dB。
                   </p>
 
-                  <!-- 表 4-1: 抖動實測表 -->
+                  <!-- 表 3-1: 抖動實測表 -->
                   <div style="overflow-x: auto; margin-bottom: 16px;">
-                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 4-1：量化為 16 位元時的失真與底噪實測（1 kHz，-90 dBFS）</div>
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 3-1：量化為 16 位元時的失真與底噪實測（1 kHz，-90 dBFS）</div>
                     <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                       <thead>
                         <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -3531,8 +3480,8 @@
                     <div style="font-size: 12px; margin-top: 6px;">開啟抖動後的 THD 為底噪所限。噪聲整形會把噪聲移到 1–4 kHz 以外，因此 44.1 kHz 輸出時總底噪較高，升頻後才同時降低。</div>
                   </div>
 
-                  <!-- 區塊五：發燒全鏈路聲音搭配指南 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">五、發燒最佳全鏈路聲音搭配指南 (Acoustic Matching Guide)</h4>
+                  <!-- 區塊四：發燒全鏈路聲音搭配指南 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">四、發燒最佳全鏈路聲音搭配指南 (Acoustic Matching Guide)</h4>
                   <ul>
                     <li><strong>最高保真監聽組合（旗艦推薦預設）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。全頻段絕對零相位失真、阻帶衰減 &gt;140 dB，音場定位如刀刻清晰，忠實呈現交響樂與母帶細節。</li>
                     <li><strong>極致漆黑背景與微弱細節挖掘（PCM / R2R 推薦）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>4x / 8x PCM</code> ➔ <code>15 階極致整形 (NS-15)</code> ➔ <code>關閉</code>。高階心理聲學整形將敏感頻段底噪深挖至極限漆黑，殘響與空間空氣感纖毫畢現。</li>
@@ -3546,8 +3495,8 @@
                     <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>關閉</code>。262k-pt FFT 兩百萬階磚牆結合 7 階超淨 Trellis（DSD512 訊噪比 232.4 dB），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
                   </ul>
 
-                  <!-- 區塊六：電台音質強化與類比模擬模組 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">六、電台音質強化與類比模擬模組 (Radio Enhancer &amp; Analog Character)</h4>
+                  <!-- 區塊五：電台音質強化與類比模擬模組 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">五、電台音質強化與類比模擬模組 (Radio Enhancer &amp; Analog Character)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
                     本機播放、<span class="win-only">WASAPI 獨占、ASIO、</span>DLNA、AirPlay 接收<span class="win-only">、Spotify Connect 與外部音訊擷取</span>皆支援即時串接以下前級音色處理模組（關閉時為位元精確零運算直通）：
                   </p>
@@ -3560,7 +3509,7 @@
                   </ul>
 
                   <div style="overflow-x: auto; margin-bottom: 16px;">
-                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 6-1：電台音質強化實測（11 kHz 以上被切除的 44.1 kHz 訊號）</div>
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 5-1：電台音質強化實測（11 kHz 以上被切除的 44.1 kHz 訊號）</div>
                     <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                       <thead>
                         <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -3599,7 +3548,7 @@
                   </div>
 
                   <div style="overflow-x: auto; margin-bottom: 16px;">
-                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 6-2：類比模擬實測（強度 65%，其餘為預設值；頻率響應以 1 kHz 為基準）</div>
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 5-2：類比模擬實測（強度 65%，其餘為預設值；頻率響應以 1 kHz 為基準）</div>
                     <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                       <thead>
                         <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -3649,8 +3598,8 @@
                     <div style="font-size: 12px; margin-top: 6px;">1 kHz 音量會降低 1.2 至 1.5 dB。底噪在數位靜音時完全消失。</div>
                   </div>
 
-                  <!-- 區塊七：等化、卷積與聲學處理 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">七、等化、卷積與聲學處理實測 (PEQ, Convolution &amp; Acoustics)</h4>
+                  <!-- 區塊六：等化、卷積與聲學處理 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">六、等化、卷積與聲學處理實測 (PEQ, Convolution &amp; Acoustics)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">以下為播放檔案時以測試訊號量得的數值。</p>
                   <ul>
                     <li><strong>位元精確直通</strong>：所有處理關閉時，16-bit / 44.1 kHz 與 24-bit / 96 kHz 檔案輸出的每個取樣都與來源相同。</li>
@@ -3662,12 +3611,12 @@
                     <li><strong>預設動態餘量</strong>：開啟後可固定降低 0–12 dB，並與 ReplayGain 相加。降低後已有足夠餘裕時，真峰值保護不會再降低音量。</li>
                     <li><strong>削波修復</strong>：峰值應為 1.2 倍、在滿刻度被切平的混合音，修復後與原始訊號的誤差由 -28.7 dB 降為 -59.5 dB，重建峰值為 1.195。重建的峰值超過滿刻度，因此整首音量會降低 2.05 dB。訊號越密集，改善越少：同樣被切平的雜訊只改善約 1 dB。</li>
                     <li><strong>音量增益與真峰值保護</strong>：增益誤差低於 0.001 dB；增益會造成過載時自動降低，輸出峰值停在 -0.5 dBFS。取樣間峰值為 +3 dB 的訊號在 8x 升頻後停在 -0.50 dBFS，切趾・均衡與百萬階 Sinc 為 -1.00 dBFS。</li>
-                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡與超音波防護，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復會增加約 52 ms 延遲，高斯・極致長階與切趾・陡降約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
+                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復會增加約 52 ms 延遲，高斯・極致長階與切趾・陡降約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
                     <li><strong>輸出到 AirPlay</strong>：音效與類比處理都會套用。格式固定為 44.1 kHz / 16-bit，因此取樣率轉換、量化抖動與 DAC 位元深度的設定不作用。</li>
                   </ul>
 
                   <div style="overflow-x: auto; margin-bottom: 16px;">
-                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 7-1：耳機互饋 (Crossfeed) 實測（強度 5）</div>
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 6-1：耳機互饋 (Crossfeed) 實測（強度 5）</div>
                     <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                       <thead>
                         <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -3733,7 +3682,7 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s4">
                     <span class="spec-label">專屬 rooDSP</span>
-                    <span class="spec-value">電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、動態餘量 (-12–0 dB)、30k/40k 超音波防護（選用）</span>
+                    <span class="spec-value">電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)、Crossfeed 耳機互饋、6 段 PEQ (6 組自訂槽)、卷積濾波 (IR)、動態餘量 (-12–0 dB)</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s5">
                     <span class="spec-label">音訊輸出架構</span>
@@ -4386,18 +4335,6 @@
                     </div>
                   </div>
 
-                  <!-- 12. Ultrasonic Noise Protection Filter -->
-                  <div class="dsp-option-group roon-src-row" id="dspUltrasonicGroup">
-                    <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">超音波防護</span>
-                      <span class="roon-src-label-sub">Ultrasonic Filter</span>
-                    </div>
-                    <div class="dsp-pill-selector" id="dspUltrasonicSelector">
-                      <button class="dsp-pill pill-dsd active" data-ultrasonic="none" title="關閉超音波防護 (無濾波)">關閉</button>
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="30k" title="30 kHz 截止：濾除高解析來源 30 kHz 以上的超音波內容 (44.1k / 48k 來源不作用)">30 kHz</button>
-                      <button class="dsp-pill pill-dsd" data-ultrasonic="40k" title="40 kHz 截止：濾除高解析來源 40 kHz 以上的超音波內容 (44.1k / 48k 來源不作用)">40 kHz</button>
-                    </div>
-                  </div>
                 </div>
               </div>
 
