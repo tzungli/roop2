@@ -106,7 +106,7 @@ fn analyze(req: &RoomCorrectionRequest) -> RoomAnalysis {
     RoomAnalysis { problems, ..analysis }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
@@ -177,7 +177,7 @@ pub async fn room_correction_export_roon(req: RoomCorrectionRequest, stamp: Stri
     .await?
 }
 
-fn check_stamp(stamp: &str) -> Result<(), String> {
+pub(super) fn check_stamp(stamp: &str) -> Result<(), String> {
     let ok = !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_digit() || c == '-');
     ok.then_some(()).ok_or_else(|| "invalid stamp".to_string())
 }
@@ -186,7 +186,7 @@ fn correct(req: &RoomCorrectionRequest) -> Result<RoomCorrection, String> {
     analyze(req).correction.ok_or_else(|| "無法使用這組量測檔".to_string())
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes)
         .and_then(|_| std::fs::rename(&tmp, path))

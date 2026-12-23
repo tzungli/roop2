@@ -9,7 +9,7 @@
   if (!root || !api || !api.roomCorrectionAnalyze) return;
 
   const EN = {
-    '量測校正': 'Measurement Correction', '匯入量測檔…': 'Import Measurements…', '麥克風校正檔…': 'Microphone Calibration…',
+    '量測校正': 'Measurement Correction', '匯入量測檔…': 'Import Measurements…', '用麥克風量測': 'Measure with a Microphone', '麥克風校正檔…': 'Microphone Calibration…',
     '如何用 REW 量測': 'How to measure with REW',
     '麥克風放在聆聽位置，與耳朵同高。左右喇叭分開，各量一次，音量保持不變。': 'Put the microphone at the listening position, at ear height. Measure the left and right speakers separately at the same volume.',
     '每次量測都用 File → Export → Export impulse response as WAV 匯出，檔名以 L 或 R 開頭。': 'Export every measurement with File → Export → Export impulse response as WAV. Start the file names with L or R.',
@@ -176,7 +176,8 @@
     const c = analysis && analysis.correction;
     const general = ((analysis && analysis.problems) || []).filter((p) => p.index === null);
     root.innerHTML = `<h3 class="rc-title">${T('量測校正')}</h3>
-      <div class="rc-actions"><button type="button" class="dsp-pill" data-rc="pick">${T('匯入量測檔…')}</button>
+      <div class="rc-actions">${api.roomMeasureMics ? `<button type="button" class="dsp-pill win-only" data-rc="measure">${T('用麥克風量測')}</button>` : ''}
+      <button type="button" class="dsp-pill" data-rc="pick">${T('匯入量測檔…')}</button>
       <button type="button" class="dsp-pill" data-rc="cal">${T('麥克風校正檔…')}</button>
       ${calPath ? `<span class="rc-cal"><span class="rc-file-name" title="${esc(calPath)}">${esc(baseName(calPath))}</span><button type="button" class="rc-remove" data-rc="cal-remove" title="${T('移除')}" aria-label="${T('移除')}">✕</button></span>` : ''}</div>
       <details class="rc-guide"${open ? ' open' : ''}><summary>${T('如何用 REW 量測')}</summary><ol>
@@ -234,18 +235,41 @@
     }
   }
 
+  async function pickCal() {
+    const path = await api.roomCorrectionPickCal();
+    if (!path) return;
+    calPath = path;
+    render();
+    await analyze();
+  }
+
+  function removeCal() {
+    calPath = null;
+    render();
+    return analyze();
+  }
+
+  // For room-measure.js
+  window.RoomCorrection = {
+    pickCal,
+    removeCal,
+    fileStamp,
+    calName: () => (calPath ? baseName(calPath) : ''),
+    addMeasurement: (path) => {
+      files.push({ path, channels: 2, side: 'both' });
+      render();
+      return analyze();
+    },
+    show: () => root.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  };
+
   const ACTIONS = {
+    measure: () => window.RoomMeasure.open(),
     pick,
     apply,
     roon: exportRoon,
-    cal: async () => {
-      const path = await api.roomCorrectionPickCal();
-      if (!path) return;
-      calPath = path;
-      render();
-      await analyze();
-    },
-    'cal-remove': () => { calPath = null; render(); return analyze(); },
+    cal: pickCal,
+    'cal-remove': removeCal,
     side: (btn) => { files[btn.dataset.i].side = btn.dataset.side; render(); return analyze(); },
     remove: (btn) => { files.splice(btn.dataset.i, 1); analysis = null; render(); return analyze(); }
   };

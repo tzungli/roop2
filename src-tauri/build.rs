@@ -48,5 +48,6 @@ fn main() {
     println!("cargo:rerun-if-changed=../frontend/credits-matcher.js");
     println!("cargo:rerun-if-changed=../frontend/signal-flow.js");
     println!("cargo:rerun-if-changed=../frontend/room-correction.js");
+    println!("cargo:rerun-if-changed=../frontend/room-measure.js");
     tauri_build::build()
 }

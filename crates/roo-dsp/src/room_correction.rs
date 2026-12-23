@@ -239,7 +239,7 @@ impl RoomImpulse {
     }
 }
 
-fn main_impulse(samples: &[f64]) -> usize {
+pub(crate) fn main_impulse(samples: &[f64]) -> usize {
     samples
         .iter()
         .enumerate()
@@ -572,7 +572,7 @@ fn response_levels(rows: &[(f64, f64)]) -> Vec<f64> {
 }
 
 /// Lowest signal-to-noise ratio of the third octaves from 40 to 300 Hz. The noise comes from the end of the file.
-fn signal_to_noise(fs: u32, samples: &[f64]) -> Option<f64> {
+pub(crate) fn signal_to_noise(fs: u32, samples: &[f64]) -> Option<f64> {
     let rate = fs as f64;
     let peak = main_impulse(samples);
     let after = &samples[peak..];
@@ -611,7 +611,7 @@ fn signal_to_noise(fs: u32, samples: &[f64]) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
-fn check(m: &MeasurementData, index: usize, problems: &mut Vec<Problem>) {
+pub(crate) fn check(m: &MeasurementData, index: usize, problems: &mut Vec<Problem>) {
     let mut report = |code, fatal, value| problems.push(Problem { code, fatal, index: Some(index), value });
     let (fs, x) = match m {
         MeasurementData::Response(rows) => {
@@ -660,7 +660,7 @@ fn check(m: &MeasurementData, index: usize, problems: &mut Vec<Problem>) {
 }
 
 /// Level of the reference range as stored in the file.
-fn raw_level(m: &MeasurementData) -> f64 {
+pub(crate) fn raw_level(m: &MeasurementData) -> f64 {
     match m {
         MeasurementData::Response(rows) => {
             reference_level(&grid().iter().map(|f| level_at(rows, *f)).collect::<Vec<_>>())
@@ -773,31 +773,36 @@ impl RoomCorrection {
     /// The correction as a 32-bit float stereo WAV file.
     pub fn to_wav(&self, rate: u32) -> Vec<u8> {
         let (l, r) = (self.left.impulse(rate), self.right.impulse(rate));
-        let data = (l.len() * 8) as u32;
-        let mut out = Vec::with_capacity(58 + data as usize);
-        out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&(50 + data).to_le_bytes());
-        out.extend_from_slice(b"WAVEfmt ");
-        out.extend_from_slice(&18u32.to_le_bytes());
-        out.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
-        out.extend_from_slice(&2u16.to_le_bytes());
-        out.extend_from_slice(&rate.to_le_bytes());
-        out.extend_from_slice(&(rate * 8).to_le_bytes());
-        out.extend_from_slice(&8u16.to_le_bytes());
-        out.extend_from_slice(&32u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        // Float files must state their number of frames.
-        out.extend_from_slice(b"fact");
-        out.extend_from_slice(&4u32.to_le_bytes());
-        out.extend_from_slice(&(l.len() as u32).to_le_bytes());
-        out.extend_from_slice(b"data");
-        out.extend_from_slice(&data.to_le_bytes());
-        for (a, b) in l.iter().zip(&r) {
-            out.extend_from_slice(&(*a as f32).to_le_bytes());
-            out.extend_from_slice(&(*b as f32).to_le_bytes());
-        }
-        out
+        float_wav(&l, &r, rate)
     }
+}
+
+/// 32-bit float stereo WAV file.
+pub(crate) fn float_wav(l: &[f64], r: &[f64], rate: u32) -> Vec<u8> {
+    let data = (l.len() * 8) as u32;
+    let mut out = Vec::with_capacity(58 + data as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(50 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&18u32.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 8).to_le_bytes());
+    out.extend_from_slice(&8u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    // Float files must state their number of frames.
+    out.extend_from_slice(b"fact");
+    out.extend_from_slice(&4u32.to_le_bytes());
+    out.extend_from_slice(&(l.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for (a, b) in l.iter().zip(r) {
+        out.extend_from_slice(&(*a as f32).to_le_bytes());
+        out.extend_from_slice(&(*b as f32).to_le_bytes());
+    }
+    out
 }
 
 #[cfg(test)]

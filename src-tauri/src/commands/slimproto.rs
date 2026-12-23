@@ -16,6 +16,7 @@ pub fn new_manager() -> SlimManager {
 pub fn forward_events(app: AppHandle) {
     let handle = app.clone();
     app.state::<SlimManager>().on_event(move |event| match event {
+        SlimEvent::Player { device_id, .. } if handle.state::<super::room_measure::RoomMeasure>().uses(&device_id) => {}
         SlimEvent::DevicesChanged => {
             let _ = handle.emit("slim:status", handle.state::<SlimManager>().status());
             super::dlna::emit_merged_devices(&handle, &handle.state(), &handle.state());

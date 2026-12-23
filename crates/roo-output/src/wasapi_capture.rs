@@ -1042,7 +1042,7 @@ fn probe_capture_endpoint(device_id: &str, is_loopback: bool) -> Result<(String,
 
 #[cfg(target_os = "windows")]
 #[derive(Clone, Copy)]
-enum WasapiSampleFormat {
+pub(crate) enum WasapiSampleFormat {
     Float32,
     Pcm16,
     Pcm24In32,
@@ -1051,7 +1051,7 @@ enum WasapiSampleFormat {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSampleFormat {
+pub(crate) unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSampleFormat {
     let wf = &*fmt_ptr;
     if wf.wFormatTag == 3 {
         return WasapiSampleFormat::Float32;
@@ -1083,7 +1083,7 @@ unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSam
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn decode_wasapi_packet_to_stereo_f64(
+pub(crate) unsafe fn decode_wasapi_packet_to_stereo_f64(
     data_ptr: *const u8,
     num_frames: u32,
     channels: usize,

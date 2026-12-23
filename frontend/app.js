@@ -17412,6 +17412,7 @@ function prefetchNextTidalTracks(count = 2) {
 }
 
 async function playCurrentTrack() {
+  if (_roomMeasuring) return;
   if (state.currentTrackIndex < 0 || state.currentTrackIndex >= state.queue.length) return;
   if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
     await yieldAirplayForAppPlayback();
@@ -37971,10 +37972,15 @@ function leaveOnlineBar(primeQueue = true) {
     updatePlayPauseBtnUI();
     return;
   }
-  const resumeAt = primeQueueBeforeOnline();
   const track = state.queue[state.currentTrackIndex];
   playerArtist.onclick = track ? () => openArtistDetail(track.artist) : null;
   if (!track) playerCoverImg.src = 'icon.png';
+  showPrimedQueue();
+}
+
+function showPrimedQueue() {
+  const resumeAt = primeQueueBeforeOnline();
+  const track = state.queue[state.currentTrackIndex];
   if (!isLocalOrAsioZone(state.activeAudioZone)) dlnaResetPosClock(0);
   syncPlayerBarForActiveZone();
   syncBottomPlayerHeartForRadioOrPodcast();
@@ -37982,6 +37988,47 @@ function leaveOnlineBar(primeQueue = true) {
     currentTimeLabel.textContent = formatDuration(resumeAt);
     setScrubberFillPercent((resumeAt / track.duration) * 100);
   }
+}
+
+// 麥克風量測（room-measure.js）：測試音走目前的輸出設備，期間不播放音樂
+let _roomMeasuring = false;
+
+async function roomMeasureOutput() {
+  const zone = state.activeAudioZone || 'local';
+  const device = state.activeDlnaDevice;
+  const name = zone !== 'local' && device && device.name ? device.name : 'System Output';
+  const base = { name, deviceId: '', volume: 1, rate: 48000, bits: 24 };
+  if (!isLocalOrAsioZone(zone)) return { ...base, kind: zone.startsWith('airplay:') ? 'airplay' : 'network', deviceId: zone };
+  if (!exclusiveShouldUse()) return { ...base, kind: 'shared', volume: state.lineOut ? 1 : state.volume };
+  await exclusiveEnsureCapability();
+  const rates = exclusiveSupportedRates();
+  const rate = [48000, 96000, 44100].find((r) => rates.includes(r)) || rates[rates.length - 1] || 48000;
+  const deviceId = isAsioZone(zone)
+    ? zone
+    : ((exclusiveCap && !isAsioZone(exclusiveCap.deviceId) && exclusiveCap.deviceId) || '');
+  return { ...base, kind: 'exclusive', deviceId, rate, bits: exclusiveSupportedBits() };
+}
+
+// 停下所有音樂並回傳量測用的輸出。佇列設回待播，之後按播放會從原處接續
+async function beginRoomMeasure() {
+  _roomMeasuring = true;
+  cancelPendingStartupZoneRestore();
+  await yieldExternalSources('measure');
+  const track = state.queue[state.currentTrackIndex];
+  if (track && !track._restoredSession) {
+    rememberQueueBeforeOnline();
+    await stopQueueForOnline();
+    state.isPlaying = false;
+    showPrimedQueue();
+    updatePlayPauseBtnUI();
+  }
+  const output = await roomMeasureOutput();
+  if (output.kind === 'exclusive') exclusiveReleaseSharedDevice();
+  return output;
+}
+
+function endRoomMeasure() {
+  _roomMeasuring = false;
 }
 
 // 切換輸出裝置時，播放中的電台或 Podcast 跟著換到新裝置
