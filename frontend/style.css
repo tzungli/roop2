@@ -23606,4 +23606,3 @@ html:not([data-os="mac"]) .mac-only {
 }
 
 .sf-matrix .sf-none { color: var(--text-muted); }
-.sf-matrix .sf-off { color: var(--sf-bad); font-weight: 700; }

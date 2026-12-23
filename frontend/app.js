@@ -18881,7 +18881,7 @@ function updateSignalPathUI(track = null) {
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
       if (outDesc) {
-        if (isAirPlayZone) outDesc.textContent = 'AirPlay 44.1kHz / 16-bit ALAC（Kaiser Sinc + TPDF Dither）';
+        if (isAirPlayZone) outDesc.textContent = 'AirPlay 44.1kHz / 16-bit ALAC（Kaiser Sinc + Pole-Zero Dither）';
         else if (isDlna) outDesc.textContent = `DLNA / UPnP 即時串流 (${state.activeDlnaDevice.ip || ''})`;
         else if (_radioUsingExclusive) outDesc.textContent = 'WASAPI Exclusive / ASIO 獨佔直出';
         else outDesc.textContent = sharedMixerLabel();
@@ -21928,6 +21928,15 @@ function setDspPillDisabled(el, disabled, reason = '') {
   }
 }
 
+// 電台、擷取、Spotify Connect 或 AirPlay 接收正在播放
+let _liveSourceActive = false;
+function syncLiveSourceState() {
+  const active = !!(_radioActiveSessionId || _audioCaptureActiveStreamId || _airplayRxActiveStreamId);
+  if (active === _liveSourceActive) return;
+  _liveSourceActive = active;
+  syncDspInteractionConstraints();
+}
+
 function isAirplayOutputZone() {
   return !!(
     (state.activeAudioZone && String(state.activeAudioZone).startsWith('airplay:'))
@@ -22215,6 +22224,7 @@ function syncDspInteractionConstraints() {
     if (srcLocked) {
       musePanelSrcEl.querySelectorAll('.dsp-pill').forEach(p => {
         if (dsfDirect && !isAirplay && p.hasAttribute('data-dsd-transport')) return; // 直通的 DSD 檔仍依此選擇傳輸方式
+        if (!analogExclusive && p.id === 'toggleDspDeclip') return; // 削波修復不需要取樣率轉換
         setDspPillDisabled(p, true, srcLockedReason);
       });
     }
@@ -22263,10 +22273,26 @@ function syncDspInteractionConstraints() {
   const bypassAllEl = document.getElementById('toggleMuseBypassAll');
   if (bypassAllEl) bypassAllEl.disabled = analogExclusive;
 
+  // 即時來源做不到的選項
+  if (!srcLocked && _liveSourceActive) {
+    document.querySelectorAll('#dspPhaseSelector .dsp-pill[data-phase^="sinc-"]').forEach(p => {
+      setDspPillDisabled(p, true, msg('延遲超過 0.7 秒，即時來源改用切趾・陡降', 'Adds over 0.7 s of delay; live sources use Apod-3 instead'));
+    });
+    document.querySelectorAll('#dspUltrasonicSelector .dsp-pill').forEach(p => {
+      setDspPillDisabled(p, true, msg('不適用於即時來源', 'Not available for live sources'));
+    });
+  }
+  const linearPhaseEl = document.getElementById('toggleMusePeqLinearPhase');
+  if (linearPhaseEl && !analogExclusive) {
+    linearPhaseEl.disabled = _liveSourceActive;
+    linearPhaseEl.parentElement.title = _liveSourceActive ? msg('即時來源固定使用最小相位', 'Live sources always use minimum phase') : '';
+  }
+
   // 9. 面板頂端以一行文字說明目前為何停用，並可直接切換
   if (isAirplay) setDspPanelNote('musePanelSrc', airplaySrcReason);
   else if (analogExclusive) setDspPanelNote('musePanelSrc', '類比處理使用中，取樣率轉換已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', 'toggleMuseSrc'));
   else if (!srcExclusive) setDspPanelNote('musePanelSrc', '目前停用', '啟用', () => switchDspBlock(null, 'toggleMuseSrc'));
+  else if (_liveSourceActive && String(state.dsp.filterPhase || '').startsWith('sinc-')) setDspPanelNote('musePanelSrc', '即時來源改用切趾・陡降濾波器');
   else setDspPanelNote('musePanelSrc', '');
   if (srcExclusive) setDspPanelNote('musePanelAnalog', '取樣率轉換使用中，類比處理已停用', '改用這個', () => switchDspBlock('toggleMuseSrc', 'toggleMuseAnalog'));
   else setDspPanelNote('musePanelAnalog', '');
@@ -31112,11 +31138,23 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
   const effEnabled = !analogProcOn && enabled;
   const effTargetRate = effEnabled ? targetRate : baseIn;
   const effDsdMode = effEnabled ? dsdMode : '';
+  const fx = buildDspExtraPayload();
   return {
     enabled: effEnabled,
     irPath: buildConvPayload(dsp)?.irPath || null,
     peq: buildPeqPayload(),
     crossfeed: buildLiveCrossfeedConfig(),
+    extra: {
+      dither: dsp.dither || 'tpdf',
+      dacBits: fx.dacBits,
+      declip: fx.declip,
+      loudnessDb: fx.loudnessEnabled ? fx.loudnessAttenuationDb : 0,
+      delayLMs: fx.delayLMs,
+      delayRMs: fx.delayRMs,
+      balanceDb: fx.balanceDb,
+      invertL: fx.invertL,
+      invertR: fx.invertR,
+    },
     targetRate: effTargetRate,
     filterName: dsp.filterPhase || 'precise-linear',
     headroomDb: (!analogProcOn && dsp.headroomEnabled) ? normalizeHeadroomDb(dsp.headroomDb) : (effDsdMode ? DEFAULT_DSD_HEADROOM_DB : (effEnabled ? -3.0 : 0.0)),
@@ -31178,6 +31216,7 @@ function updateAirplayReceiverStatusUI(status) {
 
 function stopAirplayReceiverPlayback(restorePlayerUi = true) {
   _airplayRxActiveStreamId = 0;
+  syncLiveSourceState();
   if (_airplayRxDlnaVolTimer) {
     clearTimeout(_airplayRxDlnaVolTimer);
     _airplayRxDlnaVolTimer = null;
@@ -31233,6 +31272,7 @@ async function startAirplayReceiverPlayback(status) {
   // Stop any prior AirPlay output route cleanly before opening new output
   stopAirplayReceiverPlayback(false);
   _airplayRxActiveStreamId = sid;
+  syncLiveSourceState();
 
   pauseAppPlaybackForExternalSource('/airplay-receiver/live.');
 
@@ -31995,6 +32035,7 @@ function updateAudioCaptureStatusUI(status) {
 
 function stopAudioCapturePlayback(restorePlayerUi = true) {
   _audioCaptureActiveStreamId = 0;
+  syncLiveSourceState();
   if (_audioCaptureUsingExclusive) {
     _audioCaptureUsingExclusive = false;
     if (typeof exclusiveStopStream === 'function') {
@@ -32051,6 +32092,7 @@ async function startAudioCapturePlayback(status, options = {}) {
 
   stopAudioCapturePlayback(false);
   _audioCaptureActiveStreamId = sid;
+  syncLiveSourceState();
 
   pauseAppPlaybackForExternalSource('/capture-rx/live.');
 
@@ -38213,6 +38255,7 @@ async function endRadioSession() {
   _radioStartSeq++;
   _radioStarting = false;
   _radioActiveSessionId = 0;
+  syncLiveSourceState();
   _radioRoutedOutRate = 0;
   _radioRoutedDsdRate = 0;
   _radioReconnectAt = 0;
@@ -38275,6 +38318,7 @@ async function playInternetRadioStation(station, list = null) {
   _onlineKind = 'radio';
   _radioStarting = true;
   _radioActiveSessionId = 0;
+  syncLiveSourceState();
   _radioEarlyStatus = null;
   _radioPausedStation = null;
   _radioLastStation = station;
@@ -38305,6 +38349,7 @@ async function playInternetRadioStation(station, list = null) {
     if (!status || seq !== _radioStartSeq) return;
     _radioStarting = false;
     _radioActiveSessionId = Number(status.sessionId) || Date.now();
+    syncLiveSourceState();
     _radioRoutedOutRate = 0;
     _radioRoutedDsdRate = 0;
     // The output opens on "playing": only then is the real sample rate known, so the WAV header always matches the stream.

@@ -3480,8 +3480,8 @@
                     <br>• <strong>三角分佈 (TPDF)</strong>：標準三角形機率密度抖動（2 LSB 峰值），誤差相關係數 r → 0.000。<strong>聲音特性</strong>：中性無音染、絕對線性，錄音室標準基準。
                     <br>• <strong>高通三角分佈 (HP-TPDF)</strong>：一階高通塑形三角抖動，將抖動能量推向高頻，1k~4kHz 人耳敏感區底噪再降 <strong>4.1 dB</strong>。<strong>聲音特性</strong>：人聲與中頻背景更為安靜、高頻細節更細膩。
                     <br>• <strong>15 階極致整形 (NS-15)</strong>：取樣率自適應 15 階 Terhardt / ISO-226 心理聲學噪聲整形＋超聲保護階梯。<strong>聲音特性</strong>：將可聽頻段底噪深挖至極限漆黑，錄音室殘響尾音與空間空氣感纖毫畢現。
-                    <br>• <strong>極零點整形 (Pole-Zero)</strong>：44.1/48k 使用 15 階心理聲學整形，≥88.2k 啟用 6/8 階 Chebyshev-Butterworth 極零點共振整形＋防飽和保護（可聽帶底噪比 TPDF 低 21.8 dB @88.2 kHz、52.7 dB @176.4 kHz、89.5 dB @384 kHz）。<strong>聲音特性</strong>：高取樣率 PCM 與 16/18/20-bit R2R DAC 終極利器，密度高且背景如深海般漆黑。
-                    <br>• <strong>安全極零點整形 (Pole-Zero Safe)</strong>：雙頻段非對稱極零點整形，176.4 kHz 時帶內底噪比 TPDF 低 42.1 dB，20–50 kHz 噪聲比極零點整形低 4.6 dB（88.2 kHz 時低 6.3 dB）。<strong>聲音特性</strong>：兼顧極致漆黑背景與溫和柔順的高頻能量，對靜電耳機、氣動高音與膽機系統格外友善。
+                    <br>• <strong>極零點整形 (Pole-Zero)</strong>：44.1/48k 使用 15 階心理聲學整形，≥88.2k 啟用 6/8 階 Chebyshev-Butterworth 極零點共振整形＋防飽和保護（可聽帶底噪比 TPDF 低 21.8 dB @88.2 kHz、52.7 dB @176.4 kHz、89.5 dB @384 kHz）。<strong>聲音特性</strong>：高取樣率 PCM 與 16/18/20-bit R2R DAC 終極利器，密度高且背景如深海般漆黑。（與安全極零點整形比較，44.1/48 kHz 輸出時，兩者效果相同。）
+                    <br>• <strong>安全極零點整形 (Pole-Zero Safe)</strong>：雙頻段非對稱極零點整形，176.4 kHz 時帶內底噪比 TPDF 低 42.1 dB，20–50 kHz 噪聲比極零點整形低 4.6 dB（88.2 kHz 時低 6.3 dB）。<strong>聲音特性</strong>：兼顧極致漆黑背景與溫和柔順的高頻能量，對靜電耳機、氣動高音與膽機系統格外友善。（與極零點整形比較，44.1/48 kHz 輸出時，兩者效果相同。）
                     <br>• <strong>高通高斯 (HP-Gauss)</strong>：256-bit Xoshiro256++ 高通高斯分佈抖動。<strong>聲音特性</strong>：音色溫潤滑順、無毛刺感。用於 DSD 時，各種抖動的訊噪比差異低於 0.5 dB。
                   </p>
 
@@ -3700,6 +3700,8 @@
                     <li><strong>預設動態餘量</strong>：開啟後可固定降低 0–12 dB，並與 ReplayGain 相加。降低後已有足夠餘裕時，真峰值保護不會再降低音量。</li>
                     <li><strong>削波修復</strong>：峰值應為 1.2 倍、在滿刻度被切平的混合音，修復後與原始訊號的誤差由 -28.7 dB 降為 -59.5 dB，重建峰值為 1.195。重建的峰值超過滿刻度，因此整首音量會降低 2.05 dB。訊號越密集，改善越少：同樣被切平的雜訊只改善約 1 dB。</li>
                     <li><strong>音量增益與真峰值保護</strong>：增益誤差低於 0.001 dB；增益會造成過載時自動降低，輸出峰值停在 -0.5 dBFS。取樣間峰值為 +3 dB 的訊號在 8x 升頻後停在 -0.50 dBFS，切趾・均衡與百萬階 Sinc 為 -1.00 dBFS。</li>
+                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡與超音波防護，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復會增加約 52 ms 延遲，高斯・極致長階與切趾・陡降約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
+                    <li><strong>輸出到 AirPlay</strong>：音效與類比處理都會套用。格式固定為 44.1 kHz / 16-bit，因此取樣率轉換、量化抖動與 DAC 位元深度的設定不作用。</li>
                   </ul>
 
                   <div style="overflow-x: auto; margin-bottom: 16px;">
@@ -4511,8 +4513,8 @@
                       <button class="dsp-pill active" data-dither="tpdf" title="TPDF：標準三角形機率密度抖動（錄音室標準，絕對線性）">三角分佈</button>
                       <button class="dsp-pill" data-dither="hp-tpdf" title="HP-TPDF：高通塑形三角抖動（降低人耳敏感區底噪 ~4.3dB）">高通三角分佈</button>
                       <button class="dsp-pill" data-dither="shaped" title="NS-15：取樣率自適應 15 階高階心理聲學噪聲整形（Terhardt / ISO-226）＋超聲保護階梯">15 階極致整形</button>
-                      <button class="dsp-pill" data-dither="shibata" title="Pole-Zero：44.1/48k 使用 15 階心理聲學整形；>=88.2k 啟用 6/8 階極零點共振整形（可聽帶噪底狂降 >25–89 dB）與防飽和保護">極零點整形</button>
-                      <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體更友善">安全極零點整形</button>
+                      <button class="dsp-pill" data-dither="shibata" title="Pole-Zero：44.1/48k 使用 15 階心理聲學整形；>=88.2k 啟用 6/8 階極零點共振整形（可聽帶噪底狂降 >25–89 dB）與防飽和保護。與安全極零點整形比較，44.1/48 kHz 輸出時，兩者效果相同">極零點整形</button>
+                      <button class="dsp-pill" data-dither="shibata-safe" title="Pole-Zero Safe：雙頻段非對稱極零點整形，在維持 >44–78 dB 帶內抑噪的同時大幅壓低 20–50 kHz 超聲能量，對高音單體更友善。與極零點整形比較，44.1/48 kHz 輸出時，兩者效果相同">安全極零點整形</button>
                       <button class="dsp-pill" data-dither="gauss" title="HP-Gauss：256-bit Xoshiro256++ 高通高斯分佈抖動（打散 DSD 極限環與閒置雜音並壓低音頻噪底）">高通高斯</button>
                     </div>
                   </div>
