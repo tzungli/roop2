@@ -297,6 +297,22 @@ function normalizeHeadroomPage(raw) {
   };
 }
 
+// 音量平衡與「動態範圍餘量管理」互斥：開啟其中一個就關閉另一個，被關閉的設定保留
+function turnOffHeadroomPage(dsp) {
+  const active = HEADROOM_PAGE_SWITCHES.filter(key => dsp[key]);
+  if (active.length) dsp.headroomPageLast = active;
+  HEADROOM_PAGE_SWITCHES.forEach(key => { dsp[key] = false; });
+}
+
+function setReplayGainMode(dsp, mode) {
+  const rg = normalizeReplayGainSettings(dsp.replayGain);
+  if (rg.mode === 'off' && mode !== 'off') turnOffHeadroomPage(dsp);
+  if (rg.mode !== 'off') rg.lastActiveMode = rg.mode;
+  if (mode !== 'off') rg.lastActiveMode = mode;
+  rg.mode = mode;
+  dsp.replayGain = rg;
+}
+
 function buildDspExtraPayload(dspOverride = null) {
   const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
   const dsdHeadroomDb = normalizeDsdHeadroomDb(cfg.dsdHeadroomDb);
@@ -19891,7 +19907,12 @@ function initMuseControls() {
 
   // Left sidebar toggles
   const editHeadroomPage = (change, reapply = true) => {
+    const turnsOn = HEADROOM_PAGE_SWITCHES.some(key => change[key] && !state.dsp[key]);
     Object.assign(state.dsp, normalizeHeadroomPage({ ...state.dsp, ...change }));
+    if (turnsOn) {
+      setReplayGainMode(state.dsp, 'off');
+      renderReplayGainPanelUI();
+    }
     syncHeadroomPageUI();
     if (reapply) peqScheduleReapply();
   };
@@ -19899,13 +19920,13 @@ function initMuseControls() {
   const toggleMuseHeadroom = document.getElementById('toggleMuseHeadroom');
   if (toggleMuseHeadroom) {
     toggleMuseHeadroom.addEventListener('change', () => {
-      const turnOn = toggleMuseHeadroom.checked;
-      const active = HEADROOM_PAGE_SWITCHES.filter(key => state.dsp[key]);
-      const last = state.dsp.headroomPageLast || [];
-      const wanted = !turnOn ? [] : (active.length ? active : (last.length ? last : ['headroomEnabled']));
-      const change = Object.fromEntries(HEADROOM_PAGE_SWITCHES.map(key => [key, wanted.includes(key)]));
-      if (!turnOn && active.length) change.headroomPageLast = active;
-      editHeadroomPage(change);
+      if (toggleMuseHeadroom.checked) {
+        const last = state.dsp.headroomPageLast || [];
+        editHeadroomPage(Object.fromEntries((last.length ? last : ['headroomEnabled']).map(key => [key, true])));
+      } else {
+        turnOffHeadroomPage(state.dsp);
+        editHeadroomPage({});
+      }
     });
   }
   for (const [key, id] of Object.entries(HEADROOM_PAGE_TOGGLES)) {
@@ -19955,15 +19976,10 @@ function initMuseControls() {
   const toggleMuseReplayGain = document.getElementById('toggleMuseReplayGain');
   if (toggleMuseReplayGain) {
     toggleMuseReplayGain.addEventListener('change', () => {
-      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
-      if (toggleMuseReplayGain.checked) {
-        rg.mode = rg.lastActiveMode || 'auto';
-      } else {
-        if (rg.mode !== 'off') rg.lastActiveMode = rg.mode;
-        rg.mode = 'off';
-      }
-      state.dsp.replayGain = rg;
+      const { lastActiveMode } = normalizeReplayGainSettings(state.dsp.replayGain);
+      setReplayGainMode(state.dsp, toggleMuseReplayGain.checked ? lastActiveMode : 'off');
       renderReplayGainPanelUI();
+      syncHeadroomPageUI();
       peqScheduleReapply();
     });
   }
@@ -19971,12 +19987,9 @@ function initMuseControls() {
   document.querySelectorAll('input[name="rgMode"]').forEach(radio => {
     radio.addEventListener('change', () => {
       if (!radio.checked) return;
-      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
-      const nextMode = ['off', 'track', 'album', 'auto'].includes(radio.value) ? radio.value : 'off';
-      if (nextMode !== 'off') rg.lastActiveMode = nextMode;
-      rg.mode = nextMode;
-      state.dsp.replayGain = rg;
+      setReplayGainMode(state.dsp, ['off', 'track', 'album', 'auto'].includes(radio.value) ? radio.value : 'off');
       renderReplayGainPanelUI();
+      syncHeadroomPageUI();
       peqScheduleReapply();
     });
   });
