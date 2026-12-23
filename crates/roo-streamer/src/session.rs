@@ -2196,6 +2196,24 @@ pub(crate) fn apply_declipper_if_enabled(opts: &DspStreamOptions, left: &mut [f6
     }
 }
 
+/// All effects ahead of the resampler except the analog character, for outputs that render a track
+/// themselves.
+pub fn apply_track_effects(opts: &DspStreamOptions, src_rate: u32, left: &mut Vec<f64>, right: &mut Vec<f64>) {
+    let opts = &with_resolved_ultrasonic(opts, src_rate);
+    apply_declipper_if_enabled(opts, left, right);
+    apply_gain_db_stereo(left, right, total_gain_db(opts));
+    apply_pre_upsample_dsp(opts, src_rate, left, right, false, false, false);
+}
+
+/// The configured analog character, `None` when it is off.
+pub fn track_analog_character(opts: &DspStreamOptions, rate: u32) -> Option<roo_dsp::AnalogCharacter> {
+    let extra = parse_dsp_extra(opts);
+    let mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
+    (mode.is_active() && extra.analog_amount > 1e-4).then(|| {
+        roo_dsp::AnalogCharacter::with_tuning(rate as f64, mode, extra.analog_amount, extra.analog_tuning())
+    })
+}
+
 /// `measuring` allows small rounding errors where that saves time.
 pub(crate) fn apply_pre_upsample_dsp(
     opts: &DspStreamOptions,
@@ -2217,14 +2235,7 @@ pub(crate) fn apply_pre_upsample_dsp(
 
     // 0b. Analog Character Simulator (Vinyl / Open-Reel Tape / Cassette + optional physical texture)
     if apply_analog {
-        let analog_mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
-        if analog_mode.is_active() && extra.analog_amount > 1e-4 {
-            let mut analog = roo_dsp::AnalogCharacter::with_tuning(
-                src_rate as f64,
-                analog_mode,
-                extra.analog_amount,
-                extra.analog_tuning(),
-            );
+        if let Some(mut analog) = track_analog_character(opts, src_rate) {
             analog.process_in_place(left, right);
         }
     }

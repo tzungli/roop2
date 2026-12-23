@@ -813,6 +813,29 @@ fn resolve_dlna_dsp_plan(
     }
 }
 
+/// The player's DSP options for a file that goes to an AirPlay device, whose format is fixed.
+fn airplay_dsp_options(file_path: &str, start_sec: f64, options: Option<&serde_json::Value>) -> roo_streamer::DspStreamOptions {
+    let json = |key: &str| options.and_then(|o| o.get(key)).filter(|v| !v.is_null()).map(|v| v.to_string());
+    roo_streamer::DspStreamOptions {
+        file_path: file_path.to_string(),
+        start_sec,
+        target_rate: 0,
+        dsd_mode: None,
+        dsd_order: 5,
+        filter_phase: String::new(),
+        peq_json: json("peq"),
+        conv_json: json("conv"),
+        ultrasonic_filter: None,
+        dop: None,
+        dsd_48k: None,
+        dither: None,
+        gain_db: options.and_then(|o| o.get("gainDb")).and_then(|v| v.as_f64()),
+        pcm_bits: None,
+        gapless: None,
+        dsp_extra_json: json("dspExtra"),
+    }
+}
+
 #[tauri::command]
 pub async fn dlna_play_track(
     app: AppHandle,
@@ -848,27 +871,7 @@ pub async fn dlna_play_track(
             return Err(msg);
         }
         let start = start_sec.unwrap_or(0.0);
-        let peq_json = dsp_options
-            .as_ref()
-            .and_then(|o| o.get("peq"))
-            .map(|v| v.to_string())
-            .filter(|s| !s.is_empty() && s != "null");
-        let conv_json = dsp_options
-            .as_ref()
-            .and_then(|o| o.get("conv"))
-            .map(|v| v.to_string())
-            .filter(|s| !s.is_empty() && s != "null");
-        let ap_headroom_db = dsp_options
-            .as_ref()
-            .and_then(|o| o.get("dspExtra")?.get("headroomDb")?.as_f64())
-            .map_or(0.0, |db| db.clamp(-12.0, 0.0));
-        let ap_gain_db = dsp_options
-            .as_ref()
-            .and_then(|o| o.get("gainDb"))
-            .and_then(|v| v.as_f64())
-            .or(Some(0.0))
-            .map(|g| g + ap_headroom_db)
-            .filter(|g| g.is_finite() && g.abs() >= 1e-4);
+        let ap_dsp = airplay_dsp_options(&file_path, start, dsp_options.as_ref());
 
         let app_prog = app.clone();
         let app_end = app.clone();
@@ -914,15 +917,11 @@ pub async fn dlna_play_track(
         let res = tokio::task::spawn_blocking(move || {
             ap_clone.play(
                 &dev_id_clone,
-                &file_path,
-                start,
+                &ap_dsp,
                 &title_owned,
                 &artist_owned,
                 &album_owned,
                 artwork,
-                peq_json.as_deref(),
-                conv_json.as_deref(),
-                ap_gain_db,
                 on_progress,
                 on_ended,
             )
