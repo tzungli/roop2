@@ -17450,7 +17450,7 @@ async function playCurrentTrack() {
             showToast(`⚡ 正在以 DSD64 DoP (176.4kHz / 24-bit) 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
           } else if (dspOptions && dspOptions.dsdMode) {
             showToast(`⚡ 正在以 1-bit ${dspOptions.dsdMode.toUpperCase()} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
-          } else if (track.filePath && /\.dsf$/i.test(track.filePath) && (!dspOptions || !dspOptions.enabled)) {
+          } else if (track.filePath && /\.dsf$/i.test(track.filePath) && !dspOptions) {
             showToast(`🎵 正在以 Native DSD 直通串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
           } else {
             showToast(`📡 正在串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
@@ -18842,8 +18842,8 @@ function updateSignalPathUI(track = null) {
     if (radioModePop) procParts.push('電台強化');
     if (analogModePop) procParts.push({ vinyl: '黑膠', tape: '盤帶', cassette: '卡帶' }[analogModePop] || '類比模擬');
     if (rgOnPop) procParts.push('音量平衡');
-    if (crossfeedOn) procParts.push('Crossfeed');
     if (peqOn) procParts.push('PEQ');
+    if (crossfeedOn) procParts.push('Crossfeed');
     if (convOn) procParts.push('卷積 IR');
     const procLabel = procParts.join(' + ');
 
