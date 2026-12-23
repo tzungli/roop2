@@ -1231,8 +1231,9 @@ pub async fn dlna_queue_next_track(
     } else {
         let token_clone = stream_token.clone();
         let opts = plan.opts;
+        let playing = manager.device_token(&device_id);
         tokio::task::spawn_blocking(move || {
-            roo_streamer::start_progressive_stream(&opts, &token_clone)
+            roo_streamer::start_progressive_stream_after(&opts, &token_clone, playing.as_deref())
         }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     }
 

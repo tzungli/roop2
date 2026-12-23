@@ -158,8 +158,10 @@ impl ExclusiveController {
         true
     }
 
-    pub fn clear_next(&self) {
-        *self.next_track.lock().unwrap() = None;
+    /// Withdraw the queued track, or only the one with `url` if given. Returns the URL of what was removed.
+    pub fn clear_next(&self, url: Option<&str>) -> Option<String> {
+        let mut next = self.next_track.lock().unwrap();
+        next.take_if(|n| url.is_none_or(|u| u == n.url)).map(|n| n.url)
     }
 
     pub fn stop(&self) {

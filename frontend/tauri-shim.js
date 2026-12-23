@@ -704,7 +704,7 @@
     exclusiveSeek: (streamSeconds) => invoke('exclusive_seek', { streamSeconds }),
     exclusiveStop: () => invoke('exclusive_stop'),
     exclusiveQueueNext: (next) => invoke('exclusive_queue_next', { next }),
-    exclusiveClearNext: () => invoke('exclusive_clear_next'),
+    exclusiveClearNext: (url = null) => invoke('exclusive_clear_next', { url }),
     exclusiveState: () => invoke('exclusive_state'),
     onExclusiveStatus: (callback) => listen('exclusive:status', callback),
     asioListDevices: () => invoke('asio_list_devices'),

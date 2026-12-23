@@ -1,37 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
 use lofty::file::AudioFile;
 use roo_decoder::read_wav_pcm_multichannel;
 use roo_dsp::ir_set_response_peak;
 
 static AUDIO_STREAM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_LOCAL_STREAM_TOKENS: LazyLock<Mutex<(Option<String>, Option<String>)>> =
-    LazyLock::new(|| Mutex::new((None, None)));
-
-fn register_local_stream_token(token: &str, is_gapless_preload: bool) {
-    let to_cancel: Vec<String> = {
-        let mut guard = ACTIVE_LOCAL_STREAM_TOKENS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut old = Vec::new();
-        if is_gapless_preload {
-            if let Some(prev_next) = guard.1.replace(token.to_string()) {
-                old.push(prev_next);
-            }
-        } else {
-            if let Some(prev_cur) = guard.0.replace(token.to_string()) {
-                old.push(prev_cur);
-            }
-            if let Some(prev_next) = guard.1.take() {
-                old.push(prev_next);
-            }
-        }
-        old
-    };
-    for tok in to_cancel {
-        roo_streamer::cancel_progressive_stream(&tok);
-    }
-}
 
 fn next_audio_stream_token(prefix: &str) -> String {
     let seq = AUDIO_STREAM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -113,7 +87,7 @@ pub async fn audio_get_dsd_stream_url(
         && start <= 0.01
     {
         let token = next_audio_stream_token(if is_raw_dff { "dffraw" } else { "dsfraw" });
-        register_local_stream_token(&token, gapless.unwrap_or(false));
+        roo_streamer::register_local_stream(&token, gapless.unwrap_or(false));
         let fp = file_path.clone();
         let tok_c = token.clone();
         let mime = if is_raw_dff { "audio/x-dff" } else { "audio/x-dsf" };
@@ -130,7 +104,7 @@ pub async fn audio_get_dsd_stream_url(
     // Non-passthrough DSD (DoP, DSP edits, or non-zero seek): use Progressive streaming instead of
     // legacy blocking /dsd-stream so playback starts immediately after 1s-1.5s pre-render.
     let token = next_audio_stream_token("dsdprog");
-    register_local_stream_token(&token, gapless.unwrap_or(false));
+    let previous = roo_streamer::register_local_stream(&token, gapless.unwrap_or(false));
     let use_dop = dop.unwrap_or(false);
     let peq_clean = peq_json
         .as_deref()
@@ -166,7 +140,7 @@ pub async fn audio_get_dsd_stream_url(
         dsp_extra_json: extra_clean,
     };
     let tok_c = token.clone();
-    tokio::task::spawn_blocking(move || roo_streamer::start_progressive_stream(&opts, &tok_c))
+    tokio::task::spawn_blocking(move || roo_streamer::start_progressive_stream_after(&opts, &tok_c, previous.as_deref()))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
@@ -213,7 +187,7 @@ pub async fn audio_get_sox_stream_url(
     let _ = progressive;
     let is_dsd_raw = !dsd_m.trim().is_empty() && !dop.unwrap_or(false);
     let token = next_audio_stream_token("exprog");
-    register_local_stream_token(&token, gapless.unwrap_or(false));
+    let previous = roo_streamer::register_local_stream(&token, gapless.unwrap_or(false));
     let opts = roo_streamer::DspStreamOptions {
         file_path: file_path.clone(),
         start_sec: start,
@@ -234,7 +208,7 @@ pub async fn audio_get_sox_stream_url(
     };
     let tok_c = token.clone();
     tokio::task::spawn_blocking(move || {
-        roo_streamer::start_progressive_stream(&opts, &tok_c)
+        roo_streamer::start_progressive_stream_after(&opts, &tok_c, previous.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?

@@ -13,6 +13,7 @@ use roo_decoder::{
     read_pcm_samples, LongTail, PcmSource, MAX_IN_RAM_SECS,
 };
 use anyhow::{bail, Result};
+use crate::seam::{continued_stream, RawEnds, SeamSlot, Seams};
 use crate::track_stream::{spawn_windows, whole_track_true_peak};
 
 const PROGRESSIVE_RAM_WINDOW_BYTES: usize = 36 * 1024 * 1024;
@@ -154,6 +155,7 @@ pub struct ProgressiveSession {
     pub reader_pos: Arc<AtomicU64>,
     pub reader_active: Arc<AtomicBool>,
     pub is_temp_file: bool,
+    pub(crate) seam: SeamSlot,
 }
 
 impl ProgressiveSession {
@@ -191,6 +193,7 @@ impl ProgressiveSession {
             reader_pos: Arc::new(AtomicU64::new(hdr_len)),
             reader_active: Arc::new(AtomicBool::new(false)),
             is_temp_file,
+            seam: SeamSlot::default(),
         })
     }
 
@@ -378,6 +381,9 @@ pub fn cancel_progressive_stream(token: &str) {
     if let Some(session) = write.remove(token) {
         session.is_cancelled.store(true, Ordering::Relaxed);
         session.notify_all_waiters();
+    }
+    for other in write.values() {
+        other.seam.forget(token);
     }
     if let Ok(mut order) = PROGRESSIVE_SESSION_ORDER.lock() {
         order.retain(|t| t != token);
@@ -1259,6 +1265,16 @@ impl LongTrackWorker {
 }
 
 pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<Arc<ProgressiveSession>> {
+    start_progressive_stream_after(opts, token, None)
+}
+
+/// `previous` is the stream that this one will follow without a gap. Convolution then continues
+/// across the join.
+pub fn start_progressive_stream_after(
+    opts: &DspStreamOptions,
+    token: &str,
+    previous: Option<&str>,
+) -> Result<Arc<ProgressiveSession>> {
     cancel_progressive_stream(token);
 
     let cache_dir = std::env::temp_dir().join("rooplayer_dsp_cache");
@@ -1358,9 +1374,10 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
 
     // 2. Resync lead-in silence padding for DLNA streaming from start (start_sec == 0),
     // omitted for True Gapless seamless next-track transitions so musical flow is sample-accurate.
+    let previous = continued_stream(previous, opts, src_rate);
     let lead_in_sec = compute_progressive_lead_in_sec(
         opts.start_sec,
-        opts.gapless.unwrap_or(false),
+        opts.gapless.unwrap_or(false) || previous.is_some(),
         is_dsd,
         dsd_multiplier,
     );
@@ -1399,7 +1416,10 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         None => Some((src, 1.0)),
         Some(target) => whole_track_true_peak(&src, opts).map(|tp| (src, headroom_scale(target, tp))),
     });
+    let mut raw_ends = None;
+    let level;
     let mut feeder = if let Some((src, gain)) = source {
+        level = gain;
         let total_frames = lead_in_frames + src.frames_from(opts.start_sec);
         let (first, rx) = spawn_windows(src, opts, lead_in_frames, peq_in_analog, gain)?;
         (left, right) = first;
@@ -1409,6 +1429,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             (_, left, right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, MAX_IN_RAM_SECS)?;
         }
         let long_tail = LongTail::detect(&opts.file_path, opts.start_sec, src_rate, &left, &right);
+        raw_ends = RawEnds::keep(opts, src_rate, &left, &right, long_tail.is_none());
         // E1: Run the declipper on untouched raw PCM before ReplayGain/gain scaling or padding
         apply_declipper_if_enabled(opts, &mut left, &mut right);
         apply_gain_db_stereo(&mut left, &mut right, total_gain_db(opts));
@@ -1429,6 +1450,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         } else {
             Some(apply_true_peak_headroom(opts, src_rate, &mut left, &mut right))
         };
+        level = headroom_gain.unwrap_or(1.0);
         long_tail.map(|tail| {
             left.truncate(lead_in_frames + tail.join_frame);
             right.truncate(lead_in_frames + tail.join_frame);
@@ -1436,6 +1458,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         })
     };
     let total_src_frames = feeder.as_ref().map_or(left.len(), |f| f.total_frames);
+    let mut seams = Seams::new(opts, src_rate, total_src_frames, level, raw_ends, previous.as_deref(), token);
 
     let mut live_analog = LiveAnalogCursor::new(src_rate, analog_4x_peq);
 
@@ -1519,6 +1542,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             if let Some(f) = feeder.as_mut() {
                 f.ensure(&mut left, &mut right, &mut live_analog, 0, init_src_end, &Arc::new(AtomicBool::new(false)));
             }
+            seams.apply(None, &mut left, &mut right, 0, 0, init_src_end);
             live_analog.advance_to(&mut left, &mut right, init_src_end);
             run_dsd_upsample_stage2_batch(
                 &mut modulator,
@@ -1578,6 +1602,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             true,
         );
 
+        seams.publish(&session);
         insert_progressive_session(token, session.clone());
 
         if initial_blocks < num_blocks {
@@ -1618,9 +1643,9 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     let blocks_to_run = (num_blocks - curr_block).min(batch_blocks);
                     let slice = &mut batch_buf[..blocks_to_run * 8192];
                     let need_src_end = ((((curr_block + blocks_to_run) * samples_per_block) as f64) * inv_ratio).ceil() as usize + src_margin;
+                    let done_src = (((curr_block * samples_per_block) as f64) * inv_ratio) as usize;
                     let src_base = match feeder.as_mut() {
                         Some(f) => {
-                            let done_src = (((curr_block * samples_per_block) as f64) * inv_ratio) as usize;
                             if !f.ensure(&mut bg_left, &mut bg_right, &mut bg_live_analog, done_src, need_src_end, &bg_session.is_cancelled) {
                                 return;
                             }
@@ -1629,6 +1654,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         None => 0,
                     };
                     let base_bits = (src_base as u64 / src_rate as u64 * dsd_rate as u64) as usize;
+                    seams.apply(Some(&bg_session), &mut bg_left, &mut bg_right, src_base, done_src, need_src_end);
                     bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end - src_base);
                     run_dsd_upsample_stage2_batch(
                         &mut bg_modulator,
@@ -1770,6 +1796,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             if let Some(f) = feeder.as_mut() {
                 f.ensure(&mut left, &mut right, &mut live_analog, 0, init_src_end, &Arc::new(AtomicBool::new(false)));
             }
+            seams.apply(None, &mut left, &mut right, 0, 0, init_src_end);
             live_analog.advance_to(&mut left, &mut right, init_src_end);
             render_pcm_range_helper(
                 &left,
@@ -1813,6 +1840,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             true,
         );
 
+        seams.publish(&session);
         insert_progressive_session(token, session.clone());
 
         if initial_frames < out_frames {
@@ -1847,9 +1875,9 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     let frames_to_run = (out_frames - curr_frame).min(batch_frames);
                     let slice = &mut batch_buf[..frames_to_run * frame_bytes];
                     let need_src_end = (((curr_frame + frames_to_run) as f64) / ratio).ceil() as usize + src_margin;
+                    let done_src = ((curr_frame as f64) / ratio) as usize;
                     let src_base = match feeder.as_mut() {
                         Some(f) => {
-                            let done_src = ((curr_frame as f64) / ratio) as usize;
                             if !f.ensure(&mut bg_left, &mut bg_right, &mut bg_live_analog, done_src, need_src_end, &bg_session.is_cancelled) {
                                 return;
                             }
@@ -1858,6 +1886,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         None => 0,
                     };
                     let base_frames = (src_base as u64 / src_rate as u64 * target_rate as u64) as usize;
+                    seams.apply(Some(&bg_session), &mut bg_left, &mut bg_right, src_base, done_src, need_src_end);
                     bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end - src_base);
                     render_pcm_range_helper(
                         &bg_left,

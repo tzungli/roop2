@@ -21,7 +21,7 @@ const WINDOW_SECS: usize = 10;
 /// Audio given to the filters ahead of a window so that their state matches continuous processing.
 const SETTLE_SECS: usize = 10;
 /// The same for measuring the peak, where far smaller precision is enough.
-const SCAN_SETTLE_SECS: usize = 2;
+pub(crate) const SCAN_SETTLE_SECS: usize = 2;
 
 /// Settings that change the samples between the decoder and the true-peak measurement, without the
 /// plain gain. `None` when there are none.
@@ -38,7 +38,7 @@ fn processing_before_peak(opts: &DspStreamOptions) -> Option<DspStreamOptions> {
 }
 
 /// Seconds of audio needed ahead of and after a window for the enabled filters.
-fn context_secs(opts: &DspStreamOptions, src_rate: u32, settle: usize) -> (usize, usize) {
+pub(crate) fn context_secs(opts: &DspStreamOptions, src_rate: u32, settle: usize) -> (usize, usize) {
     if processing_before_peak(opts).is_none() {
         return (0, 0);
     }

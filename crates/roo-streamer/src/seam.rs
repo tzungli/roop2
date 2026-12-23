@@ -1,0 +1,683 @@
+//! Convolution across the join of tracks that follow each other without a gap.
+//!
+//! Every track is processed on its own, as if silence surrounded it. The filters are linear, so the
+//! result of processing the joined audio in one go is the sum of both tracks: what the end of one
+//! track still rings into the next, and what the next already sounds before its start (linear-phase
+//! filters), only has to be added to the other stream.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use roo_decoder::PcmSource;
+use roo_dsp::convolution::resample_ir_to_rate;
+
+use crate::session::{
+    apply_declipper_if_enabled, apply_gain_db_stereo, apply_pre_upsample_dsp, cancel_progressive_stream,
+    configured_ir, get_progressive_session, parse_dsp_extra, total_gain_db, DspStreamOptions,
+    ProgressiveSession,
+};
+use crate::track_stream::{context_secs, StereoWindow, SCAN_SETTLE_SECS};
+
+/// Look-ahead of the longest resampling filter.
+const LOOKAHEAD_FRAMES: usize = 262_144;
+/// Far below the resolution of 24-bit audio.
+const NEGLIGIBLE: f64 = 1e-9;
+
+/// Audio to add to a stream ahead of the resampler, positioned in source frames.
+#[derive(Debug, Default)]
+pub(crate) struct Overlay {
+    start: usize,
+    l: Vec<f64>,
+    r: Vec<f64>,
+    /// Frames of `l` / `r` already added or skipped
+    used: usize,
+    /// Set when the overlay came too late for its beginning, and fades in instead
+    fade: Option<(usize, usize)>,
+}
+
+impl Overlay {
+    fn new(start: usize, (mut l, mut r): StereoWindow) -> Self {
+        let audible = |i: usize| l[i].abs() > NEGLIGIBLE || r[i].abs() > NEGLIGIBLE;
+        let first = (0..l.len()).find(|&i| audible(i)).unwrap_or(l.len());
+        let end = (first..l.len()).rev().find(|&i| audible(i)).map_or(first, |i| i + 1);
+        for ch in [&mut l, &mut r] {
+            ch.truncate(end);
+            ch.drain(..first);
+        }
+        Self { start: start + first, l, r, used: 0, fade: None }
+    }
+
+    /// Leave out what lies before `frame`.
+    fn skip_to(&mut self, frame: usize, fade_frames: usize) {
+        if frame > self.start {
+            self.used = (frame - self.start).min(self.l.len());
+            self.fade = Some((self.used, fade_frames.max(1)));
+        }
+    }
+
+    /// Add everything that falls into the buffers, whose first frame is frame `base` of the stream.
+    /// Buffers only grow at the end between calls.
+    fn add_to(&mut self, l: &mut [f64], r: &mut [f64], base: usize) {
+        let until = (base + l.len().min(r.len())).saturating_sub(self.start).min(self.l.len());
+        for i in self.used..until {
+            let Some(at) = (self.start + i).checked_sub(base) else { continue };
+            let g = self.fade.map_or(1.0, |(from, len)| ((i - from) as f64 / len as f64).min(1.0));
+            l[at] += g * self.l[i];
+            r[at] += g * self.r[i];
+        }
+        self.used = self.used.max(until);
+    }
+}
+
+/// What a stream keeps for the track that may follow it.
+struct Ending {
+    opts: DspStreamOptions,
+    src_rate: u32,
+    format: OutputFormat,
+    /// Level change applied after the filters
+    gain: f64,
+    total_frames: usize,
+    /// Undecoded formats of unknown length keep their last seconds here
+    raw_tail: Option<StereoWindow>,
+}
+
+#[derive(Default)]
+struct State {
+    ending: Option<Arc<Ending>>,
+    /// Pre-ringing of the queued track, with the token of that track
+    from_next: Option<(String, Overlay)>,
+    taken: bool,
+}
+
+/// Part of every stream, used by the stream that follows it.
+#[derive(Default)]
+pub(crate) struct SeamSlot(Mutex<State>);
+
+impl SeamSlot {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The queued track `token` will not be played.
+    pub(crate) fn forget(&self, token: &str) {
+        self.lock().from_next.take_if(|(t, _)| t == token);
+    }
+}
+
+/// (DSD rate or 0, PCM rate or 0, bits)
+type OutputFormat = (u32, u32, u16);
+
+fn output_format(opts: &DspStreamOptions, src_rate: u32) -> OutputFormat {
+    let dop = opts.dop.unwrap_or(false);
+    match opts.dsd_mode.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        Some(_) if dop => (2_822_400, 176_400, 24),
+        Some(mode) => {
+            let family_48k = opts.dsd_48k.unwrap_or(false) && src_rate % 48_000 == 0;
+            (roo_dsp::get_dsd_rate_for_family(&mode.to_lowercase(), family_48k), 0, 1)
+        }
+        None => {
+            let rate = if opts.target_rate == 0 { src_rate } else { opts.target_rate };
+            (0, rate, if opts.pcm_bits == Some(32) { 32 } else { 24 })
+        }
+    }
+}
+
+fn convolves(opts: &DspStreamOptions, src_rate: u32) -> bool {
+    let extra = parse_dsp_extra(opts);
+    let analog = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode).is_active();
+    !analog && configured_ir(&opts.conv_json, src_rate).is_some()
+}
+
+/// The stream that `opts` continues without a gap, if both are convolved and leave in one format.
+pub(crate) fn continued_stream(
+    previous: Option<&str>,
+    opts: &DspStreamOptions,
+    src_rate: u32,
+) -> Option<Arc<ProgressiveSession>> {
+    let session = get_progressive_session(previous?)?;
+    let same_format = {
+        let state = session.seam.lock();
+        state.ending.as_ref().is_some_and(|e| e.format == output_format(opts, src_rate))
+    };
+    (opts.start_sec <= 0.0 && same_format && convolves(opts, src_rate)).then_some(session)
+}
+
+/// Untouched audio from both ends of a track that was read into RAM.
+pub(crate) struct RawEnds {
+    head: StereoWindow,
+    tail: Option<StereoWindow>,
+}
+
+impl RawEnds {
+    /// `None` without convolution.
+    pub(crate) fn keep(opts: &DspStreamOptions, src_rate: u32, l: &[f64], r: &[f64], whole: bool) -> Option<Self> {
+        if !convolves(opts, src_rate) {
+            return None;
+        }
+        let (pre, post) = context_secs(opts, src_rate, SCAN_SETTLE_SECS);
+        let n = l.len().min(r.len());
+        let head = n.min(post * src_rate as usize);
+        let tail = n - n.min(pre * src_rate as usize);
+        Some(Self {
+            head: (l[..head].to_vec(), r[..head].to_vec()),
+            tail: whole.then(|| (l[tail..n].to_vec(), r[tail..n].to_vec())),
+        })
+    }
+}
+
+/// The overlays of one stream while it is being rendered.
+#[derive(Default)]
+pub(crate) struct Seams {
+    start: Option<Overlay>,
+    end: Option<Overlay>,
+    total_frames: usize,
+    ending: Option<Arc<Ending>>,
+}
+
+impl Seams {
+    /// `total_frames` and `gain` describe the stream of `opts`, `previous` is the stream it continues.
+    pub(crate) fn new(
+        opts: &DspStreamOptions,
+        src_rate: u32,
+        total_frames: usize,
+        gain: f64,
+        raw: Option<RawEnds>,
+        previous: Option<&ProgressiveSession>,
+        token: &str,
+    ) -> Self {
+        if !convolves(opts, src_rate) {
+            return Self::default();
+        }
+        let (raw_head, raw_tail) = raw.map_or((None, None), |r| (Some(r.head), r.tail));
+        let format = output_format(opts, src_rate);
+        let this = Ending { opts: opts.clone(), src_rate, format, gain, total_frames, raw_tail };
+        let start = previous.and_then(|p| join(p, &this, raw_head, token));
+        Self { start, end: None, total_frames, ending: Some(Arc::new(this)) }
+    }
+
+    /// Hand over what a following track needs, once the session exists.
+    pub(crate) fn publish(&mut self, session: &ProgressiveSession) {
+        session.seam.lock().ending = self.ending.take();
+    }
+
+    /// Call whenever the buffers have been extended, before they are read. `done` is the first frame
+    /// that still has to be rendered and `need_end` the end of the coming batch.
+    pub(crate) fn apply(
+        &mut self,
+        session: Option<&ProgressiveSession>,
+        l: &mut [f64],
+        r: &mut [f64],
+        base: usize,
+        done: usize,
+        need_end: usize,
+    ) {
+        if let Some(o) = self.start.as_mut() {
+            o.add_to(l, r, base);
+            if o.used >= o.l.len() {
+                self.start = None;
+            }
+        }
+        if let (None, Some(session)) = (&self.end, session) {
+            let mut state = session.seam.lock();
+            // Wait until it is needed: the queue may still change.
+            let due = |o: &Overlay| need_end + LOOKAHEAD_FRAMES >= o.start.min(self.total_frames);
+            if let Some((_, mut o)) = state.from_next.take_if(|(_, o)| due(o)) {
+                state.taken = true;
+                o.skip_to(done, 512);
+                self.end = Some(o);
+            }
+        }
+        if let Some(o) = self.end.as_mut() {
+            o.add_to(l, r, base);
+        }
+    }
+}
+
+/// Work out both sides of the join. Leaves the part before it with `previous` and returns the part
+/// after it.
+fn join(
+    previous: &ProgressiveSession,
+    next: &Ending,
+    raw_head: Option<StereoWindow>,
+    token: &str,
+) -> Option<Overlay> {
+    // Not computed under the lock: the previous track is still being rendered.
+    let (ending, wanted) = {
+        let state = previous.seam.lock();
+        (state.ending.clone()?, !state.taken)
+    };
+    let tail = match ending.raw_tail.clone() {
+        Some(tail) => tail,
+        None => read_end(&ending.opts, ending.src_rate)?,
+    };
+    let after = ring_out(&ending, tail, next.src_rate);
+    if wanted {
+        let head = match raw_head {
+            Some(head) => head,
+            None => read_start(&next.opts, next.src_rate)?,
+        };
+        let before = ring_in(next, head, ending.src_rate);
+        let start = ending.total_frames.saturating_sub(before.0.len());
+        let mut state = previous.seam.lock();
+        state.from_next = Some((token.to_string(), Overlay::new(start, before)));
+    }
+    Some(Overlay::new(0, after))
+}
+
+fn read_end(opts: &DspStreamOptions, rate: u32) -> Option<StereoWindow> {
+    let n = context_secs(opts, rate, SCAN_SETTLE_SECS).0 * rate as usize;
+    let src = PcmSource::open(&opts.file_path)?;
+    let from = src.frames_from(0.0).saturating_sub(n) as f64 / rate as f64;
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    src.stream_from(from, |a, b| {
+        l.extend_from_slice(a);
+        r.extend_from_slice(b);
+        true
+    })
+    .ok()?;
+    // DSD files are only read from whole blocks on
+    let extra = l.len().saturating_sub(n);
+    l.drain(..extra);
+    r.drain(..extra);
+    Some((l, r))
+}
+
+fn read_start(opts: &DspStreamOptions, rate: u32) -> Option<StereoWindow> {
+    let n = context_secs(opts, rate, SCAN_SETTLE_SECS).1 * rate as usize;
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    PcmSource::open(&opts.file_path)?
+        .stream_from(0.0, |a, b| {
+            l.extend_from_slice(a);
+            r.extend_from_slice(b);
+            l.len() < n
+        })
+        .ok()?;
+    l.truncate(n);
+    r.truncate(n);
+    Some((l, r))
+}
+
+/// What the filters still play after the end of `track`, at `rate`.
+fn ring_out(track: &Ending, (mut l, mut r): StereoWindow, rate: u32) -> StereoWindow {
+    let n = l.len();
+    let secs = context_secs(&track.opts, track.src_rate, SCAN_SETTLE_SECS).0;
+    let len = n + secs * track.src_rate as usize;
+    apply_declipper_if_enabled(&track.opts, &mut l, &mut r);
+    l.resize(len, 0.0);
+    r.resize(len, 0.0);
+    filter(track, &mut l, &mut r);
+    l.drain(..n);
+    r.drain(..n);
+    let total = secs * rate as usize;
+    (to_rate(&l, track.src_rate, rate, total), to_rate(&r, track.src_rate, rate, total))
+}
+
+/// What the filters already play before the start of `track`, at `rate`. Ends where the track starts.
+fn ring_in(track: &Ending, (mut l, mut r): StereoWindow, rate: u32) -> StereoWindow {
+    let secs = context_secs(&track.opts, track.src_rate, SCAN_SETTLE_SECS).1;
+    let n = secs * track.src_rate as usize;
+    apply_declipper_if_enabled(&track.opts, &mut l, &mut r);
+    for ch in [&mut l, &mut r] {
+        ch.splice(..0, std::iter::repeat(0.0).take(n));
+    }
+    filter(track, &mut l, &mut r);
+    l.truncate(n);
+    r.truncate(n);
+    let total = secs * rate as usize;
+    (to_rate(&l, track.src_rate, rate, total), to_rate(&r, track.src_rate, rate, total))
+}
+
+fn filter(track: &Ending, l: &mut Vec<f64>, r: &mut Vec<f64>) {
+    let mut opts = track.opts.clone();
+    let mut extra = parse_dsp_extra(&opts);
+    if !extra.radio_enhance.is_empty() {
+        extra.radio_enhance = String::new(); // adapts to its input, so the sum does not hold for it
+        opts.dsp_extra_json = serde_json::to_string(&extra).ok();
+    }
+    apply_gain_db_stereo(l, r, total_gain_db(&opts));
+    apply_pre_upsample_dsp(&opts, track.src_rate, l, r, false, false, false);
+    l.iter_mut().chain(r.iter_mut()).for_each(|s| *s *= track.gain);
+}
+
+/// Resample audio so that its first frame stays in place.
+fn to_rate(x: &[f64], from: u32, to: u32, frames: usize) -> Vec<f64> {
+    if from == to {
+        return x.to_vec();
+    }
+    let (y, before) = resample_ir_to_rate(x, from as f64, to as f64);
+    let level = to as f64 / from as f64; // impulse responses keep their sum, audio keeps its level
+    let mut out: Vec<f64> = y[before.min(y.len())..].iter().take(frames).map(|s| s * level).collect();
+    out.resize(frames, 0.0);
+    out
+}
+
+/// Streams of the local output: the one playing and the one queued to follow it.
+static LOCAL_STREAMS: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
+
+/// Note the new local stream `token` and cancel the ones it replaces. A stream queued to follow without
+/// a gap leaves the playing one alone, and gets its token as the result.
+pub fn register_local_stream(token: &str, follows_playing: bool) -> Option<String> {
+    let mut streams = LOCAL_STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    let (playing, queued) = &mut *streams;
+    let mut replaced = Vec::new();
+    if follows_playing {
+        // The output has moved on to the queued stream once it reads from it.
+        if queued.as_deref().is_some_and(is_being_read) {
+            replaced.extend(std::mem::replace(playing, queued.take()));
+        }
+        replaced.extend(queued.replace(token.to_string()));
+    } else {
+        replaced.extend(playing.replace(token.to_string()));
+        replaced.extend(queued.take());
+    }
+    let previous = follows_playing.then(|| playing.clone()).flatten();
+    drop(streams);
+    for old in replaced {
+        cancel_progressive_stream(&old);
+    }
+    previous
+}
+
+/// The queued local stream at `url` will not be played. Another one queued since then stays.
+pub fn drop_queued_local_stream(url: &str) {
+    let mut streams = LOCAL_STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    let dropped = streams.1.take_if(|t| url.contains(t.as_str()) && !is_being_read(t));
+    drop(streams);
+    if let Some(token) = dropped {
+        cancel_progressive_stream(&token);
+    }
+}
+
+fn is_being_read(token: &str) -> bool {
+    get_progressive_session(token).is_some_and(|s| s.reader_active.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{start_progressive_stream, start_progressive_stream_after};
+    use std::f64::consts::PI;
+
+    /// Only a few streams may exist at the same time.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    struct Files(std::path::PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    impl Files {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("roo_seam_{name}_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir, ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+
+        /// 32-bit float stereo WAV
+        fn wav(&self, name: &str, rate: u32, l: &[f64], r: &[f64]) -> String {
+            let bytes = (l.len() * 8) as u32;
+            let mut out = b"RIFF".to_vec();
+            out.extend((36 + bytes).to_le_bytes());
+            out.extend(b"WAVEfmt \x10\0\0\0\x03\0\x02\0");
+            out.extend(rate.to_le_bytes());
+            out.extend((rate * 8).to_le_bytes());
+            out.extend(b"\x08\0\x20\0data");
+            out.extend(bytes.to_le_bytes());
+            for (a, b) in l.iter().zip(r) {
+                out.extend((*a as f32).to_le_bytes());
+                out.extend((*b as f32).to_le_bytes());
+            }
+            let path = self.0.join(name);
+            std::fs::write(&path, out).unwrap();
+            path.to_string_lossy().to_string()
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn opts(path: &str, ir: Option<&str>, rate: u32, extra: serde_json::Value) -> DspStreamOptions {
+        let mut v = serde_json::json!({
+            "file_path": path, "target_rate": rate, "bits": 32, "dither": "none",
+            "conv_json": ir.map(|p| serde_json::json!({ "enabled": true, "irPath": p }).to_string()),
+        });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn samples(s: &Arc<ProgressiveSession>) -> Vec<f64> {
+        while !s.is_completed.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let bytes = std::fs::read(&s.temp_file_path).unwrap();
+        bytes[44..].chunks_exact(8).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 2f64.powi(31)).collect()
+    }
+
+    fn tones(from: usize, n: usize, rate: u32, level: f64) -> Vec<f64> {
+        (from..from + n)
+            .map(|i| i as f64 / rate as f64)
+            .map(|t| level * ((2.0 * PI * 97.0 * t).sin() + 0.5 * (2.0 * PI * 1511.0 * t).cos()))
+            .collect()
+    }
+
+    /// Main impulse in the middle, ringing on both sides. Never amplifies, so no rate attenuates it.
+    fn linear_ir() -> Vec<f64> {
+        (0..16_384i32)
+            .map(|i| i - 8192)
+            .map(|i| if i == 0 { 0.3 } else { 0.0004 * (i as f64 * 0.014).cos() * (-(i.abs() as f64) / 1500.0).exp() })
+            .collect()
+    }
+
+    fn worst(a: &[f64], b: &[f64]) -> f64 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max)
+    }
+
+    /// Render `first`, then `second` as its continuation, joined.
+    fn pair(name: &str, first: &DspStreamOptions, second: &DspStreamOptions) -> (Vec<f64>, usize) {
+        let (a, b) = (format!("{name}_a"), format!("{name}_b"));
+        let sa = start_progressive_stream(first, &a).unwrap();
+        let sb = start_progressive_stream_after(second, &b, Some(&a)).unwrap();
+        let mut joined = samples(&sa);
+        let at = joined.len();
+        joined.extend(samples(&sb));
+        cancel_progressive_stream(&a);
+        cancel_progressive_stream(&b);
+        (joined, at)
+    }
+
+    #[test]
+    fn test_joined_tracks_equal_one_convolution() {
+        let files = Files::new("join");
+        let rate = 44_100;
+        let ir = files.wav("ir.wav", rate, &linear_ir(), &linear_ir());
+        let (n, cut) = (rate as usize * 10, rate as usize * 6 + 1234);
+        let (l, r) = (tones(0, n, rate, 0.2), tones(7000, n, rate, 0.15));
+        let whole = files.wav("whole.wav", rate, &l, &r);
+        let a = files.wav("a.wav", rate, &l[..cut], &r[..cut]);
+        let b = files.wav("b.wav", rate, &l[cut..], &r[cut..]);
+        let eq = serde_json::json!({ "gapless": true, "peq_json": serde_json::json!({
+            "enabled": true, "preGainDb": -3.0,
+            "bands": [{ "type": "peaking", "freq": 80.0, "gain": 5.0, "q": 1.5, "enabled": true }]
+        }).to_string() });
+        for (name, extra) in [("plain", serde_json::json!({ "gapless": true })), ("eq", eq)] {
+            let o = |p: &str| opts(p, Some(&ir), rate, extra.clone());
+            let expected = samples(&start_progressive_stream(&o(&whole), &format!("{name}_w")).unwrap());
+            cancel_progressive_stream(&format!("{name}_w"));
+            let (joined, _) = pair(name, &o(&a), &o(&b));
+            assert_eq!(joined.len(), expected.len());
+            let error = worst(&joined, &expected);
+            assert!(error < 1e-6, "{name}: {error}");
+        }
+    }
+
+    #[test]
+    fn test_each_track_keeps_its_own_gain_across_the_join() {
+        let files = Files::new("gain");
+        let rate = 44_100;
+        let ir = files.wav("ir.wav", rate, &linear_ir(), &linear_ir());
+        let (n, cut) = (rate as usize * 8, rate as usize * 4);
+        let x = tones(0, n, rate, 0.2);
+        let scaled: Vec<f64> =
+            x.iter().enumerate().map(|(i, s)| s * 10f64.powf(if i < cut { -6.0 } else { -2.0 } / 20.0)).collect();
+        let a = files.wav("a.wav", rate, &x[..cut], &x[..cut]);
+        let b = files.wav("b.wav", rate, &x[cut..], &x[cut..]);
+        let w = files.wav("w.wav", rate, &scaled, &scaled);
+        let o = |p: &str, db: f64| opts(p, Some(&ir), rate, serde_json::json!({ "gapless": true, "gain_db": db }));
+        let expected = samples(&start_progressive_stream(&o(&w, 0.0), "gain_w").unwrap());
+        cancel_progressive_stream("gain_w");
+        let (joined, _) = pair("gain", &o(&a, -6.0), &o(&b, -2.0));
+        assert!(worst(&joined, &expected) < 1e-6);
+    }
+
+    #[test]
+    fn test_join_across_sample_rates() {
+        let files = Files::new("rates");
+        let ir = files.wav("ir.wav", 44_100, &linear_ir(), &linear_ir());
+        let a = files.wav("a.wav", 44_100, &tones(0, 44_100 * 4, 44_100, 0.2), &tones(0, 44_100 * 4, 44_100, 0.2));
+        let b = files.wav("b.wav", 88_200, &tones(88_200 * 4, 88_200 * 4, 88_200, 0.2), &tones(88_200 * 4, 88_200 * 4, 88_200, 0.2));
+        // Both sides of the join, each as if its track went on: what remains is the resampler's own edge.
+        let long = files.wav("l.wav", 88_200, &tones(0, 88_200 * 8, 88_200, 0.2), &tones(0, 88_200 * 8, 88_200, 0.2));
+        let o = |p: &str| opts(p, Some(&ir), 88_200, serde_json::json!({ "gapless": true }));
+        let expected = samples(&start_progressive_stream(&o(&long), "rates_w").unwrap());
+        cancel_progressive_stream("rates_w");
+        let (joined, at) = pair("rates", &o(&a), &o(&b));
+        assert_eq!(joined.len(), expected.len());
+        for range in [at - 88_200..at - 1500, at + 1500..at + 88_200] {
+            let error = worst(&joined[range.clone()], &expected[range.clone()]);
+            assert!(error < 1e-4, "{range:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn test_join_in_dsd_output() {
+        let files = Files::new("dsd");
+        let rate = 44_100;
+        let ir = files.wav("ir.wav", rate, &linear_ir(), &linear_ir());
+        let (n, cut) = (rate as usize * 8, rate as usize * 4);
+        let x = tones(0, n, rate, 0.2);
+        let o = |p: &str| opts(p, Some(&ir), 0, serde_json::json!({ "gapless": true, "dsd_mode": "dsd64" }));
+        let whole = o(&files.wav("w.wav", rate, &x, &x));
+        let a = o(&files.wav("a.wav", rate, &x[..cut], &x[..cut]));
+        let b = o(&files.wav("b.wav", rate, &x[cut..], &x[cut..]));
+        // Left channel of the DSF blocks, averaged over 1024 bits
+        let level = |s: &Arc<ProgressiveSession>| -> Vec<f64> {
+            while !s.is_completed.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let left: Vec<u8> = std::fs::read(&s.temp_file_path).unwrap()[92..]
+                .chunks_exact(8192)
+                .flat_map(|block| block[..4096].to_vec())
+                .collect();
+            left.chunks_exact(128).map(|c| c.iter().map(|b| b.count_ones()).sum::<u32>() as f64 / 512.0 - 1.0).collect()
+        };
+        let render = |o: &DspStreamOptions, token: &str| level(&start_progressive_stream(o, token).unwrap());
+        let expected = render(&whole, "dsd_w");
+        cancel_progressive_stream("dsd_w");
+        let alone = render(&a, "dsd_alone");
+        cancel_progressive_stream("dsd_alone");
+        let first = start_progressive_stream(&a, "dsd_a").unwrap();
+        let second = start_progressive_stream_after(&b, "dsd_b", Some("dsd_a")).unwrap();
+        let (joined, after) = (level(&first), level(&second));
+        let after_alone = render(&b, "dsd_b2");
+        for t in ["dsd_a", "dsd_b", "dsd_b2"] {
+            cancel_progressive_stream(t);
+        }
+        let end = cut * 64 / 1024;
+        let before_join = |y: &[f64]| worst(&y[end - 200..end - 8], &expected[end - 200..end - 8]);
+        let after_join = |y: &[f64]| worst(&y[8..200], &expected[end + 8..end + 200]);
+        assert!(before_join(&joined) * 5.0 < before_join(&alone));
+        assert!(after_join(&after) * 5.0 < after_join(&after_alone));
+    }
+
+    #[test]
+    fn test_streams_without_convolution_are_untouched() {
+        let files = Files::new("off");
+        let x = tones(0, 44_100 * 3, 44_100, 0.2);
+        let ir = files.wav("ir.wav", 44_100, &linear_ir(), &linear_ir());
+        let a = files.wav("a.wav", 44_100, &x, &x);
+        for (first, second) in [(None, None), (Some(&ir), None), (None, Some(&ir))] {
+            let o = |ir: Option<&String>| opts(&a, ir.map(String::as_str), 44_100, serde_json::json!({ "gapless": true }));
+            let alone = |ir| {
+                let s = samples(&start_progressive_stream(&o(ir), "off_alone").unwrap());
+                cancel_progressive_stream("off_alone");
+                s
+            };
+            let (joined, at) = pair("off", &o(first), &o(second));
+            let (a, b) = (alone(first), alone(second));
+            assert_eq!((at, joined.len()), (a.len(), a.len() + b.len()));
+            // One step of 32 bits: rounding of these float samples may vary while streams run in parallel
+            assert!(worst(&joined[..at], &a).max(worst(&joined[at..], &b)) < 1e-9);
+        }
+    }
+
+    #[test]
+    fn test_changing_the_queued_track_replaces_its_pre_ringing() {
+        let files = Files::new("queue");
+        let rate = 44_100;
+        let ir = files.wav("ir.wav", rate, &linear_ir(), &linear_ir());
+        let quiet = vec![0.0; rate as usize * 20];
+        let x = tones(0, rate as usize * 3, rate, 0.2);
+        let a = files.wav("a.wav", rate, &quiet, &quiet);
+        let b = files.wav("b.wav", rate, &x, &x);
+        let o = |p: &str| opts(p, Some(&ir), rate, serde_json::json!({ "gapless": true }));
+        let first = start_progressive_stream(&o(&a), "queue_a").unwrap();
+        start_progressive_stream_after(&o(&b), "queue_b", Some("queue_a")).unwrap();
+        assert!(first.seam.lock().from_next.is_some());
+        cancel_progressive_stream("queue_b");
+        assert!(first.seam.lock().from_next.is_none());
+        cancel_progressive_stream("queue_a");
+    }
+
+    #[test]
+    fn test_ends_kept_from_ram_equal_those_read_from_the_file() {
+        let files = Files::new("ends");
+        let rate = 44_100;
+        let ir = files.wav("ir.wav", rate, &linear_ir(), &linear_ir());
+        let (l, r) = (tones(0, rate as usize * 9, rate, 0.2), tones(500, rate as usize * 9, rate, 0.1));
+        let o = opts(&files.wav("a.wav", rate, &l, &r), Some(&ir), rate, serde_json::json!({}));
+        let (_, l, r) = roo_decoder::read_pcm_samples(&o.file_path, 0.0, 100.0).unwrap();
+        let ends = RawEnds::keep(&o, rate, &l, &r, true).unwrap();
+        assert!(ends.head == read_start(&o, rate).unwrap());
+        assert!(ends.tail.unwrap() == read_end(&o, rate).unwrap());
+    }
+
+    #[test]
+    fn test_late_overlay_fades_in_and_parts_are_added_once() {
+        let mut o = Overlay::new(100, (vec![0.0, 1.0, 1.0, 1.0, 1.0, 0.0], vec![0.0, 1.0, 1.0, 1.0, 1.0, 0.0]));
+        assert_eq!((o.start, o.l.len()), (101, 4));
+        o.skip_to(102, 2);
+        let (mut l, mut r) = (vec![0.0; 13], vec![0.0; 13]);
+        o.add_to(&mut l, &mut r, 90);
+        l.resize(30, 0.0);
+        r.resize(30, 0.0);
+        o.add_to(&mut l, &mut r, 90);
+        o.add_to(&mut l, &mut r, 90);
+        assert_eq!(l[10..16], [0.0, 0.0, 0.0, 0.5, 1.0, 0.0]);
+        assert_eq!(l, r);
+    }
+
+    #[test]
+    fn test_queueing_a_third_track_keeps_the_one_that_plays() {
+        let files = Files::new("tokens");
+        let x = tones(0, 44_100, 44_100, 0.2);
+        let a = files.wav("a.wav", 44_100, &x, &x);
+        let start = |token: &str, follows: bool| {
+            let previous = register_local_stream(token, follows);
+            let s = start_progressive_stream(&opts(&a, None, 44_100, serde_json::json!({})), token).unwrap();
+            (s, previous)
+        };
+        let (first, _) = start("tok_1", false);
+        let (unplayed, previous) = start("tok_2", true);
+        assert_eq!(previous.as_deref(), Some("tok_1"));
+        let (second, _) = start("tok_3", true); // the queue was edited
+        assert!(unplayed.is_cancelled.load(Ordering::Relaxed) && !first.is_cancelled.load(Ordering::Relaxed));
+        second.try_read_ram_vec(44, 8); // the output moves on
+        let (third, previous) = start("tok_4", true);
+        assert_eq!(previous.as_deref(), Some("tok_3"));
+        assert!(!second.is_cancelled.load(Ordering::Relaxed) && first.is_cancelled.load(Ordering::Relaxed));
+        drop_queued_local_stream("http://127.0.0.1/stream/tok_3");
+        assert!(!third.is_cancelled.load(Ordering::Relaxed));
+        drop_queued_local_stream("http://127.0.0.1/stream/tok_4");
+        assert!(third.is_cancelled.load(Ordering::Relaxed) && !second.is_cancelled.load(Ordering::Relaxed));
+        cancel_progressive_stream("tok_3");
+    }
+}

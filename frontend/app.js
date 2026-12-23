@@ -25562,7 +25562,9 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
   if (!exclusiveActive || !exclusiveRate) return;
   if (!window.electronAPI || !window.electronAPI.exclusiveQueueNext) return;
   if (exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
-  if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= 10.0)) return;
+  // 卷積要讓下一首的前振鈴接進目前曲目的結尾，必須在結尾算好之前備妥下一首
+  const leadSec = buildConvPayload() ? 20.0 : 10.0;
+  if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= leadSec)) return;
   exclusiveGaplessQueuedFor = state.currentTrackIndex;
   const queueEpoch = _queueEditEpoch;
 
@@ -25637,7 +25639,12 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
       }
     }
 
-    if (!nextUrl || queueEpoch !== _queueEditEpoch) return;
+    if (!nextUrl) return;
+    if (queueEpoch !== _queueEditEpoch) {
+      // 準備期間佇列被更動：取消備妥的串流，前振鈴才不會接到目前曲目的結尾
+      try { window.electronAPI.exclusiveClearNext(nextUrl); } catch (err) {}
+      return;
+    }
     const qRes = await window.electronAPI.exclusiveQueueNext({
       url: nextUrl,
       rate: exclusiveRate,
@@ -25646,7 +25653,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
     });
     if (queueEpoch !== _queueEditEpoch) {
       // 預掛期間佇列被更動：撤回，等下一次進度事件依新順序重新預掛
-      try { window.electronAPI.exclusiveClearNext(); } catch (err) {}
+      try { window.electronAPI.exclusiveClearNext(nextUrl); } catch (err) {}
       return;
     }
     if (qRes && qRes.ok) {
