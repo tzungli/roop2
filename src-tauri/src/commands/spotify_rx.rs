@@ -926,23 +926,23 @@ pub async fn spotify_connect_set_config(
 
 #[tauri::command]
 pub async fn spotify_connect_pick_binary(
+    app: tauri::AppHandle,
     current_path: Option<String>,
 ) -> Result<Option<String>, String> {
-    let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("選擇 soloist.exe")
-        .add_filter("Soloist 執行檔", &["exe"]);
-
-    if let Some(p) = current_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let path = Path::new(p);
-        if let Some(dir) = if path.is_dir() { Some(path) } else { path.parent() } {
-            if dir.is_dir() {
-                dialog = dialog.set_directory(dir);
+    let picked = super::file_dialog::file_dialog(&app, move |dialog| {
+        let mut dialog = dialog.set_title("選擇 soloist.exe").add_filter("Soloist 執行檔", &["exe"]);
+        if let Some(p) = current_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let path = Path::new(p);
+            if let Some(dir) = if path.is_dir() { Some(path) } else { path.parent() } {
+                if dir.is_dir() {
+                    dialog = dialog.set_directory(dir);
+                }
             }
         }
-    }
-
-    let file = dialog.pick_file().await;
-    Ok(file.map(|f| f.path().to_string_lossy().to_string()))
+        dialog.pick_file()
+    })
+    .await?;
+    Ok(picked.map(|f| f.to_string_lossy().to_string()))
 }
 
 #[tauri::command]

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use super::file_dialog::file_dialog;
 use tauri::{AppHandle, Emitter, Manager, State};
 use roo_dsp::{AlbumLoudnessAccumulator, Bs1770Analyzer, ReplayGainAnalysis};
 use roo_library::{
@@ -255,15 +256,14 @@ impl LibraryState {
 }
 
 #[tauri::command]
-pub async fn dialog_select_folder() -> Result<Option<String>, String> {
-    // Native dialog handled via rfd or tauri-plugin-dialog
-    let folder = rfd::AsyncFileDialog::new().pick_folder().await;
-    Ok(folder.map(|f| f.path().to_string_lossy().to_string()))
+pub async fn dialog_select_folder(app: AppHandle) -> Result<Option<String>, String> {
+    let folder = file_dialog(&app, |dialog| dialog.pick_folder()).await?;
+    Ok(folder.map(|f| f.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
-pub async fn dialog_select_network_folder() -> Result<Option<String>, String> {
-    dialog_select_folder().await
+pub async fn dialog_select_network_folder(app: AppHandle) -> Result<Option<String>, String> {
+    dialog_select_folder(app).await
 }
 
 #[cfg(target_os = "windows")]
@@ -1337,12 +1337,14 @@ async fn resolve_and_save_custom_cover(
 }
 
 #[tauri::command]
-pub async fn library_pick_cover_image() -> Result<Option<String>, String> {
-    let file_handle = rfd::AsyncFileDialog::new()
-        .add_filter("圖片檔案 (*.jpg, *.jpeg, *.png, *.webp)", &["jpg", "jpeg", "png", "webp"])
-        .pick_file()
-        .await;
-    Ok(file_handle.map(|f| f.path().to_string_lossy().to_string()))
+pub async fn library_pick_cover_image(app: AppHandle) -> Result<Option<String>, String> {
+    let picked = file_dialog(&app, |dialog| {
+        dialog
+            .add_filter("圖片檔案 (*.jpg, *.jpeg, *.png, *.webp)", &["jpg", "jpeg", "png", "webp"])
+            .pick_file()
+    })
+    .await?;
+    Ok(picked.map(|f| f.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
@@ -1989,6 +1991,7 @@ pub async fn library_set_app_caches_batch(
 
 #[tauri::command]
 pub async fn library_export(
+    app: AppHandle,
     state: State<'_, LibraryState>,
     default_filename: Option<String>,
     extra_data: Option<serde_json::Value>,
@@ -2002,17 +2005,17 @@ pub async fn library_export(
         format!("rooplayer_backup_{}.json", now_secs)
     });
 
-    let dialog = rfd::AsyncFileDialog::new()
-        .add_filter("rooPlayer 資料庫備份 (*.json)", &["json"])
-        .set_file_name(&default_name);
-
-    let file_handle = dialog.save_file().await;
-    let file = match file_handle {
-        Some(f) => f,
-        None => return Ok(serde_json::json!({ "canceled": true })),
+    let picked = file_dialog(&app, move |dialog| {
+        dialog
+            .add_filter("rooPlayer 資料庫備份 (*.json)", &["json"])
+            .set_file_name(&default_name)
+            .save_file()
+    })
+    .await?;
+    let Some(file_path) = picked else {
+        return Ok(serde_json::json!({ "canceled": true }));
     };
 
-    let file_path = file.path().to_path_buf();
     let file_path_str = file_path.to_string_lossy().to_string();
     let db = state.db.clone();
     let covers_dir = state.covers_dir.clone();
@@ -2154,19 +2157,18 @@ pub async fn library_export(
 
 #[tauri::command]
 pub async fn library_import(
+    app: AppHandle,
     state: State<'_, LibraryState>,
 ) -> Result<serde_json::Value, String> {
-    let file_handle = rfd::AsyncFileDialog::new()
-        .add_filter("rooPlayer 資料庫備份 (*.json)", &["json"])
-        .pick_file()
-        .await;
-
-    let file = match file_handle {
-        Some(f) => f,
-        None => return Ok(serde_json::json!({ "canceled": true })),
+    let picked = file_dialog(&app, |dialog| {
+        dialog.add_filter("rooPlayer 資料庫備份 (*.json)", &["json"]).pick_file()
+    })
+    .await?;
+    let Some(import_path) = picked else {
+        return Ok(serde_json::json!({ "canceled": true }));
     };
 
-    let import_path = file.path().to_path_buf();
+    let file_path_str = import_path.to_string_lossy().to_string();
     let json: serde_json::Value = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
         let content = std::fs::read_to_string(&import_path)
             .map_err(|e| format!("讀取檔案失敗: {}", e))?;
@@ -2477,7 +2479,6 @@ pub async fn library_import(
         .await
         .map_err(|e| format!("import catalog join error: {}", e))??
     };
-    let file_path_str = file.path().to_string_lossy().to_string();
 
     Ok(serde_json::json!({
         "success": true,
@@ -2513,16 +2514,16 @@ pub async fn library_import(
 
 #[tauri::command]
 pub async fn playlist_read_file(
+    app: AppHandle,
     state: State<'_, LibraryState>,
 ) -> Result<serde_json::Value, String> {
-    let file = rfd::AsyncFileDialog::new()
-        .add_filter("播放清單 (*.m3u, *.m3u8, *.json)", &["m3u", "m3u8", "json"])
-        .pick_file()
-        .await;
-    let Some(f) = file else {
+    let picked = file_dialog(&app, |dialog| {
+        dialog.add_filter("播放清單 (*.m3u, *.m3u8, *.json)", &["m3u", "m3u8", "json"]).pick_file()
+    })
+    .await?;
+    let Some(path) = picked else {
         return Ok(serde_json::json!({ "canceled": true }));
     };
-    let path = f.path().to_path_buf();
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -2560,20 +2561,25 @@ pub async fn playlist_read_file(
 
 #[tauri::command]
 pub async fn playlist_write_file(
+    app: AppHandle,
     suggested_name: Option<String>,
     text: String,
     ext: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let extension = ext.unwrap_or_else(|| "m3u8".to_string());
-    let mut dialog = rfd::AsyncFileDialog::new().add_filter("Playlist", &[&extension]);
-    if let Some(name) = suggested_name {
-        dialog = dialog.set_file_name(&name);
-    }
-    let Some(file) = dialog.save_file().await else {
+    let picked = file_dialog(&app, move |dialog| {
+        let mut dialog = dialog.add_filter("Playlist", &[&extension]);
+        if let Some(name) = suggested_name {
+            dialog = dialog.set_file_name(&name);
+        }
+        dialog.save_file()
+    })
+    .await?;
+    let Some(path) = picked else {
         return Ok(serde_json::json!({ "canceled": true }));
     };
-    let path_str = file.path().to_string_lossy().to_string();
-    std::fs::write(file.path(), text).map_err(|e| e.to_string())?;
+    let path_str = path.to_string_lossy().to_string();
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
         "canceled": false,
         "success": true,

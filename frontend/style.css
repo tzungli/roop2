@@ -23699,6 +23699,17 @@ html:not([data-os="mac"]) .mac-only {
   --rc-cut: #b45309;
 }
 
+/* The usual colour of these buttons is the colour of this page in the light theme. */
+#convActionRow .dsp-pill,
+.room-correction .dsp-pill {
+  background: var(--overview-tonal-hover) !important;
+}
+
+#convActionRow .dsp-pill:hover:not(:disabled),
+.room-correction .dsp-pill:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-main) 14%, var(--overview-tonal)) !important;
+}
+
 .rc-title {
   margin-bottom: 12px;
   font-size: 16px;

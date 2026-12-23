@@ -2,6 +2,7 @@
 //! nothing processes, so the settings of the player need no change. Errors are codes, for which
 //! the window holds the wording.
 
+use super::file_dialog::file_dialog;
 use super::room_correction::{blocking, check_stamp, write_file};
 use roo_dlna::DlnaManager;
 use roo_dsp::room_correction::{Problem, Side};
@@ -176,11 +177,11 @@ pub async fn room_measure_sweep(
 
 /// Copies a measurement to where the user wants it. `None` when cancelled.
 #[tauri::command]
-pub async fn room_measure_export(path: String) -> Result<Option<String>, String> {
+pub async fn room_measure_export(app: AppHandle, path: String) -> Result<Option<String>, String> {
     let source = own_measurement(&path, &measurements_dir()).ok_or("not a measurement")?;
-    blocking(move || {
+    file_dialog(&app, move |dialog| {
         let name = source.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let Some(target) = rfd::FileDialog::new()
+        let Some(target) = dialog
             .set_title("儲存脈衝響應 WAV")
             .set_file_name(name)
             .add_filter("WAV", &["wav"])

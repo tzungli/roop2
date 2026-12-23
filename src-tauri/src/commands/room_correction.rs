@@ -2,8 +2,10 @@ use roo_dsp::room_correction::{
     analyze_room, parse_response_text, Measurement, MeasurementData, Problem, RoomAnalysis, RoomCorrection, Side,
     CORRECTION_RATE,
 };
+use super::file_dialog::file_dialog;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use tauri::AppHandle;
 
 /// Roon takes the file that matches the music and converts only when there is none.
 const ROON_RATES: [u32; 8] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000];
@@ -111,9 +113,9 @@ pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + '
 }
 
 #[tauri::command]
-pub async fn room_correction_pick_files() -> Result<Vec<PickedMeasurement>, String> {
-    blocking(|| {
-        let picked = rfd::FileDialog::new()
+pub async fn room_correction_pick_files(app: AppHandle) -> Result<Vec<PickedMeasurement>, String> {
+    file_dialog(&app, |dialog| {
+        let picked = dialog
             .set_title("選擇 REW 量測檔 (WAV / TXT)")
             .add_filter("REW", &["wav", "txt", "frd", "csv"])
             .pick_files()
@@ -134,9 +136,9 @@ pub async fn room_correction_pick_files() -> Result<Vec<PickedMeasurement>, Stri
 }
 
 #[tauri::command]
-pub async fn room_correction_pick_cal() -> Result<Option<String>, String> {
-    blocking(|| {
-        rfd::FileDialog::new()
+pub async fn room_correction_pick_cal(app: AppHandle) -> Result<Option<String>, String> {
+    file_dialog(&app, |dialog| {
+        dialog
             .set_title("選擇麥克風校正檔 (TXT / CAL)")
             .add_filter("Calibration", &["txt", "cal", "frd", "csv"])
             .pick_file()
@@ -159,11 +161,15 @@ pub async fn room_correction_save(req: RoomCorrectionRequest, stamp: String) -> 
 
 /// Asks where to put a zip with the correction for Roon's convolution filter. `None` when cancelled.
 #[tauri::command]
-pub async fn room_correction_export_roon(req: RoomCorrectionRequest, stamp: String) -> Result<Option<String>, String> {
+pub async fn room_correction_export_roon(
+    app: AppHandle,
+    req: RoomCorrectionRequest,
+    stamp: String,
+) -> Result<Option<String>, String> {
     check_stamp(&stamp)?;
-    blocking(move || {
+    file_dialog(&app, move |dialog| {
         let correction = correct(&req)?;
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = dialog
             .set_title("輸出成 Roon 校正檔")
             .set_file_name(format!("Roon-RoomCorrection-{stamp}.zip"))
             .add_filter("ZIP", &["zip"])

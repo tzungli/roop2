@@ -13,6 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
+use crate::commands::file_dialog::file_dialog;
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -782,15 +783,14 @@ pub async fn podcast_fetch_feed(feed_url: String) -> Result<PodcastFeedResult, S
 }
 
 #[tauri::command]
-pub async fn podcast_import_opml() -> Result<Vec<OpmlFeedEntry>, String> {
-    let picked = tokio::task::spawn_blocking(|| {
-        rfd::FileDialog::new()
+pub async fn podcast_import_opml(app: AppHandle) -> Result<Vec<OpmlFeedEntry>, String> {
+    let picked = file_dialog(&app, |dialog| {
+        dialog
             .set_title("匯入 Podcast OPML 訂閱清單")
             .add_filter("OPML / XML", &["opml", "xml"])
             .pick_file()
     })
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
 
     let Some(path) = picked else {
         return Ok(Vec::new());
@@ -800,17 +800,16 @@ pub async fn podcast_import_opml() -> Result<Vec<OpmlFeedEntry>, String> {
 }
 
 #[tauri::command]
-pub async fn podcast_export_opml(entries: Vec<OpmlFeedEntry>) -> Result<Option<String>, String> {
+pub async fn podcast_export_opml(app: AppHandle, entries: Vec<OpmlFeedEntry>) -> Result<Option<String>, String> {
     let xml = build_opml(&entries);
-    let saved = tokio::task::spawn_blocking(move || {
-        rfd::FileDialog::new()
+    let saved = file_dialog(&app, |dialog| {
+        dialog
             .set_title("匯出 Podcast OPML 訂閱清單")
             .set_file_name("rooplayer-podcasts.opml")
             .add_filter("OPML", &["opml", "xml"])
             .save_file()
     })
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
 
     let Some(path) = saved else {
         return Ok(None);

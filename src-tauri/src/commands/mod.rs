@@ -3,6 +3,7 @@ pub mod audio;
 pub mod dsp;
 pub mod exclusive;
 pub mod dlna;
+pub mod file_dialog;
 pub mod room_correction;
 pub mod room_measure;
 pub mod slimproto;

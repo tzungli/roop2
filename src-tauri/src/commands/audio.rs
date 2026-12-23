@@ -1,3 +1,4 @@
+use super::file_dialog::file_dialog;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -250,15 +251,14 @@ pub async fn conv_get_ir_info(ir_path: String) -> Result<IrInfo, String> {
 }
 
 #[tauri::command]
-pub async fn conv_pick_ir_file() -> Result<Option<String>, String> {
-    let picked = tokio::task::spawn_blocking(|| {
-        rfd::FileDialog::new()
+pub async fn conv_pick_ir_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let picked = file_dialog(&app, |dialog| {
+        dialog
             .set_title("選擇卷積濾波器脈衝響應 (IR) WAV 檔案")
             .add_filter("Impulse Response WAV", &["wav"])
             .pick_file()
     })
-    .await
-    .map_err(|e| format!("對話框執行失敗: {}", e))?;
+    .await?;
 
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
 }
