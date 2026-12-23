@@ -813,6 +813,12 @@ impl SincMFftResampler {
         self.stage1.total_taps()
     }
 
+    /// Input frames on either side of a position that its output depends on.
+    pub fn reach(&self) -> usize {
+        let second = self.stage2_fir.as_ref().map_or(0.0, |f| f.hi.max(-f.lo) as f64 / self.ratio);
+        self.stage1.half_in as usize + second.ceil() as usize + 16
+    }
+
     pub fn is_single_stage_integer(&self) -> bool {
         self.stage2_fir.is_none()
     }
@@ -834,10 +840,20 @@ impl SincMFftResampler {
             let margin = ((fir2.hi.max(-fir2.lo) as f64) / r2).ceil() as usize + 16;
             let s1_first = ((start_out as f64) / r2).floor() as usize;
             let s1_last = ((end_out as f64) / r2).ceil() as usize + 1;
-            let s1_start = s1_first.saturating_sub(margin);
+            let s1_start = s1_first as i64 - margin as i64;
             let s1_end = s1_last + margin;
 
-            let (s1_l, s1_r) = self.stage1.upsample_range_stereo(left, right, s1_start, s1_end);
+            let (s1_l, s1_r) = if s1_start >= 0 {
+                self.stage1.upsample_range_stereo(left, right, s1_start as usize, s1_end)
+            } else {
+                // Stage 1 already rings before the first input sample, so give it silence ahead of it.
+                let p = self.stage1.p;
+                let lead = margin.div_ceil(p);
+                let used = (s1_end / p + self.stage1.half_in as usize + 2).min(left.len()).min(right.len());
+                let pad = |x: &[f64]| [&vec![0.0; lead], &x[..used]].concat();
+                let from = (s1_start + (lead * p) as i64) as usize;
+                self.stage1.upsample_range_stereo(&pad(left), &pad(right), from, s1_end + lead * p)
+            };
             let s1_len = s1_l.len();
 
             // Shift output index into local s1 slice coordinates:
@@ -845,12 +861,11 @@ impl SincMFftResampler {
             // We evaluate fir_sample using exact global-to-local shift via fractional index:
             let mut out_l = vec![0.0f64; count];
             let mut out_r = vec![0.0f64; count];
-            let s1_start_i64 = s1_start as i64;
             if let Some(bank) = fir2.poly_phases.as_ref() {
                 for (dst_i, out_idx) in (start_out..end_out).enumerate() {
                     let phi = out_idx % bank.p;
                     let entry = &bank.entries[phi];
-                    let k_base = entry.k0 as i64 + (out_idx / bank.p) as i64 * bank.q as i64 - s1_start_i64;
+                    let k_base = entry.k0 as i64 + (out_idx / bank.p) as i64 * bank.q as i64 - s1_start;
                     let t = entry.t;
                     if t > 0 && k_base >= 0 && (k_base as usize + t) <= s1_len {
                         let start = k_base as usize;

@@ -13,7 +13,7 @@ use roo_decoder::{
     read_pcm_samples, LongTail, PcmSource, MAX_IN_RAM_SECS,
 };
 use anyhow::{bail, Result};
-use crate::seam::{continued_stream, RawEnds, SeamSlot, Seams};
+use crate::seam::{continued_stream, resampled_rate, RawEnds, SeamSlot, Seams, DSD_LEAD_FRAMES};
 use crate::track_stream::{spawn_windows, whole_track_true_peak};
 
 const PROGRESSIVE_RAM_WINDOW_BYTES: usize = 36 * 1024 * 1024;
@@ -674,13 +674,13 @@ fn upsample_stage1_stereo(
     roo_dsp::fir_upsample_range_stereo(left, right, gf, ratio, start_idx, end_idx)
 }
 
-enum StageResampler {
+pub(crate) enum StageResampler {
     Fir(Arc<roo_dsp::FirFilter>),
     SincM(roo_dsp::SincMFftResampler),
 }
 
 impl StageResampler {
-    fn build(fs_out: f64, src_rate: f64, phase_id: &str) -> Option<Self> {
+    pub(crate) fn build(fs_out: f64, src_rate: f64, phase_id: &str) -> Option<Self> {
         if let Some(preset) = roo_dsp::sinc_long_preset_for_phase(phase_id) {
             if let Some(fft_resampler) = roo_dsp::SincMFftResampler::new_with_preset(fs_out, src_rate, preset) {
                 return Some(Self::SincM(fft_resampler));
@@ -689,7 +689,15 @@ impl StageResampler {
         REGISTRY.build_filter_arc(fs_out, src_rate, phase_id).map(Self::Fir)
     }
 
-    fn upsample_range_stereo(
+    /// Source frames on either side of a position that its output depends on.
+    pub(crate) fn reach(&self) -> usize {
+        match self {
+            Self::Fir(f) => (f.hi.max(-f.lo) as f64 / f.ratio).ceil() as usize + 2,
+            Self::SincM(resampler) => resampler.reach(),
+        }
+    }
+
+    pub(crate) fn upsample_range_stereo(
         &self,
         left: &[f64],
         right: &[f64],
@@ -766,17 +774,24 @@ fn render_pcm_range_helper(
     dither_type: roo_dsp::DitherType,
     ditherer: &mut roo_dsp::StereoPcmDitherer,
     mut post_limiter: Option<&mut roo_dsp::StereoTruePeakLimiter>,
+    seams: &Seams,
+    base_frames: usize,
     buf: &mut [u8],
 ) {
     if target_rate != src_rate {
         if let Some(res) = resampler {
+            let upsample = |from: usize, to: usize| {
+                let (mut l, mut r) = res.upsample_range_stereo(left, right, ratio, from, to);
+                seams.add_resampled(&mut l, &mut r, (base_frames + from) as i64);
+                (l, r)
+            };
             let (up_l, up_r) = match post_limiter.as_deref_mut() {
                 Some(lim) => {
                     let (from, to) = limiter_input_range(lim, start_f, end_f);
-                    let (l, r) = res.upsample_range_stereo(left, right, ratio, from, to);
+                    let (l, r) = upsample(from, to);
                     limit_in_place(lim, l, r)
                 }
-                None => res.upsample_range_stereo(left, right, ratio, start_f, end_f),
+                None => upsample(start_f, end_f),
             };
             ditherer.quantize_pcm_into_le_slice(&up_l, &up_r, out_bits, dac_bits, dither_type, buf);
             return;
@@ -896,6 +911,8 @@ fn run_dsd_upsample_stage2_batch(
     inv_ratio: f64,
     start_bit: usize,
     blocks_to_run: usize,
+    seams: &Seams,
+    base_bits: usize,
     out_slice: &mut [u8],
 ) {
     const SAMPLES_PER_BLOCK: usize = 32768;
@@ -904,10 +921,19 @@ fn run_dsd_upsample_stage2_batch(
         let start_s1 = start_bit / stage2_ratio;
         let num_s1 = num_bits / stage2_ratio;
         let pad_start = start_s1.saturating_sub(32);
-        let lead_pad = start_s1 - pad_start;
         let pad_end = start_s1 + num_s1 + 34;
 
-        let (s1_l, s1_r) = gf.upsample_range_stereo(src_l, src_r, stage1_ratio, pad_start, pad_end);
+        let (mut s1_l, mut s1_r) = gf.upsample_range_stereo(src_l, src_r, stage1_ratio, pad_start, pad_end);
+        let mut position = (base_bits / stage2_ratio + pad_start) as i64;
+        if position == 0 && seams.continues_resampling() {
+            // The end of the previous track takes the place of silence.
+            for ch in [&mut s1_l, &mut s1_r] {
+                ch.splice(..0, [0.0; DSD_LEAD_FRAMES]);
+            }
+            position = -(DSD_LEAD_FRAMES as i64);
+        }
+        let lead_pad = ((base_bits / stage2_ratio + start_s1) as i64 - position) as usize;
+        seams.add_resampled(&mut s1_l, &mut s1_r, position);
         let hb_stages: u32 = if dsd_multiplier >= 256 { 2 } else { 1 };
         let hb_factor = 1usize << hb_stages;
         let stage2_ratio_eff = (stage2_ratio / hb_factor).max(1);
@@ -1486,7 +1512,9 @@ pub fn start_progressive_stream_after(
             (hdr, 44, total_bytes, path, "audio/wav")
         } else {
             let total_bytes = 92 + (num_blocks * 8192) as u64;
-            let hdr = build_dsf_header(total_bytes, dsd_rate, (num_blocks * samples_per_block) as u64, 4096);
+            // Without the padding of the last block, which would be a pause before a following track
+            let samples = total_dsd_samples.next_multiple_of(8) as u64;
+            let hdr = build_dsf_header(total_bytes, dsd_rate, samples, 4096);
             let path = cache_dir.join(format!(
                 "stream_{}_{}.dsf",
                 token,
@@ -1511,11 +1539,7 @@ pub fn start_progressive_stream_after(
         // Two-stage audiophile DSD upsampling:
         // Stage 1: Polyphase FIR anti-imaging filter (176.4 kHz for DSD64, 352.8 kHz for DSD128/256/512)
         // Stage 2: Forward-difference 64-bit Hermite + parallel L/R AVX2+FMA CLANS modulator.
-        let stage1_rate: u32 = if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
-            dsd_base * 4
-        } else {
-            dsd_base * 8
-        };
+        let stage1_rate = resampled_rate(opts, src_rate);
         let use_stage1 = src_rate != stage1_rate;
         let stage1_gf = if use_stage1 {
             StageResampler::build(stage1_rate as f64, src_rate as f64, &opts.filter_phase).map(Arc::new)
@@ -1542,7 +1566,7 @@ pub fn start_progressive_stream_after(
             if let Some(f) = feeder.as_mut() {
                 f.ensure(&mut left, &mut right, &mut live_analog, 0, init_src_end, &Arc::new(AtomicBool::new(false)));
             }
-            seams.apply(None, &mut left, &mut right, 0, 0, init_src_end);
+            seams.apply(None, &mut left, &mut right, 0, (0, 0), init_src_end);
             live_analog.advance_to(&mut left, &mut right, init_src_end);
             run_dsd_upsample_stage2_batch(
                 &mut modulator,
@@ -1555,6 +1579,8 @@ pub fn start_progressive_stream_after(
                 inv_ratio,
                 0,
                 initial_blocks,
+                &seams,
+                0,
                 &mut initial_data,
             );
             use std::io::{Seek, SeekFrom, Write};
@@ -1654,7 +1680,7 @@ pub fn start_progressive_stream_after(
                         None => 0,
                     };
                     let base_bits = (src_base as u64 / src_rate as u64 * dsd_rate as u64) as usize;
-                    seams.apply(Some(&bg_session), &mut bg_left, &mut bg_right, src_base, done_src, need_src_end);
+                    seams.apply(Some(&bg_session), &mut bg_left, &mut bg_right, src_base, (done_src, curr_block * samples_per_block / stage2_ratio), need_src_end);
                     bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end - src_base);
                     run_dsd_upsample_stage2_batch(
                         &mut bg_modulator,
@@ -1667,6 +1693,8 @@ pub fn start_progressive_stream_after(
                         inv_ratio,
                         curr_block * samples_per_block - base_bits,
                         blocks_to_run,
+                        &seams,
+                        base_bits,
                         slice,
                     );
                     let written_total = if use_dop {
@@ -1796,7 +1824,7 @@ pub fn start_progressive_stream_after(
             if let Some(f) = feeder.as_mut() {
                 f.ensure(&mut left, &mut right, &mut live_analog, 0, init_src_end, &Arc::new(AtomicBool::new(false)));
             }
-            seams.apply(None, &mut left, &mut right, 0, 0, init_src_end);
+            seams.apply(None, &mut left, &mut right, 0, (0, 0), init_src_end);
             live_analog.advance_to(&mut left, &mut right, init_src_end);
             render_pcm_range_helper(
                 &left,
@@ -1812,6 +1840,8 @@ pub fn start_progressive_stream_after(
                 dither_type,
                 &mut ditherer,
                 post_limiter.as_mut(),
+                &seams,
+                0,
                 &mut initial_bytes,
             );
             use std::io::{Seek, SeekFrom, Write};
@@ -1886,7 +1916,7 @@ pub fn start_progressive_stream_after(
                         None => 0,
                     };
                     let base_frames = (src_base as u64 / src_rate as u64 * target_rate as u64) as usize;
-                    seams.apply(Some(&bg_session), &mut bg_left, &mut bg_right, src_base, done_src, need_src_end);
+                    seams.apply(Some(&bg_session), &mut bg_left, &mut bg_right, src_base, (done_src, curr_frame), need_src_end);
                     bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end - src_base);
                     render_pcm_range_helper(
                         &bg_left,
@@ -1902,6 +1932,8 @@ pub fn start_progressive_stream_after(
                         dither_type,
                         &mut ditherer,
                         post_limiter.as_mut(),
+                        &seams,
+                        base_frames,
                         slice,
                     );
                     let chunk_offset = 44 + (curr_frame as u64 * frame_bytes_u64);
@@ -2450,6 +2482,8 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
                     inv_ratio,
                     curr_block * samples_per_block,
                     blocks_to_run,
+                    &Seams::default(),
+                    0,
                     slice,
                 );
                 curr_block += blocks_to_run;
@@ -3634,6 +3668,8 @@ mod tests {
                         roo_dsp::DitherType::None,
                         &mut ditherer,
                         limited.then_some(&mut lim),
+                        &Seams::default(),
+                        0,
                         &mut buf,
                     );
                     out.extend(buf);
