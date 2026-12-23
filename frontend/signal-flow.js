@@ -29,7 +29,7 @@
     '解碼': 'Decode', '64-bit 浮點': '64-bit float', '直通': 'Pass through',
     '取樣率與數值不變': 'Rate and samples unchanged', '不加餘裕、限幅、抖動': 'No headroom, limiter, dither',
     '原取樣率 24／32-bit': 'Source rate, 24/32-bit', 'WASAPI 獨佔、ASIO': 'WASAPI Exclusive, ASIO',
-    'ReplayGain 音量平衡': 'ReplayGain', '開啟時停用動態餘量、': 'When on, headroom, loudness', '等響度與聲道調整': 'and channel items are off', '參數等化器': 'Parametric EQ', '最小或線性相位': 'Minimum or linear phase',
+    'ReplayGain 音量平衡': 'ReplayGain', '與預設動態餘量二選一': 'Or Default Headroom', '參數等化器': 'Parametric EQ', '最小或線性相位': 'Minimum or linear phase',
     '依合成曲線自動預降': 'Auto pre-gain from combined curve', 'ISO 226 等響度': 'ISO 226 Loudness', '卷積濾波器 (IR)': 'Convolution (IR)',
     '聲道延遲、平衡、極性': 'Delay, balance, polarity', '來源 48 kHz 以下略過': 'Skipped at 48 kHz or below',
     '先量整首峰值': 'Whole-track peak scan', '−0.5 或 −1 dBTP': '−0.5 or −1 dBTP', 'DSD 依「DSD 餘裕」': 'DSD uses DSD Headroom',
@@ -100,7 +100,7 @@
   const LOCAL = ['DLNA', 'Squeezelite', 'System Output', 'WASAPI 獨佔、ASIO'];
   const ANALOG = ['類比處理與模擬', '其他處理全部停用'];
   const FILE_FX = [
-    ['削波修復', 'o'], ['預設動態餘量', 'o'], ['ReplayGain 音量平衡', 'o', ['開啟時停用動態餘量、', '等響度與聲道調整']],
+    ['削波修復', 'o'], ['預設動態餘量', 'o'], ['ReplayGain 音量平衡', 'o', ['與預設動態餘量二選一']],
     ['參數等化器', 'o', ['最小或線性相位', '依合成曲線自動預降']],
     ['ISO 226 等響度', 'o'], ['Crossfeed', 'o'], ['卷積濾波器 (IR)', 'o'],
     ['聲道延遲、平衡、極性', 'o']

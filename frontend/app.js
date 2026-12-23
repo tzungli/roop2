@@ -297,16 +297,19 @@ function normalizeHeadroomPage(raw) {
   };
 }
 
-// 音量平衡與「動態範圍餘量管理」互斥：開啟其中一個就關閉另一個，被關閉的設定保留
 function turnOffHeadroomPage(dsp) {
   const active = HEADROOM_PAGE_SWITCHES.filter(key => dsp[key]);
   if (active.length) dsp.headroomPageLast = active;
   HEADROOM_PAGE_SWITCHES.forEach(key => { dsp[key] = false; });
 }
 
+// 音量平衡與預設動態餘量互斥：開啟其中一個就關閉另一個，被關閉的設定保留
 function setReplayGainMode(dsp, mode) {
   const rg = normalizeReplayGainSettings(dsp.replayGain);
-  if (rg.mode === 'off' && mode !== 'off') turnOffHeadroomPage(dsp);
+  if (rg.mode === 'off' && mode !== 'off' && dsp.headroomEnabled) {
+    dsp.headroomEnabled = false;
+    if (!isHeadroomPageOn(dsp)) dsp.headroomPageLast = ['headroomEnabled'];
+  }
   if (rg.mode !== 'off') rg.lastActiveMode = rg.mode;
   if (mode !== 'off') rg.lastActiveMode = mode;
   rg.mode = mode;
@@ -19907,9 +19910,9 @@ function initMuseControls() {
 
   // Left sidebar toggles
   const editHeadroomPage = (change, reapply = true) => {
-    const turnsOn = HEADROOM_PAGE_SWITCHES.some(key => change[key] && !state.dsp[key]);
+    const headroomTurnsOn = change.headroomEnabled && !state.dsp.headroomEnabled;
     Object.assign(state.dsp, normalizeHeadroomPage({ ...state.dsp, ...change }));
-    if (turnsOn) {
+    if (headroomTurnsOn) {
       setReplayGainMode(state.dsp, 'off');
       renderReplayGainPanelUI();
     }
