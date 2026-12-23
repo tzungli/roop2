@@ -74,7 +74,13 @@ function normalizePeqSettings(raw) {
   }
   while (bands.length < PEQ_BAND_COUNT) bands.push(defaultPeqBand(bands.length));
   const preset = raw && typeof raw.preset === 'string' && PEQ_PRESETS[raw.preset] ? raw.preset : 'custom';
-  return { enabled: !!(raw && raw.enabled), linearPhase: !!(raw && raw.linearPhase), preset, bands };
+  const peq = { enabled: !!(raw && raw.enabled), linearPhase: !!(raw && raw.linearPhase), preset, bands };
+  // Settings from before a suggestion of the room measurement was applied (room-correction.js)
+  if (raw && raw.undo && Array.isArray(raw.undo.bands)) {
+    const { enabled, preset: name, bands: saved } = normalizePeqSettings({ ...raw.undo, undo: null });
+    peq.undo = { enabled, preset: name, bands: saved };
+  }
+  return peq;
 }
 
 function countActivePeqBands(dspOverride = null) {
@@ -20634,6 +20640,7 @@ function syncConvModalUI() {
     badge.style.color = active ? '#fb923c' : '';
   }
   if (removeBtn) removeBtn.style.display = conv.irPath ? '' : 'none';
+  if (window.RoomCorrection) window.RoomCorrection.syncPeq();
   updateConvInfo();
 }
 

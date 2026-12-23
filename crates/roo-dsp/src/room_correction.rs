@@ -133,7 +133,7 @@ pub fn parse_response_text(text: &str) -> Vec<(f64, f64)> {
 }
 
 /// Level at `f`, linear over log frequency and constant past the ends.
-fn level_at(rows: &[(f64, f64)], f: f64) -> f64 {
+pub(crate) fn level_at(rows: &[(f64, f64)], f: f64) -> f64 {
     let i = rows.partition_point(|r| r.0 < f);
     match (i.checked_sub(1).map(|j| rows[j]), rows.get(i)) {
         (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (f / a.0).ln() / (b.0 / a.0).ln(),
@@ -143,7 +143,7 @@ fn level_at(rows: &[(f64, f64)], f: f64) -> f64 {
     }
 }
 
-fn db(power: f64) -> f64 {
+pub(crate) fn db(power: f64) -> f64 {
     10.0 * power.max(1e-30).log10()
 }
 
@@ -263,10 +263,10 @@ struct Filter {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Band {
-    f0: f64,
-    gain_db: f64,
-    q: f64,
+pub(crate) struct Band {
+    pub(crate) f0: f64,
+    pub(crate) gain_db: f64,
+    pub(crate) q: f64,
 }
 
 impl Filter {
@@ -312,7 +312,7 @@ impl Filter {
 }
 
 /// Lower `cost` by moving one parameter of one band at a time, with ever smaller steps.
-fn refine(bands: &mut [Band], limits: &[[(f64, f64); 3]], cost: impl Fn(&[Band]) -> f64) {
+pub(crate) fn refine(bands: &mut [Band], limits: &[[(f64, f64); 3]], cost: impl Fn(&[Band]) -> f64) {
     let mut best = cost(bands);
     let mut size = 1.0;
     while size > 0.05 {

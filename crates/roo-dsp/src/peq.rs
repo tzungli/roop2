@@ -87,7 +87,7 @@ fn solve_matched_numerator(a1: f64, a2: f64, w0: f64, m0_sq: f64, m1_sq: f64, mw
 }
 
 /// Squared magnitude of the analog prototype at `f`.
-fn analog_mag_sq(filter_type: BiquadType, f0: f64, gain_db: f64, q: f64, f: f64) -> f64 {
+pub(crate) fn analog_mag_sq(filter_type: BiquadType, f0: f64, gain_db: f64, q: f64, f: f64) -> f64 {
     let a = 10.0f64.powf(gain_db / 40.0);
     let u2 = (f / f0).powi(2);
     let t2 = (1.0 - u2).powi(2);

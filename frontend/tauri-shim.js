@@ -618,6 +618,7 @@
     roomCorrectionPickFiles: () => invoke('room_correction_pick_files'),
     roomCorrectionPickCal: () => invoke('room_correction_pick_cal'),
     roomCorrectionAnalyze: (req) => invoke('room_correction_analyze', { req }),
+    roomCorrectionTreble: (req, slope) => invoke('room_correction_treble', { req, slope }),
     roomCorrectionSave: (req, stamp) => invoke('room_correction_save', { req, stamp }),
     roomCorrectionExportRoon: (req, stamp) => invoke('room_correction_export_roon', { req, stamp }),
     roomMeasureMics: () => invoke('room_measure_mics'),

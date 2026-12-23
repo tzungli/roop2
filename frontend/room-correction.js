@@ -1,5 +1,6 @@
-/* rooDSP ➔ 卷積濾波器 (IR) ➔ 量測校正：匯入 REW 量測檔，算出低頻校正檔並套用到目前的設備。
- * 計算都在 crates/roo-dsp/src/room_correction.rs，這裡只負責選檔、預覽與套用。
+/* rooDSP ➔ 卷積濾波器 (IR) ➔ 量測校正：匯入 REW 量測檔，算出低頻校正檔並套用到目前的設備，
+ * 300 Hz 以上另外建議參數等化器的頻段。
+ * 計算都在 crates/roo-dsp/src/room_correction.rs 與 treble_eq.rs，這裡只負責選檔、預覽與套用。
  */
 (function () {
   'use strict';
@@ -42,7 +43,28 @@
     '檔案的長度或取樣率不同，仍可計算，建議用相同設定重新匯出': 'The files differ in length or sample rate. The result is still valid, but exporting with the same settings is better',
     '左右音量相差很多，請確認量測時音量沒有改變': 'Left and right differ a lot in level. Check that the volume was not changed between measurements',
     '麥克風校正檔無法辨識，這次沒有使用': 'The microphone calibration file was not recognized and is not used',
-    '麥克風校正只套用到 WAV，REW 的文字檔視為已包含校正': 'The microphone calibration is applied to WAV files only, REW text files are taken as already calibrated'
+    '麥克風校正只套用到 WAV，REW 的文字檔視為已包含校正': 'The microphone calibration is applied to WAV files only, REW text files are taken as already calibrated',
+    '300 Hz 以上的音色微調': 'Tone Adjustment Above 300 Hz', '左右平均': 'Average of both sides', '左、右': 'Left, right', '目標': 'Target',
+    '高頻斜度': 'Treble slope', 'dB／倍頻程': 'dB/octave', '類型': 'Type', '增益': 'Gain',
+    '峰值': 'Peak', '高架': 'High shelf',
+    '套用到 PEQ': 'Apply to PEQ', '還原套用前的 PEQ': 'Restore Previous PEQ', '已套用到 PEQ': 'Applied to the PEQ', '已還原 PEQ': 'PEQ restored',
+    '不需要調整，量測結果已經接近目標': 'No adjustment needed, the response is already close to the target',
+    '可靠度有限': 'Limited reliability',
+    '左右各只有 {n} 個位置，建議各量 5 個': 'Only {n} position(s) per side, 5 are recommended',
+    '沒有麥克風校正檔，8 kHz 以上不採用（麥克風朝上請載入 90° 的檔案）': 'No microphone calibration, so nothing above 8 kHz is used (load the 90° file if the microphone points up)',
+    '文字檔無法排除反射的影響，建議改用 WAV': 'Reflections cannot be removed from text files, WAV files are recommended',
+    '左右最多相差 {n} dB。PEQ 左右共用，只調整兩邊都有的偏差': 'Left and right differ by up to {n} dB. The PEQ treats both sides alike, so only shared deviations are adjusted',
+    '套用時會關閉 PEQ 現有的 {n} 個 300 Hz 以上頻段': 'Applying switches off {n} existing PEQ band(s) above 300 Hz',
+    'PEQ 沒有足夠的空頻段，請先關閉幾段': 'The PEQ has too few free bands. Switch some off first',
+    '類比處理開啟時無法使用 PEQ': 'The PEQ is not available while Analog Processing is on',
+    '量測檔的高頻資料不足': 'The measurements hold too little treble',
+    '300 Hz 以上調整前後的頻率響應': 'Frequency response above 300 Hz before and after the adjustment'
+  };
+  const NOTES = {
+    fewPositions: '左右各只有 {n} 個位置，建議各量 5 個',
+    noCal: '沒有麥克風校正檔，8 kHz 以上不採用（麥克風朝上請載入 90° 的檔案）',
+    notGated: '文字檔無法排除反射的影響，建議改用 WAV',
+    sidesDiffer: '左右最多相差 {n} dB。PEQ 左右共用，只調整兩邊都有的偏差'
   };
   const PROBLEMS = {
     unreadable: '讀不到這個檔案',
@@ -74,6 +96,10 @@
   let calPath = null;
   let decay = 0;
   let analysis = null;
+  let slope = -0.8; // dB per octave
+  let treble = null; // suggested PEQ bands, null when the files hold too little treble
+  let trebleRun = 0;
+  let trebleTimer = null;
   let runId = 0;
   let timer = null;
   let roonFile = null; // last exported zip
@@ -101,12 +127,13 @@
     if (roonNote) roonNote.remove();
     if (!files.length) {
       analysis = null;
+      treble = null;
       render();
       return;
     }
     let result;
     try {
-      result = await api.roomCorrectionAnalyze(request());
+      [result] = await Promise.all([api.roomCorrectionAnalyze(request()), loadTreble()]);
     } catch (err) {
       showToast(String((err && err.message) || err));
       return;
@@ -115,8 +142,19 @@
     const had = !!(analysis && analysis.correction);
     analysis = result;
     // Keep the slider element while it is being dragged.
-    if (had && result.correction && root.querySelector('.rc-range')) renderResult();
-    else render();
+    if (had && result.correction && root.querySelector('.rc-footer')) {
+      renderResult();
+      renderTreble();
+    } else {
+      render();
+    }
+  }
+
+  async function loadTreble() {
+    clearTimeout(trebleTimer);
+    const id = ++trebleRun;
+    const result = await api.roomCorrectionTreble(request(), slope);
+    if (id === trebleRun) treble = result;
   }
 
   const problemText = (p) => {
@@ -165,6 +203,119 @@
     root.querySelector('.rc-charts').innerHTML = chart('left', c.left, c.freqs) + chart('right', c.right, c.freqs);
   }
 
+  // ----- 300 Hz 以上：建議的 PEQ 頻段 -----
+  const TW = 1120, TH = 260, TMIN = -12, TMAX = 6;
+  const tx = (f) => L + (TW - L - R) * Math.log(f / 150) / Math.log(20000 / 150);
+  const ty = (v) => TOP + (TH - TOP - BOTTOM) * (TMAX - v) / (TMAX - TMIN);
+  const fill = (text, n) => T(text).replace('{n}', n);
+
+  // Bands of the user that would act on the range of the suggestion as well
+  const actsAbove = (b) => b.on && (b.freq >= 300 || b.type === 'highshelf' || b.type === 'lowpass');
+  const peqNow = () => (typeof state !== 'undefined' && state.dsp && state.dsp.peq) || null;
+
+  function trebleChart(t) {
+    const line = (values, cls) => `<path class="${cls}" d="${values.map((v, i) => `${i ? 'L' : 'M'}${tx(t.freqs[i]).toFixed(1)} ${ty(v).toFixed(1)}`).join('')}"/>`;
+    const grid = [-12, -9, -6, -3, 0, 3, 6].map((v) => `<path class="rc-grid" d="M${L} ${ty(v)}H${TW - R}"/><text x="${L - 6}" y="${ty(v) + 4}" text-anchor="end">${v < 0 ? '−' : ''}${Math.abs(v)}</text>`).join('')
+      + [[200, '200'], [300, '300'], [500, '500'], [1000, '1k'], [2000, '2k'], [5000, '5k'], [10000, '10k'], [20000, '20k Hz']].map(([f, s]) => `<path class="rc-grid" d="M${tx(f)} ${TOP}V${TH - BOTTOM}"/><text x="${tx(f)}" y="${TH - 8}" text-anchor="${f === 20000 ? 'end' : 'middle'}">${s}</text>`).join('');
+    // Outside the range that is used
+    const shade = (from, to) => `<rect class="rc-unused" x="${tx(from)}" y="${TOP}" width="${tx(to) - tx(from)}" height="${TH - TOP - BOTTOM}"/>`;
+    return `<figure class="rc-chart rc-treble-chart"><figcaption><strong>${T('左右平均')}</strong>${t.positions > 1 ? `<span class="rc-positions">${t.positions} ${T('個位置平均')}</span>` : ''}<span class="rc-readout"></span></figcaption>`
+      + `<svg viewBox="0 0 ${TW} ${TH}" role="img" aria-label="${T('300 Hz 以上調整前後的頻率響應')}"><clipPath id="rcClip-treble"><rect x="${L}" y="${TOP}" width="${TW - L - R}" height="${TH - TOP - BOTTOM}"/></clipPath>${shade(150, 300)}${shade(t.top, 20000)}${grid}`
+      + `<g clip-path="url(#rcClip-treble)">${line(t.left, 'rc-side')}${line(t.right, 'rc-side')}${line(t.target, 'rc-target')}${line(t.average, 'rc-before')}${t.bands.length ? line(t.eq, 'rc-cut') + line(t.after, 'rc-after') : ''}</g><path class="rc-cursor" d=""/></svg></figure>`;
+  }
+
+  function trebleNotes(t) {
+    const notes = t.notes.filter((n) => n.code !== 'sidesDiffer').map((n) => esc(fill(NOTES[n.code] || n.code, n.value)));
+    const sides = t.notes.find((n) => n.code === 'sidesDiffer');
+    return (notes.length ? `<div class="rc-problem">⚠ ${T('可靠度有限')}${isEn() ? ': ' : '：'}${notes.join(isEn() ? '. ' : '；')}</div>` : '')
+      + (sides ? `<div class="rc-problem">⚠ ${esc(fill(NOTES.sidesDiffer, sides.value.toFixed(1)))}</div>` : '');
+  }
+
+  function trebleResult() {
+    if (!treble) return `<div class="rc-note">${T('量測檔的高頻資料不足')}</div>`;
+    const keys = [['rc-key-before', '校正前'], ['rc-key-side', '左、右'], ['rc-key-target', '目標']]
+      .concat(treble.bands.length ? [['rc-key-after', '校正後（預估）'], ['rc-key-cut', '校正量']] : []);
+    const rows = treble.bands.map((b) => `<tr><td>${T(b.type === 'highshelf' ? '高架' : '峰值')}</td><td>${Math.round(b.freq)} Hz</td><td>${signed(b.gain)} dB</td><td>${b.q.toFixed(2)}</td></tr>`).join('');
+    return trebleNotes(treble)
+      + `<div class="rc-legend">${keys.map(([cls, text]) => `<span><i class="${cls}"></i>${T(text)}</span>`).join('')}</div>${trebleChart(treble)}`
+      + (rows ? `<table class="rc-table"><thead><tr><th>${T('類型')}</th><th>${T('頻率')}</th><th>${T('增益')}</th><th>Q</th></tr></thead><tbody>${rows}</tbody></table>`
+        : `<div class="rc-none">${T('不需要調整，量測結果已經接近目標')}</div>`);
+  }
+
+  function trebleActions() {
+    const peq = peqNow();
+    const replaced = peq && peq.enabled ? peq.bands.filter(actsAbove).length : 0;
+    const usable = !!(analysis && analysis.correction && treble && treble.bands.length);
+    return (usable && replaced ? `<span class="rc-note">${esc(fill('套用時會關閉 PEQ 現有的 {n} 個 300 Hz 以上頻段', replaced))}</span>` : '')
+      + (peq && peq.undo ? `<button type="button" class="dsp-pill" data-rc="peq-undo">${T('還原套用前的 PEQ')}</button>` : '')
+      + (usable ? `<button type="button" class="rc-apply" data-rc="peq-apply">${T('套用到 PEQ')}</button>` : '');
+  }
+
+  const slopeText = () => `${signed(slope)} ${T('dB／倍頻程')}`;
+  const slopePct = () => Math.round((slope + 1.5) / 1.5 * 100);
+
+  function trebleSection(c) {
+    const peq = peqNow();
+    if (!c && !(peq && peq.undo)) return '';
+    const control = c && treble
+      ? `<div class="rc-decay"><span>${T('高頻斜度')}</span><input type="range" class="rc-range rc-slope" min="-1.5" max="0" step="0.1" value="${slope}" style="--rc-pct:${slopePct()}%" aria-label="${T('高頻斜度')}"><span class="rc-slope-value">${slopeText()}</span></div>` : '';
+    return `<section class="rc-treble"><h4 class="rc-subtitle">${T('300 Hz 以上的音色微調')}</h4><div class="rc-treble-result">${c ? trebleResult() : ''}</div>
+      <div class="rc-footer">${control}<div class="rc-output rc-treble-actions">${trebleActions()}</div></div></section>`;
+  }
+
+  function renderTreble() {
+    const result = root.querySelector('.rc-treble-result');
+    if (!result) return;
+    result.innerHTML = trebleResult();
+    root.querySelector('.rc-treble-actions').innerHTML = trebleActions();
+  }
+
+  function applyTreble() {
+    if (isAnalogExclusiveMode()) return showToast(T('類比處理開啟時無法使用 PEQ'));
+    const current = peqNow();
+    // A switched-off equalizer keeps bands that nobody hears, they must not come back with it.
+    const keep = current.bands.map((b) => current.enabled && b.on && !actsAbove(b));
+    const free = keep.map((k, i) => i).filter((i) => !keep[i]);
+    if (free.length < treble.bands.length) return showToast(T('PEQ 沒有足夠的空頻段，請先關閉幾段'));
+    // Bands that are off already are used first.
+    free.sort((a, b) => current.bands[a].on - current.bands[b].on || a - b);
+    editPeq((peq) => {
+      if (!peq.undo) peq.undo = { enabled: peq.enabled, preset: peq.preset, bands: peq.bands.map((b) => ({ ...b })) };
+      peq.bands.forEach((b, i) => { b.on = keep[i]; });
+      treble.bands.forEach((b, i) => { peq.bands[free[i]] = { on: true, type: b.type, freq: b.freq, gain: b.gain, q: b.q }; });
+      peq.enabled = true;
+    });
+    const bypass = document.getElementById('toggleMuseBypassAll');
+    if (bypass) bypass.checked = false;
+    syncPeq();
+    showToast(T('已套用到 PEQ'));
+  }
+
+  function undoTreble() {
+    const { undo } = peqNow();
+    editPeq((peq) => {
+      peq.enabled = undo.enabled;
+      peq.bands = undo.bands;
+      delete peq.undo;
+    }, { preset: undo.preset });
+    syncPeq();
+    showToast(T('已還原 PEQ'));
+  }
+
+  // The equalizer or the device changed.
+  function syncPeq() {
+    const actions = root.querySelector('.rc-treble-actions');
+    const peq = peqNow();
+    if (!actions || (!(analysis && analysis.correction) && !(peq && peq.undo))) {
+      if (!!actions !== !!(peq && peq.undo)) render();
+      return;
+    }
+    const html = trebleActions();
+    if (actions.dataset.html === html) return;
+    actions.dataset.html = html;
+    actions.innerHTML = html;
+  }
+
   function decayControl(c) {
     const reason = !c.hasDecay ? '文字檔沒有時間資訊，無法調整衰減。' : (c.adjustable ? '' : '這組量測沒有能靠濾波器縮短的共振，調整不會改變結果。');
     if (reason) return `<div class="rc-note">${T(reason)}</div>`;
@@ -191,7 +342,8 @@
       ${c ? `<div class="rc-legend"><span><i class="rc-key-before"></i>${T('校正前')}</span><span><i class="rc-key-after"></i>${T('校正後（預估）')}</span><span><i class="rc-key-cut"></i>${T('校正量')}</span></div>
       <div class="rc-charts"></div>
       <div class="rc-footer">${decayControl(c)}<div class="rc-output"><button type="button" class="dsp-pill" data-rc="roon">${T('輸出成 Roon 校正檔')}</button><button type="button" class="rc-apply" data-rc="apply">${T('產生並套用')}</button></div></div>
-      ${roonFile ? `<div class="rc-roon"><strong title="${esc(roonFile)}">${esc(baseName(roonFile))}</strong><br>${T('在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。')}</div>` : ''}` : ''}`;
+      ${roonFile ? `<div class="rc-roon"><strong title="${esc(roonFile)}">${esc(baseName(roonFile))}</strong><br>${T('在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。')}</div>` : ''}` : ''}
+      ${trebleSection(c)}`;
     if (c) renderResult();
   }
 
@@ -253,6 +405,7 @@
   window.RoomCorrection = {
     pickCal,
     removeCal,
+    syncPeq,
     fileStamp,
     calName: () => (calPath ? baseName(calPath) : ''),
     addMeasurement: (path) => {
@@ -270,6 +423,8 @@
     roon: exportRoon,
     cal: pickCal,
     'cal-remove': removeCal,
+    'peq-apply': applyTreble,
+    'peq-undo': undoTreble,
     side: (btn) => { files[btn.dataset.i].side = btn.dataset.side; render(); return analyze(); },
     remove: (btn) => { files.splice(btn.dataset.i, 1); analysis = null; render(); return analyze(); }
   };
@@ -289,6 +444,14 @@
   });
 
   root.addEventListener('input', (e) => {
+    if (e.target.matches('.rc-slope')) {
+      slope = Number(e.target.value);
+      e.target.style.setProperty('--rc-pct', `${slopePct()}%`);
+      root.querySelector('.rc-slope-value').textContent = slopeText();
+      clearTimeout(trebleTimer);
+      trebleTimer = setTimeout(() => loadTreble().then(renderTreble).catch((err) => showToast(String((err && err.message) || err))), 120);
+      return;
+    }
     if (!e.target.matches('.rc-range')) return;
     decay = Number(e.target.value);
     e.target.style.setProperty('--rc-pct', `${decay}%`);
@@ -301,6 +464,15 @@
     const svg = e.target.closest('.rc-chart svg');
     if (!svg || !analysis || !analysis.correction) return;
     const figure = svg.closest('.rc-chart');
+    if (figure.matches('.rc-treble-chart')) {
+      const area = svg.getBoundingClientRect();
+      const at = ((e.clientX - area.left) / area.width * TW - L) / (TW - L - R);
+      const k = Math.round(Math.max(0, Math.min(1, at)) * (treble.freqs.length - 1));
+      svg.querySelector('.rc-cursor').setAttribute('d', `M${tx(treble.freqs[k])} ${TOP}V${TH - BOTTOM}`);
+      figure.querySelector('.rc-readout').textContent =
+        `${Math.round(treble.freqs[k])} Hz　${signed(treble.average[k])} → ${signed(treble.after[k])} dB（${T('目標')} ${signed(treble.target[k])}）`;
+      return;
+    }
     const { freqs } = analysis.correction;
     const channel = analysis.correction[figure.dataset.side];
     const box = svg.getBoundingClientRect();

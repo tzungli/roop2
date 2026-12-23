@@ -2,6 +2,7 @@ use roo_dsp::room_correction::{
     analyze_room, parse_response_text, Measurement, MeasurementData, Problem, RoomAnalysis, RoomCorrection, Side,
     CORRECTION_RATE,
 };
+use roo_dsp::treble_eq::{suggest_treble_eq, TrebleEq};
 use super::file_dialog::file_dialog;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -70,8 +71,15 @@ fn read_file(file: &MeasurementFile) -> Option<Vec<Measurement>> {
     Some(out)
 }
 
-/// `index` of the returned problems counts files, not channels.
-fn analyze(req: &RoomCorrectionRequest) -> RoomAnalysis {
+struct Loaded {
+    measurements: Vec<Measurement>,
+    /// Index of the file of each measurement
+    file_of: Vec<usize>,
+    cal: Vec<(f64, f64)>,
+    problems: Vec<Problem>,
+}
+
+fn load(req: &RoomCorrectionRequest) -> Loaded {
     let mut problems = Vec::new();
     let mut measurements = Vec::new();
     let mut file_of = Vec::new();
@@ -95,6 +103,12 @@ fn analyze(req: &RoomCorrectionRequest) -> RoomAnalysis {
             problems.push(note("calText"));
         }
     }
+    Loaded { measurements, file_of, cal, problems }
+}
+
+/// `index` of the returned problems counts files, not channels.
+fn analyze(req: &RoomCorrectionRequest) -> RoomAnalysis {
+    let Loaded { measurements, file_of, cal, mut problems } = load(req);
     let mut analysis = analyze_room(&measurements, &cal, req.decay);
     for p in &mut analysis.problems {
         p.index = p.index.map(|i| file_of[i]);
@@ -106,6 +120,15 @@ fn analyze(req: &RoomCorrectionRequest) -> RoomAnalysis {
     // Both channels of one file can have the same problem
     problems.dedup_by(|a, b| a.index.is_some() && a.index == b.index && a.code == b.code);
     RoomAnalysis { problems, ..analysis }
+}
+
+/// `None` when a file cannot be used or holds no treble.
+fn treble(req: &RoomCorrectionRequest, slope: f64) -> Option<TrebleEq> {
+    let loaded = load(req);
+    if loaded.problems.iter().any(|p| p.fatal) {
+        return None;
+    }
+    suggest_treble_eq(&loaded.measurements, &loaded.cal, slope.clamp(-2.0, 0.0))
 }
 
 pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -150,6 +173,12 @@ pub async fn room_correction_pick_cal(app: AppHandle) -> Result<Option<String>, 
 #[tauri::command]
 pub async fn room_correction_analyze(req: RoomCorrectionRequest) -> Result<RoomAnalysis, String> {
     blocking(move || analyze(&req)).await
+}
+
+/// Bands for the equalizer above the range of the convolution. `slope` is in dB per octave.
+#[tauri::command]
+pub async fn room_correction_treble(req: RoomCorrectionRequest, slope: f64) -> Result<Option<TrebleEq>, String> {
+    blocking(move || treble(&req, slope)).await
 }
 
 /// Writes the correction as a new file, so that other devices keep the one they use. `stamp` names it.
@@ -298,6 +327,8 @@ mod tests {
         assert!(a.problems.is_empty(), "{:?}", a.problems);
         let c = a.correction.unwrap();
         assert!(!c.left.bands.is_empty() && c.right.bands.is_empty());
+        let t = treble(&req, 0.0).unwrap();
+        assert!(t.bands.is_empty() && t.positions == 1 && t.cautious, "{:?}", t.bands);
 
         assert!(save(&req, "../x", &dir).is_err());
         let saved = save(&req, "20261223-203000", &dir).unwrap();
@@ -318,6 +349,7 @@ mod tests {
         req.cal_path = None;
         req.files.push(MeasurementFile { path: dir.join("gone.wav").to_string_lossy().to_string(), side: FileSide::Left });
         let a = analyze(&req);
+        assert!(treble(&req, 0.0).is_none());
         assert!(a.correction.is_none() && a.problems[0].code == "unreadable" && a.problems[0].index == Some(1));
         std::fs::remove_dir_all(&dir).unwrap();
     }

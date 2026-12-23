@@ -560,6 +560,7 @@ async fn main() {
             room_correction_pick_files,
             room_correction_pick_cal,
             room_correction_analyze,
+            room_correction_treble,
             room_correction_save,
             room_correction_export_roon,
             room_measure_mics,
