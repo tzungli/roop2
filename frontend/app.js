@@ -12342,7 +12342,7 @@ function renderRgdNewReleases() {
   const slice = list.slice(start, start + pageSize);
   const frag = document.createDocumentFragment();
 
-  const tidalBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><polygon points="6 7 9 10 6 13 3 10"/><polygon points="12 7 15 10 12 13 9 10"/><polygon points="18 7 21 10 18 13 15 10"/><polygon points="12 13 15 16 12 19 9 16"/></svg>`;
+  const tidalBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M5 5l3.5 3.5L5 12 1.5 8.5zM12 5l3.5 3.5L12 12 8.5 8.5zM19 5l3.5 3.5L19 12l-3.5-3.5zM12 12l3.5 3.5L12 19l-3.5-3.5z"/></svg>`;
   const discBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>`;
 
   slice.forEach(item => {
@@ -16503,7 +16503,7 @@ const _albumVersionsTidalCache = new Map();
 let _albumVersionsRenderSeq = 0;
 
 const ROON_LIBRARY_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="5" x2="6" y2="19"/><line x1="11" y1="5" x2="11" y2="19"/><line x1="15" y1="5" x2="19" y2="19"/></svg>';
-const ROON_TIDAL_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="4,9.5 7,6.5 10,9.5 7,12.5"/><polygon points="10,9.5 13,6.5 16,9.5 13,12.5"/><polygon points="16,9.5 19,6.5 22,9.5 19,12.5"/><polygon points="10,15.5 13,12.5 16,15.5 13,18.5"/></svg>';
+const ROON_TIDAL_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5l3.5 3.5L5 12 1.5 8.5zM12 5l3.5 3.5L12 12 8.5 8.5zM19 5l3.5 3.5L19 12l-3.5-3.5zM12 12l3.5 3.5L12 19l-3.5-3.5z"/></svg>';
 const ROON_STAR_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
 
 function normalizeVersionAlbumKey(s) {
@@ -34997,7 +34997,7 @@ async function lookupTidalMatchForSong(title, artist) {
 }
 
 const SONG_MATCH_ICON_LOCAL = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="2.6"></circle></svg>';
-const SONG_MATCH_ICON_TIDAL = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M4 10.182L7.273 7 10.545 10.182 7.273 13.364 4 10.182zm6.545 6.545L13.818 13.545 17.091 16.727 13.818 19.909 10.545 16.727zm0-13.09L13.818 0.455 17.091 3.636 13.818 6.818 10.545 3.636zm6.545 6.545L20.364 7 23.636 10.182 20.364 13.364 17.091 10.182z"></path></svg>';
+const SONG_MATCH_ICON_TIDAL = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M5 5l3.5 3.5L5 12 1.5 8.5zM12 5l3.5 3.5L12 12 8.5 8.5zM19 5l3.5 3.5L19 12l-3.5-3.5zM12 12l3.5 3.5L12 19l-3.5-3.5z"></path></svg>';
 
 async function openMatchedSongAlbum(hit) {
   if (!hit) return;
