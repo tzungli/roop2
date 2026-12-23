@@ -86,7 +86,198 @@ fn solve_matched_numerator(a1: f64, a2: f64, w0: f64, m0_sq: f64, m1_sq: f64, mw
     BiquadCoeffs { b0, b1, b2, a1, a2 }
 }
 
+/// Squared magnitude of the analog prototype at `f`.
+fn analog_mag_sq(filter_type: BiquadType, f0: f64, gain_db: f64, q: f64, f: f64) -> f64 {
+    let a = 10.0f64.powf(gain_db / 40.0);
+    let u2 = (f / f0).powi(2);
+    let t2 = (1.0 - u2).powi(2);
+    let d = u2 / (q * q);
+    match filter_type {
+        BiquadType::Peaking => (t2 + d * a * a) / (t2 + d / (a * a)),
+        BiquadType::Lowshelf => a * a * ((a - u2).powi(2) + a * d) / ((1.0 - a * u2).powi(2) + a * d),
+        BiquadType::Highshelf => a * a * ((1.0 - a * u2).powi(2) + a * d) / ((a - u2).powi(2) + a * d),
+        BiquadType::Lowpass => 1.0 / (t2 + d),
+        BiquadType::Highpass => u2 * u2 / (t2 + d),
+        BiquadType::Bandpass => d / (t2 + d),
+        BiquadType::Notch => t2 / (t2 + d),
+    }
+}
+
+/// Compares a digital design with its analog prototype on a grid that is dense around `f0`.
+struct AnalogTarget {
+    /// `(phi, weight, level in dB)` with `phi = sin^2(w/2)`
+    points: Vec<(f64, f64, f64)>,
+}
+
+impl AnalogTarget {
+    /// Keeps the bottom of a notch from dominating the comparison.
+    const FLOOR: f64 = 1e-4;
+
+    fn new(filter_type: BiquadType, fs: f64, f0: f64, gain_db: f64, q: f64) -> Self {
+        let top = 0.499 * fs;
+        let sweep = (0..64).map(|i| 20.0 * (top / 20.0).powf(i as f64 / 63.0));
+        let treble = (1..=40).map(|i| top * i as f64 / 40.0);
+        let near = (-12..=12).map(|i| f0 * (i as f64 * 0.125 / q).exp());
+        let points = sweep
+            .chain(treble)
+            .chain(near)
+            .filter(|f| (20.0..=top).contains(f))
+            .map(|f| {
+                let weight = if f == f0 { 4.0 } else if f <= 20_000.0 { 1.0 } else { 0.3 };
+                let level = analog_mag_sq(filter_type, f0, gain_db, q, f);
+                ((PI * f / fs).sin().powi(2), weight, 10.0 * (level + Self::FLOOR).log10())
+            })
+            .collect();
+        Self { points }
+    }
+
+    fn errors<'a>(&'a self, c: &BiquadCoeffs) -> impl Iterator<Item = f64> + 'a {
+        let quad = |c0: f64, c1: f64, c2: f64| {
+            ((c0 + c1 + c2).powi(2), -4.0 * (c0 * c1 + c1 * c2 + 4.0 * c0 * c2), 16.0 * c0 * c2)
+        };
+        let (n, d) = (quad(c.b0, c.b1, c.b2), quad(1.0, c.a1, c.a2));
+        self.points.iter().map(move |&(phi, weight, level)| {
+            let num = (n.0 + phi * (n.1 + phi * n.2)).max(0.0);
+            let den = (d.0 + phi * (d.1 + phi * d.2)).max(1e-300);
+            weight * (10.0 * (num / den + Self::FLOOR).log10() - level)
+        })
+    }
+
+    fn worst(&self, c: &BiquadCoeffs) -> f64 {
+        self.errors(c).fold(0.0, |m, e| if e.is_finite() { m.max(e.abs()) } else { f64::INFINITY })
+    }
+}
+
+/// Stable minimum-phase biquad with the given DC gain. `tanh` maps any parameters into the stable region.
+fn biquad_from_params(p: &[f64; 4], dc_gain: f64) -> BiquadCoeffs {
+    let quad = |x: f64, y: f64| {
+        let c2 = 0.999_999 * x.tanh();
+        (0.999_999 * (1.0 + c2) * y.tanh(), c2)
+    };
+    let (a1, a2) = quad(p[0], p[1]);
+    let (c1, c2) = quad(p[2], p[3]);
+    let k = dc_gain * (1.0 + a1 + a2) / (1.0 + c1 + c2);
+    BiquadCoeffs { b0: k, b1: k * c1, b2: k * c2, a1, a2 }
+}
+
+/// Levenberg-Marquardt fit of a biquad to the analog response, for bands whose curve reaches past
+/// Nyquist, where matching it at a few frequencies is not enough.
+fn fit_biquad(target: &AnalogTarget, start: &BiquadCoeffs, dc_gain: f64) -> Option<BiquadCoeffs> {
+    let to_params = |c1: f64, c2: f64| {
+        let x = c2.clamp(-0.99, 0.99);
+        let y = (c1 / (1.0 + x)).clamp(-0.999, 0.999);
+        [x.atanh(), y.atanh()]
+    };
+    let [p0, p1] = to_params(start.a1, start.a2);
+    let [p2, p3] = to_params(start.b1 / start.b0, start.b2 / start.b0);
+    let mut p = [p0, p1, p2, p3];
+    let residuals = |p: &[f64; 4]| target.errors(&biquad_from_params(p, dc_gain)).collect::<Vec<f64>>();
+    let mut r = residuals(&p);
+    let mut cost = r.iter().map(|e| e * e).sum::<f64>();
+    if !cost.is_finite() {
+        return None;
+    }
+    let mut damping = 1e-2;
+    for _ in 0..80 {
+        const STEP: f64 = 1e-6;
+        let columns: [Vec<f64>; 4] = std::array::from_fn(|j| {
+            let mut moved = p;
+            moved[j] += STEP;
+            residuals(&moved).iter().zip(&r).map(|(a, b)| (a - b) / STEP).collect()
+        });
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let normal: [[f64; 4]; 4] = std::array::from_fn(|i| std::array::from_fn(|j| dot(&columns[i], &columns[j])));
+        let gradient: [f64; 4] = std::array::from_fn(|i| dot(&columns[i], &r));
+
+        let before = cost;
+        while damping < 1e9 {
+            let mut m = normal;
+            for (i, row) in m.iter_mut().enumerate() {
+                row[i] += damping * (row[i] + 1e-9);
+            }
+            let step = solve4(m, gradient);
+            let next: [f64; 4] = std::array::from_fn(|i| (p[i] - step[i]).clamp(-18.0, 18.0));
+            let next_r = residuals(&next);
+            let next_cost = next_r.iter().map(|e| e * e).sum::<f64>();
+            if next_cost < cost {
+                (p, r, cost) = (next, next_r, next_cost);
+                damping = (damping * 0.2).max(1e-12);
+                break;
+            }
+            damping *= 4.0;
+        }
+        if before - cost <= 1e-7 * before {
+            break;
+        }
+    }
+    Some(biquad_from_params(&p, dc_gain))
+}
+
+fn solve4(mut m: [[f64; 4]; 4], mut v: [f64; 4]) -> [f64; 4] {
+    // `m` is symmetric positive definite, so no pivoting is needed.
+    for i in 0..4 {
+        for j in i + 1..4 {
+            let f = m[j][i] / m[i][i];
+            for k in i..4 {
+                m[j][k] -= f * m[i][k];
+            }
+            v[j] -= f * v[i];
+        }
+    }
+    for i in (0..4).rev() {
+        let known: f64 = (i + 1..4).map(|k| m[i][k] * v[k]).sum();
+        v[i] = (v[i] - known) / m[i][i];
+    }
+    v
+}
+
 pub fn biquad_coeffs(filter_type: BiquadType, fs: f64, f0: f64, gain_db: f64, q: f64) -> Option<BiquadCoeffs> {
+    /// Errors below this are inaudible; the closed-form design is kept as it is.
+    const GOOD_DB: f64 = 0.1;
+
+    let closed = matched_biquad(filter_type, fs, f0, gain_db, q)?;
+    let has_gain = matches!(filter_type, BiquadType::Peaking | BiquadType::Lowshelf | BiquadType::Highshelf);
+    if !(has_gain && gain_db.abs() >= 1e-6 || matches!(filter_type, BiquadType::Lowpass | BiquadType::Notch)) {
+        return Some(closed);
+    }
+    let q = q.max(1e-4);
+    let target = AnalogTarget::new(filter_type, fs, f0, gain_db, q);
+    let mut best = (target.worst(&closed), closed);
+    if best.0 <= GOOD_DB {
+        return Some(best.1);
+    }
+
+    let dc_gain = if filter_type == BiquadType::Lowshelf { 10.0f64.powf(gain_db / 20.0) } else { 1.0 };
+    let mut starts = vec![best.1.clone()];
+    if has_gain {
+        // A cut is the exact inverse of the boost.
+        let boost = matched_biquad(filter_type, fs, f0, -gain_db, q)?;
+        starts.push(BiquadCoeffs {
+            b0: 1.0 / boost.b0,
+            b1: boost.a1 / boost.b0,
+            b2: boost.a2 / boost.b0,
+            a1: boost.b1 / boost.b0,
+            a2: boost.b2 / boost.b0,
+        });
+    }
+    if filter_type == BiquadType::Notch {
+        let b1 = -2.0 * (2.0 * PI * (f0 / fs).min(0.499)).cos();
+        starts.push(BiquadCoeffs { b0: 1.0, b1, b2: 1.0, a1: 0.5 * b1, a2: 0.1 });
+    }
+    starts.push(BiquadCoeffs { b0: 1.0, b1: 0.2, b2: 0.05, a1: 0.1, a2: 0.05 });
+    for start in &starts {
+        if let Some(fitted) = fit_biquad(&target, start, dc_gain) {
+            let worst = target.worst(&fitted);
+            if worst < best.0 {
+                best = (worst, fitted);
+            }
+        }
+    }
+    Some(best.1)
+}
+
+/// Closed-form design that matches the analog prototype at DC, `f0` and Nyquist.
+fn matched_biquad(filter_type: BiquadType, fs: f64, f0: f64, gain_db: f64, q: f64) -> Option<BiquadCoeffs> {
     if fs <= 0.0 || f0 <= 0.0 || f0 >= 0.499 * fs {
         return None;
     }
@@ -561,6 +752,40 @@ mod tests {
                 };
                 let want = 10.0 * (num / ((1.0 - u * u).powi(2) + (u / q).powi(2))).log10();
                 assert!((got - want).abs() < 1.2, "{filter_type:?} {f0} at {f}: {got:.2} dB, analog {want:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_curves_follow_the_analog_prototype_up_to_20k() {
+        let level = |c: &BiquadCoeffs, fs: f64, f: f64| {
+            let mag = |c0: f64, c1: f64, c2: f64| {
+                let w = 2.0 * PI * f / fs;
+                (c0 + c1 * w.cos() + c2 * (2.0 * w).cos()).hypot(c1 * w.sin() + c2 * (2.0 * w).sin())
+            };
+            20.0 * (mag(c.b0, c.b1, c.b2) / mag(1.0, c.a1, c.a2)).max(1e-9).log10()
+        };
+        for fs in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            for filter_type in [BiquadType::Peaking, BiquadType::Lowshelf, BiquadType::Highshelf] {
+                let mut worst = (0.0f64, String::new());
+                for f0 in [30.0, 300.0, 2_000.0, 5_000.0, 8_000.0, 11_500.0, 14_000.0, 16_000.0, 18_000.0, 20_000.0] {
+                    for gain in [-12.0, -6.0, -2.0, 2.0, 6.0, 12.0] {
+                        for q in [0.4, 0.707, 1.0, 2.0, 4.0] {
+                            let c = biquad_coeffs(filter_type, fs, f0, gain, q).unwrap();
+                            assert!(c.a2.abs() < 1.0 && c.a1.abs() < 1.0 + c.a2, "unstable {filter_type:?} {f0} {gain} {q}");
+                            for i in 0..=200 {
+                                let f = 20.0 * 1000.0f64.powf(i as f64 / 200.0);
+                                let want = 10.0 * analog_mag_sq(filter_type, f0, gain, q, f).log10();
+                                let e = (level(&c, fs, f) - want).abs();
+                                if e > worst.0 {
+                                    worst = (e, format!("f0={f0} gain={gain} q={q} at {f:.0} Hz"));
+                                }
+                            }
+                        }
+                    }
+                }
+                println!("{fs} {filter_type:?}: {:.2} dB {}", worst.0, worst.1);
+                assert!(worst.0 < 1.5, "{fs} {filter_type:?}: {:.2} dB {}", worst.0, worst.1);
             }
         }
     }
