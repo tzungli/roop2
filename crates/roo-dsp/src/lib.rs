@@ -7,6 +7,7 @@ pub mod convolution;
 pub mod sinc_m;
 pub mod registry;
 pub mod replaygain;
+pub mod room_correction;
 pub mod realtime;
 pub mod live_bridge;
 pub mod acoustics;

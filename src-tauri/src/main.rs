@@ -31,6 +31,7 @@ use commands::enrich::*;
 use commands::perf_offload::*;
 use commands::radio::*;
 use commands::podcast::*;
+use commands::room_correction::*;
 
 use roo_dlna::{DlnaManager, DlnaReceiverController, DlnaReceiverEvent};
 use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
@@ -553,6 +554,10 @@ async fn main() {
             audio_update_live_analog,
             conv_get_ir_info,
             conv_pick_ir_file,
+            room_correction_pick_files,
+            room_correction_pick_cal,
+            room_correction_analyze,
+            room_correction_save,
             // DSP commands
             dsp_list_filter_plugins,
             filters_list_slots,

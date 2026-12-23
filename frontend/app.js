@@ -21190,6 +21190,18 @@ async function restartCurrentStreamWithDsp() {
   nativeAudio.play().catch(e => console.error(e));
 }
 
+// Use an IR file on the current device. Loading one implies wanting it active.
+function applyConvIr(irPath) {
+  state.dsp.conv.irPath = irPath;
+  state.dsp.conv.enabled = true;
+  convInfoCache = null;
+  localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+  if (typeof saveZoneDspProfile === 'function' && state.activeAudioZone) saveZoneDspProfile(state.activeAudioZone, state.dsp);
+  syncConvModalUI();
+  updateSignalPathUI();
+  if (state.isPlaying) restartCurrentStreamWithDsp();
+}
+
 function initConvControls() {
   const toggleConv = document.getElementById('toggleConv');
   const pickBtn = document.getElementById('convPickIr');
@@ -21212,14 +21224,7 @@ function initConvControls() {
       let picked = null;
       try { picked = await window.electronAPI.pickIrFile(); } catch (e) { return; }
       if (!picked) return;
-      state.dsp.conv.irPath = picked;
-      if (!state.dsp.conv.enabled) state.dsp.conv.enabled = true; // loading an IR implies wanting it active
-      convInfoCache = null;
-      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      if (typeof saveZoneDspProfile === 'function' && state.activeAudioZone) saveZoneDspProfile(state.activeAudioZone, state.dsp);
-      syncConvModalUI();
-      updateSignalPathUI();
-      if (state.isPlaying) restartCurrentStreamWithDsp();
+      applyConvIr(picked);
       showToast('🌊 卷積 IR 已載入');
     });
   }
