@@ -467,7 +467,17 @@ impl PeqChain {
         right[..n].copy_from_slice(&r);
     }
 
-    /// Symmetric FIR of ~0.7 s, long enough to resolve narrow bands down to 30 Hz at every rate.
+    /// Samples until every band has decayed by 60 dB.
+    fn settling_samples(&self) -> f64 {
+        let slowest_pole = self.biquads.iter().fold(0.0f64, |m, b| {
+            let disc = b.a1 * b.a1 - 4.0 * b.a2;
+            m.max(if disc < 0.0 { b.a2.max(0.0).sqrt() } else { 0.5 * (b.a1.abs() + disc.sqrt()) })
+        });
+        1000.0f64.ln() / -slowest_pole.clamp(1e-9, 1.0 - 1e-12).ln()
+    }
+
+    /// Symmetric FIR of ~0.7 s, or ~1.5 s for narrow bass bands that ring longer. Its reach must stay
+    /// below the second of audio that windows bring along on each side.
     /// Tracks are processed in windows, so the last design is kept.
     fn linear_phase_ir(&self) -> Arc<PreparedIr> {
         static LAST: Mutex<Option<(Vec<f64>, Arc<PreparedIr>)>> = Mutex::new(None);
@@ -478,6 +488,7 @@ impl PeqChain {
             fs if fs >= 75_000.0 => 65_536,
             _ => 32_768,
         };
+        let half_fft = if self.settling_samples() > 0.375 * half_fft as f64 { 2 * half_fft } else { half_fft };
         let mut key = vec![half_fft as f64, self.pre_gain_lin];
         key.extend(self.biquads.iter().flat_map(|b| [b.b0, b.b1, b.b2, b.a1, b.a2]));
         if let Some((k, ir)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -506,11 +517,13 @@ impl PeqChain {
         }
         rustfft::FftPlanner::<f64>::new().plan_fft_inverse(fft_n).process(&mut spec);
 
+        // Only the ends are faded: a window that already falls near the centre flattens narrow bass bands.
+        let fade = (center / 4) as f64;
         let ir: Vec<f64> = (0..taps)
             .map(|i| {
-                let phase = 2.0 * PI * (i as f64) / ((taps - 1) as f64);
-                let w_bh = 0.35875 - 0.48829 * phase.cos() + 0.14128 * (2.0 * phase).cos() - 0.01168 * (3.0 * phase).cos();
-                spec[(fft_n + i - center) % fft_n].re / fft_n as f64 * w_bh
+                let to_end = i.min(taps - 1 - i) as f64;
+                let window = if to_end < fade { 0.5 - 0.5 * (PI * to_end / fade).cos() } else { 1.0 };
+                spec[(fft_n + i - center) % fft_n].re / fft_n as f64 * window
             })
             .collect();
         let ir = Arc::new(PreparedIr::new(vec![ir.clone(), ir], center));
@@ -722,6 +735,32 @@ mod tests {
                 let band = PeqBand { filter_type: BiquadType::Peaking, f0, gain_db: 6.0, q };
                 let db = chain_db(&PeqChain::new(fs, 0.0, &[band]), f0);
                 assert!((db - 6.0).abs() < 0.4, "{fs} Hz, {f0} Hz Q {q}: {db:.2} dB");
+            }
+        }
+    }
+
+    /// Room correction uses narrow bass bands. Both phase modes must follow the drawn curve there.
+    #[test]
+    fn test_narrow_bass_bands_reach_their_gain_in_both_phase_modes() {
+        for fs in [44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0] {
+            for (f0, gain_db, q) in [(20.0, -12.0, 10.0), (31.5, -12.0, 8.0), (45.0, -12.0, 8.0), (20.0, 12.0, 10.0), (31.5, 12.0, 10.0), (63.0, 6.0, 10.0), (80.0, -12.0, 10.0), (200.0, -12.0, 10.0)] {
+                let chain = PeqChain::new(fs, 0.0, &[PeqBand { filter_type: BiquadType::Peaking, f0, gain_db, q }]);
+                let ir = chain.linear_phase_ir();
+                let (taps, center) = ir.first_channel();
+                for f in [f0 * 0.94, f0, f0 * 1.06] {
+                    let target = 10.0 * analog_mag_sq(BiquadType::Peaking, f0, gain_db, q, f).log10();
+                    let w = 2.0 * PI * f / fs;
+                    let linear: f64 = taps.iter().enumerate().map(|(i, t)| t * (w * (i as f64 - center as f64)).cos()).sum();
+                    let minimum = {
+                        let c = &chain.biquads[0];
+                        let mag = |a: f64, b: f64, d: f64| (a + b * w.cos() + d * (2.0 * w).cos()).hypot(b * w.sin() + d * (2.0 * w).sin());
+                        mag(c.b0, c.b1, c.b2) / mag(1.0, c.a1, c.a2)
+                    };
+                    let (linear, minimum) = (20.0 * linear.abs().log10() - target, 20.0 * minimum.log10() - target);
+                    assert!(minimum.abs() < 0.01, "{fs} Hz, {f0} Hz Q {q} at {f:.1} Hz: minimum phase off by {minimum:.3} dB");
+                    let limit = if f0 < 30.0 { 0.65 } else { 0.2 };
+                    assert!(linear.abs() < limit, "{fs} Hz, {f0} Hz Q {q} at {f:.1} Hz: linear phase off by {linear:.2} dB");
+                }
             }
         }
     }
