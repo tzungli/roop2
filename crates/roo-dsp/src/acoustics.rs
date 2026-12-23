@@ -17,6 +17,25 @@ struct ClipRun {
     end: usize,
     level: f64,
     sign: f64,
+    /// Level just outside the flat top, and curvature of the parabola through the samples there
+    edge: f64,
+    curvature: f64,
+}
+
+impl ClipRun {
+    /// Plausible levels of sample `i`: around the parabola, with room for a flatter or sharper top.
+    fn bounds(&self, i: usize) -> (f64, f64) {
+        const FLATTER: f64 = 0.5;
+        const SHARPER: f64 = 1.5;
+        /// At most 6 dB above the clipping level.
+        const MAX_RISE: f64 = 2.0;
+
+        let half = (self.end - self.start + 2) as f64 * 0.5;
+        let x = i as f64 - (self.start + self.end) as f64 * 0.5;
+        let rise = self.edge + self.curvature * (half * half - x * x) - self.level;
+        let level = |room: f64| self.level + (room * rise).clamp(0.0, self.level * (MAX_RISE - 1.0));
+        (level(FLATTER), level(SHARPER))
+    }
 }
 
 /// Rebuild the peaks cut off by digital clipping. Clipping is recognised by its shape, a flat top
@@ -37,7 +56,6 @@ fn find_clip_runs(ch: &[f64]) -> Vec<ClipRun> {
     /// One or two samples at the top are no proof of clipping: accept them only near a longer run at
     /// the same level.
     const SHORT_REACH: usize = 44_100;
-
     let n = ch.len();
     let mut runs: Vec<ClipRun> = Vec::new();
     let mut i = 2usize;
@@ -80,7 +98,10 @@ fn find_clip_runs(ch: &[f64]) -> Vec<ClipRun> {
         if around.iter().any(|&v| v * sign > hi + TOL) {
             continue;
         }
-        runs.push(ClipRun { start, end, level: hi, sign });
+        let edge = (ch[start - 1] + ch[end + 1]) * 0.5 * sign;
+        let beyond = (ch[start - 2] + ch[end + 2]) * 0.5 * sign;
+        let curvature = (edge - beyond) / (len + 2) as f64;
+        runs.push(ClipRun { start, end, level: hi, sign, edge, curvature });
     }
 
     let confirmed: Vec<(usize, f64, f64)> = runs
@@ -107,8 +128,6 @@ fn declip_channel(ch: &mut [f64]) {
     const CONTEXT: usize = 1024;
     const GROUP: usize = 1024;
     const ITERATIONS: usize = 3;
-    /// At most 6 dB above the clipping level.
-    const MAX_RISE: f64 = 2.0;
 
     let runs = find_clip_runs(ch);
     let n = ch.len();
@@ -133,8 +152,10 @@ fn declip_channel(ch: &mut [f64]) {
             let Some(solved) = solve_autoregressive(window, &unknown) else {
                 break;
             };
-            for (&(i, level, sign), v) in unknown.iter().zip(solved) {
-                window[i] = sign * (v * sign).clamp(window[i].abs().min(level), level * MAX_RISE);
+            let clipped = runs[from..to].iter().flat_map(|r| (r.start..=r.end).map(move |i| (r, i)));
+            for ((run, i), v) in clipped.zip(solved) {
+                let (low, high) = run.bounds(i);
+                window[i - w0] = run.sign * (v * run.sign).clamp(low, high);
             }
         }
         next = after;
@@ -552,6 +573,25 @@ mod tests {
             im -= v * w.sin();
         }
         10.0 * (re * re + im * im).log10()
+    }
+
+    #[test]
+    fn test_declipper_does_not_overshoot() {
+        let mix: Vec<f64> = (0..4 * 44_100)
+            .map(|i| {
+                let t = i as f64 / 44_100.0 * 2.0 * PI;
+                (t * 220.0).sin() * 0.55 + (t * 554.0).sin() * 0.25 + (t * 1330.0).sin() * 0.2
+            })
+            .collect();
+        let max = mix.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for truth in [1.05, 1.2, 1.4] {
+            let mut l: Vec<f64> = mix.iter().map(|v| (v * truth / max).clamp(-1.0, 1.0)).collect();
+            let mut r = l.clone();
+            apply_declipper_stereo(&mut l, &mut r);
+            let rebuilt = l.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            println!("true peak {truth}: rebuilt {rebuilt:.3}");
+            assert!(rebuilt > 1.0 + 0.5 * (truth - 1.0) && rebuilt < truth * 1.1, "{truth} -> {rebuilt}");
+        }
     }
 
     #[test]
