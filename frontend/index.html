@@ -3159,8 +3159,6 @@
                   </div>
 
                   <!-- 區塊二：DSD 7 款調變器聲音特性與實測驗證 -->
-                  <p style="font-size: 12.5px; margin-bottom: 8px;"><strong>自訂濾波器</strong>：新建時的預設值（Blackman-Harris 窗、128 階、截止 0.95）在 44.1 kHz 音樂 4x 升頻時，20 kHz 衰減 0.03 dB，24 kHz 以上低於 -114 dB。自訂濾波器會保存，重新啟動後仍可使用。</p>
-
                   <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、rooUpscaler 7 款 DSD 調變器聲音特性與實測驗證 (DSD64 ~ DSD512)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
                     rooPlayer 內建純 64 位元浮點<strong>三級多相抗鏡像 Sigma-Delta 調變架構</strong>：<strong>Stage 1</strong> 以所選旗艦 FIR / Partitioned FFT 升頻至 352.8 kHz 消除近端鏡像（&lt; -180 ~ -210 dB）➔ <strong>Stage 1B</strong> 以 <strong>AVX2 四相轉置 16-tap Kaiser 多相抗鏡像 FIR</strong> 升頻 4x 至 <strong>1.4112 MHz</strong>（0~50 kHz 維持 <strong>0.00000 dB</strong> 平坦、超聲鏡像壓制至 <strong>-135.44 dB</strong>）➔ <strong>Stage 2</strong> 以 AVX2 多核心平行調變直入 DSD 頻率。各款調變器特性與聽感如下：

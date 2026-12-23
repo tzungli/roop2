@@ -516,8 +516,6 @@
               </div>
 
               <!-- Section 2: rooUpscaler 7 DSD Modulators: Sonic Character & Benchmarks -->
-              <p style="font-size: 12.5px; margin-bottom: 8px;"><strong>Custom filters</strong>: The starting values of a new filter (Blackman-Harris window, 128 taps, cutoff 0.95) give -0.03 dB at 20 kHz and stay below -114 dB from 24 kHz when upsampling 44.1 kHz music 4x. Custom filters are saved and remain available after a restart.</p>
-
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 7 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
                 rooPlayer features a pure 64-bit floating-point <strong>Three-Stage Polyphase Anti-Imaging Sigma-Delta Architecture</strong>: <strong>Stage 1</strong> upsamples to 352.8 kHz via the selected FIR / Partitioned FFT filter &rarr; <strong>Stage 1B</strong> upsamples 4x to <strong>1.4112 MHz</strong> via an <strong>AVX2 4-phase 16-tap Kaiser Anti-Imaging FIR</strong> (0.00000 dB flat 0–50 kHz, -135.44 dB image suppression) &rarr; <strong>Stage 2</strong> feeds parallel AVX2 modulators into native DSD rates:
