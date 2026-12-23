@@ -13594,6 +13594,10 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   box-shadow: 0 0 0 1px #a855f7;
 }
 
+.muse-direct-card {
+  cursor: default;
+}
+
 .muse-card-body {
   display: flex;
   flex-direction: column;
@@ -19587,7 +19591,7 @@ body.roo-window-hidden *::after {
   box-shadow: none !important;
 }
 
-.muse-chain-card:hover {
+.muse-chain-card:not(.muse-direct-card):hover {
   background: var(--overview-tonal-hover) !important;
 }
 

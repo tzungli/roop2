@@ -76,9 +76,10 @@ function normalizePeqSettings(raw) {
   return { enabled: !!(raw && raw.enabled), linearPhase: !!(raw && raw.linearPhase), preset, bands };
 }
 
-function countActivePeqBands() {
-  if (isAnalogExclusiveMode()) return 0;
-  const peq = state.dsp && state.dsp.peq;
+function countActivePeqBands(dspOverride = null) {
+  const cfg = dspOverride || state.dsp;
+  if (isAnalogExclusiveMode(cfg)) return 0;
+  const peq = cfg && cfg.peq;
   if (!peq || !peq.enabled) return 0;
   return peq.bands.filter(b => b.on).length;
 }
@@ -114,6 +115,43 @@ function parseCrossfeedLevelNum(val) {
   if (val === 'high') return 8;
   const n = Number(val);
   return Number.isFinite(n) && n >= 1 ? Math.max(1, Math.min(10, n)) : 5;
+}
+
+// DSF 直通：DSD 檔不經任何處理。DoP 只有 DSD64 的 .dsf 能維持位元不變，其他改送原生 DSD
+function dsfDirectActive(track, dspOverride = null) {
+  const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
+  return !!(cfg.dsfDirect && track && isDsdFilePath(track.filePath));
+}
+
+// 實際作用在這首曲目上的 DSP 設定；直通時所有處理都視為關閉，使用者的設定本身不變
+function effectiveDspForTrack(track, dspOverride = null) {
+  const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
+  if (!dsfDirectActive(track, cfg)) return cfg;
+  const exactDop = /\.dsf$/i.test(track.filePath) && (Number(track.sampleRate) || 2822400) === 2822400;
+  return {
+    ...cfg,
+    enabled: false,
+    dsdTransport: cfg.dsdTransport === 'dop' && exactDop ? 'dop' : 'native',
+    dsd48k: false,
+    ultrasonicFilter: 'none',
+    dacBits: 0,
+    dsdHeadroomDb: -3,
+    declip: false,
+    headroomEnabled: false,
+    analogProcessingEnabled: false,
+    radioEnhance: 'off',
+    analogMode: 'off',
+    delayLMs: 0,
+    delayRMs: 0,
+    balanceDb: 0,
+    invertL: false,
+    invertR: false,
+    loudnessEnabled: false,
+    crossfeedEnabled: false,
+    peq: null,
+    conv: null,
+    replayGain: null
+  };
 }
 
 function isAnalogExclusiveMode(dspOverride = null) {
@@ -347,8 +385,8 @@ function dspExtraPayloadJson(dspOverride = null) {
   return JSON.stringify(e);
 }
 
-function peqPayloadJson() {
-  const p = buildPeqPayload();
+function peqPayloadJson(dspOverride = null) {
+  const p = buildPeqPayload(dspOverride);
   return p ? JSON.stringify(p) : '';
 }
 
@@ -371,8 +409,8 @@ function buildConvPayload(dspOverride = null) {
   return { enabled: true, irPath: conv.irPath };
 }
 
-function convPayloadJson() {
-  const p = buildConvPayload();
+function convPayloadJson(dspOverride = null) {
+  const p = buildConvPayload(dspOverride);
   return p ? JSON.stringify(p) : '';
 }
 
@@ -407,9 +445,9 @@ function sameReplayGainAlbum(a, b) {
 }
 
 function computeReplayGainInfo(track = null, dspOverride = null) {
-  const dspCfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
-  const rg = normalizeReplayGainSettings(dspCfg.replayGain);
   const trk = track || ((typeof state !== 'undefined' && state.currentTrackIndex >= 0 && state.queue && state.queue[state.currentTrackIndex]) || null);
+  const dspCfg = effectiveDspForTrack(trk, dspOverride);
+  const rg = normalizeReplayGainSettings(dspCfg.replayGain);
   const inactive = {
     active: false,
     hasGainOffset: false,
@@ -513,9 +551,10 @@ function computeReplayGainInfo(track = null, dspOverride = null) {
 
 // True when any native-DSP processing must run: upsampling engine on, PEQ active, convolution active, extra acoustics active, or non-zero ReplayGain.
 function localDspActive(track = null) {
-  const analogLock = isAnalogExclusiveMode();
+  const dsp = effectiveDspForTrack(track);
+  const analogLock = isAnalogExclusiveMode(dsp);
   const rg = computeReplayGainInfo(track);
-  return (!analogLock && !!(state.dsp && state.dsp.enabled)) || countActivePeqBands() > 0 || !!buildConvPayload() || hasActiveDspExtra() || (rg.active && rg.hasGainOffset);
+  return (!analogLock && !!dsp.enabled) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || hasActiveDspExtra(dsp) || (rg.active && rg.hasGainOffset);
 }
 
 // 超音波防護只有 none / 30k / 40k；舊版的 20k、50k 轉為最接近的檔位。
@@ -628,7 +667,7 @@ async function loadFilterPluginsUI() {
 // off but PEQ / convolution is active, sampleRate stays at the track's native rate
 // (native-rate-only processing).
 function buildDspOptions(track, dspOverride = null) {
-  const dspCfg = dspOverride || state.dsp || {};
+  const dspCfg = effectiveDspForTrack(track, dspOverride);
   const analogLock = isAnalogExclusiveMode(dspCfg);
   const engineOn = !analogLock && !!dspCfg.enabled;
   const peqPayload = buildPeqPayload(dspCfg);
@@ -724,6 +763,7 @@ const state = {
         rateMode: sanitizedRateMode,
         dsdOrder: parsedDsdOrder,
         dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
+        dsfDirect: saved.dsfDirect === true,
         dsd48k: saved.dsd48k === true,
         filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
         ultrasonicFilter: normalizeUltrasonicFilter(saved.ultrasonicFilter),
@@ -758,7 +798,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -17708,15 +17748,18 @@ async function playDsdTrack(track, startSec = 0) {
       await exclusiveEnsureCapability(false);
     }
     const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
-    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
-    const peqJson = peqPayloadJson();
-    const convJson = convPayloadJson();
-    const dspExtraJson = dspExtraPayloadJson();
-    const extraActive = hasActiveDspExtra();
+    const dsp = effectiveDspForTrack(track);
+    const direct = dsfDirectActive(track);
+    const wantDop = dsp.dsdTransport === 'dop';
+    const peqJson = peqPayloadJson(dsp);
+    const convJson = convPayloadJson(dsp);
+    const dspExtraJson = dspExtraPayloadJson(dsp);
+    const extraActive = hasActiveDspExtra(dsp);
     const nativeDsdRate = (Number(track.sampleRate) >= 2822400) ? Number(track.sampleRate) : 2822400;
-    if (useEx && isAsio && !wantDop && !peqJson && !convJson && !extraActive && rgGainDb === null && startSec === 0 && exclusiveSupportedDsdRates().includes(nativeDsdRate)) {
+    if (useEx && isAsio && !wantDop && !peqJson && !convJson && !extraActive && rgGainDb === null && (startSec === 0 || direct) && exclusiveSupportedDsdRates().includes(nativeDsdRate)) {
       const nativeUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, 0, '', '', null, false, false, true, '');
       if (nativeUrl && await exclusiveStartStream(track, 0, nativeUrl, nativeDsdRate, { dsdNative: true, pcmBits: 1 })) {
+        if (startSec > 0) exclusiveSeekTo(startSec); // 原生 DSD 串流一律從頭開始，再跳到目前位置
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
@@ -17835,18 +17878,21 @@ function sharedOutputTargetRate(srcRate, rawTargetRate, requestedDsd) {
 
 // 本機輸出（共享 / WASAPI 獨佔 / ASIO）實際送出的規格；reason 為與設定不同時的一行原因
 function resolveLocalOutputPlan(track) {
-  const dsp = state.dsp || {};
+  const dsp = effectiveDspForTrack(track);
   const srcRate = Number(track && track.sampleRate) || 44100;
   const isAsio = isAsioZone(state.activeAudioZone);
   const isDsdFile = isDsdFilePath(track && track.filePath);
   const engineBypassed = !!(track && (track.isKkbox || track.isDemo));
-  const srcOn = !engineBypassed && !isAnalogExclusiveMode() && !!dsp.enabled;
+  const srcOn = !engineBypassed && !isAnalogExclusiveMode(dsp) && !!dsp.enabled;
   const mode = String(dsp.rateMode || '4x').toLowerCase();
   const wantDsd = srcOn && !isDsdFile && isDsdRateMode(mode);
   const wantDop = dsp.dsdTransport === 'dop';
   const wantRate = isDsdFile ? 88200 : (srcOn ? calculateTargetSampleRate(srcRate, mode) : srcRate);
   const plan = { srcOn: srcOn && !isDsdFile, isDsdFile, exclusive: false, rate: wantRate, bits: 24, dsd: '', dop: false, reason: '' };
-  const noDsdReason = isAsio ? `ASIO 裝置不支援 ${mode.toUpperCase()}` : 'WASAPI 不支援原生 DSD';
+  const direct = dsfDirectActive(track);
+  const fileDsdRate = srcRate >= 2822400 ? srcRate : 2822400;
+  const wantDsdLabel = direct ? `DSD${Math.round(fileDsdRate / 44100 / 64) * 64}` : mode.toUpperCase();
+  const noDsdReason = isAsio ? `ASIO 裝置不支援 ${wantDsdLabel}` : 'WASAPI 不支援原生 DSD';
 
   if (!engineBypassed && exclusiveActive && exclusiveRate) {
     plan.exclusive = true;
@@ -17867,6 +17913,10 @@ function resolveLocalOutputPlan(track) {
       plan.dsd = mode.toUpperCase();
       plan.rate = dsdBase * dsdMult;
       plan.bits = 1;
+    } else if (direct && isAsio && !wantDop && dsdRates.includes(fileDsdRate)) {
+      plan.dsd = wantDsdLabel;
+      plan.rate = fileDsdRate;
+      plan.bits = 1;
     } else if (wantDop && (wantDsd || isDsdFile) && exclusiveSupportedRates().includes(176400)) {
       plan.dop = true;
       plan.rate = 176400;
@@ -17879,13 +17929,13 @@ function resolveLocalOutputPlan(track) {
     if (!isDsdFile && !engineBypassed && localDspActive(track)) {
       plan.rate = sharedOutputTargetRate(srcRate, wantRate, wantDsd);
     }
-    if (wantDsd) plan.reason = '共享模式不支援 DSD，改以 PCM 輸出';
+    if (wantDsd || direct) plan.reason = '共享模式不支援 DSD，改以 PCM 輸出';
     else if (plan.rate !== wantRate) plan.reason = '共享模式上限 96 kHz';
   }
 
   if (plan.exclusive && !plan.reason) {
     if (wantDsd && plan.dop && mode !== 'dsd64') plan.reason = 'DoP 固定為 DSD64';
-    else if (wantDsd && !plan.dsd && !plan.dop) plan.reason = `${noDsdReason}，改以 PCM 輸出`;
+    else if ((wantDsd || direct) && !plan.dsd && !plan.dop) plan.reason = `${noDsdReason}，改以 PCM 輸出`;
     else if (!wantDsd && !isDsdFile && plan.rate !== wantRate) plan.reason = `裝置不支援 ${formatKhz(wantRate)}`;
   }
   if (!plan.reason && isDsdFile && srcOn && !plan.dsd && !plan.dop) plan.reason = 'DSD 檔案固定轉為 88.2kHz';
@@ -18101,6 +18151,7 @@ function updateSignalPathUI(track = null) {
   const signalSoxDesc = document.getElementById('signalSoxDesc');
 
   // Output Zone Info
+  const outDsp = effectiveDspForTrack(track);
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     const isAirPlayZone = state.activeDlnaDevice.protocol === 'airplay' || String(state.activeAudioZone || '').startsWith('airplay:');
     if (signalOutputIcon) signalOutputIcon.textContent = isAirPlayZone ? '📶' : '📡';
@@ -18110,10 +18161,10 @@ function updateSignalPathUI(track = null) {
     if (signalOutputDesc) {
       if (isAirPlayZone) {
         signalOutputDesc.textContent = `透過區網即時傳輸 44.1kHz / 16-bit ALAC 無損串流至 ${state.activeDlnaDevice.ip} (AirPlay RAOP)`;
-      } else if (state.dsp && state.dsp.dsdTransport === 'dop' && ((state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) || (track && track.filePath && /\.dsf$/i.test(track.filePath)))) {
+      } else if (outDsp && outDsp.dsdTransport === 'dop' && ((outDsp.enabled && isDsdRateMode(outDsp.rateMode)) || (track && track.filePath && /\.dsf$/i.test(track.filePath)))) {
         signalOutputDesc.textContent = `透過區網即時傳輸 DSD64 DoP (176.4kHz / 24-bit) 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
-      } else if (state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) {
-        signalOutputDesc.textContent = `透過區網即時傳輸 1-bit ${state.dsp.rateMode.toUpperCase()} DSF 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
+      } else if (outDsp && outDsp.enabled && isDsdRateMode(outDsp.rateMode)) {
+        signalOutputDesc.textContent = `透過區網即時傳輸 1-bit ${outDsp.rateMode.toUpperCase()} DSF 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
       } else {
         signalOutputDesc.textContent = `透過區網即時串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
       }
@@ -18262,22 +18313,23 @@ function updateSignalPathUI(track = null) {
 
   const ext = trkFmt;
   const isNativeDsd = ext === 'DSF' || ext === 'DFF' || ext === 'DSD' || (track.fileName && /\.(dsf|dff)$/i.test(track.fileName)) || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
-  const isDspActive = state.dsp && state.dsp.enabled;
+  const dspNow = effectiveDspForTrack(track);
+  const isDspActive = dspNow && dspNow.enabled;
 
   if (isDspActive) {
     const srcRate = track.sampleRate || 44100;
-    const targetRate = calculateTargetSampleRate(srcRate, state.dsp.rateMode);
+    const targetRate = calculateTargetSampleRate(srcRate, dspNow.rateMode);
     const srcKhz = formatKhz(srcRate);
     const targetKhz = formatKhz(targetRate);
 
-    const orderNum = state.dsp.dsdOrder || 5;
+    const orderNum = dspNow.dsdOrder || 5;
     const phaseDesc = filterLabel(curPhase);
 
-    if (isDsdRateMode(state.dsp.rateMode)) {
-      const isDopTransport = state.dsp.dsdTransport === 'dop';
-      const effectiveMode = isDopTransport ? 'dsd64' : state.dsp.rateMode;
+    if (isDsdRateMode(dspNow.rateMode)) {
+      const isDopTransport = dspNow.dsdTransport === 'dop';
+      const effectiveMode = isDopTransport ? 'dsd64' : dspNow.rateMode;
       const mhz = getDsdMhz(effectiveMode);
-      const modeUpper = isDopTransport ? 'DSD64 DoP' : state.dsp.rateMode.toUpperCase();
+      const modeUpper = isDopTransport ? 'DSD64 DoP' : dspNow.rateMode.toUpperCase();
 
       const orderTag = dsdOrderLabel(orderNum);
       if (signalPathBadge) signalPathBadge.textContent = isDopTransport
@@ -18298,7 +18350,7 @@ function updateSignalPathUI(track = null) {
       if (engineDesc) engineDesc.textContent = `${orderNum} 階 64-bit 浮點即時超取樣調變碼流 (${phaseDesc})，高頻噪聲上移至 100 kHz 射頻頻段，維持音訊帶平坦模擬聽感`;
       if (signalPathDot) signalPathDot.className = 'signal-dot dsd-gold';
     } else {
-      const modeUpper = state.dsp.rateMode.toUpperCase();
+      const modeUpper = dspNow.rateMode.toUpperCase();
       const outBitLabel = (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveSupportedBits === 'function')
         ? exclusiveSupportedBits()
         : 24;
@@ -18319,8 +18371,8 @@ function updateSignalPathUI(track = null) {
   } else if (isNativeDsd) {
     const dsdRate = track.sampleRate ? `${(track.sampleRate / 1000000).toFixed(1)}MHz` : '2.8MHz';
     const isDlna = state.activeAudioZone !== 'local' && state.activeDlnaDevice;
-    const peqOn = countActivePeqBands() > 0;
-    const convOn = !!buildConvPayload();
+    const peqOn = countActivePeqBands(dspNow) > 0;
+    const convOn = !!buildConvPayload(dspNow);
     const rgInfoDsd = computeReplayGainInfo(track);
     const rgOnDsd = rgInfoDsd.active && rgInfoDsd.hasGainOffset;
     const procOn = peqOn || convOn || rgOnDsd;
@@ -18341,7 +18393,7 @@ function updateSignalPathUI(track = null) {
 
       if (engineTitle) engineTitle.textContent = procOn ? `rooPlayer DSD-to-PCM + ${procLabel} Streamer` : 'rooPlayer Bit-Perfect DSD Streamer';
       if (engineDesc) engineDesc.textContent = procOn
-        ? `原生 DSD 即時降採樣至 24-bit 88.2kHz，並以${procLabel}處理${peqOn ? `（${countActivePeqBands()} 段 PEQ）` : ''}`
+        ? `原生 DSD 即時降採樣至 24-bit 88.2kHz，並以${procLabel}處理${peqOn ? `（${countActivePeqBands(dspNow)} 段 PEQ）` : ''}`
         : '原生 1-bit DSD (Sony DSF) 直通傳輸至網路渲染器，無重取樣或轉換';
       if (signalPathDot) signalPathDot.className = 'signal-dot dsd-gold';
     } else {
@@ -18355,7 +18407,7 @@ function updateSignalPathUI(track = null) {
 
       if (engineTitle) engineTitle.textContent = 'rooPlayer DSD-to-PCM Audio Engine';
       if (engineDesc) engineDesc.textContent = procOn
-        ? `64-bit 浮點即時降採樣 (Decimation Filter) ＋ ${procLabel}${peqOn ? `（${countActivePeqBands()} 段 PEQ）` : ''} ➔ 24-bit 88.2kHz PCM`
+        ? `64-bit 浮點即時降採樣 (Decimation Filter) ＋ ${procLabel}${peqOn ? `（${countActivePeqBands(dspNow)} 段 PEQ）` : ''} ➔ 24-bit 88.2kHz PCM`
         : '64-bit 浮點即時降採樣 (Decimation Filter) ➔ 24-bit 88.2kHz PCM';
       if (signalPathDot) signalPathDot.className = 'signal-dot purple';
     }
@@ -18363,9 +18415,9 @@ function updateSignalPathUI(track = null) {
     const sampleKhz = formatKhz(track.sampleRate || 44100);
     const bitDepth = track.bitDepth || track.bitsPerSample || 16;
     const isLossless = track.isLossless || ['WAV', 'FLAC', 'AIFF', 'ALAC', 'APE'].includes(trkFmt) || track.isTidal;
-    const peqN = countActivePeqBands();
+    const peqN = countActivePeqBands(dspNow);
     const peqOn = peqN > 0;
-    const convOn = !!buildConvPayload();
+    const convOn = !!buildConvPayload(dspNow);
     const rgInfoPcm = computeReplayGainInfo(track);
     const rgOnPcm = rgInfoPcm.active && rgInfoPcm.hasGainOffset;
     const procParts = [];
@@ -18387,7 +18439,7 @@ function updateSignalPathUI(track = null) {
 
     if (engineTitle) engineTitle.textContent = procOn ? 'rooPlayer Native DSP (原生率處理)' : 'rooPlayer Core Audio Engine';
     if (engineDesc) engineDesc.textContent = procOn
-      ? `原生 ${sampleKhz} 不升頻即時處理：${procLabel}${peqOn ? `（自動預降 ${peqHeadroomDb().toFixed(1)} dB）` : ''}`
+      ? `原生 ${sampleKhz} 不升頻即時處理：${procLabel}${peqOn ? `（自動預降 ${peqHeadroomDb(dspNow).toFixed(1)} dB）` : ''}`
       : '64-bit 浮點無損混音核心，零採樣損失處理';
     if (signalPathDot) signalPathDot.className = 'signal-dot purple';
   }
@@ -18399,7 +18451,7 @@ function updateSignalPathUI(track = null) {
   //  - engine off (PEQ-only): right after the source stage (PEQ runs at the native rate)
   const peqStage = document.getElementById('signalPeqStage');
   const peqArrow = document.getElementById('signalPeqArrow');
-  const peqActiveCount = countActivePeqBands();
+  const peqActiveCount = countActivePeqBands(dspNow);
   if (peqStage && peqArrow) {
     if (peqActiveCount > 0) {
       const stagesEl = peqStage.parentElement;
@@ -18430,7 +18482,7 @@ function updateSignalPathUI(track = null) {
   //  - engine off (conv-only): right after the source stage or after the PEQ node
   const convStage = document.getElementById('signalConvStage');
   const convArrow = document.getElementById('signalConvArrow');
-  const convActive = !!buildConvPayload();
+  const convActive = !!buildConvPayload(dspNow);
   if (convStage && convArrow) {
     if (convActive) {
       const stagesEl = convStage.parentElement;
@@ -18464,7 +18516,7 @@ function updateSignalPathUI(track = null) {
       convStage.style.display = 'flex';
       const convDesc = document.getElementById('signalConvDesc');
       if (convDesc) {
-        const irName = (state.dsp.conv.irPath || '').replace(/\\/g, '/').split('/').pop();
+        const irName = (dspNow.conv.irPath || '').replace(/\\/g, '/').split('/').pop();
         convDesc.textContent = `卷積濾波器：分割式頻域處理（IR: ${irName}）`;
       }
     } else {
@@ -18818,21 +18870,21 @@ function updateSignalPathUI(track = null) {
     const srcKhz = formatKhz(srcRate);
     let bitDepthStr = circleFmt === 'DSD' ? '1bit' : `${track.bitDepth || track.bitsPerSample || 16}bit`;
 
-    const analogLock = isAnalogExclusiveMode();
+    const analogLock = isAnalogExclusiveMode(dspNow);
     const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
     const isAirPlayOut = isDlna && isAirplayOutputZone();
     const plan = isDlna ? null : resolveLocalOutputPlan(track);
     const srcOn = isDlna
-      ? (!isAirPlayOut && !analogLock && !!(state.dsp && state.dsp.enabled))
+      ? (!isAirPlayOut && !analogLock && !!(dspNow && dspNow.enabled))
       : plan.srcOn;
-    const peqN = countActivePeqBands();
+    const peqN = countActivePeqBands(dspNow);
     const peqOn = peqN > 0;
-    const convOn = !!buildConvPayload();
+    const convOn = !!buildConvPayload(dspNow);
     const rgInfoPop = computeReplayGainInfo(track);
     const rgOnPop = rgInfoPop.active && rgInfoPop.hasGainOffset;
-    const headroomOn = !analogLock && !!(state.dsp && state.dsp.headroomEnabled && Number(state.dsp.headroomDb || 0) < 0);
-    const crossfeedOn = !analogLock && !!(state.dsp && state.dsp.crossfeedEnabled);
-    const dspExtraPop = buildDspExtraPayload();
+    const headroomOn = !analogLock && !!(dspNow && dspNow.headroomEnabled && Number(dspNow.headroomDb || 0) < 0);
+    const crossfeedOn = !analogLock && !!(dspNow && dspNow.crossfeedEnabled);
+    const dspExtraPop = buildDspExtraPayload(dspNow);
     const radioModePop = dspExtraPop.radioEnhance && dspExtraPop.radioEnhance !== 'off' ? dspExtraPop.radioEnhance : '';
     const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
     const analogProcActive = !!(radioModePop || analogModePop);
@@ -18862,7 +18914,7 @@ function updateSignalPathUI(track = null) {
         badgeText = `${circleFmt} ➔ ${plan.label} (DSP)`;
       } else if (srcOn) {
         if (isDsdRateMode(curRateMode)) {
-          badgeText = `${circleFmt} ➔ ${state.dsp.dsdTransport === 'dop' ? 'DSD64 DoP' : curRateMode.toUpperCase()} (DSP)`;
+          badgeText = `${circleFmt} ➔ ${dspNow.dsdTransport === 'dop' ? 'DSD64 DoP' : curRateMode.toUpperCase()} (DSP)`;
         } else {
           const tgtRate = calculateTargetSampleRate(srcRate, curRateMode);
           badgeText = `${circleFmt} ➔ ${formatKhz(tgtRate)} (DSP)`;
@@ -18870,7 +18922,7 @@ function updateSignalPathUI(track = null) {
       } else if (procLabel) {
         badgeText = `${circleFmt} ${srcKhz} ${bitDepthStr} (${procLabel})`;
       }
-    } else if (isLocalExclusive || (isDlna && isNativeDsd)) {
+    } else if (isLocalExclusive || (isDlna && isNativeDsd && !isAirPlayOut)) {
       qualityTitle = isNativeDsd ? '訊號路徑: 無損 DSD (Bit-Perfect)' : '訊號路徑: 位元完美 (Bit-Perfect)';
       dotColor = isNativeDsd ? 'gold' : 'purple';
       if (isNativeDsd) {
@@ -18934,7 +18986,7 @@ function updateSignalPathUI(track = null) {
       if (headroomOn) {
         timelineStepHeadroom.style.display = 'flex';
         if (timelineHeadroomDesc) {
-          const hrDb = Number(state.dsp.headroomDb || -3);
+          const hrDb = Number(dspNow.headroomDb || -3);
           timelineHeadroomDesc.textContent = `64-bit 浮點動態餘量調整 ${hrDb.toFixed(1)} dB`;
         }
       } else {
@@ -18995,8 +19047,8 @@ function updateSignalPathUI(track = null) {
         timelineStepCrossfeed.style.display = 'flex';
         if (timelineCrossfeedDesc) {
           const cfPresetMap = { chumoy: 'Chu Moy', bauer: 'Bauer (BS2B)', meier: 'Jan Meier' };
-          const pName = cfPresetMap[state.dsp.crossfeedPreset] || 'Chu Moy';
-          const lv = parseCrossfeedLevelNum(state.dsp.crossfeedLevel);
+          const pName = cfPresetMap[dspNow.crossfeedPreset] || 'Chu Moy';
+          const lv = parseCrossfeedLevelNum(dspNow.crossfeedLevel);
           timelineCrossfeedDesc.textContent = `${pName} • 強度 ${lv}`;
         }
       } else {
@@ -19011,8 +19063,8 @@ function updateSignalPathUI(track = null) {
       if (peqOn) {
         timelineStepPeq.style.display = 'flex';
         if (timelinePeqDesc) {
-          const linTag = state.dsp.peq && state.dsp.peq.linearPhase ? ' • 線性相位 FIR' : '';
-          timelinePeqDesc.textContent = `${peqN} 段啟用（預降 ${peqHeadroomDb().toFixed(1)} dB${linTag}）`;
+          const linTag = dspNow.peq && dspNow.peq.linearPhase ? ' • 線性相位 FIR' : '';
+          timelinePeqDesc.textContent = `${peqN} 段啟用（預降 ${peqHeadroomDb(dspNow).toFixed(1)} dB${linTag}）`;
         }
       } else {
         timelineStepPeq.style.display = 'none';
@@ -19026,7 +19078,7 @@ function updateSignalPathUI(track = null) {
       if (convOn) {
         timelineStepConv.style.display = 'flex';
         if (timelineConvDesc) {
-          const irName = (state.dsp.conv && state.dsp.conv.irPath ? state.dsp.conv.irPath : '').replace(/\\/g, '/').split('/').pop() || 'IR';
+          const irName = (dspNow.conv && dspNow.conv.irPath ? dspNow.conv.irPath : '').replace(/\\/g, '/').split('/').pop() || 'IR';
           timelineConvDesc.textContent = `分割式頻域卷積（${irName}）`;
         }
       } else {
@@ -19050,11 +19102,11 @@ function updateSignalPathUI(track = null) {
           if (srcOn) {
             const phaseName = filterLabel(curPhase);
             if (isDsdDsp) {
-              const dopOut = plan ? plan.dop : state.dsp.dsdTransport === 'dop';
+              const dopOut = plan ? plan.dop : dspNow.dsdTransport === 'dop';
               const outMode = dopOut ? 'dsd64' : curRateMode;
               const mhz = getDsdMhz(outMode);
               const modeUpper = dopOut ? 'DSD64 DoP' : outMode.toUpperCase();
-              const orderStr = dsdOrderLabel(state.dsp.dsdOrder);
+              const orderStr = dsdOrderLabel(dspNow.dsdOrder);
               const ultrasonic = ultrasonicMode !== 'none' ? ` • 防護 ${ultrasonicMode}` : '';
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName}${ultrasonic})`;
             } else {
@@ -19814,6 +19866,16 @@ function initMuseControls() {
       } else {
         navigateTo('overview');
       }
+    });
+  }
+
+  // DSF 直通
+  const toggleMuseDsfDirect = document.getElementById('toggleMuseDsfDirect');
+  if (toggleMuseDsfDirect) {
+    toggleMuseDsfDirect.addEventListener('change', () => {
+      state.dsp.dsfDirect = toggleMuseDsfDirect.checked;
+      triggerLiveDspUpdate({ forceNativeDsdRestart: true });
+      updatePlayerReplayGainBadge();
     });
   }
 
@@ -20964,6 +21026,7 @@ async function restartCurrentStreamWithDsp() {
   const track = state.queue[state.currentTrackIndex];
   if (!track || track.isDemo || !state.isPlaying) return;
   if (!track.filePath && !track.isTidal) return;
+  if (dsfDirectActive(track)) return;
   const curSec = getCurrentPlaybackTime();
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(track), Math.floor(curSec), buildDspOptions(track));
@@ -21856,6 +21919,11 @@ function syncDspInteractionConstraints() {
   const rateMode = String(state.dsp.rateMode || '4x').toLowerCase();
   const isDsd = isDsdRateMode(rateMode);
   const isDop = state.dsp.dsdTransport === 'dop';
+  const dsfDirect = !!state.dsp.dsfDirect;
+  const toggleDsfDirect = document.getElementById('toggleMuseDsfDirect');
+  if (toggleDsfDirect) toggleDsfDirect.checked = dsfDirect;
+  const dsfDirectStatus = document.getElementById('museDsfDirectStatus');
+  if (dsfDirectStatus) dsfDirectStatus.textContent = dsfDirect ? '啟用' : '停用';
   const isTrellisM8 = Number(state.dsp.dsdOrder) === 79;
   const dacBits = Number(state.dsp.dacBits || 0);
 
@@ -21867,9 +21935,9 @@ function syncDspInteractionConstraints() {
   });
 
   const transportGroup = document.getElementById('dspDsdTransportGroup');
-  if (transportGroup) transportGroup.classList.toggle('is-dsp-locked', !isDsd);
+  if (transportGroup) transportGroup.classList.toggle('is-dsp-locked', !isDsd && !dsfDirect);
   document.querySelectorAll('#dspDsdTransportSelector .dsp-pill[data-dsd-transport]').forEach(p => {
-    setDspPillDisabled(p, !isDsd, msg('僅 DSD 升頻模式適用', 'Applies to DSD upsampling mode only'));
+    setDspPillDisabled(p, !isDsd && !dsfDirect, msg('僅 DSD 升頻模式適用', 'Applies to DSD upsampling mode only'));
   });
   const toggle48k = document.getElementById('dspDsd48kToggle');
   if (toggle48k) {
@@ -22073,6 +22141,7 @@ function syncDspInteractionConstraints() {
     musePanelSrcEl.classList.toggle('is-dsp-locked', srcLocked);
     if (srcLocked) {
       musePanelSrcEl.querySelectorAll('.dsp-pill').forEach(p => {
+        if (dsfDirect && !isAirplay && p.hasAttribute('data-dsd-transport')) return; // 直通的 DSD 檔仍依此選擇傳輸方式
         setDspPillDisabled(p, true, srcLockedReason);
       });
     }
@@ -22169,7 +22238,7 @@ function triggerLiveDspUpdate(options = {}) {
   if (!track || track.isDemo || !track.filePath) return;
   const ext = (track.formatName || '').toUpperCase();
   const isDsd = ext === 'DSF' || ext === 'DFF' || /\.(dsf|dff)$/i.test(track.filePath);
-  const shouldRestart = !!state.dsp.enabled || (!!options.forceNativeDsdRestart && isDsd);
+  const shouldRestart = (!!state.dsp.enabled && !dsfDirectActive(track)) || (!!options.forceNativeDsdRestart && isDsd);
   if (!shouldRestart) return;
 
   // Debounce rapid DSP clicks/slider drags (250ms) to avoid back-to-back stream restarts
@@ -22227,7 +22296,7 @@ function initDspControls() {
 
       // If a track is currently playing, switch stream seamlessly
       const track = state.queue[state.currentTrackIndex];
-      if (track && !track.isDemo && track.filePath && state.isPlaying) {
+      if (track && !track.isDemo && track.filePath && state.isPlaying && !dsfDirectActive(track)) {
         const curSec = getCurrentPlaybackTime();
         if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
           window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(track), Math.floor(curSec), buildDspOptions(track));
@@ -25405,16 +25474,17 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
 
   try {
     const isAsio = isAsioZone(state.activeAudioZone);
-    const engineOn = !isAnalogExclusiveMode() && !!(state.dsp && state.dsp.enabled);
+    const dsp = effectiveDspForTrack(nextTrack);
+    const engineOn = !isAnalogExclusiveMode(dsp) && !!dsp.enabled;
     const isDsdFile = isDsdFilePath(nextTrack.filePath);
     const srcRate = Number(nextTrack.sampleRate) || 44100;
     const rgInfo = computeReplayGainInfo(nextTrack);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
-    const peqJson = peqPayloadJson();
-    const convJson = convPayloadJson();
-    const dspExtraJson = dspExtraPayloadJson();
-    const extraActive = hasActiveDspExtra();
-    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    const peqJson = peqPayloadJson(dsp);
+    const convJson = convPayloadJson(dsp);
+    const dspExtraJson = dspExtraPayloadJson(dsp);
+    const extraActive = hasActiveDspExtra(dsp);
+    const wantDop = dsp.dsdTransport === 'dop';
     const dsdOrder = (state.dsp && state.dsp.dsdOrder) || 5;
     const filterPhase = (state.dsp && state.dsp.filterPhase) || 'precise-linear';
     const ultrasonicFilter = effectiveUltrasonicFilter(nextTrack);
@@ -25438,6 +25508,8 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         );
       }
     } else if (isDsdFile && !engineOn) {
+      // 直通曲目能以原生 DSD 輸出時不接在 PCM 串流後面，換曲時另開 DSD 串流
+      if (dsfDirectActive(nextTrack) && isAsio && !wantDop && exclusiveSupportedDsdRates().includes(Math.max(2822400, srcRate))) return;
       if (wantDop && exclusiveRate === 176400 && exclusiveBits === 24) {
         nextUrl = await window.electronAPI.getDsdStreamUrl(nextTrack.filePath, 0, peqJson, convJson, rgGainDb, true, true, false, dspExtraJson);
       } else if (!wantDop && exclusiveRate === 88200 && exclusiveBits === 24) {
@@ -25714,7 +25786,7 @@ function exclusiveOutputMatchesSource(track) {
   const srcRate = Number(track.sampleRate) || 44100;
   if (isDsdFilePath(track.filePath)) {
     if (exclusiveDsdNative) return true;
-    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    const wantDop = effectiveDspForTrack(track).dsdTransport === 'dop';
     return wantDop && exclusiveRate === 176400 && srcRate === 2822400 && /\.dsf$/i.test(track.filePath);
   }
   const srcBits = Number(track.bitDepth || track.bitsPerSample) || 16;
@@ -30080,6 +30152,7 @@ function cloneDspConfig(dspObj) {
     rateMode: src.rateMode || '2x',
     dsdOrder: normalizeDsdOrder(src.dsdOrder),
     dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
+    dsfDirect: src.dsfDirect === true,
     dsd48k: !!src.dsd48k,
     filterPhase: src.filterPhase || 'precise-linear',
     ultrasonicFilter: normalizeUltrasonicFilter(src.ultrasonicFilter),
@@ -31439,7 +31512,7 @@ async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
     _dlnaRxActiveDlnaDeviceId = null;
     const isNativeDsd = String(track.formatName || '').toUpperCase() === 'DSF'
       || /\.(dsf|dff)$/i.test(track.filePath || '');
-    const dsdUpsample = !!(state.dsp && state.dsp.enabled && typeof isDsdRateMode === 'function' && isDsdRateMode(state.dsp.rateMode));
+    const dsdUpsample = !!(state.dsp && state.dsp.enabled && !dsfDirectActive(track) && typeof isDsdRateMode === 'function' && isDsdRateMode(state.dsp.rateMode));
     if (isNativeDsd && !dsdUpsample && typeof playDsdTrack === 'function') {
       await playDsdTrack(track, startSec);
     } else if (typeof playSoxTrack === 'function') {

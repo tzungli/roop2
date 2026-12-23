@@ -1023,6 +1023,8 @@
     '5 階 (CRFB)': '5th Order (CRFB)',
     '7 階 (CLANS)': '7th Order (CLANS)',
     'DSD 傳輸方式': 'DSD Transport',
+    'DSF 直通': 'DSF Direct',
+    'DSF 與 DFF 檔略過所有音效處理': 'DSF and DFF files skip all sound processing',
     'DSD 餘裕 / 修復': 'DSD Headroom / De-Clip',
     '電台音質強化': 'Radio Enhancer',
     '多區群組同步': 'Multi-Room Group',

@@ -45,8 +45,12 @@
     '有處理時最高 88.2／96 kHz，DSD 升頻改以 2x PCM 輸出，之後由系統混音器再轉一次取樣率。': 'Up to 88.2/96 kHz when processing. DSD upsampling becomes 2x PCM. The system mixer then resamples again.',
     '繞過 Windows 混音器，取樣率依裝置支援選擇。DSD 升頻走 DoP，否則改以 4x PCM 輸出。': 'Bypasses the Windows mixer at a rate the device supports. DSD upsampling uses DoP, otherwise 4x PCM.',
     '裝置支援時直接送原生 DSD，否則改 DoP 或 PCM。': 'Sends native DSD if supported, otherwise DoP or PCM.',
-    '原始位元直送': 'Original bits', '不解碼、不降採樣': 'No decoding or decimation', '僅 .dsf 的 DSD64': 'DSD64 .dsf only',
-    '位元不變': 'Bits unchanged', '原生 DSD 或 DoP': 'Native DSD or DoP', 'ASIO（從頭播放時）': 'ASIO (from the start)',
+    '或開啟 DSF 直通': 'or DSF Direct on',
+    '無法傳送 DSD。開啟 DSF 直通時只轉成 PCM，不套用音效。': 'Cannot carry DSD. With DSF Direct on, files are only converted to PCM, with no effects.',
+    'DSD 傳輸方式選 DoP 才能直通，而且只限 DSD64 的 .dsf，其他檔案轉成 PCM。': 'Direct output needs DSD Transport set to DoP and a DSD64 .dsf file. Other files are converted to PCM.',
+    '裝置支援時直接送原生 DSD。沒開啟 DSF 直通時，從中間開始播放會轉成 PCM。': 'Sends native DSD if supported. Without DSF Direct, starting mid-track converts to PCM.',
+    '無法傳送 DSD。開啟 DSF 直通時只轉成 44.1 kHz，不套用音效。': 'Cannot carry DSD. With DSF Direct on, files are only converted to 44.1 kHz, with no effects.', '不解碼、不降採樣': 'No decoding or decimation', '僅 .dsf 的 DSD64': 'DSD64 .dsf only',
+    '位元不變': 'Bits unchanged', '原生 DSD 或 DoP': 'Native DSD or DoP',
     '在本機播放': 'Local playback', '降採樣': 'Decimate', '88.2／96 kHz PCM': '88.2/96 kHz PCM',
     '削波修復到聲道調整': 'De-Clip to channel', '七項處理，順序與': 'Seven stages, same', 'PCM 檔相同': 'order as PCM files',
     '對 DSD 檔不作用': 'No effect on DSD files', '固定 5 階標準調變器': 'Always SDM-5', '限幅與三角分佈抖動': 'Limiter, TPDF dither',
@@ -143,12 +147,18 @@
     {
       id: 'dsd', nav: 'DSD 檔', src: '.dsf / .dff',
       lanes: [
-        { col: 0, c: 'bit', head: ['全部關閉', '原始位元直送'], st: [['直通', 'a', ['不解碼、不降採樣']], ['DSD64 DoP', 'o', ['僅 .dsf 的 DSD64', '位元不變'], '176.4 kHz／24-bit']], out: ['原生 DSD 或 DoP', 'DLNA', 'ASIO（從頭播放時）', 'WASAPI 獨佔（僅 DoP）'] },
+        { col: 0, c: 'bit', head: ['全部關閉', '或開啟 DSF 直通'], st: [['直通', 'a', ['不解碼、不降採樣']], ['DSD64 DoP', 'o', ['僅 .dsf 的 DSD64', '位元不變'], '176.4 kHz／24-bit']], out: ['原生 DSD 或 DoP', 'DLNA', 'ASIO', 'WASAPI 獨佔（僅 DoP）'] },
         { col: 1, c: 'main', head: ['在本機播放'], st: [DECIMATE, SEVEN, ['真峰值餘裕', 'a'], ['取樣率轉換', 'x', ['對 DSD 檔不作用']], ...(isMac ? [] : [LOCAL_DOP]), ['限幅與三角分佈抖動', 'a', isMac ? [] : ['沒走 DoP 時'], '88.2／96 kHz 24-bit']], out: [isMac ? 'PCM' : 'PCM 或 DoP', 'System Output（PCM）', 'WASAPI 獨佔、ASIO'] },
         { col: 2, c: 'main', head: ['在 DLNA 播放', '且任一處理開啟'], st: [DECIMATE, SEVEN, ['超音波防護', 'o'], ['真峰值餘裕', 'a', ['依「DSD 餘裕」']], ['取樣率轉換', 'o', ['依「轉換濾波器」']]], tail: { head: 'PCM', st: [['限幅與抖動', 'a', [], '24-bit']] }, out: ['PCM', 'DLNA'] },
         { col: 3, from: 2, c: 'main', head: ['DSD 升頻或 DoP'], st: [['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512']], out: ['DSD 或 DoP', 'DLNA'] },
         { col: 4, c: 'ana', head: ANALOG, st: [DECIMATE, ['電台音質強化', 'o', ['與類比模擬二選一']], ['真峰值餘裕', 'a'], ['類比模擬', 'o', ['黑膠、盤帶、卡帶']], ['限幅與抖動', 'a', [], '24-bit']], out: ['PCM 88.2／96 kHz', 'System Output', 'WASAPI 獨佔、ASIO'] },
         { col: 5, c: 'air', head: ['輸出到 AirPlay'], st: [DECIMATE, ...AIRPLAY_FILE], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
+      ],
+      table: [
+        ['System Output', '無法傳送 DSD。開啟 DSF 直通時只轉成 PCM，不套用音效。'],
+        ['WASAPI 獨佔', 'DSD 傳輸方式選 DoP 才能直通，而且只限 DSD64 的 .dsf，其他檔案轉成 PCM。'],
+        ['ASIO', '裝置支援時直接送原生 DSD。沒開啟 DSF 直通時，從中間開始播放會轉成 PCM。'],
+        ['AirPlay', '無法傳送 DSD。開啟 DSF 直通時只轉成 44.1 kHz，不套用音效。']
       ]
     },
     {
