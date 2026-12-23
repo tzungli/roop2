@@ -107,6 +107,7 @@ async fn main() {
         }
     };
     commands::metadata::load_discogs_credentials_from_db(&db);
+    commands::dsp::load_user_filters(&app_data_dir);
 
     let rg_scan = commands::library::ReplayGainScanControl::new(true);
     let library_state = LibraryState {
