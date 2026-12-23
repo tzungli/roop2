@@ -14,6 +14,10 @@ const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// Audio still missing at the end that counts as an interrupted transfer.
 const CUT_SHORT_SECS: f64 = 3.0;
 const MAX_RETRIES: u8 = 3;
+/// A live source goes on at its own pace, so a buffer that ran dry stays nearly empty and every
+/// delay in the network would be heard. With less than this, it is filled up again.
+const LIVE_LOW_MS: f64 = 80.0;
+const REFILL_INTERVAL: Duration = Duration::from_secs(5);
 
 pub const NO_AUDIO_MESSAGE: &str = "播放器沒有收到音訊，請確認防火牆允許 rooPlayer（TCP 39840）";
 const LOST_AUDIO_MESSAGE: &str = "音訊傳送中斷";
@@ -24,6 +28,8 @@ pub enum Event {
     Ended,
     Advanced,
     Failed(String),
+    /// Live audio that the player still has. `stream` differs for every start and refill.
+    LiveBuffered { stream: u64, ms: f64 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +63,7 @@ pub struct Stream {
     decoded_at: Option<Instant>,
     broken: bool,
     position: f64,
+    refilled_at: Option<Instant>,
 }
 
 impl Stream {
@@ -76,10 +83,11 @@ impl Stream {
             decoded_at: None,
             broken: false,
             position: 0.0,
+            refilled_at: None,
         }
     }
 
-    fn is_live(&self) -> bool {
+    pub(crate) fn is_live(&self) -> bool {
         self.source.is_none()
     }
 
@@ -91,6 +99,25 @@ impl Stream {
     fn position_at(&self, elapsed_ms: u32) -> f64 {
         let pos = self.start_sec + (elapsed_ms as f64 / 1000.0 - self.lead_sec).max(0.0) * self.speed();
         if self.total_sec > 0.0 { pos.min(self.total_sec) } else { pos }
+    }
+
+    /// What a live stream starts with, in tenths of a second. The default buffer of the player holds
+    /// 0.6 s of DSD512 and 1.2 s of DSD256.
+    fn live_reserve_tenths(&self) -> u8 {
+        match self.format {
+            AudioFormat::Dsd { rate } if rate > 12_288_000 => 4,
+            AudioFormat::Dsd { rate } if rate > 6_144_000 => 8,
+            _ => 10,
+        }
+    }
+
+    fn buffered_ms(&self, stat: &Stat) -> f64 {
+        // The player holds 8 bytes for a sample of both channels, or for 32 bits of DSD of each
+        let (incoming, decoded) = match self.format {
+            AudioFormat::Pcm(f) => (f.rate as f64 * 2.0 * f.bits as f64 / 8.0, f.rate as f64 * 8.0),
+            AudioFormat::Dsd { rate } => (rate as f64 / 4.0, rate as f64 / 4.0),
+        };
+        (stat.stream_fullness as f64 / incoming + stat.output_fullness as f64 / decoded) * 1000.0
     }
 
     fn speed(&self) -> f64 {
@@ -116,6 +143,8 @@ pub struct Playback {
     pub restart_at: Option<f64>,
     /// The address of the podcast episode that plays or played last.
     pub episode: Option<String>,
+    /// Counts the starts and refills of live streams, after which the level of the buffer is another.
+    live_levels: u64,
     /// Start messages the player has not confirmed yet. Until then its reports are about an older stream.
     unconfirmed: u32,
 }
@@ -134,7 +163,7 @@ impl Playback {
             format: stream.format,
             threshold_kb: if live { 100 } else { 128 },
             // Live audio arrives no faster than it plays, so it needs a reserve
-            output_threshold: if live { 10 } else if left < 2.0 { 1 } else { reserve },
+            output_threshold: if live { stream.live_reserve_tenths() } else if left < 2.0 { 1 } else { reserve },
             port: stream_port,
             request: &stream.request,
         });
@@ -155,6 +184,7 @@ impl Playback {
         let mut out = self.release_all();
         self.switching = false;
         self.restart_at = None;
+        self.live_levels += 1;
         self.episode = stream.source.as_ref().filter(|s| s.episode.is_some()).map(|s| s.opts.file_path.clone());
         out.push(Action::Send(protocol::stop()));
         if self.paused {
@@ -248,6 +278,12 @@ impl Playback {
         };
         let Some(cur) = self.current.as_ref().filter(|_| other && !self.switching) else { return (Vec::new(), None) };
         let position = self.restart_at.unwrap_or(cur.position);
+        if cur.is_live() {
+            // The source changes to PCM and is started again from outside
+            let mut out = vec![Action::Send(protocol::stop())];
+            out.extend(self.release_all());
+            return (out, None);
+        }
         if self.paused {
             return (self.seek_paused(position), None);
         }
@@ -300,6 +336,21 @@ impl Playback {
         out
     }
 
+    /// Fills up the buffer of a live stream that runs dry, and reports how full it is.
+    fn on_live_stat(&mut self, stat: &Stat, now: Instant) -> Vec<Action> {
+        let (stream, paused) = (self.live_levels, self.paused);
+        let Some(cur) = self.current.as_mut().filter(|_| !paused) else { return Vec::new() };
+        let ms = cur.buffered_ms(stat);
+        let reserve = cur.live_reserve_tenths() as u32 * 100;
+        let mut out = vec![Action::Emit(Event::LiveBuffered { stream, ms })];
+        if ms < LIVE_LOW_MS && cur.refilled_at.is_none_or(|t| now.duration_since(t) >= REFILL_INTERVAL) {
+            cur.refilled_at = Some(now);
+            self.live_levels += 1;
+            out.push(Action::Send(protocol::pause_for(reserve)));
+        }
+        out
+    }
+
     fn ignores_reports(&self) -> bool {
         self.current.is_none() || self.switching || self.restart_at.is_some() || self.unconfirmed > 0
     }
@@ -346,6 +397,7 @@ impl Playback {
                     self.fail(LOST_AUDIO_MESSAGE)
                 }
             }
+            b"STMo" if cur.started && cur.is_live() => self.on_live_stat(stat, now),
             b"STMt" => {
                 if !cur.started {
                     return Vec::new();
@@ -359,6 +411,9 @@ impl Playback {
                     return self.ran_dry();
                 }
                 cur.position = position;
+                if cur.is_live() {
+                    return self.on_live_stat(stat, now);
+                }
                 self.progress().map(Action::Emit).into_iter().collect()
             }
             _ => Vec::new(),
@@ -421,7 +476,7 @@ mod tests {
     }
 
     fn stat(event: &[u8; 4], elapsed_ms: u32) -> Stat {
-        Stat { event: *event, output_fullness: 1000, elapsed_ms }
+        Stat { event: *event, stream_fullness: 0, output_fullness: 1000, elapsed_ms }
     }
 
     fn starts(actions: &[Action]) -> usize {
@@ -553,6 +608,30 @@ mod tests {
         assert_eq!(q.volume_changed(true), (vec![], None), "nobody asked for DSD");
         q.set_next(dsd("b"), PORT, Instant::now());
         assert_eq!(q.volume_changed(false).1, Some(0.0));
+    }
+
+    #[test]
+    fn live_dsd_stops_for_a_lower_volume_and_fills_up_when_it_runs_dry() {
+        let mut p = Playback::default();
+        let t = Instant::now();
+        let rate = 22_579_200;
+        p.start(Stream::new(None, String::new(), AudioFormat::Dsd { rate }, None), PORT, t);
+        report(&mut p, b"STMc", 0);
+        report(&mut p, b"STMs", 0);
+        let at = |p: &mut Playback, ms: u32, secs: u64| {
+            let bytes = (rate as u64 / 4 * ms as u64 / 1000) as u32;
+            let s = Stat { event: *b"STMt", stream_fullness: bytes / 2, output_fullness: bytes - bytes / 2, elapsed_ms: 1 };
+            let out = p.on_stat(&s, PORT, t + Duration::from_secs(secs));
+            assert!(matches!(out[0], Action::Emit(Event::LiveBuffered { ms: m, .. }) if (m - ms as f64).abs() < 1.0));
+            out[1..].to_vec()
+        };
+        assert_eq!(at(&mut p, 400, 1), []);
+        assert_eq!(at(&mut p, 10, 2), [Action::Send(protocol::pause_for(400))]);
+        assert_eq!(at(&mut p, 10, 3), []);
+        assert_eq!(at(&mut p, 10, 8), [Action::Send(protocol::pause_for(400))]);
+        assert_eq!(p.volume_changed(true), (vec![], None));
+        assert_eq!(p.volume_changed(false), (vec![Action::Send(protocol::stop())], None));
+        assert!(p.current.is_none());
     }
 
     #[test]

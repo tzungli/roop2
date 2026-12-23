@@ -574,7 +574,10 @@ impl SlimManager {
                         }
                     },
                     _ = tick.tick() => {
-                        if ticks % STATUS_INTERVAL_TICKS == 0 {
+                        let live = locked(&self.inner.players)
+                            .get(&device_id)
+                            .is_some_and(|p| p.playback.current.as_ref().is_some_and(player::Stream::is_live));
+                        if live || ticks % STATUS_INTERVAL_TICKS == 0 {
                             writer.write_all(&protocol::query_status()).await?;
                         }
                         ticks = ticks.wrapping_add(1);
@@ -905,17 +908,25 @@ impl SlimManager {
         Ok(outcome)
     }
 
-    /// Plays one of this program's live sources. `path` must give raw 24-bit samples.
-    pub fn play_live(&self, device_id: &str, path: &str, rate: u32) -> Result<()> {
+    /// Plays one of this program's live sources. `path` must give raw samples of a PCM format, or a
+    /// DSF stream.
+    pub fn play_live(&self, device_id: &str, path: &str, format: AudioFormat) -> Result<()> {
+        let full_volume = self.volume(device_id) >= 100;
         self.control(device_id, |p| {
             let max = p.device.max_sample_rate;
-            let format = PcmFormat { rate, bits: 24 };
-            if rate > max || !format.is_supported() {
-                bail!("播放器最高支援 {} kHz，請調整取樣率轉換", max as f64 / 1000.0);
+            match format {
+                AudioFormat::Pcm(f) if f.rate > max || !f.is_supported() => {
+                    bail!("播放器最高支援 {} kHz，請調整取樣率轉換", max as f64 / 1000.0)
+                }
+                AudioFormat::Dsd { rate } if !p.device.takes_dsd || !protocol::dsd_fits(rate, max) => {
+                    bail!("播放器不支援這個 DSD 規格")
+                }
+                AudioFormat::Dsd { .. } if !full_volume => bail!("音量 100% 時才能傳送 DSD"),
+                _ => {}
             }
             p.request += 1;
             p.playback.paused = false;
-            let stream = Stream::new(None, http_request(path, None), AudioFormat::Pcm(format), None);
+            let stream = Stream::new(None, http_request(path, None), format, None);
             Ok(p.playback.start(stream, self.inner.stream_port, Instant::now()))
         })
     }
