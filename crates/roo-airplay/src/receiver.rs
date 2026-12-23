@@ -14,7 +14,7 @@ use base64::Engine;
 use roo_dsp::live_bridge::{
     parse_query_rate, register_live_reader_factory, unregister_live_reader_factory, LiveAudioRingFeed,
 };
-use roo_dsp::{get_dsd_rate, RealtimeDspConfig, RealtimeDspPipeline};
+use roo_dsp::{get_dsd_rate, LiveChunk, LiveFormat, RealtimeDspConfig, RealtimeDspPipeline};
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::{Oaep, RsaPrivateKey};
@@ -179,6 +179,12 @@ pub struct AirPlayReceiverDspConfig {
     /// Impulse response file for room correction
     #[serde(default)]
     pub ir_path: Option<String>,
+    #[serde(default)]
+    pub peq: Option<roo_dsp::LivePeqConfig>,
+    #[serde(default)]
+    pub crossfeed: Option<roo_dsp::LiveCrossfeedConfig>,
+    #[serde(default)]
+    pub extra: roo_dsp::LiveExtraConfig,
 }
 
 fn default_airplay_analog_amount() -> f64 {
@@ -191,7 +197,7 @@ impl Default for AirPlayReceiverDspConfig {
             enabled: false,
             target_rate: 44100,
             filter_name: "gauss".to_string(),
-            headroom_db: -3.0,
+            headroom_db: 0.0,
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
@@ -207,6 +213,9 @@ impl Default for AirPlayReceiverDspConfig {
             analog_warmth: None,
             analog_air: None,
             ir_path: None,
+            peq: None,
+            crossfeed: None,
+            extra: Default::default(),
         }
     }
 }
@@ -347,7 +356,9 @@ impl From<&AirPlayReceiverDspConfig> for RealtimeDspConfig {
                 .clone()
                 .filter(|p| !p.trim().is_empty())
                 .map(|p| (p, roo_decoder::read_impulse_response as roo_dsp::IrReader)),
-            ..Default::default()
+            peq: cfg.peq.clone(),
+            crossfeed: cfg.crossfeed.clone(),
+            extra: cfg.extra.clone(),
         }
     }
 }
@@ -538,10 +549,10 @@ pub struct AirPlayReceiverController {
     volume_bypass: Arc<AtomicBool>,
     dsp_config: Arc<RwLock<AirPlayReceiverDspConfig>>,
     /// Counts changes of the impulse response
-    ir_gen: Arc<AtomicU64>,
+    dsp_gen: Arc<AtomicU64>,
     status: Arc<RwLock<AirPlayReceiverStatus>>,
     volume_linear: Arc<RwLock<f64>>,
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     live_feed: Arc<LiveAudioRingFeed>,
     event_cb: Arc<Mutex<Option<Arc<dyn Fn(AirPlayReceiverEvent) + Send + Sync>>>>,
 }
@@ -554,7 +565,7 @@ impl Default for AirPlayReceiverController {
 
 impl AirPlayReceiverController {
     pub fn new() -> Self {
-        let (pcm_tx, _) = broadcast::channel::<Vec<u8>>(1024);
+        let (pcm_tx, _) = broadcast::channel::<LiveChunk>(1024);
         let live_feed = LiveAudioRingFeed::new(44_100, 44_100 * 6 * 3);
         Self {
             running: Arc::new(AtomicBool::new(false)),
@@ -568,7 +579,7 @@ impl AirPlayReceiverController {
             flush_epoch: Arc::new(AtomicU64::new(0)),
             volume_bypass: Arc::new(AtomicBool::new(false)),
             dsp_config: Arc::new(RwLock::new(AirPlayReceiverDspConfig::default())),
-            ir_gen: Arc::new(AtomicU64::new(0)),
+            dsp_gen: Arc::new(AtomicU64::new(0)),
             status: Arc::new(RwLock::new(AirPlayReceiverStatus::default())),
             volume_linear: Arc::new(RwLock::new(1.0)),
             pcm_tx,
@@ -598,12 +609,12 @@ impl AirPlayReceiverController {
         }
     }
 
-    pub fn subscribe_pcm(&self) -> (u32, broadcast::Receiver<Vec<u8>>) {
+    pub fn subscribe_pcm(&self) -> (u32, broadcast::Receiver<LiveChunk>) {
         let rate = self.output_rate.load(Ordering::Relaxed).max(44100);
         (rate, self.pcm_tx.subscribe())
     }
 
-    pub fn pcm_sender(&self) -> broadcast::Sender<Vec<u8>> {
+    pub fn pcm_sender(&self) -> broadcast::Sender<LiveChunk> {
         self.pcm_tx.clone()
     }
 
@@ -654,10 +665,11 @@ impl AirPlayReceiverController {
             String::new()
         };
         if let Ok(mut w) = self.dsp_config.write() {
-            let ir_changed = w.ir_path != cfg.ir_path;
+            // Compared as text because the effect settings hold many nested values
+            let changed = format!("{:?}", *w) != format!("{cfg:?}");
             *w = cfg;
-            if ir_changed {
-                self.ir_gen.fetch_add(1, Ordering::Release);
+            if changed {
+                self.dsp_gen.fetch_add(1, Ordering::Release);
             }
         }
         let old_rate = self.output_rate.swap(eff_rate, Ordering::Relaxed);
@@ -1673,7 +1685,7 @@ fn run_rtp_dsp_worker(
         None
     };
 
-    let mut active_ir = ctrl.ir_gen.load(Ordering::Acquire);
+    let mut active_gen = ctrl.dsp_gen.load(Ordering::Acquire);
     let init_cfg = ctrl.dsp_config.read().map(|c| c.clone()).unwrap_or_default();
     let mut dsp = RealtimeAirPlayDsp::new(&init_cfg);
     let mut active_out_rate = dsp.output_rate();
@@ -1766,14 +1778,14 @@ fn run_rtp_dsp_worker(
         let desired_rate = ctrl.output_rate.load(Ordering::Relaxed);
         let desired_dsd = ctrl.dsd_rate.load(Ordering::Relaxed);
         let desired_bits = ctrl.pcm_bits.load(Ordering::Relaxed);
-        let desired_ir = ctrl.ir_gen.load(Ordering::Acquire);
+        let desired_gen = ctrl.dsp_gen.load(Ordering::Acquire);
         if desired_rate != active_out_rate
             || desired_dsd != active_dsd_rate
             || desired_bits != active_pcm_bits
-            || desired_ir != active_ir
+            || desired_gen != active_gen
         {
             if let Ok(cfg) = ctrl.dsp_config.read() {
-                active_ir = desired_ir;
+                active_gen = desired_gen;
                 dsp = RealtimeAirPlayDsp::new(&cfg);
                 active_out_rate = dsp.output_rate();
                 active_dsd_rate = dsp.dsd_rate();
@@ -1792,12 +1804,13 @@ fn run_rtp_dsp_worker(
                 let is_streaming = ctrl.status.read().map(|s| s.streaming).unwrap_or(false);
                 if is_streaming && ctrl.client_gen.load(Ordering::Relaxed) == my_gen {
                     last_keepalive_at = Instant::now();
+                    let format = LiveFormat { rate: active_out_rate, dsd_rate: active_dsd_rate, bits: active_pcm_bits };
                     if active_dsd_rate > 0 {
-                        let _ = ctrl.pcm_tx.send(vec![0x69u8; 8192]);
+                        let _ = ctrl.pcm_tx.send(LiveChunk { format, data: vec![0x69u8; 8192] });
                     } else {
                         let frame_bytes = if active_pcm_bits == 32 { 8usize } else { 6usize };
                         let silence_bytes = ((active_out_rate as usize) / 10).max(441) * frame_bytes;
-                        let _ = ctrl.pcm_tx.send(vec![0u8; silence_bytes]);
+                        let _ = ctrl.pcm_tx.send(LiveChunk { format, data: vec![0u8; silence_bytes] });
                     }
                 }
             }
@@ -1871,7 +1884,8 @@ fn run_rtp_dsp_worker(
                 ctrl.live_feed.push_bytes(feed_gen, &out_buf);
             }
             if ctrl.pcm_tx.receiver_count() > 0 {
-                let _ = ctrl.pcm_tx.send(out_buf.clone());
+                let format = LiveFormat { rate: active_out_rate, dsd_rate: active_dsd_rate, bits: active_pcm_bits };
+                let _ = ctrl.pcm_tx.send(LiveChunk { format, data: out_buf.clone() });
             }
         }
     }
@@ -1970,6 +1984,30 @@ mod tests {
         // 352 input frames * 4x upsample * 6 bytes/frame (stereo 24-bit)
         assert_eq!(pcm24.len(), 352 * 4 * 6);
         assert!(pcm24.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn test_receiver_applies_the_effects_of_the_player() {
+        let old = r#"{"enabled":false,"targetRate":44100,"filterName":"gauss-long","headroomDb":0,"dsdMode":"","dsdOrder":5,"dsd48k":false,"pcmBits":24}"#;
+        let new = r#"{"enabled":false,"targetRate":44100,"filterName":"gauss-long","headroomDb":0,"dsdMode":"","dsdOrder":5,"dsd48k":false,"pcmBits":24,"crossfeed":{"preset":"bauer","level":5},"extra":{"dither":"none","dacBits":0,"declip":false,"loudnessDb":0,"balanceDb":6}}"#;
+        let run = |json: &str| {
+            let mut dsp = RealtimeAirPlayDsp::new(&serde_json::from_str(json).unwrap());
+            let x: Vec<f64> = (0..44_100).map(|i| 0.25 * (i as f64 * 0.05).sin()).collect();
+            let silence = vec![0.0; x.len()];
+            let out = dsp.process_to_output(&x, &silence, 1.0);
+            let rms = |ch: usize| {
+                let v: Vec<f64> = out
+                    .chunks_exact(6)
+                    .map(|f| (i32::from_le_bytes([0, f[ch * 3], f[ch * 3 + 1], f[ch * 3 + 2]]) >> 8) as f64)
+                    .collect();
+                (v.iter().map(|s| s * s).sum::<f64>() / v.len() as f64).sqrt() / 8_388_608.0
+            };
+            (rms(0), rms(1))
+        };
+        let (plain, changed) = (run(old), run(new));
+        assert!((plain.0 - 0.25 / 2f64.sqrt()).abs() < 1e-3 && plain.1 == 0.0);
+        assert!(changed.0 < 0.6 * plain.0, "balance: {changed:?}");
+        assert!(changed.1 > 0.05 * plain.0, "crossfeed: {changed:?}");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use roo_decoder::{
     read_pcm_samples, LongTail, PcmSource, MAX_IN_RAM_SECS,
 };
 use anyhow::{bail, Result};
+use crate::seam::{continued_stream, resampled_rate, RawEnds, SeamSlot, Seams, DSD_LEAD_FRAMES};
 use crate::track_stream::{spawn_windows, whole_track_true_peak};
 
 const PROGRESSIVE_RAM_WINDOW_BYTES: usize = 36 * 1024 * 1024;
@@ -34,6 +35,13 @@ fn compute_progressive_lead_in_sec(
     } else {
         0.8
     }
+}
+
+/// Silence at the start of a stream with these options, unless it continues another stream.
+pub fn stream_lead_in_sec(opts: &DspStreamOptions) -> f64 {
+    let mode = opts.dsd_mode.as_deref().unwrap_or("").trim().to_lowercase();
+    let multiplier = mode.strip_prefix("dsd").and_then(|m| m.parse().ok()).unwrap_or(64);
+    compute_progressive_lead_in_sec(opts.start_sec, opts.gapless.unwrap_or(false), !mode.is_empty(), multiplier)
 }
 
 /// Bounded sliding RAM window for `ProgressiveSession` so sequential HTTP/WASAPI playback
@@ -154,6 +162,7 @@ pub struct ProgressiveSession {
     pub reader_pos: Arc<AtomicU64>,
     pub reader_active: Arc<AtomicBool>,
     pub is_temp_file: bool,
+    pub(crate) seam: SeamSlot,
 }
 
 impl ProgressiveSession {
@@ -191,6 +200,7 @@ impl ProgressiveSession {
             reader_pos: Arc::new(AtomicU64::new(hdr_len)),
             reader_active: Arc::new(AtomicBool::new(false)),
             is_temp_file,
+            seam: SeamSlot::default(),
         })
     }
 
@@ -257,7 +267,8 @@ impl LiveByteReader for ProgressiveSessionReader {
                 break;
             }
             if self.session.is_completed.load(Ordering::Acquire) {
-                if offset >= written {
+                // The last part may have been written since `written` was read
+                if offset >= self.session.bytes_written.load(Ordering::Acquire) {
                     return Ok(0);
                 }
                 break;
@@ -362,6 +373,8 @@ pub fn get_progressive_session(token: &str) -> Option<Arc<ProgressiveSession>> {
 }
 
 pub fn cancel_all_progressive_streams() {
+    crate::dsd_file_stream::cancel_all();
+    crate::online_stream::cancel_all();
     let mut write = PROGRESSIVE_SESSIONS.write().unwrap();
     for session in write.values() {
         session.is_cancelled.store(true, Ordering::Relaxed);
@@ -374,10 +387,15 @@ pub fn cancel_all_progressive_streams() {
 }
 
 pub fn cancel_progressive_stream(token: &str) {
+    crate::dsd_file_stream::cancel(token);
+    crate::online_stream::cancel(token);
     let mut write = PROGRESSIVE_SESSIONS.write().unwrap();
     if let Some(session) = write.remove(token) {
         session.is_cancelled.store(true, Ordering::Relaxed);
         session.notify_all_waiters();
+    }
+    for other in write.values() {
+        other.seam.forget(token);
     }
     if let Ok(mut order) = PROGRESSIVE_SESSION_ORDER.lock() {
         order.retain(|t| t != token);
@@ -668,13 +686,13 @@ fn upsample_stage1_stereo(
     roo_dsp::fir_upsample_range_stereo(left, right, gf, ratio, start_idx, end_idx)
 }
 
-enum StageResampler {
+pub(crate) enum StageResampler {
     Fir(Arc<roo_dsp::FirFilter>),
     SincM(roo_dsp::SincMFftResampler),
 }
 
 impl StageResampler {
-    fn build(fs_out: f64, src_rate: f64, phase_id: &str) -> Option<Self> {
+    pub(crate) fn build(fs_out: f64, src_rate: f64, phase_id: &str) -> Option<Self> {
         if let Some(preset) = roo_dsp::sinc_long_preset_for_phase(phase_id) {
             if let Some(fft_resampler) = roo_dsp::SincMFftResampler::new_with_preset(fs_out, src_rate, preset) {
                 return Some(Self::SincM(fft_resampler));
@@ -683,7 +701,15 @@ impl StageResampler {
         REGISTRY.build_filter_arc(fs_out, src_rate, phase_id).map(Self::Fir)
     }
 
-    fn upsample_range_stereo(
+    /// Source frames on either side of a position that its output depends on.
+    pub(crate) fn reach(&self) -> usize {
+        match self {
+            Self::Fir(f) => (f.hi.max(-f.lo) as f64 / f.ratio).ceil() as usize + 2,
+            Self::SincM(resampler) => resampler.reach(),
+        }
+    }
+
+    pub(crate) fn upsample_range_stereo(
         &self,
         left: &[f64],
         right: &[f64],
@@ -699,26 +725,6 @@ impl StageResampler {
 }
 
 const POST_UPSAMPLE_CEILING: f64 = 0.98855; // -0.1 dBTP post-upsample true-peak safety guard
-
-/// Ultrasonic guard mode the engine runs for a source rate. Sources up to 48 kHz have nothing above
-/// the guard, so it is skipped. The retired 20k / 50k settings map to their nearest remaining mode.
-fn resolve_ultrasonic_mode(mode: Option<&str>, src_rate: u32) -> Option<&'static str> {
-    if src_rate <= 48_000 {
-        return None;
-    }
-    match mode?.trim().to_ascii_lowercase().as_str() {
-        "20k" | "30k" => Some("30k"),
-        "40k" | "50k" => Some("40k"),
-        _ => None,
-    }
-}
-
-fn with_resolved_ultrasonic(opts: &DspStreamOptions, src_rate: u32) -> DspStreamOptions {
-    let mut resolved = opts.clone();
-    resolved.ultrasonic_filter =
-        resolve_ultrasonic_mode(opts.ultrasonic_filter.as_deref(), src_rate).map(str::to_string);
-    resolved
-}
 
 /// PCM decimated from a DSD file is never bit-perfect: it still needs headroom and dither.
 fn is_dsd_source(opts: &DspStreamOptions) -> bool {
@@ -760,17 +766,24 @@ fn render_pcm_range_helper(
     dither_type: roo_dsp::DitherType,
     ditherer: &mut roo_dsp::StereoPcmDitherer,
     mut post_limiter: Option<&mut roo_dsp::StereoTruePeakLimiter>,
+    seams: &Seams,
+    base_frames: usize,
     buf: &mut [u8],
 ) {
     if target_rate != src_rate {
         if let Some(res) = resampler {
+            let upsample = |from: usize, to: usize| {
+                let (mut l, mut r) = res.upsample_range_stereo(left, right, ratio, from, to);
+                seams.add_resampled(&mut l, &mut r, (base_frames + from) as i64);
+                (l, r)
+            };
             let (up_l, up_r) = match post_limiter.as_deref_mut() {
                 Some(lim) => {
                     let (from, to) = limiter_input_range(lim, start_f, end_f);
-                    let (l, r) = res.upsample_range_stereo(left, right, ratio, from, to);
+                    let (l, r) = upsample(from, to);
                     limit_in_place(lim, l, r)
                 }
-                None => res.upsample_range_stereo(left, right, ratio, start_f, end_f),
+                None => upsample(start_f, end_f),
             };
             ditherer.quantize_pcm_into_le_slice(&up_l, &up_r, out_bits, dac_bits, dither_type, buf);
             return;
@@ -870,12 +883,7 @@ pub(crate) fn has_active_dsp_or_gain(opts: &DspStreamOptions) -> bool {
         .map(|g| g.is_finite() && g.abs() >= 1e-4)
         .unwrap_or(false);
     let has_extra = parse_dsp_extra(opts).is_active();
-    let has_ultrasonic = opts
-        .ultrasonic_filter
-        .as_deref()
-        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "20k" | "30k" | "40k" | "50k"))
-        .unwrap_or(false);
-    has_peq || has_conv || has_gain || has_extra || has_ultrasonic
+    has_peq || has_conv || has_gain || has_extra
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -890,6 +898,8 @@ fn run_dsd_upsample_stage2_batch(
     inv_ratio: f64,
     start_bit: usize,
     blocks_to_run: usize,
+    seams: &Seams,
+    base_bits: usize,
     out_slice: &mut [u8],
 ) {
     const SAMPLES_PER_BLOCK: usize = 32768;
@@ -898,10 +908,19 @@ fn run_dsd_upsample_stage2_batch(
         let start_s1 = start_bit / stage2_ratio;
         let num_s1 = num_bits / stage2_ratio;
         let pad_start = start_s1.saturating_sub(32);
-        let lead_pad = start_s1 - pad_start;
         let pad_end = start_s1 + num_s1 + 34;
 
-        let (s1_l, s1_r) = gf.upsample_range_stereo(src_l, src_r, stage1_ratio, pad_start, pad_end);
+        let (mut s1_l, mut s1_r) = gf.upsample_range_stereo(src_l, src_r, stage1_ratio, pad_start, pad_end);
+        let mut position = (base_bits / stage2_ratio + pad_start) as i64;
+        if position == 0 && seams.continues_resampling() {
+            // The end of the previous track takes the place of silence.
+            for ch in [&mut s1_l, &mut s1_r] {
+                ch.splice(..0, [0.0; DSD_LEAD_FRAMES]);
+            }
+            position = -(DSD_LEAD_FRAMES as i64);
+        }
+        let lead_pad = ((base_bits / stage2_ratio + start_s1) as i64 - position) as usize;
+        seams.add_resampled(&mut s1_l, &mut s1_r, position);
         let hb_stages: u32 = if dsd_multiplier >= 256 { 2 } else { 1 };
         let hb_factor = 1usize << hb_stages;
         let stage2_ratio_eff = (stage2_ratio / hb_factor).max(1);
@@ -1223,7 +1242,7 @@ impl LongTrackWorker {
                 |raw_l, raw_r, pre, n| {
                     let (mut l, mut r) = (raw_l.to_vec(), raw_r.to_vec());
                     apply_declipper_if_enabled(&opts, &mut l, &mut r);
-                    apply_gain_db_stereo(&mut l, &mut r, opts.gain_db);
+                    apply_gain_db_stereo(&mut l, &mut r, total_gain_db(&opts));
                     roo_dsp::vu_meter::extend_timeline_from_stereo(
                         &l[pre..pre + n],
                         &r[pre..pre + n],
@@ -1259,6 +1278,16 @@ impl LongTrackWorker {
 }
 
 pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<Arc<ProgressiveSession>> {
+    start_progressive_stream_after(opts, token, None)
+}
+
+/// `previous` is the stream that this one will follow without a gap. Convolution then continues
+/// across the join.
+pub fn start_progressive_stream_after(
+    opts: &DspStreamOptions,
+    token: &str,
+    previous: Option<&str>,
+) -> Result<Arc<ProgressiveSession>> {
     cancel_progressive_stream(token);
 
     let cache_dir = std::env::temp_dir().join("rooplayer_dsp_cache");
@@ -1339,7 +1368,6 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
     if source.is_none() && left.is_empty() {
         bail!("No audio samples read from file: {}", opts.file_path);
     }
-    let opts = &with_resolved_ultrasonic(opts, src_rate);
 
     let is_dsd = opts.dsd_mode.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     let use_dop = opts.dop.unwrap_or(false);
@@ -1358,14 +1386,15 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
 
     // 2. Resync lead-in silence padding for DLNA streaming from start (start_sec == 0),
     // omitted for True Gapless seamless next-track transitions so musical flow is sample-accurate.
+    let previous = continued_stream(previous, opts, src_rate);
     let lead_in_sec = compute_progressive_lead_in_sec(
         opts.start_sec,
-        opts.gapless.unwrap_or(false),
+        opts.gapless.unwrap_or(false) || previous.is_some(),
         is_dsd,
         dsd_multiplier,
     );
     let lead_in_frames = (lead_in_sec * src_rate as f64).round() as usize;
-    // 3-4. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter.
+    // 3-4. Apply PEQ and Convolution (IR).
     // Analog Character is applied incrementally per batch via LiveAnalogCursor so switching
     // Vinyl/Tape/Cassette/Amount/Texture mid-song happens seamlessly with ZERO stream pause!
     //
@@ -1399,7 +1428,10 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         None => Some((src, 1.0)),
         Some(target) => whole_track_true_peak(&src, opts).map(|tp| (src, headroom_scale(target, tp))),
     });
+    let mut raw_ends = None;
+    let level;
     let mut feeder = if let Some((src, gain)) = source {
+        level = gain;
         let total_frames = lead_in_frames + src.frames_from(opts.start_sec);
         let (first, rx) = spawn_windows(src, opts, lead_in_frames, peq_in_analog, gain)?;
         (left, right) = first;
@@ -1409,9 +1441,10 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             (_, left, right) = read_pcm_samples_cached(&opts.file_path, opts.start_sec, MAX_IN_RAM_SECS)?;
         }
         let long_tail = LongTail::detect(&opts.file_path, opts.start_sec, src_rate, &left, &right);
+        raw_ends = RawEnds::keep(opts, src_rate, &left, &right, long_tail.is_none());
         // E1: Run the declipper on untouched raw PCM before ReplayGain/gain scaling or padding
         apply_declipper_if_enabled(opts, &mut left, &mut right);
-        apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
+        apply_gain_db_stereo(&mut left, &mut right, total_gain_db(opts));
         let vu_id = roo_dsp::vu_meter::set_timeline_from_stereo(&left, &right, src_rate, opts.start_sec);
         if lead_in_frames > 0 {
             let orig_l = left.len();
@@ -1429,6 +1462,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         } else {
             Some(apply_true_peak_headroom(opts, src_rate, &mut left, &mut right))
         };
+        level = headroom_gain.unwrap_or(1.0);
         long_tail.map(|tail| {
             left.truncate(lead_in_frames + tail.join_frame);
             right.truncate(lead_in_frames + tail.join_frame);
@@ -1436,6 +1470,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         })
     };
     let total_src_frames = feeder.as_ref().map_or(left.len(), |f| f.total_frames);
+    let mut seams = Seams::new(opts, src_rate, total_src_frames, level, raw_ends, previous.as_deref(), token);
 
     let mut live_analog = LiveAnalogCursor::new(src_rate, analog_4x_peq);
 
@@ -1446,7 +1481,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let ratio = dsd_rate as f64 / src_rate as f64;
         let inv_ratio = 1.0 / ratio;
 
-        let total_dsd_samples = (total_src_frames as f64 * ratio).floor() as usize;
+        // Players take 32 bits at a time and would fill up an incomplete group, a tick before the next track
+        let total_dsd_samples = (total_src_frames as f64 * ratio).floor() as usize / 32 * 32;
         let samples_per_block = 32768usize;
         let num_blocks = (total_dsd_samples + samples_per_block - 1) / samples_per_block;
         let total_dop_frames = (total_dsd_samples + 15) / 16;
@@ -1463,7 +1499,9 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             (hdr, 44, total_bytes, path, "audio/wav")
         } else {
             let total_bytes = 92 + (num_blocks * 8192) as u64;
-            let hdr = build_dsf_header(total_bytes, dsd_rate, (num_blocks * samples_per_block) as u64, 4096);
+            // Without the padding of the last block, which would be a pause before a following track
+            let samples = total_dsd_samples.next_multiple_of(8) as u64;
+            let hdr = build_dsf_header(total_bytes, dsd_rate, samples, 4096);
             let path = cache_dir.join(format!(
                 "stream_{}_{}.dsf",
                 token,
@@ -1484,15 +1522,10 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             file.flush()?;
         }
 
-        let dither_type = opts.dither.as_deref().and_then(DitherType::from_str_opt).unwrap_or(DitherType::Gauss);
         // Two-stage audiophile DSD upsampling:
         // Stage 1: Polyphase FIR anti-imaging filter (176.4 kHz for DSD64, 352.8 kHz for DSD128/256/512)
         // Stage 2: Forward-difference 64-bit Hermite + parallel L/R AVX2+FMA CLANS modulator.
-        let stage1_rate: u32 = if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
-            dsd_base * 4
-        } else {
-            dsd_base * 8
-        };
+        let stage1_rate = resampled_rate(opts, src_rate);
         let use_stage1 = src_rate != stage1_rate;
         let stage1_gf = if use_stage1 {
             StageResampler::build(stage1_rate as f64, src_rate as f64, &opts.filter_phase).map(Arc::new)
@@ -1502,12 +1535,13 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
         let stage1_ratio = stage1_rate as f64 / src_rate as f64;
         let stage2_ratio: usize = (dsd_rate / stage1_rate) as usize; // exact integer: 8, 16, 32, or 64
 
-        let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, dither_type, None);
+        let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, DitherType::Gauss, None);
         modulator.set_dsd_rate(dsd_rate);
 
-        // Shorten initial synchronous pre-render: 0.6s on mid-track DSP switches/seeks (start_sec > 0),
-        // 1.5s on cold track start, while background worker immediately renders ahead up to 25s.
-        let initial_dsd_secs = if opts.start_sec > 0.0 { 0.6 } else { 1.5 };
+        // Render only the first 0.6s synchronously, on a cold start as on a seek or DSP switch: heavy
+        // modulators at DSD512 take most of a second per second of audio, and the background worker
+        // renders ahead from here while the renderer fills its buffer.
+        let initial_dsd_secs = 0.6;
         let target_initial_blocks = ((initial_dsd_secs * dsd_rate as f64) / samples_per_block as f64).ceil() as usize;
         let initial_blocks = num_blocks.min(target_initial_blocks.max(16));
         let mut initial_data = vec![0u8; initial_blocks * 8192];
@@ -1519,6 +1553,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             if let Some(f) = feeder.as_mut() {
                 f.ensure(&mut left, &mut right, &mut live_analog, 0, init_src_end, &Arc::new(AtomicBool::new(false)));
             }
+            seams.apply(None, &mut left, &mut right, 0, (0, 0), init_src_end);
             live_analog.advance_to(&mut left, &mut right, init_src_end);
             run_dsd_upsample_stage2_batch(
                 &mut modulator,
@@ -1531,6 +1566,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 inv_ratio,
                 0,
                 initial_blocks,
+                &seams,
+                0,
                 &mut initial_data,
             );
             use std::io::{Seek, SeekFrom, Write};
@@ -1578,6 +1615,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             true,
         );
 
+        seams.publish(&session);
         insert_progressive_session(token, session.clone());
 
         if initial_blocks < num_blocks {
@@ -1618,9 +1656,9 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     let blocks_to_run = (num_blocks - curr_block).min(batch_blocks);
                     let slice = &mut batch_buf[..blocks_to_run * 8192];
                     let need_src_end = ((((curr_block + blocks_to_run) * samples_per_block) as f64) * inv_ratio).ceil() as usize + src_margin;
+                    let done_src = (((curr_block * samples_per_block) as f64) * inv_ratio) as usize;
                     let src_base = match feeder.as_mut() {
                         Some(f) => {
-                            let done_src = (((curr_block * samples_per_block) as f64) * inv_ratio) as usize;
                             if !f.ensure(&mut bg_left, &mut bg_right, &mut bg_live_analog, done_src, need_src_end, &bg_session.is_cancelled) {
                                 return;
                             }
@@ -1629,6 +1667,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         None => 0,
                     };
                     let base_bits = (src_base as u64 / src_rate as u64 * dsd_rate as u64) as usize;
+                    seams.apply(Some(&bg_session), &mut bg_left, &mut bg_right, src_base, (done_src, curr_block * samples_per_block / stage2_ratio), need_src_end);
                     bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end - src_base);
                     run_dsd_upsample_stage2_batch(
                         &mut bg_modulator,
@@ -1641,6 +1680,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         inv_ratio,
                         curr_block * samples_per_block - base_bits,
                         blocks_to_run,
+                        &seams,
+                        base_bits,
                         slice,
                     );
                     let written_total = if use_dop {
@@ -1770,6 +1811,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             if let Some(f) = feeder.as_mut() {
                 f.ensure(&mut left, &mut right, &mut live_analog, 0, init_src_end, &Arc::new(AtomicBool::new(false)));
             }
+            seams.apply(None, &mut left, &mut right, 0, (0, 0), init_src_end);
             live_analog.advance_to(&mut left, &mut right, init_src_end);
             render_pcm_range_helper(
                 &left,
@@ -1785,6 +1827,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                 dither_type,
                 &mut ditherer,
                 post_limiter.as_mut(),
+                &seams,
+                0,
                 &mut initial_bytes,
             );
             use std::io::{Seek, SeekFrom, Write};
@@ -1813,6 +1857,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
             true,
         );
 
+        seams.publish(&session);
         insert_progressive_session(token, session.clone());
 
         if initial_frames < out_frames {
@@ -1847,9 +1892,9 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                     let frames_to_run = (out_frames - curr_frame).min(batch_frames);
                     let slice = &mut batch_buf[..frames_to_run * frame_bytes];
                     let need_src_end = (((curr_frame + frames_to_run) as f64) / ratio).ceil() as usize + src_margin;
+                    let done_src = ((curr_frame as f64) / ratio) as usize;
                     let src_base = match feeder.as_mut() {
                         Some(f) => {
-                            let done_src = ((curr_frame as f64) / ratio) as usize;
                             if !f.ensure(&mut bg_left, &mut bg_right, &mut bg_live_analog, done_src, need_src_end, &bg_session.is_cancelled) {
                                 return;
                             }
@@ -1858,6 +1903,7 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         None => 0,
                     };
                     let base_frames = (src_base as u64 / src_rate as u64 * target_rate as u64) as usize;
+                    seams.apply(Some(&bg_session), &mut bg_left, &mut bg_right, src_base, (done_src, curr_frame), need_src_end);
                     bg_live_analog.advance_to(&mut bg_left, &mut bg_right, need_src_end - src_base);
                     render_pcm_range_helper(
                         &bg_left,
@@ -1873,6 +1919,8 @@ pub fn start_progressive_stream(opts: &DspStreamOptions, token: &str) -> Result<
                         dither_type,
                         &mut ditherer,
                         post_limiter.as_mut(),
+                        &seams,
+                        base_frames,
                         slice,
                     );
                     let chunk_offset = 44 + (curr_frame as u64 * frame_bytes_u64);
@@ -1922,8 +1970,6 @@ pub struct DspStreamOptions {
     pub peq_json: Option<String>,
     pub conv_json: Option<String>,
     #[serde(default)]
-    pub ultrasonic_filter: Option<String>,
-    #[serde(default)]
     pub dop: Option<bool>,
     #[serde(default)]
     pub dsd_48k: Option<bool>,
@@ -1944,7 +1990,6 @@ impl DspStreamOptions {
         let peq = self.peq_json.as_deref().unwrap_or("").trim();
         let conv = self.conv_json.as_deref().unwrap_or("").trim();
         let dsd = self.dsd_mode.as_deref().unwrap_or("").trim();
-        let ultra = self.ultrasonic_filter.as_deref().unwrap_or("").trim();
         let dop = self.dop.unwrap_or(false);
         let dsd_48k = self.dsd_48k.unwrap_or(false);
         let dither = self.dither.as_deref().unwrap_or("").trim();
@@ -1954,14 +1999,13 @@ impl DspStreamOptions {
         let extra = self.dsp_extra_json.as_deref().unwrap_or("").trim();
 
         format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             self.file_path,
             (self.start_sec * 10.0).round() as i64,
             self.target_rate,
             dsd,
             self.dsd_order,
             self.filter_phase,
-            ultra,
             peq,
             conv,
             dop,
@@ -2010,7 +2054,8 @@ fn true_peak_headroom_target(opts: &DspStreamOptions, src_rate: u32) -> Option<f
     }
     let extra = parse_dsp_extra(opts);
     Some(if is_dsd {
-        let db = extra.dsd_headroom_db.unwrap_or(-3.0).clamp(-6.0, -0.5);
+        // The modulators compress above -3.74 dBFS
+        let db = extra.dsd_headroom_db.unwrap_or(-4.0).clamp(-6.0, -0.5);
         10.0f64.powf(db / 20.0)
     } else if is_upsampling
         && matches!(
@@ -2051,6 +2096,13 @@ fn apply_true_peak_headroom(
     1.0
 }
 
+/// ReplayGain and the headroom setting together.
+pub(crate) fn total_gain_db(opts: &DspStreamOptions) -> Option<f64> {
+    let headroom = parse_dsp_extra(opts).headroom_db.clamp(-12.0, 0.0);
+    let gain = opts.gain_db.filter(|g| g.is_finite()).unwrap_or(0.0) + headroom;
+    (gain.abs() >= 1e-4).then_some(gain)
+}
+
 pub(crate) fn apply_gain_db_stereo(left: &mut [f64], right: &mut [f64], gain_db: Option<f64>) {
     if let Some(db) = gain_db {
         if db.is_finite() && db.abs() >= 1e-4 {
@@ -2074,6 +2126,9 @@ fn default_phase() -> String { "precise-linear".to_string() }
 pub struct DspExtraConfig {
     #[serde(alias = "dsd_headroom_db", default)]
     pub dsd_headroom_db: Option<f64>,
+    /// Fixed attenuation ahead of the processors, `-12.0..=0.0`
+    #[serde(alias = "headroom_db", default)]
+    pub headroom_db: f64,
     #[serde(default)]
     pub declip: bool,
     #[serde(alias = "delay_l_ms", default)]
@@ -2144,6 +2199,7 @@ impl DspExtraConfig {
     }
     pub fn is_active(&self) -> bool {
         self.declip
+            || self.headroom_db <= -1e-4
             || self.delay_l_ms.abs() >= 1e-4
             || self.delay_r_ms.abs() >= 1e-4
             || self.balance_db.abs() >= 1e-4
@@ -2184,6 +2240,23 @@ pub(crate) fn apply_declipper_if_enabled(opts: &DspStreamOptions, left: &mut [f6
     }
 }
 
+/// All effects ahead of the resampler except the analog character, for outputs that render a track
+/// themselves.
+pub fn apply_track_effects(opts: &DspStreamOptions, src_rate: u32, left: &mut Vec<f64>, right: &mut Vec<f64>) {
+    apply_declipper_if_enabled(opts, left, right);
+    apply_gain_db_stereo(left, right, total_gain_db(opts));
+    apply_pre_upsample_dsp(opts, src_rate, left, right, false, false, false);
+}
+
+/// The configured analog character, `None` when it is off.
+pub fn track_analog_character(opts: &DspStreamOptions, rate: u32) -> Option<roo_dsp::AnalogCharacter> {
+    let extra = parse_dsp_extra(opts);
+    let mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
+    (mode.is_active() && extra.analog_amount > 1e-4).then(|| {
+        roo_dsp::AnalogCharacter::with_tuning(rate as f64, mode, extra.analog_amount, extra.analog_tuning())
+    })
+}
+
 /// `measuring` allows small rounding errors where that saves time.
 pub(crate) fn apply_pre_upsample_dsp(
     opts: &DspStreamOptions,
@@ -2205,14 +2278,7 @@ pub(crate) fn apply_pre_upsample_dsp(
 
     // 0b. Analog Character Simulator (Vinyl / Open-Reel Tape / Cassette + optional physical texture)
     if apply_analog {
-        let analog_mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
-        if analog_mode.is_active() && extra.analog_amount > 1e-4 {
-            let mut analog = roo_dsp::AnalogCharacter::with_tuning(
-                src_rate as f64,
-                analog_mode,
-                extra.analog_amount,
-                extra.analog_tuning(),
-            );
+        if let Some(mut analog) = track_analog_character(opts, src_rate) {
             analog.process_in_place(left, right);
         }
     }
@@ -2276,10 +2342,6 @@ pub(crate) fn apply_pre_upsample_dsp(
         );
     }
 
-    // 7. Zero-phase 129-tap FIR ultrasonic protection filter
-    if let Some(mode) = &opts.ultrasonic_filter {
-        roo_dsp::apply_ultrasonic_fir_zero_phase(src_rate as f64, mode, left, right);
-    }
 }
 
 /// The configured impulse response at `src_rate`, `None` when convolution is off or the file is unusable.
@@ -2324,12 +2386,11 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
     if left.is_empty() {
         bail!("No audio samples read from file");
     }
-    let opts = &with_resolved_ultrasonic(opts, src_rate);
     // E1: Run the declipper on untouched raw PCM before ReplayGain/gain scaling
     apply_declipper_if_enabled(opts, &mut left, &mut right);
-    apply_gain_db_stereo(&mut left, &mut right, opts.gain_db);
+    apply_gain_db_stereo(&mut left, &mut right, total_gain_db(opts));
 
-    // 2. Apply PEQ, Convolution (IR), and ultrasonic noise protection filter
+    // 2. Apply PEQ and Convolution (IR)
     apply_pre_upsample_dsp(opts, src_rate, &mut left, &mut right, true, false, false);
     apply_true_peak_headroom(opts, src_rate, &mut left, &mut right);
 
@@ -2358,7 +2419,6 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         let ratio = dsd_rate as f64 / src_rate as f64;
         let inv_ratio = 1.0 / ratio;
 
-        let dither_type = opts.dither.as_deref().and_then(DitherType::from_str_opt).unwrap_or(DitherType::Gauss);
         let stage1_rate: u32 = if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
             dsd_base * 4
         } else {
@@ -2372,7 +2432,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         let stage1_ratio = stage1_rate as f64 / src_rate as f64;
         let stage2_ratio: usize = (dsd_rate / stage1_rate) as usize;
 
-        let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, dither_type, None);
+        let mut modulator = DsdModulator::new(opts.dsd_order, &opts.filter_phase, DitherType::Gauss, None);
         modulator.set_dsd_rate(dsd_rate);
 
         let total_dsd_samples = (left.len() as f64 * ratio).round() as usize;
@@ -2396,8 +2456,10 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
                     stage2_ratio,
                     dsd_multiplier,
                     inv_ratio,
-                    curr_block,
+                    curr_block * samples_per_block,
                     blocks_to_run,
+                    &Seams::default(),
+                    0,
                     slice,
                 );
                 curr_block += blocks_to_run;
@@ -2609,7 +2671,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(true),
             dsd_48k: None,
             dither: None,
@@ -2643,7 +2704,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: None,
             dither: None,
@@ -2708,7 +2768,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: None,
             dither: None,
@@ -2775,7 +2834,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(true),
             dsd_48k: None,
             dither: None,
@@ -2852,7 +2910,6 @@ mod tests {
                 filter_phase: "precise-linear".to_string(),
                 peq_json: peq,
                 conv_json: None,
-                ultrasonic_filter: None,
                 dop: Some(false),
                 dsd_48k: None,
                 dither: None,
@@ -2894,7 +2951,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: Some("none".to_string()),
@@ -2966,7 +3022,6 @@ mod tests {
             filter_phase: "gauss".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: Some("none".to_string()),
@@ -3042,7 +3097,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: Some(false),
             dither: None,
@@ -3067,7 +3121,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: Some(true),
             dither: None,
@@ -3121,61 +3174,121 @@ mod tests {
     }
 
     #[test]
-    fn test_ultrasonic_guard_only_runs_for_hires_sources() {
-        for rate in [44_100, 48_000] {
-            assert_eq!(resolve_ultrasonic_mode(Some("30k"), rate), None);
-        }
-        assert_eq!(resolve_ultrasonic_mode(Some("20k"), 96_000), Some("30k"));
-        assert_eq!(resolve_ultrasonic_mode(Some("30k"), 96_000), Some("30k"));
-        assert_eq!(resolve_ultrasonic_mode(Some("40k"), 192_000), Some("40k"));
-        assert_eq!(resolve_ultrasonic_mode(Some("50k"), 192_000), Some("40k"));
-        assert_eq!(resolve_ultrasonic_mode(Some("none"), 192_000), None);
-        assert_eq!(resolve_ultrasonic_mode(None, 192_000), None);
+    fn test_retired_ultrasonic_guard_setting_is_ignored() {
+        let opts: DspStreamOptions = serde_json::from_value(serde_json::json!({
+            "file_path": "dummy.flac", "ultrasonic_filter": "30k", "ultrasonicFilter": "40k"
+        }))
+        .unwrap();
+        assert!(!has_active_dsp_or_gain(&opts));
+        assert!(true_peak_headroom_target(&opts, 96_000).is_none());
     }
 
     #[test]
-    fn test_ultrasonic_guard_leaves_cd_rate_upsampling_untouched() {
-        let path = std::env::temp_dir().join(format!("roo_ultra_seam_{}.wav", std::process::id()));
-        let sr = 44_100u32;
-        let frames = sr as usize * 3;
-        let mut wav = build_dop_wav_header(sr, frames);
-        for i in 0..frames {
-            let v = 0.5 * (2.0 * std::f64::consts::PI * 10_000.0 * i as f64 / sr as f64).sin();
-            let b = ((v * 8_388_607.0).round() as i32).to_le_bytes();
-            wav.extend_from_slice(&b[..3]);
-            wav.extend_from_slice(&b[..3]);
-        }
-        std::fs::write(&path, wav).unwrap();
-
-        let render = |mode: &str| {
-            let opts: DspStreamOptions = serde_json::from_value(serde_json::json!({
-                "file_path": path.to_string_lossy(),
-                "target_rate": 176_400,
-                "ultrasonic_filter": mode,
-                "dither": "none",
-            }))
-            .unwrap();
-            let session = start_progressive_stream(&opts, &format!("ultra_seam_{mode}")).unwrap();
-            while !session.is_completed.load(Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            let bytes = std::fs::read(&session.temp_file_path).unwrap();
-            let _ = std::fs::remove_file(&session.temp_file_path);
-            bytes
-        };
-        let (off, on) = (render("none"), render("30k"));
-        let _ = std::fs::remove_file(&path);
-        assert!(off == on, "guard must not alter an upsampled 44.1 kHz source");
-    }
-
-    #[test]
-    fn test_dsd_source_keeps_headroom_without_guard() {
+    fn test_dsd_source_keeps_headroom() {
         let opts: DspStreamOptions =
             serde_json::from_value(serde_json::json!({ "file_path": "dummy.DSF" })).unwrap();
         assert!(true_peak_headroom_target(&opts, 88_200).is_some());
         let opts: DspStreamOptions =
             serde_json::from_value(serde_json::json!({ "file_path": "dummy.flac" })).unwrap();
         assert!(true_peak_headroom_target(&opts, 88_200).is_none());
+    }
+
+    /// Error in dB of a full-scale mix upsampled to DSD, up to 20 kHz, relative to the mix.
+    fn full_scale_dsd_error_db(mode: &str, order: u8, filter: &str, extra: Option<&str>) -> f64 {
+        const TONES: [(f64, f64); 3] = [(60.0, 0.5), (1000.0, 0.3), (7000.0, 0.2)];
+        let rate = 44_100u32;
+        let ratio = match mode { "dsd64" => 64usize, "dsd128" => 128, _ => 256 };
+        let path = std::env::temp_dir().join(format!(
+            "roo_dsd_error_{}_{mode}_{order}_{filter}_{}.wav", std::process::id(), extra.map_or(0, str::len)
+        ));
+        let mix: Vec<f64> = (0..rate)
+            .map(|i| {
+                let t = i as f64 * std::f64::consts::TAU / rate as f64;
+                TONES.iter().map(|(f, a)| a * (t * f).sin()).sum()
+            })
+            .collect();
+        let max = mix.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + rate * 6).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 6).to_le_bytes());
+        wav.extend_from_slice(&6u16.to_le_bytes());
+        wav.extend_from_slice(&24u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(rate * 6).to_le_bytes());
+        for v in &mix {
+            let q = ((v / max * 8_388_607.0).round() as i32).to_le_bytes();
+            wav.extend_from_slice(&q[..3]);
+            wav.extend_from_slice(&q[..3]);
+        }
+        std::fs::write(&path, &wav).unwrap();
+        let opts = DspStreamOptions {
+            file_path: path.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            target_rate: 0,
+            dsd_mode: Some(mode.to_string()),
+            dsd_order: order,
+            filter_phase: filter.to_string(),
+            peq_json: None,
+            conv_json: None,
+            dop: Some(false),
+            dsd_48k: None,
+            dither: None,
+            gain_db: None,
+            pcm_bits: None,
+            gapless: None,
+            dsp_extra_json: extra.map(str::to_string),
+        };
+        let gen = generate_audio_stream(&opts).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        // Left channel of the DSF blocks, low-passed at 21 kHz and reduced to 88.2 kHz
+        let left: Vec<u8> = gen.data[92..].chunks(8192).flat_map(|b| b[..b.len().min(4096)].iter().copied()).collect();
+        let half = 64 * ratio;
+        let fc = 21_000.0 / (rate as f64 * ratio as f64);
+        let taps: Vec<f64> = (0..2 * half)
+            .map(|k| {
+                let x = k as f64 - half as f64;
+                let sinc = if x == 0.0 { 2.0 * fc } else { (std::f64::consts::TAU * fc * x).sin() / (std::f64::consts::PI * x) };
+                let w = std::f64::consts::PI * k as f64 / half as f64;
+                sinc * (0.35875 - 0.48829 * w.cos() + 0.14128 * (2.0 * w).cos() - 0.01168 * (3.0 * w).cos())
+            })
+            .collect();
+        // 0.2 s hold a whole number of periods of every tone
+        let n = rate as usize * 2 / 5;
+        let start = rate as usize * ratio / 4;
+        let out: Vec<f64> = (0..n)
+            .map(|i| {
+                let from = start + i * ratio / 2 - half;
+                (0..2 * half)
+                    .map(|k| if left[(from + k) >> 3] >> ((from + k) & 7) & 1 == 1 { taps[k] } else { -taps[k] })
+                    .sum()
+            })
+            .collect();
+        let mut rest = out.clone();
+        let mut signal = 0.0;
+        for (f, _) in TONES {
+            let angle = |i: usize| i as f64 * f * std::f64::consts::TAU / (2.0 * rate as f64);
+            let part = |g: fn(f64) -> f64| out.iter().enumerate().map(|(i, v)| v * g(angle(i))).sum::<f64>() * 2.0 / n as f64;
+            let (s, c) = (part(f64::sin), part(f64::cos));
+            rest.iter_mut().enumerate().for_each(|(i, v)| *v -= s * angle(i).sin() + c * angle(i).cos());
+            signal += (s * s + c * c) / 2.0;
+        }
+        let mean = rest.iter().sum::<f64>() / n as f64;
+        10.0 * (rest.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64 / signal).log10()
+    }
+
+    #[test]
+    fn test_default_dsd_headroom_avoids_compression_at_full_scale() {
+        let default = full_scale_dsd_error_db("dsd128", 7, "precise-linear", None);
+        let less = full_scale_dsd_error_db("dsd128", 7, "precise-linear", Some(r#"{"dsdHeadroomDb":-3.0}"#));
+        assert!(default < -110.0, "default: {default:.1} dB");
+        assert!(less > -60.0, "-3 dB: {less:.1} dB");
     }
 
     #[test]
@@ -3190,7 +3303,6 @@ mod tests {
             filter_phase: "precise-linear".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: None,
@@ -3237,6 +3349,61 @@ mod tests {
     }
 
     #[test]
+    fn test_headroom_setting_lowers_the_level_once() {
+        let rate = 44_100u32;
+        let render = |name: &str, amp: f64, extra: &str, gain_db: Option<f64>| {
+            let path = std::env::temp_dir().join(format!("roo_headroom_{}_{name}.wav", std::process::id()));
+            let mut wav = Vec::new();
+            let frames = rate as usize;
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + frames as u32 * 6).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&rate.to_le_bytes());
+            wav.extend_from_slice(&(rate * 6).to_le_bytes());
+            wav.extend_from_slice(&6u16.to_le_bytes());
+            wav.extend_from_slice(&24u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&(frames as u32 * 6).to_le_bytes());
+            for i in 0..frames {
+                let v = amp * (i as f64 * 441.0 * std::f64::consts::TAU / rate as f64).sin();
+                let q = ((v * 8_388_607.0).round() as i32).to_le_bytes();
+                wav.extend_from_slice(&q[..3]);
+                wav.extend_from_slice(&q[..3]);
+            }
+            std::fs::write(&path, &wav).unwrap();
+            let opts: DspStreamOptions = serde_json::from_value(serde_json::json!({
+                "filePath": path.to_string_lossy(), "file_path": path.to_string_lossy(),
+            }))
+            .map(|o: DspStreamOptions| DspStreamOptions {
+                dither: Some("none".to_string()),
+                gain_db,
+                dsp_extra_json: Some(extra.to_string()),
+                ..o
+            })
+            .unwrap();
+            let gen = generate_audio_stream(&opts).unwrap();
+            std::fs::remove_file(&path).ok();
+            let peak = gen.data[44..]
+                .chunks_exact(3)
+                .map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8).unsigned_abs())
+                .max()
+                .unwrap();
+            20.0 * (peak as f64 / 8_388_607.0).log10()
+        };
+        let on = r#"{"headroomDb":-3.0}"#;
+        assert!((render("a", 0.5, on, None) - (-6.02 - 3.0)).abs() < 0.02);
+        // Together with ReplayGain
+        assert!((render("b", 0.5, on, Some(-4.0)) - (-6.02 - 7.0)).abs() < 0.02);
+        // The room is already there, so the true-peak protection adds nothing
+        assert!((render("c", 1.0, on, None) - (-3.0)).abs() < 0.02);
+        // Off: untouched
+        assert!((render("d", 0.5, r#"{"headroomDb":0.0}"#, None) - (-6.02)).abs() < 0.01);
+    }
+
+    #[test]
     fn test_e1_declipper_runs_before_replaygain() {
         let p = std::env::temp_dir().join("test_e1_declipper_rg.wav");
         let rate = 44_100u32;
@@ -3276,7 +3443,6 @@ mod tests {
             filter_phase: "gauss".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: Some("none".to_string()),
@@ -3343,7 +3509,6 @@ mod tests {
             filter_phase: "sinc-l".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: Some("30k".to_string()),
             dop: Some(false),
             dsd_48k: None,
             dither: Some("none".to_string()),
@@ -3428,6 +3593,8 @@ mod tests {
                         roo_dsp::DitherType::None,
                         &mut ditherer,
                         limited.then_some(&mut lim),
+                        &Seams::default(),
+                        0,
                         &mut buf,
                     );
                     out.extend(buf);
@@ -3490,7 +3657,6 @@ mod tests {
             filter_phase: "gauss".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: Some("shibata".to_string()),
@@ -3547,7 +3713,6 @@ mod tests {
             filter_phase: "gauss".to_string(),
             peq_json: None,
             conv_json: None,
-            ultrasonic_filter: None,
             dop: Some(false),
             dsd_48k: None,
             dither: None,

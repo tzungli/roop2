@@ -7,19 +7,21 @@
   const DECK_PREF_KEY = 'rooplayer_deck_appearance';
   const VU_STYLE_KEY = 'rooplayer_deck_vu_style';
 
+  // Labels carry model numbers only, never brand names. The saved preference is the index,
+  // so keep the order.
   const VU_STYLES = [
     { id: 'optical', label: 'Optical Linear VU' },
     { id: 'analog', label: 'Dual Analog VU' },
-    { id: 'mcintosh', label: 'McIntosh Blue VU' },
+    { id: 'mcintosh', label: 'Blue Analog VU' },
     { id: 'vfd', label: 'VFD Dual Bar VU' },
     { id: 'led', label: 'LED Studio Ladder' },
     { id: 'mirror', label: 'Mirror Center VU' },
     { id: 'scope', label: 'CRT Scope VU' },
-    { id: 'luxman590', label: 'Luxman L-590AXII' },
-    { id: 'ma12000', label: 'McIntosh MA12000' },
-    { id: 'accuphase6000', label: 'Accuphase E-6000' },
-    { id: 'luxman509z', label: 'LUXMAN L-509Z' },
-    { id: 'taSymphonia', label: 'T+A Symphonia' },
+    { id: 'luxman590', label: 'L-590AXII' },
+    { id: 'ma12000', label: 'MA12000' },
+    { id: 'accuphase6000', label: 'E-6000' },
+    { id: 'luxman509z', label: 'L-509Z' },
+    { id: 'taSymphonia', label: 'Symphonia' },
   ];
 
   // Lazy-loaded Nano Banana photorealistic needle-free VU faceplates
@@ -31,6 +33,33 @@
     taSymphonia: 'assets/vu/vu-ta-symphonia.jpg',
   };
   const vuPhotoCache = {};
+
+  // Needle geometry of each photo faceplate, in pixels of the 720x405 image: the centre and radius
+  // of the printed pivot cover, and where each dB mark meets the scale arc ([dB, x, y]).
+  const VU_PHOTO_SIZE = { w: 720, h: 405 };
+  const VU_PHOTO_NEEDLE = {
+    luxman590: {
+      hub: { x: 360, y: 405, r: 64 },
+      marks: [[-40, 145, 211], [-20, 204, 190], [-10, 260, 178], [-7, 297, 174], [-5, 335, 171], [-3, 372, 171],
+        [-1, 421, 174], [0, 458, 179], [1, 503, 178], [2, 545, 188], [3, 585, 204]],
+    },
+    ma12000: {
+      hub: { x: 360, y: 383, r: 72 },
+      pivotY: 345, // the cover is a shallow arc; its circle centre lies far below the glass
+      marks: [[-50, 141, 211], [-40, 193, 196], [-30, 260, 185], [-20, 327, 179], [-10, 393, 179], [-5, 460, 185],
+        [-3, 485, 189], [-1, 508, 193], [0, 533, 198], [3, 578, 211]],
+    },
+    accuphase6000: {
+      hub: { x: 360, y: 363, r: 65 },
+      marks: [[-40, 177, 186], [-30, 230, 175], [-20, 291, 165], [-10, 354, 162], [-5, 401, 162], [0, 447, 169],
+        [1, 482, 173], [2, 514, 179], [3, 545, 187]],
+    },
+    luxman509z: {
+      hub: { x: 360, y: 370, r: 53 },
+      marks: [[-40, 150, 208], [-20, 212, 189], [-10, 271, 177], [-7, 307, 173], [-5, 340, 171], [-3, 381, 171],
+        [-1, 427, 175], [0, 462, 178], [1, 501, 180], [2, 539, 190], [3, 577, 203]],
+    },
+  };
 
   function getVuPhoto(key) {
     if (!VU_PHOTO_SOURCES[key]) return null;
@@ -44,12 +73,36 @@
     return (img && img.complete && img.naturalWidth > 0) ? img : null;
   }
 
+  // Point on the printed scale arc for a 0..1 needle position
+  function photoScalePoint(marks, pos) {
+    let prev = marks[0];
+    let prevPos = dbToWideVuPos(prev[0]);
+    if (pos <= prevPos) return { x: prev[1], y: prev[2] };
+    for (let i = 1; i < marks.length; i++) {
+      const curr = marks[i];
+      const currPos = dbToWideVuPos(curr[0]);
+      if (pos <= currPos) {
+        const t = (pos - prevPos) / (currPos - prevPos);
+        return { x: prev[1] + t * (curr[1] - prev[1]), y: prev[2] + t * (curr[2] - prev[2]) };
+      }
+      prev = curr;
+      prevPos = currPos;
+    }
+    return { x: prev[1], y: prev[2] };
+  }
+
+  // Needle tip for the drawn faces: the line from the fixed pivot (cx, pivotY) through the scale arc.
+  // The arc has its own centre (cx, arcY), so the needle is aimed at the arc point, not at the angle.
+  function needleTip(cx, arcY, radius, ang, pivotY, reach = 8) {
+    const ax = cx + Math.cos(ang) * (radius - 3);
+    const ay = arcY + Math.sin(ang) * (radius - 3);
+    const len = Math.hypot(ax - cx, ay - pivotY) || 1;
+    const ux = (ax - cx) / len;
+    const uy = (ay - pivotY) / len;
+    return { nx: ax + ux * reach, ny: ay + uy * reach, ux, uy };
+  }
+
   function drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, opts) {
-    const cx = x + w * 0.5;
-    const cy = y + h * 1.15;
-    const radius = Math.min(w * 0.65, h * 0.94);
-    const startAng = -Math.PI * 0.72;
-    const endAng = -Math.PI * 0.28;
 
     // Channel tag (bottom-left)
     ctx.save();
@@ -78,18 +131,26 @@
       ctx.shadowBlur = 0;
     }
 
-    // Precision damped needle + subtle drop shadow
-    const clampedPos = Math.max(0, Math.min(1, pos));
-    const needleAng = startAng + clampedPos * (endAng - startAng);
-    const cosN = Math.cos(needleAng);
-    const sinN = Math.sin(needleAng);
-    const needleLen = radius + 6;
-    const nx = cx + cosN * needleLen;
-    const ny = cy + sinN * needleLen;
+    // Precision damped needle + subtle drop shadow. It turns around the centre of the pivot cover in
+    // the photo and starts at the edge of that cover, so its lower end always points at the centre.
+    const { hub, marks } = opts.needle;
+    const pivot = { x: hub.x, y: opts.needle.pivotY || hub.y };
+    const target = photoScalePoint(marks, Math.max(0, Math.min(1, pos)));
+    const dist = Math.hypot(target.x - pivot.x, target.y - pivot.y);
+    const ux = (target.x - pivot.x) / dist;
+    const uy = (target.y - pivot.y) / dist;
+    const drop = pivot.y - hub.y;
+    const edge = -uy * drop + Math.sqrt(uy * uy * drop * drop - drop * drop + hub.r * hub.r);
+    const at = (d) => [
+      x + (pivot.x + ux * d) * w / VU_PHOTO_SIZE.w,
+      y + (pivot.y + uy * d) * h / VU_PHOTO_SIZE.h,
+    ];
+    const [bx, by] = at(edge);
+    const [nx, ny] = at(dist + 16);
 
     // Drop shadow
     ctx.beginPath();
-    ctx.moveTo(cx + 2, cy + 2);
+    ctx.moveTo(bx + 2, by + 2);
     ctx.lineTo(nx + 2, ny + 2);
     ctx.strokeStyle = opts.shadowColor || 'rgba(0, 0, 0, 0.28)';
     ctx.lineWidth = (opts.needleWidth || 2.0) + 0.5;
@@ -101,35 +162,23 @@
       ctx.shadowBlur = 7;
     }
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    if (opts.tipColor) {
-      const tipStart = radius - 10;
-      ctx.lineTo(cx + cosN * tipStart, cy + sinN * tipStart);
-      ctx.strokeStyle = opts.needleColor || '#18100a';
-      ctx.lineWidth = opts.needleWidth || 2.0;
-      ctx.lineCap = 'round';
-      ctx.stroke();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(nx, ny);
+    ctx.strokeStyle = opts.needleColor || '#18100a';
+    ctx.lineWidth = opts.needleWidth || 2.0;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.shadowBlur = 0;
 
+    if (opts.tipColor) {
+      const [tx, ty] = at(dist - 38);
       ctx.beginPath();
-      ctx.moveTo(cx + cosN * tipStart, cy + sinN * tipStart);
+      ctx.moveTo(tx, ty);
       ctx.lineTo(nx, ny);
       ctx.strokeStyle = opts.tipColor;
       ctx.lineWidth = (opts.needleWidth || 2.0) + 0.1;
       ctx.stroke();
-    } else {
-      ctx.lineTo(nx, ny);
-      ctx.strokeStyle = opts.needleColor || '#18100a';
-      ctx.lineWidth = opts.needleWidth || 2.0;
-      ctx.lineCap = 'round';
-      ctx.stroke();
     }
-    ctx.shadowBlur = 0;
-
-    // Clean lower pivot bezel mask
-    ctx.beginPath();
-    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
-    ctx.fillStyle = opts.pivotColor || '#141518';
-    ctx.fill();
     ctx.restore();
   }
 
@@ -168,6 +217,43 @@
       }
     }
     return 1;
+  }
+
+  // Same as dbToVuPos from -10 dB up. Below that it keeps going down to -50 dB, for the photo
+  // faceplates whose printed scale starts at -40 or -50 dB.
+  const WIDE_VU_LOW = [[-50, 0], [-40, 0.03], [-30, 0.07], [-20, 0.13], [-10, 0.26]];
+  function dbToWideVuPos(db) {
+    return db >= -10 ? dbToVuPos(db) : dbToTablePos(WIDE_VU_LOW, db);
+  }
+
+  // Printed scale of the Symphonia dials (100 W = 0 dB)
+  const SYMPHONIA_TICKS = [
+    { pos: 0.00, w: '0.01', db: -40 },
+    { pos: 0.19, w: '0.1',  db: -30 },
+    { pos: 0.39, w: '1',    db: -20 },
+    { pos: 0.58, w: '10',   db: -10 },
+    { pos: 0.78, w: '100',  db: 0 },
+    { pos: 1.00, w: '200',  db: 3, red: true },
+  ];
+  const SYMPHONIA_SCALE = SYMPHONIA_TICKS.map((tk) => [tk.db, tk.pos]);
+
+  // Linear interpolation in a rising [[dB, position], ...] table, clamped at both ends
+  function dbToTablePos(table, db) {
+    if (!Number.isFinite(db) || db <= table[0][0]) return table[0][1];
+    for (let i = 1; i < table.length; i++) {
+      const [hiDb, hiPos] = table[i];
+      if (db <= hiDb) {
+        const [loDb, loPos] = table[i - 1];
+        return loPos + (db - loDb) / (hiDb - loDb) * (hiPos - loPos);
+      }
+    }
+    return table[table.length - 1][1];
+  }
+
+  // Needle position for the scale printed on the given VU style
+  function dbToStylePos(styleId, db) {
+    if (styleId === 'taSymphonia') return dbToTablePos(SYMPHONIA_SCALE, db);
+    return VU_PHOTO_NEEDLE[styleId] ? dbToWideVuPos(db) : dbToVuPos(db);
   }
 
   let deckPref = (() => {
@@ -661,19 +747,18 @@
     // Needle with subtle drop shadow
     const clampedPos = Math.max(0, Math.min(1, pos));
     const needleAng = startAng + clampedPos * (endAng - startAng);
-    const needleLen = radius + 5;
-    const nx = cx + Math.cos(needleAng) * needleLen;
-    const ny = cy + Math.sin(needleAng) * needleLen;
+    const pivotY = y + h + 4;
+    const { nx, ny } = needleTip(cx, cy, radius, needleAng, pivotY);
 
     ctx.beginPath();
-    ctx.moveTo(cx + 2, cy + 2);
+    ctx.moveTo(cx + 2, pivotY + 2);
     ctx.lineTo(nx + 2, ny + 2);
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
     ctx.lineWidth = 2.4;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
+    ctx.moveTo(cx, pivotY);
     ctx.lineTo(nx, ny);
     ctx.strokeStyle = '#14110f';
     ctx.lineWidth = 1.9;
@@ -682,7 +767,7 @@
 
     // Lower pivot bezel mask
     ctx.beginPath();
-    ctx.arc(cx, y + h + 4, 20, Math.PI, 0);
+    ctx.arc(cx, pivotY, 20, Math.PI, 0);
     ctx.fillStyle = '#181a20';
     ctx.fill();
 
@@ -787,15 +872,14 @@
     // Crisp luminous white needle
     const clampedPos = Math.max(0, Math.min(1, pos));
     const needleAng = startAng + clampedPos * (endAng - startAng);
-    const needleLen = radius + 5;
-    const nx = cx + Math.cos(needleAng) * needleLen;
-    const ny = cy + Math.sin(needleAng) * needleLen;
+    const pivotY = y + h + 4;
+    const { nx, ny } = needleTip(cx, cy, radius, needleAng, pivotY);
 
     ctx.save();
     ctx.shadowColor = 'rgba(186, 230, 253, 0.75)';
     ctx.shadowBlur = 6;
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
+    ctx.moveTo(cx, pivotY);
     ctx.lineTo(nx, ny);
     ctx.strokeStyle = '#f8fafc';
     ctx.lineWidth = 2.0;
@@ -804,7 +888,7 @@
     ctx.restore();
 
     ctx.beginPath();
-    ctx.arc(cx, y + h + 4, 20, Math.PI, 0);
+    ctx.arc(cx, pivotY, 20, Math.PI, 0);
     ctx.fillStyle = '#070a12';
     ctx.fill();
 
@@ -1156,11 +1240,11 @@
     if (photo) {
       ctx.drawImage(photo, x, y, w, h);
       drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, {
+        needle: VU_PHOTO_NEEDLE.luxman590,
         needleColor: '#18100a',
         needleWidth: 2.0,
         labelColor: 'rgba(36, 20, 8, 0.8)',
         peakColor: '#dc2626',
-        pivotColor: '#181410',
       });
       ctx.restore();
       return;
@@ -1246,14 +1330,14 @@
       }
     }
 
-    // Classic LUXMAN editorial typography & model badge
-    ctx.font = `700 ${Math.max(10, Math.round(h * 0.092))}px Georgia, "Times New Roman", serif`;
+    // Model badge
+    ctx.font = `500 ${Math.max(10, Math.round(h * 0.092))}px Arial, system-ui, sans-serif`;
     ctx.fillStyle = 'rgba(28, 16, 6, 0.82)';
-    ctx.fillText('LUXMAN', cx, y + h * 0.56);
+    ctx.fillText('L-590AXII', cx, y + h * 0.56);
 
     ctx.font = `600 ${Math.max(7.5, Math.round(h * 0.064))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
     ctx.fillStyle = 'rgba(36, 20, 8, 0.68)';
-    ctx.fillText('L-590AXII · CLASS A', cx, y + h * 0.70);
+    ctx.fillText('CLASS A', cx, y + h * 0.70);
 
     ctx.textAlign = 'left';
     ctx.fillText(chLabel, x + 12, y + h - 12);
@@ -1270,19 +1354,18 @@
     // Precision dark-stem needle with warm highlight
     const clampedPos = Math.max(0, Math.min(1, pos));
     const needleAng = startAng + clampedPos * (endAng - startAng);
-    const needleLen = radius + 6;
-    const nx = cx + Math.cos(needleAng) * needleLen;
-    const ny = cy + Math.sin(needleAng) * needleLen;
+    const pivotY = y + h + 4;
+    const { nx, ny } = needleTip(cx, cy, radius, needleAng, pivotY);
 
     ctx.beginPath();
-    ctx.moveTo(cx + 2, cy + 2);
+    ctx.moveTo(cx + 2, pivotY + 2);
     ctx.lineTo(nx + 2, ny + 2);
     ctx.strokeStyle = 'rgba(30, 12, 2, 0.26)';
     ctx.lineWidth = 2.4;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
+    ctx.moveTo(cx, pivotY);
     ctx.lineTo(nx, ny);
     ctx.strokeStyle = '#18100a';
     ctx.lineWidth = 1.9;
@@ -1291,7 +1374,7 @@
 
     // Lower pivot bezel mask
     ctx.beginPath();
-    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.arc(cx, pivotY, 21, Math.PI, 0);
     ctx.fillStyle = '#1a1714';
     ctx.fill();
 
@@ -1327,6 +1410,7 @@
     if (photo) {
       ctx.drawImage(photo, x, y, w, h);
       drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, {
+        needle: VU_PHOTO_NEEDLE.ma12000,
         needleColor: '#ffffff',
         needleGlow: 'rgba(125, 211, 252, 0.92)',
         needleWidth: 2.1,
@@ -1334,7 +1418,6 @@
         pgText: 'PG',
         peakColor: '#f59e0b',
         peakOffColor: 'rgba(15, 23, 42, 0.55)',
-        pivotColor: '#04060a',
       });
       ctx.restore();
       return;
@@ -1457,15 +1540,14 @@
     // Luminous pure-white McIntosh needle
     const clampedPos = Math.max(0, Math.min(1, pos));
     const needleAng = startAng + clampedPos * (endAng - startAng);
-    const needleLen = radius + 6;
-    const nx = cx + Math.cos(needleAng) * needleLen;
-    const ny = cy + Math.sin(needleAng) * needleLen;
+    const pivotY = y + h + 4;
+    const { nx, ny } = needleTip(cx, cy, radius, needleAng, pivotY);
 
     ctx.save();
     ctx.shadowColor = 'rgba(125, 211, 252, 0.9)';
     ctx.shadowBlur = 8;
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
+    ctx.moveTo(cx, pivotY);
     ctx.lineTo(nx, ny);
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2.1;
@@ -1475,7 +1557,7 @@
 
     // Glossy black lower pivot cover
     ctx.beginPath();
-    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.arc(cx, pivotY, 21, Math.PI, 0);
     ctx.fillStyle = '#04060a';
     ctx.fill();
 
@@ -1506,12 +1588,12 @@
     if (photo) {
       ctx.drawImage(photo, x, y, w, h);
       drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, {
+        needle: VU_PHOTO_NEEDLE.accuphase6000,
         needleColor: '#1c150c',
         tipColor: '#dc2626',
         needleWidth: 2.0,
         labelColor: 'rgba(35, 25, 11, 0.82)',
         peakColor: '#dc2626',
-        pivotColor: '#1b1812',
       });
       ctx.restore();
       return;
@@ -1595,14 +1677,14 @@
       }
     }
 
-    // Accuphase classic italic serif wordmark + model legend
-    ctx.font = `italic 700 ${Math.max(10.5, Math.round(h * 0.095))}px Georgia, "Times New Roman", serif`;
-    ctx.fillStyle = '#0f5132'; // Signature Accuphase emerald-teal brand mark
-    ctx.fillText('Accuphase', cx, y + h * 0.56);
+    // Model badge
+    ctx.font = `500 ${Math.max(10.5, Math.round(h * 0.095))}px Arial, system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(38, 26, 16, 0.92)';
+    ctx.fillText('E-6000', cx, y + h * 0.56);
 
     ctx.font = `600 ${Math.max(7.2, Math.round(h * 0.06))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
     ctx.fillStyle = 'rgba(35, 25, 11, 0.72)';
-    ctx.fillText('E-6000 · PEAK POWER', cx, y + h * 0.69);
+    ctx.fillText('PEAK POWER', cx, y + h * 0.69);
 
     ctx.textAlign = 'left';
     ctx.fillText(chLabel, x + 12, y + h - 11);
@@ -1619,36 +1701,36 @@
     // Precision Accuphase needle (dark bronze stem + crimson tip)
     const clampedPos = Math.max(0, Math.min(1, pos));
     const needleAng = startAng + clampedPos * (endAng - startAng);
-    const cosN = Math.cos(needleAng);
-    const sinN = Math.sin(needleAng);
-    const needleLen = radius + 6;
-    const tipStart = radius - 10;
+    const pivotY = y + h + 4;
+    const { nx, ny, ux, uy } = needleTip(cx, cy, radius, needleAng, pivotY);
+    const tx = nx - ux * 16;
+    const ty = ny - uy * 16;
 
     ctx.beginPath();
-    ctx.moveTo(cx + 2, cy + 2);
-    ctx.lineTo(cx + cosN * needleLen + 2, cy + sinN * needleLen + 2);
+    ctx.moveTo(cx + 2, pivotY + 2);
+    ctx.lineTo(nx + 2, ny + 2);
     ctx.strokeStyle = 'rgba(20, 12, 2, 0.24)';
     ctx.lineWidth = 2.4;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + cosN * tipStart, cy + sinN * tipStart);
+    ctx.moveTo(cx, pivotY);
+    ctx.lineTo(tx, ty);
     ctx.strokeStyle = '#1c150c';
     ctx.lineWidth = 1.9;
     ctx.lineCap = 'round';
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(cx + cosN * tipStart, cy + sinN * tipStart);
-    ctx.lineTo(cx + cosN * needleLen, cy + sinN * needleLen);
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(nx, ny);
     ctx.strokeStyle = '#dc2626';
     ctx.lineWidth = 2.0;
     ctx.lineCap = 'round';
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.arc(cx, pivotY, 21, Math.PI, 0);
     ctx.fillStyle = '#1b1812';
     ctx.fill();
 
@@ -1684,11 +1766,11 @@
     if (photo) {
       ctx.drawImage(photo, x, y, w, h);
       drawPhotoNeedleOverlay(ctx, x, y, w, h, pos, peakDb, chLabel, {
+        needle: VU_PHOTO_NEEDLE.luxman509z,
         needleColor: '#ea580c',
         needleWidth: 2.0,
         labelColor: '#334155',
         peakColor: '#ef4444',
-        pivotColor: '#1e293b',
       });
       ctx.restore();
       return;
@@ -1774,14 +1856,14 @@
       }
     }
 
-    // LUXMAN L-509Z LIFES markings
-    ctx.font = `700 ${Math.max(10, Math.round(h * 0.092))}px Georgia, "Times New Roman", serif`;
+    // Model badge
+    ctx.font = `500 ${Math.max(10, Math.round(h * 0.092))}px Arial, system-ui, sans-serif`;
     ctx.fillStyle = '#0f172a';
-    ctx.fillText('LUXMAN', cx, y + h * 0.56);
+    ctx.fillText('L-509Z', cx, y + h * 0.56);
 
     ctx.font = `600 ${Math.max(7.4, Math.round(h * 0.062))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
     ctx.fillStyle = '#475569';
-    ctx.fillText('L-509Z · LIFES', cx, y + h * 0.69);
+    ctx.fillText('VU', cx, y + h * 0.69);
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#334155';
@@ -1799,18 +1881,18 @@
     // Signature L-509Z vivid orange-red pointer needle
     const clampedPos = Math.max(0, Math.min(1, pos));
     const needleAng = startAng + clampedPos * (endAng - startAng);
-    const nx = cx + Math.cos(needleAng) * (radius + 6);
-    const ny = cy + Math.sin(needleAng) * (radius + 6);
+    const pivotY = y + h + 4;
+    const { nx, ny } = needleTip(cx, cy, radius, needleAng, pivotY);
 
     ctx.beginPath();
-    ctx.moveTo(cx + 2, cy + 2);
+    ctx.moveTo(cx + 2, pivotY + 2);
     ctx.lineTo(nx + 2, ny + 2);
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.18)';
     ctx.lineWidth = 2.4;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
+    ctx.moveTo(cx, pivotY);
     ctx.lineTo(nx, ny);
     ctx.strokeStyle = '#ea580c';
     ctx.lineWidth = 2.0;
@@ -1818,7 +1900,7 @@
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(cx, y + h + 4, 21, Math.PI, 0);
+    ctx.arc(cx, pivotY, 21, Math.PI, 0);
     ctx.fillStyle = '#1e293b';
     ctx.fill();
 
@@ -1877,72 +1959,64 @@
     ctx.lineWidth = 3;
     ctx.stroke();
 
-    // Scale geometry (pivoted near bottom-center of circle)
-    const pivotY = cy + r * 0.62;
+    // Scale geometry: the arc has its own centre, the needle turns around the centre of the lower dome
+    const scaleY = cy + r * 0.62;
+    const pivotY = cy + r * 0.22;
     const arcR = r * 1.12;
     const startAng = -Math.PI * 0.72;
     const endAng = -Math.PI * 0.28;
-    const zeroAng = startAng + 0.76 * (endAng - startAng);
+    const zeroAng = startAng + 0.78 * (endAng - startAng);
 
     // Top micro-label "POWER OUTPUT"
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `700 ${Math.max(5.5, Math.round(r * 0.115))}px "Segoe UI", system-ui, sans-serif`;
     ctx.fillStyle = '#475569';
-    ctx.fillText('POWER OUTPUT', cx, cy - r * 0.66);
+    ctx.fillText('POWER OUTPUT', cx, cy - r * 0.82);
 
     // Upper Watt arc (charcoal) + red overload segment
     ctx.beginPath();
-    ctx.arc(cx, pivotY, arcR, startAng, zeroAng);
+    ctx.arc(cx, scaleY, arcR, startAng, zeroAng);
     ctx.strokeStyle = '#18181b';
     ctx.lineWidth = 1.1;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(cx, pivotY, arcR, zeroAng, endAng);
+    ctx.arc(cx, scaleY, arcR, zeroAng, endAng);
     ctx.strokeStyle = '#dc2626';
     ctx.lineWidth = 1.9;
     ctx.stroke();
 
-    // Authentic T+A Symphonia Watt ticks: 0.01, 0.1, 1, 10, 100, 200
-    const symTicks = [
-      { pos: 0.00, w: '0.01', db: '-40' },
-      { pos: 0.19, w: '0.1',  db: '-30' },
-      { pos: 0.39, w: '1',    db: '-20' },
-      { pos: 0.58, w: '10',   db: '-10' },
-      { pos: 0.78, w: '100',  db: '0' },
-      { pos: 1.00, w: '200',  db: '+3', red: true },
-    ];
-    for (const tk of symTicks) {
+    // Watt and dB ticks
+    for (const tk of SYMPHONIA_TICKS) {
       const ang = startAng + tk.pos * (endAng - startAng);
       const cos = Math.cos(ang);
       const sin = Math.sin(ang);
       ctx.beginPath();
-      ctx.moveTo(cx + cos * (arcR - 5.5), pivotY + sin * (arcR - 5.5));
-      ctx.lineTo(cx + cos * (arcR + 2.5), pivotY + sin * (arcR + 2.5));
+      ctx.moveTo(cx + cos * (arcR - 5.5), scaleY + sin * (arcR - 5.5));
+      ctx.lineTo(cx + cos * (arcR + 2.5), scaleY + sin * (arcR + 2.5));
       ctx.strokeStyle = tk.red ? '#dc2626' : '#18181b';
       ctx.lineWidth = 1.1;
       ctx.stroke();
 
       ctx.font = `700 ${Math.max(5.5, Math.round(r * 0.125))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
       ctx.fillStyle = tk.red ? '#dc2626' : '#0f172a';
-      ctx.fillText(tk.w, cx + cos * (arcR + 9), pivotY + sin * (arcR + 9));
+      if (tk.pos === 0 || tk.pos === 1) {
+        // The end labels would run over the bezel at the radius of the others
+        ctx.fillText(tk.w, cx + Math.sign(cos) * r * 0.74, cy - r * 0.42);
+      } else {
+        ctx.fillText(tk.w, cx + cos * (arcR + 9), scaleY + sin * (arcR + 9));
+      }
 
       ctx.font = `600 ${Math.max(5, Math.round(r * 0.105))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
       ctx.fillStyle = tk.red ? '#dc2626' : '#64748b';
-      ctx.fillText(tk.db, cx + cos * (arcR - 11.5), pivotY + sin * (arcR - 11.5));
+      ctx.fillText(tk.db > 0 ? `+${tk.db}` : String(tk.db), cx + cos * (arcR - 11.5), scaleY + sin * (arcR - 11.5));
     }
-
-    // Fine T+A mark inside upper white dial
-    ctx.font = `800 ${Math.max(6.5, Math.round(r * 0.15))}px "Segoe UI", Arial, sans-serif`;
-    ctx.fillStyle = '#0f172a';
-    ctx.fillText('T+A', cx, cy + r * 0.01);
 
     // Signature vivid red razor-thin pointer needle
     const clampedPos = Math.max(0, Math.min(1, pos));
     const needleAng = startAng + clampedPos * (endAng - startAng);
-    const nx = cx + Math.cos(needleAng) * (arcR + 5);
-    const ny = pivotY + Math.sin(needleAng) * (arcR + 5);
+    const { nx, ny } = needleTip(cx, scaleY, arcR, needleAng, pivotY);
 
     ctx.beginPath();
     ctx.moveTo(cx + 1.2, pivotY + 1.2);
@@ -1969,7 +2043,8 @@
     ctx.beginPath();
     ctx.moveTo(cx - r - 2, maskY);
     ctx.lineTo(cx - r * 0.34, maskY);
-    ctx.arc(cx, maskY + r * 0.04, r * 0.34, Math.PI, 0, false);
+    ctx.arc(cx, pivotY, r * 0.34, Math.PI, 0, false);
+    ctx.lineTo(cx + r * 0.34, maskY);
     ctx.lineTo(cx + r + 2, maskY);
     ctx.lineTo(cx + r + 2, cy + r + 2);
     ctx.lineTo(cx - r - 2, cy + r + 2);
@@ -2007,17 +2082,13 @@
     ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
     ctx.fillRect(0, h - 1.5, w, 1.5);
 
-    // Left brand mark: T+A / Symphonia (matching real faceplate)
+    // Left model name
     const leftPad = Math.max(18, Math.round(w * 0.045));
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = `900 ${Math.max(15, Math.round(h * 0.155))}px "Segoe UI", Arial, sans-serif`;
-    ctx.fillStyle = '#111318';
-    ctx.fillText('T+A', leftPad, h * 0.43);
-
-    ctx.font = `500 ${Math.max(8.5, Math.round(h * 0.078))}px Georgia, "Times New Roman", serif`;
-    ctx.fillStyle = '#334155';
-    ctx.fillText('Symphonia', leftPad, h * 0.62);
+    ctx.font = `600 ${Math.max(9, Math.round(h * 0.088))}px "Segoe UI", Arial, sans-serif`;
+    ctx.fillStyle = '#1f2937';
+    ctx.fillText('Symphonia', leftPad, h * 0.50);
 
     // Twin iconic circular VU meters side-by-side
     const meterR = Math.min(h * 0.39, w * 0.125);
@@ -2144,8 +2215,9 @@
     }
 
     // 3. Apply VU ballistics
-    const rawPosL = dbToVuPos(targetDbL);
-    const rawPosR = dbToVuPos(targetDbR);
+    const styleId = (VU_STYLES[vuStyleIdx] || VU_STYLES[0]).id;
+    const rawPosL = dbToStylePos(styleId, targetDbL);
+    const rawPosR = dbToStylePos(styleId, targetDbR);
     const atk = Math.min(1, dt * 18);
     const rel = Math.min(1, dt * 6.5);
     dispPosL += (rawPosL - dispPosL) * (rawPosL > dispPosL ? atk : rel);

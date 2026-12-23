@@ -104,8 +104,12 @@ pub async fn exclusive_queue_next(
 #[tauri::command]
 pub async fn exclusive_clear_next(
     controller: State<'_, ExclusiveController>,
+    url: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    controller.clear_next();
+    let removed = controller.clear_next(url.as_deref());
+    if let Some(url) = url.or(removed) {
+        roo_streamer::drop_queued_local_stream(&url);
+    }
     Ok(serde_json::json!({ "ok": true }))
 }
 

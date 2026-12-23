@@ -66,6 +66,11 @@ impl DlnaManager {
         self.next_tokens.write().unwrap().remove(device_id)
     }
 
+    /// The active stream token for `device_id` (if any).
+    pub fn device_token(&self, device_id: &str) -> Option<String> {
+        self.active_tokens.read().unwrap().get(device_id).cloned()
+    }
+
     /// Remove and return the active stream token for `device_id` (if any).
     pub fn take_device_token(&self, device_id: &str) -> Option<String> {
         self.active_tokens.write().unwrap().remove(device_id)

@@ -195,9 +195,7 @@ pub async fn dlna_receiver_cache_uri(uri: String) -> Result<serde_json::Value, S
     let mut bits_per_sample: u32 = 16;
     let mut duration: f64 = 0.0;
 
-    if let Ok(tagged) = lofty::probe::Probe::open(&dest_path)
-        .and_then(|pr| pr.read().map_err(Into::into))
-    {
+    if let Ok(tagged) = roo_library::read_tagged_file(&dest_path) {
         let props = tagged.properties();
         if let Some(sr) = props.sample_rate() {
             if sr > 0 {

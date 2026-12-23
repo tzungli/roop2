@@ -926,23 +926,23 @@ pub async fn spotify_connect_set_config(
 
 #[tauri::command]
 pub async fn spotify_connect_pick_binary(
+    app: tauri::AppHandle,
     current_path: Option<String>,
 ) -> Result<Option<String>, String> {
-    let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("選擇 soloist.exe")
-        .add_filter("Soloist 執行檔", &["exe"]);
-
-    if let Some(p) = current_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let path = Path::new(p);
-        if let Some(dir) = if path.is_dir() { Some(path) } else { path.parent() } {
-            if dir.is_dir() {
-                dialog = dialog.set_directory(dir);
+    let picked = super::file_dialog::file_dialog(&app, move |dialog| {
+        let mut dialog = dialog.set_title("選擇 soloist.exe").add_filter("Soloist 執行檔", &["exe"]);
+        if let Some(p) = current_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let path = Path::new(p);
+            if let Some(dir) = if path.is_dir() { Some(path) } else { path.parent() } {
+                if dir.is_dir() {
+                    dialog = dialog.set_directory(dir);
+                }
             }
         }
-    }
-
-    let file = dialog.pick_file().await;
-    Ok(file.map(|f| f.path().to_string_lossy().to_string()))
+        dialog.pick_file()
+    })
+    .await?;
+    Ok(picked.map(|f| f.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
@@ -1051,12 +1051,6 @@ pub async fn spotify_connect_resume_when_ready(
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-/// Lets the next player connection begin with the start of the song now playing.
-#[tauri::command]
-pub fn spotify_connect_song_started(position_ms: u64) {
-    roo_streamer::mark_capture_song_start(std::time::Duration::from_millis(position_ms));
 }
 
 /// Volume of the running Spotify stream, for outputs without a volume control of their own.
@@ -1485,6 +1479,92 @@ fn parse_soloist_now_playing(val: &serde_json::Value) -> Option<SpotifyNowPlayin
     })
 }
 
+/// True while Soloist plays but has not named the item, as can happen just after a skip.
+fn is_between_songs(val: &serde_json::Value) -> bool {
+    val.get("is_active").and_then(|v| v.as_bool()) != Some(false)
+        && matches!(val.get("status").and_then(|v| v.as_str()), Some("playing" | "buffering"))
+        && parse_soloist_now_playing(val).is_none()
+}
+
+/// Where Soloist says playback was at a moment of its clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PositionAnchor {
+    position_ms: u64,
+    timestamp_ms: Option<u64>,
+    speed: f64,
+}
+
+impl PositionAnchor {
+    fn parse(val: &serde_json::Value) -> Option<Self> {
+        let p = val.get("position")?;
+        Some(Self {
+            position_ms: p.get("position_ms")?.as_u64()?,
+            timestamp_ms: p.get("timestamp_ms").and_then(|v| v.as_u64()),
+            speed: p.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.0),
+        })
+    }
+
+    fn at(&self, now_ms: u64) -> f64 {
+        let elapsed = self.timestamp_ms.map_or(0, |t| now_ms.saturating_sub(t));
+        self.position_ms as f64 + elapsed as f64 * self.speed
+    }
+}
+
+/// Finds when the current song began in the captured audio. After a skip Soloist can still report
+/// the position of the song before, so a reported position counts only when it is plausible.
+#[derive(Default)]
+struct SongClock {
+    uri: String,
+    last: Option<PositionAnchor>,
+    previous_song: Option<PositionAnchor>,
+    started_ms: u64,
+}
+
+impl SongClock {
+    const MAX_CORRECTION_MS: u64 = 3000;
+    const SETTLE_MS: u64 = 10_000;
+    /// Kept before a start that is moved later, so that its first moment is never cut
+    const MARGIN_MS: u64 = 250;
+
+    fn belongs_to_previous_song(&self, a: &PositionAnchor, now_ms: u64) -> bool {
+        self.previous_song.is_some_and(|old| {
+            (old.timestamp_ms.is_some() && old == *a) || (a.at(now_ms) - old.at(now_ms)).abs() < 1500.0
+        })
+    }
+
+    /// The start of the song, on the clock of `now_ms`, when this event changes it.
+    fn update(&mut self, val: &serde_json::Value, now_ms: u64) -> Option<u64> {
+        let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if !matches!(kind, "track_changed" | "playback_state" | "position_sync") {
+            return None;
+        }
+        let uri = val.get("item").and_then(|i| i.get("uri")).and_then(|v| v.as_str()).unwrap_or("");
+        let new_song = !uri.is_empty() && uri != self.uri;
+        if new_song {
+            self.uri = uri.to_string();
+            self.previous_song = self.last.take().or(self.previous_song);
+            self.started_ms = now_ms;
+        }
+        let anchor = PositionAnchor::parse(val).filter(|a| self.last != Some(*a));
+        if let Some(a) = anchor.filter(|a| !self.belongs_to_previous_song(a, now_ms)) {
+            self.last = Some(a);
+            let began = now_ms.saturating_sub(a.position_ms);
+            let settling = now_ms.saturating_sub(self.started_ms) <= Self::SETTLE_MS;
+            if a.speed > 0.0 && settling {
+                if began > self.started_ms + Self::MARGIN_MS {
+                    self.started_ms = began - Self::MARGIN_MS;
+                    return Some(self.started_ms);
+                }
+                if began < self.started_ms && self.started_ms - began <= Self::MAX_CORRECTION_MS {
+                    self.started_ms = began;
+                    return Some(began);
+                }
+            }
+        }
+        new_song.then_some(self.started_ms)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum SoloistEvent {
     NowPlaying(Option<SpotifyNowPlaying>),
@@ -1497,6 +1577,7 @@ fn parse_soloist_trace_line(line: &str) -> Option<SoloistEvent> {
     let val: serde_json::Value = serde_json::from_str(&line[start..]).ok()?;
     let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match ev_type {
+        "playback_state" if is_between_songs(&val) => None,
         "playback_state" => Some(SoloistEvent::NowPlaying(parse_soloist_now_playing(&val))),
         "auth_state" => {
             if val.get("is_active").and_then(|v| v.as_bool()) == Some(false) {
@@ -1523,6 +1604,7 @@ fn run_soloist_trace_watcher(
     child_slot: Arc<Mutex<Option<Child>>>,
     app: tauri::AppHandle,
 ) {
+    let mut clock = SongClock::default();
     while !stop_flag.load(Ordering::SeqCst) {
         let mut cmd = Command::new(&exe_path);
         cmd.arg("ctl")
@@ -1562,6 +1644,17 @@ fn run_soloist_trace_watcher(
             for line in reader.lines().flatten() {
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
+                }
+                // Before the event, which can make the player open its next stream
+                if let Some(val) = line.find('{').and_then(|i| serde_json::from_str(&line[i..]).ok()) {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as u64);
+                    if let Some(start) = clock.update(&val, now_ms) {
+                        let ago = now_ms - start;
+                        roo_streamer::mark_capture_song_start(std::time::Duration::from_millis(ago));
+                        tracing::info!(target: "live_audio", "Spotify song began {ago} ms ago; reported {:?}", PositionAnchor::parse(&val));
+                    }
                 }
                 let _ = match parse_soloist_trace_line(&line) {
                     Some(SoloistEvent::NowPlaying(np)) => app.emit("spotify-connect:now-playing", np),
@@ -1659,15 +1752,11 @@ pub async fn spotify_connect_now_playing(
     let res = tokio::task::spawn_blocking(move || ctrl_owned.run_ctl(&["now", "--json"]))
         .await
         .map_err(|e| e.to_string())?;
-    let Ok(raw) = res else {
-        return Ok(None);
-    };
-    if raw.is_empty() {
-        return Ok(None);
+    // `None` ends the stream, so only an answer that says so may give it
+    let val: serde_json::Value = serde_json::from_str(&res?).map_err(|e| e.to_string())?;
+    if is_between_songs(&val) {
+        return Err("Soloist 尚未提供歌曲資訊".to_string());
     }
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return Ok(None);
-    };
     let Some(mut np) = parse_soloist_now_playing(&val) else {
         return Ok(None);
     };
@@ -1941,6 +2030,59 @@ mod tests {
             parse_soloist_trace_line(r#"4 {"type":"position_sync","position":{"position_ms":900,"speed":1}}"#),
             Some(SoloistEvent::Position(900))
         );
+    }
+
+    #[test]
+    fn test_song_clock_ignores_the_position_of_the_skipped_song() {
+        let state = |uri: &str, pos: u64, ts: u64, speed: f64| {
+            serde_json::json!({
+                "type": "playback_state", "status": "playing", "is_active": true, "item": { "uri": uri },
+                "position": { "position_ms": pos, "timestamp_ms": ts, "speed": speed }
+            })
+        };
+        let sync = |pos: u64, ts: u64, speed: f64| {
+            serde_json::json!({ "type": "position_sync", "position": { "position_ms": pos, "timestamp_ms": ts, "speed": speed } })
+        };
+        let playing_a = || {
+            let mut c = SongClock::default();
+            c.update(&state("a", 0, 1_000_000, 1.0), 1_000_000);
+            assert_eq!(c.update(&sync(60_000, 1_060_000, 1.0), 1_060_000), None);
+            c
+        };
+
+        // Skip at 90 s: the first event still has the old position, as an anchor or up to date
+        for old in [state("b", 60_000, 1_060_000, 1.0), state("b", 90_000, 1_090_000, 1.0)] {
+            let mut c = playing_a();
+            assert_eq!(c.update(&old, 1_090_000), Some(1_090_000));
+            assert_eq!(c.update(&sync(0, 1_090_100, 0.0), 1_090_100), None);
+            // Sound begins after 900 ms of buffering
+            assert_eq!(c.update(&sync(0, 1_090_900, 1.0), 1_090_900), Some(1_090_650));
+            // The same position sent again says nothing new
+            assert_eq!(c.update(&state("b", 0, 1_090_900, 1.0), 1_094_000), None);
+        }
+
+        // Natural end, reported 40 ms late
+        let mut c = playing_a();
+        assert_eq!(c.update(&state("b", 40, 1_200_040, 1.0), 1_200_040), Some(1_200_000));
+
+        // An episode that goes on where it was left begins with the event
+        let mut c = playing_a();
+        assert_eq!(c.update(&state("e", 700_000, 1_090_000, 1.0), 1_090_000), Some(1_090_000));
+
+        let mut c = playing_a();
+        let changed = serde_json::json!({ "type": "track_changed", "item": { "uri": "b" } });
+        assert_eq!(c.update(&changed, 1_090_000), Some(1_090_000));
+        assert_eq!(c.update(&state("b", 60_000, 1_060_000, 1.0), 1_090_010), None);
+    }
+
+    #[test]
+    fn test_missing_song_after_a_skip_does_not_end_the_stream() {
+        let line = |status: &str, active: bool| {
+            format!(r#"1 {{"type":"playback_state","status":"{status}","is_active":{active},"item":{{"uri":"","entity_type":"","decorations":{{}}}}}}"#)
+        };
+        assert_eq!(parse_soloist_trace_line(&line("buffering", true)), None);
+        assert_eq!(parse_soloist_trace_line(&line("idle", true)), Some(SoloistEvent::NowPlaying(None)));
+        assert_eq!(parse_soloist_trace_line(&line("buffering", false)), Some(SoloistEvent::NowPlaying(None)));
     }
 
     #[test]

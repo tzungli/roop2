@@ -248,6 +248,7 @@
       } catch (_) {}
       return await invoke('window_is_maximized');
     },
+    isOnScreen: () => invoke('window_is_on_screen'),
     maximizeToggle: async () => {
       try {
         if (window.__TAURI__?.window?.getCurrentWindow) {
@@ -610,10 +611,22 @@
     openExternal: (url) => invoke('shell_open_external', { url }),
     getDsdStreamUrl: (filePath, startSec = 0, peqJson = '', convJson = '', gainDb = null, dop = false, gapless = false, dsdNative = false, dspExtraJson = '') =>
       invoke('audio_get_dsd_stream_url', { filePath, startSec, peqJson, convJson, gainDb, dop: !!dop, gapless: !!gapless, dsdNative: !!dsdNative, dspExtraJson: dspExtraJson || null }),
-    getSoxStreamUrl: (filePath, startSec = 0, sampleRate = 192000, dsdMode = '', dsdOrder = 5, filterPhase = 'linear', peqJson = '', convJson = '', ultrasonicFilter = 'none', dither = 'tpdf', gainDb = null, dop = false, dsd48k = false, bits = null, gapless = false, progressive = false, dspExtraJson = '') =>
-      invoke('audio_get_sox_stream_url', { filePath, startSec, sampleRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, gainDb, dop: !!dop, dsd48k: !!dsd48k, bits: bits || null, gapless: !!gapless, progressive: !!progressive, dspExtraJson: dspExtraJson || null }),
+    getSoxStreamUrl: (filePath, startSec = 0, sampleRate = 192000, dsdMode = '', dsdOrder = 5, filterPhase = 'linear', peqJson = '', convJson = '', dither = 'tpdf', gainDb = null, dop = false, dsd48k = false, bits = null, gapless = false, progressive = false, dspExtraJson = '') =>
+      invoke('audio_get_sox_stream_url', { filePath, startSec, sampleRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, dither, gainDb, dop: !!dop, dsd48k: !!dsd48k, bits: bits || null, gapless: !!gapless, progressive: !!progressive, dspExtraJson: dspExtraJson || null }),
     pickIrFile: () => invoke('conv_pick_ir_file'),
     getIrInfo: (irPath) => invoke('conv_get_ir_info', { irPath }),
+    roomCorrectionPickFiles: () => invoke('room_correction_pick_files'),
+    roomCorrectionPickCal: () => invoke('room_correction_pick_cal'),
+    roomCorrectionAnalyze: (req) => invoke('room_correction_analyze', { req }),
+    roomCorrectionTreble: (req, slope) => invoke('room_correction_treble', { req, slope }),
+    roomCorrectionSave: (req, stamp) => invoke('room_correction_save', { req, stamp }),
+    roomCorrectionExportRoon: (req, stamp) => invoke('room_correction_export_roon', { req, stamp }),
+    roomMeasureMics: () => invoke('room_measure_mics'),
+    roomMeasureLevel: (micId, output) => invoke('room_measure_level', { micId, output }),
+    roomMeasureSweep: (micId, output, step, stamp) => invoke('room_measure_sweep', { micId, output, step, stamp }),
+    roomMeasureCancel: () => invoke('room_measure_cancel'),
+    roomMeasureExport: (path) => invoke('room_measure_export', { path }),
+    onRoomMeasureStatus: (callback) => listen('room-measure:status', callback),
     listFilterPlugins: () => invoke('dsp_list_filter_plugins'),
     listFilterSlots: () => invoke('filters_list_slots'),
     saveFilterSlot: (spec) => invoke('filters_save_slot', { spec }),
@@ -694,6 +707,11 @@
     onDlnaLiveEnded: (callback) => listen('dlna:liveEnded', callback),
     onDlnaGaplessAdvanced: (callback) => listen('dlna:gaplessAdvanced', callback),
     onDlnaPrepareStatus: (callback) => listen('dlna:prepareStatus', callback),
+    slimServerStart: () => invoke('slim_server_start'),
+    slimServerStop: () => invoke('slim_server_stop'),
+    slimPlayPodcast: (payload) => invoke('slim_play_podcast', payload),
+    onSlimStatus: (callback) => listen('slim:status', callback),
+    onSlimPlaybackFailed: (callback) => listen('slim:playbackFailed', callback),
     getFakeDlnaRendererActions: () => invoke('dlna_fake_renderer_actions'),
 
     // WASAPI / ASIO 獨佔輸出
@@ -704,7 +722,7 @@
     exclusiveSeek: (streamSeconds) => invoke('exclusive_seek', { streamSeconds }),
     exclusiveStop: () => invoke('exclusive_stop'),
     exclusiveQueueNext: (next) => invoke('exclusive_queue_next', { next }),
-    exclusiveClearNext: () => invoke('exclusive_clear_next'),
+    exclusiveClearNext: (url = null) => invoke('exclusive_clear_next', { url }),
     exclusiveState: () => invoke('exclusive_state'),
     onExclusiveStatus: (callback) => listen('exclusive:status', callback),
     asioListDevices: () => invoke('asio_list_devices'),
@@ -855,7 +873,6 @@
     spotifyConnectStatus: () => invoke('spotify_connect_status'),
     spotifyConnectNowPlaying: () => invoke('spotify_connect_now_playing'),
     spotifyConnectResumeWhenReady: (positionMs) => invoke('spotify_connect_resume_when_ready', { positionMs }),
-    spotifyConnectSongStarted: (positionMs) => invoke('spotify_connect_song_started', { positionMs }),
     spotifyConnectSetGain: (gain) => invoke('spotify_connect_set_gain', { gain }),
     onSpotifyConnectControls: (callback) => listen('spotify-connect:controls', callback),
     onSpotifyConnectPosition: (callback) => listen('spotify-connect:position', callback),

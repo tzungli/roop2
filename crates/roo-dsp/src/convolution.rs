@@ -431,6 +431,11 @@ impl PreparedIr {
         Self { channels, delay, spectra: OnceLock::new(), spectra_f32: OnceLock::new() }
     }
 
+    #[cfg(test)]
+    pub(crate) fn first_channel(&self) -> (&[f64], usize) {
+        (&self.channels[0], self.delay)
+    }
+
     /// Bring the channels of an IR file to `dst_fs`. Mono serves both sides, and responses that would
     /// amplify are attenuated to unity.
     pub fn prepare(src_fs: u32, mut channels: Vec<Vec<f64>>, dst_fs: u32) -> Option<Self> {

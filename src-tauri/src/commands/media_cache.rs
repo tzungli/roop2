@@ -637,12 +637,16 @@ pub async fn media_cache_get(cache: tauri::State<'_, Arc<MediaCache>>) -> Result
 }
 
 #[tauri::command]
-pub async fn media_cache_pick_dir(current: Option<String>) -> Result<Option<String>, String> {
-    let mut dialog = rfd::AsyncFileDialog::new().set_title("選擇快取資料夾");
-    if let Some(dir) = current.map(PathBuf::from).filter(|d| d.is_dir()) {
-        dialog = dialog.set_directory(dir);
-    }
-    Ok(dialog.pick_folder().await.map(|f| f.path().to_string_lossy().into_owned()))
+pub async fn media_cache_pick_dir(app: tauri::AppHandle, current: Option<String>) -> Result<Option<String>, String> {
+    let picked = super::file_dialog::file_dialog(&app, move |dialog| {
+        let mut dialog = dialog.set_title("選擇快取資料夾");
+        if let Some(dir) = current.map(PathBuf::from).filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.pick_folder()
+    })
+    .await?;
+    Ok(picked.map(|f| f.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]

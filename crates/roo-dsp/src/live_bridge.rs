@@ -4,6 +4,22 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+/// How the bytes of live audio are to be read. `dsd_rate` is 0 for PCM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LiveFormat {
+    pub rate: u32,
+    pub dsd_rate: u32,
+    pub bits: u16,
+}
+
+/// Part of a live source, together with its format: PCM that is taken for DSD, or the other way
+/// round, is loud noise. Without data it marks the end of the source's stream.
+#[derive(Debug, Clone, Default)]
+pub struct LiveChunk {
+    pub format: LiveFormat,
+    pub data: Vec<u8>,
+}
+
 /// Zero-HTTP in-memory byte stream reader consumed directly by `roo-output` WASAPI Exclusive
 /// for local AirPlay live feeds and progressive DSP sessions.
 pub trait LiveByteReader: Send {

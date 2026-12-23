@@ -1,7 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use lofty::file::TaggedFileExt;
-use lofty::probe::Probe;
 use lofty::tag::{ItemKey, Tag};
 use serde::{Deserialize, Serialize};
 use crate::db::TrackRecord;
@@ -646,8 +645,7 @@ pub fn extract_credits_from_audio_file(
     track_id: &str,
     album_key: &str,
 ) -> Option<Vec<CreditRecord>> {
-    let probe = Probe::open(file_path).ok()?;
-    let tagged_file = probe.read().ok()?;
+    let tagged_file = crate::tagged::read_tagged_file(file_path).ok()?;
     let mut combined = Vec::new();
     let mut seen = HashSet::new();
 

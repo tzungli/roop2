@@ -5,6 +5,7 @@ pub mod dsd_file;
 pub mod isobmff;
 pub mod long_track;
 pub mod pcm_source;
+pub mod pull;
 
 pub use wav::*;
 pub use aiff::*;
@@ -13,6 +14,7 @@ pub use dsd_file::*;
 pub use isobmff::*;
 pub use long_track::*;
 pub use pcm_source::*;
+pub use pull::*;
 
 use std::fs;
 use std::path::Path;

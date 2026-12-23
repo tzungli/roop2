@@ -19,3 +19,4 @@ base64 = "0.22"
 socket2 = { version = "0.5", features = ["all"] }
 roo-decoder = { path = "../roo-decoder" }
 roo-dsp = { path = "../roo-dsp" }
+roo-streamer = { path = "../roo-streamer" }

@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime};
 use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::probe::Probe;
 use lofty::tag::Accessor;
 use serde::{Deserialize, Serialize};
 use crate::credits::{canonical_album_key_for_track, extract_artist_credits_from_track, extract_credits_from_tag, CreditRecord};
 use crate::db::{ScannedFileStamp, ScannedFileState, TrackRecord};
+use crate::tagged::{read_tagged_file, read_tagged_file_with};
 use anyhow::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -383,7 +383,7 @@ fn is_supported_audio(p: &Path) -> bool {
 /// Fast header-only read of embedded ReplayGain / R128 tags without decoding audio or parsing stream properties.
 pub fn read_file_replaygain_tags(file_path: &Path) -> Option<ReplayGainTags> {
     let opts = lofty::config::ParseOptions::new().read_properties(false);
-    let tagged_file = Probe::open(file_path).ok()?.options(opts).read().ok()?;
+    let tagged_file = read_tagged_file_with(file_path, opts).ok()?;
     Some(extract_replaygain_from_tagged_file(&tagged_file))
 }
 
@@ -409,7 +409,7 @@ fn read_file_metadata_with_credits_ctx(
     covers_dir: &Path,
     ctx: Option<&ScanContext>,
 ) -> Result<(TrackRecord, Vec<CreditRecord>)> {
-    let tagged_file = Probe::open(file_path)?.read()?;
+    let tagged_file = read_tagged_file(file_path)?;
     let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
     let properties = tagged_file.properties();
 

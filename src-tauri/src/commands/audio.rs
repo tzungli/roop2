@@ -1,37 +1,12 @@
+use super::file_dialog::file_dialog;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
 use lofty::file::AudioFile;
 use roo_decoder::read_wav_pcm_multichannel;
 use roo_dsp::ir_set_response_peak;
 
 static AUDIO_STREAM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_LOCAL_STREAM_TOKENS: LazyLock<Mutex<(Option<String>, Option<String>)>> =
-    LazyLock::new(|| Mutex::new((None, None)));
-
-fn register_local_stream_token(token: &str, is_gapless_preload: bool) {
-    let to_cancel: Vec<String> = {
-        let mut guard = ACTIVE_LOCAL_STREAM_TOKENS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut old = Vec::new();
-        if is_gapless_preload {
-            if let Some(prev_next) = guard.1.replace(token.to_string()) {
-                old.push(prev_next);
-            }
-        } else {
-            if let Some(prev_cur) = guard.0.replace(token.to_string()) {
-                old.push(prev_cur);
-            }
-            if let Some(prev_next) = guard.1.take() {
-                old.push(prev_next);
-            }
-        }
-        old
-    };
-    for tok in to_cancel {
-        roo_streamer::cancel_progressive_stream(&tok);
-    }
-}
 
 fn next_audio_stream_token(prefix: &str) -> String {
     let seq = AUDIO_STREAM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -113,7 +88,7 @@ pub async fn audio_get_dsd_stream_url(
         && start <= 0.01
     {
         let token = next_audio_stream_token(if is_raw_dff { "dffraw" } else { "dsfraw" });
-        register_local_stream_token(&token, gapless.unwrap_or(false));
+        roo_streamer::register_local_stream(&token, gapless.unwrap_or(false));
         let fp = file_path.clone();
         let tok_c = token.clone();
         let mime = if is_raw_dff { "audio/x-dff" } else { "audio/x-dsf" };
@@ -130,7 +105,7 @@ pub async fn audio_get_dsd_stream_url(
     // Non-passthrough DSD (DoP, DSP edits, or non-zero seek): use Progressive streaming instead of
     // legacy blocking /dsd-stream so playback starts immediately after 1s-1.5s pre-render.
     let token = next_audio_stream_token("dsdprog");
-    register_local_stream_token(&token, gapless.unwrap_or(false));
+    let previous = roo_streamer::register_local_stream(&token, gapless.unwrap_or(false));
     let use_dop = dop.unwrap_or(false);
     let peq_clean = peq_json
         .as_deref()
@@ -156,7 +131,6 @@ pub async fn audio_get_dsd_stream_url(
         filter_phase: "precise-linear".to_string(),
         peq_json: peq_clean,
         conv_json: conv_clean,
-        ultrasonic_filter: None,
         dop: Some(use_dop),
         dsd_48k: Some(false),
         dither: Some("tpdf".to_string()),
@@ -166,7 +140,7 @@ pub async fn audio_get_dsd_stream_url(
         dsp_extra_json: extra_clean,
     };
     let tok_c = token.clone();
-    tokio::task::spawn_blocking(move || roo_streamer::start_progressive_stream(&opts, &tok_c))
+    tokio::task::spawn_blocking(move || roo_streamer::start_progressive_stream_after(&opts, &tok_c, previous.as_deref()))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
@@ -183,7 +157,6 @@ pub async fn audio_get_sox_stream_url(
     filter_phase: Option<String>,
     peq_json: Option<String>,
     conv_json: Option<String>,
-    ultrasonic_filter: Option<String>,
     dither: Option<String>,
     gain_db: Option<f64>,
     dop: Option<bool>,
@@ -200,7 +173,6 @@ pub async fn audio_get_sox_stream_url(
     let phase = filter_phase.unwrap_or_else(|| "linear".to_string());
     let peq = peq_json.unwrap_or_default();
     let conv = conv_json.unwrap_or_default();
-    let ultra = ultrasonic_filter.unwrap_or_default();
     let dith = dither.unwrap_or_default();
     let extra_clean = dsp_extra_json
         .as_deref()
@@ -213,7 +185,7 @@ pub async fn audio_get_sox_stream_url(
     let _ = progressive;
     let is_dsd_raw = !dsd_m.trim().is_empty() && !dop.unwrap_or(false);
     let token = next_audio_stream_token("exprog");
-    register_local_stream_token(&token, gapless.unwrap_or(false));
+    let previous = roo_streamer::register_local_stream(&token, gapless.unwrap_or(false));
     let opts = roo_streamer::DspStreamOptions {
         file_path: file_path.clone(),
         start_sec: start,
@@ -223,7 +195,6 @@ pub async fn audio_get_sox_stream_url(
         filter_phase: phase.clone(),
         peq_json: if peq.trim().is_empty() || peq.trim() == "null" { None } else { Some(peq.clone()) },
         conv_json: if conv.trim().is_empty() || conv.trim() == "null" { None } else { Some(conv.clone()) },
-        ultrasonic_filter: if ultra.trim().is_empty() { None } else { Some(ultra.clone()) },
         dop,
         dsd_48k,
         dither: if dith.trim().is_empty() { None } else { Some(dith.clone()) },
@@ -234,7 +205,7 @@ pub async fn audio_get_sox_stream_url(
     };
     let tok_c = token.clone();
     tokio::task::spawn_blocking(move || {
-        roo_streamer::start_progressive_stream(&opts, &tok_c)
+        roo_streamer::start_progressive_stream_after(&opts, &tok_c, previous.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -246,7 +217,7 @@ pub async fn audio_get_sox_stream_url(
 #[tauri::command]
 pub async fn audio_get_duration(file_path: String) -> Result<f64, String> {
     let p = Path::new(&file_path);
-    if let Ok(tagged) = lofty::probe::Probe::open(p).and_then(|pr| pr.read().map_err(Into::into)) {
+    if let Ok(tagged) = roo_library::read_tagged_file(p) {
         return Ok(tagged.properties().duration().as_secs_f64());
     }
     Ok(0.0)
@@ -276,15 +247,14 @@ pub async fn conv_get_ir_info(ir_path: String) -> Result<IrInfo, String> {
 }
 
 #[tauri::command]
-pub async fn conv_pick_ir_file() -> Result<Option<String>, String> {
-    let picked = tokio::task::spawn_blocking(|| {
-        rfd::FileDialog::new()
+pub async fn conv_pick_ir_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let picked = file_dialog(&app, |dialog| {
+        dialog
             .set_title("選擇卷積濾波器脈衝響應 (IR) WAV 檔案")
             .add_filter("Impulse Response WAV", &["wav"])
             .pick_file()
     })
-    .await
-    .map_err(|e| format!("對話框執行失敗: {}", e))?;
+    .await?;
 
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
 }

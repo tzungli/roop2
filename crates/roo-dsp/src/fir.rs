@@ -708,6 +708,10 @@ pub fn fir_sample(input: &[f64], in_len: usize, out_idx: usize, ratio: f64, gf: 
             let start = k_base as usize;
             return polyphase_dot_product(&input[start..start + t], &entry.g[..t]);
         }
+        // The same coefficients where the filter reaches past either end of the input
+        let first = (-k_base).clamp(0, t as i64) as usize;
+        let last = (in_len as i64 - k_base).clamp(first as i64, t as i64) as usize;
+        return entry.g[first..last].iter().enumerate().map(|(i, g)| g * input[(k_base + (first + i) as i64) as usize]).sum();
     }
 
     let h = &gf.h;

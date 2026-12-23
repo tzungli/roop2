@@ -1,10 +1,12 @@
 // roo-output
 pub mod asio;
 mod drift;
+pub use drift::publish_player_buffered_ms;
 pub mod mmcss;
 pub mod wasapi_exclusive;
 pub mod wasapi_shared;
 pub mod wasapi_capture;
+pub mod mic_recorder;
 pub mod system_mute;
 pub mod probe;
 pub mod win_device_format;
@@ -14,6 +16,7 @@ pub use mmcss::*;
 pub use wasapi_exclusive::*;
 pub use wasapi_shared::*;
 pub use wasapi_capture::*;
+pub use mic_recorder::*;
 pub use system_mute::*;
 pub use probe::*;
 pub use win_device_format::*;

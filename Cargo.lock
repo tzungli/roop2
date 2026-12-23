@@ -3862,6 +3862,7 @@ dependencies = [
  "rand",
  "roo-decoder",
  "roo-dsp",
+ "roo-streamer",
  "rsa",
  "serde",
  "serde_json",
@@ -3911,6 +3912,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "lofty",
+ "roo-decoder",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3931,6 +3933,21 @@ dependencies = [
  "tracing",
  "windows 0.58.0",
  "windows-core 0.58.0",
+]
+
+[[package]]
+name = "roo-slimproto"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rand",
+ "roo-decoder",
+ "roo-dsp",
+ "roo-streamer",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3960,6 +3977,7 @@ name = "rooplayer"
 version = "0.3.6"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "dirs 5.0.1",
  "lofty",
  "open",
@@ -3971,6 +3989,7 @@ dependencies = [
  "roo-dsp",
  "roo-library",
  "roo-output",
+ "roo-slimproto",
  "roo-streamer",
  "serde",
  "serde_json",

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 pub use roo_dsp::StreamingHermiteResampler;
 use roo_dsp::{
+    LiveChunk, LiveFormat,
     DitherType, RealtimeDspConfig, RealtimeDspPipeline, StereoPcmDitherer, StereoTruePeakLimiter,
 };
 use serde::{Deserialize, Serialize};
@@ -133,6 +134,8 @@ pub struct AudioCaptureDspConfig {
     pub peq: Option<roo_dsp::LivePeqConfig>,
     #[serde(default)]
     pub crossfeed: Option<roo_dsp::LiveCrossfeedConfig>,
+    #[serde(default)]
+    pub extra: roo_dsp::LiveExtraConfig,
 }
 
 fn default_capture_analog_amount() -> f64 {
@@ -145,7 +148,7 @@ impl Default for AudioCaptureDspConfig {
             enabled: false,
             target_rate: 48000,
             filter_name: "gauss".to_string(),
-            headroom_db: -3.0,
+            headroom_db: 0.0,
             dsd_mode: String::new(),
             dsd_order: 5,
             dsd_48k: false,
@@ -164,6 +167,7 @@ impl Default for AudioCaptureDspConfig {
             ir_path: None,
             peq: None,
             crossfeed: None,
+            extra: Default::default(),
         }
     }
 }
@@ -292,6 +296,7 @@ impl From<&AudioCaptureDspConfig> for RealtimeDspConfig {
                 .map(|p| (p, roo_decoder::read_impulse_response as roo_dsp::IrReader)),
             peq: cfg.peq.clone(),
             crossfeed: cfg.crossfeed.clone(),
+            extra: cfg.extra.clone(),
         }
     }
 }
@@ -360,6 +365,18 @@ impl RealtimeCaptureDsp {
 
     pub fn process_to_output(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
         self.0.process_to_output(in_l, in_r, volume_gain)
+    }
+
+    /// See [`RealtimeDspPipeline::process_effects`].
+    pub fn process_effects(&mut self, in_l: &[f64], in_r: &[f64]) -> (&[f64], &[f64]) {
+        self.0.process_effects(in_l, in_r)
+    }
+
+    /// Output for the audio of the last `process_effects`.
+    pub fn output_effects(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.0.output_effects_into(1.0, &mut out);
+        out
     }
 }
 
@@ -756,7 +773,7 @@ pub fn list_capture_devices() -> Vec<CaptureAudioDevice> {
 
 #[derive(Clone)]
 pub struct AudioCaptureController {
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
     output_rate: Arc<AtomicU32>,
     dsd_rate: Arc<AtomicU32>,
@@ -797,7 +814,7 @@ impl AudioCaptureController {
         }
     }
 
-    pub fn pcm_sender(&self) -> broadcast::Sender<Vec<u8>> {
+    pub fn pcm_sender(&self) -> broadcast::Sender<LiveChunk> {
         self.pcm_tx.clone()
     }
 
@@ -851,7 +868,7 @@ impl AudioCaptureController {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
                 // Ends the players' streams, which would otherwise stay open without data
-                let _ = self.pcm_tx.send(Vec::new());
+                let _ = self.pcm_tx.send(LiveChunk::default());
             }
         }
         {
@@ -1025,7 +1042,7 @@ fn probe_capture_endpoint(device_id: &str, is_loopback: bool) -> Result<(String,
 
 #[cfg(target_os = "windows")]
 #[derive(Clone, Copy)]
-enum WasapiSampleFormat {
+pub(crate) enum WasapiSampleFormat {
     Float32,
     Pcm16,
     Pcm24In32,
@@ -1034,7 +1051,7 @@ enum WasapiSampleFormat {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSampleFormat {
+pub(crate) unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSampleFormat {
     let wf = &*fmt_ptr;
     if wf.wFormatTag == 3 {
         return WasapiSampleFormat::Float32;
@@ -1066,7 +1083,7 @@ unsafe fn detect_wasapi_sample_format(fmt_ptr: *const WAVEFORMATEX) -> WasapiSam
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn decode_wasapi_packet_to_stereo_f64(
+pub(crate) unsafe fn decode_wasapi_packet_to_stereo_f64(
     data_ptr: *const u8,
     num_frames: u32,
     channels: usize,
@@ -1278,7 +1295,7 @@ fn run_wasapi_capture_loop(
     device_id: &str,
     is_loopback: bool,
     running: Arc<AtomicBool>,
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
     dsp_cfg_arc: Arc<RwLock<AudioCaptureDspConfig>>,
     dsp_gen_arc: Arc<AtomicU64>,
@@ -1635,7 +1652,7 @@ struct CaptureDspWorker {
     in_rate: u32,
     is_loopback: bool,
     running: Arc<AtomicBool>,
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
     dsp_cfg: Arc<RwLock<AudioCaptureDspConfig>>,
     dsp_gen: Arc<AtomicU64>,
@@ -1645,6 +1662,11 @@ struct CaptureDspWorker {
     pcm_bits: Arc<AtomicU16>,
     /// Captured frames that have not been processed yet
     backlog: Arc<AtomicU64>,
+}
+
+#[cfg(target_os = "windows")]
+fn live_format(dsp: &RealtimeCaptureDsp) -> LiveFormat {
+    LiveFormat { rate: dsp.output_rate(), dsd_rate: dsp.dsd_rate(), bits: dsp.pcm_bits() }
 }
 
 #[cfg(target_os = "windows")]
@@ -1763,18 +1785,24 @@ impl CaptureDspWorker {
                     gain = next_gain;
                     fade_in = fade_out;
 
-                    if self.pcm_tx.receiver_count() > 0 {
-                        let out_bytes = dsp.process_to_output(&in_l, &in_r, 1.0);
-                        if !out_bytes.is_empty() {
-                            let _ = self.pcm_tx.send(out_bytes);
+                    let to_airplay = self.airplay_tx.receiver_count() > 0;
+                    let to_player = self.pcm_tx.receiver_count() > 0;
+                    if to_airplay || to_player {
+                        let headroom = dsp.headroom_gain();
+                        let (l, r) = dsp.process_effects(&in_l, &in_r);
+                        if to_airplay {
+                            let i16_samples = airplay_resampler
+                                .get_or_insert_with(|| AirPlay44kResampler::new(self.in_rate))
+                                .process(l, r, headroom);
+                            if !i16_samples.is_empty() {
+                                let _ = self.airplay_tx.send(i16_samples);
+                            }
                         }
                     }
-                    if self.airplay_tx.receiver_count() > 0 {
-                        let rs = airplay_resampler
-                            .get_or_insert_with(|| AirPlay44kResampler::new(self.in_rate));
-                        let i16_samples = rs.process(&in_l, &in_r, dsp.headroom_gain());
-                        if !i16_samples.is_empty() {
-                            let _ = self.airplay_tx.send(i16_samples);
+                    if to_player {
+                        let out_bytes = dsp.output_effects();
+                        if !out_bytes.is_empty() {
+                            let _ = self.pcm_tx.send(LiveChunk { format: live_format(&dsp), data: out_bytes });
                         }
                     }
                 }
@@ -1797,12 +1825,12 @@ impl CaptureDspWorker {
                             if dsp.dsd_rate() > 0 {
                                 let out_bytes = dsp.process_to_output(&silence, &silence, 1.0);
                                 if !out_bytes.is_empty() {
-                                    let _ = self.pcm_tx.send(out_bytes);
+                                    let _ = self.pcm_tx.send(LiveChunk { format: live_format(&dsp), data: out_bytes });
                                 }
                             } else {
                                 let out_frames = (dsp.output_rate() as usize / 50).max(64);
                                 let bpf = if dsp.pcm_bits() == 32 { 8 } else { 6 };
-                                let _ = self.pcm_tx.send(vec![0u8; out_frames * bpf]);
+                                let _ = self.pcm_tx.send(LiveChunk { format: live_format(&dsp), data: vec![0u8; out_frames * bpf] });
                             }
                         }
                         if self.airplay_tx.receiver_count() > 0 {
@@ -1879,8 +1907,9 @@ mod tests {
         assert_eq!(ctrl.dsd_rate.load(Ordering::Acquire), 2_822_400);
         let mut bytes = 0;
         while let Ok(chunk) = out.try_recv() {
-            assert!(chunk.len() % 8192 == 0 && !chunk.is_empty());
-            bytes += chunk.len();
+            assert_eq!(chunk.format.dsd_rate, 2_822_400);
+            assert!(chunk.data.len() % 8192 == 0 && !chunk.data.is_empty());
+            bytes += chunk.data.len();
         }
         let secs = bytes as f64 * 4.0 / 2_822_400.0;
         assert!((0.95..=1.0).contains(&secs), "{secs} s of output");
@@ -1981,6 +2010,28 @@ mod tests {
             total_bytes += out.len();
         }
         assert!(total_bytes >= 8192, "expected at least one packed DSF block");
+    }
+
+    #[test]
+    fn test_capture_effects_reach_player_and_airplay() {
+        let old = r#"{"enabled":false,"targetRate":44100,"filterName":"gauss-long","headroomDb":0,"dsdMode":"","dsdOrder":5,"dsd48k":false,"pcmBits":24,"exclusive":false}"#;
+        let new = r#"{"enabled":false,"targetRate":44100,"filterName":"gauss-long","headroomDb":0,"dsdMode":"","dsdOrder":5,"dsd48k":false,"pcmBits":24,"exclusive":false,"extra":{"dither":"none","dacBits":0,"declip":false,"loudnessDb":0,"balanceDb":6}}"#;
+        let run = |json: &str| {
+            let mut dsp = RealtimeCaptureDsp::new(48_000, &serde_json::from_str(json).unwrap());
+            let x: Vec<f64> = (0..48_000).map(|i| 0.25 * (i as f64 * 0.05).sin()).collect();
+            let headroom = dsp.headroom_gain();
+            let (l, r) = dsp.process_effects(&x, &x);
+            let airplay = AirPlay44kResampler::new(48_000).process(l, r, headroom);
+            let pcm = dsp.output_effects();
+            let peak = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0f64, |m, s| m.max(s.abs()));
+            (
+                peak(&mut airplay.iter().step_by(2).map(|&s| s as f64 / 32_768.0)),
+                peak(&mut pcm.chunks_exact(6).map(|f| (i32::from_le_bytes([0, f[0], f[1], f[2]]) >> 8) as f64 / 8_388_608.0)),
+            )
+        };
+        let (plain, balanced) = (run(old), run(new));
+        assert!((plain.0 - 0.25).abs() < 0.002 && (plain.1 - 0.25).abs() < 1e-6, "{plain:?}");
+        assert!((balanced.0 / plain.0 - 0.501).abs() < 0.01 && (balanced.1 / plain.1 - 0.501).abs() < 1e-3, "{balanced:?}");
     }
 
     #[test]

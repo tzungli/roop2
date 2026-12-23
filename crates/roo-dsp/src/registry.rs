@@ -243,7 +243,11 @@ impl FilterRegistry {
             "gauss-min" => Some(build_smooth_min_filter(fs_out, src_rate)),
             id if id.starts_with("uf-") => {
                 let slots = self.user_slots.read().unwrap();
-                slots.get(id).and_then(|spec| self.build_user_filter(fs_out, src_rate, spec))
+                match slots.get(id) {
+                    Some(spec) => self.build_user_filter(fs_out, src_rate, spec),
+                    // The output rate is already promised, so playing without a filter would change the speed
+                    None => Some(build_precise_linear_filter(fs_out, src_rate)),
+                }
             }
             _ => Some(build_precise_linear_filter(fs_out, src_rate)),
         }
@@ -287,8 +291,9 @@ impl FilterRegistry {
     }
 
     pub fn list_user_slots(&self) -> Vec<UserFilterSpec> {
-        let map = self.user_slots.read().unwrap();
-        map.values().cloned().collect()
+        let mut slots: Vec<_> = self.user_slots.read().unwrap().values().cloned().collect();
+        slots.sort_by(|a, b| a.id.cmp(&b.id));
+        slots
     }
 
     pub fn preview_filter(&self, spec: &UserFilterSpec, src_rate: f64, fs_out: f64) -> Option<FilterPreviewResult> {
@@ -332,5 +337,27 @@ impl FilterRegistry {
             trans_lo_hz: fc + trans_hz,
             stop_band_hz: fc + trans_hz,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_user_filter_falls_back_to_the_default() {
+        let registry = FilterRegistry::new();
+        let default = registry.build_filter(176_400.0, 44_100.0, "precise-linear").unwrap();
+        let missing = registry.build_filter(176_400.0, 44_100.0, "uf-1").unwrap();
+        assert_eq!(missing.h, default.h);
+
+        let spec: UserFilterSpec = serde_json::from_str(
+            r#"{"id":"uf-1","name":"A","sound":null,"window":"hann","cutoffRel":0.9,"taps":64}"#,
+        )
+        .unwrap();
+        registry.save_user_slot(spec);
+        assert_ne!(registry.build_filter(176_400.0, 44_100.0, "uf-1").unwrap().h, default.h);
+        registry.delete_user_slot("uf-1");
+        assert_eq!(registry.build_filter(176_400.0, 44_100.0, "uf-1").unwrap().h, default.h);
     }
 }

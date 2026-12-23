@@ -9,13 +9,13 @@
 //!    slow 6-second transparent loudness leveling (bypassed on lossless streams).
 //! 4. Gapless persistent-pipeline HLS (`.m3u8`) streaming: DSP & resampler states persist
 //!    across segments with zero clicks or filter resets.
-//! 5. AirPlay output fed from post-DSP PCM via Kaiser polyphase sinc resampling + TPDF dither.
+//! 5. AirPlay output fed from the DSP effects via Kaiser polyphase sinc resampling + limiter + shaped dither.
 //! 6. Curated Audiophile Lossless/Hi-Res directory + quality-first Radio Browser sorting.
 
 use crate::commands::radio_aac_mft::parse_adts_header;
 use roo_airplay::AirPlayManager;
-use roo_dsp::{RealtimeDspConfig, RealtimeDspPipeline, StreamingHermiteResampler};
-use roo_output::AudioCaptureDspConfig;
+use roo_dsp::{LiveChunk, LiveDeclipper, LiveFormat, RealtimeDspConfig, RealtimeDspPipeline, StreamingHermiteResampler};
+use roo_output::{AirPlay44kResampler, AudioCaptureDspConfig};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
@@ -78,7 +78,7 @@ pub struct RadioStatus {
 }
 
 struct RadioInner {
-    pcm_tx: broadcast::Sender<Vec<u8>>,
+    pcm_tx: broadcast::Sender<LiveChunk>,
     airplay_tx: broadcast::Sender<Vec<i16>>,
     output_rate: Arc<AtomicU32>,
     dsd_rate: Arc<AtomicU32>,
@@ -420,7 +420,7 @@ impl RadioFrontEndConditioner {
 // Persistent Broadcast Engine (Shared Across HLS Segments & Live Connections)
 // ============================================================================
 
-/// Stateful radio DSP + resampler + AirPlay Kaiser-Sinc/TPDF + pacing engine.
+/// Stateful radio DSP + resampler + AirPlay output + pacing engine.
 /// Persists across HLS `.m3u8` segments so there are ZERO filter resets or clicks.
 struct RadioPlaybackEngine {
     input_rate: u32,
@@ -432,16 +432,13 @@ struct RadioPlaybackEngine {
     pre_rs: Option<StreamingHermiteResampler>,
     conditioner: RadioFrontEndConditioner,
     pipeline: RealtimeDspPipeline,
-    airplay_rs: Option<StreamingHermiteResampler>,
-    dither_rng: u64,
+    airplay_rs: Option<AirPlay44kResampler>,
+    /// Ahead of the resampler, which reshapes clipped peaks beyond recognition
+    declipper: Option<LiveDeclipper>,
     // Reusable zero-alloc scratch buffers
     norm_l: Vec<f64>,
     norm_r: Vec<f64>,
     out_bytes: Vec<u8>,
-    ap_in_l: Vec<f64>,
-    ap_in_r: Vec<f64>,
-    ap_out_l: Vec<f64>,
-    ap_out_r: Vec<f64>,
     // Real-time pacing
     decoded_any: bool,
     start_instant: Option<Instant>,
@@ -462,12 +459,6 @@ impl RadioPlaybackEngine {
         let is_lossless = is_lossless_codec(codec);
         let dsp_ver = inner.dsp_version.load(Ordering::Acquire);
         let pipeline = build_radio_dsp_pipeline(inner, app, sid, ir, nr, codec, bitrate_kbps);
-        let out_rate = pipeline.output_rate();
-        let airplay_rs = if out_rate != 44_100 {
-            Some(StreamingHermiteResampler::new(out_rate, 44_100))
-        } else {
-            None
-        };
         Self {
             input_rate: ir,
             norm_rate: nr,
@@ -482,15 +473,11 @@ impl RadioPlaybackEngine {
             },
             conditioner: RadioFrontEndConditioner::new(nr, is_lossless),
             pipeline,
-            airplay_rs,
-            dither_rng: 0x9E37_79B9_7F4A_7C15 ^ sid,
+            airplay_rs: None,
+            declipper: radio_declip_enabled(inner, is_lossless).then(LiveDeclipper::new),
             norm_l: Vec::with_capacity(4096),
             norm_r: Vec::with_capacity(4096),
             out_bytes: Vec::with_capacity(16_384),
-            ap_in_l: Vec::with_capacity(4096),
-            ap_in_r: Vec::with_capacity(4096),
-            ap_out_l: Vec::with_capacity(4096),
-            ap_out_r: Vec::with_capacity(4096),
             decoded_any: false,
             start_instant: None,
             emitted_frames: 0,
@@ -528,12 +515,14 @@ impl RadioPlaybackEngine {
                 &self.codec,
                 self.bitrate_kbps,
             );
-            let out_rate = self.pipeline.output_rate();
-            self.airplay_rs = if out_rate != 44_100 {
-                Some(StreamingHermiteResampler::new(out_rate, 44_100))
-            } else {
-                None
-            };
+            if self.airplay_rs.as_ref().is_some_and(|rs| rs.input_rate() != self.norm_rate) {
+                self.airplay_rs = None;
+            }
+            if !radio_declip_enabled(inner, self.is_lossless) {
+                self.declipper = None;
+            } else if rate_changed || self.declipper.is_none() {
+                self.declipper = Some(LiveDeclipper::new());
+            }
             if rate_changed {
                 self.conditioner = RadioFrontEndConditioner::new(self.norm_rate, self.is_lossless);
                 self.start_instant = Some(Instant::now());
@@ -555,6 +544,9 @@ impl RadioPlaybackEngine {
             return;
         }
         self.check_reconfigure(inner, app, sid, pkt_rate);
+        if let Some(d) = self.declipper.as_mut() {
+            d.process_in_place(in_l, in_r);
+        }
 
         // Normalize low rates (22.05 / 24 / 32 kHz) to 44.1 / 48 kHz via Kaiser polyphase sinc
         let (proc_l, proc_r): (&mut [f64], &mut [f64]) = if let Some(rs) = self.pre_rs.as_mut() {
@@ -581,83 +573,30 @@ impl RadioPlaybackEngine {
         // Run full RealtimeDspPipeline (includes Ultra 4x RadioEnhancer, Analog, PEQ, SRC, DSD)
         let proc_len = proc_l.len();
         let has_pcm_subs = inner.pcm_tx.receiver_count() > 0;
-        let has_ap_subs = inner.airplay_tx.receiver_count() > 0 && self.pipeline.dsd_rate() == 0;
+        let has_ap_subs = inner.airplay_tx.receiver_count() > 0;
         if has_pcm_subs || has_ap_subs {
-            self.out_bytes.clear();
-            self.pipeline
-                .process_to_output_into(proc_l, proc_r, 1.0, &mut self.out_bytes);
-            if has_pcm_subs && !self.out_bytes.is_empty() {
-                let _ = inner.pcm_tx.send(self.out_bytes.clone());
+            let headroom = self.pipeline.headroom_gain();
+            let (l, r) = self.pipeline.process_effects(proc_l, proc_r);
+            if has_ap_subs {
+                let norm_rate = self.norm_rate;
+                let ap_i16 = self
+                    .airplay_rs
+                    .get_or_insert_with(|| AirPlay44kResampler::new(norm_rate))
+                    .process(l, r, headroom);
+                if !ap_i16.is_empty() {
+                    let _ = inner.airplay_tx.send(ap_i16);
+                }
             }
         }
-
-        // AirPlay output: unpack post-DSP PCM -> Kaiser polyphase sinc to 44.1 kHz -> TPDF dither
-        if has_ap_subs {
-            self.ap_in_l.clear();
-            self.ap_in_r.clear();
-            let bits = self.pipeline.pcm_bits();
-            if bits == 32 {
-                const INV32: f64 = 1.0 / 2147483648.0;
-                for frame in self.out_bytes.chunks_exact(8) {
-                    let l = i32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as f64
-                        * INV32;
-                    let r = i32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as f64
-                        * INV32;
-                    self.ap_in_l.push(l);
-                    self.ap_in_r.push(r);
-                }
-            } else {
-                const INV24: f64 = 1.0 / 8388608.0;
-                for frame in self.out_bytes.chunks_exact(6) {
-                    let l24 = ((frame[0] as i32)
-                        | ((frame[1] as i32) << 8)
-                        | ((frame[2] as i8 as i32) << 16)) as f64
-                        * INV24;
-                    let r24 = ((frame[3] as i32)
-                        | ((frame[4] as i32) << 8)
-                        | ((frame[5] as i8 as i32) << 16)) as f64
-                        * INV24;
-                    self.ap_in_l.push(l24);
-                    self.ap_in_r.push(r24);
-                }
-            }
-
-            let (src_l, src_r): (&[f64], &[f64]) = if let Some(rs) = self.airplay_rs.as_mut() {
-                self.ap_out_l.clear();
-                self.ap_out_r.clear();
-                rs.process(&self.ap_in_l, &self.ap_in_r, &mut self.ap_out_l, &mut self.ap_out_r);
-                (&self.ap_out_l, &self.ap_out_r)
-            } else {
-                (&self.ap_in_l, &self.ap_in_r)
-            };
-
-            let n_ap = src_l.len().min(src_r.len());
-            if n_ap > 0 {
-                let mut ap_i16 = Vec::with_capacity(n_ap * 2);
-                let mut rng = self.dither_rng;
-                let mut next_tpdf = || -> f64 {
-                    rng ^= rng >> 12;
-                    rng ^= rng << 25;
-                    rng ^= rng >> 27;
-                    let u1 = ((rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64)
-                        * (1.0 / 9007199254740992.0);
-                    rng ^= rng >> 12;
-                    rng ^= rng << 25;
-                    rng ^= rng >> 27;
-                    let u2 = ((rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64)
-                        * (1.0 / 9007199254740992.0);
-                    u1 - u2
+        if has_pcm_subs {
+            self.pipeline.output_effects_into(1.0, &mut self.out_bytes);
+            if !self.out_bytes.is_empty() {
+                let format = LiveFormat {
+                    rate: self.pipeline.output_rate(),
+                    dsd_rate: self.pipeline.dsd_rate(),
+                    bits: self.pipeline.pcm_bits(),
                 };
-                for i in 0..n_ap {
-                    let dl = next_tpdf();
-                    let dr = next_tpdf();
-                    let ql = (src_l[i] * 32767.0 + dl).round().clamp(-32768.0, 32767.0) as i16;
-                    let qr = (src_r[i] * 32767.0 + dr).round().clamp(-32768.0, 32767.0) as i16;
-                    ap_i16.push(ql);
-                    ap_i16.push(qr);
-                }
-                self.dither_rng = rng;
-                let _ = inner.airplay_tx.send(ap_i16);
+                let _ = inner.pcm_tx.send(LiveChunk { format, data: self.out_bytes.clone() });
             }
         }
 
@@ -1033,12 +972,16 @@ fn effective_norm_rate(
 
 /// Codec & bitrate-aware smart DSP policy:
 /// - Lossless FLAC/WAV: bypass RadioEnhancer completely to preserve 100% bit-purity.
+/// - Lossy: no de-clipping, which finds nothing there.
 /// - High-bitrate lossy (>= 256 kbps): cap RadioEnhancer to at most "light".
 /// - Standard/low-bitrate (<= 192 kbps): honor full user RadioEnhancer setting.
 fn apply_smart_radio_dsp_policy(cfg: &mut AudioCaptureDspConfig, codec: &str, bitrate_kbps: u32) {
     if is_lossless_codec(codec) {
         cfg.radio_enhance = "off".to_string();
-    } else if bitrate_kbps >= 256 {
+        return;
+    }
+    cfg.extra.declip = false;
+    if bitrate_kbps >= 256 {
         let m = cfg.radio_enhance.trim().to_ascii_lowercase();
         if m == "medium" || m == "strong" {
             cfg.radio_enhance = "light".to_string();
@@ -1692,6 +1635,11 @@ fn decode_and_broadcast_source(
     Ok(decoded_any)
 }
 
+/// Lossy coding reshapes the flat tops that the declipper looks for, so there it would only add delay.
+fn radio_declip_enabled(inner: &RadioInner, is_lossless: bool) -> bool {
+    is_lossless && inner.dsp_config.read().map(|c| c.extra.declip).unwrap_or(false)
+}
+
 fn build_radio_dsp_pipeline(
     inner: &Arc<RadioInner>,
     app: &AppHandle,
@@ -1707,8 +1655,12 @@ fn build_radio_dsp_pipeline(
         .map(|g| g.clone())
         .unwrap_or_default();
     apply_smart_radio_dsp_policy(&mut cfg, codec, bitrate_kbps);
+    // De-clipping itself is done by `RadioPlaybackEngine`.
+    cfg.headroom_db = cfg.extra.headroom_with_declip(cfg.headroom_db);
+    let declip = std::mem::take(&mut cfg.extra.declip);
     let rt_cfg = RealtimeDspConfig::from(&cfg);
-    let pipe = RealtimeDspPipeline::new(norm_rate, &rt_cfg);
+    let mut pipe = RealtimeDspPipeline::new(norm_rate, &rt_cfg);
+    pipe.set_input_scaled(declip);
     let out_rate = pipe.output_rate();
     let dsd_rate = pipe.dsd_rate();
     let pcm_bits = pipe.pcm_bits();
@@ -2257,8 +2209,15 @@ mod tests {
             radio_enhance: "strong".to_string(),
             ..Default::default()
         };
+        cfg.extra.declip = true;
         apply_smart_radio_dsp_policy(&mut cfg, "FLAC", 1411);
         assert_eq!(cfg.radio_enhance.as_str(), "off");
+        assert!(cfg.extra.declip);
+        for bitrate in [128, 320] {
+            let mut lossy = cfg.clone();
+            apply_smart_radio_dsp_policy(&mut lossy, "MP3", bitrate);
+            assert!(!lossy.extra.declip);
+        }
 
         let mut cfg_hi = AudioCaptureDspConfig {
             radio_enhance: "strong".to_string(),

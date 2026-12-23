@@ -23,6 +23,7 @@ rfd = "0.14"
 open = "5.3"
 dirs = "5.0"
 sha2 = "0.10"
+crc32fast = "1.5"
 
 roo-dsp = { path = "../crates/roo-dsp" }
 roo-decoder = { path = "../crates/roo-decoder" }
@@ -31,6 +32,7 @@ roo-streamer = { path = "../crates/roo-streamer" }
 roo-dlna = { path = "../crates/roo-dlna" }
 roo-airplay = { path = "../crates/roo-airplay" }
 roo-library = { path = "../crates/roo-library" }
+roo-slimproto = { path = "../crates/roo-slimproto" }
 symphonia = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

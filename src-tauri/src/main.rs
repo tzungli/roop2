@@ -23,6 +23,7 @@ use commands::kkbox::*;
 use commands::portrait_cache::*;
 use commands::airplay_rx::*;
 use commands::dlna_rx::*;
+use commands::slimproto::*;
 use commands::capture_rx::*;
 use commands::spotify_rx::*;
 use commands::subsonic::*;
@@ -30,6 +31,8 @@ use commands::enrich::*;
 use commands::perf_offload::*;
 use commands::radio::*;
 use commands::podcast::*;
+use commands::room_correction::*;
+use commands::room_measure::*;
 
 use roo_dlna::{DlnaManager, DlnaReceiverController, DlnaReceiverEvent};
 use roo_airplay::{AirPlayManager, AirPlayReceiverController, AirPlayReceiverEvent};
@@ -75,7 +78,7 @@ fn init_logging(app_data_dir: &std::path::Path) {
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
                 .with_writer(std::sync::Mutex::new(f))
-                .with_filter(EnvFilter::new("off,roo_output::wasapi_capture=warn,roo_streamer::server=warn"))
+                .with_filter(EnvFilter::new("off,roo_output::wasapi_capture=warn,roo_streamer::server=warn,live_audio=info"))
         });
     tracing_subscriber::registry().with(console).with(file).init();
 }
@@ -107,6 +110,7 @@ async fn main() {
         }
     };
     commands::metadata::load_discogs_credentials_from_db(&db);
+    commands::dsp::load_user_filters(&app_data_dir);
 
     let rg_scan = commands::library::ReplayGainScanControl::new(true);
     let library_state = LibraryState {
@@ -124,6 +128,7 @@ async fn main() {
     let exclusive_controller = ExclusiveController::new();
     let dlna_manager = DlnaManager::new();
     let airplay_manager = AirPlayManager::new();
+    let slim_manager = commands::slimproto::new_manager();
     let airplay_receiver = AirPlayReceiverController::new();
     roo_streamer::register_airplay_receiver_source(
         airplay_receiver.pcm_sender(),
@@ -325,6 +330,7 @@ async fn main() {
                                 let dlna = h.state::<DlnaManager>();
                                 let airplay = h.state::<AirPlayManager>();
                                 airplay.stop_all();
+                                h.state::<roo_slimproto::SlimManager>().shut_down().await;
                                 let _ = tokio::time::timeout(
                                     std::time::Duration::from_millis(1200),
                                     dlna.stop_active(),
@@ -382,6 +388,7 @@ async fn main() {
 
             let handle = app.handle().clone();
             let dlna_warm_handle = app.handle().clone();
+            commands::slimproto::forward_events(app.handle().clone());
             commands::dlna::start_ssdp_notify_background(app.handle().clone());
             tokio::spawn(async move {
                 // Phase 1 (< 100ms): Fast parallel warm-probe of all remembered DLNA & AirPlay addresses
@@ -513,6 +520,8 @@ async fn main() {
         .manage(exclusive_controller)
         .manage(dlna_manager)
         .manage(airplay_manager)
+        .manage(slim_manager)
+        .manage(RoomMeasure::default())
         .manage(airplay_receiver)
         .manage(dlna_receiver)
         .manage(audio_capture)
@@ -531,6 +540,7 @@ async fn main() {
             window_minimize,
             window_maximize_toggle,
             window_is_maximized,
+            window_is_on_screen,
             window_start_dragging,
             window_close,
             window_set_close_to_tray,
@@ -547,6 +557,17 @@ async fn main() {
             audio_update_live_analog,
             conv_get_ir_info,
             conv_pick_ir_file,
+            room_correction_pick_files,
+            room_correction_pick_cal,
+            room_correction_analyze,
+            room_correction_treble,
+            room_correction_save,
+            room_correction_export_roon,
+            room_measure_mics,
+            room_measure_level,
+            room_measure_sweep,
+            room_measure_cancel,
+            room_measure_export,
             // DSP commands
             dsp_list_filter_plugins,
             filters_list_slots,
@@ -585,6 +606,9 @@ async fn main() {
             dlna_set_volume,
             dlna_get_volume,
             dlna_fake_renderer_actions,
+            slim_server_start,
+            slim_server_stop,
+            slim_play_podcast,
             // Library & Samba commands
             dialog_select_folder,
             dialog_select_network_folder,
@@ -756,7 +780,6 @@ async fn main() {
             spotify_connect_now_playing,
             spotify_connect_ctl,
             spotify_connect_resume_when_ready,
-            spotify_connect_song_started,
             // OpenSubsonic / Subsonic Media Server commands
             subsonic_get_status,
             subsonic_set_config,

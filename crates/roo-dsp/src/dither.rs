@@ -44,8 +44,6 @@ pub enum DitherType {
     NoiseShaped,
     #[serde(alias = "shibata", alias = "lns15", alias = "lns")]
     Shibata,
-    #[serde(alias = "shibata-safe", alias = "pz-safe", alias = "pole-zero-safe", alias = "tweeter-safe")]
-    ShibataSafe,
     #[serde(alias = "gauss", alias = "gauss1", alias = "gaussian")]
     Gauss,
 }
@@ -64,18 +62,16 @@ impl DitherType {
     pub const GAUSS1: DitherType = DitherType::Gauss;
     pub const SHAPED: DitherType = DitherType::NoiseShaped;
 
+    /// The PCM dither for a saved setting. Names of retired modes continue as the closest remaining one;
+    /// DSD modulators do not use this setting.
     pub fn from_str_opt(s: &str) -> Option<Self> {
         match s.to_lowercase().trim() {
-            "tpdf" => Some(DitherType::Tpdf),
+            "tpdf" | "gauss" | "gauss1" | "gaussian" | "hp-gauss" => Some(DitherType::Tpdf),
             "hp-tpdf" | "hptpdf" => Some(DitherType::HpTpdf),
-            "shaped" | "noise-shaped" | "f-weighted" | "psychoacoustic" | "lns" | "lns15" => {
+            "shaped" | "noise-shaped" | "f-weighted" | "psychoacoustic" | "lns" | "lns15" | "shibata" | "pz"
+            | "pole-zero" | "ns9" | "shibata-safe" | "pz-safe" | "pole-zero-safe" | "tweeter-safe" => {
                 Some(DitherType::NoiseShaped)
             }
-            "shibata" | "pz" | "pole-zero" | "ns9" => Some(DitherType::Shibata),
-            "shibata-safe" | "pz-safe" | "pole-zero-safe" | "tweeter-safe" => {
-                Some(DitherType::ShibataSafe)
-            }
-            "gauss" | "gauss1" | "gaussian" | "hp-gauss" => Some(DitherType::Gauss),
             "none" | "off" => Some(DitherType::None),
             _ => None,
         }
@@ -87,7 +83,6 @@ impl DitherType {
             DitherType::HpTpdf => "HP-TPDF (高頻加權三角形 - 聽覺感度最佳化)",
             DitherType::NoiseShaped => "Noise-Shaped (LNS15 15-tap 心理聲學噪聲整形)",
             DitherType::Shibata => "Shibata / Pole-Zero (極零點共振 / 15-tap 旗艦噪聲整形)",
-            DitherType::ShibataSafe => "Pole-Zero Safe (雙頻段極零點整形 + 20–50kHz 超聲抑噪)",
             DitherType::Gauss => "HP-Gauss (高通高斯分佈 - 極低音頻噪底與無極限環)",
             DitherType::None => "關閉 (None - 直通截斷)",
         }
@@ -533,42 +528,6 @@ pub fn design_pole_zero_shaper(sample_rate: f64) -> PoleZeroShaperCoeffs {
     solve_pz_denom_from_zeros(sr, order, &b, h_inf)
 }
 
-/// Dual-band asymmetric Tweeter-Safe Pole-Zero shaper (`ShibataSafe`):
-/// Places audible-band zeros plus a dedicated 28–38 kHz ultrasonic notch to slash 20–50 kHz
-/// tweeter/DAC intermodulation energy while maintaining >44–78 dB audible-band noise suppression.
-pub fn design_pole_zero_shaper_tweeter_safe(sample_rate: f64) -> PoleZeroShaperCoeffs {
-    let zero_out = PoleZeroShaperCoeffs {
-        order: 0,
-        fb_e: [0.0; PZ_MAX_ORDER],
-        fb_f: [0.0; PZ_MAX_ORDER],
-    };
-    let sr = if sample_rate.is_finite() && sample_rate >= 8000.0 {
-        sample_rate
-    } else {
-        44100.0
-    };
-    if sr <= 52_000.0 {
-        return zero_out;
-    }
-
-    let (zeros, count, h_inf) = if sr < 140_000.0 {
-        ([4_800.0, 14_500.0, 28_000.0, 0.0], 3usize, 14.0)
-    } else if sr < 260_000.0 {
-        ([5_200.0, 14_100.0, 19_400.0, 34_000.0], 4usize, 16.0)
-    } else {
-        ([5_200.0, 14_100.0, 19_400.0, 38_000.0], 4usize, 10.5)
-    };
-
-    let mut b = [0.0f64; PZ_MAX_ORDER + 1];
-    b[0] = 1.0;
-    for m in 0..count {
-        let w_m = 2.0 * PI * zeros[m] / sr;
-        convolve_poly_quad(&mut b, m * 2, -2.0 * w_m.cos(), 1.0);
-    }
-
-    solve_pz_denom_from_zeros(sr, count * 2, &b, h_inf)
-}
-
 /// Single channel PCM Dither State
 #[derive(Debug, Clone)]
 pub struct PcmChannelDither {
@@ -585,7 +544,6 @@ pub struct PcmChannelDither {
     err_ring: [f64; 32],
     err_pos: usize,
     pub pz_coeffs: PoleZeroShaperCoeffs,
-    pub pz_safe_coeffs: PoleZeroShaperCoeffs,
     pz_e_ring: [f64; 16],
     pz_f_ring: [f64; 16],
     pz_pos: usize,
@@ -606,7 +564,6 @@ impl PcmChannelDither {
             shaper_coeffs_16: [f64; 16],
             shibata_fir_coeffs_16: [f64; 16],
             pz_coeffs: PoleZeroShaperCoeffs,
-            pz_safe_coeffs: PoleZeroShaperCoeffs,
         }
         static DITHER_COEFFS_CACHE: std::sync::LazyLock<
             std::sync::RwLock<std::collections::HashMap<u32, CachedDitherCoeffs>>,
@@ -635,7 +592,6 @@ impl PcmChannelDither {
                     shaper_coeffs_16,
                     shibata_fir_coeffs_16,
                     pz_coeffs: design_pole_zero_shaper(sr),
-                    pz_safe_coeffs: design_pole_zero_shaper_tweeter_safe(sr),
                 };
                 if let Ok(mut w) = DITHER_COEFFS_CACHE.write() {
                     if w.len() >= 32 {
@@ -670,7 +626,6 @@ impl PcmChannelDither {
             err_ring: [0.0; 32],
             err_pos: 0,
             pz_coeffs: cached.pz_coeffs,
-            pz_safe_coeffs: cached.pz_safe_coeffs,
             pz_e_ring: [0.0; 16],
             pz_f_ring: [0.0; 16],
             pz_pos: 0,
@@ -706,7 +661,7 @@ impl PcmChannelDither {
                 self.prev_uniform = cur;
                 hp
             }
-            DitherType::NoiseShaped | DitherType::Shibata | DitherType::ShibataSafe => {
+            DitherType::NoiseShaped | DitherType::Shibata => {
                 // TPDF base dither for error-feedback loop
                 self.rng.next_f64_u01() - self.rng2.next_f64_u01()
             }
@@ -818,12 +773,8 @@ impl PcmChannelDither {
                 self.push_err(err);
                 q
             }
-            DitherType::Shibata | DitherType::ShibataSafe => {
-                let pz = if dither == DitherType::ShibataSafe {
-                    self.pz_safe_coeffs
-                } else {
-                    self.pz_coeffs
-                };
+            DitherType::Shibata => {
+                let pz = self.pz_coeffs;
                 if pz.order > 0 {
                     let fb = self.pz_feedback(&pz).clamp(-128.0, 128.0);
                     let d = self.next_dither_lsb(DitherType::Tpdf);
@@ -1030,14 +981,9 @@ impl PcmChannelDither {
         scale: f64,
         min_q: i64,
         max_q: i64,
-        use_safe: bool,
     ) {
         use std::arch::x86_64::*;
-        let pz = if use_safe {
-            &self.pz_safe_coeffs
-        } else {
-            &self.pz_coeffs
-        };
+        let pz = &self.pz_coeffs;
         let ve0 = _mm256_loadu_pd(pz.fb_e.as_ptr());
         let ve1 = _mm256_loadu_pd(pz.fb_e.as_ptr().add(4));
         let vf0 = _mm256_loadu_pd(pz.fb_f.as_ptr());
@@ -1112,19 +1058,7 @@ impl PcmChannelDither {
                 DitherType::Shibata => {
                     if self.pz_coeffs.order > 0 {
                         unsafe {
-                            self.quantize_pz_shaper_avx2_i32(&input[..n], &mut out[..n], scale, min_q, max_q, false);
-                        }
-                    } else {
-                        unsafe {
-                            self.quantize_fir_shaper_avx2_i32(&input[..n], &mut out[..n], scale, min_q, max_q, true);
-                        }
-                    }
-                    return;
-                }
-                DitherType::ShibataSafe => {
-                    if self.pz_safe_coeffs.order > 0 {
-                        unsafe {
-                            self.quantize_pz_shaper_avx2_i32(&input[..n], &mut out[..n], scale, min_q, max_q, true);
+                            self.quantize_pz_shaper_avx2_i32(&input[..n], &mut out[..n], scale, min_q, max_q);
                         }
                     } else {
                         unsafe {
@@ -1581,7 +1515,7 @@ impl DsdChannelDither {
                 self.prev_uniform = cur;
                 hp
             }
-            DitherType::NoiseShaped | DitherType::Shibata | DitherType::ShibataSafe => {
+            DitherType::NoiseShaped | DitherType::Shibata => {
                 let base = (self.rng.next_f64_u01() - self.rng2.next_f64_u01()) * DSD_DITHER_AMP;
                 let d = base - 1.5 * self.err_history[0] + 0.56 * self.err_history[1];
                 self.err_history[1] = self.err_history[0];
@@ -2228,73 +2162,20 @@ mod tests {
     }
 
     #[test]
-    fn test_tweeter_safe_pole_zero_and_r2r_dac_bits() {
-        use rustfft::{num_complex::Complex64, FftPlanner};
-
-        for &(fs, min_aud_db) in &[(192_000.0, 42.0), (384_000.0, 70.0)] {
-            let n = 65_536usize;
-            let k_sig = (1000.0 * (n as f64) / fs).round().max(4.0) as usize;
-            let freq = (k_sig as f64) * fs / (n as f64);
-            let input: Vec<f64> = (0..n + 256)
-                .map(|i| 0.05 * (2.0 * PI * freq * i as f64 / fs).sin())
-                .collect();
-
-            let measure = |dither: DitherType| -> (f64, f64) {
-                let mut ch = PcmChannelDither::with_sample_rate(0x2468_1357_abcd_ef01, 0xfedc_ba98_7654_3211, fs);
-                let mut out = vec![0i16; n + 256];
-                ch.quantize_16bit_slice(&input, &mut out, dither);
-                let mut buf: Vec<Complex64> = out[256..]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &v)| {
-                        let sn = (PI * i as f64 / n as f64).sin();
-                        let s2 = sn * sn;
-                        let win = s2 * s2 * s2;
-                        Complex64::new((v as f64 / 32767.0) * win, 0.0)
-                    })
-                    .collect();
-                let mut planner = FftPlanner::new();
-                let fft = planner.plan_fft_forward(n);
-                fft.process(&mut buf);
-                let df = fs / n as f64;
-                let aud_lo = (20.0 / df).ceil() as usize;
-                let aud_hi = (20_000.0 / df).floor() as usize;
-                let ult_hi = (50_000.0 / df).floor() as usize;
-                let mut aud_p = 0.0;
-                for k in aud_lo..=aud_hi {
-                    if k.abs_diff(k_sig) > 6 {
-                        aud_p += buf[k].norm_sqr();
-                    }
-                }
-                let mut ult_p = 0.0;
-                for k in (aud_hi + 1)..=ult_hi {
-                    ult_p += buf[k].norm_sqr();
-                }
-                (aud_p, ult_p)
-            };
-
-            let (aud_t, _) = measure(DitherType::Tpdf);
-            let (aud_pz, ult_pz) = measure(DitherType::Shibata);
-            let (aud_safe, ult_safe) = measure(DitherType::ShibataSafe);
-            let aud_db = 10.0 * (aud_t / aud_safe.max(1e-30)).log10();
-            let ult_diff_db = 10.0 * (ult_pz / ult_safe.max(1e-30)).log10();
-            println!(
-                "TweeterSafe fs={:.0}Hz | aud_gain={:.2}dB | 20-50kHz ultrasonic reduction vs PoleZero={:+.2}dB",
-                fs, aud_db, ult_diff_db
-            );
-            assert!(
-                aud_db >= min_aud_db,
-                "fs={}: TweeterSafe audible gain {:.2} dB < {:.2} dB",
-                fs, aud_db, min_aud_db
-            );
-            assert!(
-                ult_safe < ult_pz,
-                "fs={}: TweeterSafe must reduce 20-50kHz ultrasonic noise vs PoleZero ({} >= {})",
-                fs, ult_safe, ult_pz
-            );
-            let _ = aud_pz;
+    fn test_retired_modes_map_to_the_remaining_ones() {
+        for name in ["gauss", "gauss1", "hp-gauss", "tpdf"] {
+            assert_eq!(DitherType::from_str_opt(name), Some(DitherType::Tpdf), "{name}");
         }
+        for name in ["shibata", "shibata-safe", "pole-zero", "shaped"] {
+            assert_eq!(DitherType::from_str_opt(name), Some(DitherType::NoiseShaped), "{name}");
+        }
+        assert_eq!(DitherType::from_str_opt("hp-tpdf"), Some(DitherType::HpTpdf));
+        assert_eq!(DitherType::from_str_opt("none"), Some(DitherType::None));
+        assert_eq!(DitherType::from_str_opt(""), None);
+    }
 
+    #[test]
+    fn test_r2r_dac_bits() {
         // Verify R2R dac_bits masking & unity 0 dB gain scaling
         for &(out_bits, dac_bits, expected_shift) in &[(24u16, 18u8, 6u32), (24, 20, 4), (32, 18, 14), (32, 20, 12)] {
             let mut st = StereoPcmDitherer::with_sample_rate(192_000.0);

@@ -51,7 +51,13 @@ jobs:
           cargo test -p roo-airplay --lib
 
       - name: Build macOS .app bundle
+        env:
+          KKBOX_CLIENT_ID: ${{ secrets.KKBOX_CLIENT_ID }}
+          KKBOX_CLIENT_SECRET: ${{ secrets.KKBOX_CLIENT_SECRET }}
         run: |
+          if [ -z "$KKBOX_CLIENT_ID" ] || [ -z "$KKBOX_CLIENT_SECRET" ]; then
+            echo "::warning::KKBOX secrets are not set; KKBOX will be unavailable in this build"
+          fi
           npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles app
 
       - name: Ad-hoc sign .app and package verified .dmg

@@ -7,16 +7,13 @@
 // Audio processing itself lives in dsp-kernel.js (single source of truth);
 // this block only manages the settings model, presets and the preview curve.
 // ============================================================
-const PEQ_BAND_COUNT = 6;
+const PEQ_BAND_COUNT = 10;
 const PEQ_TYPES = ['lowshelf', 'peaking', 'highshelf', 'lowpass', 'highpass', 'notch'];
-const PEQ_TYPE_LABELS = {
-  lowshelf: '低架 Low Shelf',
-  peaking: '峰值 Peaking',
-  highshelf: '高架 High Shelf',
-  lowpass: '低通 Low Pass',
-  highpass: '高通 High Pass',
-  notch: '陷波 Notch'
-};
+const PEQ_TYPE_LABELS = { lowshelf: '低架', peaking: '峰值', highshelf: '高架', lowpass: '低通', highpass: '高通', notch: '陷波' };
+// Limits of the editor; saved settings are held to the same ones
+const PEQ_GAIN_MAX = 24;
+const PEQ_Q_MIN = 0.1;
+const PEQ_Q_MAX = 10;
 const PEQ_GAIN_TYPES = ['lowshelf', 'peaking', 'highshelf']; // types that add gain (headroom applies)
 
 function defaultPeqBand(i) {
@@ -26,7 +23,11 @@ function defaultPeqBand(i) {
     { type: 'highshelf', freq: 6000, gain: -2, q: 0.707 },
     { type: 'peaking', freq: 300, gain: -2, q: 1.0 },
     { type: 'peaking', freq: 3000, gain: 2, q: 1.2 },
-    { type: 'highpass', freq: 40, gain: 0, q: 0.707 }
+    { type: 'highpass', freq: 40, gain: 0, q: 0.707 },
+    { type: 'peaking', freq: 60, gain: 0, q: 4 },
+    { type: 'peaking', freq: 120, gain: 0, q: 4 },
+    { type: 'peaking', freq: 200, gain: 0, q: 4 },
+    { type: 'peaking', freq: 8000, gain: 0, q: 1 }
   ];
   const p = presets[i] || presets[1];
   return { on: false, type: p.type, freq: p.freq, gain: p.gain, q: p.q };
@@ -66,33 +67,41 @@ function normalizePeqSettings(raw) {
         on: b.on === true,
         type: PEQ_TYPES.includes(b.type) ? b.type : 'peaking',
         freq: Math.min(Math.max(Number(b.freq) || 1000, 20), 20000),
-        gain: Math.min(Math.max(Number(b.gain) || 0, -12), 12),
-        q: Math.min(Math.max(Number(b.q) || 0.707, 0.3), 8)
+        gain: Math.min(Math.max(Number(b.gain) || 0, -PEQ_GAIN_MAX), PEQ_GAIN_MAX),
+        q: Math.min(Math.max(Number(b.q) || 0.707, PEQ_Q_MIN), PEQ_Q_MAX)
       });
     }
   }
   while (bands.length < PEQ_BAND_COUNT) bands.push(defaultPeqBand(bands.length));
   const preset = raw && typeof raw.preset === 'string' && PEQ_PRESETS[raw.preset] ? raw.preset : 'custom';
-  return { enabled: !!(raw && raw.enabled), linearPhase: !!(raw && raw.linearPhase), preset, bands };
+  const peq = { enabled: !!(raw && raw.enabled), linearPhase: !!(raw && raw.linearPhase), preset, bands };
+  // Settings from before a suggestion of the room measurement was applied (room-correction.js)
+  if (raw && raw.undo && Array.isArray(raw.undo.bands)) {
+    const { enabled, preset: name, bands: saved } = normalizePeqSettings({ ...raw.undo, undo: null });
+    peq.undo = { enabled, preset: name, bands: saved };
+  }
+  return peq;
 }
 
-function countActivePeqBands() {
-  if (isAnalogExclusiveMode()) return 0;
-  const peq = state.dsp && state.dsp.peq;
+function countActivePeqBands(dspOverride = null) {
+  const cfg = dspOverride || state.dsp;
+  if (isAnalogExclusiveMode(cfg)) return 0;
+  const peq = cfg && cfg.peq;
   if (!peq || !peq.enabled) return 0;
   return peq.bands.filter(b => b.on).length;
 }
 
-// Headroom exactly as dsp-kernel.createPeqChain computes it: pre-gain = -(maxBoost + 0.5 dB)
+// Pre-gain sent to the engine: -(highest point of the combined curve + 0.5 dB)
 function peqHeadroomDb(dspOverride = null) {
   const cfg = dspOverride || state.dsp;
   const peq = cfg && cfg.peq;
   if (!peq || !peq.enabled) return 0;
-  let maxBoost = 0;
-  for (const b of peq.bands) {
-    if (b.on && PEQ_GAIN_TYPES.includes(b.type)) maxBoost = Math.max(maxBoost, b.gain);
-  }
-  return Math.max(0, maxBoost) + 0.5;
+  const bands = peq.bands.filter(b => b.on);
+  let peak = 0;
+  for (const b of bands) peak = Math.max(peak, peqUiMagDb(bands, b.freq));
+  // 2 Hz to 96 kHz in 1/48 octaves, so that shelves reach their full gain
+  for (let i = 0; i <= 750; i++) peak = Math.max(peak, peqUiMagDb(bands, 2 * Math.pow(2, i / 48)));
+  return Math.round((peak + 0.5) * 10) / 10;
 }
 
 // Compact payload sent to the engine (DLNA dspOptions.peq / local stream ?peq= JSON).
@@ -103,7 +112,7 @@ function buildPeqPayload(dspOverride = null) {
   if (isAnalogExclusiveMode(cfg)) return null;
   const peq = cfg && cfg.peq;
   if (!cfg || !peq || !peq.enabled) return null;
-  const bands = peq.bands.filter(b => b.on).map(b => ({ type: b.type, f0: Math.round(b.freq), gain_db: b.gain, q: b.q }));
+  const bands = peq.bands.filter(b => b.on).map(b => ({ type: b.type, f0: Math.round(b.freq * 10) / 10, gain_db: b.gain, q: b.q }));
   if (!bands.length) return null;
   return { enabled: true, linearPhase: !!peq.linearPhase, preGainDb: -peqHeadroomDb(cfg), bands };
 }
@@ -116,15 +125,200 @@ function parseCrossfeedLevelNum(val) {
   return Number.isFinite(n) && n >= 1 ? Math.max(1, Math.min(10, n)) : 5;
 }
 
+// DSF 直通：DSD 檔不經任何處理。DoP 只有 DSD64 的 .dsf 能維持位元不變，其他改送原生 DSD
+function dsfDirectActive(track, dspOverride = null) {
+  const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
+  return !!(cfg.dsfDirect && track && isDsdFilePath(track.filePath));
+}
+
+function isSlimZone(zoneId) {
+  return String(zoneId || '').startsWith('slim:');
+}
+
+function isActiveZoneSlim() {
+  return typeof state !== 'undefined' && isSlimZone(state.activeAudioZone) && !!state.activeDlnaDevice;
+}
+
+// Squeezelite 的 DSD 要用原生還是 DoP 由播放器自己的設定決定
+function dspForZone(cfg, zoneId) {
+  if (!cfg || !isSlimZone(zoneId)) return cfg;
+  return { ...cfg, dsdTransport: 'native' };
+}
+
+// Squeezelite 播放器收得下的最高 DSD 位元率，0 為改送 PCM。DSD 不能調音量，所以只在 100% 時送出
+function slimMaxDsdRate(zoneId) {
+  const active = zoneId === state.activeAudioZone;
+  const z = (state.zones && state.zones[zoneId]) || {};
+  const full = active
+    ? (state.lineOut || Math.round(state.volume * 100) >= 100)
+    : (z.lineOut || Math.round((typeof z.volume === 'number' ? z.volume : getSavedZoneVolume(zoneId, 1.0)) * 100) >= 100);
+  const dev = (active && state.activeDlnaDevice) || (state.availableDevices || []).find(d => d && d.id === zoneId);
+  return full && dev && dev.takesDsd ? (Number(dev.maxSampleRate) || 0) * 32 : 0;
+}
+
+function slimSendsFileDsd(track, zoneId) {
+  return isDsdFilePath(track && track.filePath) && (Number(track.sampleRate) || 2822400) <= slimMaxDsdRate(zoneId);
+}
+
+// Squeezelite 播放器實際收到的升頻規格，用於顯示與即時來源；不能送 DSD 時改用 4x PCM
+function shownDspForZone(cfg, zoneId) {
+  const out = dspForZone(cfg, zoneId);
+  if (!out || !isSlimZone(zoneId) || !isDsdRateMode(out.rateMode)) return out;
+  const modes = ['dsd512', 'dsd256', 'dsd128', 'dsd64'];
+  const max = slimMaxDsdRate(zoneId);
+  const wanted = modes.indexOf(String(out.rateMode).trim().toLowerCase());
+  return { ...out, rateMode: modes.find((m, i) => i >= wanted && sampleRateForMode(44100, m) <= max) || '4x' };
+}
+
+// 實際作用在這首曲目上的 DSP 設定；直通時所有處理都視為關閉，使用者的設定本身不變
+function effectiveDspForTrack(track, dspOverride = null) {
+  const cfg = dspOverride || (typeof state !== 'undefined' && dspForZone(state.dsp, state.activeAudioZone)) || {};
+  if (!dsfDirectActive(track, cfg)) return cfg;
+  const exactDop = /\.dsf$/i.test(track.filePath) && (Number(track.sampleRate) || 2822400) === 2822400;
+  return {
+    ...cfg,
+    enabled: false,
+    dsdTransport: cfg.dsdTransport === 'dop' && exactDop ? 'dop' : 'native',
+    dsd48k: false,
+    dacBits: 0,
+    dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB,
+    declip: false,
+    headroomEnabled: false,
+    analogProcessingEnabled: false,
+    radioEnhance: 'off',
+    analogMode: 'off',
+    delayEnabled: false,
+    balanceEnabled: false,
+    polarityEnabled: false,
+    loudnessEnabled: false,
+    crossfeedEnabled: false,
+    peq: null,
+    conv: null,
+    replayGain: null
+  };
+}
+
 function isAnalogExclusiveMode(dspOverride = null) {
   const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
   return !!cfg.analogProcessingEnabled;
 }
 
+// 調變器從 -3.74 dBFS 起壓縮波形，-4 dB 剛好不會碰到
+const DEFAULT_DSD_HEADROOM_DB = -4;
+
+function normalizeDsdHeadroomDb(db) {
+  const n = Number(db);
+  return [-6, -4, -3, -0.5].includes(n) ? n : DEFAULT_DSD_HEADROOM_DB;
+}
+
+// 舊版預設的 -3 dB 換成新預設值，只做一次，之後仍可選回 -3 dB
+function migrateDsdHeadroomDefault() {
+  const doneKey = 'rooplayer_dsd_headroom_default_v2';
+  if (localStorage.getItem(doneKey)) return;
+  const upgrade = (dsp) => {
+    if (dsp && typeof dsp === 'object' && Number(dsp.dsdHeadroomDb) === -3) dsp.dsdHeadroomDb = DEFAULT_DSD_HEADROOM_DB;
+  };
+  updateSavedDspSettings(upgrade);
+  localStorage.setItem(doneKey, '1');
+}
+
+function normalizeDither(mode) {
+  const m = String(mode || '').toLowerCase();
+  if (m === 'shibata' || m === 'shibata-safe') return 'shaped';
+  return ['none', 'hp-tpdf', 'shaped'].includes(m) ? m : 'tpdf';
+}
+
+// Choosing a DAC bit depth of 32 used to force the dither off; undo that once
+function migrateForcedDitherOff() {
+  const doneKey = 'rooplayer_dither_modes_v2';
+  if (localStorage.getItem(doneKey)) return;
+  const restore = (dsp) => {
+    if (dsp && typeof dsp === 'object' && Number(dsp.dacBits) === 32 && dsp.dither === 'none') dsp.dither = 'tpdf';
+  };
+  updateSavedDspSettings(restore);
+  localStorage.setItem(doneKey, '1');
+}
+
+// Applies a change to the main DSP settings and to those saved for each output device
+function updateSavedDspSettings(change) {
+  for (const [key, each] of [
+    ['rooplayer_dsp_settings', change],
+    ['rooplayer_zone_dsp_profiles', (all) => Object.values(all).forEach(change)],
+  ]) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (!saved || typeof saved !== 'object') continue;
+      each(saved);
+      localStorage.setItem(key, JSON.stringify(saved));
+    } catch (_) {}
+  }
+}
+
+function normalizeHeadroomDb(db) {
+  const n = Number(db ?? -3);
+  return Number.isFinite(n) ? Math.max(-12, Math.min(0, Math.round(n * 10) / 10)) : -3;
+}
+
+// 「動態範圍餘量管理」頁的五個項目，各有自己的開關
+const HEADROOM_PAGE_SWITCHES = ['headroomEnabled', 'delayEnabled', 'balanceEnabled', 'polarityEnabled', 'loudnessEnabled'];
+
+function isHeadroomPageOn(dsp) {
+  return !!dsp && HEADROOM_PAGE_SWITCHES.some(key => dsp[key]);
+}
+
+function normalizeHeadroomPage(raw) {
+  const s = raw || {};
+  const num = (v, fb, lo, hi) => {
+    const n = Number(v ?? fb);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb;
+  };
+  const delayLMs = num(s.delayLMs, 0, 0, 20);
+  const delayRMs = num(s.delayRMs, 0, 0, 20);
+  const balanceDb = num(s.balanceDb, 0, -6, 6);
+  const invertL = s.invertL === true;
+  const invertR = s.invertR === true;
+  // 舊版設定沒有這三個開關，數值不為零就一直作用，因此視為開啟
+  const isOn = (saved, wasActive) => (typeof saved === 'boolean' ? saved : wasActive);
+  return {
+    headroomEnabled: s.headroomEnabled === true,
+    headroomDb: normalizeHeadroomDb(s.headroomDb),
+    delayEnabled: isOn(s.delayEnabled, delayLMs > 0 || delayRMs > 0),
+    delayLMs,
+    delayRMs,
+    balanceEnabled: isOn(s.balanceEnabled, balanceDb !== 0),
+    balanceDb,
+    polarityEnabled: isOn(s.polarityEnabled, invertL || invertR),
+    invertL,
+    invertR,
+    loudnessEnabled: s.loudnessEnabled === true,
+    loudnessAttenuationDb: num(s.loudnessAttenuationDb, -15, -30, 0),
+    // 卡片開關關閉前開著的項目，重新開啟時還原
+    headroomPageLast: Array.isArray(s.headroomPageLast) ? s.headroomPageLast.filter(key => HEADROOM_PAGE_SWITCHES.includes(key)) : []
+  };
+}
+
+function turnOffHeadroomPage(dsp) {
+  const active = HEADROOM_PAGE_SWITCHES.filter(key => dsp[key]);
+  if (active.length) dsp.headroomPageLast = active;
+  HEADROOM_PAGE_SWITCHES.forEach(key => { dsp[key] = false; });
+}
+
+// 音量平衡與預設動態餘量互斥：開啟其中一個就關閉另一個，被關閉的設定保留
+function setReplayGainMode(dsp, mode) {
+  const rg = normalizeReplayGainSettings(dsp.replayGain);
+  if (rg.mode === 'off' && mode !== 'off' && dsp.headroomEnabled) {
+    dsp.headroomEnabled = false;
+    if (!isHeadroomPageOn(dsp)) dsp.headroomPageLast = ['headroomEnabled'];
+  }
+  if (rg.mode !== 'off') rg.lastActiveMode = rg.mode;
+  if (mode !== 'off') rg.lastActiveMode = mode;
+  rg.mode = mode;
+  dsp.replayGain = rg;
+}
+
 function buildDspExtraPayload(dspOverride = null) {
   const cfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
-  const dsdHrRaw = Number(cfg.dsdHeadroomDb);
-  const dsdHeadroomDb = [-6, -3, -0.5].includes(dsdHrRaw) ? dsdHrRaw : -3;
+  const dsdHeadroomDb = normalizeDsdHeadroomDb(cfg.dsdHeadroomDb);
   const numClamp = (v, fb, lo, hi) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb;
@@ -155,7 +349,8 @@ function buildDspExtraPayload(dspOverride = null) {
   if (analogProcOn) {
     // Analog exclusive mode: only Analog Processing is active; all other blocks (including PEQ) are disabled & bypassed
     return {
-      dsdHeadroomDb: -3,
+      dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB,
+      headroomDb: 0,
       declip: false,
       delayLMs: 0,
       delayRMs: 0,
@@ -182,12 +377,13 @@ function buildDspExtraPayload(dspOverride = null) {
   }
   return {
     dsdHeadroomDb,
+    headroomDb: cfg.headroomEnabled ? normalizeHeadroomDb(cfg.headroomDb) : 0,
     declip: !!cfg.declip,
-    delayLMs: numClamp(cfg.delayLMs, 0, 0, 20),
-    delayRMs: numClamp(cfg.delayRMs, 0, 0, 20),
-    balanceDb: numClamp(cfg.balanceDb, 0, -6, 6),
-    invertL: !!cfg.invertL,
-    invertR: !!cfg.invertR,
+    delayLMs: cfg.delayEnabled ? numClamp(cfg.delayLMs, 0, 0, 20) : 0,
+    delayRMs: cfg.delayEnabled ? numClamp(cfg.delayRMs, 0, 0, 20) : 0,
+    balanceDb: cfg.balanceEnabled ? numClamp(cfg.balanceDb, 0, -6, 6) : 0,
+    invertL: !!(cfg.polarityEnabled && cfg.invertL),
+    invertR: !!(cfg.polarityEnabled && cfg.invertR),
     loudnessEnabled: !!cfg.loudnessEnabled,
     loudnessAttenuationDb: numClamp(cfg.loudnessAttenuationDb, -15, -30, 0),
     crossfeedEnabled: !!cfg.crossfeedEnabled,
@@ -329,6 +525,7 @@ function syncAnalogCharacterUI() {
 function hasActiveDspExtra(dspOverride = null) {
   const e = buildDspExtraPayload(dspOverride);
   return e.declip
+    || e.headroomDb < 0
     || Math.abs(e.delayLMs) >= 1e-4
     || Math.abs(e.delayRMs) >= 1e-4
     || Math.abs(e.balanceDb) >= 1e-4
@@ -343,12 +540,40 @@ function hasActiveDspExtra(dspOverride = null) {
 
 function dspExtraPayloadJson(dspOverride = null) {
   const e = buildDspExtraPayload(dspOverride);
-  if (!hasActiveDspExtra(dspOverride) && e.dsdHeadroomDb === -3) return '';
+  if (!hasActiveDspExtra(dspOverride) && e.dsdHeadroomDb === DEFAULT_DSD_HEADROOM_DB) return '';
   return JSON.stringify(e);
 }
 
-function peqPayloadJson() {
-  const p = buildPeqPayload();
+// 訊號路徑上沒有獨立變數的處理：削波修復、等響度與聲道調整
+function extraTimelineSteps(fx) {
+  const signed = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
+  const channel = [
+    fx.delayLMs || fx.delayRMs ? `延遲 L ${fx.delayLMs} ms、R ${fx.delayRMs} ms` : '',
+    fx.balanceDb ? `平衡 ${signed(fx.balanceDb)} dB` : '',
+    fx.invertL || fx.invertR ? `極性反轉 ${[fx.invertL && 'L', fx.invertR && 'R'].filter(Boolean).join('、')}` : ''
+  ].filter(Boolean);
+  return [
+    { id: 'timelineStepDeclip', label: '削波修復', desc: fx.declip ? '重建被切平的峰值' : '' },
+    { id: 'timelineStepLoudness', label: '等響度', desc: fx.loudnessDb < -0.5 ? `ISO 226 ${fx.loudnessDb.toFixed(0)} dB` : '' },
+    { id: 'timelineStepChannel', label: '聲道調整', desc: channel.join(' • ') }
+  ];
+}
+
+// 顯示作用中的節點並傳回名稱；fx 為 null 時全部隱藏
+function syncExtraTimelineSteps(fx) {
+  const active = [];
+  extraTimelineSteps(fx || {}).forEach(({ id, label, desc }) => {
+    const step = document.getElementById(id);
+    if (step) step.style.display = desc ? 'flex' : 'none';
+    const descEl = document.getElementById(`${id}Desc`);
+    if (descEl) descEl.textContent = desc;
+    if (desc) active.push(label);
+  });
+  return active;
+}
+
+function peqPayloadJson(dspOverride = null) {
+  const p = buildPeqPayload(dspOverride);
   return p ? JSON.stringify(p) : '';
 }
 
@@ -371,8 +596,8 @@ function buildConvPayload(dspOverride = null) {
   return { enabled: true, irPath: conv.irPath };
 }
 
-function convPayloadJson() {
-  const p = buildConvPayload();
+function convPayloadJson(dspOverride = null) {
+  const p = buildConvPayload(dspOverride);
   return p ? JSON.stringify(p) : '';
 }
 
@@ -407,9 +632,9 @@ function sameReplayGainAlbum(a, b) {
 }
 
 function computeReplayGainInfo(track = null, dspOverride = null) {
-  const dspCfg = dspOverride || (typeof state !== 'undefined' && state.dsp) || {};
-  const rg = normalizeReplayGainSettings(dspCfg.replayGain);
   const trk = track || ((typeof state !== 'undefined' && state.currentTrackIndex >= 0 && state.queue && state.queue[state.currentTrackIndex]) || null);
+  const dspCfg = effectiveDspForTrack(trk, dspOverride);
+  const rg = normalizeReplayGainSettings(dspCfg.replayGain);
   const inactive = {
     active: false,
     hasGainOffset: false,
@@ -513,27 +738,10 @@ function computeReplayGainInfo(track = null, dspOverride = null) {
 
 // True when any native-DSP processing must run: upsampling engine on, PEQ active, convolution active, extra acoustics active, or non-zero ReplayGain.
 function localDspActive(track = null) {
-  const analogLock = isAnalogExclusiveMode();
+  const dsp = effectiveDspForTrack(track);
+  const analogLock = isAnalogExclusiveMode(dsp);
   const rg = computeReplayGainInfo(track);
-  return (!analogLock && !!(state.dsp && state.dsp.enabled)) || countActivePeqBands() > 0 || !!buildConvPayload() || hasActiveDspExtra() || (rg.active && rg.hasGainOffset);
-}
-
-// 超音波防護只有 none / 30k / 40k；舊版的 20k、50k 轉為最接近的檔位。
-function normalizeUltrasonicFilter(mode) {
-  const m = String(mode || '').trim().toLowerCase();
-  if (m === '20k' || m === '30k') return '30k';
-  if (m === '40k' || m === '50k') return '40k';
-  return 'none';
-}
-
-// 實際會作用在這首曲目上的超音波防護：沒有任何 DSP 作用時不濾波，讓 PCM 位元完美直出；
-// 44.1k / 48k 來源沒有可濾除的超音波，引擎一律略過；DSD 檔未經升頻引擎時由降採樣濾波處理。
-function effectiveUltrasonicFilter(track = null) {
-  const mode = normalizeUltrasonicFilter(state.dsp && state.dsp.ultrasonicFilter);
-  if (mode === 'none' || !localDspActive(track)) return 'none';
-  if (track && isDsdFilePath(track.filePath)) return state.dsp.enabled ? mode : 'none';
-  const srcRate = Number(track && track.sampleRate) || 0;
-  return srcRate > 0 && srcRate <= 48000 ? 'none' : mode;
+  return (!analogLock && !!dsp.enabled) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || hasActiveDspExtra(dsp) || (rg.active && rg.hasGainOffset);
 }
 
 // ----------------- Filter plugin registry UI -----------------
@@ -560,14 +768,17 @@ function filterPluginList() {
 }
 
 function isValidFilterPhaseId(id) {
-  return filterPluginList().some(p => p.id === id);
+  if (filterPluginList().some(p => p.id === id)) return true;
+  // 清單載入前還不知道有哪些自訂濾波器
+  return !(filterPlugins && filterPlugins.length) && /^uf-\d+$/.test(String(id || ''));
 }
 
-// 「7 階輕量補償」(78) 因不穩定已移除，舊設定改用 7 階延伸補償
+// 已移除的調變器，舊設定自動改用：「7 階輕量補償」(78) → 7 階延伸補償、「7 階網格前瞻」(79) → 7 階超淨補償
 function normalizeDsdOrder(order) {
   const n = parseInt(order, 10);
   if (n === 78) return 70;
-  return [5, 7, 50, 55, 70, 75, 79].includes(n) ? n : 5;
+  if (n === 79) return 75;
+  return [5, 7, 50, 55, 70, 75].includes(n) ? n : 5;
 }
 
 function dsdOrderLabel(order) {
@@ -576,7 +787,6 @@ function dsdOrderLabel(order) {
   if (n === 50) return isEn ? 'EC-5' : '5 階延伸補償';
   if (n === 70) return isEn ? 'EC-7' : '7 階延伸補償';
   if (n === 75) return isEn ? 'EC-7 Ultra' : '7 階超淨補償';
-  if (n === 79) return isEn ? 'Trellis-7 M8' : '7 階網格前瞻';
   if (n === 55) return isEn ? 'EC-5 Ultra' : '5 階超淨補償';
   if (n === 7) return isEn ? 'SDM-7' : '7 階標準';
   return isEn ? 'SDM-5' : '5 階標準';
@@ -628,7 +838,7 @@ async function loadFilterPluginsUI() {
 // off but PEQ / convolution is active, sampleRate stays at the track's native rate
 // (native-rate-only processing).
 function buildDspOptions(track, dspOverride = null) {
-  const dspCfg = dspOverride || state.dsp || {};
+  const dspCfg = effectiveDspForTrack(track, dspOverride);
   const analogLock = isAnalogExclusiveMode(dspCfg);
   const engineOn = !analogLock && !!dspCfg.enabled;
   const peqPayload = buildPeqPayload(dspCfg);
@@ -649,7 +859,6 @@ function buildDspOptions(track, dspOverride = null) {
     dop: dopMode,
     dsd48k: !!(dspCfg.dsd48k && !dopMode),
     filterPhase: dspCfg.filterPhase || 'precise-linear',
-    ultrasonicFilter: normalizeUltrasonicFilter(dspCfg.ultrasonicFilter),
     dither: dspCfg.dither || 'tpdf',
     peq: peqPayload,
     conv: convPayload,
@@ -707,10 +916,12 @@ const state = {
   tidalCoverSize: localStorage.getItem('rooplayer_tidal_cover_size') || 'small',
   dsp: (() => {
     try {
+      migrateDsdHeadroomDefault();
+      migrateForcedDitherOff();
+    } catch (_) {}
+    try {
       const saved = JSON.parse(localStorage.getItem('rooplayer_dsp_settings') || '{}');
       const parsedDsdOrder = normalizeDsdOrder(saved.dsdOrder);
-      const rawRateMode = saved.rateMode || '4x';
-      const sanitizedRateMode = (parsedDsdOrder === 79 && String(rawRateMode).toLowerCase() === 'dsd512') ? 'dsd256' : rawRateMode;
       const loadedAnalogOn = saved.analogProcessingEnabled !== undefined
         ? saved.analogProcessingEnabled === true
         : (['light', 'medium', 'strong'].includes(String(saved.radioEnhance || '').toLowerCase())
@@ -721,15 +932,16 @@ const state = {
       const activeAnalogParams = ANALOG_CHARACTER_MODES.includes(loadedAnalogMode) ? loadedAnalogModeParams[loadedAnalogMode] : loadedTopAnalog;
       return {
         enabled: loadedAnalogOn ? false : saved.enabled === true,
-        rateMode: sanitizedRateMode,
+        rateMode: saved.rateMode || '4x',
         dsdOrder: parsedDsdOrder,
         dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
+        dsfDirect: saved.dsfDirect === true,
         dsd48k: saved.dsd48k === true,
         filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
-        ultrasonicFilter: normalizeUltrasonicFilter(saved.ultrasonicFilter),
-        dither: ['none', 'tpdf', 'hp-tpdf', 'shaped', 'shibata', 'shibata-safe', 'gauss', 'gauss1'].includes(saved.dither) ? saved.dither : 'tpdf',
+        dither: normalizeDither(saved.dither),
         dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(saved.dacBits, 10)) ? parseInt(saved.dacBits, 10) : 0,
-        dsdHeadroomDb: [-6, -3, -0.5].includes(Number(saved.dsdHeadroomDb)) ? Number(saved.dsdHeadroomDb) : -3,
+        dsdHeadroomDb: normalizeDsdHeadroomDb(saved.dsdHeadroomDb),
+        ...normalizeHeadroomPage(saved),
         declip: saved.declip === true,
         radioEnhance: ['light', 'medium', 'strong'].includes(String(saved.radioEnhance || '').toLowerCase()) ? String(saved.radioEnhance).toLowerCase() : 'off',
         analogProcessingEnabled: loadedAnalogOn,
@@ -743,13 +955,6 @@ const state = {
         analogWow: activeAnalogParams.analogWow,
         analogTexture: activeAnalogParams.analogTexture,
         analogModeParams: loadedAnalogModeParams,
-        delayLMs: Number.isFinite(Number(saved.delayLMs)) ? Math.max(0, Math.min(20, Number(saved.delayLMs))) : 0,
-        delayRMs: Number.isFinite(Number(saved.delayRMs)) ? Math.max(0, Math.min(20, Number(saved.delayRMs))) : 0,
-        balanceDb: Number.isFinite(Number(saved.balanceDb)) ? Math.max(-6, Math.min(6, Number(saved.balanceDb))) : 0,
-        invertL: saved.invertL === true,
-        invertR: saved.invertR === true,
-        loudnessEnabled: saved.loudnessEnabled === true,
-        loudnessAttenuationDb: Number.isFinite(Number(saved.loudnessAttenuationDb)) ? Math.max(-30, Math.min(0, Number(saved.loudnessAttenuationDb))) : -15,
         crossfeedEnabled: saved.crossfeedEnabled === true,
         crossfeedPreset: ['chumoy', 'bauer', 'meier'].includes(saved.crossfeedPreset) ? saved.crossfeedPreset : 'chumoy',
         crossfeedLevel: parseCrossfeedLevelNum(saved.crossfeedLevel),
@@ -758,7 +963,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB, ...normalizeHeadroomPage(null), declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -5045,8 +5250,8 @@ function renderViewIfNeeded(viewId) {
     }
     return false;
   }
-  // If not dirty and not kkbox, radio, podcast or tidal, preserve already-built DOM and avoid reflow
-  if (!viewDirtyState[viewId] && viewId !== 'kkbox' && viewId !== 'radio' && viewId !== 'podcast' && viewId !== 'tidal') return false;
+  // If not dirty and not kkbox, radio, podcast, tidal or dsp, preserve already-built DOM and avoid reflow
+  if (!viewDirtyState[viewId] && !['kkbox', 'radio', 'podcast', 'tidal', 'dsp'].includes(viewId)) return false;
 
   switch (viewId) {
     case 'overview':
@@ -12214,7 +12419,7 @@ function renderRgdNewReleases() {
   const slice = list.slice(start, start + pageSize);
   const frag = document.createDocumentFragment();
 
-  const tidalBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><polygon points="6 7 9 10 6 13 3 10"/><polygon points="12 7 15 10 12 13 9 10"/><polygon points="18 7 21 10 18 13 15 10"/><polygon points="12 13 15 16 12 19 9 16"/></svg>`;
+  const tidalBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M5 5l3.5 3.5L5 12 1.5 8.5zM12 5l3.5 3.5L12 12 8.5 8.5zM19 5l3.5 3.5L19 12l-3.5-3.5zM12 12l3.5 3.5L12 19l-3.5-3.5z"/></svg>`;
   const discBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>`;
 
   slice.forEach(item => {
@@ -16375,7 +16580,7 @@ const _albumVersionsTidalCache = new Map();
 let _albumVersionsRenderSeq = 0;
 
 const ROON_LIBRARY_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="5" x2="6" y2="19"/><line x1="11" y1="5" x2="11" y2="19"/><line x1="15" y1="5" x2="19" y2="19"/></svg>';
-const ROON_TIDAL_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="4,9.5 7,6.5 10,9.5 7,12.5"/><polygon points="10,9.5 13,6.5 16,9.5 13,12.5"/><polygon points="16,9.5 19,6.5 22,9.5 19,12.5"/><polygon points="10,15.5 13,12.5 16,15.5 13,18.5"/></svg>';
+const ROON_TIDAL_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5l3.5 3.5L5 12 1.5 8.5zM12 5l3.5 3.5L12 12 8.5 8.5zM19 5l3.5 3.5L19 12l-3.5-3.5zM12 12l3.5 3.5L12 19l-3.5-3.5z"/></svg>';
 const ROON_STAR_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
 
 function normalizeVersionAlbumKey(s) {
@@ -17290,6 +17495,7 @@ function prefetchNextTidalTracks(count = 2) {
 }
 
 async function playCurrentTrack() {
+  if (_roomMeasuring) return;
   if (state.currentTrackIndex < 0 || state.currentTrackIndex >= state.queue.length) return;
   if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
     await yieldAirplayForAppPlayback();
@@ -17444,13 +17650,17 @@ async function playCurrentTrack() {
             probeZoneVolumeCapability(state.activeDlnaDevice, { applyToActive: false, force: true });
           }
           const dur = track.duration || 0;
-          if (res && res.fallback) {
+          if (res && res.fallbackReason === 'volume') {
+            showToast(`🔄 音量未達 100%，改以 ${formatKhz(res.fallbackRate)} PCM 播放（DSD 無法調整音量）`);
+          } else if (res && res.dsdHz) {
+            showToast(`⚡ 正在以 1-bit DSD${Math.round(res.dsdHz / 44100 / 64) * 64} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
+          } else if (res && res.fallback) {
             showToast(`🔄 ${state.activeDlnaDevice.name} 不支援原輸出格式，已自動降轉為 ${formatKhz(res.fallbackRate || 48000)} 24-bit PCM 串流`);
           } else if (dspOptions && dspOptions.dop && (dspOptions.dsdMode || (track.filePath && /\.dsf$/i.test(track.filePath)))) {
             showToast(`⚡ 正在以 DSD64 DoP (176.4kHz / 24-bit) 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
           } else if (dspOptions && dspOptions.dsdMode) {
             showToast(`⚡ 正在以 1-bit ${dspOptions.dsdMode.toUpperCase()} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
-          } else if (track.filePath && /\.dsf$/i.test(track.filePath) && (!dspOptions || !dspOptions.enabled)) {
+          } else if (track.filePath && /\.dsf$/i.test(track.filePath) && !dspOptions) {
             showToast(`🎵 正在以 Native DSD 直通串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
           } else {
             showToast(`📡 正在串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
@@ -17462,7 +17672,7 @@ async function playCurrentTrack() {
         } else {
           console.error('DLNA playTrack error:', res);
           clearDlnaPrepareUi();
-          showToast(`❌ DLNA 播放失敗: ${res ? res.error : '未知錯誤'}`);
+          showToast(`❌ ${isActiveZoneSlim() ? 'Squeezelite' : 'DLNA'} 播放失敗: ${res ? res.error : '未知錯誤'}`);
           state.isPlaying = false;
           updatePlayPauseBtnUI();
         }
@@ -17708,15 +17918,18 @@ async function playDsdTrack(track, startSec = 0) {
       await exclusiveEnsureCapability(false);
     }
     const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
-    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
-    const peqJson = peqPayloadJson();
-    const convJson = convPayloadJson();
-    const dspExtraJson = dspExtraPayloadJson();
-    const extraActive = hasActiveDspExtra();
+    const dsp = effectiveDspForTrack(track);
+    const direct = dsfDirectActive(track);
+    const wantDop = dsp.dsdTransport === 'dop';
+    const peqJson = peqPayloadJson(dsp);
+    const convJson = convPayloadJson(dsp);
+    const dspExtraJson = dspExtraPayloadJson(dsp);
+    const extraActive = hasActiveDspExtra(dsp);
     const nativeDsdRate = (Number(track.sampleRate) >= 2822400) ? Number(track.sampleRate) : 2822400;
-    if (useEx && isAsio && !wantDop && !peqJson && !convJson && !extraActive && rgGainDb === null && startSec === 0 && exclusiveSupportedDsdRates().includes(nativeDsdRate)) {
+    if (useEx && isAsio && !wantDop && !peqJson && !convJson && !extraActive && rgGainDb === null && (startSec === 0 || direct) && exclusiveSupportedDsdRates().includes(nativeDsdRate)) {
       const nativeUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, 0, '', '', null, false, false, true, '');
       if (nativeUrl && await exclusiveStartStream(track, 0, nativeUrl, nativeDsdRate, { dsdNative: true, pcmBits: 1 })) {
+        if (startSec > 0) exclusiveSeekTo(startSec); // 原生 DSD 串流一律從頭開始，再跳到目前位置
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
@@ -17795,6 +18008,13 @@ function getDsdMhz(mode) {
 }
 
 function calculateTargetSampleRate(sourceRate = 44100, rateMode = '4x') {
+  let rate = sampleRateForMode(sourceRate, rateMode);
+  const max = isActiveZoneSlim() && !isDsdRateMode(rateMode) ? Number(state.activeDlnaDevice.maxSampleRate) || 0 : 0;
+  while (max >= 44100 && rate > max && rate > 48000) rate /= 2;
+  return rate;
+}
+
+function sampleRateForMode(sourceRate, rateMode) {
   const src = Number(sourceRate) || 44100;
   if (rateMode === 'dsd64') return 2822400;
   if (rateMode === 'dsd128') return 5644800;
@@ -17835,18 +18055,21 @@ function sharedOutputTargetRate(srcRate, rawTargetRate, requestedDsd) {
 
 // 本機輸出（共享 / WASAPI 獨佔 / ASIO）實際送出的規格；reason 為與設定不同時的一行原因
 function resolveLocalOutputPlan(track) {
-  const dsp = state.dsp || {};
+  const dsp = effectiveDspForTrack(track);
   const srcRate = Number(track && track.sampleRate) || 44100;
   const isAsio = isAsioZone(state.activeAudioZone);
   const isDsdFile = isDsdFilePath(track && track.filePath);
   const engineBypassed = !!(track && (track.isKkbox || track.isDemo));
-  const srcOn = !engineBypassed && !isAnalogExclusiveMode() && !!dsp.enabled;
+  const srcOn = !engineBypassed && !isAnalogExclusiveMode(dsp) && !!dsp.enabled;
   const mode = String(dsp.rateMode || '4x').toLowerCase();
   const wantDsd = srcOn && !isDsdFile && isDsdRateMode(mode);
   const wantDop = dsp.dsdTransport === 'dop';
   const wantRate = isDsdFile ? 88200 : (srcOn ? calculateTargetSampleRate(srcRate, mode) : srcRate);
   const plan = { srcOn: srcOn && !isDsdFile, isDsdFile, exclusive: false, rate: wantRate, bits: 24, dsd: '', dop: false, reason: '' };
-  const noDsdReason = isAsio ? `ASIO 裝置不支援 ${mode.toUpperCase()}` : 'WASAPI 不支援原生 DSD';
+  const direct = dsfDirectActive(track);
+  const fileDsdRate = srcRate >= 2822400 ? srcRate : 2822400;
+  const wantDsdLabel = direct ? `DSD${Math.round(fileDsdRate / 44100 / 64) * 64}` : mode.toUpperCase();
+  const noDsdReason = isAsio ? `ASIO 裝置不支援 ${wantDsdLabel}` : 'WASAPI 不支援原生 DSD';
 
   if (!engineBypassed && exclusiveActive && exclusiveRate) {
     plan.exclusive = true;
@@ -17867,6 +18090,10 @@ function resolveLocalOutputPlan(track) {
       plan.dsd = mode.toUpperCase();
       plan.rate = dsdBase * dsdMult;
       plan.bits = 1;
+    } else if (direct && isAsio && !wantDop && dsdRates.includes(fileDsdRate)) {
+      plan.dsd = wantDsdLabel;
+      plan.rate = fileDsdRate;
+      plan.bits = 1;
     } else if (wantDop && (wantDsd || isDsdFile) && exclusiveSupportedRates().includes(176400)) {
       plan.dop = true;
       plan.rate = 176400;
@@ -17879,13 +18106,13 @@ function resolveLocalOutputPlan(track) {
     if (!isDsdFile && !engineBypassed && localDspActive(track)) {
       plan.rate = sharedOutputTargetRate(srcRate, wantRate, wantDsd);
     }
-    if (wantDsd) plan.reason = '共享模式不支援 DSD，改以 PCM 輸出';
+    if (wantDsd || direct) plan.reason = '共享模式不支援 DSD，改以 PCM 輸出';
     else if (plan.rate !== wantRate) plan.reason = '共享模式上限 96 kHz';
   }
 
   if (plan.exclusive && !plan.reason) {
     if (wantDsd && plan.dop && mode !== 'dsd64') plan.reason = 'DoP 固定為 DSD64';
-    else if (wantDsd && !plan.dsd && !plan.dop) plan.reason = `${noDsdReason}，改以 PCM 輸出`;
+    else if ((wantDsd || direct) && !plan.dsd && !plan.dop) plan.reason = `${noDsdReason}，改以 PCM 輸出`;
     else if (!wantDsd && !isDsdFile && plan.rate !== wantRate) plan.reason = `裝置不支援 ${formatKhz(wantRate)}`;
   }
   if (!plan.reason && isDsdFile && srcOn && !plan.dsd && !plan.dop) plan.reason = 'DSD 檔案固定轉為 88.2kHz';
@@ -17952,7 +18179,6 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const dsdMode = '';
     const dsdOrder = state.dsp.dsdOrder || 5;
     const filterPhase = state.dsp.filterPhase || 'precise-linear';
-    const ultrasonicFilter = effectiveUltrasonicFilter(track);
     const dither = (state.dsp && state.dsp.dither) || 'tpdf';
     const rgInfo = computeReplayGainInfo(track);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
@@ -17974,7 +18200,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       if (dsdRates.includes(targetDsdRate)) {
         const dsdUrl = await window.electronAPI.getSoxStreamUrl(
           track.filePath, startSec, 0, state.dsp.rateMode, dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
           null, false, true, dspExtraJson
         );
         if (dsdUrl && await exclusiveStartStream(track, startSec, dsdUrl, targetDsdRate, { dsdNative: true, pcmBits: 1 })) {
@@ -17987,7 +18213,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       }
     }
     if (requestedDsd && wantDop && useExclusive && exclusiveSupportedRates().includes(176400)) {
-      const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, rgGainDb, true, false, null, false, false, dspExtraJson);
+      const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqJson, convJson, dither, rgGainDb, true, false, null, false, false, dspExtraJson);
       if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400, { pcmBits: 24 })) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
@@ -18005,7 +18231,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
         const progressive = exRate >= 352800 || outBits === 32;
         const exUrl = await window.electronAPI.getSoxStreamUrl(
           track.filePath, startSec, exRate, '', dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
           outBits, false, progressive, dspExtraJson
         );
         if (exUrl && await exclusiveStartStream(track, startSec, exUrl, exRate, { pcmBits: outBits })) {
@@ -18022,7 +18248,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       if (isAsio) return;
     }
 
-    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k), null, false, false, dspExtraJson);
+    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k), null, false, false, dspExtraJson);
     if (!streamUrl) {
       playerArtist.textContent = '無法建立 SoX 升頻串流服務';
       return;
@@ -18101,19 +18327,20 @@ function updateSignalPathUI(track = null) {
   const signalSoxDesc = document.getElementById('signalSoxDesc');
 
   // Output Zone Info
+  const outDsp = effectiveDspForTrack(track);
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     const isAirPlayZone = state.activeDlnaDevice.protocol === 'airplay' || String(state.activeAudioZone || '').startsWith('airplay:');
     if (signalOutputIcon) signalOutputIcon.textContent = isAirPlayZone ? '📶' : '📡';
-    if (signalOutputTitle) signalOutputTitle.textContent = isAirPlayZone
-      ? `${state.activeDlnaDevice.name} (AirPlay)`
-      : `${state.activeDlnaDevice.name} (DLNA / UPnP)`;
+    if (signalOutputTitle) signalOutputTitle.textContent = `${state.activeDlnaDevice.name} (${networkProtocolLabel(state.activeDlnaDevice)})`;
     if (signalOutputDesc) {
       if (isAirPlayZone) {
         signalOutputDesc.textContent = `透過區網即時傳輸 44.1kHz / 16-bit ALAC 無損串流至 ${state.activeDlnaDevice.ip} (AirPlay RAOP)`;
-      } else if (state.dsp && state.dsp.dsdTransport === 'dop' && ((state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) || (track && track.filePath && /\.dsf$/i.test(track.filePath)))) {
+      } else if (isActiveZoneSlim()) {
+        signalOutputDesc.textContent = `透過區網即時串流至 ${state.activeDlnaDevice.ip} (SlimProto)`;
+      } else if (outDsp && outDsp.dsdTransport === 'dop' && ((outDsp.enabled && isDsdRateMode(outDsp.rateMode)) || (track && track.filePath && /\.dsf$/i.test(track.filePath)))) {
         signalOutputDesc.textContent = `透過區網即時傳輸 DSD64 DoP (176.4kHz / 24-bit) 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
-      } else if (state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) {
-        signalOutputDesc.textContent = `透過區網即時傳輸 1-bit ${state.dsp.rateMode.toUpperCase()} DSF 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
+      } else if (outDsp && outDsp.enabled && isDsdRateMode(outDsp.rateMode)) {
+        signalOutputDesc.textContent = `透過區網即時傳輸 1-bit ${outDsp.rateMode.toUpperCase()} DSF 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
       } else {
         signalOutputDesc.textContent = `透過區網即時串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
       }
@@ -18191,14 +18418,6 @@ function updateSignalPathUI(track = null) {
     if (dspActivePhaseHint) dspActivePhaseHint.textContent = phasePill.textContent;
   }
 
-  const curUltrasonic = normalizeUltrasonicFilter(state.dsp.ultrasonicFilter);
-  const ultrasonicPill = document.querySelector(`#dspUltrasonicSelector .dsp-pill[data-ultrasonic="${curUltrasonic}"]`);
-  const dspActiveUltrasonicHint = document.getElementById('dspActiveUltrasonicHint');
-  if (ultrasonicPill) {
-    document.querySelectorAll('#dspUltrasonicSelector .dsp-pill').forEach(p => p.classList.remove('active'));
-    ultrasonicPill.classList.add('active');
-    if (dspActiveUltrasonicHint) dspActiveUltrasonicHint.textContent = ultrasonicPill.textContent;
-  }
 
   const curDither = state.dsp.dither || 'tpdf';
   const ditherPill = document.querySelector(`#dspDitherSelector .dsp-pill[data-dither="${curDither}"]`);
@@ -18209,7 +18428,7 @@ function updateSignalPathUI(track = null) {
     if (dspActiveDitherHint) dspActiveDitherHint.textContent = ditherPill.textContent;
   }
 
-  const curDsdHr = String([-6, -3, -0.5].includes(Number(state.dsp.dsdHeadroomDb)) ? Number(state.dsp.dsdHeadroomDb) : -3);
+  const curDsdHr = String(normalizeDsdHeadroomDb(state.dsp.dsdHeadroomDb));
   document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dsd-headroom') === curDsdHr);
   });
@@ -18217,16 +18436,14 @@ function updateSignalPathUI(track = null) {
   document.querySelectorAll('#dspDacBitsSelector .dsp-pill[data-dac-bits]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dac-bits') === curDacBits);
   });
-  const declipBtn = document.getElementById('toggleDspDeclip');
-  if (declipBtn) declipBtn.classList.toggle('active', !!state.dsp.declip);
+  syncDeclipUI();
   const curRadioEnh = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase()) ? String(state.dsp.radioEnhance).toLowerCase() : 'off';
   document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-radio-enhance') === curRadioEnh);
   });
   syncAnalogCharacterUI();
 
-  // PEQ editor state (modal open / live sync)
-  syncPeqModalUI();
+  syncPeqEditor();
 
   // Convolution (IR) card state (modal open / live sync)
   syncConvModalUI();
@@ -18262,22 +18479,23 @@ function updateSignalPathUI(track = null) {
 
   const ext = trkFmt;
   const isNativeDsd = ext === 'DSF' || ext === 'DFF' || ext === 'DSD' || (track.fileName && /\.(dsf|dff)$/i.test(track.fileName)) || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
-  const isDspActive = state.dsp && state.dsp.enabled;
+  const dspNow = shownDspForZone(effectiveDspForTrack(track), state.activeAudioZone);
+  const isDspActive = dspNow && dspNow.enabled;
 
   if (isDspActive) {
     const srcRate = track.sampleRate || 44100;
-    const targetRate = calculateTargetSampleRate(srcRate, state.dsp.rateMode);
+    const targetRate = calculateTargetSampleRate(srcRate, dspNow.rateMode);
     const srcKhz = formatKhz(srcRate);
     const targetKhz = formatKhz(targetRate);
 
-    const orderNum = state.dsp.dsdOrder || 5;
+    const orderNum = dspNow.dsdOrder || 5;
     const phaseDesc = filterLabel(curPhase);
 
-    if (isDsdRateMode(state.dsp.rateMode)) {
-      const isDopTransport = state.dsp.dsdTransport === 'dop';
-      const effectiveMode = isDopTransport ? 'dsd64' : state.dsp.rateMode;
+    if (isDsdRateMode(dspNow.rateMode)) {
+      const isDopTransport = dspNow.dsdTransport === 'dop';
+      const effectiveMode = isDopTransport ? 'dsd64' : dspNow.rateMode;
       const mhz = getDsdMhz(effectiveMode);
-      const modeUpper = isDopTransport ? 'DSD64 DoP' : state.dsp.rateMode.toUpperCase();
+      const modeUpper = isDopTransport ? 'DSD64 DoP' : dspNow.rateMode.toUpperCase();
 
       const orderTag = dsdOrderLabel(orderNum);
       if (signalPathBadge) signalPathBadge.textContent = isDopTransport
@@ -18298,7 +18516,7 @@ function updateSignalPathUI(track = null) {
       if (engineDesc) engineDesc.textContent = `${orderNum} 階 64-bit 浮點即時超取樣調變碼流 (${phaseDesc})，高頻噪聲上移至 100 kHz 射頻頻段，維持音訊帶平坦模擬聽感`;
       if (signalPathDot) signalPathDot.className = 'signal-dot dsd-gold';
     } else {
-      const modeUpper = state.dsp.rateMode.toUpperCase();
+      const modeUpper = dspNow.rateMode.toUpperCase();
       const outBitLabel = (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveSupportedBits === 'function')
         ? exclusiveSupportedBits()
         : 24;
@@ -18318,9 +18536,10 @@ function updateSignalPathUI(track = null) {
     }
   } else if (isNativeDsd) {
     const dsdRate = track.sampleRate ? `${(track.sampleRate / 1000000).toFixed(1)}MHz` : '2.8MHz';
-    const isDlna = state.activeAudioZone !== 'local' && state.activeDlnaDevice;
-    const peqOn = countActivePeqBands() > 0;
-    const convOn = !!buildConvPayload();
+    const isDlna = state.activeAudioZone !== 'local' && state.activeDlnaDevice
+      && (!isActiveZoneSlim() || slimSendsFileDsd(track, state.activeAudioZone));
+    const peqOn = countActivePeqBands(dspNow) > 0;
+    const convOn = !!buildConvPayload(dspNow);
     const rgInfoDsd = computeReplayGainInfo(track);
     const rgOnDsd = rgInfoDsd.active && rgInfoDsd.hasGainOffset;
     const procOn = peqOn || convOn || rgOnDsd;
@@ -18341,7 +18560,7 @@ function updateSignalPathUI(track = null) {
 
       if (engineTitle) engineTitle.textContent = procOn ? `rooPlayer DSD-to-PCM + ${procLabel} Streamer` : 'rooPlayer Bit-Perfect DSD Streamer';
       if (engineDesc) engineDesc.textContent = procOn
-        ? `原生 DSD 即時降採樣至 24-bit 88.2kHz，並以${procLabel}處理${peqOn ? `（${countActivePeqBands()} 段 PEQ）` : ''}`
+        ? `原生 DSD 即時降採樣至 24-bit 88.2kHz，並以${procLabel}處理${peqOn ? `（${countActivePeqBands(dspNow)} 段 PEQ）` : ''}`
         : '原生 1-bit DSD (Sony DSF) 直通傳輸至網路渲染器，無重取樣或轉換';
       if (signalPathDot) signalPathDot.className = 'signal-dot dsd-gold';
     } else {
@@ -18355,7 +18574,7 @@ function updateSignalPathUI(track = null) {
 
       if (engineTitle) engineTitle.textContent = 'rooPlayer DSD-to-PCM Audio Engine';
       if (engineDesc) engineDesc.textContent = procOn
-        ? `64-bit 浮點即時降採樣 (Decimation Filter) ＋ ${procLabel}${peqOn ? `（${countActivePeqBands()} 段 PEQ）` : ''} ➔ 24-bit 88.2kHz PCM`
+        ? `64-bit 浮點即時降採樣 (Decimation Filter) ＋ ${procLabel}${peqOn ? `（${countActivePeqBands(dspNow)} 段 PEQ）` : ''} ➔ 24-bit 88.2kHz PCM`
         : '64-bit 浮點即時降採樣 (Decimation Filter) ➔ 24-bit 88.2kHz PCM';
       if (signalPathDot) signalPathDot.className = 'signal-dot purple';
     }
@@ -18363,9 +18582,9 @@ function updateSignalPathUI(track = null) {
     const sampleKhz = formatKhz(track.sampleRate || 44100);
     const bitDepth = track.bitDepth || track.bitsPerSample || 16;
     const isLossless = track.isLossless || ['WAV', 'FLAC', 'AIFF', 'ALAC', 'APE'].includes(trkFmt) || track.isTidal;
-    const peqN = countActivePeqBands();
+    const peqN = countActivePeqBands(dspNow);
     const peqOn = peqN > 0;
-    const convOn = !!buildConvPayload();
+    const convOn = !!buildConvPayload(dspNow);
     const rgInfoPcm = computeReplayGainInfo(track);
     const rgOnPcm = rgInfoPcm.active && rgInfoPcm.hasGainOffset;
     const procParts = [];
@@ -18387,7 +18606,7 @@ function updateSignalPathUI(track = null) {
 
     if (engineTitle) engineTitle.textContent = procOn ? 'rooPlayer Native DSP (原生率處理)' : 'rooPlayer Core Audio Engine';
     if (engineDesc) engineDesc.textContent = procOn
-      ? `原生 ${sampleKhz} 不升頻即時處理：${procLabel}${peqOn ? `（自動預降 ${peqHeadroomDb().toFixed(1)} dB）` : ''}`
+      ? `原生 ${sampleKhz} 不升頻即時處理：${procLabel}${peqOn ? `（自動預降 ${peqHeadroomDb(dspNow).toFixed(1)} dB）` : ''}`
       : '64-bit 浮點無損混音核心，零採樣損失處理';
     if (signalPathDot) signalPathDot.className = 'signal-dot purple';
   }
@@ -18399,12 +18618,12 @@ function updateSignalPathUI(track = null) {
   //  - engine off (PEQ-only): right after the source stage (PEQ runs at the native rate)
   const peqStage = document.getElementById('signalPeqStage');
   const peqArrow = document.getElementById('signalPeqArrow');
-  const peqActiveCount = countActivePeqBands();
+  const peqActiveCount = countActivePeqBands(dspNow);
   if (peqStage && peqArrow) {
     if (peqActiveCount > 0) {
       const stagesEl = peqStage.parentElement;
       let anchor = null;
-      if (isDspActive && !isDsdRateMode(curRateMode)) {
+      if (isDspActive && !isDsdRateMode(dspNow.rateMode)) {
         anchor = signalSoxStage && signalSoxStage.parentElement === stagesEl ? signalSoxStage.nextElementSibling : null;
         if (anchor === peqArrow) anchor = peqStage.nextElementSibling; // already positioned here
       }
@@ -18430,13 +18649,13 @@ function updateSignalPathUI(track = null) {
   //  - engine off (conv-only): right after the source stage or after the PEQ node
   const convStage = document.getElementById('signalConvStage');
   const convArrow = document.getElementById('signalConvArrow');
-  const convActive = !!buildConvPayload();
+  const convActive = !!buildConvPayload(dspNow);
   if (convStage && convArrow) {
     if (convActive) {
       const stagesEl = convStage.parentElement;
       const peqShown = peqActiveCount > 0 && peqStage && peqStage.parentElement === stagesEl && peqStage.style.display !== 'none';
       let anchor = null;
-      if (isDspActive && !isDsdRateMode(curRateMode)) {
+      if (isDspActive && !isDsdRateMode(dspNow.rateMode)) {
         if (peqShown) {
           anchor = peqStage.nextElementSibling;
           if (anchor === convArrow) anchor = convStage.nextElementSibling; // already positioned here
@@ -18464,30 +18683,12 @@ function updateSignalPathUI(track = null) {
       convStage.style.display = 'flex';
       const convDesc = document.getElementById('signalConvDesc');
       if (convDesc) {
-        const irName = (state.dsp.conv.irPath || '').replace(/\\/g, '/').split('/').pop();
+        const irName = (dspNow.conv.irPath || '').replace(/\\/g, '/').split('/').pop();
         convDesc.textContent = `卷積濾波器：分割式頻域處理（IR: ${irName}）`;
       }
     } else {
       convArrow.style.display = 'none';
       convStage.style.display = 'none';
-    }
-  }
-
-  // Ultrasonic Filter stage node
-  const ultrasonicStage = document.getElementById('signalUltrasonicStage');
-  const ultrasonicArrow = document.getElementById('signalUltrasonicArrow');
-  const ultrasonicMode = effectiveUltrasonicFilter(track);
-  if (ultrasonicStage && ultrasonicArrow) {
-    if (ultrasonicMode !== 'none') {
-      ultrasonicArrow.style.display = 'block';
-      ultrasonicStage.style.display = 'flex';
-      const ultrasonicTitle = document.getElementById('signalUltrasonicTitle');
-      const ultrasonicDesc = document.getElementById('signalUltrasonicDesc');
-      if (ultrasonicTitle) ultrasonicTitle.textContent = `超音波噪聲防護 (${ultrasonicMode.toUpperCase()})`;
-      if (ultrasonicDesc) ultrasonicDesc.textContent = `${ultrasonicMode.toUpperCase()} 線性相位 FIR 低通濾波：濾除高解析來源的超音波內容`;
-    } else {
-      ultrasonicArrow.style.display = 'none';
-      ultrasonicStage.style.display = 'none';
     }
   }
 
@@ -18512,11 +18713,13 @@ function updateSignalPathUI(track = null) {
       const peqN = liveCfg.peq ? liveCfg.peq.bands.length : 0;
       const peqOn = peqN > 0;
       const convOn = !!liveCfg.irPath;
-      const headroomOn = liveCfg.headroomDb < 0;
+      const headroomDb = liveHeadroomDb(liveCfg);
+      const headroomOn = headroomDb < 0;
       const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
       const softVolume = getSpotifySoftwareVolume();
-      const hasDsp = !!(analogModePop || peqOn || convOn || headroomOn || crossfeedOn || srcChanged || softVolume < 100);
+      const extraSteps = syncExtraTimelineSteps(liveCfg.extra);
+      const hasDsp = !!(analogModePop || extraSteps.length || peqOn || convOn || headroomOn || crossfeedOn || srcChanged || softVolume < 100);
       const dotColor = hasDsp ? 'blue' : 'purple';
       const inKhz = `${(inRate / 1000).toFixed(inRate % 1000 === 0 ? 0 : 1)}kHz`;
       const outLabel = isDsdOut
@@ -18554,7 +18757,7 @@ function updateSignalPathUI(track = null) {
       if (stepHeadroom) stepHeadroom.style.display = headroomOn ? 'flex' : 'none';
       const headroomDesc = document.getElementById('timelineHeadroomDesc');
       if (headroomDesc && headroomOn) {
-        headroomDesc.textContent = `64-bit 浮點動態餘量調整 ${liveCfg.headroomDb.toFixed(1)} dB`;
+        headroomDesc.textContent = `64-bit 浮點動態餘量調整 ${headroomDb.toFixed(1)} dB`;
       }
       const stepRg = document.getElementById('timelineStepRg');
       if (stepRg) stepRg.style.display = 'none';
@@ -18608,7 +18811,8 @@ function updateSignalPathUI(track = null) {
       const isOffline = !!(_podcastDownloadsMap && _podcastDownloadsMap[_podcastActiveEpKey]);
       const podDlna = podcastOnDlna();
       const podOutName = podDlna ? ((state.activeDlnaDevice && state.activeDlnaDevice.name) || 'DLNA') : 'System Output';
-      const speed = podDlna ? 1.0 : _podcastSpeed;
+      const podSlim = podcastOnSlim();
+      const speed = podDlna && !podSlim ? 1.0 : _podcastSpeed;
       const hasSpeed = Math.abs(speed - 1.0) > 0.05;
       const dotColor = hasSpeed ? 'blue' : 'green';
       const qualityTitle = hasSpeed ? `訊號路徑: Podcast (${speed}x)` : '訊號路徑: Podcast';
@@ -18634,6 +18838,7 @@ function updateSignalPathUI(track = null) {
         srcDescEl.textContent = `${_podcastActiveEpMeta.showTitle || 'Podcast'} • ${isOffline ? '本機離線檔' : '線上串流'}`;
       }
 
+      syncExtraTimelineSteps(null);
       ['timelineStepHeadroom', 'timelineStepRg', 'timelineStepCrossfeed', 'timelineStepPeq', 'timelineStepConv', 'timelineStepDsp'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.style.display = 'none';
@@ -18659,7 +18864,7 @@ function updateSignalPathUI(track = null) {
       const outDot = document.getElementById('timelineOutputDot');
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
-      if (outDesc) outDesc.textContent = podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel();
+      if (outDesc) outDesc.textContent = podSlim ? 'SlimProto 區網串流' : (podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel());
       return;
     }
 
@@ -18682,14 +18887,16 @@ function updateSignalPathUI(track = null) {
         : ((br >= 256 && (rawRadioMode === 'medium' || rawRadioMode === 'strong')) ? 'light' : rawRadioMode);
       const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
       // Exactly what the live pipeline was given
-      const liveCfg = buildAudioCaptureDspConfig(inRate);
+      const liveCfg = buildAudioCaptureDspConfig(inRate, !isLosslessRadio);
       const peqN = liveCfg.peq ? liveCfg.peq.bands.length : 0;
       const peqOn = peqN > 0;
       const convOn = !!liveCfg.irPath;
-      const headroomOn = liveCfg.headroomDb < 0;
+      const headroomDb = liveHeadroomDb(liveCfg);
+      const headroomOn = headroomDb < 0;
       const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
-      const isEnhanced = !isLosslessRadio || !!analogModePop || peqOn || convOn || headroomOn || crossfeedOn || srcChanged;
+      const extraSteps = syncExtraTimelineSteps(liveCfg.extra);
+      const isEnhanced = !isLosslessRadio || !!analogModePop || extraSteps.length > 0 || peqOn || convOn || headroomOn || crossfeedOn || srcChanged;
       const dotColor = isEnhanced ? 'blue' : (isLosslessRadio ? 'purple' : 'green');
       const qualityTitle = isEnhanced
         ? '訊號路徑: 加強 (網路電台)'
@@ -18719,7 +18926,7 @@ function updateSignalPathUI(track = null) {
       const stepHr = document.getElementById('timelineStepHeadroom');
       if (stepHr) stepHr.style.display = headroomOn ? 'flex' : 'none';
       const hrDesc = document.getElementById('timelineHeadroomDesc');
-      if (hrDesc && headroomOn) hrDesc.textContent = `64-bit 浮點動態餘量調整 ${liveCfg.headroomDb.toFixed(1)} dB`;
+      if (hrDesc && headroomOn) hrDesc.textContent = `64-bit 浮點動態餘量調整 ${headroomDb.toFixed(1)} dB`;
       const stepRg = document.getElementById('timelineStepRg');
       if (stepRg) {
         if (!isLosslessRadio) {
@@ -18786,8 +18993,8 @@ function updateSignalPathUI(track = null) {
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
       if (outDesc) {
-        if (isAirPlayZone) outDesc.textContent = 'AirPlay 44.1kHz / 16-bit ALAC（Kaiser Sinc + TPDF Dither）';
-        else if (isDlna) outDesc.textContent = `DLNA / UPnP 即時串流 (${state.activeDlnaDevice.ip || ''})`;
+        if (isAirPlayZone) outDesc.textContent = 'AirPlay 44.1kHz / 16-bit ALAC（Kaiser Sinc + NS-15 Dither）';
+        else if (isDlna) outDesc.textContent = `${networkProtocolLabel(state.activeDlnaDevice)} 即時串流 (${state.activeDlnaDevice.ip || ''})`;
         else if (_radioUsingExclusive) outDesc.textContent = 'WASAPI Exclusive / ASIO 獨佔直出';
         else outDesc.textContent = sharedMixerLabel();
       }
@@ -18818,21 +19025,21 @@ function updateSignalPathUI(track = null) {
     const srcKhz = formatKhz(srcRate);
     let bitDepthStr = circleFmt === 'DSD' ? '1bit' : `${track.bitDepth || track.bitsPerSample || 16}bit`;
 
-    const analogLock = isAnalogExclusiveMode();
+    const analogLock = isAnalogExclusiveMode(dspNow);
     const isDlna = state.activeAudioZone !== 'local' && !!state.activeDlnaDevice;
     const isAirPlayOut = isDlna && isAirplayOutputZone();
     const plan = isDlna ? null : resolveLocalOutputPlan(track);
     const srcOn = isDlna
-      ? (!isAirPlayOut && !analogLock && !!(state.dsp && state.dsp.enabled))
+      ? (!isAirPlayOut && !analogLock && !!(dspNow && dspNow.enabled))
       : plan.srcOn;
-    const peqN = countActivePeqBands();
+    const peqN = countActivePeqBands(dspNow);
     const peqOn = peqN > 0;
-    const convOn = !!buildConvPayload();
+    const convOn = !!buildConvPayload(dspNow);
     const rgInfoPop = computeReplayGainInfo(track);
     const rgOnPop = rgInfoPop.active && rgInfoPop.hasGainOffset;
-    const headroomOn = !analogLock && !!(state.dsp && state.dsp.headroomEnabled && Number(state.dsp.headroomDb || 0) < 0);
-    const crossfeedOn = !analogLock && !!(state.dsp && state.dsp.crossfeedEnabled);
-    const dspExtraPop = buildDspExtraPayload();
+    const headroomOn = !analogLock && !!(dspNow && dspNow.headroomEnabled && normalizeHeadroomDb(dspNow.headroomDb) < 0);
+    const crossfeedOn = !analogLock && !!(dspNow && dspNow.crossfeedEnabled);
+    const dspExtraPop = buildDspExtraPayload(dspNow);
     const radioModePop = dspExtraPop.radioEnhance && dspExtraPop.radioEnhance !== 'off' ? dspExtraPop.radioEnhance : '';
     const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
     const analogProcActive = !!(radioModePop || analogModePop);
@@ -18842,14 +19049,18 @@ function updateSignalPathUI(track = null) {
     if (radioModePop) procParts.push('電台強化');
     if (analogModePop) procParts.push({ vinyl: '黑膠', tape: '盤帶', cassette: '卡帶' }[analogModePop] || '類比模擬');
     if (rgOnPop) procParts.push('音量平衡');
-    if (crossfeedOn) procParts.push('Crossfeed');
     if (peqOn) procParts.push('PEQ');
+    if (crossfeedOn) procParts.push('Crossfeed');
     if (convOn) procParts.push('卷積 IR');
+    procParts.push(...syncExtraTimelineSteps({ ...dspExtraPop, loudnessDb: dspExtraPop.loudnessEnabled ? dspExtraPop.loudnessAttenuationDb : 0 }));
     const procLabel = procParts.join(' + ');
+    const extraOn = hasActiveDspExtra(dspNow);
 
     const isLocalExclusive = !!(plan && plan.exclusive);
-    const isLocalDsdPcm = !!(plan && isNativeDsd && !plan.dsd && !plan.dop);
-    const isDsp = srcOn || headroomOn || analogProcActive || crossfeedOn || peqOn || convOn || rgOnPop || isLocalDsdPcm;
+    const isLocalDsdPcm = isNativeDsd && (plan
+      ? !plan.dsd && !plan.dop
+      : (isActiveZoneSlim() && (!!procLabel || extraOn || !slimSendsFileDsd(track, state.activeAudioZone))));
+    const isDsp = srcOn || extraOn || peqOn || convOn || rgOnPop || isLocalDsdPcm;
 
     let qualityTitle = '訊號路徑: 高音質';
     let dotColor = 'green';
@@ -18861,16 +19072,16 @@ function updateSignalPathUI(track = null) {
       if (plan && (srcOn || isNativeDsd)) {
         badgeText = `${circleFmt} ➔ ${plan.label} (DSP)`;
       } else if (srcOn) {
-        if (isDsdRateMode(curRateMode)) {
-          badgeText = `${circleFmt} ➔ ${state.dsp.dsdTransport === 'dop' ? 'DSD64 DoP' : curRateMode.toUpperCase()} (DSP)`;
+        if (isDsdRateMode(dspNow.rateMode)) {
+          badgeText = `${circleFmt} ➔ ${dspNow.dsdTransport === 'dop' ? 'DSD64 DoP' : dspNow.rateMode.toUpperCase()} (DSP)`;
         } else {
-          const tgtRate = calculateTargetSampleRate(srcRate, curRateMode);
+          const tgtRate = calculateTargetSampleRate(srcRate, dspNow.rateMode);
           badgeText = `${circleFmt} ➔ ${formatKhz(tgtRate)} (DSP)`;
         }
       } else if (procLabel) {
         badgeText = `${circleFmt} ${srcKhz} ${bitDepthStr} (${procLabel})`;
       }
-    } else if (isLocalExclusive || (isDlna && isNativeDsd)) {
+    } else if (isLocalExclusive || (isDlna && isNativeDsd && !isAirPlayOut)) {
       qualityTitle = isNativeDsd ? '訊號路徑: 無損 DSD (Bit-Perfect)' : '訊號路徑: 位元完美 (Bit-Perfect)';
       dotColor = isNativeDsd ? 'gold' : 'purple';
       if (isNativeDsd) {
@@ -18934,7 +19145,7 @@ function updateSignalPathUI(track = null) {
       if (headroomOn) {
         timelineStepHeadroom.style.display = 'flex';
         if (timelineHeadroomDesc) {
-          const hrDb = Number(state.dsp.headroomDb || -3);
+          const hrDb = normalizeHeadroomDb(dspNow.headroomDb);
           timelineHeadroomDesc.textContent = `64-bit 浮點動態餘量調整 ${hrDb.toFixed(1)} dB`;
         }
       } else {
@@ -18995,8 +19206,8 @@ function updateSignalPathUI(track = null) {
         timelineStepCrossfeed.style.display = 'flex';
         if (timelineCrossfeedDesc) {
           const cfPresetMap = { chumoy: 'Chu Moy', bauer: 'Bauer (BS2B)', meier: 'Jan Meier' };
-          const pName = cfPresetMap[state.dsp.crossfeedPreset] || 'Chu Moy';
-          const lv = parseCrossfeedLevelNum(state.dsp.crossfeedLevel);
+          const pName = cfPresetMap[dspNow.crossfeedPreset] || 'Chu Moy';
+          const lv = parseCrossfeedLevelNum(dspNow.crossfeedLevel);
           timelineCrossfeedDesc.textContent = `${pName} • 強度 ${lv}`;
         }
       } else {
@@ -19011,8 +19222,8 @@ function updateSignalPathUI(track = null) {
       if (peqOn) {
         timelineStepPeq.style.display = 'flex';
         if (timelinePeqDesc) {
-          const linTag = state.dsp.peq && state.dsp.peq.linearPhase ? ' • 線性相位 FIR' : '';
-          timelinePeqDesc.textContent = `${peqN} 段啟用（預降 ${peqHeadroomDb().toFixed(1)} dB${linTag}）`;
+          const linTag = dspNow.peq && dspNow.peq.linearPhase ? ' • 線性相位 FIR' : '';
+          timelinePeqDesc.textContent = `${peqN} 段啟用（預降 ${peqHeadroomDb(dspNow).toFixed(1)} dB${linTag}）`;
         }
       } else {
         timelineStepPeq.style.display = 'none';
@@ -19026,7 +19237,7 @@ function updateSignalPathUI(track = null) {
       if (convOn) {
         timelineStepConv.style.display = 'flex';
         if (timelineConvDesc) {
-          const irName = (state.dsp.conv && state.dsp.conv.irPath ? state.dsp.conv.irPath : '').replace(/\\/g, '/').split('/').pop() || 'IR';
+          const irName = (dspNow.conv && dspNow.conv.irPath ? dspNow.conv.irPath : '').replace(/\\/g, '/').split('/').pop() || 'IR';
           timelineConvDesc.textContent = `分割式頻域卷積（${irName}）`;
         }
       } else {
@@ -19039,7 +19250,7 @@ function updateSignalPathUI(track = null) {
     const timelineDspCircle = document.getElementById('timelineDspCircle');
     const timelineDspTitle = document.getElementById('timelineDspTitle');
     const timelineDspDesc = document.getElementById('timelineDspDesc');
-    const isDsdDsp = plan ? (srcOn && !!(plan.dsd || plan.dop)) : (srcOn && isDsdRateMode(curRateMode));
+    const isDsdDsp = plan ? (srcOn && !!(plan.dsd || plan.dop)) : (srcOn && isDsdRateMode(dspNow.rateMode));
     const hasSrcStage = srcOn || isLocalDsdPcm;
     if (timelineStepDsp) {
       if (hasSrcStage) {
@@ -19050,15 +19261,14 @@ function updateSignalPathUI(track = null) {
           if (srcOn) {
             const phaseName = filterLabel(curPhase);
             if (isDsdDsp) {
-              const dopOut = plan ? plan.dop : state.dsp.dsdTransport === 'dop';
-              const outMode = dopOut ? 'dsd64' : curRateMode;
+              const dopOut = plan ? plan.dop : dspNow.dsdTransport === 'dop';
+              const outMode = dopOut ? 'dsd64' : dspNow.rateMode;
               const mhz = getDsdMhz(outMode);
               const modeUpper = dopOut ? 'DSD64 DoP' : outMode.toUpperCase();
-              const orderStr = dsdOrderLabel(state.dsp.dsdOrder);
-              const ultrasonic = ultrasonicMode !== 'none' ? ` • 防護 ${ultrasonicMode}` : '';
-              timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName}${ultrasonic})`;
+              const orderStr = dsdOrderLabel(dspNow.dsdOrder);
+              timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName})`;
             } else {
-              const tgtRate = plan ? plan.rate : calculateTargetSampleRate(srcRate, curRateMode);
+              const tgtRate = plan ? plan.rate : calculateTargetSampleRate(srcRate, dspNow.rateMode);
               const outBitsLabel = plan ? plan.bits : 24;
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣升頻 ➔ ${formatKhz(tgtRate)} ${outBitsLabel}bit (${phaseName})`;
             }
@@ -19095,7 +19305,7 @@ function updateSignalPathUI(track = null) {
         const isAirPlayZone = state.activeDlnaDevice.protocol === 'airplay' || String(state.activeAudioZone || '').startsWith('airplay:');
         timelineOutputDesc.textContent = isAirPlayZone
           ? `AirPlay (RAOP) 44.1kHz ALAC 無損串流 (${state.activeDlnaDevice.ip})`
-          : `UPnP AVTransport 區網串流 (${state.activeDlnaDevice.ip})`;
+          : `${isActiveZoneSlim() ? 'SlimProto' : 'UPnP AVTransport'} 區網串流 (${state.activeDlnaDevice.ip})`;
       } else if (isLocalExclusive) {
         const spec = plan.dsd ? `${plan.dsd} 1-bit` : `${plan.dop ? 'DSD64 DoP ' : ''}${formatKhz(plan.rate)} ${plan.bits}-bit`;
         timelineOutputDesc.textContent = isAsioZone(state.activeAudioZone) ? `ASIO 原生直出 (${spec})` : `WASAPI Exclusive 獨佔模式 (${spec})`;
@@ -19123,18 +19333,17 @@ let peqReapplyTimer = null;
 
 function peqFreqFromSlider(v) { return 20 * Math.pow(10, 3 * v / 1000); }
 function peqFreqToSlider(f) { return Math.max(0, Math.min(1000, Math.round(1000 * (Math.log10(Math.min(Math.max(f, 20), 20000)) - Math.log10(20)) / 3))); }
-function peqQFromSlider(v) { return 0.3 * Math.pow(8 / 0.3, v / 100); }
-function peqQToSlider(q) { return Math.max(0, Math.min(100, Math.round(100 * Math.log(Math.min(Math.max(q, 0.3), 8) / 0.3) / Math.log(8 / 0.3)))); }
-function peqFormatFreq(f) { return f >= 10000 ? (f / 1000).toFixed(1) + ' kHz' : (f >= 1000 ? (f / 1000).toFixed(2) + ' kHz' : Math.round(f) + ' Hz'); }
+function peqQFromSlider(v) { return PEQ_Q_MIN * Math.pow(PEQ_Q_MAX / PEQ_Q_MIN, v / 200); }
+function peqQToSlider(q) { return Math.round(200 * Math.log(q / PEQ_Q_MIN) / Math.log(PEQ_Q_MAX / PEQ_Q_MIN)); }
+function peqFormatFreq(f) { return f >= 10000 ? (f / 1000).toFixed(1) + ' kHz' : (f >= 1000 ? (f / 1000).toFixed(2) + ' kHz' : (f < 200 ? Math.round(f * 10) / 10 : Math.round(f)) + ' Hz'); }
 function peqFormatGain(g) { return (g > 0 ? '+' : '') + g.toFixed(1) + ' dB'; }
 
 // Signal-path stage summary line: "低架 +3.0 dB @ 110 Hz ・ 峰值 -2.0 dB @ 300 Hz ...（自動預降 X.X dB）"
 function peqStageSummary() {
   const peq = state.dsp.peq;
-  const typeShort = { lowshelf: '低架', peaking: '峰值', highshelf: '高架', lowpass: '低通', highpass: '高通', notch: '陷波' };
   const parts = peq.bands.filter(b => b.on).map(b => {
     const g = PEQ_GAIN_TYPES.includes(b.type) ? `${peqFormatGain(b.gain)} ` : '';
-    return `${typeShort[b.type] || b.type} ${g}@ ${peqFormatFreq(b.freq)}`;
+    return `${PEQ_TYPE_LABELS[b.type]} ${g}@ ${peqFormatFreq(b.freq)}`;
   });
   return `參數化等化器：${parts.join(' ・ ')}（自動預降 ${peqHeadroomDb().toFixed(1)} dB）`;
 }
@@ -19143,7 +19352,6 @@ function peqStageSummary() {
 function scheduleLiveAnalogUpdate() {
   if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
   else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-  updatePeqHint();
   updateSignalPathUI();
 
   if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
@@ -19176,16 +19384,74 @@ function scheduleLiveAnalogUpdate() {
   peqScheduleReapply();
 }
 
+function setRgSlider(id, value) {
+  const slider = document.getElementById(id);
+  if (!slider) return;
+  slider.value = String(value);
+  const min = Number(slider.min);
+  slider.style.setProperty('--rg-pct', `${((value - min) / (Number(slider.max) - min)) * 100}%`);
+}
+
+const HEADROOM_PAGE_TOGGLES = {
+  headroomEnabled: 'toggleMuseHeadroomGain',
+  delayEnabled: 'toggleMuseDelay',
+  balanceEnabled: 'toggleMuseBalance',
+  polarityEnabled: 'toggleMusePolarity',
+  loudnessEnabled: 'toggleMuseLoudness'
+};
+
+function syncHeadroomPageUI() {
+  const page = normalizeHeadroomPage(state.dsp);
+  const setValue = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.value = String(value);
+  };
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+
+  const cardOn = isHeadroomPageOn(page) && !isAnalogExclusiveMode();
+  const cardToggle = document.getElementById('toggleMuseHeadroom');
+  if (cardToggle) cardToggle.checked = cardOn;
+  setText('museHeadroomStatus', cardOn ? '啟用' : '停用');
+  for (const [key, id] of Object.entries(HEADROOM_PAGE_TOGGLES)) {
+    const toggle = document.getElementById(id);
+    if (!toggle) continue;
+    toggle.checked = page[key];
+    toggle.closest('.muse-param-row').classList.toggle('is-off', !page[key]);
+  }
+
+  setRgSlider('museHeadroomGainSlider', page.headroomDb);
+  setValue('museHeadroomGainInput', page.headroomDb);
+  setValue('museDelayLInput', page.delayLMs);
+  setValue('museDelayRInput', page.delayRMs);
+  setRgSlider('museBalanceSlider', page.balanceDb);
+  setText('museBalanceVal', `${page.balanceDb >= 0 ? '+' : ''}${page.balanceDb.toFixed(1)} dB`);
+  for (const [id, on] of [['toggleMuseInvertL', page.invertL], ['toggleMuseInvertR', page.invertR]]) {
+    const box = document.getElementById(id);
+    if (box) box.checked = on;
+  }
+  setRgSlider('museLoudnessSlider', page.loudnessAttenuationDb);
+  setText('museLoudnessVal', `${page.loudnessAttenuationDb.toFixed(0)} dB`);
+}
+
+function syncDeclipUI() {
+  document.querySelectorAll('#dspDeclipSelector .dsp-pill[data-declip]').forEach(p => {
+    p.classList.toggle('active', (p.dataset.declip === 'on') === !!state.dsp.declip);
+  });
+}
+
 function peqScheduleReapply() {
   if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
   else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-  updatePeqHint();
   updateSignalPathUI();
   if (peqReapplyTimer) clearTimeout(peqReapplyTimer);
   peqReapplyTimer = setTimeout(() => {
     peqReapplyTimer = null;
     if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
     if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
+    syncSubsonicDspProfile();
     if (onlineBarMode()) return;
     if (!state.isPlaying) return;
     restartCurrentStreamWithDsp();
@@ -19217,270 +19483,355 @@ function peqUiMagDb(bands, f) {
   return db;
 }
 
-function drawPeqCurve() {
-  const canvas = document.getElementById('peqCurveCanvas');
-  if (!canvas || !canvas.getContext) return;
+// ----------------- PEQ editor: response graph, band list, presets -----------------
+const PEQ_FREQ_VIEWS = { full: [20, 20000], bass: [20, 300] };
+const PEQ_FREQ_TICKS = {
+  full: [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000],
+  bass: [20, 30, 40, 50, 60, 80, 100, 150, 200, 300]
+};
+const PEQ_DB_STEP = { 6: 2, 12: 3, 24: 6 };
+const PEQ_NODE_RADIUS = 14; // pointer distance that counts as touching a band
+let peqActiveBand = 0;
+let peqFreqView = 'full';
+let peqDbRange = 12;
+let peqHover = null; // { x, y } inside the graph
+let peqEditBase = null; // engine payload before the edit in progress
+
+const peqHasGain = band => PEQ_GAIN_TYPES.includes(band.type);
+const peqClamp = (v, min, max) => Math.min(Math.max(v, min), max);
+
+// `change` edits state.dsp.peq. With `hold` (a drag in progress) only the display follows;
+// commitPeqEdit() then saves and applies the result once.
+function editPeq(change, { hold = false, preset = 'custom' } = {}) {
+  if (peqEditBase === null) peqEditBase = peqPayloadJson();
+  change(state.dsp.peq);
+  if (preset !== null) state.dsp.peq.preset = preset;
+  syncPeqEditor();
+  if (!hold) commitPeqEdit();
+}
+
+function commitPeqEdit() {
+  if (peqEditBase === null) return;
+  const audible = peqEditBase !== peqPayloadJson();
+  peqEditBase = null;
+  const range = peqDbRange;
+  fitPeqDbRange();
+  if (range !== peqDbRange) syncPeqEditor();
+  if (audible) {
+    peqScheduleReapply();
+  } else {
+    // e.g. a band that is switched off: playback need not restart
+    persistActiveZoneDsp();
+    updateSignalPathUI();
+  }
+}
+
+function peqGraphScale(canvas) {
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  const [fMin, fMax] = PEQ_FREQ_VIEWS[peqFreqView];
+  const left = 40, right = W - 14, top = 14, bottom = H - 26;
+  const span = Math.log(fMax / fMin);
+  return {
+    W, H, fMin, fMax, left, right, top, bottom,
+    x: f => left + Math.log(f / fMin) / span * (right - left),
+    y: db => top + (1 - peqClamp(db, -peqDbRange, peqDbRange) / peqDbRange) / 2 * (bottom - top),
+    f: x => fMin * Math.exp(peqClamp((x - left) / (right - left), 0, 1) * span),
+    db: y => peqDbRange * (1 - 2 * peqClamp((y - top) / (bottom - top), 0, 1))
+  };
+}
+
+const peqTickLabel = f => (f >= 1000 ? `${f / 1000}k` : String(f));
+
+function drawPeqGraph() {
+  const canvas = document.getElementById('musePeqCanvas');
+  if (!canvas || !canvas.clientWidth || !state.dsp || !state.dsp.peq) return;
+  const s = peqGraphScale(canvas);
   const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth || 560, H = canvas.clientHeight || 150;
-  const pw = Math.max(1, Math.round(W * dpr)), ph = Math.round(H * dpr);
+  const pw = Math.round(s.W * dpr), ph = Math.round(s.H * dpr);
   if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
+  ctx.clearRect(0, 0, s.W, s.H);
 
-  const fMin = 20, fMax = 20000, dbMax = 15;
-  const xOf = f => Math.log(f / fMin) / Math.log(fMax / fMin) * W;
-  const yOf = db => H / 2 - Math.max(-dbMax, Math.min(dbMax, db)) / dbMax * (H / 2 - 8);
+  const css = getComputedStyle(canvas);
+  const color = name => css.getPropertyValue(name).trim();
+  const text = color('--text-main'), muted = color('--text-muted'), grid = color('--peq-grid');
+  const font = '11px "Segoe UI", system-ui, sans-serif';
+  const line = (x0, y0, x1, y1) => { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); };
 
-  // Frequency grid
-  ctx.font = '9px system-ui, sans-serif';
+  ctx.font = font;
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = grid;
+  ctx.fillStyle = muted;
   ctx.textAlign = 'center';
-  for (const [f, label] of [[50, '50'], [100, '100'], [500, '500'], [1000, '1k'], [5000, '5k'], [10000, '10k']]) {
-    const x = xOf(f);
-    ctx.strokeStyle = 'rgba(148,163,184,0.16)';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x, 4); ctx.lineTo(x, H - 12); ctx.stroke();
-    ctx.fillStyle = 'rgba(148,163,184,0.55)';
-    ctx.fillText(label, x, H - 3);
+  for (const f of PEQ_FREQ_TICKS[peqFreqView]) {
+    const x = s.x(f);
+    line(x, s.top, x, s.bottom);
+    ctx.fillText(peqTickLabel(f), x, s.H - 8);
   }
-  // dB grid
-  for (const db of [-12, -6, 0, 6, 12]) {
-    const y = yOf(db);
-    ctx.strokeStyle = db === 0 ? 'rgba(148,163,184,0.45)' : 'rgba(148,163,184,0.14)';
-    ctx.lineWidth = db === 0 ? 1.2 : 1;
-    ctx.setLineDash(db === 0 ? [] : [4, 4]);
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = 'rgba(148,163,184,0.55)';
-    ctx.fillText(`${db > 0 ? '+' : ''}${db}`, 3, y - 2);
+  ctx.textAlign = 'right';
+  for (let db = -peqDbRange; db <= peqDbRange; db += PEQ_DB_STEP[peqDbRange]) {
+    const y = s.y(db);
+    ctx.strokeStyle = db === 0 ? muted : grid;
+    line(s.left, y, s.right, y);
+    ctx.fillText(db > 0 ? `+${db}` : `${db}`, s.left - 8, y + 4);
   }
 
   const peq = state.dsp.peq;
-  const activeBands = peq.enabled ? peq.bands.filter(b => b.on) : [];
-
-  const N = 512;
-  const pts = [];
-  for (let i = 0; i <= N; i++) {
-    const f = fMin * Math.pow(fMax / fMin, i / N);
-    const db = peqUiMagDb(activeBands, f);
-    pts.push([xOf(f), yOf(db)]);
-  }
-
-  if (coeffs.length) {
-    const grad = ctx.createLinearGradient(0, 0, W, 0);
-    grad.addColorStop(0, '#22d3ee');
-    grad.addColorStop(0.5, '#a78bfa');
-    grad.addColorStop(1, '#f472b6');
-    // soft fill under the curve
+  const active = peq.bands.filter(b => b.on);
+  const curve = bands => {
     ctx.beginPath();
-    ctx.moveTo(pts[0][0], yOf(0));
-    for (const [x, y] of pts) ctx.lineTo(x, y);
-    ctx.lineTo(pts[pts.length - 1][0], yOf(0));
+    for (let x = s.left; x <= s.right; x++) ctx.lineTo(x, s.y(peqUiMagDb(bands, s.f(x))));
+  };
+  ctx.save();
+  if (!peq.enabled) ctx.globalAlpha = 0.45;
+
+  // The selected band on its own, then all bands together
+  const selected = peq.bands[peqActiveBand];
+  if (selected && selected.on) {
+    ctx.save();
+    curve([selected]);
+    ctx.lineTo(s.right, s.y(0));
+    ctx.lineTo(s.left, s.y(0));
     ctx.closePath();
-    ctx.fillStyle = 'rgba(139,92,246,0.14)';
+    ctx.fillStyle = color(`--peq-band-${peqActiveBand + 1}`);
+    ctx.globalAlpha *= 0.22;
     ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (const [x, y] of pts) ctx.lineTo(x, y);
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(0, yOf(0));
-    ctx.lineTo(W, yOf(0));
-    ctx.strokeStyle = 'rgba(148,163,184,0.6)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    ctx.restore();
   }
+  curve(active);
+  ctx.strokeStyle = text;
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 
-  // Also update full-page MUSE PEQ visualizer in real time
-  try { drawMusePeqCanvas(); } catch (e) {}
-}
-
-// ----------------- MUSE Precision Audio Control Subsystem -----------------
-let museActiveBandIdx = 0;
-let museZoomDb = 24; // Standard (-24dB to +12dB)
-const MUSE_BAND_COLORS = ['#22d3ee', '#f472b6', '#a855f7', '#facc15', '#818cf8', '#fb923c'];
-
-function drawMusePeqCanvas() {
-  const canvas = document.getElementById('musePeqCanvas');
-  if (!canvas || !canvas.getContext) return;
-
-  const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth || 920;
-  const H = canvas.clientHeight || 320;
-  const pw = Math.max(1, Math.round(W * dpr));
-  const ph = Math.max(1, Math.round(H * dpr));
-  if (canvas.width !== pw || canvas.height !== ph) {
-    canvas.width = pw;
-    canvas.height = ph;
-  }
-
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-
-  // Deep dark high-contrast display background
-  ctx.fillStyle = '#171821';
-  ctx.fillRect(0, 0, W, H);
-
-  const fMin = 20, fMax = 20000;
-  const xMin = 50, xMax = W - 36;
-  const xOf = f => xMin + (Math.log10(Math.max(fMin, Math.min(fMax, f)) / fMin) / Math.log10(fMax / fMin)) * (xMax - xMin);
-
-  const dbMin = -museZoomDb, dbMax = museZoomDb / 2;
-  const yMin = 22, yMax = H - 32;
-  const yOf = db => yMin + (1 - (Math.max(dbMin, Math.min(dbMax, db)) - dbMin) / (dbMax - dbMin)) * (yMax - yMin);
-
-  // Frequency grid lines & labels along bottom (Octave frequencies)
-  const freqLabels = [
-    [32, '32'], [64, '64'], [125, '125'], [250, '250'], [500, '500'],
-    [1000, '1k'], [2000, '2k'], [4000, '4k'], [8000, '8k'], [16000, '16k']
-  ];
-  ctx.font = '10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.textAlign = 'center';
-  for (const [f, label] of freqLabels) {
-    const x = xOf(f);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.lineWidth = 1;
+  ctx.textBaseline = 'middle';
+  const order = peq.bands.map((_, i) => i).filter(i => i !== peqActiveBand).concat(peqActiveBand);
+  for (const i of order) {
+    const b = peq.bands[i];
+    if (!b || b.freq < s.fMin || b.freq > s.fMax) continue;
+    const x = s.x(b.freq), y = s.y(peqHasGain(b) ? b.gain : 0);
+    const c = color(`--peq-band-${i + 1}`);
+    const r = i === peqActiveBand ? 10 : 8;
     ctx.beginPath();
-    ctx.moveTo(x, yMin);
-    ctx.lineTo(x, yMax);
-    ctx.stroke();
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-    ctx.fillText(label, x, H - 12);
-  }
-
-  // dB grid lines & labels along left (+12dB down to -24dB)
-  const step = museZoomDb === 6 ? 1 : (museZoomDb === 12 ? 2 : 3);
-  for (let db = dbMax; db >= dbMin; db -= step) {
-    const y = yOf(db);
-    const isZero = db === 0;
-
-    ctx.strokeStyle = isZero ? '#ffffff' : 'rgba(255, 255, 255, 0.08)';
-    ctx.lineWidth = isZero ? 1.5 : 1;
-    ctx.beginPath();
-    ctx.moveTo(xMin - 4, y);
-    ctx.lineTo(xMax + 4, y);
-    ctx.stroke();
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = isZero ? '#ffffff' : 'rgba(255, 255, 255, 0.45)';
-    ctx.font = isZero ? 'bold 10.5px -apple-system, sans-serif' : '10px -apple-system, sans-serif';
-    ctx.fillText((db > 0 ? `+${db}` : `${db}`) + 'dB', 8, y + 3.5);
-  }
-
-  // Compute Frequency Response Curve using Biquad Filters
-  const peq = state.dsp && state.dsp.peq;
-  const activeBands = (peq && peq.enabled) ? peq.bands.filter(b => b.on) : [];
-
-  const N = 400;
-  const pts = [];
-  for (let i = 0; i <= N; i++) {
-    const f = fMin * Math.pow(fMax / fMin, i / N);
-    const db = peqUiMagDb(activeBands, f);
-    pts.push([xOf(f), yOf(db)]);
-  }
-
-  if (pts.length) {
-    // Fill under curve
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], yOf(0));
-    for (const [x, y] of pts) ctx.lineTo(x, y);
-    ctx.lineTo(pts[pts.length - 1][0], yOf(0));
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(99, 102, 241, 0.12)';
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = b.on ? c : color('--peq-graph-bg');
     ctx.fill();
-
-    // Solid prominent white curve line
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (const [x, y] of pts) ctx.lineTo(x, y);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = i === peqActiveBand ? text : c;
+    ctx.lineWidth = i === peqActiveBand ? 2 : 1.5;
     ctx.stroke();
+    ctx.fillStyle = b.on ? color('--peq-band-fg') : c;
+    ctx.font = '600 10.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(String(i + 1), x, y + 0.5);
   }
+  ctx.restore();
 
-  // Draw Colored Interactive Band Nodes
-  if (peq && Array.isArray(peq.bands)) {
-    for (let i = 0; i < peq.bands.length; i++) {
-      const b = peq.bands[i];
-      if (!b) continue;
-      const x = xOf(b.freq);
-      const y = PEQ_GAIN_TYPES.includes(b.type) ? yOf(b.gain) : yOf(0);
-      const color = MUSE_BAND_COLORS[i % MUSE_BAND_COLORS.length];
-      const isSelected = i === museActiveBandIdx;
-
-      if (isSelected) {
-        // Outer concentric ring with glow (selected band)
-        ctx.beginPath();
-        ctx.arc(x, y, 9, 0, Math.PI * 2);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(x, y, 4.5, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.arc(x, y, 1.8, 0, Math.PI * 2);
-        ctx.fillStyle = '#171821';
-        ctx.fill();
-      } else {
-        ctx.beginPath();
-        ctx.arc(x, y, 5, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-      }
-    }
+  if (peqHover && peqHover.x >= s.left && peqHover.x <= s.right) {
+    const f = s.f(peqHover.x);
+    ctx.strokeStyle = muted;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    line(peqHover.x, s.top, peqHover.x, s.bottom);
+    ctx.setLineDash([]);
+    ctx.font = font;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = text;
+    ctx.fillText(`${peqFormatFreq(f)}   ${peqFormatGain(peqUiMagDb(active, f))}`, s.right - 6, s.top + 14);
   }
 }
 
-function syncMuseBandEditor() {
-  if (!state.dsp || !state.dsp.peq || !Array.isArray(state.dsp.peq.bands)) return;
-  const band = state.dsp.peq.bands[museActiveBandIdx];
-  if (!band) return;
+function peqBandAt(canvas, x, y) {
+  const s = peqGraphScale(canvas);
+  let best = -1, bestDist = PEQ_NODE_RADIUS;
+  state.dsp.peq.bands.forEach((b, i) => {
+    if (b.freq < s.fMin || b.freq > s.fMax) return;
+    // Bands in use win over switched-off ones lying close by
+    const dist = Math.hypot(x - s.x(b.freq), y - s.y(peqHasGain(b) ? b.gain : 0)) + (b.on ? 0 : 4);
+    if (dist <= bestDist) { best = i; bestDist = dist; }
+  });
+  return best;
+}
 
-  const museBandSelector = document.getElementById('museBandSelector');
-  if (museBandSelector) museBandSelector.value = String(museActiveBandIdx);
+const peqRoundFreq = f => (f < 200 ? Math.round(f * 10) / 10 : Math.round(f));
 
-  const dot = document.getElementById('museBandDotIndicator');
-  if (dot) dot.style.backgroundColor = MUSE_BAND_COLORS[museActiveBandIdx % MUSE_BAND_COLORS.length];
+function selectPeqBand(i) {
+  if (i === peqActiveBand) return;
+  peqActiveBand = i;
+  syncPeqEditor();
+}
 
-  const museCurrentBandToggle = document.getElementById('museCurrentBandToggle');
-  if (museCurrentBandToggle) museCurrentBandToggle.checked = !!band.on;
+function initPeqGraph() {
+  const canvas = document.getElementById('musePeqCanvas');
+  if (!canvas) return;
+  let drag = null;
+  let wheelTimer = null;
+  const at = e => {
+    const r = canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    commitPeqEdit();
+  };
 
-  const museFreqSlider = document.getElementById('museFreqSlider');
-  const museFreqInput = document.getElementById('museFreqInput');
-  if (museFreqSlider) museFreqSlider.value = peqFreqToSlider(band.freq);
-  if (museFreqInput) museFreqInput.value = Math.round(band.freq);
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || isAnalogExclusiveMode()) return;
+    const p = at(e);
+    const i = peqBandAt(canvas, p.x, p.y);
+    if (i < 0) return;
+    selectPeqBand(i);
+    canvas.setPointerCapture(e.pointerId);
+    drag = { ...p, moved: false };
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const p = peqHover = at(e);
+    if (!drag) {
+      canvas.style.cursor = peqBandAt(canvas, p.x, p.y) >= 0 ? 'grab' : 'default';
+      drawPeqGraph();
+      return;
+    }
+    if (!drag.moved && Math.hypot(p.x - drag.x, p.y - drag.y) < 3) return;
+    drag.moved = true;
+    const s = peqGraphScale(canvas);
+    const step = peqDbRange === 6 ? 10 : 2;
+    editPeq((peq) => {
+      const band = peq.bands[peqActiveBand];
+      band.on = true;
+      band.freq = peqRoundFreq(s.f(p.x));
+      if (peqHasGain(band)) band.gain = Math.round(s.db(p.y) * step) / step;
+    }, { hold: true });
+  });
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('pointerleave', () => { peqHover = null; drawPeqGraph(); });
+  canvas.addEventListener('dblclick', (e) => {
+    if (isAnalogExclusiveMode()) return;
+    const p = at(e);
+    const i = peqBandAt(canvas, p.x, p.y);
+    if (i >= 0) editPeq((peq) => { peq.bands[i].on = !peq.bands[i].on; });
+  });
+  canvas.addEventListener('wheel', (e) => {
+    const p = at(e);
+    const i = peqBandAt(canvas, p.x, p.y);
+    if (i < 0 || isAnalogExclusiveMode()) return;
+    e.preventDefault();
+    selectPeqBand(i);
+    editPeq((peq) => {
+      const band = peq.bands[i];
+      band.q = Math.round(peqClamp(band.q * (e.deltaY < 0 ? 1.08 : 1 / 1.08), PEQ_Q_MIN, PEQ_Q_MAX) * 100) / 100;
+    }, { hold: true });
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => { if (!drag) commitPeqEdit(); }, 300);
+  }, { passive: false });
 
-  const museGainSlider = document.getElementById('museGainSlider');
-  const museGainInput = document.getElementById('museGainInput');
-  const hasGain = PEQ_GAIN_TYPES.includes(band.type);
-  if (museGainSlider) {
-    museGainSlider.disabled = !hasGain;
-    museGainSlider.value = band.gain;
-    const row = museGainSlider.closest('.muse-param-row');
-    if (row) row.style.opacity = hasGain ? '1' : '0.4';
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => drawPeqGraph()).observe(canvas);
+  new MutationObserver(() => drawPeqGraph()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+}
+
+const PEQ_FIELDS = {
+  freq: { label: '頻率', unit: 'Hz', min: 20, max: 20000, step: 'any', sliderMax: 1000, toSlider: peqFreqToSlider, fromSlider: v => peqRoundFreq(peqFreqFromSlider(v)), text: v => String(Math.round(v * 10) / 10), round: 10 },
+  gain: { label: '增益', unit: 'dB', min: -PEQ_GAIN_MAX, max: PEQ_GAIN_MAX, step: 0.5, sliderMax: 96, toSlider: g => Math.round((g + PEQ_GAIN_MAX) * 2), fromSlider: v => v / 2 - PEQ_GAIN_MAX, text: v => String(Math.round(v * 100) / 100), round: 100 },
+  q: { label: 'Q', unit: '', min: PEQ_Q_MIN, max: PEQ_Q_MAX, step: 0.1, sliderMax: 200, toSlider: peqQToSlider, fromSlider: v => Math.round(peqQFromSlider(v) * 100) / 100, text: v => v.toFixed(2), round: 1000 }
+};
+
+function initPeqBandList() {
+  const list = document.getElementById('peqBandList');
+  if (!list) return;
+  const typeOpts = PEQ_TYPES.map(t => `<option value="${t}">${PEQ_TYPE_LABELS[t]}</option>`).join('');
+  for (let i = 0; i < PEQ_BAND_COUNT; i++) {
+    const row = document.createElement('div');
+    row.className = 'peq-row';
+    row.style.setProperty('--band', `var(--peq-band-${i + 1})`);
+    row.innerHTML = `
+      <button type="button" class="peq-row-num">${i + 1}</button>
+      <label class="muse-switch"><input type="checkbox" class="peq-row-on" aria-label="啟用"><span class="muse-slider"></span></label>
+      <select class="muse-select-clean peq-row-type" aria-label="類型">${typeOpts}</select>
+      ${Object.entries(PEQ_FIELDS).map(([key, o]) => `
+      <div class="peq-field" data-field="${key}">
+        <input type="range" class="muse-range-slider rg-range-slider" min="0" max="${o.sliderMax}" aria-label="${o.label}">
+        <input type="number" class="muse-number-input" min="${o.min}" max="${o.max}" step="${o.step}" aria-label="${o.label}">
+      </div>`).join('')}`;
+    const edit = (change, opts) => editPeq(peq => change(peq.bands[i]), opts);
+    row.addEventListener('pointerdown', () => selectPeqBand(i));
+    row.addEventListener('focusin', () => selectPeqBand(i));
+    row.querySelector('.peq-row-on').addEventListener('change', (e) => edit((b) => { b.on = e.target.checked; }));
+    row.querySelector('.peq-row-type').addEventListener('change', (e) => edit((b) => { b.type = e.target.value; }));
+    row.querySelectorAll('.peq-field').forEach((cell) => {
+      const key = cell.dataset.field;
+      const o = PEQ_FIELDS[key];
+      const [slider, input] = cell.querySelectorAll('input');
+      slider.addEventListener('input', () => edit((b) => { b[key] = peqClamp(o.fromSlider(Number(slider.value)), o.min, o.max); }, { hold: true }));
+      slider.addEventListener('change', commitPeqEdit);
+      input.addEventListener('change', () => {
+        const v = parseFloat(input.value);
+        if (Number.isFinite(v)) edit((b) => { b[key] = peqClamp(Math.round(v * o.round) / o.round, o.min, o.max); });
+        input.value = o.text(state.dsp.peq.bands[i][key]);
+      });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+    });
+    list.appendChild(row);
   }
-  if (museGainInput) {
-    museGainInput.disabled = !hasGain;
-    museGainInput.value = band.gain;
-  }
+}
 
-  const museQSlider = document.getElementById('museQSlider');
-  const museQInput = document.getElementById('museQInput');
-  if (museQSlider) museQSlider.value = peqQToSlider(band.q);
-  if (museQInput) museQInput.value = (band.q || 1.0).toFixed(2);
+function peqCurrentPresetName() {
+  const names = { flat: '平直', warm: '溫暖厚實', bright: '明亮通透', vocal: '人聲突出', bass: '低頻飽和' };
+  return names[state.dsp.peq.preset] || '自訂';
+}
 
-  const museTypeSelect = document.getElementById('museTypeSelect');
-  if (museTypeSelect) museTypeSelect.value = band.type || 'peaking';
+// Everything on the PEQ page, from state.dsp.peq
+function syncPeqEditor() {
+  const peq = state.dsp && state.dsp.peq;
+  if (!peq) return;
+  const locked = isAnalogExclusiveMode();
+  const toggle = document.getElementById('toggleMusePeq');
+  if (toggle) toggle.checked = !locked && peq.enabled;
+  const status = document.getElementById('musePeqStatus');
+  if (status) status.textContent = !locked && peq.enabled ? '啟用' : '停用';
+  const linear = document.getElementById('toggleMusePeqLinearPhase');
+  if (linear) linear.checked = !!peq.linearPhase;
+  const presetName = document.getElementById('museCurrentPresetName');
+  if (presetName) presetName.textContent = peqCurrentPresetName();
+  document.querySelectorAll('#musePresetMenu .muse-menu-item').forEach(item =>
+    item.classList.toggle('active', item.dataset.preset === peq.preset));
+
+  document.querySelectorAll('#peqBandList .peq-row').forEach((row, i) => {
+    const b = peq.bands[i];
+    row.classList.toggle('is-active', i === peqActiveBand);
+    row.classList.toggle('is-off', !b.on);
+    row.querySelector('.peq-row-on').checked = b.on;
+    row.querySelector('.peq-row-type').value = b.type;
+    row.querySelectorAll('.peq-field').forEach((cell) => {
+      const key = cell.dataset.field;
+      const o = PEQ_FIELDS[key];
+      const [slider, input] = cell.querySelectorAll('input');
+      const usable = key !== 'gain' || peqHasGain(b);
+      slider.disabled = input.disabled = locked || !usable;
+      cell.classList.toggle('is-unused', !usable);
+      slider.value = o.toSlider(b[key]);
+      const pct = slider.value / o.sliderMax * 100;
+      slider.style.setProperty('--rg-pct', `${pct}%`);
+      if (key === 'gain') {
+        slider.style.setProperty('--from', `${Math.min(pct, 50)}%`);
+        slider.style.setProperty('--to', `${Math.max(pct, 50)}%`);
+      }
+      if (document.activeElement !== input) input.value = o.text(b[key]);
+    });
+  });
+
+  document.querySelectorAll('[data-peq-freq]').forEach(btn => btn.classList.toggle('active', btn.dataset.peqFreq === peqFreqView));
+  document.querySelectorAll('[data-peq-db]').forEach(btn => btn.classList.toggle('active', Number(btn.dataset.peqDb) === peqDbRange));
+  const note = document.getElementById('peqHeadroomNote');
+  if (note) note.textContent = countActivePeqBands() ? `自動預降 ${peqHeadroomDb().toFixed(1)} dB` : '';
+  syncPeqSlotSelection();
+  drawPeqGraph();
+}
+
+// Zoom out until every band in use is inside the graph
+function fitPeqDbRange() {
+  const need = state.dsp.peq.bands.reduce((m, b) => (b.on && peqHasGain(b) ? Math.max(m, Math.abs(b.gain)) : m), 0);
+  for (const range of [12, 24]) if (need > peqDbRange) peqDbRange = Math.max(peqDbRange, range);
 }
 
 function switchMuseTab(tabName) {
@@ -19510,287 +19861,17 @@ function switchMuseTab(tabName) {
     targetPanel.style.display = 'block';
   }
 
-  if (tabName === 'peq') {
-    drawMusePeqCanvas();
-  }
+  if (tabName === 'peq') drawPeqGraph();
 }
 
-function applyMusePreset(presetKey) {
-  const nameMap = {
-    none: '沒有預設值',
-    warm: '發燒溫暖厚實',
-    bright: '明亮通透空氣感',
-    vocal: '人聲突出甜美',
-    bass: '深沉低頻下潛',
-    hires: '8x 升頻極致'
-  };
-  const curNameEl = document.getElementById('museCurrentPresetName');
-  if (curNameEl) curNameEl.textContent = nameMap[presetKey] || '沒有預設值';
-
-  if (presetKey === 'none') {
-    state.dsp.peq.bands.forEach(b => { b.on = false; b.gain = 0; });
-    state.dsp.peq.enabled = false;
-    state.dsp.peq.preset = 'flat';
-  } else if (presetKey === 'hires') {
-    state.dsp.analogProcessingEnabled = false;
-    state.dsp.enabled = true;
-    state.dsp.rateMode = '4x';
-    state.dsp.filterPhase = 'precise-linear';
-    state.dsp.dsdOrder = 5;
-    state.dsp.ultrasonicFilter = 'none';
-  } else if (PEQ_PRESETS[presetKey]) {
-    const pb = PEQ_PRESETS[presetKey];
-    state.dsp.peq.bands.forEach((b, i) => {
-      if (pb[i]) {
-        b.on = pb[i].on; b.type = pb[i].type; b.freq = pb[i].freq; b.gain = pb[i].gain; b.q = pb[i].q;
-      } else {
-        b.on = false;
-      }
-    });
-    state.dsp.peq.enabled = true;
-    state.dsp.peq.preset = presetKey;
-  }
-
-  renderDspView();
-  peqScheduleReapply();
-}
-
-function setupMuseCanvasEvents() {
-  const canvas = document.getElementById('musePeqCanvas');
-  if (!canvas) return;
-
-  let isDragging = false;
-
-  const getCanvasCoords = (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = (canvas.width / (window.devicePixelRatio || 1)) / rect.width;
-    const scaleY = (canvas.height / (window.devicePixelRatio || 1)) / rect.height;
-    return [
-      (e.clientX - rect.left) * scaleX,
-      (e.clientY - rect.top) * scaleY
-    ];
-  };
-
-  canvas.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    const [mx, my] = getCanvasCoords(e);
-    const bands = state.dsp.peq.bands;
-    const W = canvas.clientWidth || 920;
-    const H = canvas.clientHeight || 320;
-    const fMin = 20, fMax = 20000;
-    const xMin = 50, xMax = W - 36;
-    const xOf = f => xMin + (Math.log10(Math.max(fMin, Math.min(fMax, f)) / fMin) / Math.log10(fMax / fMin)) * (xMax - xMin);
-
-    const dbMin = -museZoomDb, dbMax = museZoomDb / 2;
-    const yMin = 22, yMax = H - 32;
-    const yOf = db => yMin + (1 - (Math.max(dbMin, Math.min(dbMax, db)) - dbMin) / (dbMax - dbMin)) * (yMax - yMin);
-
-    for (let i = 0; i < PEQ_BAND_COUNT; i++) {
-      const b = bands[i];
-      if (!b) continue;
-      const bx = xOf(b.freq);
-      const by = PEQ_GAIN_TYPES.includes(b.type) ? yOf(b.gain) : yOf(0);
-      if (Math.hypot(mx - bx, my - by) <= 15) {
-        museActiveBandIdx = i;
-        isDragging = true;
-        syncMuseBandEditor();
-        drawMusePeqCanvas();
-        return;
-      }
-    }
-  });
-
-  window.addEventListener('mousemove', (e) => {
-    if (!isDragging) {
-      const dspView = document.getElementById('viewDsp');
-      if (dspView && dspView.classList.contains('active')) {
-        const rect = canvas.getBoundingClientRect();
-        if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
-          const [mx, my] = getCanvasCoords(e);
-          const bands = state.dsp.peq.bands;
-          const W = canvas.clientWidth || 920;
-          const H = canvas.clientHeight || 320;
-          const fMin = 20, fMax = 20000;
-          const xMin = 50, xMax = W - 36;
-          const xOf = f => xMin + (Math.log10(Math.max(fMin, Math.min(fMax, f)) / fMin) / Math.log10(fMax / fMin)) * (xMax - xMin);
-          const dbMin = -museZoomDb, dbMax = museZoomDb / 2;
-          const yMin = 22, yMax = H - 32;
-          const yOf = db => yMin + (1 - (Math.max(dbMin, Math.min(dbMax, db)) - dbMin) / (dbMax - dbMin)) * (yMax - yMin);
-          let hover = false;
-          for (let i = 0; i < PEQ_BAND_COUNT; i++) {
-            const b = bands[i];
-            if (!b) continue;
-            const by = PEQ_GAIN_TYPES.includes(b.type) ? yOf(b.gain) : yOf(0);
-            if (Math.hypot(mx - xOf(b.freq), my - by) <= 15) {
-              hover = true;
-              break;
-            }
-          }
-          canvas.style.cursor = hover ? 'grab' : 'default';
-        }
-      }
-      return;
-    }
-
-    const [mx, my] = getCanvasCoords(e);
-    const W = canvas.clientWidth || 920;
-    const H = canvas.clientHeight || 320;
-    const fMin = 20, fMax = 20000;
-    const xMin = 50, xMax = W - 36;
-    const fOf = x => fMin * Math.pow(fMax / fMin, Math.max(0, Math.min(1, (x - xMin) / (xMax - xMin))));
-
-    const dbMin = -museZoomDb, dbMax = museZoomDb / 2;
-    const yMin = 22, yMax = H - 32;
-    const dbOf = y => dbMin + (1 - (Math.max(yMin, Math.min(yMax, y)) - yMin) / (yMax - yMin)) * (dbMax - dbMin);
-
-    const band = state.dsp.peq.bands[museActiveBandIdx];
-    if (band) {
-      band.freq = Math.round(fOf(mx));
-      if (PEQ_GAIN_TYPES.includes(band.type)) {
-        band.gain = Math.max(-24, Math.min(24, Math.round(dbOf(my) * 2) / 2));
-      }
-      state.dsp.peq.preset = 'custom';
-      syncMuseBandEditor();
-      drawMusePeqCanvas();
-      updatePeqHeadroomNote();
-      peqScheduleReapply();
-    }
-  });
-
-  window.addEventListener('mouseup', () => {
-    isDragging = false;
-  });
-}
-
-function setupMuseBandEditorEvents() {
-  const museBandSelector = document.getElementById('museBandSelector');
-  const museCurrentBandToggle = document.getElementById('museCurrentBandToggle');
-  const museFreqSlider = document.getElementById('museFreqSlider');
-  const museFreqInput = document.getElementById('museFreqInput');
-  const museGainSlider = document.getElementById('museGainSlider');
-  const museGainInput = document.getElementById('museGainInput');
-  const museQSlider = document.getElementById('museQSlider');
-  const museQInput = document.getElementById('museQInput');
-  const museTypeSelect = document.getElementById('museTypeSelect');
-
-  if (museBandSelector) {
-    museBandSelector.addEventListener('change', () => {
-      museActiveBandIdx = parseInt(museBandSelector.value, 10) || 0;
-      syncMuseBandEditor();
-      drawMusePeqCanvas();
-    });
-  }
-
-  if (museCurrentBandToggle) {
-    museCurrentBandToggle.addEventListener('change', () => {
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.on = museCurrentBandToggle.checked;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        updatePeqHint();
-        peqScheduleReapply();
-      }
-    });
-  }
-
-  if (museFreqSlider && museFreqInput) {
-    museFreqSlider.addEventListener('input', () => {
-      const f = peqFreqFromSlider(parseInt(museFreqSlider.value, 10));
-      museFreqInput.value = Math.round(f);
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.freq = Math.round(f);
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        peqScheduleReapply();
-      }
-    });
-    museFreqInput.addEventListener('change', () => {
-      let f = Number(museFreqInput.value) || 1000;
-      f = Math.max(20, Math.min(20000, f));
-      museFreqInput.value = f;
-      museFreqSlider.value = peqFreqToSlider(f);
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.freq = f;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        peqScheduleReapply();
-      }
-    });
-  }
-
-  if (museGainSlider && museGainInput) {
-    museGainSlider.addEventListener('input', () => {
-      const g = parseFloat(museGainSlider.value) || 0;
-      museGainInput.value = g;
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band && PEQ_GAIN_TYPES.includes(band.type)) {
-        band.gain = g;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        peqScheduleReapply();
-      }
-    });
-    museGainInput.addEventListener('change', () => {
-      let g = parseFloat(museGainInput.value) || 0;
-      g = Math.max(-24, Math.min(24, g));
-      museGainInput.value = g;
-      museGainSlider.value = g;
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band && PEQ_GAIN_TYPES.includes(band.type)) {
-        band.gain = g;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        peqScheduleReapply();
-      }
-    });
-  }
-
-  if (museQSlider && museQInput) {
-    museQSlider.addEventListener('input', () => {
-      const q = peqQFromSlider(parseInt(museQSlider.value, 10));
-      museQInput.value = q.toFixed(2);
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.q = parseFloat(q.toFixed(2));
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        peqScheduleReapply();
-      }
-    });
-    museQInput.addEventListener('change', () => {
-      let q = parseFloat(museQInput.value) || 1.0;
-      q = Math.max(0.1, Math.min(10.0, q));
-      museQInput.value = q.toFixed(2);
-      museQSlider.value = peqQToSlider(q);
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.q = q;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        peqScheduleReapply();
-      }
-    });
-  }
-
-  if (museTypeSelect) {
-    museTypeSelect.addEventListener('change', () => {
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.type = museTypeSelect.value;
-        state.dsp.peq.preset = 'custom';
-        syncMuseBandEditor();
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        peqScheduleReapply();
-      }
-    });
-  }
+function applyPeqPreset(key) {
+  const bands = PEQ_PRESETS[key];
+  if (!bands) return;
+  editPeq((peq) => {
+    peq.bands = Array.from({ length: PEQ_BAND_COUNT }, (_, i) => (bands[i] ? { ...bands[i] } : defaultPeqBand(i)));
+    if (bands.length) peq.enabled = true;
+    fitPeqDbRange();
+  }, { preset: key });
 }
 
 function initMuseControls() {
@@ -19817,15 +19898,47 @@ function initMuseControls() {
     });
   }
 
+  // DSF 直通
+  const dspDsfDirectSelector = document.getElementById('dspDsfDirectSelector');
+  if (dspDsfDirectSelector) {
+    dspDsfDirectSelector.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-pill[data-dsf-direct]');
+      const on = !!btn && btn.dataset.dsfDirect === 'on';
+      if (!btn || on === !!state.dsp.dsfDirect) return;
+      state.dsp.dsfDirect = on;
+      syncDspInteractionConstraints();
+      triggerLiveDspUpdate({ forceNativeDsdRestart: true });
+      updatePlayerReplayGainBadge();
+    });
+  }
+
   // Left sidebar toggles
+  const editHeadroomPage = (change, reapply = true) => {
+    const headroomTurnsOn = change.headroomEnabled && !state.dsp.headroomEnabled;
+    Object.assign(state.dsp, normalizeHeadroomPage({ ...state.dsp, ...change }));
+    if (headroomTurnsOn) {
+      setReplayGainMode(state.dsp, 'off');
+      renderReplayGainPanelUI();
+    }
+    syncHeadroomPageUI();
+    if (reapply) peqScheduleReapply();
+  };
+  // 卡片開關一次關閉整頁，再打開時還原關閉前的項目
   const toggleMuseHeadroom = document.getElementById('toggleMuseHeadroom');
   if (toggleMuseHeadroom) {
     toggleMuseHeadroom.addEventListener('change', () => {
-      state.dsp.headroomEnabled = toggleMuseHeadroom.checked;
-      const statusEl = document.getElementById('museHeadroomStatus');
-      if (statusEl) statusEl.textContent = toggleMuseHeadroom.checked ? '啟用' : '停用';
-      peqScheduleReapply();
+      if (toggleMuseHeadroom.checked) {
+        const last = state.dsp.headroomPageLast || [];
+        editHeadroomPage(Object.fromEntries((last.length ? last : ['headroomEnabled']).map(key => [key, true])));
+      } else {
+        turnOffHeadroomPage(state.dsp);
+        editHeadroomPage({});
+      }
     });
+  }
+  for (const [key, id] of Object.entries(HEADROOM_PAGE_TOGGLES)) {
+    const toggle = document.getElementById(id);
+    if (toggle) toggle.addEventListener('change', () => editHeadroomPage({ [key]: toggle.checked }));
   }
 
   const syncRangeSliderVisual = (slider, outputEl, fmtFn) => {
@@ -19841,20 +19954,39 @@ function initMuseControls() {
     slider.setAttribute('aria-valuetext', valStr);
     if (outputEl) outputEl.textContent = valStr;
   };
+
+  for (const [id, key] of [
+    ['museHeadroomGainSlider', 'headroomDb'],
+    ['museBalanceSlider', 'balanceDb'],
+    ['museLoudnessSlider', 'loudnessAttenuationDb'],
+  ]) {
+    const slider = document.getElementById(id);
+    if (!slider) continue;
+    slider.addEventListener('input', () => editHeadroomPage({ [key]: Number(slider.value) }, false));
+    slider.addEventListener('change', () => peqScheduleReapply());
+  }
+  for (const [id, key] of [
+    ['museHeadroomGainInput', 'headroomDb'],
+    ['museDelayLInput', 'delayLMs'],
+    ['museDelayRInput', 'delayRMs'],
+  ]) {
+    const input = document.getElementById(id);
+    if (input) input.addEventListener('change', () => editHeadroomPage(input.value === '' ? {} : { [key]: Number(input.value) }));
+  }
+  for (const [id, key] of [['toggleMuseInvertL', 'invertL'], ['toggleMuseInvertR', 'invertR']]) {
+    const box = document.getElementById(id);
+    if (box) box.addEventListener('change', () => editHeadroomPage({ [key]: box.checked }));
+  }
+
   const fmtSignedDb = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
 
   const toggleMuseReplayGain = document.getElementById('toggleMuseReplayGain');
   if (toggleMuseReplayGain) {
     toggleMuseReplayGain.addEventListener('change', () => {
-      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
-      if (toggleMuseReplayGain.checked) {
-        rg.mode = rg.lastActiveMode || 'auto';
-      } else {
-        if (rg.mode !== 'off') rg.lastActiveMode = rg.mode;
-        rg.mode = 'off';
-      }
-      state.dsp.replayGain = rg;
+      const { lastActiveMode } = normalizeReplayGainSettings(state.dsp.replayGain);
+      setReplayGainMode(state.dsp, toggleMuseReplayGain.checked ? lastActiveMode : 'off');
       renderReplayGainPanelUI();
+      syncHeadroomPageUI();
       peqScheduleReapply();
     });
   }
@@ -19862,12 +19994,9 @@ function initMuseControls() {
   document.querySelectorAll('input[name="rgMode"]').forEach(radio => {
     radio.addEventListener('change', () => {
       if (!radio.checked) return;
-      const rg = normalizeReplayGainSettings(state.dsp.replayGain);
-      const nextMode = ['off', 'track', 'album', 'auto'].includes(radio.value) ? radio.value : 'off';
-      if (nextMode !== 'off') rg.lastActiveMode = nextMode;
-      rg.mode = nextMode;
-      state.dsp.replayGain = rg;
+      setReplayGainMode(state.dsp, ['off', 'track', 'album', 'auto'].includes(radio.value) ? radio.value : 'off');
       renderReplayGainPanelUI();
+      syncHeadroomPageUI();
       peqScheduleReapply();
     });
   });
@@ -19922,7 +20051,7 @@ function initMuseControls() {
       }
       const hadOtherBlocks = !!(
         (state.dsp && state.dsp.enabled)
-        || (state.dsp && state.dsp.headroomEnabled)
+        || isHeadroomPageOn(state.dsp)
         || (state.dsp && state.dsp.crossfeedEnabled)
         || (state.dsp && state.dsp.peq && state.dsp.peq.enabled)
         || (state.dsp && state.dsp.conv && state.dsp.conv.enabled)
@@ -19985,17 +20114,11 @@ function initMuseControls() {
         toggleMusePeq.checked = false;
         return;
       }
-      state.dsp.peq.enabled = toggleMusePeq.checked;
-      const statusEl = document.getElementById('musePeqStatus');
-      if (statusEl) statusEl.textContent = toggleMusePeq.checked ? '啟用' : '停用';
+      editPeq((peq) => { peq.enabled = toggleMusePeq.checked; }, { preset: null });
       if (toggleMusePeq.checked) {
         const bypassEl = document.getElementById('toggleMuseBypassAll');
         if (bypassEl) bypassEl.checked = false;
       }
-      drawMusePeqCanvas();
-      updatePeqHeadroomNote();
-      updatePeqHint();
-      peqScheduleReapply();
     });
   }
 
@@ -20035,6 +20158,9 @@ function initMuseControls() {
         if (state.dsp._savedCrossfeedEnabled !== undefined) state.dsp.crossfeedEnabled = state.dsp._savedCrossfeedEnabled;
         if (state.dsp.peq && state.dsp._savedPeqEnabled !== undefined) state.dsp.peq.enabled = state.dsp._savedPeqEnabled;
         if (state.dsp.conv && state.dsp._savedConvEnabled !== undefined) state.dsp.conv.enabled = state.dsp._savedConvEnabled;
+        delete state.dsp._savedCrossfeedEnabled;
+        delete state.dsp._savedPeqEnabled;
+        delete state.dsp._savedConvEnabled;
       }
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       renderDspView();
@@ -20042,7 +20168,6 @@ function initMuseControls() {
     });
   }
 
-  // Top Preset Dropdown
   const musePresetBtn = document.getElementById('musePresetBtn');
   const musePresetMenu = document.getElementById('musePresetMenu');
   if (musePresetBtn && musePresetMenu) {
@@ -20051,94 +20176,23 @@ function initMuseControls() {
       musePresetMenu.style.display = musePresetMenu.style.display === 'none' ? 'block' : 'none';
     });
     musePresetMenu.querySelectorAll('.muse-menu-item').forEach(item => {
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const preset = item.getAttribute('data-preset');
-        applyMusePreset(preset);
-        musePresetMenu.style.display = 'none';
-      });
+      item.addEventListener('click', () => applyPeqPreset(item.dataset.preset));
     });
   }
 
-  // PEQ Header Controls
-  const btnMuseEqPreset = document.getElementById('btnMuseEqPreset');
-  const museEqPresetMenu = document.getElementById('museEqPresetMenu');
-  if (btnMuseEqPreset && museEqPresetMenu) {
-    btnMuseEqPreset.addEventListener('click', (e) => {
-      e.stopPropagation();
-      museEqPresetMenu.style.display = museEqPresetMenu.style.display === 'none' ? 'block' : 'none';
-    });
-    museEqPresetMenu.querySelectorAll('.muse-menu-item[data-eq-preset]').forEach(item => {
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const pKey = item.getAttribute('data-eq-preset');
-        if (pKey === 'flat') {
-          state.dsp.peq.bands.forEach(b => { b.on = false; b.gain = 0; });
-        } else if (PEQ_PRESETS[pKey]) {
-          const pb = PEQ_PRESETS[pKey];
-          state.dsp.peq.bands.forEach((b, i) => {
-            if (pb[i]) {
-              b.on = pb[i].on; b.type = pb[i].type; b.freq = pb[i].freq; b.gain = pb[i].gain; b.q = pb[i].q;
-            } else {
-              b.on = false;
-            }
-          });
-        }
-        state.dsp.peq.preset = pKey;
-        state.dsp.peq.enabled = true;
-        const toggleMusePeq = document.getElementById('toggleMusePeq');
-        if (toggleMusePeq) toggleMusePeq.checked = true;
-        const pStatus = document.getElementById('musePeqStatus');
-        if (pStatus) pStatus.textContent = '啟用';
-        syncMuseBandEditor();
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        updatePeqHint();
-        peqScheduleReapply();
-        museEqPresetMenu.style.display = 'none';
-      });
-    });
-  }
-
-  const btnMuseRemovePeq = document.getElementById('btnMuseRemovePeq');
-  if (btnMuseRemovePeq) {
-    btnMuseRemovePeq.addEventListener('click', () => {
-      state.dsp.peq.enabled = false;
-      const toggleMusePeq = document.getElementById('toggleMusePeq');
-      if (toggleMusePeq) toggleMusePeq.checked = false;
-      const statusEl = document.getElementById('musePeqStatus');
-      if (statusEl) statusEl.textContent = '停用';
-      drawMusePeqCanvas();
-      updatePeqHeadroomNote();
-      updatePeqHint();
-      peqScheduleReapply();
-    });
-  }
-
-  // Zoom controls
-  const btnMuseZoomIn = document.getElementById('btnMuseZoomIn');
-  if (btnMuseZoomIn) {
-    btnMuseZoomIn.addEventListener('click', () => {
-      if (museZoomDb === 24) museZoomDb = 12;
-      else if (museZoomDb === 12) museZoomDb = 6;
-      drawMusePeqCanvas();
-    });
-  }
-  const btnMuseZoomOut = document.getElementById('btnMuseZoomOut');
-  if (btnMuseZoomOut) {
-    btnMuseZoomOut.addEventListener('click', () => {
-      if (museZoomDb === 6) museZoomDb = 12;
-      else if (museZoomDb === 12) museZoomDb = 24;
-      drawMusePeqCanvas();
-    });
-  }
+  document.querySelectorAll('[data-peq-freq]').forEach(btn => btn.addEventListener('click', () => {
+    peqFreqView = btn.dataset.peqFreq;
+    syncPeqEditor();
+  }));
+  document.querySelectorAll('[data-peq-db]').forEach(btn => btn.addEventListener('click', () => {
+    peqDbRange = Number(btn.dataset.peqDb);
+    syncPeqEditor();
+  }));
 
   const toggleMusePeqLinearPhase = document.getElementById('toggleMusePeqLinearPhase');
   if (toggleMusePeqLinearPhase) {
     toggleMusePeqLinearPhase.addEventListener('change', () => {
-      if (!state.dsp.peq) state.dsp.peq = normalizePeqSettings(null);
-      state.dsp.peq.linearPhase = toggleMusePeqLinearPhase.checked;
-      peqScheduleReapply();
+      editPeq((peq) => { peq.linearPhase = toggleMusePeqLinearPhase.checked; }, { preset: null });
     });
   }
 
@@ -20165,89 +20219,12 @@ function initMuseControls() {
     });
   }
 
-  const museDelayLInput = document.getElementById('museDelayLInput');
-  const museDelayRInput = document.getElementById('museDelayRInput');
-  [
-    [museDelayLInput, 'delayLMs'],
-    [museDelayRInput, 'delayRMs'],
-  ].forEach(([el, key]) => {
-    if (!el) return;
-    el.addEventListener('change', () => {
-      const val = Math.max(0, Math.min(20, Number(el.value) || 0));
-      el.value = String(val);
-      state.dsp[key] = val;
-      peqScheduleReapply();
-    });
-  });
-
-  const museBalanceSlider = document.getElementById('museBalanceSlider');
-  const museBalanceVal = document.getElementById('museBalanceVal');
-  if (museBalanceSlider) {
-    museBalanceSlider.addEventListener('input', () => {
-      const v = Math.max(-6, Math.min(6, Number(museBalanceSlider.value) || 0));
-      state.dsp.balanceDb = v;
-      if (museBalanceVal) museBalanceVal.textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
-    });
-    museBalanceSlider.addEventListener('change', () => {
-      peqScheduleReapply();
-    });
-  }
-
-  const toggleMuseInvertL = document.getElementById('toggleMuseInvertL');
-  const toggleMuseInvertR = document.getElementById('toggleMuseInvertR');
-  [
-    [toggleMuseInvertL, 'invertL'],
-    [toggleMuseInvertR, 'invertR'],
-  ].forEach(([el, key]) => {
-    if (!el) return;
-    el.addEventListener('change', () => {
-      state.dsp[key] = el.checked;
-      peqScheduleReapply();
-    });
-  });
-
-  const toggleMuseLoudness = document.getElementById('toggleMuseLoudness');
-  if (toggleMuseLoudness) {
-    toggleMuseLoudness.addEventListener('change', () => {
-      state.dsp.loudnessEnabled = toggleMuseLoudness.checked;
-      peqScheduleReapply();
-    });
-  }
-
-  const museLoudnessSlider = document.getElementById('museLoudnessSlider');
-  const museLoudnessVal = document.getElementById('museLoudnessVal');
-  if (museLoudnessSlider) {
-    museLoudnessSlider.addEventListener('input', () => {
-      const v = Math.max(-30, Math.min(0, Number(museLoudnessSlider.value) || -15));
-      state.dsp.loudnessAttenuationDb = v;
-      if (museLoudnessVal) museLoudnessVal.textContent = `${v.toFixed(0)} dB`;
-    });
-    museLoudnessSlider.addEventListener('change', () => {
-      peqScheduleReapply();
-    });
-  }
-
-  // Canvas and Band editor event listeners
-  setupMuseCanvasEvents();
-  setupMuseBandEditorEvents();
-
-  // Redraw PEQ canvas on window resize if DSP view is active (rAF-coalesced)
-  let _dspResizeRaf = 0;
-  window.addEventListener('resize', () => {
-    if (_dspResizeRaf) return;
-    _dspResizeRaf = requestAnimationFrame(() => {
-      _dspResizeRaf = 0;
-      const dspView = document.getElementById('viewDsp');
-      if (dspView && dspView.classList.contains('active')) {
-        drawMusePeqCanvas();
-      }
-    });
-  });
+  initPeqGraph();
+  initPeqBandList();
 
   // Close menus on outside click
   document.addEventListener('click', () => {
     if (musePresetMenu) musePresetMenu.style.display = 'none';
-    if (museEqPresetMenu) museEqPresetMenu.style.display = 'none';
   });
 }
 
@@ -20449,12 +20426,7 @@ function renderDspView() {
     }
   }
 
-  const toggleMuseHeadroom = document.getElementById('toggleMuseHeadroom');
-  if (toggleMuseHeadroom) {
-    toggleMuseHeadroom.checked = !!state.dsp.headroomEnabled;
-    const statusEl = document.getElementById('museHeadroomStatus');
-    if (statusEl) statusEl.textContent = toggleMuseHeadroom.checked ? '啟用' : '停用';
-  }
+  syncHeadroomPageUI();
 
   const toggleMuseAnalog = document.getElementById('toggleMuseAnalog');
   if (toggleMuseAnalog) {
@@ -20485,37 +20457,10 @@ function renderDspView() {
     museCrossfeedLevelSlider.value = String(parseCrossfeedLevelNum(state.dsp.crossfeedLevel));
   }
 
-  const toggleMusePeqLinearPhase = document.getElementById('toggleMusePeqLinearPhase');
-  if (toggleMusePeqLinearPhase) {
-    toggleMusePeqLinearPhase.checked = !!(state.dsp && state.dsp.peq && state.dsp.peq.linearPhase);
-  }
-
-  const museDelayLInput = document.getElementById('museDelayLInput');
-  if (museDelayLInput) museDelayLInput.value = String(Number(state.dsp.delayLMs) || 0);
-  const museDelayRInput = document.getElementById('museDelayRInput');
-  if (museDelayRInput) museDelayRInput.value = String(Number(state.dsp.delayRMs) || 0);
-  const balVal = Number(state.dsp.balanceDb) || 0;
-  const museBalanceSlider = document.getElementById('museBalanceSlider');
-  if (museBalanceSlider) museBalanceSlider.value = String(balVal);
-  const museBalanceVal = document.getElementById('museBalanceVal');
-  if (museBalanceVal) museBalanceVal.textContent = `${balVal >= 0 ? '+' : ''}${balVal.toFixed(1)} dB`;
-  const toggleMuseInvertL = document.getElementById('toggleMuseInvertL');
-  if (toggleMuseInvertL) toggleMuseInvertL.checked = !!state.dsp.invertL;
-  const toggleMuseInvertR = document.getElementById('toggleMuseInvertR');
-  if (toggleMuseInvertR) toggleMuseInvertR.checked = !!state.dsp.invertR;
-  const toggleMuseLoudness = document.getElementById('toggleMuseLoudness');
-  if (toggleMuseLoudness) toggleMuseLoudness.checked = !!state.dsp.loudnessEnabled;
-  const loudDb = Number.isFinite(Number(state.dsp.loudnessAttenuationDb)) ? Number(state.dsp.loudnessAttenuationDb) : -15;
-  const museLoudnessSlider = document.getElementById('museLoudnessSlider');
-  if (museLoudnessSlider) museLoudnessSlider.value = String(loudDb);
-  const museLoudnessVal = document.getElementById('museLoudnessVal');
-  if (museLoudnessVal) museLoudnessVal.textContent = `${loudDb.toFixed(0)} dB`;
-
-  const toggleMusePeq = document.getElementById('toggleMusePeq');
-  if (toggleMusePeq) {
-    toggleMusePeq.checked = !!(state.dsp && state.dsp.peq && state.dsp.peq.enabled);
-    const statusEl = document.getElementById('musePeqStatus');
-    if (statusEl) statusEl.textContent = toggleMusePeq.checked ? '啟用' : '停用';
+  const toggleMuseBypassAll = document.getElementById('toggleMuseBypassAll');
+  if (toggleMuseBypassAll) {
+    toggleMuseBypassAll.checked = state.dsp._savedPeqEnabled !== undefined
+      && !state.dsp.crossfeedEnabled && !state.dsp.peq.enabled && !state.dsp.conv.enabled;
   }
 
   const toggleMuseConv = document.getElementById('toggleMuseConv');
@@ -20525,139 +20470,11 @@ function renderDspView() {
     if (statusEl) statusEl.textContent = toggleMuseConv.checked ? '啟用' : '停用';
   }
 
-  const curNameEl = document.getElementById('museCurrentPresetName');
-  if (curNameEl) {
-    const p = state.dsp.peq ? state.dsp.peq.preset : 'flat';
-    const nameMap = { flat: '沒有預設值', warm: '發燒溫暖厚實', bright: '明亮通透空氣感', vocal: '人聲突出甜美', bass: '深沉低頻下潛', custom: '自訂 EQ' };
-    curNameEl.textContent = nameMap[p] || '沒有預設值';
-  }
-
-  syncMuseBandEditor();
-  drawMusePeqCanvas();
-  updatePeqHeadroomNote();
-  updatePeqHint();
+  fitPeqDbRange();
   buildPeqSlotRow();
+  syncPeqEditor();
   renderReplayGainPanelUI();
   if (typeof syncDspInteractionConstraints === 'function') syncDspInteractionConstraints();
-}
-
-function updatePeqHeadroomNote() {
-  const note = document.getElementById('peqHeadroomNote');
-  if (!note) return;
-  const hr = peqHeadroomDb();
-  note.textContent = `自動預降 -${hr.toFixed(1)} dB（保護電路不削頂）`;
-}
-
-function updatePeqHint() {
-  const hint = document.getElementById('dspActivePeqHint');
-  if (!hint) return;
-  const peq = state.dsp.peq;
-  if (!peq.enabled) { hint.textContent = '關閉'; return; }
-  const n = peq.bands.filter(b => b.on).length;
-  if (!n) { hint.textContent = '尚無作用頻段'; return; }
-  const mode = state.dsp.enabled ? '' : '（原生率處理）';
-  hint.textContent = `${n} 段作用中 (預降 ${peqHeadroomDb().toFixed(1)} dB)${mode}`;
-}
-
-function peqUpdateGainCell(row, band) {
-  const gainS = row.querySelector('.peq-gain-slider');
-  const gainV = row.querySelector('.peq-gain-val');
-  if (!gainS || !gainV) return;
-  const usable = PEQ_GAIN_TYPES.includes(band.type);
-  gainS.disabled = !usable;
-  const cell = gainS.closest('.peq-slider-cell');
-  if (cell) cell.style.opacity = usable ? '1' : '0.35';
-  gainV.textContent = usable ? peqFormatGain(band.gain) : '—';
-}
-
-function buildPeqBandRows() {
-  const list = document.getElementById('peqBandList');
-  if (!list) return;
-  list.innerHTML = '';
-  state.dsp.peq.bands.forEach((band, idx) => {
-    const row = document.createElement('div');
-    row.className = 'peq-band-row' + (band.on ? ' band-on' : '');
-    const typeOpts = PEQ_TYPES.map(t => `<option value="${t}"${t === band.type ? ' selected' : ''}>${PEQ_TYPE_LABELS[t]}</option>`).join('');
-    row.innerHTML = `
-      <label title="啟用此頻段"><input type="checkbox" class="peq-band-on" ${band.on ? 'checked' : ''}></label>
-      <select class="peq-band-type" title="頻段類型">${typeOpts}</select>
-      <div class="peq-slider-cell">
-        <input type="range" class="peq-freq-slider" min="0" max="1000" value="${peqFreqToSlider(band.freq)}" title="頻率 (20 Hz - 20 kHz)">
-        <span class="peq-val peq-freq-val">${peqFormatFreq(band.freq)}</span>
-      </div>
-      <div class="peq-slider-cell">
-        <input type="range" class="peq-gain-slider" min="-24" max="24" step="1" value="${Math.round(band.gain * 2)}" title="增益 (-12 ~ +12 dB)">
-        <span class="peq-val peq-gain-val"></span>
-      </div>
-      <div class="peq-slider-cell">
-        <input type="range" class="peq-q-slider" min="0" max="100" value="${peqQToSlider(band.q)}" title="Q 值（頻寬；越大越窄）">
-        <span class="peq-val peq-q-val">Q ${band.q.toFixed(2)}</span>
-      </div>`;
-
-    const onCb = row.querySelector('.peq-band-on');
-    onCb.addEventListener('change', () => {
-      band.on = onCb.checked;
-      row.classList.toggle('band-on', band.on);
-      state.dsp.peq.preset = 'custom';
-      drawPeqCurve(); updatePeqHeadroomNote(); peqScheduleReapply();
-    });
-    const typeSel = row.querySelector('.peq-band-type');
-    typeSel.addEventListener('change', () => {
-      band.type = PEQ_TYPES.includes(typeSel.value) ? typeSel.value : 'peaking';
-      peqUpdateGainCell(row, band);
-      state.dsp.peq.preset = 'custom';
-      drawPeqCurve(); updatePeqHeadroomNote(); peqScheduleReapply();
-    });
-    const freqS = row.querySelector('.peq-freq-slider');
-    const freqV = row.querySelector('.peq-freq-val');
-    freqS.addEventListener('input', () => {
-      band.freq = peqFreqFromSlider(parseInt(freqS.value, 10));
-      freqV.textContent = peqFormatFreq(band.freq);
-      drawPeqCurve();
-    });
-    freqS.addEventListener('change', () => { state.dsp.peq.preset = 'custom'; peqScheduleReapply(); });
-    const gainS = row.querySelector('.peq-gain-slider');
-    const gainV = row.querySelector('.peq-gain-val');
-    gainS.addEventListener('input', () => {
-      band.gain = parseInt(gainS.value, 10) / 2;
-      gainV.textContent = peqFormatGain(band.gain);
-      drawPeqCurve(); updatePeqHeadroomNote();
-    });
-    gainS.addEventListener('change', () => { state.dsp.peq.preset = 'custom'; peqScheduleReapply(); });
-    const qS = row.querySelector('.peq-q-slider');
-    const qV = row.querySelector('.peq-q-val');
-    qS.addEventListener('input', () => {
-      band.q = peqQFromSlider(parseInt(qS.value, 10));
-      qV.textContent = `Q ${band.q.toFixed(2)}`;
-      drawPeqCurve();
-    });
-    qS.addEventListener('change', () => { state.dsp.peq.preset = 'custom'; peqScheduleReapply(); });
-
-    peqUpdateGainCell(row, band);
-    list.appendChild(row);
-  });
-}
-
-function syncPeqModalUI() {
-  const peq = state.dsp.peq;
-  const cb = document.getElementById('togglePeq');
-  const editor = document.getElementById('peqEditor');
-  const peqCard = document.getElementById('peqCard');
-  if (peqCard) peqCard.classList.toggle('active', peq.enabled);
-  if (cb) cb.checked = peq.enabled;
-  const toggleMusePeq = document.getElementById('toggleMusePeq');
-  if (toggleMusePeq) toggleMusePeq.checked = peq.enabled;
-  const pStatus = document.getElementById('musePeqStatus');
-  if (pStatus) pStatus.textContent = peq.enabled ? '啟用' : '停用';
-  if (editor) editor.style.display = peq.enabled ? 'block' : 'none';
-  document.querySelectorAll('#peqPresetSelector .dsp-pill').forEach(p =>
-    p.classList.toggle('active', peq.enabled && peq.preset !== 'custom' && p.getAttribute('data-peq-preset') === peq.preset));
-  if (peq.enabled) { buildPeqBandRows(); drawPeqCurve(); }
-  buildPeqSlotRow();
-  updatePeqHeadroomNote();
-  updatePeqHint();
-  drawMusePeqCanvas();
-  syncMuseBandEditor();
 }
 
 // ----------------- User PEQ Slots: 6 named saved setups (localStorage) -----------------
@@ -20821,68 +20638,26 @@ function buildPeqSlotRow() {
   };
 
   slots.forEach((slot, i) => row.appendChild(makeChip(slot, i)));
+  syncPeqSlotSelection();
 }
 
 function loadPeqSlot(slot) {
-  state.dsp.peq.enabled = true;
-  state.dsp.peq.preset = 'custom';
-  state.dsp.peq.bands = slot.bands.map(b => ({ ...b }));
-  const cb = document.getElementById('togglePeq');
-  if (cb) cb.checked = true;
-  const peqCard = document.getElementById('peqCard');
-  if (peqCard) peqCard.classList.add('active');
-  const editor = document.getElementById('peqEditor');
-  if (editor) editor.style.display = 'block';
-  buildPeqBandRows();
-  drawPeqCurve();
-  updatePeqHeadroomNote();
-  peqScheduleReapply();
+  editPeq((peq) => {
+    peq.enabled = true;
+    peq.bands = slot.bands.map(b => ({ ...b }));
+    fitPeqDbRange();
+  });
   showToast(`🎚️ 已載入 PEQ 設定「${slot.name}」`);
 }
 
-function initPeqControls() {
-  const togglePeq = document.getElementById('togglePeq');
-  const peqEditor = document.getElementById('peqEditor');
-  const presetSelector = document.getElementById('peqPresetSelector');
-
-  if (togglePeq) {
-    togglePeq.addEventListener('change', () => {
-      state.dsp.peq.enabled = togglePeq.checked;
-      const peqCard = document.getElementById('peqCard');
-      if (peqCard) peqCard.classList.toggle('active', togglePeq.checked);
-      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      if (peqEditor) peqEditor.style.display = togglePeq.checked ? 'block' : 'none';
-      if (togglePeq.checked) { buildPeqBandRows(); drawPeqCurve(); }
-      updatePeqHeadroomNote();
-      updatePeqHint();
-      updateSignalPathUI();
-      peqScheduleReapply();
-    });
-  }
-
-  if (presetSelector) {
-    presetSelector.addEventListener('click', (e) => {
-      const btn = e.target.closest('.dsp-pill');
-      if (!btn) return;
-      const key = btn.getAttribute('data-peq-preset');
-      if (!key || !PEQ_PRESETS[key]) return;
-      presetSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
-      const peq = state.dsp.peq;
-      peq.preset = key;
-      peq.bands = [];
-      for (let i = 0; i < PEQ_BAND_COUNT; i++) {
-        const src = PEQ_PRESETS[key][i];
-        peq.bands.push(src ? { ...src } : defaultPeqBand(i));
-      }
-      buildPeqBandRows();
-      drawPeqCurve();
-      updatePeqHeadroomNote();
-      peqScheduleReapply();
-    });
-  }
-
-  syncPeqModalUI();
+// Marks the saved setup that matches the current bands
+function syncPeqSlotSelection() {
+  const row = document.getElementById('peqSlotRow');
+  if (!row) return;
+  const current = JSON.stringify(normalizePeqSettings(state.dsp.peq).bands);
+  const slots = getPeqSlots();
+  [...row.children].forEach((chip, i) =>
+    chip.classList.toggle('is-current', !!slots[i] && JSON.stringify(slots[i].bands) === current));
 }
 
 // ========================================================
@@ -20917,6 +20692,7 @@ function syncConvModalUI() {
     badge.style.color = active ? '#fb923c' : '';
   }
   if (removeBtn) removeBtn.style.display = conv.irPath ? '' : 'none';
+  if (window.RoomCorrection) window.RoomCorrection.syncPeq();
   updateConvInfo();
 }
 
@@ -20964,6 +20740,7 @@ async function restartCurrentStreamWithDsp() {
   const track = state.queue[state.currentTrackIndex];
   if (!track || track.isDemo || !state.isPlaying) return;
   if (!track.filePath && !track.isTidal) return;
+  if (dsfDirectActive(track)) return;
   const curSec = getCurrentPlaybackTime();
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(track), Math.floor(curSec), buildDspOptions(track));
@@ -20994,6 +20771,29 @@ async function restartCurrentStreamWithDsp() {
   nativeAudio.play().catch(e => console.error(e));
 }
 
+// Changes the settings of a device that the player bar does not show.
+function changeZoneDsp(zoneId, change) {
+  const dsp = getZoneDspProfile(zoneId);
+  change(dsp);
+  saveZoneDspProfile(zoneId, dsp);
+}
+
+// Use an IR file, on the current device unless another is given. Loading one implies wanting it active.
+function applyConvIr(irPath, zoneId = state.activeAudioZone) {
+  if (zoneId !== state.activeAudioZone) {
+    changeZoneDsp(zoneId, (dsp) => { dsp.conv = { enabled: true, irPath }; });
+    return;
+  }
+  state.dsp.conv.irPath = irPath;
+  state.dsp.conv.enabled = true;
+  convInfoCache = null;
+  localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+  if (typeof saveZoneDspProfile === 'function' && state.activeAudioZone) saveZoneDspProfile(state.activeAudioZone, state.dsp);
+  syncConvModalUI();
+  updateSignalPathUI();
+  if (state.isPlaying) restartCurrentStreamWithDsp();
+}
+
 function initConvControls() {
   const toggleConv = document.getElementById('toggleConv');
   const pickBtn = document.getElementById('convPickIr');
@@ -21016,14 +20816,7 @@ function initConvControls() {
       let picked = null;
       try { picked = await window.electronAPI.pickIrFile(); } catch (e) { return; }
       if (!picked) return;
-      state.dsp.conv.irPath = picked;
-      if (!state.dsp.conv.enabled) state.dsp.conv.enabled = true; // loading an IR implies wanting it active
-      convInfoCache = null;
-      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      if (typeof saveZoneDspProfile === 'function' && state.activeAudioZone) saveZoneDspProfile(state.activeAudioZone, state.dsp);
-      syncConvModalUI();
-      updateSignalPathUI();
-      if (state.isPlaying) restartCurrentStreamWithDsp();
+      applyConvIr(picked);
       showToast('🌊 卷積 IR 已載入');
     });
   }
@@ -21614,7 +21407,7 @@ function closeUfEditor() {
 async function ufSaveFlow() {
   const spec = ufSpecFromForm();
   if (!spec.name) { showToast('⚠️ 請先為濾波器取名稱'); return; }
-  const r = await window.electronAPI.saveFilterSlot(spec);
+  const r = await window.electronAPI.saveFilterSlot(spec).catch(e => ({ ok: false, error: e && e.message }));
   if (!r || (!r.ok && !Array.isArray(r.slots) && !Array.isArray(r))) {
     showToast('⚠️ 儲存失敗：' + ((r && r.error) || '未知錯誤'));
     return;
@@ -21632,7 +21425,7 @@ async function ufSaveFlow() {
 }
 
 async function ufDeleteFlow(slotId) {
-  const r = await window.electronAPI.deleteFilterSlot(slotId);
+  const r = await window.electronAPI.deleteFilterSlot(slotId).catch(() => null);
   if (!r || (!r.ok && !Array.isArray(r.slots) && !Array.isArray(r))) {
     showToast('⚠️ 刪除失敗');
     return;
@@ -21706,7 +21499,7 @@ function ufCopyFlow(slotId) {
       loadFilterPluginsUI();
       showToast(`已複製到槽 ${target.slice(3)}`);
     }
-  });
+  }).catch(e => showToast('⚠️ 儲存失敗：' + ((e && e.message) || '未知錯誤')));
 }
 
 function initUserFilterControls() {
@@ -21792,6 +21585,15 @@ function setDspPillDisabled(el, disabled, reason = '') {
   }
 }
 
+// 電台、擷取、Spotify Connect 或 AirPlay 接收正在播放
+let _liveSourceActive = false;
+function syncLiveSourceState() {
+  const active = !!(_radioActiveSessionId || _audioCaptureActiveStreamId || _airplayRxActiveStreamId);
+  if (active === _liveSourceActive) return;
+  _liveSourceActive = active;
+  syncDspInteractionConstraints();
+}
+
 function isAirplayOutputZone() {
   return !!(
     (state.activeAudioZone && String(state.activeAudioZone).startsWith('airplay:'))
@@ -21856,8 +21658,10 @@ function syncDspInteractionConstraints() {
   const rateMode = String(state.dsp.rateMode || '4x').toLowerCase();
   const isDsd = isDsdRateMode(rateMode);
   const isDop = state.dsp.dsdTransport === 'dop';
-  const isTrellisM8 = Number(state.dsp.dsdOrder) === 79;
-  const dacBits = Number(state.dsp.dacBits || 0);
+  const dsfDirect = !!state.dsp.dsfDirect;
+  document.querySelectorAll('#dspDsfDirectSelector .dsp-pill[data-dsf-direct]').forEach(p => {
+    p.classList.toggle('active', (p.dataset.dsfDirect === 'on') === dsfDirect);
+  });
 
   // 1. PCM vs DSD exclusive parameter groups
   const orderGroup = document.getElementById('dspOrderGroup');
@@ -21867,9 +21671,9 @@ function syncDspInteractionConstraints() {
   });
 
   const transportGroup = document.getElementById('dspDsdTransportGroup');
-  if (transportGroup) transportGroup.classList.toggle('is-dsp-locked', !isDsd);
+  if (transportGroup) transportGroup.classList.toggle('is-dsp-locked', !isDsd && !dsfDirect);
   document.querySelectorAll('#dspDsdTransportSelector .dsp-pill[data-dsd-transport]').forEach(p => {
-    setDspPillDisabled(p, !isDsd, msg('僅 DSD 升頻模式適用', 'Applies to DSD upsampling mode only'));
+    setDspPillDisabled(p, !isDsd && !dsfDirect, msg('僅 DSD 升頻模式適用', 'Applies to DSD upsampling mode only'));
   });
   const toggle48k = document.getElementById('dspDsd48kToggle');
   if (toggle48k) {
@@ -21888,18 +21692,16 @@ function syncDspInteractionConstraints() {
     toggle48k.classList.toggle('active', !!(state.dsp.dsd48k && !lock48k));
   }
 
-  // DSD Headroom buttons (-3 / -6 / -0.5 dB) apply to DSD only; De-Clip stays enabled in both PCM & DSD
+  // DSD Headroom buttons (-4 / -3 / -6 / -0.5 dB) apply to DSD only
   document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
     setDspPillDisabled(p, !isDsd, msg('DSD 餘裕僅套用於 1-bit DSD 調變', 'DSD headroom applies to 1-bit DSD modulation only'));
   });
 
-  // 2. DSD rate constraints: DoP supports DSD64 only; Trellis-7 M8 supports up to DSD256
+  // 2. DSD rate constraints: DoP supports DSD64 only
   document.querySelectorAll('#dspDsdRateSelector .dsp-pill[data-rate-mode]').forEach(p => {
     const rm = String(p.getAttribute('data-rate-mode') || '').toLowerCase();
     if (isDsd && isDop && rm !== 'dsd64') {
       setDspPillDisabled(p, true, msg('DoP 176.4 kHz 傳輸僅支援 DSD64', 'DoP 176.4 kHz transport supports DSD64 only'));
-    } else if (isTrellisM8 && rm === 'dsd512') {
-      setDspPillDisabled(p, true, msg('Trellis-7 M8 調變器最高支援 DSD256', 'Trellis-7 M8 modulator supports up to DSD256'));
     } else {
       setDspPillDisabled(p, false);
     }
@@ -21907,9 +21709,6 @@ function syncDspInteractionConstraints() {
 
   if (isDsd && isDop && rateMode !== 'dsd64') {
     state.dsp.rateMode = 'dsd64';
-    changed = true;
-  } else if (isDsd && isTrellisM8 && rateMode === 'dsd512') {
-    state.dsp.rateMode = 'dsd256';
     changed = true;
   }
   if (changed) {
@@ -21932,26 +21731,14 @@ function syncDspInteractionConstraints() {
     setDspPillDisabled(p, isDsd, msg('DSD 為 1-bit 串流，不適用 PCM 位元深度量化', 'DSD is 1-bit; PCM bit-depth quantization does not apply'));
   });
 
-  // 4. Quantization Dither vs DSD & 32-bit PCM
-  const pcmOnlyShapers = ['shaped', 'shibata', 'shibata-safe'];
-  const lockAllNonNoneDither = !isDsd && dacBits === 32;
+  // 4. Quantization dither applies to PCM output; the DSD modulators have their own.
+  // The saved choice stays, so it is back when DSD upsampling is turned off.
+  const ditherLocked = isDsd && !!state.dsp.enabled && !state.dsp.analogProcessingEnabled;
+  const ditherGroup = document.getElementById('dspDitherGroup');
+  if (ditherGroup) ditherGroup.classList.toggle('is-dsp-locked', ditherLocked);
   document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
-    const dm = String(p.getAttribute('data-dither') || '');
-    if (isDsd && pcmOnlyShapers.includes(dm)) {
-      setDspPillDisabled(p, true, msg('DSD 模式停用高階 PCM 噪聲整形，避免超聲噪聲灌入調變器失真', 'High-order PCM noise shaping is disabled in DSD mode to prevent modulator overload'));
-    } else if (lockAllNonNoneDither && dm !== 'none') {
-      setDspPillDisabled(p, true, msg('32-bit 原生輸出無需額外量化抖動', '32-bit native output requires no quantization dither'));
-    } else {
-      setDspPillDisabled(p, false);
-    }
+    setDspPillDisabled(p, ditherLocked, msg('DSD 升頻使用內建抖動，此選項僅適用 PCM 輸出', 'DSD upsampling uses its own dither; this option applies to PCM output only'));
   });
-  if (isDsd && pcmOnlyShapers.includes(String(state.dsp.dither || ''))) {
-    state.dsp.dither = 'gauss';
-    changed = true;
-  } else if (lockAllNonNoneDither && state.dsp.dither !== 'none') {
-    state.dsp.dither = 'none';
-    changed = true;
-  }
   document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dither') === String(state.dsp.dither || 'tpdf'));
   });
@@ -22073,6 +21860,9 @@ function syncDspInteractionConstraints() {
     musePanelSrcEl.classList.toggle('is-dsp-locked', srcLocked);
     if (srcLocked) {
       musePanelSrcEl.querySelectorAll('.dsp-pill').forEach(p => {
+        if (p.hasAttribute('data-dsf-direct')) return; // DSF 直通不受取樣率轉換開關影響
+        if (dsfDirect && !isAirplay && p.hasAttribute('data-dsd-transport')) return; // 直通的 DSD 檔仍依此選擇傳輸方式
+        if (!analogExclusive && p.hasAttribute('data-declip')) return; // 削波修復不需要取樣率轉換
         setDspPillDisabled(p, true, srcLockedReason);
       });
     }
@@ -22113,7 +21903,7 @@ function syncDspInteractionConstraints() {
   };
   const rgNormNow = normalizeReplayGainSettings(state.dsp && state.dsp.replayGain);
   const rgLabelMap = { off: '停用', track: '曲目', album: '專輯', auto: '智慧' };
-  lockNonAnalogBlock('museCardHeadroom', 'musePanelHeadroom', 'toggleMuseHeadroom', 'museHeadroomStatus', !!(state.dsp && state.dsp.headroomEnabled));
+  lockNonAnalogBlock('museCardHeadroom', 'musePanelHeadroom', 'toggleMuseHeadroom', 'museHeadroomStatus', isHeadroomPageOn(state.dsp));
   lockNonAnalogBlock('museCardReplayGain', 'musePanelReplayGain', 'toggleMuseReplayGain', 'museReplayGainStatus', rgNormNow.mode !== 'off', rgLabelMap[rgNormNow.mode] || '啟用');
   lockNonAnalogBlock('museCardCrossfeed', 'musePanelCrossfeed', 'toggleMuseCrossfeed', 'museCrossfeedStatus', !!(state.dsp && state.dsp.crossfeedEnabled));
   lockNonAnalogBlock('museCardPeq', 'musePanelPeq', 'toggleMusePeq', 'musePeqStatus', !!(state.dsp && state.dsp.peq && state.dsp.peq.enabled));
@@ -22121,10 +21911,23 @@ function syncDspInteractionConstraints() {
   const bypassAllEl = document.getElementById('toggleMuseBypassAll');
   if (bypassAllEl) bypassAllEl.disabled = analogExclusive;
 
+  // 即時來源做不到的選項
+  if (!srcLocked && _liveSourceActive) {
+    document.querySelectorAll('#dspPhaseSelector .dsp-pill[data-phase^="sinc-"]').forEach(p => {
+      setDspPillDisabled(p, true, msg('延遲超過 0.7 秒，即時來源改用切趾・陡降', 'Adds over 0.7 s of delay; live sources use Apod-3 instead'));
+    });
+  }
+  const linearPhaseEl = document.getElementById('toggleMusePeqLinearPhase');
+  if (linearPhaseEl && !analogExclusive) {
+    linearPhaseEl.disabled = _liveSourceActive;
+    linearPhaseEl.parentElement.title = _liveSourceActive ? msg('即時來源固定使用最小相位', 'Live sources always use minimum phase') : '';
+  }
+
   // 9. 面板頂端以一行文字說明目前為何停用，並可直接切換
   if (isAirplay) setDspPanelNote('musePanelSrc', airplaySrcReason);
-  else if (analogExclusive) setDspPanelNote('musePanelSrc', '類比處理使用中，取樣率轉換已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', 'toggleMuseSrc'));
-  else if (!srcExclusive) setDspPanelNote('musePanelSrc', '目前停用', '啟用', () => switchDspBlock(null, 'toggleMuseSrc'));
+  else if (analogExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '類比處理使用中，取樣率轉換已停用，DSF 直通仍有效' : '類比處理使用中，取樣率轉換已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', 'toggleMuseSrc'));
+  else if (!srcExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '取樣率轉換已停用，DSF 直通仍有效' : '目前停用', '啟用', () => switchDspBlock(null, 'toggleMuseSrc'));
+  else if (_liveSourceActive && String(state.dsp.filterPhase || '').startsWith('sinc-')) setDspPanelNote('musePanelSrc', '即時來源改用切趾・陡降濾波器');
   else setDspPanelNote('musePanelSrc', '');
   if (srcExclusive) setDspPanelNote('musePanelAnalog', '取樣率轉換使用中，類比處理已停用', '改用這個', () => switchDspBlock('toggleMuseSrc', 'toggleMuseAnalog'));
   else setDspPanelNote('musePanelAnalog', '');
@@ -22169,7 +21972,7 @@ function triggerLiveDspUpdate(options = {}) {
   if (!track || track.isDemo || !track.filePath) return;
   const ext = (track.formatName || '').toUpperCase();
   const isDsd = ext === 'DSF' || ext === 'DFF' || /\.(dsf|dff)$/i.test(track.filePath);
-  const shouldRestart = !!state.dsp.enabled || (!!options.forceNativeDsdRestart && isDsd);
+  const shouldRestart = (!!state.dsp.enabled && !dsfDirectActive(track)) || (!!options.forceNativeDsdRestart && isDsd);
   if (!shouldRestart) return;
 
   // Debounce rapid DSP clicks/slider drags (250ms) to avoid back-to-back stream restarts
@@ -22227,7 +22030,7 @@ function initDspControls() {
 
       // If a track is currently playing, switch stream seamlessly
       const track = state.queue[state.currentTrackIndex];
-      if (track && !track.isDemo && track.filePath && state.isPlaying) {
+      if (track && !track.isDemo && track.filePath && state.isPlaying && !dsfDirectActive(track)) {
         const curSec = getCurrentPlaybackTime();
         if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
           window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(track), Math.floor(curSec), buildDspOptions(track));
@@ -22281,7 +22084,6 @@ function initDspControls() {
       if (!btn || btn.disabled) return;
       const rateMode = btn.getAttribute('data-rate-mode');
       if (!rateMode) return;
-      if (rateMode === 'dsd512' && Number(state.dsp?.dsdOrder) === 79) return;
 
       document.querySelectorAll('#dspRateSelector .dsp-pill, #dspDsdRateSelector .dsp-pill').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
@@ -22399,7 +22201,7 @@ function initDspControls() {
       }
       const hadOtherBlocks = !!(
         (state.dsp && state.dsp.enabled)
-        || (state.dsp && state.dsp.headroomEnabled)
+        || isHeadroomPageOn(state.dsp)
         || (state.dsp && state.dsp.crossfeedEnabled)
         || (state.dsp && state.dsp.peq && state.dsp.peq.enabled)
         || (state.dsp && state.dsp.conv && state.dsp.conv.enabled)
@@ -22480,23 +22282,27 @@ function initDspControls() {
     });
   }
 
-  // DSD 餘裕 (-3 / -6 / -0.5 dB) 與削波修復
+  const dspDeclipSelector = document.getElementById('dspDeclipSelector');
+  if (dspDeclipSelector) {
+    dspDeclipSelector.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-pill[data-declip]');
+      const on = !!btn && btn.dataset.declip === 'on';
+      if (!btn || btn.disabled || on === !!state.dsp.declip) return;
+      state.dsp.declip = on;
+      syncDeclipUI();
+      syncDspInteractionConstraints();
+      peqScheduleReapply(); // 取樣率轉換關閉時也要立即生效
+    });
+  }
+
+  // DSD 餘裕 (-4 / -3 / -6 / -0.5 dB)
   const dspDsdHeadroomSelector = document.getElementById('dspDsdHeadroomSelector');
   if (dspDsdHeadroomSelector) {
     dspDsdHeadroomSelector.addEventListener('click', (e) => {
-      const declipBtn = e.target.closest('#toggleDspDeclip');
-      if (declipBtn) {
-        if (declipBtn.disabled) return;
-        state.dsp.declip = !state.dsp.declip;
-        declipBtn.classList.toggle('active', !!state.dsp.declip);
-        localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-        triggerLiveDspUpdate();
-        return;
-      }
       const btn = e.target.closest('.dsp-pill[data-dsd-headroom]');
       if (!btn || btn.disabled) return;
       const val = Number(btn.getAttribute('data-dsd-headroom'));
-      state.dsp.dsdHeadroomDb = [-6, -3, -0.5].includes(val) ? val : -3;
+      state.dsp.dsdHeadroomDb = normalizeDsdHeadroomDb(val);
       dspDsdHeadroomSelector.querySelectorAll('.dsp-pill[data-dsd-headroom]').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
@@ -22504,26 +22310,7 @@ function initDspControls() {
     });
   }
 
-  // 超音波噪聲防護濾波器選擇 (none, 30k, 40k)
-  const dspUltrasonicSelector = document.getElementById('dspUltrasonicSelector');
-  const dspActiveUltrasonicHint = document.getElementById('dspActiveUltrasonicHint');
-  if (dspUltrasonicSelector) {
-    dspUltrasonicSelector.addEventListener('click', (e) => {
-      const btn = e.target.closest('.dsp-pill');
-      if (!btn || btn.disabled) return;
-      const mode = normalizeUltrasonicFilter(btn.getAttribute('data-ultrasonic'));
-
-      dspUltrasonicSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
-
-      state.dsp.ultrasonicFilter = mode;
-      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      if (dspActiveUltrasonicHint) dspActiveUltrasonicHint.textContent = btn.textContent;
-      triggerLiveDspUpdate();
-    });
-  }
-
-  // 量化抖動演算法選擇 (gauss1, tpdf, none)
+  // 量化抖動演算法選擇
   const dspDitherSelector = document.getElementById('dspDitherSelector');
   const dspActiveDitherHint = document.getElementById('dspActiveDitherHint');
   if (dspDitherSelector) {
@@ -22576,9 +22363,6 @@ function initDspControls() {
       }, 350);
     });
   }
-
-  // Parametric Equalizer (PEQ) controls
-  initPeqControls();
 
   // Convolution (IR) controls (card below the PEQ card)
   initConvControls();
@@ -23237,6 +23021,11 @@ let currentNpViewMode = (() => {
 let _npViewSwitcherBound = false;
 let npAlbumInfoRenderToken = 0;
 
+function networkProtocolLabel(dev) {
+  const key = getDeviceProtocolKey(dev);
+  return key === 'airplay' ? 'AirPlay' : (key === 'slimproto' ? 'Squeezelite' : 'DLNA / UPnP');
+}
+
 function getNowPlayingZoneLabel() {
   if (isAsioZone(state.activeAudioZone) && state.activeAsioDevice) {
     return `${state.activeAsioDevice.name} (ASIO)`;
@@ -23293,6 +23082,7 @@ function applyNowPlayingStageState() {
     const modalOpen = !!(modal && modal.style.display !== 'none');
     window.RooDeckVisualizer.setVisible(modalOpen && mainMode === 'deck');
   }
+  if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setLyricsMode(mainMode === 'lyrics');
 
   const fontControls = document.getElementById('npLyricsFontControls');
   if (fontControls) {
@@ -23433,6 +23223,8 @@ function stepNpBackdropAnimation(runId, startTransformOverride = null) {
 
 function startNpBackdropAnimation() {
   if (!npDynamicBackdropEnabled || document.hidden || !isNowPlayingModalVisible()) return;
+  // A scene from lyrics-backdrop.js hides the picture: nothing to move
+  if (window.RooLyricsBackdrop && window.RooLyricsBackdrop.coversImage()) return;
   const imgEl = document.getElementById('nowPlayingBackdropImg');
   if (!imgEl || typeof imgEl.animate !== 'function') return;
 
@@ -23503,6 +23295,7 @@ function toggleNpDynamicBackdrop() {
     localStorage.setItem(NP_DYNAMIC_BACKDROP_STORAGE_KEY, npDynamicBackdropEnabled ? '1' : '0');
   } catch (e) {}
   updateNpDynamicBackdropBtnUI();
+  if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setEnabled(npDynamicBackdropEnabled);
   if (npDynamicBackdropEnabled) {
     startNpBackdropAnimation();
   } else {
@@ -23527,6 +23320,13 @@ function initNowPlayingViewSwitcher() {
     if (btnMotion) {
       btnMotion.addEventListener('click', toggleNpDynamicBackdrop);
       _npDynamicBackdropBound = true;
+    }
+    if (window.RooLyricsBackdrop) {
+      window.RooLyricsBackdrop.configure((imageShown) => {
+        if (imageShown) startNpBackdropAnimation();
+        else if (npBackdropAnim) stopNpBackdropAnimation(false);
+      });
+      window.RooLyricsBackdrop.setEnabled(npDynamicBackdropEnabled);
     }
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -23645,7 +23445,14 @@ function updateNowPlayingModalContent() {
   const coverSrc = (isSpotify && /^https?:\/\//i.test(rawCover))
     ? rawCover
     : (formatCoverSrc(rawCover) || defaultCover);
-  ['nowPlayingCoverImg', 'nowPlayingBackdropImg', 'nowPlayingLargeCoverImg'].forEach((imgId) => {
+  const coverImgIds = ['nowPlayingCoverImg', 'nowPlayingLargeCoverImg'];
+  if (window.RooLyricsBackdrop) {
+    const trackKey = track.filePath || [track.title, track.artist, track.album].join('|');
+    window.RooLyricsBackdrop.setTrack(trackKey, coverSrc, defaultCover);
+  } else {
+    coverImgIds.push('nowPlayingBackdropImg');
+  }
+  coverImgIds.forEach((imgId) => {
     const imgEl = document.getElementById(imgId);
     if (imgEl) {
       imgEl.src = coverSrc;
@@ -23692,7 +23499,7 @@ function updateNowPlayingModalContent() {
     ? 'SPOTIFY'
     : getAudioFormatFromPath(track.filePath || track.fileName, track.formatName || 'PCM').toUpperCase();
   const isTrkDsd = !isSpotify && (trackFmt === 'DSF' || trackFmt === 'DFF' || trackFmt === 'DSD');
-  const isDspDsd = state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode);
+  const isDspDsd = state.dsp && state.dsp.enabled && isDsdRateMode(shownDspForZone(state.dsp, state.activeAudioZone).rateMode);
   const sampleRateKhz = formatKhz(track.sampleRate || 44100);
   const bitDepth = track.bitsPerSample || (isTrkDsd ? 1 : 16);
   const formatBadge = document.getElementById('nowPlayingFormatBadge');
@@ -23805,6 +23612,7 @@ function openNowPlayingModal() {
   modal.style.display = 'flex';
   updateNowPlayingModalContent();
   applyNowPlayingStageState();
+  if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setVisible(true);
   if (npDynamicBackdropEnabled) {
     startNpBackdropAnimation();
   }
@@ -23822,6 +23630,7 @@ function closeNowPlayingModal() {
   if (window.RooDeckVisualizer) {
     window.RooDeckVisualizer.setVisible(false);
   }
+  if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setVisible(false);
   stopNpBackdropAnimation(false);
   modal.style.display = 'none';
   if (nowPlayingSyncInterval) {
@@ -24599,6 +24408,14 @@ let lastVolume = 1; // 解除靜音時回復的音量（預設最大）
 let lineOutRestoreVolume = null; // 解除 Line Out 時回復的音量
 let lastUserVolumeWriteMs = 0;
 
+// DSD 不能調音量，所以離開或回到 100% 時，即時來源要改送 PCM 或 DSD
+function onSlimFullVolumeChanged() {
+  updateSignalPathUI();
+  if (!state.dsp || !state.dsp.enabled || !isDsdRateMode(state.dsp.rateMode)) return;
+  syncAudioCaptureDsp();
+  syncAirplayReceiverDsp();
+}
+
 function applySyncedVolumeFromDevice(volPct, force = false) {
   if (typeof volPct !== 'number' || !Number.isFinite(volPct)) return;
   if (state.lineOut) return;
@@ -24609,7 +24426,9 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
   if (Math.round((state.volume || 0) * 100) === vol100) return;
 
   if (v > 0) lastVolume = v;
+  const wasFull = state.volume >= 0.995;
   state.volume = v;
+  if (isActiveZoneSlim() && wasFull !== (vol100 >= 100)) onSlimFullVolumeChanged();
   if (typeof followSpotifyVolume === 'function') followSpotifyVolume(vol100);
   const activeZ = state.activeAudioZone || 'local';
   if (typeof saveZoneVolume === 'function') saveZoneVolume(activeZ, v);
@@ -24685,7 +24504,9 @@ function sendDlnaVolumeThrottled(devId, devProto, targetVol) {
 
 function applyVolume(v) {
   if (v > 0 && !state.lineOut) lastVolume = v;
+  const wasFull = state.volume >= 0.995;
   state.volume = v;
+  if (isActiveZoneSlim() && wasFull !== (v >= 0.995)) onSlimFullVolumeChanged();
   lastUserVolumeWriteMs = Date.now();
   const activeZ = state.activeAudioZone || 'local';
   if (activeZ === 'local') {
@@ -25048,6 +24869,18 @@ function initRooSignalPathControls() {
     timelineStepDsp.addEventListener('click', openDspModalHandler);
   }
 
+  ['timelineStepLoudness', 'timelineStepChannel'].forEach(id => {
+    const step = document.getElementById(id);
+    if (!step) return;
+    step.style.cursor = 'pointer';
+    step.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleRooSignalPathPopover(false);
+      navigateTo('dsp');
+      switchMuseTab('headroom');
+    });
+  });
+
   const timelineStepRg = document.getElementById('timelineStepRg');
   if (timelineStepRg) {
     timelineStepRg.style.cursor = 'pointer';
@@ -25154,9 +24987,9 @@ function isDsdFilePath(filePath) {
   return /\.(dsf|dff)$/i.test(String(filePath || ''));
 }
 
-function exclusiveSupportedRates() {
-  if (!exclusiveCap || !exclusiveCap.ok || !Array.isArray(exclusiveCap.supported)) return [];
-  const rates = exclusiveCap.supported
+function exclusiveSupportedRates(cap = exclusiveCap) {
+  if (!cap || !cap.ok || !Array.isArray(cap.supported)) return [];
+  const rates = cap.supported
     .filter(s => s && s.sub !== 'asio-dsd')
     .map(s => Number(s.rate) || 0)
     .filter(r => r > 0);
@@ -25172,8 +25005,8 @@ function exclusiveSupportedDsdRates() {
   return Array.from(new Set(rates)).sort((a, b) => b - a);
 }
 
-function exclusiveSupportedBits() {
-  if (exclusiveCap && exclusiveCap.ok && Number(exclusiveCap.mixBits) >= 32) return 32;
+function exclusiveSupportedBits(cap = exclusiveCap) {
+  if (cap && cap.ok && Number(cap.mixBits) >= 32) return 32;
   return 24;
 }
 
@@ -25394,7 +25227,10 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
   if (!exclusiveActive || !exclusiveRate) return;
   if (!window.electronAPI || !window.electronAPI.exclusiveQueueNext) return;
   if (exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
-  if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= 10.0)) return;
+  // 音效與升頻要讓下一首的前振鈴接進目前曲目的結尾，必須在結尾算好之前備妥下一首
+  const processed = (state.dsp && state.dsp.enabled) || peqPayloadJson() || convPayloadJson() || hasActiveDspExtra();
+  const leadSec = processed ? 20.0 : 10.0;
+  if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= leadSec)) return;
   exclusiveGaplessQueuedFor = state.currentTrackIndex;
   const queueEpoch = _queueEditEpoch;
 
@@ -25405,19 +25241,19 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
 
   try {
     const isAsio = isAsioZone(state.activeAudioZone);
-    const engineOn = !isAnalogExclusiveMode() && !!(state.dsp && state.dsp.enabled);
+    const dsp = effectiveDspForTrack(nextTrack);
+    const engineOn = !isAnalogExclusiveMode(dsp) && !!dsp.enabled;
     const isDsdFile = isDsdFilePath(nextTrack.filePath);
     const srcRate = Number(nextTrack.sampleRate) || 44100;
     const rgInfo = computeReplayGainInfo(nextTrack);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
-    const peqJson = peqPayloadJson();
-    const convJson = convPayloadJson();
-    const dspExtraJson = dspExtraPayloadJson();
-    const extraActive = hasActiveDspExtra();
-    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    const peqJson = peqPayloadJson(dsp);
+    const convJson = convPayloadJson(dsp);
+    const dspExtraJson = dspExtraPayloadJson(dsp);
+    const extraActive = hasActiveDspExtra(dsp);
+    const wantDop = dsp.dsdTransport === 'dop';
     const dsdOrder = (state.dsp && state.dsp.dsdOrder) || 5;
     const filterPhase = (state.dsp && state.dsp.filterPhase) || 'precise-linear';
-    const ultrasonicFilter = effectiveUltrasonicFilter(nextTrack);
     const dither = (state.dsp && state.dsp.dither) || 'tpdf';
     const dsd48k = !!(state.dsp && state.dsp.dsd48k);
     let nextUrl = null;
@@ -25434,10 +25270,12 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         if (dsdBase * dsdMult !== exclusiveRate) return;
         nextUrl = await window.electronAPI.getSoxStreamUrl(
           nextTrack.filePath, 0, 0, state.dsp.rateMode, dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, dsd48k, null, true, true, dspExtraJson
+          peqJson, convJson, dither, rgGainDb, false, dsd48k, null, true, true, dspExtraJson
         );
       }
     } else if (isDsdFile && !engineOn) {
+      // 直通曲目能以原生 DSD 輸出時不接在 PCM 串流後面，換曲時另開 DSD 串流
+      if (dsfDirectActive(nextTrack) && isAsio && !wantDop && exclusiveSupportedDsdRates().includes(Math.max(2822400, srcRate))) return;
       if (wantDop && exclusiveRate === 176400 && exclusiveBits === 24) {
         nextUrl = await window.electronAPI.getDsdStreamUrl(nextTrack.filePath, 0, peqJson, convJson, rgGainDb, true, true, false, dspExtraJson);
       } else if (!wantDop && exclusiveRate === 88200 && exclusiveBits === 24) {
@@ -25450,7 +25288,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         if (exclusiveRate !== 176400 || exclusiveBits !== 24) return;
         nextUrl = await window.electronAPI.getSoxStreamUrl(
           nextTrack.filePath, 0, 176400, 'dsd64', dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, true, false, 24, true, true, dspExtraJson
+          peqJson, convJson, dither, rgGainDb, true, false, 24, true, true, dspExtraJson
         );
       } else {
         const effTarget = requestedDsd ? calculateTargetSampleRate(srcRate, '4x') : rawTarget;
@@ -25460,13 +25298,18 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         if (outBits !== exclusiveBits) return;
         nextUrl = await window.electronAPI.getSoxStreamUrl(
           nextTrack.filePath, 0, exRate, '', dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, dsd48k,
+          peqJson, convJson, dither, rgGainDb, false, dsd48k,
           outBits, true, (exRate >= 352800 || outBits === 32), dspExtraJson
         );
       }
     }
 
-    if (!nextUrl || queueEpoch !== _queueEditEpoch) return;
+    if (!nextUrl) return;
+    if (queueEpoch !== _queueEditEpoch) {
+      // 準備期間佇列被更動：取消備妥的串流，前振鈴才不會接到目前曲目的結尾
+      try { window.electronAPI.exclusiveClearNext(nextUrl); } catch (err) {}
+      return;
+    }
     const qRes = await window.electronAPI.exclusiveQueueNext({
       url: nextUrl,
       rate: exclusiveRate,
@@ -25475,7 +25318,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
     });
     if (queueEpoch !== _queueEditEpoch) {
       // 預掛期間佇列被更動：撤回，等下一次進度事件依新順序重新預掛
-      try { window.electronAPI.exclusiveClearNext(); } catch (err) {}
+      try { window.electronAPI.exclusiveClearNext(nextUrl); } catch (err) {}
       return;
     }
     if (qRes && qRes.ok) {
@@ -25714,7 +25557,7 @@ function exclusiveOutputMatchesSource(track) {
   const srcRate = Number(track.sampleRate) || 44100;
   if (isDsdFilePath(track.filePath)) {
     if (exclusiveDsdNative) return true;
-    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
+    const wantDop = effectiveDspForTrack(track).dsdTransport === 'dop';
     return wantDop && exclusiveRate === 176400 && srcRate === 2822400 && /\.dsf$/i.test(track.filePath);
   }
   const srcBits = Number(track.bitDepth || track.bitsPerSample) || 16;
@@ -29876,6 +29719,26 @@ function initAudioZones() {
       });
     }
 
+    if (window.electronAPI.onSlimPlaybackFailed) {
+      window.electronAPI.onSlimPlaybackFailed(({ deviceId, error, streamUrl }) => {
+        if (streamUrl) {
+          failPodcastOnSlim(deviceId, streamUrl, error);
+          return;
+        }
+        dlnaGaplessQueuedByZone.delete(deviceId);
+        showToast(`❌ Squeezelite 播放失敗: ${error}`);
+        const z = deviceId === state.activeAudioZone ? state : (state.zones && state.zones[deviceId]);
+        if (!z) return;
+        z.isPlaying = false;
+        if (z === state) {
+          clearDlnaPrepareUi();
+          updatePlayPauseBtnUI();
+        }
+        renderAudioDevicesList();
+      });
+      window.electronAPI.onSlimStatus(updateSqueezeliteStatusUI);
+    }
+
     if (window.electronAPI.onDlnaGaplessAdvanced) {
       window.electronAPI.onDlnaGaplessAdvanced((payload) => {
         const devId = (payload && typeof payload === 'object' && payload.deviceId) ? payload.deviceId : state.activeAudioZone;
@@ -30080,12 +29943,13 @@ function cloneDspConfig(dspObj) {
     rateMode: src.rateMode || '2x',
     dsdOrder: normalizeDsdOrder(src.dsdOrder),
     dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
+    dsfDirect: src.dsfDirect === true,
     dsd48k: !!src.dsd48k,
-    filterPhase: src.filterPhase || 'precise-linear',
-    ultrasonicFilter: normalizeUltrasonicFilter(src.ultrasonicFilter),
-    dither: src.dither || 'tpdf',
+    filterPhase: isValidFilterPhaseId(src.filterPhase) ? src.filterPhase : 'precise-linear',
+    dither: normalizeDither(src.dither),
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
-    dsdHeadroomDb: [-6, -3, -0.5].includes(Number(src.dsdHeadroomDb)) ? Number(src.dsdHeadroomDb) : -3,
+    dsdHeadroomDb: normalizeDsdHeadroomDb(src.dsdHeadroomDb),
+    ...normalizeHeadroomPage(src),
     declip: !!src.declip,
     analogProcessingEnabled: analogOn,
     radioEnhance: ['light', 'medium', 'strong'].includes(String(src.radioEnhance || '').toLowerCase()) ? String(src.radioEnhance).toLowerCase() : 'off',
@@ -30099,13 +29963,6 @@ function cloneDspConfig(dspObj) {
     analogWow: clonedActiveAnalog.analogWow,
     analogTexture: clonedActiveAnalog.analogTexture,
     analogModeParams: clonedAnalogModeParams,
-    delayLMs: Number.isFinite(Number(src.delayLMs)) ? Number(src.delayLMs) : 0,
-    delayRMs: Number.isFinite(Number(src.delayRMs)) ? Number(src.delayRMs) : 0,
-    balanceDb: Number.isFinite(Number(src.balanceDb)) ? Number(src.balanceDb) : 0,
-    invertL: !!src.invertL,
-    invertR: !!src.invertR,
-    loudnessEnabled: !!src.loudnessEnabled,
-    loudnessAttenuationDb: Number.isFinite(Number(src.loudnessAttenuationDb)) ? Number(src.loudnessAttenuationDb) : -15,
     crossfeedEnabled: !!src.crossfeedEnabled,
     crossfeedPreset: ['chumoy', 'bauer', 'meier'].includes(src.crossfeedPreset) ? src.crossfeedPreset : 'chumoy',
     crossfeedLevel: parseCrossfeedLevelNum(src.crossfeedLevel),
@@ -30250,16 +30107,6 @@ function syncDspControlsFromState() {
     }
   });
 
-  const curUltra = normalizeUltrasonicFilter(state.dsp.ultrasonicFilter);
-  document.querySelectorAll('#dspUltrasonicSelector .dsp-pill').forEach(p => {
-    const active = p.getAttribute('data-ultrasonic') === curUltra;
-    p.classList.toggle('active', active);
-    if (active) {
-      const hint = document.getElementById('dspActiveUltrasonicHint');
-      if (hint) hint.textContent = p.textContent;
-    }
-  });
-
   const curDither = String(state.dsp.dither || 'tpdf');
   document.querySelectorAll('#dspDitherSelector .dsp-pill').forEach(p => {
     const active = p.getAttribute('data-dither') === curDither;
@@ -30270,7 +30117,7 @@ function syncDspControlsFromState() {
     }
   });
 
-  const curDsdHr = String([-6, -3, -0.5].includes(Number(state.dsp.dsdHeadroomDb)) ? Number(state.dsp.dsdHeadroomDb) : -3);
+  const curDsdHr = String(normalizeDsdHeadroomDb(state.dsp.dsdHeadroomDb));
   document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dsd-headroom') === curDsdHr);
   });
@@ -30278,8 +30125,7 @@ function syncDspControlsFromState() {
   document.querySelectorAll('#dspDacBitsSelector .dsp-pill[data-dac-bits]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dac-bits') === curDacBits);
   });
-  const declipBtn = document.getElementById('toggleDspDeclip');
-  if (declipBtn) declipBtn.classList.toggle('active', !!state.dsp.declip);
+  syncDeclipUI();
   const curRadioEnh = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase()) ? String(state.dsp.radioEnhance).toLowerCase() : 'off';
   document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-radio-enhance') === curRadioEnh);
@@ -30300,9 +30146,10 @@ function formatZoneDspSummary(dspObj, isLocalZone = false, isAirPlayZone = false
     const m = String((dspObj && dspObj.rateMode) || '2x').toUpperCase();
     return srcOn ? `${isDsdRateMode(m) ? m : `${m} PCM`} • ASIO` : 'ASIO';
   }
-  const protoSuffix = isLocalZone ? '' : ' • DLNA';
-  if (!dspObj || !dspObj.enabled) return isLocalZone ? '原生直通' : 'DLNA';
-  const mode = String(dspObj.rateMode || '2x').toLowerCase();
+  const proto = isSlimZone(zoneId) ? 'Squeezelite' : 'DLNA';
+  const protoSuffix = isLocalZone ? '' : ` • ${proto}`;
+  if (!dspObj || !dspObj.enabled) return isLocalZone ? '原生直通' : proto;
+  const mode = String(shownDspForZone(dspObj, zoneId).rateMode || '2x').toLowerCase();
   if (isDsdRateMode(mode)) {
     if (isLocalZone) return state.exclusive ? '4x PCM' : '2x PCM';
     return `${mode.toUpperCase()}${protoSuffix}`;
@@ -30394,7 +30241,7 @@ async function stepZoneInlineTrack(zoneId, direction) {
         await nativeAudio.play();
       }
     } else if (window.electronAPI && window.electronAPI.playDlnaTrack) {
-      const zoneDsp = getZoneDspProfile(zoneId);
+      const zoneDsp = dspForZone(getZoneDspProfile(zoneId), zoneId);
       const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track, zoneDsp) : null;
       await window.electronAPI.playDlnaTrack(zoneId, track, 0, dspOpts);
     }
@@ -30461,7 +30308,7 @@ function formatZoneVolumeBadge(zoneId, isAirPlayZone) {
   }
   if (cap.supported) {
     const volSuffix = typeof cap.volume === 'number' ? ` (${cap.volume}%)` : '';
-    return { svg: ZONE_VOL_ICONS.sync, cls: 'vol-sync', title: `支援 UPnP 雙向音量同步${volSuffix}` };
+    return { svg: ZONE_VOL_ICONS.sync, cls: 'vol-sync', title: isSlimZone(zoneId) ? `音量${volSuffix}` : `支援 UPnP 雙向音量同步${volSuffix}` };
   }
   return { svg: ZONE_VOL_ICONS.fixed, cls: 'vol-fixed', title: '不支援軟體音量控制（固定電平輸出）' };
 }
@@ -30822,7 +30669,7 @@ function buildDlnaRxExternalDetail(track, fallbackText = 'DLNA') {
   const targetName = (isDlna && state.activeDlnaDevice && state.activeDlnaDevice.name)
     ? state.activeDlnaDevice.name
     : 'System Output';
-  const dspCfg = state.dsp || {};
+  const dspCfg = shownDspForZone(state.dsp, state.activeAudioZone) || {};
   const engineOn = !!dspCfg.enabled;
   const isNativeDsd = String(track.formatName || '').toUpperCase() === 'DSF'
     || /\.(dsf|dff)$/i.test(track.filePath || '');
@@ -30832,7 +30679,7 @@ function buildDlnaRxExternalDetail(track, fallbackText = 'DLNA') {
   if (dsdUpsample) {
     outLabel = String(dspCfg.rateMode || 'DSD').toUpperCase();
   } else if (isNativeDsd) {
-    outLabel = 'DSD';
+    outLabel = isActiveZoneSlim() && !slimSendsFileDsd(track, state.activeAudioZone) ? 'PCM' : 'DSD';
   } else if (engineOn && typeof calculateTargetSampleRate === 'function') {
     const outRate = calculateTargetSampleRate(srcRate, dspCfg.rateMode);
     outLabel = `${formatKhzLabel(outRate)}kHz`;
@@ -30937,8 +30784,14 @@ function buildLiveCrossfeedConfig() {
   return extra.crossfeedEnabled ? { preset: extra.crossfeedPreset, level: extra.crossfeedLevel } : null;
 }
 
-function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false } = {}) {
-  const dsp = state.dsp || {};
+// 即時的 DSD 升頻沒有限幅器，餘裕不足時調變器會失真，所以至少保留 DSD 的預設餘裕
+function liveBaseHeadroomDb(chosenDb, upsampling, dsd) {
+  if (dsd) return Math.min(chosenDb ?? 0, DEFAULT_DSD_HEADROOM_DB);
+  return chosenDb ?? (upsampling ? -3.0 : 0.0);
+}
+
+function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false, noDeclip = false } = {}) {
+  const dsp = shownDspForZone(state.dsp, state.activeAudioZone) || {};
   const enabled = !!dsp.enabled;
   const isDlna = isActiveZoneDlnaTarget();
   const isAirplay = respectAirplayZone && isActiveZoneAirplayTarget();
@@ -30959,22 +30812,36 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
       targetRate = sharedMaxRate;
     }
   }
+  const dsd48kFits = !wantsDsd || !isActiveZoneSlim() || sampleRateForMode(baseIn, dsdMode) * 48 / 44.1 <= slimMaxDsdRate(state.activeAudioZone);
   const pcmBits = (useExclusive && !wantsDsd && typeof exclusiveSupportedBits === 'function' && exclusiveSupportedBits() === 32) ? 32 : 24;
   const analogProcOn = !!dsp.analogProcessingEnabled;
   const effEnabled = !analogProcOn && enabled;
   const effTargetRate = effEnabled ? targetRate : baseIn;
   const effDsdMode = effEnabled ? dsdMode : '';
+  const fx = buildDspExtraPayload();
   return {
     enabled: effEnabled,
     irPath: buildConvPayload(dsp)?.irPath || null,
     peq: buildPeqPayload(),
     crossfeed: buildLiveCrossfeedConfig(),
+    extra: {
+      dither: dsp.dither || 'tpdf',
+      dacBits: fx.dacBits,
+      declip: fx.declip && !noDeclip,
+      declipHeadroomDb: dsp.headroomEnabled ? 0 : DEFAULT_DSD_HEADROOM_DB, // 重建的峰值超過滿刻度，不留餘裕會再被限幅
+      loudnessDb: fx.loudnessEnabled ? fx.loudnessAttenuationDb : 0,
+      delayLMs: fx.delayLMs,
+      delayRMs: fx.delayRMs,
+      balanceDb: fx.balanceDb,
+      invertL: fx.invertL,
+      invertR: fx.invertR,
+    },
     targetRate: effTargetRate,
     filterName: dsp.filterPhase || 'precise-linear',
-    headroomDb: effEnabled ? -3.0 : 0.0,
+    headroomDb: liveBaseHeadroomDb(!analogProcOn && dsp.headroomEnabled ? normalizeHeadroomDb(dsp.headroomDb) : null, effEnabled, !!effDsdMode),
     dsdMode: effDsdMode,
     dsdOrder,
-    dsd48k: !!(effEnabled && dsp.dsd48k && dsp.dsdTransport !== 'dop'),
+    dsd48k: !!(effEnabled && dsp.dsd48k && dsp.dsdTransport !== 'dop' && dsd48kFits),
     pcmBits,
     radioEnhance: (analogProcOn && !effEnabled && ['light', 'medium', 'strong'].includes(String(dsp.radioEnhance || '').toLowerCase())) ? String(dsp.radioEnhance).toLowerCase() : 'off',
     analogMode: (analogProcOn && !effEnabled && ['vinyl', 'tape', 'cassette'].includes(String(dsp.analogMode || '').toLowerCase())) ? String(dsp.analogMode).toLowerCase() : 'off',
@@ -30989,8 +30856,13 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
   };
 }
 
-function buildAudioCaptureDspConfig(inputRate = 48000) {
-  return buildLiveReceiverDspConfig(inputRate, { sharedMaxRate: 96000, respectAirplayZone: true });
+function buildAudioCaptureDspConfig(inputRate = 48000, noDeclip = _spotifyConnectStreaming && !spotifyCanDeclip(inputRate)) {
+  return buildLiveReceiverDspConfig(inputRate, { sharedMaxRate: 96000, respectAirplayZone: true, noDeclip });
+}
+
+// 即時處理實際使用的餘裕，與引擎的 headroom_with_declip 一致
+function liveHeadroomDb(cfg) {
+  return cfg.extra.declip ? Math.min(cfg.headroomDb, cfg.extra.declipHeadroomDb) : cfg.headroomDb;
 }
 
 function buildAirplayReceiverDspConfig() {
@@ -31030,6 +30902,7 @@ function updateAirplayReceiverStatusUI(status) {
 
 function stopAirplayReceiverPlayback(restorePlayerUi = true) {
   _airplayRxActiveStreamId = 0;
+  syncLiveSourceState();
   if (_airplayRxDlnaVolTimer) {
     clearTimeout(_airplayRxDlnaVolTimer);
     _airplayRxDlnaVolTimer = null;
@@ -31085,6 +30958,7 @@ async function startAirplayReceiverPlayback(status) {
   // Stop any prior AirPlay output route cleanly before opening new output
   stopAirplayReceiverPlayback(false);
   _airplayRxActiveStreamId = sid;
+  syncLiveSourceState();
 
   pauseAppPlaybackForExternalSource('/airplay-receiver/live.');
 
@@ -31340,6 +31214,48 @@ async function setAirplayReceiverEnabledPref(enabled, showFeedback = false) {
   }
 }
 
+const SQUEEZELITE_STORAGE_KEY = 'rooplayer_squeezelite_enabled';
+let _squeezeliteToggleBusy = false;
+
+function getSqueezeliteEnabledPref() {
+  try {
+    return localStorage.getItem(SQUEEZELITE_STORAGE_KEY) === '1';
+  } catch (_) {
+    return false;
+  }
+}
+
+function updateSqueezeliteStatusUI(status) {
+  const el = document.getElementById('squeezeliteStatusText');
+  if (!el) return;
+  let text = '';
+  if (status && status.error) text = `無法使用：${status.error}`;
+  else if (status && status.running) text = status.players > 0 ? `已連線 ${status.players} 台` : '等待播放器連線';
+  el.textContent = text;
+  el.style.display = text ? 'block' : 'none';
+}
+
+async function setSqueezeliteEnabledPref(enabled) {
+  const cb = document.getElementById('toggleSqueezelite');
+  const lbl = document.getElementById('toggleSqueezeliteLabel');
+  if (_squeezeliteToggleBusy || !window.electronAPI || !window.electronAPI.slimServerStart) return;
+  _squeezeliteToggleBusy = true;
+  try { localStorage.setItem(SQUEEZELITE_STORAGE_KEY, enabled ? '1' : '0'); } catch (_) {}
+  if (cb) {
+    cb.disabled = true;
+    cb.checked = enabled;
+  }
+  if (lbl) lbl.textContent = enabled ? '是' : '否';
+  try {
+    updateSqueezeliteStatusUI(await (enabled ? window.electronAPI.slimServerStart() : window.electronAPI.slimServerStop()));
+  } catch (err) {
+    updateSqueezeliteStatusUI({ error: err?.message || String(err) });
+  } finally {
+    _squeezeliteToggleBusy = false;
+    if (cb) cb.disabled = false;
+  }
+}
+
 const DLNA_RECEIVER_STORAGE_KEY = 'rooplayer_dlna_receiver_enabled';
 let _dlnaRxEventsBound = false;
 let _dlnaRxActiveSessionId = 0;
@@ -31439,7 +31355,7 @@ async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
     _dlnaRxActiveDlnaDeviceId = null;
     const isNativeDsd = String(track.formatName || '').toUpperCase() === 'DSF'
       || /\.(dsf|dff)$/i.test(track.filePath || '');
-    const dsdUpsample = !!(state.dsp && state.dsp.enabled && typeof isDsdRateMode === 'function' && isDsdRateMode(state.dsp.rateMode));
+    const dsdUpsample = !!(state.dsp && state.dsp.enabled && !dsfDirectActive(track) && typeof isDsdRateMode === 'function' && isDsdRateMode(state.dsp.rateMode));
     if (isNativeDsd && !dsdUpsample && typeof playDsdTrack === 'function') {
       await playDsdTrack(track, startSec);
     } else if (typeof playSoxTrack === 'function') {
@@ -31680,6 +31596,8 @@ let _spotifyConnectListening = false;
 let _spotifyConnectStreaming = false;
 let _spotifyConnectStreamBusy = false;
 let _spotifySongUri = '';
+let _spotifyQualityTier = '';
+let _spotifyDeclipAllowed = false;
 let _spotifyConnectDeviceName = 'rooPlayer';
 let _spotifyConnectPollTimer = null;
 let _spotifyConnectSaveTimer = null;
@@ -31847,6 +31765,7 @@ function updateAudioCaptureStatusUI(status) {
 
 function stopAudioCapturePlayback(restorePlayerUi = true) {
   _audioCaptureActiveStreamId = 0;
+  syncLiveSourceState();
   if (_audioCaptureUsingExclusive) {
     _audioCaptureUsingExclusive = false;
     if (typeof exclusiveStopStream === 'function') {
@@ -31903,6 +31822,7 @@ async function startAudioCapturePlayback(status, options = {}) {
 
   stopAudioCapturePlayback(false);
   _audioCaptureActiveStreamId = sid;
+  syncLiveSourceState();
 
   pauseAppPlaybackForExternalSource('/capture-rx/live.');
 
@@ -32708,8 +32628,7 @@ function renderSettingsDevicesList() {
     netBox.innerHTML = `<div class="roo-settings-empty">尚未搜尋到區網串流裝置，請點擊右上角重新搜尋圖示。</div>`;
   } else {
     netDevices.forEach(dev => {
-      const isAirPlay = dev.protocol === 'airplay' || String(dev.id || '').startsWith('airplay:');
-      const proto = isAirPlay ? '透過 AirPlay 串流' : '透過 DLNA / UPnP 串流';
+      const proto = `透過 ${networkProtocolLabel(dev)} 串流`;
       const sub = dev.ip ? `${proto}, ${dev.ip}` : proto;
       netBox.appendChild(buildRow({
         id: dev.id,
@@ -32875,10 +32794,10 @@ function buildSubsonicDspProfile() {
     filterPhase: String(dspCfg.filterPhase || 'precise-linear'),
     dsdOrder: normalizeDsdOrder(dspCfg.dsdOrder),
     dither: dspCfg.dither || 'tpdf',
-    ultrasonicFilter: normalizeUltrasonicFilter(dspCfg.ultrasonicFilter),
     peqJson: peqStr || null,
     convJson: convStr || null,
     dop: dspCfg.dsdTransport === 'dop',
+    headroomDb: buildDspExtraPayload(dspCfg).headroomDb,
   };
 }
 
@@ -33165,6 +33084,7 @@ function initAdvancedSettingsUI() {
   }
   setAirplayReceiverEnabledPref(getAirplayReceiverEnabledPref(), false);
   setDlnaReceiverEnabledPref(getDlnaReceiverEnabledPref(), false);
+  if (getSqueezeliteEnabledPref()) setSqueezeliteEnabledPref(true);
   bindAudioCaptureEvents();
   bindSpotifyConnectEvents();
   // Spotify Connect 只有 Windows 版；從 Windows 匯入的設定不可在 macOS 自動啟動
@@ -33326,6 +33246,11 @@ function initAdvancedSettingsUI() {
     cbAirplayRx.addEventListener('change', () => {
       setAirplayReceiverEnabledPref(cbAirplayRx.checked, true);
     });
+  }
+
+  const cbSqueezelite = document.getElementById('toggleSqueezelite');
+  if (cbSqueezelite) {
+    cbSqueezelite.addEventListener('change', () => setSqueezeliteEnabledPref(cbSqueezelite.checked));
   }
 
   const cbDlnaRx = document.getElementById('toggleDlnaReceiver');
@@ -33897,7 +33822,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
   try {
     await resolveBackgroundTrackFilePath(track);
     if (window.electronAPI && window.electronAPI.playDlnaTrack) {
-      const zoneDsp = getZoneDspProfile(deviceId);
+      const zoneDsp = dspForZone(getZoneDspProfile(deviceId), deviceId);
       const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track, zoneDsp) : null;
       await window.electronAPI.playDlnaTrack(deviceId, track, 0, dspOpts);
     }
@@ -34108,12 +34033,14 @@ async function switchAudioZone(target, options = {}) {
 
       const isAirPlayDev = dev.protocol === 'airplay' || String(dev.id || '').startsWith('airplay:');
       if (signalOutputIcon) signalOutputIcon.textContent = isAirPlayDev ? '📶' : ((dev.deviceCategory === 'tv') ? '📺' : '📡');
-      if (signalOutputTitle) signalOutputTitle.textContent = isAirPlayDev ? `${dev.name} (AirPlay)` : `${dev.name} (DLNA / UPnP)`;
+      if (signalOutputTitle) signalOutputTitle.textContent = `${dev.name} (${networkProtocolLabel(dev)})`;
 
       restoreZoneSnapshot(dev.id, dev);
       if (signalOutputDesc) {
         if (isAirPlayDev) {
           signalOutputDesc.textContent = `透過區網即時傳輸 44.1kHz / 16-bit ALAC 無損串流至 ${dev.ip} (AirPlay RAOP)`;
+        } else if (isSlimZone(dev.id)) {
+          signalOutputDesc.textContent = `透過區網即時串流至 ${dev.ip} (SlimProto)`;
         } else if (state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) {
           signalOutputDesc.textContent = `透過區網即時傳輸 1-bit ${state.dsp.rateMode.toUpperCase()} DSF 串流至 ${dev.ip} (UPnP AVTransport)`;
         } else {
@@ -34306,7 +34233,7 @@ function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
 
   const curIdx = z.currentTrackIndex;
   const prev = dlnaGaplessQueuedByZone.get(zoneId);
-  if (prev && !prev.stale && prev.fromIdx === curIdx) return;
+  if (prev && (!prev.stale || prev.sent) && prev.fromIdx === curIdx) return;
 
   const nextIdx = (isActive && state.isShuffle)
     ? computeNextQueueIndexForGapless()
@@ -34324,13 +34251,18 @@ function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
   const entry = { fromIdx: curIdx, nextIdx, track: nextTrack, supported: !!(prev && prev.supported) };
   dlnaGaplessQueuedByZone.set(zoneId, entry);
 
-  const zoneDsp = isActive ? state.dsp : getZoneDspProfile(zoneId);
+  const zoneDsp = dspForZone(isActive ? state.dsp : getZoneDspProfile(zoneId), zoneId);
   const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(nextTrack, zoneDsp) : null;
   const enriched = typeof getEnrichedTrack === 'function' ? getEnrichedTrack(nextTrack) : nextTrack;
 
   window.electronAPI.queueNextDlnaTrack(zoneId, enriched, dspOpts).then(res => {
     if (res && res.ok) {
       entry.supported = true;
+    } else if (res && res.alreadyQueued) {
+      // 編輯佇列前的下一首已經送出，換曲時再改播正確的歌
+      entry.supported = true;
+      entry.stale = true;
+      entry.sent = true;
     }
   }).catch(() => {});
 }
@@ -34400,7 +34332,7 @@ function handleDlnaProgress(prog) {
     // Front-end safety guard: trigger next track ONLY when playback genuinely progressed and reaches end
     // (When Gapless SetNextAVTransportURI is active on this renderer, let the hardware wrap seamlessly!)
     const gaplessActive = !!(dlnaGaplessQueuedByZone.get(progZoneId) && dlnaGaplessQueuedByZone.get(progZoneId).supported);
-    const reachedEnd = !gaplessActive && (totalSec > 5 && maxSec >= totalSec - 1.2 && currentSec > 3);
+    const reachedEnd = !gaplessActive && !isSlimZone(progZoneId) && (totalSec > 5 && maxSec >= totalSec - 1.2 && currentSec > 3);
     const stoppedNearEnd = (totalSec > 5 && (stateUpper === 'STOPPED' || stateUpper === 'NO_MEDIA_PRESENT') && (maxSec >= totalSec - 4.5 || maxSec >= totalSec * 0.94) && maxSec > 5);
 
     if (state.isPlaying && state.dlnaHasStartedPlaying && elapsedSinceStart > 4500 && (reachedEnd || stoppedNearEnd) && !isTrackEndingHandled) {
@@ -34659,7 +34591,7 @@ async function lookupTidalMatchForSong(title, artist) {
 }
 
 const SONG_MATCH_ICON_LOCAL = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="2.6"></circle></svg>';
-const SONG_MATCH_ICON_TIDAL = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M4 10.182L7.273 7 10.545 10.182 7.273 13.364 4 10.182zm6.545 6.545L13.818 13.545 17.091 16.727 13.818 19.909 10.545 16.727zm0-13.09L13.818 0.455 17.091 3.636 13.818 6.818 10.545 3.636zm6.545 6.545L20.364 7 23.636 10.182 20.364 13.364 17.091 10.182z"></path></svg>';
+const SONG_MATCH_ICON_TIDAL = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M5 5l3.5 3.5L5 12 1.5 8.5zM12 5l3.5 3.5L12 12 8.5 8.5zM19 5l3.5 3.5L19 12l-3.5-3.5zM12 12l3.5 3.5L12 19l-3.5-3.5z"></path></svg>';
 
 async function openMatchedSongAlbum(hit) {
   if (!hit) return;
@@ -34763,8 +34695,6 @@ async function annotateKkboxRowsWithTidal(trackList, rows) {
 
 class KKBoxService {
   constructor() {
-    this.clientId = 'e23a2fc7882033ef9cb60286769deada';
-    this.clientSecret = '06ee6dfd7c6f0052022076f921ecd765';
     this.territory = 'TW';
     this.accessToken = null;
     this.tokenExpiresAt = 0;
@@ -37622,16 +37552,169 @@ function leaveOnlineBar(primeQueue = true) {
     updatePlayPauseBtnUI();
     return;
   }
-  const resumeAt = primeQueueBeforeOnline();
   const track = state.queue[state.currentTrackIndex];
   playerArtist.onclick = track ? () => openArtistDetail(track.artist) : null;
   if (!track) playerCoverImg.src = 'icon.png';
+  showPrimedQueue();
+}
+
+function showPrimedQueue() {
+  const resumeAt = primeQueueBeforeOnline();
+  const track = state.queue[state.currentTrackIndex];
   if (!isLocalOrAsioZone(state.activeAudioZone)) dlnaResetPosClock(0);
   syncPlayerBarForActiveZone();
   syncBottomPlayerHeartForRadioOrPodcast();
   if (track && resumeAt > 0 && track.duration > 0) {
     currentTimeLabel.textContent = formatDuration(resumeAt);
     setScrubberFillPercent((resumeAt / track.duration) * 100);
+  }
+}
+
+// 麥克風量測（room-measure.js）：測試音走量測視窗選的設備，不改變播放列的設備、音量與佇列
+let _roomMeasuring = false;
+let _roomMeasureHeld = []; // 量測前停下的播放，關閉量測視窗時逐一接續
+
+// 可以選來量測的設備，與播放列的設備清單相同
+function roomMeasureTargets() {
+  const network = (state.availableDevices || [])
+    .filter((d) => !d.isLocal && isAudioRendererDevice(d))
+    .map((d) => ({ id: d.id, name: d.name || 'UPnP MediaRenderer', type: networkProtocolLabel(d), usable: !d.id.startsWith('airplay:') }));
+  const asio = (state.asioDevices || []).map((d) => ({ id: d.id, name: d.name, type: 'ASIO', usable: true }));
+  return [{ id: 'local', name: 'System Output', type: '', usable: true }, ...asio, ...network]
+    .filter((d) => !isAudioDeviceDisabled(d.id));
+}
+
+async function roomMeasureOutput(zone) {
+  const base = { deviceId: '', volume: 1, rate: 48000, bits: 24 };
+  if (!isLocalOrAsioZone(zone)) return { ...base, kind: 'network', deviceId: zone };
+  if (isAsioZone(zone) || state.exclusive) {
+    const cap = await window.electronAPI.exclusiveProbe(false, isAsioZone(zone) ? zone : null);
+    const rates = exclusiveSupportedRates(cap);
+    if (rates.length || isAsioZone(zone)) {
+      const rate = [48000, 96000, 44100].find((r) => rates.includes(r)) || rates[rates.length - 1] || 48000;
+      return { ...base, kind: 'exclusive', deviceId: isAsioZone(zone) ? zone : (cap.deviceId || ''), rate, bits: exclusiveSupportedBits(cap) };
+    }
+  }
+  const z = (state.zones && state.zones.local) || {};
+  const active = state.activeAudioZone === 'local';
+  const full = active ? state.lineOut : (typeof z.lineOut === 'boolean' ? z.lineOut : getSavedZoneLineOut('local', false));
+  const volume = active ? state.volume : (typeof z.volume === 'number' ? z.volume : getSavedZoneVolume('local', 1.0));
+  return { ...base, kind: 'shared', volume: full ? 1 : volume };
+}
+
+// 停下所有音樂（在其他設備上的也會被麥克風收到），回傳量測用的輸出
+async function beginRoomMeasure(zone) {
+  _roomMeasuring = true;
+  cancelPendingStartupZoneRestore();
+  const active = state.activeAudioZone || 'local';
+  if (_radioActiveSessionId && _radioLastStation) {
+    const station = _radioLastStation;
+    _roomMeasureHeld.push(() => playInternetRadioStation(station));
+  } else if (podcastIsPlaying()) {
+    const meta = _podcastActiveEpMeta;
+    const item = _podcastPlayList.find((it) => getPodcastEpisodeKey(it.feedUrl, it.ep) === _podcastActiveEpKey)
+      || { feedUrl: meta.feedUrl, show: { title: meta.showTitle, artworkUrl: meta.artworkUrl }, ep: meta };
+    const pos = podcastPos();
+    _roomMeasureHeld.push(() => playPodcastEpisode(item.feedUrl, item.show, item.ep, pos));
+  }
+  await yieldExternalSources('measure');
+  const track = state.queue[state.currentTrackIndex];
+  const sameOutput = zone === active || (isLocalOrAsioZone(zone) && isLocalOrAsioZone(active));
+  if (track && !track._restoredSession && (state.isPlaying || sameOutput)) {
+    const playing = state.isPlaying;
+    rememberQueueBeforeOnline();
+    await stopQueueForOnline();
+    state.isPlaying = false;
+    showPrimedQueue();
+    updatePlayPauseBtnUI();
+    const primed = state.queue[state.currentTrackIndex];
+    if (playing) {
+      _roomMeasureHeld.push(() => {
+        if (state.activeAudioZone === active && state.queue[state.currentTrackIndex] === primed && !state.isPlaying) togglePlayPause();
+      });
+    }
+  }
+  for (const id of Object.keys(state.zones || {})) {
+    if (id !== active && state.zones[id].isPlaying) await holdBackgroundZone(id);
+  }
+  const output = await roomMeasureOutput(zone);
+  if (output.kind === 'exclusive') exclusiveReleaseSharedDevice();
+  return output;
+}
+
+// 停下在背景播放的設備，之後從同一位置接續
+async function holdBackgroundZone(id) {
+  const z = state.zones[id];
+  z.isPlaying = false;
+  dlnaGaplessQueuedByZone.delete(id);
+  const local = isLocalOrAsioZone(id);
+  let sec = z.currentSec;
+  if (local) {
+    sec = exclusiveActive
+      ? exclusiveSmoothedPosSec()
+      : (isCurrentDsd ? currentDsdOffset : (isCurrentSox ? currentSoxOffset : 0)) + nativeAudio.currentTime;
+  }
+  if (local && exclusiveActive) stopLocalQueueAudio();
+  else if (local) nativeAudio.pause();
+  else await stopOnlineDlna(id);
+  const track = z.queue[z.currentTrackIndex];
+  if (!track) return;
+  const primed = Object.assign({}, track, { _restoredSession: true });
+  if (sec > 2) primed._resumeAtSec = sec;
+  z.queue[z.currentTrackIndex] = primed;
+  z.currentSec = 0;
+  z.dlnaPosEstSec = 0;
+  renderAudioDevicesList();
+  _roomMeasureHeld.push(() => resumeBackgroundZone(id, primed));
+}
+
+async function resumeBackgroundZone(id, primed) {
+  const z = state.zones[id];
+  if (id === state.activeAudioZone || z.isPlaying || z.queue[z.currentTrackIndex] !== primed) return;
+  // ASIO 只在它是播放列的設備時才能播放，留在待播位置
+  if (isAsioZone(id)) return;
+  const sec = primed._resumeAtSec || 0;
+  try {
+    await resolveBackgroundTrackFilePath(primed);
+    if (id === 'local') {
+      if (!nativeAudio.getAttribute('src')) {
+        // The measurement needed the device for itself
+        const url = primed.filePath ? window.electronAPI.getMediaUrl(primed.filePath) : primed.streamUrl;
+        if (!url) return;
+        nativeAudio.src = url;
+        nativeAudio.currentTime = sec;
+      }
+      await nativeAudio.play();
+    } else {
+      const dspOpts = buildDspOptions(primed, dspForZone(getZoneDspProfile(id), id));
+      await window.electronAPI.playDlnaTrack(id, getEnrichedTrack(primed), Math.floor(sec), dspOpts);
+    }
+    delete primed._restoredSession;
+    delete primed._resumeAtSec;
+    z.isPlaying = true;
+    z.currentSec = sec;
+    z.dlnaTrackStartTime = Date.now();
+    z.dlnaHasStartedPlaying = true;
+  } catch (err) {
+    console.warn(`[Room measure] ${id} did not go on:`, err);
+  }
+  renderAudioDevicesList();
+}
+
+function endRoomMeasure() {
+  _roomMeasuring = false;
+}
+
+// 量測視窗關閉而且測試音已停止
+async function resumeAfterRoomMeasure() {
+  const held = _roomMeasureHeld;
+  _roomMeasureHeld = [];
+  for (const resume of held) {
+    try {
+      await resume();
+    } catch (err) {
+      console.warn('[Room measure] The music did not go on:', err);
+    }
   }
 }
 
@@ -37675,7 +37758,9 @@ function setupOnlineBarControls() {
       _podcastAudioEl.defaultPlaybackRate = _podcastSpeed;
       _podcastAudioEl.playbackRate = _podcastSpeed;
     }
+    applyPodcastSlimOptions();
     renderOnlineBar();
+    updateSignalPathUI();
   });
   on('btnPodcastVoiceBoost', () => {
     const next = !getPodcastVoiceBoostPref();
@@ -38066,6 +38151,7 @@ async function endRadioSession() {
   _radioStartSeq++;
   _radioStarting = false;
   _radioActiveSessionId = 0;
+  syncLiveSourceState();
   _radioRoutedOutRate = 0;
   _radioRoutedDsdRate = 0;
   _radioReconnectAt = 0;
@@ -38128,6 +38214,7 @@ async function playInternetRadioStation(station, list = null) {
   _onlineKind = 'radio';
   _radioStarting = true;
   _radioActiveSessionId = 0;
+  syncLiveSourceState();
   _radioEarlyStatus = null;
   _radioPausedStation = null;
   _radioLastStation = station;
@@ -38158,6 +38245,7 @@ async function playInternetRadioStation(station, list = null) {
     if (!status || seq !== _radioStartSeq) return;
     _radioStarting = false;
     _radioActiveSessionId = Number(status.sessionId) || Date.now();
+    syncLiveSourceState();
     _radioRoutedOutRate = 0;
     _radioRoutedDsdRate = 0;
     // The output opens on "playing": only then is the real sample rate known, so the WAV header always matches the stream.
@@ -38425,6 +38513,7 @@ function setPodcastVoiceBoostPref(enabled) {
     localStorage.setItem(PODCAST_VOICE_BOOST_KEY, val ? '1' : '0');
   } catch (_) {}
   applyPodcastVoiceChainState(val);
+  applyPodcastSlimOptions();
   updatePodcastVoiceBoostBtnUI();
 }
 
@@ -38433,7 +38522,7 @@ function updatePodcastVoiceBoostBtnUI() {
 }
 
 function updatePodcastBarOptions() {
-  const onDevice = podcastOnDlna() || (_podcastPending && isActiveZoneDlnaTarget());
+  const onDevice = (podcastOnDlna() && !podcastOnSlim()) || (_podcastPending && isActiveZoneDlnaTarget() && !isActiveZoneSlim());
   const speedBtn = document.getElementById('btnPlayerPodSpeed');
   speedBtn.textContent = `${onDevice ? 1 : _podcastSpeed}x`;
   speedBtn.classList.toggle('is-on', !onDevice && _podcastSpeed !== 1);
@@ -38943,6 +39032,11 @@ function podcastOnDlna() {
   return !!(_podcastOut && _podcastOut.kind === 'dlna');
 }
 
+// Squeezelite 由電腦解碼後傳送，所以速度與人聲強化和本機播放一樣可用
+function podcastOnSlim() {
+  return podcastOnDlna() && isSlimZone(_podcastOut.deviceId);
+}
+
 function podcastIsPlaying() {
   const out = _podcastOut;
   if (!out) return _podcastPending;
@@ -38963,7 +39057,7 @@ function podcastPos() {
   if (!out) return _podcastIdlePos;
   if (out.kind === 'local') return out.ready ? out.el.currentTime : out.startPos;
   // 裝置約每秒回報一次，中間以時鐘補足
-  const extra = out.playing && out.posAt ? Math.min(3, (Date.now() - out.posAt) / 1000) : 0;
+  const extra = out.playing && out.posAt ? Math.min(3, (Date.now() - out.posAt) / 1000) * (out.speed || 1) : 0;
   const dur = podcastDur();
   return dur > 0 ? Math.min(dur, out.pos + extra) : out.pos + extra;
 }
@@ -39038,6 +39132,7 @@ function detachPodcastOutput() {
   _podcastOut = null;
   if (out.kind === 'dlna') {
     clearTimeout(out.seekTimer);
+    clearTimeout(out.optionsTimer);
     return out.deviceId;
   }
   out.el.pause();
@@ -39160,11 +39255,15 @@ async function startPodcastOutput(startPos) {
       resumeAt: startPos, resumeTries: 0, resumeSentAt: 0,
       seekTo: null, seekUntil: 0, seekTimer: 0,
     };
+    const onSlim = isSlimZone(target);
+    // Squeezelite 直接從指定的位置開始，不必等播放後再跳轉
+    if (onSlim) out.resumeAt = 0;
     _podcastOut = out;
     _podcastPending = false;
     refreshPodcastUI();
     try {
-      await pushOnlineDlna({
+      if (onSlim) await pushPodcastToSlim(out);
+      else await pushOnlineDlna({
         deviceId: target,
         streamUrl: meta.audioUrl,
         title: meta.title,
@@ -39178,17 +39277,17 @@ async function startPodcastOutput(startPos) {
       if (_podcastOut !== out) return;
       out.pushing = false;
       out.commandAt = Date.now();
-      showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
+      if (!onSlim) showToast(`📡 已直推 Podcast 至 DLNA：${state.activeDlnaDevice?.name || ''}`);
       return;
     } catch (err) {
       if (_podcastOut !== out) return;
-      console.warn('[Podcast] DLNA push failed, falling back to local output:', err);
+      console.warn('[Podcast] push failed, falling back to local output:', err);
       _podcastOut = null;
       _podcastPending = true;
-      showToast(`DLNA 轉送失敗，改由本機播放：${err?.message || err}`);
+      showToast(`${onSlim ? 'Squeezelite' : 'DLNA'} 轉送失敗，改由本機播放：${err?.message || err}`);
       await stopOnlineDlna(target);
       if (seq !== _podcastPlaySeq) return;
-      startPos = Math.max(out.resumeAt, 0);
+      startPos = Math.max(onSlim ? out.pos : out.resumeAt, 0);
       if (!out.playing) {
         _podcastPending = false;
         _podcastIdlePos = startPos;
@@ -39199,6 +39298,51 @@ async function startPodcastOutput(startPos) {
   }
   stopLocalQueueAudio();
   loadPodcastLocal(startPos);
+}
+
+function pushPodcastToSlim(out) {
+  return queueOnlineDlna(async () => {
+    if (_podcastOut !== out) return;
+    // 準備期間可能又跳轉、暫停或改了速度，重送到一致為止
+    for (;;) {
+      const { pos } = out;
+      out.speed = _podcastSpeed;
+      out.voice = getPodcastVoiceBoostPref();
+      await window.electronAPI.slimPlayPodcast({
+        deviceId: out.deviceId,
+        streamUrl: out.streamUrl,
+        episodeKey: _podcastActiveEpKey,
+        startSec: pos,
+        speed: out.speed,
+        voiceBoost: out.voice,
+      });
+      if (_podcastOut !== out || (out.pos === pos && podcastSlimOptionsCurrent(out))) break;
+    }
+    if (_podcastOut !== out) return;
+    out.maxPos = out.pos;
+    if (!out.playing) await window.electronAPI.pauseDlna(out.deviceId);
+  });
+}
+
+function podcastSlimOptionsCurrent(out) {
+  return out.speed === _podcastSpeed && out.voice === getPodcastVoiceBoostPref();
+}
+
+// 已送出的聲音無法再改，所以從目前位置重新傳送；暫停中等繼續播放時才送
+function applyPodcastSlimOptions() {
+  if (!podcastOnSlim()) return;
+  const out = _podcastOut;
+  clearTimeout(out.optionsTimer);
+  out.optionsTimer = setTimeout(() => {
+    if (_podcastOut === out && out.playing && !out.pushing && !podcastSlimOptionsCurrent(out)) startPodcastOutput(podcastPos());
+  }, 400);
+}
+
+function failPodcastOnSlim(deviceId, streamUrl, error) {
+  const out = _podcastOut;
+  if (!podcastOnSlim() || out.deviceId !== deviceId || out.streamUrl !== streamUrl) return;
+  interruptPodcastDlna();
+  showToast(`無法播放單集：${error}`);
 }
 
 function podcastShowPlayList() {
@@ -39277,7 +39421,7 @@ function podcastSetPlaying(on) {
       out.el.pause();
     } else if (out && out.playing) {
       savePodcastPosition(true);
-      out.pos = podcastPos();
+      if (!out.pushing) out.pos = podcastPos();
       out.posAt = 0;
       out.playing = false;
       sendPodcastDlnaCommand(out, () => window.electronAPI.pauseDlna(out.deviceId))
@@ -39296,6 +39440,10 @@ function podcastSetPlaying(on) {
     return;
   }
   if (out.playing) return;
+  if (podcastOnSlim() && !out.pushing && !podcastSlimOptionsCurrent(out)) {
+    startPodcastOutput(podcastPos());
+    return;
+  }
   out.playing = true;
   out.posAt = out.resumeAt > 0 ? 0 : Date.now();
   refreshPodcastUI();
@@ -39331,7 +39479,9 @@ function podcastSeek(sec) {
     out.pos = target;
     out.maxPos = target;
     out.saveFloor = 0;
-    if (out.pushing || out.resumeAt > 0) {
+    if (out.pushing && podcastOnSlim()) {
+      // 推送中：準備好之後會改從新的位置開始
+    } else if (out.pushing || out.resumeAt > 0) {
       out.resumeAt = target;
       out.resumeTries = 0;
       out.resumeSentAt = 0;
@@ -39372,7 +39522,7 @@ function bindPodcastDlnaEventsOnce() {
     const out = match(ev);
     if (!out) return;
     const dur = podcastDur();
-    if (dur > 5 && out.maxPos < dur - 15) interruptPodcastDlna();
+    if (!ev.complete && dur > 5 && out.maxPos < dur - 15) interruptPodcastDlna();
     else finishPodcastEpisode();
   });
   if (!_podcastUiTimer) {

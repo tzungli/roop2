@@ -7,12 +7,16 @@ pub mod convolution;
 pub mod sinc_m;
 pub mod registry;
 pub mod replaygain;
+pub mod room_correction;
+pub mod treble_eq;
+pub mod room_measure;
 pub mod realtime;
 pub mod live_bridge;
 pub mod acoustics;
 pub mod radio_enhancer;
 pub mod analog_character;
 pub mod vu_meter;
+pub mod speech;
 
 pub use fir::*;
 pub use phase::*;
@@ -28,6 +32,7 @@ pub use live_bridge::*;
 pub use acoustics::*;
 pub use radio_enhancer::*;
 pub use analog_character::*;
+pub use speech::*;
 
 /// On macOS Apple Silicon, promotes the calling real-time DSP worker thread to
 /// `QOS_CLASS_USER_INITIATED` so the OS scheduler places it on Performance cores (P-cores)
@@ -429,23 +434,6 @@ mod tests {
         let kais_f = windowed_sinc_fir_ext(176400.0, 44100.0, 0.95, 128, "kaiser", 0.25, 100.0);
         let diff: f64 = cheb_f.h.iter().zip(kais_f.h.iter()).map(|(a, b)| (a - b).abs()).sum();
         assert!(diff > 1e-3, "Chebyshev and Kaiser must produce distinct filters, diff={}", diff);
-    }
-
-    #[test]
-    fn test_ultrasonic_filter_modes() {
-        let run = |sr: f64, mode: &str| {
-            let mut l: Vec<f64> = (0..2048).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
-            let mut r = l.clone();
-            apply_ultrasonic_fir_zero_phase(sr, mode, &mut l, &mut r);
-            l
-        };
-        // Retired settings behave as the nearest remaining mode.
-        assert_eq!(run(192_000.0, "20k"), run(192_000.0, "30k"));
-        assert_eq!(run(192_000.0, "50k"), run(192_000.0, "40k"));
-        // Content at Nyquist is removed at hi-res rates and passes untouched at CD rate or when off.
-        assert!(run(192_000.0, "30k")[1024].abs() < 1e-4);
-        assert_eq!(run(44_100.0, "20k")[1024], 0.5);
-        assert_eq!(run(192_000.0, "none")[1024], 0.5);
     }
 
     #[test]

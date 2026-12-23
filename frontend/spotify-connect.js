@@ -58,6 +58,21 @@ function extractSpotifyNowPlayingSummary(payload) {
 
 const SPOTIFY_QUALITY_NAMES = { low: '低音質', normal: '一般音質', high: '高音質', very_high: '極高音質', lossless: '無損' };
 
+// Lossy coding, or the Windows mixer converting Spotify's 44.1 kHz to another rate, leaves no flat
+// tops for the declipper to find.
+function spotifyCanDeclip(inputRate) {
+  return inputRate === 44100 && (!_spotifyQualityTier || _spotifyQualityTier === 'lossless');
+}
+
+// Between songs the quality can be missing for a moment; keep the last one then.
+function syncSpotifyDeclip() {
+  _spotifyQualityTier = (_spotifyConnectNowPlaying && _spotifyConnectNowPlaying.qualityTier) || _spotifyQualityTier;
+  const can = spotifyCanDeclip(Number(_audioCaptureLastStatus && _audioCaptureLastStatus.inputRate));
+  if (can === _spotifyDeclipAllowed) return;
+  _spotifyDeclipAllowed = can;
+  if (buildDspExtraPayload().declip) syncAudioCaptureDsp();
+}
+
 // Empty with a soloist.exe that does not report the quality.
 function formatSpotifyQuality(np) {
   const tier = np ? SPOTIFY_QUALITY_NAMES[np.qualityTier] : '';
@@ -475,7 +490,9 @@ async function startSpotifyConnectStreaming(np) {
   const paused = window.electronAPI.spotifyConnectCtl('pause').then(() => true, () => false);
   try {
     await yieldExternalSources('spotify');
-    const dspCfg = buildAudioCaptureDspConfig(48000);
+    _spotifyQualityTier = np.qualityTier;
+    _spotifyDeclipAllowed = false; // until the capture rate is known
+    const dspCfg = buildAudioCaptureDspConfig(48000, true);
     const st = await window.electronAPI.spotifyConnectBeginStream(dspCfg);
     if (!_spotifyConnectListening) {
       if (window.electronAPI && typeof window.electronAPI.spotifyConnectEndStream === 'function') {
@@ -500,6 +517,7 @@ async function startSpotifyConnectStreaming(np) {
     if (typeof renderAudioDevicesList === 'function') renderAudioDevicesList();
     updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
     updateSpotifyFloatingWidget(np);
+    syncSpotifyDeclip();
   } catch (err) {
     console.warn('[SpotifyConnect] begin stream failed:', err);
     _spotifyConnectStreaming = false;
@@ -558,17 +576,17 @@ async function handleSpotifyNowPlayingUpdate(npRaw) {
       await startSpotifyConnectStreaming(parsed);
     }
   } else {
-    if (!parsed) {
+    if (!npRaw) {
       await stopSpotifyConnectStreaming(false, true);
       return;
     }
+    // Just after a skip the new song can be without a title for a moment
+    if (!parsed) return;
     _spotifyConnectNowPlaying = parsed;
-    if (parsed.uri !== _spotifySongUri) {
-      _spotifySongUri = parsed.uri;
-      window.electronAPI.spotifyConnectSongStarted(Math.round(parsed.positionMs)).catch(() => {});
-    }
+    _spotifySongUri = parsed.uri;
     // The start has yet to connect the player and to resume the song
     if (_spotifyConnectStreamBusy) return;
+    syncSpotifyDeclip();
     updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
     updateSpotifyFloatingWidget(parsed);
     if (parsed.title && parsed.isPlaying && isActiveZoneDlnaTarget() && _audioCaptureLastStatus && _audioCaptureLastStatus.running) {
@@ -605,7 +623,10 @@ async function pollSpotifyNowPlaying(checkStatus = false) {
     // only fall back to ctl now --json if no push event was received recently.
     const pushStale = !checkStatus || (Date.now() - _spotifyConnectLastPushAt > 8000);
     if (pushStale && typeof window.electronAPI.spotifyConnectNowPlaying === 'function') {
+      const askedAt = Date.now();
       const npRaw = await window.electronAPI.spotifyConnectNowPlaying();
+      // An event that came meanwhile is newer than this answer
+      if (_spotifyConnectLastPushAt >= askedAt) return;
       await handleSpotifyNowPlayingUpdate(npRaw);
     }
   } catch (_) {
@@ -618,11 +639,12 @@ function refreshSpotifyNowPlayingOnce() {
   return pollSpotifyNowPlaying(false);
 }
 
+// Details that arrive later must not restart a song the player already has.
 function buildSpotifyDlnaMetaKey(np) {
   if (!np) return '';
+  if (np.uri) return `${state.activeAudioZone || ''}|${np.uri}`;
   return [
     state.activeAudioZone || '',
-    np.uri || '',
     np.title || '',
     np.artist || '',
     np.album || '',
