@@ -1515,6 +1515,7 @@ fn subscribe_with_preroll(
     let song_age = if q.song == Some(1) { ring.song_age_ms(now) } else { None };
     let age = song_age.unwrap_or_else(|| q.preroll_ms.unwrap_or(0).min(PREROLL_MAX_AGE_MS));
     let past = ring.snapshot_aligned(sig, age, align, now);
+    tracing::info!(target: "live_audio", "Player opened a live stream; song age {song_age:?} ms, {} ms from the past", past.len() / bytes_per_ms.max(1));
     if past.is_empty() {
         return (None, rx);
     }

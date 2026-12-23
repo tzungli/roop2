@@ -859,7 +859,6 @@
     spotifyConnectStatus: () => invoke('spotify_connect_status'),
     spotifyConnectNowPlaying: () => invoke('spotify_connect_now_playing'),
     spotifyConnectResumeWhenReady: (positionMs) => invoke('spotify_connect_resume_when_ready', { positionMs }),
-    spotifyConnectSongStarted: (positionMs) => invoke('spotify_connect_song_started', { positionMs }),
     spotifyConnectSetGain: (gain) => invoke('spotify_connect_set_gain', { gain }),
     onSpotifyConnectControls: (callback) => listen('spotify-connect:controls', callback),
     onSpotifyConnectPosition: (callback) => listen('spotify-connect:position', callback),

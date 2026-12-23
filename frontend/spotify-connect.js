@@ -558,15 +558,14 @@ async function handleSpotifyNowPlayingUpdate(npRaw) {
       await startSpotifyConnectStreaming(parsed);
     }
   } else {
-    if (!parsed) {
+    if (!npRaw) {
       await stopSpotifyConnectStreaming(false, true);
       return;
     }
+    // Just after a skip the new song can be without a title for a moment
+    if (!parsed) return;
     _spotifyConnectNowPlaying = parsed;
-    if (parsed.uri !== _spotifySongUri) {
-      _spotifySongUri = parsed.uri;
-      window.electronAPI.spotifyConnectSongStarted(Math.round(parsed.positionMs)).catch(() => {});
-    }
+    _spotifySongUri = parsed.uri;
     // The start has yet to connect the player and to resume the song
     if (_spotifyConnectStreamBusy) return;
     updateSpotifyConnectStatusUI(_audioCaptureLastStatus);
@@ -605,7 +604,10 @@ async function pollSpotifyNowPlaying(checkStatus = false) {
     // only fall back to ctl now --json if no push event was received recently.
     const pushStale = !checkStatus || (Date.now() - _spotifyConnectLastPushAt > 8000);
     if (pushStale && typeof window.electronAPI.spotifyConnectNowPlaying === 'function') {
+      const askedAt = Date.now();
       const npRaw = await window.electronAPI.spotifyConnectNowPlaying();
+      // An event that came meanwhile is newer than this answer
+      if (_spotifyConnectLastPushAt >= askedAt) return;
       await handleSpotifyNowPlayingUpdate(npRaw);
     }
   } catch (_) {
@@ -618,11 +620,12 @@ function refreshSpotifyNowPlayingOnce() {
   return pollSpotifyNowPlaying(false);
 }
 
+// Details that arrive later must not restart a song the player already has.
 function buildSpotifyDlnaMetaKey(np) {
   if (!np) return '';
+  if (np.uri) return `${state.activeAudioZone || ''}|${np.uri}`;
   return [
     state.activeAudioZone || '',
-    np.uri || '',
     np.title || '',
     np.artist || '',
     np.album || '',

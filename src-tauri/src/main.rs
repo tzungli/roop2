@@ -76,7 +76,7 @@ fn init_logging(app_data_dir: &std::path::Path) {
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
                 .with_writer(std::sync::Mutex::new(f))
-                .with_filter(EnvFilter::new("off,roo_output::wasapi_capture=warn,roo_streamer::server=warn"))
+                .with_filter(EnvFilter::new("off,roo_output::wasapi_capture=warn,roo_streamer::server=warn,live_audio=info"))
         });
     tracing_subscriber::registry().with(console).with(file).init();
 }
@@ -764,7 +764,6 @@ async fn main() {
             spotify_connect_now_playing,
             spotify_connect_ctl,
             spotify_connect_resume_when_ready,
-            spotify_connect_song_started,
             // OpenSubsonic / Subsonic Media Server commands
             subsonic_get_status,
             subsonic_set_config,
