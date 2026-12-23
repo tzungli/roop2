@@ -221,7 +221,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['我的設定 ‖', 'My presets ‖'],
   ['尚無作用頻段', 'No active bands'],
   ['‖ 段作用中 (預降 ‖ dB)‖', '‖ bands active (pre-gain ‖ dB)‖'],
-  ['自動預降 -‖ dB（保護電路不削頂）', 'Automatic pre-gain −‖ dB (protects against clipping)'],
+  ['自動預降 ‖ dB', 'Automatic pre-gain −‖ dB'],
   ['🌊 卷積 IR 已載入', '🌊 Convolution IR loaded'],
   ['卷積 IR 已移除', 'Convolution IR removed'],
   ['未載入 IR', 'No IR loaded'],

@@ -3654,7 +3654,7 @@
                   <p style="font-size: 12.5px; margin-bottom: 8px;">以下為播放檔案時以測試訊號量得的數值。</p>
                   <ul>
                     <li><strong>位元精確直通</strong>：所有處理關閉時，16-bit / 44.1 kHz 與 24-bit / 96 kHz 檔案輸出的每個取樣都與來源相同。</li>
-                    <li><strong>參數等化 (PEQ)</strong>：峰值與高、低架濾波在中心頻率 40 Hz–20 kHz、增益 ±12 dB、Q 0.5–1.41 時，20 kHz 內與標準類比曲線的最大誤差為 0.24 dB（44.1 kHz 來源）與 0.20 dB（48、96 kHz 來源）。最小相位與線性相位的結果相同，線性相位不改變訊號相位。</li>
+                    <li><strong>參數等化 (PEQ)</strong>：峰值與高、低架濾波在中心頻率 40 Hz–20 kHz、增益 ±12 dB、Q 0.5–1.41 時，20 kHz 內與標準類比曲線的最大誤差為 0.24 dB（44.1 kHz 來源）與 0.20 dB（48、96 kHz 來源）。30–200 Hz、Q 10 以內，最小相位的誤差低於 0.01 dB，線性相位低於 0.2 dB（20 Hz 最多 0.65 dB）；線性相位不改變訊號相位。</li>
                     <li><strong>卷積濾波 (IR)</strong>：44.1、48、96、192 kHz 的 IR 檔在 44.1 kHz 音樂上音量一致（誤差低於 0.01 dB）。IR 會自動調整增益，使最大增益為 0 dB，因此含增益的 IR 會降低整體音量而不會過載。線性相位 IR 的前置延遲會自動扣除（65,536 階 IR 為 0.00 ms），左右聲道間的時間差會保留。IR 使用前 10 秒。</li>
                     <li><strong>等響度</strong>：設定為 -15 dB 時，1 kHz 降低 6.0 dB，20 Hz 提高 1.9 dB，相對 1 kHz 的補償在 20 Hz 為 7.9 dB、100 Hz 為 4.6 dB、16 kHz 為 3.5 dB。設定為 0 dB 時不改變聲音。</li>
                     <li><strong>時間對齊、平衡與極性</strong>：0.01–20 ms 的延遲誤差低於 0.0001 ms，20 kHz 內音量不變；平衡只降低另一側聲道，設定 3 dB 即為 3.00 dB。</li>
@@ -3995,153 +3995,62 @@
             <div class="muse-main-pane">
               <!-- Panel 1: 參數等化器 (PEQ) Active by Default -->
               <div class="muse-panel active" id="musePanelPeq">
-                <!-- Panel Header -->
-                <div class="muse-panel-header">
+                <div class="muse-panel-header peq-header">
                   <div class="muse-panel-title-wrap">
                     <span class="muse-panel-header-icon peq-wave-icon">
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 7-7 6 14 10 14 3-7 3-7"></path></svg>
                     </span>
-                    <div>
-                      <h2 class="muse-panel-title">參數等化器</h2>
-                      <div class="muse-panel-preset-wrap">
-                        <button class="muse-sub-preset-btn" id="btnMuseEqPreset" type="button">
-                          <span id="museEqPresetLabel">儲存/載入 EQ</span>
-                          <span class="muse-caret">▾</span>
-                        </button>
-                        <div class="muse-eq-preset-menu" id="museEqPresetMenu" style="display: none;">
-                          <div class="muse-menu-item" data-eq-preset="flat">平直 (預設)</div>
-                          <div class="muse-menu-item" data-eq-preset="warm">溫暖厚實</div>
-                          <div class="muse-menu-item" data-eq-preset="bright">明亮通透</div>
-                          <div class="muse-menu-item" data-eq-preset="vocal">人聲突出</div>
-                          <div class="muse-menu-item" data-eq-preset="bass">低頻飽和</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="muse-preset-picker muse-peq-inline-preset">
-                      <span class="muse-preset-label">預設值</span>
-                      <div class="muse-preset-dropdown-wrap">
-                        <button class="muse-preset-btn" id="musePresetBtn" type="button">
-                          <span id="museCurrentPresetName">沒有預設值</span>
-                          <span class="muse-caret">▾</span>
-                        </button>
-                        <div class="muse-preset-menu" id="musePresetMenu" style="display: none;">
-                          <div class="muse-menu-item active" data-preset="none">沒有預設值 (平直)</div>
-                          <div class="muse-menu-item" data-preset="warm">發燒溫暖厚實</div>
-                          <div class="muse-menu-item" data-preset="bright">明亮通透空氣感</div>
-                          <div class="muse-menu-item" data-preset="vocal">人聲突出甜美</div>
-                          <div class="muse-menu-item" data-preset="bass">深沉低頻下潛</div>
-                          <div class="muse-menu-item" data-preset="hires">8x 升頻極致</div>
-                        </div>
-                      </div>
-                    </div>
+                    <h2 class="muse-panel-title">參數等化器</h2>
                   </div>
-                </div>
-
-                <!-- Frequency Response Curve Graph Container -->
-                <div class="muse-graph-card">
-                  <div class="muse-graph-stage">
-                    <canvas id="musePeqCanvas" width="920" height="320"></canvas>
-                    <!-- Zoom Controls -->
-                    <div class="muse-graph-zoom-controls">
-                      <button class="muse-zoom-btn" id="btnMuseZoomIn" title="放大縱軸解析度" type="button">+</button>
-                      <button class="muse-zoom-btn" id="btnMuseZoomOut" title="縮小縱軸解析度" type="button">−</button>
-                    </div>
-                    <!-- Right Vertical Slider / Level Track -->
-                    <div class="muse-vertical-track-wrap">
-                      <div class="muse-vtrack">
-                        <div class="muse-vthumb" id="museVThumb"></div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Band Parameter Editor -->
-                <div class="muse-band-editor">
-                  <!-- Row 1: Band Selector and Enable Switch -->
-                  <div class="muse-band-header-row">
-                    <div class="muse-band-selector-wrap">
-                      <span class="muse-band-dot" id="museBandDotIndicator" style="background-color: #22d3ee;"></span>
-                      <select id="museBandSelector" class="muse-select-clean">
-                        <option value="0">頻帶 1</option>
-                        <option value="1">頻帶 2</option>
-                        <option value="2">頻帶 3</option>
-                        <option value="3">頻帶 4</option>
-                        <option value="4">頻帶 5</option>
-                        <option value="5">頻帶 6</option>
-                      </select>
-                    </div>
-                    <div class="muse-band-enable-wrap">
-                      <label class="muse-switch">
-                        <input type="checkbox" id="museCurrentBandToggle" checked>
-                        <span class="muse-slider"></span>
-                      </label>
-                      <span class="muse-toggle-label-text">啟用</span>
-                    </div>
-                  </div>
-
-                  <!-- Row 2: Frequency (頻率) -->
-                  <div class="muse-param-row">
-                    <span class="muse-param-label">頻率</span>
-                    <div class="muse-param-slider-cell">
-                      <input type="range" class="muse-range-slider" id="museFreqSlider" min="0" max="1000" value="230">
-                    </div>
-                    <div class="muse-param-input-box">
-                      <input type="number" class="muse-number-input" id="museFreqInput" min="20" max="20000" value="100">
-                      <span class="muse-unit">Hz</span>
-                    </div>
-                  </div>
-
-                  <!-- Row 3: Gain (增益) -->
-                  <div class="muse-param-row">
-                    <span class="muse-param-label">增益(Gain,dB)</span>
-                    <div class="muse-param-slider-cell">
-                      <input type="range" class="muse-range-slider" id="museGainSlider" min="-24" max="24" step="0.5" value="0">
-                    </div>
-                    <div class="muse-param-input-box">
-                      <input type="number" class="muse-number-input" id="museGainInput" min="-24" max="24" step="0.5" value="0">
-                      <span class="muse-unit">dB</span>
-                    </div>
-                  </div>
-
-                  <!-- Row 4: Q-Value (Q值) -->
-                  <div class="muse-param-row">
-                    <span class="muse-param-label">Q值</span>
-                    <div class="muse-param-slider-cell">
-                      <input type="range" class="muse-range-slider" id="museQSlider" min="0" max="100" value="25">
-                    </div>
-                    <div class="muse-param-input-box">
-                      <input type="number" class="muse-number-input" id="museQInput" min="0.1" max="10.0" step="0.05" value="1.0">
-                    </div>
-                  </div>
-
-                  <!-- Row 5: Filter Type (類型) -->
-                  <div class="muse-param-row muse-type-row">
-                    <span class="muse-param-label">類型</span>
-                    <div class="muse-type-select-cell">
-                      <select id="museTypeSelect" class="muse-select-clean muse-type-dropdown">
-                        <option value="lowshelf">低架濾波 (Low Shelf)</option>
-                        <option value="peaking">峰值 (Peak / Bell)</option>
-                        <option value="highshelf">高架濾波 (High Shelf)</option>
-                        <option value="lowpass">低通濾波 (Low Pass)</option>
-                        <option value="highpass">高通濾波 (High Pass)</option>
-                        <option value="notch">陷波 (Notch)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <!-- Preset Slots Row & Notes -->
-                  <div class="muse-slot-section">
-                    <div class="peq-slot-row" id="peqSlotRow"></div>
-                    <div class="peq-meta-row" style="margin-top: 10px;">
-                      <span class="peq-headroom-note" id="peqHeadroomNote">自動預降 0.0 dB（保護電路不削頂）</span>
-                      <label class="muse-linear-phase-toggle" style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
+                  <div class="peq-header-controls">
+                    <label class="peq-linear-toggle">
+                      <span>線性相位</span>
+                      <span class="muse-switch">
                         <input type="checkbox" id="toggleMusePeqLinearPhase">
-                        <span>線性相位 FIR</span>
-                      </label>
-                      <span class="peq-live-note">設定即時套用到播放中的曲目</span>
+                        <span class="muse-slider"></span>
+                      </span>
+                    </label>
+                    <div class="muse-preset-dropdown-wrap">
+                      <button class="muse-preset-btn peq-preset-btn" id="musePresetBtn" title="預設值" type="button">
+                        <span id="museCurrentPresetName">平直</span>
+                        <span class="muse-caret">▾</span>
+                      </button>
+                      <div class="muse-preset-menu" id="musePresetMenu" style="display: none;">
+                        <div class="muse-menu-item" data-preset="flat">平直</div>
+                        <div class="muse-menu-item" data-preset="warm">溫暖厚實</div>
+                        <div class="muse-menu-item" data-preset="bright">明亮通透</div>
+                        <div class="muse-menu-item" data-preset="vocal">人聲突出</div>
+                        <div class="muse-menu-item" data-preset="bass">低頻飽和</div>
+                      </div>
                     </div>
                   </div>
+                </div>
+
+                <div class="peq-graph">
+                  <div class="peq-graph-views">
+                    <div class="peq-view-group" title="頻率範圍">
+                      <button type="button" data-peq-freq="full">全頻</button>
+                      <button type="button" data-peq-freq="bass">20–300 Hz</button>
+                    </div>
+                    <div class="peq-view-group" title="縱軸範圍">
+                      <button type="button" data-peq-db="6">±6</button>
+                      <button type="button" data-peq-db="12">±12</button>
+                      <button type="button" data-peq-db="24">±24 dB</button>
+                    </div>
+                  </div>
+                  <canvas id="musePeqCanvas" title="拖曳調整頻率與增益，滾輪調整 Q，按兩下開關頻段"></canvas>
+                </div>
+
+                <div class="peq-bands">
+                  <div class="peq-bands-head">
+                    <span></span><span></span><span>類型</span><span>頻率 (Hz)</span><span>增益 (dB)</span><span>Q</span>
+                  </div>
+                  <div id="peqBandList"></div>
+                </div>
+
+                <div class="peq-footer">
+                  <div class="peq-slot-row" id="peqSlotRow"></div>
+                  <span class="peq-headroom-note" id="peqHeadroomNote"></span>
                 </div>
               </div>
 

@@ -9,14 +9,11 @@
 // ============================================================
 const PEQ_BAND_COUNT = 6;
 const PEQ_TYPES = ['lowshelf', 'peaking', 'highshelf', 'lowpass', 'highpass', 'notch'];
-const PEQ_TYPE_LABELS = {
-  lowshelf: '低架 Low Shelf',
-  peaking: '峰值 Peaking',
-  highshelf: '高架 High Shelf',
-  lowpass: '低通 Low Pass',
-  highpass: '高通 High Pass',
-  notch: '陷波 Notch'
-};
+const PEQ_TYPE_LABELS = { lowshelf: '低架', peaking: '峰值', highshelf: '高架', lowpass: '低通', highpass: '高通', notch: '陷波' };
+// Limits of the editor; saved settings are held to the same ones
+const PEQ_GAIN_MAX = 24;
+const PEQ_Q_MIN = 0.1;
+const PEQ_Q_MAX = 10;
 const PEQ_GAIN_TYPES = ['lowshelf', 'peaking', 'highshelf']; // types that add gain (headroom applies)
 
 function defaultPeqBand(i) {
@@ -66,8 +63,8 @@ function normalizePeqSettings(raw) {
         on: b.on === true,
         type: PEQ_TYPES.includes(b.type) ? b.type : 'peaking',
         freq: Math.min(Math.max(Number(b.freq) || 1000, 20), 20000),
-        gain: Math.min(Math.max(Number(b.gain) || 0, -12), 12),
-        q: Math.min(Math.max(Number(b.q) || 0.707, 0.3), 8)
+        gain: Math.min(Math.max(Number(b.gain) || 0, -PEQ_GAIN_MAX), PEQ_GAIN_MAX),
+        q: Math.min(Math.max(Number(b.q) || 0.707, PEQ_Q_MIN), PEQ_Q_MAX)
       });
     }
   }
@@ -84,7 +81,7 @@ function countActivePeqBands(dspOverride = null) {
   return peq.bands.filter(b => b.on).length;
 }
 
-// Headroom exactly as dsp-kernel.createPeqChain computes it: pre-gain = -(maxBoost + 0.5 dB)
+// Pre-gain sent to the engine: -(highest boost of a single band + 0.5 dB)
 function peqHeadroomDb(dspOverride = null) {
   const cfg = dspOverride || state.dsp;
   const peq = cfg && cfg.peq;
@@ -104,7 +101,7 @@ function buildPeqPayload(dspOverride = null) {
   if (isAnalogExclusiveMode(cfg)) return null;
   const peq = cfg && cfg.peq;
   if (!cfg || !peq || !peq.enabled) return null;
-  const bands = peq.bands.filter(b => b.on).map(b => ({ type: b.type, f0: Math.round(b.freq), gain_db: b.gain, q: b.q }));
+  const bands = peq.bands.filter(b => b.on).map(b => ({ type: b.type, f0: Math.round(b.freq * 10) / 10, gain_db: b.gain, q: b.q }));
   if (!bands.length) return null;
   return { enabled: true, linearPhase: !!peq.linearPhase, preGainDb: -peqHeadroomDb(cfg), bands };
 }
@@ -18391,8 +18388,7 @@ function updateSignalPathUI(track = null) {
   });
   syncAnalogCharacterUI();
 
-  // PEQ editor state (modal open / live sync)
-  syncPeqModalUI();
+  syncPeqEditor();
 
   // Convolution (IR) card state (modal open / live sync)
   syncConvModalUI();
@@ -19294,18 +19290,17 @@ let peqReapplyTimer = null;
 
 function peqFreqFromSlider(v) { return 20 * Math.pow(10, 3 * v / 1000); }
 function peqFreqToSlider(f) { return Math.max(0, Math.min(1000, Math.round(1000 * (Math.log10(Math.min(Math.max(f, 20), 20000)) - Math.log10(20)) / 3))); }
-function peqQFromSlider(v) { return 0.3 * Math.pow(8 / 0.3, v / 100); }
-function peqQToSlider(q) { return Math.max(0, Math.min(100, Math.round(100 * Math.log(Math.min(Math.max(q, 0.3), 8) / 0.3) / Math.log(8 / 0.3)))); }
-function peqFormatFreq(f) { return f >= 10000 ? (f / 1000).toFixed(1) + ' kHz' : (f >= 1000 ? (f / 1000).toFixed(2) + ' kHz' : Math.round(f) + ' Hz'); }
+function peqQFromSlider(v) { return PEQ_Q_MIN * Math.pow(PEQ_Q_MAX / PEQ_Q_MIN, v / 200); }
+function peqQToSlider(q) { return Math.round(200 * Math.log(q / PEQ_Q_MIN) / Math.log(PEQ_Q_MAX / PEQ_Q_MIN)); }
+function peqFormatFreq(f) { return f >= 10000 ? (f / 1000).toFixed(1) + ' kHz' : (f >= 1000 ? (f / 1000).toFixed(2) + ' kHz' : (f < 200 ? Math.round(f * 10) / 10 : Math.round(f)) + ' Hz'); }
 function peqFormatGain(g) { return (g > 0 ? '+' : '') + g.toFixed(1) + ' dB'; }
 
 // Signal-path stage summary line: "低架 +3.0 dB @ 110 Hz ・ 峰值 -2.0 dB @ 300 Hz ...（自動預降 X.X dB）"
 function peqStageSummary() {
   const peq = state.dsp.peq;
-  const typeShort = { lowshelf: '低架', peaking: '峰值', highshelf: '高架', lowpass: '低通', highpass: '高通', notch: '陷波' };
   const parts = peq.bands.filter(b => b.on).map(b => {
     const g = PEQ_GAIN_TYPES.includes(b.type) ? `${peqFormatGain(b.gain)} ` : '';
-    return `${typeShort[b.type] || b.type} ${g}@ ${peqFormatFreq(b.freq)}`;
+    return `${PEQ_TYPE_LABELS[b.type]} ${g}@ ${peqFormatFreq(b.freq)}`;
   });
   return `參數化等化器：${parts.join(' ・ ')}（自動預降 ${peqHeadroomDb().toFixed(1)} dB）`;
 }
@@ -19314,7 +19309,6 @@ function peqStageSummary() {
 function scheduleLiveAnalogUpdate() {
   if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
   else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-  updatePeqHint();
   updateSignalPathUI();
 
   if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
@@ -19361,13 +19355,13 @@ function syncHeadroomGainUI() {
 function peqScheduleReapply() {
   if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
   else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-  updatePeqHint();
   updateSignalPathUI();
   if (peqReapplyTimer) clearTimeout(peqReapplyTimer);
   peqReapplyTimer = setTimeout(() => {
     peqReapplyTimer = null;
     if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
     if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
+    syncSubsonicDspProfile();
     if (onlineBarMode()) return;
     if (!state.isPlaying) return;
     restartCurrentStreamWithDsp();
@@ -19399,270 +19393,355 @@ function peqUiMagDb(bands, f) {
   return db;
 }
 
-function drawPeqCurve() {
-  const canvas = document.getElementById('peqCurveCanvas');
-  if (!canvas || !canvas.getContext) return;
+// ----------------- PEQ editor: response graph, band list, presets -----------------
+const PEQ_FREQ_VIEWS = { full: [20, 20000], bass: [20, 300] };
+const PEQ_FREQ_TICKS = {
+  full: [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000],
+  bass: [20, 30, 40, 50, 60, 80, 100, 150, 200, 300]
+};
+const PEQ_DB_STEP = { 6: 2, 12: 3, 24: 6 };
+const PEQ_NODE_RADIUS = 14; // pointer distance that counts as touching a band
+let peqActiveBand = 0;
+let peqFreqView = 'full';
+let peqDbRange = 12;
+let peqHover = null; // { x, y } inside the graph
+let peqEditBase = null; // engine payload before the edit in progress
+
+const peqHasGain = band => PEQ_GAIN_TYPES.includes(band.type);
+const peqClamp = (v, min, max) => Math.min(Math.max(v, min), max);
+
+// `change` edits state.dsp.peq. With `hold` (a drag in progress) only the display follows;
+// commitPeqEdit() then saves and applies the result once.
+function editPeq(change, { hold = false, preset = 'custom' } = {}) {
+  if (peqEditBase === null) peqEditBase = peqPayloadJson();
+  change(state.dsp.peq);
+  if (preset !== null) state.dsp.peq.preset = preset;
+  syncPeqEditor();
+  if (!hold) commitPeqEdit();
+}
+
+function commitPeqEdit() {
+  if (peqEditBase === null) return;
+  const audible = peqEditBase !== peqPayloadJson();
+  peqEditBase = null;
+  const range = peqDbRange;
+  fitPeqDbRange();
+  if (range !== peqDbRange) syncPeqEditor();
+  if (audible) {
+    peqScheduleReapply();
+  } else {
+    // e.g. a band that is switched off: playback need not restart
+    persistActiveZoneDsp();
+    updateSignalPathUI();
+  }
+}
+
+function peqGraphScale(canvas) {
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  const [fMin, fMax] = PEQ_FREQ_VIEWS[peqFreqView];
+  const left = 40, right = W - 14, top = 14, bottom = H - 26;
+  const span = Math.log(fMax / fMin);
+  return {
+    W, H, fMin, fMax, left, right, top, bottom,
+    x: f => left + Math.log(f / fMin) / span * (right - left),
+    y: db => top + (1 - peqClamp(db, -peqDbRange, peqDbRange) / peqDbRange) / 2 * (bottom - top),
+    f: x => fMin * Math.exp(peqClamp((x - left) / (right - left), 0, 1) * span),
+    db: y => peqDbRange * (1 - 2 * peqClamp((y - top) / (bottom - top), 0, 1))
+  };
+}
+
+const peqTickLabel = f => (f >= 1000 ? `${f / 1000}k` : String(f));
+
+function drawPeqGraph() {
+  const canvas = document.getElementById('musePeqCanvas');
+  if (!canvas || !canvas.clientWidth || !state.dsp || !state.dsp.peq) return;
+  const s = peqGraphScale(canvas);
   const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth || 560, H = canvas.clientHeight || 150;
-  const pw = Math.max(1, Math.round(W * dpr)), ph = Math.round(H * dpr);
+  const pw = Math.round(s.W * dpr), ph = Math.round(s.H * dpr);
   if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
+  ctx.clearRect(0, 0, s.W, s.H);
 
-  const fMin = 20, fMax = 20000, dbMax = 15;
-  const xOf = f => Math.log(f / fMin) / Math.log(fMax / fMin) * W;
-  const yOf = db => H / 2 - Math.max(-dbMax, Math.min(dbMax, db)) / dbMax * (H / 2 - 8);
+  const css = getComputedStyle(canvas);
+  const color = name => css.getPropertyValue(name).trim();
+  const text = color('--text-main'), muted = color('--text-muted'), grid = color('--peq-grid');
+  const font = '11px "Segoe UI", system-ui, sans-serif';
+  const line = (x0, y0, x1, y1) => { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); };
 
-  // Frequency grid
-  ctx.font = '9px system-ui, sans-serif';
+  ctx.font = font;
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = grid;
+  ctx.fillStyle = muted;
   ctx.textAlign = 'center';
-  for (const [f, label] of [[50, '50'], [100, '100'], [500, '500'], [1000, '1k'], [5000, '5k'], [10000, '10k']]) {
-    const x = xOf(f);
-    ctx.strokeStyle = 'rgba(148,163,184,0.16)';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x, 4); ctx.lineTo(x, H - 12); ctx.stroke();
-    ctx.fillStyle = 'rgba(148,163,184,0.55)';
-    ctx.fillText(label, x, H - 3);
+  for (const f of PEQ_FREQ_TICKS[peqFreqView]) {
+    const x = s.x(f);
+    line(x, s.top, x, s.bottom);
+    ctx.fillText(peqTickLabel(f), x, s.H - 8);
   }
-  // dB grid
-  for (const db of [-12, -6, 0, 6, 12]) {
-    const y = yOf(db);
-    ctx.strokeStyle = db === 0 ? 'rgba(148,163,184,0.45)' : 'rgba(148,163,184,0.14)';
-    ctx.lineWidth = db === 0 ? 1.2 : 1;
-    ctx.setLineDash(db === 0 ? [] : [4, 4]);
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = 'rgba(148,163,184,0.55)';
-    ctx.fillText(`${db > 0 ? '+' : ''}${db}`, 3, y - 2);
+  ctx.textAlign = 'right';
+  for (let db = -peqDbRange; db <= peqDbRange; db += PEQ_DB_STEP[peqDbRange]) {
+    const y = s.y(db);
+    ctx.strokeStyle = db === 0 ? muted : grid;
+    line(s.left, y, s.right, y);
+    ctx.fillText(db > 0 ? `+${db}` : `${db}`, s.left - 8, y + 4);
   }
 
   const peq = state.dsp.peq;
-  const activeBands = peq.enabled ? peq.bands.filter(b => b.on) : [];
-
-  const N = 512;
-  const pts = [];
-  for (let i = 0; i <= N; i++) {
-    const f = fMin * Math.pow(fMax / fMin, i / N);
-    const db = peqUiMagDb(activeBands, f);
-    pts.push([xOf(f), yOf(db)]);
-  }
-
-  if (coeffs.length) {
-    const grad = ctx.createLinearGradient(0, 0, W, 0);
-    grad.addColorStop(0, '#22d3ee');
-    grad.addColorStop(0.5, '#a78bfa');
-    grad.addColorStop(1, '#f472b6');
-    // soft fill under the curve
+  const active = peq.bands.filter(b => b.on);
+  const curve = bands => {
     ctx.beginPath();
-    ctx.moveTo(pts[0][0], yOf(0));
-    for (const [x, y] of pts) ctx.lineTo(x, y);
-    ctx.lineTo(pts[pts.length - 1][0], yOf(0));
+    for (let x = s.left; x <= s.right; x++) ctx.lineTo(x, s.y(peqUiMagDb(bands, s.f(x))));
+  };
+  ctx.save();
+  if (!peq.enabled) ctx.globalAlpha = 0.45;
+
+  // The selected band on its own, then all bands together
+  const selected = peq.bands[peqActiveBand];
+  if (selected && selected.on) {
+    ctx.save();
+    curve([selected]);
+    ctx.lineTo(s.right, s.y(0));
+    ctx.lineTo(s.left, s.y(0));
     ctx.closePath();
-    ctx.fillStyle = 'rgba(139,92,246,0.14)';
+    ctx.fillStyle = color(`--peq-band-${peqActiveBand + 1}`);
+    ctx.globalAlpha *= 0.22;
     ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (const [x, y] of pts) ctx.lineTo(x, y);
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(0, yOf(0));
-    ctx.lineTo(W, yOf(0));
-    ctx.strokeStyle = 'rgba(148,163,184,0.6)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    ctx.restore();
   }
+  curve(active);
+  ctx.strokeStyle = text;
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 
-  // Also update full-page MUSE PEQ visualizer in real time
-  try { drawMusePeqCanvas(); } catch (e) {}
-}
-
-// ----------------- MUSE Precision Audio Control Subsystem -----------------
-let museActiveBandIdx = 0;
-let museZoomDb = 24; // Standard (-24dB to +12dB)
-const MUSE_BAND_COLORS = ['#22d3ee', '#f472b6', '#a855f7', '#facc15', '#818cf8', '#fb923c'];
-
-function drawMusePeqCanvas() {
-  const canvas = document.getElementById('musePeqCanvas');
-  if (!canvas || !canvas.getContext) return;
-
-  const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth || 920;
-  const H = canvas.clientHeight || 320;
-  const pw = Math.max(1, Math.round(W * dpr));
-  const ph = Math.max(1, Math.round(H * dpr));
-  if (canvas.width !== pw || canvas.height !== ph) {
-    canvas.width = pw;
-    canvas.height = ph;
-  }
-
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-
-  // Deep dark high-contrast display background
-  ctx.fillStyle = '#171821';
-  ctx.fillRect(0, 0, W, H);
-
-  const fMin = 20, fMax = 20000;
-  const xMin = 50, xMax = W - 36;
-  const xOf = f => xMin + (Math.log10(Math.max(fMin, Math.min(fMax, f)) / fMin) / Math.log10(fMax / fMin)) * (xMax - xMin);
-
-  const dbMin = -museZoomDb, dbMax = museZoomDb / 2;
-  const yMin = 22, yMax = H - 32;
-  const yOf = db => yMin + (1 - (Math.max(dbMin, Math.min(dbMax, db)) - dbMin) / (dbMax - dbMin)) * (yMax - yMin);
-
-  // Frequency grid lines & labels along bottom (Octave frequencies)
-  const freqLabels = [
-    [32, '32'], [64, '64'], [125, '125'], [250, '250'], [500, '500'],
-    [1000, '1k'], [2000, '2k'], [4000, '4k'], [8000, '8k'], [16000, '16k']
-  ];
-  ctx.font = '10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.textAlign = 'center';
-  for (const [f, label] of freqLabels) {
-    const x = xOf(f);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.lineWidth = 1;
+  ctx.textBaseline = 'middle';
+  const order = peq.bands.map((_, i) => i).filter(i => i !== peqActiveBand).concat(peqActiveBand);
+  for (const i of order) {
+    const b = peq.bands[i];
+    if (!b || b.freq < s.fMin || b.freq > s.fMax) continue;
+    const x = s.x(b.freq), y = s.y(peqHasGain(b) ? b.gain : 0);
+    const c = color(`--peq-band-${i + 1}`);
+    const r = i === peqActiveBand ? 10 : 8;
     ctx.beginPath();
-    ctx.moveTo(x, yMin);
-    ctx.lineTo(x, yMax);
-    ctx.stroke();
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-    ctx.fillText(label, x, H - 12);
-  }
-
-  // dB grid lines & labels along left (+12dB down to -24dB)
-  const step = museZoomDb === 6 ? 1 : (museZoomDb === 12 ? 2 : 3);
-  for (let db = dbMax; db >= dbMin; db -= step) {
-    const y = yOf(db);
-    const isZero = db === 0;
-
-    ctx.strokeStyle = isZero ? '#ffffff' : 'rgba(255, 255, 255, 0.08)';
-    ctx.lineWidth = isZero ? 1.5 : 1;
-    ctx.beginPath();
-    ctx.moveTo(xMin - 4, y);
-    ctx.lineTo(xMax + 4, y);
-    ctx.stroke();
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = isZero ? '#ffffff' : 'rgba(255, 255, 255, 0.45)';
-    ctx.font = isZero ? 'bold 10.5px -apple-system, sans-serif' : '10px -apple-system, sans-serif';
-    ctx.fillText((db > 0 ? `+${db}` : `${db}`) + 'dB', 8, y + 3.5);
-  }
-
-  // Compute Frequency Response Curve using Biquad Filters
-  const peq = state.dsp && state.dsp.peq;
-  const activeBands = (peq && peq.enabled) ? peq.bands.filter(b => b.on) : [];
-
-  const N = 400;
-  const pts = [];
-  for (let i = 0; i <= N; i++) {
-    const f = fMin * Math.pow(fMax / fMin, i / N);
-    const db = peqUiMagDb(activeBands, f);
-    pts.push([xOf(f), yOf(db)]);
-  }
-
-  if (pts.length) {
-    // Fill under curve
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], yOf(0));
-    for (const [x, y] of pts) ctx.lineTo(x, y);
-    ctx.lineTo(pts[pts.length - 1][0], yOf(0));
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(99, 102, 241, 0.12)';
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = b.on ? c : color('--peq-graph-bg');
     ctx.fill();
-
-    // Solid prominent white curve line
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (const [x, y] of pts) ctx.lineTo(x, y);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = i === peqActiveBand ? text : c;
+    ctx.lineWidth = i === peqActiveBand ? 2 : 1.5;
     ctx.stroke();
+    ctx.fillStyle = b.on ? color('--peq-band-fg') : c;
+    ctx.font = '600 10.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(String(i + 1), x, y + 0.5);
   }
+  ctx.restore();
 
-  // Draw Colored Interactive Band Nodes
-  if (peq && Array.isArray(peq.bands)) {
-    for (let i = 0; i < peq.bands.length; i++) {
-      const b = peq.bands[i];
-      if (!b) continue;
-      const x = xOf(b.freq);
-      const y = PEQ_GAIN_TYPES.includes(b.type) ? yOf(b.gain) : yOf(0);
-      const color = MUSE_BAND_COLORS[i % MUSE_BAND_COLORS.length];
-      const isSelected = i === museActiveBandIdx;
-
-      if (isSelected) {
-        // Outer concentric ring with glow (selected band)
-        ctx.beginPath();
-        ctx.arc(x, y, 9, 0, Math.PI * 2);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(x, y, 4.5, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.arc(x, y, 1.8, 0, Math.PI * 2);
-        ctx.fillStyle = '#171821';
-        ctx.fill();
-      } else {
-        ctx.beginPath();
-        ctx.arc(x, y, 5, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-      }
-    }
+  if (peqHover && peqHover.x >= s.left && peqHover.x <= s.right) {
+    const f = s.f(peqHover.x);
+    ctx.strokeStyle = muted;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    line(peqHover.x, s.top, peqHover.x, s.bottom);
+    ctx.setLineDash([]);
+    ctx.font = font;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = text;
+    ctx.fillText(`${peqFormatFreq(f)}   ${peqFormatGain(peqUiMagDb(active, f))}`, s.right - 6, s.top + 14);
   }
 }
 
-function syncMuseBandEditor() {
-  if (!state.dsp || !state.dsp.peq || !Array.isArray(state.dsp.peq.bands)) return;
-  const band = state.dsp.peq.bands[museActiveBandIdx];
-  if (!band) return;
+function peqBandAt(canvas, x, y) {
+  const s = peqGraphScale(canvas);
+  let best = -1, bestDist = PEQ_NODE_RADIUS;
+  state.dsp.peq.bands.forEach((b, i) => {
+    if (b.freq < s.fMin || b.freq > s.fMax) return;
+    // Bands in use win over switched-off ones lying close by
+    const dist = Math.hypot(x - s.x(b.freq), y - s.y(peqHasGain(b) ? b.gain : 0)) + (b.on ? 0 : 4);
+    if (dist <= bestDist) { best = i; bestDist = dist; }
+  });
+  return best;
+}
 
-  const museBandSelector = document.getElementById('museBandSelector');
-  if (museBandSelector) museBandSelector.value = String(museActiveBandIdx);
+const peqRoundFreq = f => (f < 200 ? Math.round(f * 10) / 10 : Math.round(f));
 
-  const dot = document.getElementById('museBandDotIndicator');
-  if (dot) dot.style.backgroundColor = MUSE_BAND_COLORS[museActiveBandIdx % MUSE_BAND_COLORS.length];
+function selectPeqBand(i) {
+  if (i === peqActiveBand) return;
+  peqActiveBand = i;
+  syncPeqEditor();
+}
 
-  const museCurrentBandToggle = document.getElementById('museCurrentBandToggle');
-  if (museCurrentBandToggle) museCurrentBandToggle.checked = !!band.on;
+function initPeqGraph() {
+  const canvas = document.getElementById('musePeqCanvas');
+  if (!canvas) return;
+  let drag = null;
+  let wheelTimer = null;
+  const at = e => {
+    const r = canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    commitPeqEdit();
+  };
 
-  const museFreqSlider = document.getElementById('museFreqSlider');
-  const museFreqInput = document.getElementById('museFreqInput');
-  if (museFreqSlider) museFreqSlider.value = peqFreqToSlider(band.freq);
-  if (museFreqInput) museFreqInput.value = Math.round(band.freq);
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || isAnalogExclusiveMode()) return;
+    const p = at(e);
+    const i = peqBandAt(canvas, p.x, p.y);
+    if (i < 0) return;
+    selectPeqBand(i);
+    canvas.setPointerCapture(e.pointerId);
+    drag = { ...p, moved: false };
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const p = peqHover = at(e);
+    if (!drag) {
+      canvas.style.cursor = peqBandAt(canvas, p.x, p.y) >= 0 ? 'grab' : 'default';
+      drawPeqGraph();
+      return;
+    }
+    if (!drag.moved && Math.hypot(p.x - drag.x, p.y - drag.y) < 3) return;
+    drag.moved = true;
+    const s = peqGraphScale(canvas);
+    const step = peqDbRange === 6 ? 10 : 2;
+    editPeq((peq) => {
+      const band = peq.bands[peqActiveBand];
+      band.on = true;
+      band.freq = peqRoundFreq(s.f(p.x));
+      if (peqHasGain(band)) band.gain = Math.round(s.db(p.y) * step) / step;
+    }, { hold: true });
+  });
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('pointerleave', () => { peqHover = null; drawPeqGraph(); });
+  canvas.addEventListener('dblclick', (e) => {
+    if (isAnalogExclusiveMode()) return;
+    const p = at(e);
+    const i = peqBandAt(canvas, p.x, p.y);
+    if (i >= 0) editPeq((peq) => { peq.bands[i].on = !peq.bands[i].on; });
+  });
+  canvas.addEventListener('wheel', (e) => {
+    const p = at(e);
+    const i = peqBandAt(canvas, p.x, p.y);
+    if (i < 0 || isAnalogExclusiveMode()) return;
+    e.preventDefault();
+    selectPeqBand(i);
+    editPeq((peq) => {
+      const band = peq.bands[i];
+      band.q = Math.round(peqClamp(band.q * (e.deltaY < 0 ? 1.08 : 1 / 1.08), PEQ_Q_MIN, PEQ_Q_MAX) * 100) / 100;
+    }, { hold: true });
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => { if (!drag) commitPeqEdit(); }, 300);
+  }, { passive: false });
 
-  const museGainSlider = document.getElementById('museGainSlider');
-  const museGainInput = document.getElementById('museGainInput');
-  const hasGain = PEQ_GAIN_TYPES.includes(band.type);
-  if (museGainSlider) {
-    museGainSlider.disabled = !hasGain;
-    museGainSlider.value = band.gain;
-    const row = museGainSlider.closest('.muse-param-row');
-    if (row) row.style.opacity = hasGain ? '1' : '0.4';
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => drawPeqGraph()).observe(canvas);
+  new MutationObserver(() => drawPeqGraph()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+}
+
+const PEQ_FIELDS = {
+  freq: { label: '頻率', unit: 'Hz', min: 20, max: 20000, step: 'any', sliderMax: 1000, toSlider: peqFreqToSlider, fromSlider: v => peqRoundFreq(peqFreqFromSlider(v)), text: v => String(Math.round(v * 10) / 10), round: 10 },
+  gain: { label: '增益', unit: 'dB', min: -PEQ_GAIN_MAX, max: PEQ_GAIN_MAX, step: 0.5, sliderMax: 96, toSlider: g => Math.round((g + PEQ_GAIN_MAX) * 2), fromSlider: v => v / 2 - PEQ_GAIN_MAX, text: v => String(Math.round(v * 100) / 100), round: 100 },
+  q: { label: 'Q', unit: '', min: PEQ_Q_MIN, max: PEQ_Q_MAX, step: 0.1, sliderMax: 200, toSlider: peqQToSlider, fromSlider: v => Math.round(peqQFromSlider(v) * 100) / 100, text: v => v.toFixed(2), round: 1000 }
+};
+
+function initPeqBandList() {
+  const list = document.getElementById('peqBandList');
+  if (!list) return;
+  const typeOpts = PEQ_TYPES.map(t => `<option value="${t}">${PEQ_TYPE_LABELS[t]}</option>`).join('');
+  for (let i = 0; i < PEQ_BAND_COUNT; i++) {
+    const row = document.createElement('div');
+    row.className = 'peq-row';
+    row.style.setProperty('--band', `var(--peq-band-${i + 1})`);
+    row.innerHTML = `
+      <button type="button" class="peq-row-num">${i + 1}</button>
+      <label class="muse-switch"><input type="checkbox" class="peq-row-on" aria-label="啟用"><span class="muse-slider"></span></label>
+      <select class="muse-select-clean peq-row-type" aria-label="類型">${typeOpts}</select>
+      ${Object.entries(PEQ_FIELDS).map(([key, o]) => `
+      <div class="peq-field" data-field="${key}">
+        <input type="range" class="muse-range-slider rg-range-slider" min="0" max="${o.sliderMax}" aria-label="${o.label}">
+        <input type="number" class="muse-number-input" min="${o.min}" max="${o.max}" step="${o.step}" aria-label="${o.label}">
+      </div>`).join('')}`;
+    const edit = (change, opts) => editPeq(peq => change(peq.bands[i]), opts);
+    row.addEventListener('pointerdown', () => selectPeqBand(i));
+    row.addEventListener('focusin', () => selectPeqBand(i));
+    row.querySelector('.peq-row-on').addEventListener('change', (e) => edit((b) => { b.on = e.target.checked; }));
+    row.querySelector('.peq-row-type').addEventListener('change', (e) => edit((b) => { b.type = e.target.value; }));
+    row.querySelectorAll('.peq-field').forEach((cell) => {
+      const key = cell.dataset.field;
+      const o = PEQ_FIELDS[key];
+      const [slider, input] = cell.querySelectorAll('input');
+      slider.addEventListener('input', () => edit((b) => { b[key] = peqClamp(o.fromSlider(Number(slider.value)), o.min, o.max); }, { hold: true }));
+      slider.addEventListener('change', commitPeqEdit);
+      input.addEventListener('change', () => {
+        const v = parseFloat(input.value);
+        if (Number.isFinite(v)) edit((b) => { b[key] = peqClamp(Math.round(v * o.round) / o.round, o.min, o.max); });
+        input.value = o.text(state.dsp.peq.bands[i][key]);
+      });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+    });
+    list.appendChild(row);
   }
-  if (museGainInput) {
-    museGainInput.disabled = !hasGain;
-    museGainInput.value = band.gain;
-  }
+}
 
-  const museQSlider = document.getElementById('museQSlider');
-  const museQInput = document.getElementById('museQInput');
-  if (museQSlider) museQSlider.value = peqQToSlider(band.q);
-  if (museQInput) museQInput.value = (band.q || 1.0).toFixed(2);
+function peqCurrentPresetName() {
+  const names = { flat: '平直', warm: '溫暖厚實', bright: '明亮通透', vocal: '人聲突出', bass: '低頻飽和' };
+  return names[state.dsp.peq.preset] || '自訂';
+}
 
-  const museTypeSelect = document.getElementById('museTypeSelect');
-  if (museTypeSelect) museTypeSelect.value = band.type || 'peaking';
+// Everything on the PEQ page, from state.dsp.peq
+function syncPeqEditor() {
+  const peq = state.dsp && state.dsp.peq;
+  if (!peq) return;
+  const locked = isAnalogExclusiveMode();
+  const toggle = document.getElementById('toggleMusePeq');
+  if (toggle) toggle.checked = !locked && peq.enabled;
+  const status = document.getElementById('musePeqStatus');
+  if (status) status.textContent = !locked && peq.enabled ? '啟用' : '停用';
+  const linear = document.getElementById('toggleMusePeqLinearPhase');
+  if (linear) linear.checked = !!peq.linearPhase;
+  const presetName = document.getElementById('museCurrentPresetName');
+  if (presetName) presetName.textContent = peqCurrentPresetName();
+  document.querySelectorAll('#musePresetMenu .muse-menu-item').forEach(item =>
+    item.classList.toggle('active', item.dataset.preset === peq.preset));
+
+  document.querySelectorAll('#peqBandList .peq-row').forEach((row, i) => {
+    const b = peq.bands[i];
+    row.classList.toggle('is-active', i === peqActiveBand);
+    row.classList.toggle('is-off', !b.on);
+    row.querySelector('.peq-row-on').checked = b.on;
+    row.querySelector('.peq-row-type').value = b.type;
+    row.querySelectorAll('.peq-field').forEach((cell) => {
+      const key = cell.dataset.field;
+      const o = PEQ_FIELDS[key];
+      const [slider, input] = cell.querySelectorAll('input');
+      const usable = key !== 'gain' || peqHasGain(b);
+      slider.disabled = input.disabled = locked || !usable;
+      cell.classList.toggle('is-unused', !usable);
+      slider.value = o.toSlider(b[key]);
+      const pct = slider.value / o.sliderMax * 100;
+      slider.style.setProperty('--rg-pct', `${pct}%`);
+      if (key === 'gain') {
+        slider.style.setProperty('--from', `${Math.min(pct, 50)}%`);
+        slider.style.setProperty('--to', `${Math.max(pct, 50)}%`);
+      }
+      if (document.activeElement !== input) input.value = o.text(b[key]);
+    });
+  });
+
+  document.querySelectorAll('[data-peq-freq]').forEach(btn => btn.classList.toggle('active', btn.dataset.peqFreq === peqFreqView));
+  document.querySelectorAll('[data-peq-db]').forEach(btn => btn.classList.toggle('active', Number(btn.dataset.peqDb) === peqDbRange));
+  const note = document.getElementById('peqHeadroomNote');
+  if (note) note.textContent = countActivePeqBands() ? `自動預降 ${peqHeadroomDb().toFixed(1)} dB` : '';
+  syncPeqSlotSelection();
+  drawPeqGraph();
+}
+
+// Zoom out until every band in use is inside the graph
+function fitPeqDbRange() {
+  const need = state.dsp.peq.bands.reduce((m, b) => (b.on && peqHasGain(b) ? Math.max(m, Math.abs(b.gain)) : m), 0);
+  for (const range of [12, 24]) if (need > peqDbRange) peqDbRange = Math.max(peqDbRange, range);
 }
 
 function switchMuseTab(tabName) {
@@ -19692,287 +19771,17 @@ function switchMuseTab(tabName) {
     targetPanel.style.display = 'block';
   }
 
-  if (tabName === 'peq') {
-    drawMusePeqCanvas();
-  }
+  if (tabName === 'peq') drawPeqGraph();
 }
 
-function applyMusePreset(presetKey) {
-  const nameMap = {
-    none: '沒有預設值',
-    warm: '發燒溫暖厚實',
-    bright: '明亮通透空氣感',
-    vocal: '人聲突出甜美',
-    bass: '深沉低頻下潛',
-    hires: '8x 升頻極致'
-  };
-  const curNameEl = document.getElementById('museCurrentPresetName');
-  if (curNameEl) curNameEl.textContent = nameMap[presetKey] || '沒有預設值';
-
-  if (presetKey === 'none') {
-    state.dsp.peq.bands.forEach(b => { b.on = false; b.gain = 0; });
-    state.dsp.peq.enabled = false;
-    state.dsp.peq.preset = 'flat';
-  } else if (presetKey === 'hires') {
-    state.dsp.analogProcessingEnabled = false;
-    state.dsp.enabled = true;
-    state.dsp.rateMode = '4x';
-    state.dsp.filterPhase = 'precise-linear';
-    state.dsp.dsdOrder = 5;
-    state.dsp.ultrasonicFilter = 'none';
-  } else if (PEQ_PRESETS[presetKey]) {
-    const pb = PEQ_PRESETS[presetKey];
-    state.dsp.peq.bands.forEach((b, i) => {
-      if (pb[i]) {
-        b.on = pb[i].on; b.type = pb[i].type; b.freq = pb[i].freq; b.gain = pb[i].gain; b.q = pb[i].q;
-      } else {
-        b.on = false;
-      }
-    });
-    state.dsp.peq.enabled = true;
-    state.dsp.peq.preset = presetKey;
-  }
-
-  renderDspView();
-  peqScheduleReapply();
-}
-
-function setupMuseCanvasEvents() {
-  const canvas = document.getElementById('musePeqCanvas');
-  if (!canvas) return;
-
-  let isDragging = false;
-
-  const getCanvasCoords = (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = (canvas.width / (window.devicePixelRatio || 1)) / rect.width;
-    const scaleY = (canvas.height / (window.devicePixelRatio || 1)) / rect.height;
-    return [
-      (e.clientX - rect.left) * scaleX,
-      (e.clientY - rect.top) * scaleY
-    ];
-  };
-
-  canvas.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    const [mx, my] = getCanvasCoords(e);
-    const bands = state.dsp.peq.bands;
-    const W = canvas.clientWidth || 920;
-    const H = canvas.clientHeight || 320;
-    const fMin = 20, fMax = 20000;
-    const xMin = 50, xMax = W - 36;
-    const xOf = f => xMin + (Math.log10(Math.max(fMin, Math.min(fMax, f)) / fMin) / Math.log10(fMax / fMin)) * (xMax - xMin);
-
-    const dbMin = -museZoomDb, dbMax = museZoomDb / 2;
-    const yMin = 22, yMax = H - 32;
-    const yOf = db => yMin + (1 - (Math.max(dbMin, Math.min(dbMax, db)) - dbMin) / (dbMax - dbMin)) * (yMax - yMin);
-
-    for (let i = 0; i < PEQ_BAND_COUNT; i++) {
-      const b = bands[i];
-      if (!b) continue;
-      const bx = xOf(b.freq);
-      const by = PEQ_GAIN_TYPES.includes(b.type) ? yOf(b.gain) : yOf(0);
-      if (Math.hypot(mx - bx, my - by) <= 15) {
-        museActiveBandIdx = i;
-        isDragging = true;
-        syncMuseBandEditor();
-        drawMusePeqCanvas();
-        return;
-      }
-    }
-  });
-
-  window.addEventListener('mousemove', (e) => {
-    if (!isDragging) {
-      const dspView = document.getElementById('viewDsp');
-      if (dspView && dspView.classList.contains('active')) {
-        const rect = canvas.getBoundingClientRect();
-        if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
-          const [mx, my] = getCanvasCoords(e);
-          const bands = state.dsp.peq.bands;
-          const W = canvas.clientWidth || 920;
-          const H = canvas.clientHeight || 320;
-          const fMin = 20, fMax = 20000;
-          const xMin = 50, xMax = W - 36;
-          const xOf = f => xMin + (Math.log10(Math.max(fMin, Math.min(fMax, f)) / fMin) / Math.log10(fMax / fMin)) * (xMax - xMin);
-          const dbMin = -museZoomDb, dbMax = museZoomDb / 2;
-          const yMin = 22, yMax = H - 32;
-          const yOf = db => yMin + (1 - (Math.max(dbMin, Math.min(dbMax, db)) - dbMin) / (dbMax - dbMin)) * (yMax - yMin);
-          let hover = false;
-          for (let i = 0; i < PEQ_BAND_COUNT; i++) {
-            const b = bands[i];
-            if (!b) continue;
-            const by = PEQ_GAIN_TYPES.includes(b.type) ? yOf(b.gain) : yOf(0);
-            if (Math.hypot(mx - xOf(b.freq), my - by) <= 15) {
-              hover = true;
-              break;
-            }
-          }
-          canvas.style.cursor = hover ? 'grab' : 'default';
-        }
-      }
-      return;
-    }
-
-    const [mx, my] = getCanvasCoords(e);
-    const W = canvas.clientWidth || 920;
-    const H = canvas.clientHeight || 320;
-    const fMin = 20, fMax = 20000;
-    const xMin = 50, xMax = W - 36;
-    const fOf = x => fMin * Math.pow(fMax / fMin, Math.max(0, Math.min(1, (x - xMin) / (xMax - xMin))));
-
-    const dbMin = -museZoomDb, dbMax = museZoomDb / 2;
-    const yMin = 22, yMax = H - 32;
-    const dbOf = y => dbMin + (1 - (Math.max(yMin, Math.min(yMax, y)) - yMin) / (yMax - yMin)) * (dbMax - dbMin);
-
-    const band = state.dsp.peq.bands[museActiveBandIdx];
-    if (band) {
-      band.freq = Math.round(fOf(mx));
-      if (PEQ_GAIN_TYPES.includes(band.type)) {
-        band.gain = Math.max(-24, Math.min(24, Math.round(dbOf(my) * 2) / 2));
-      }
-      state.dsp.peq.preset = 'custom';
-      syncMuseBandEditor();
-      drawMusePeqCanvas();
-      updatePeqHeadroomNote();
-      peqScheduleReapply();
-    }
-  });
-
-  window.addEventListener('mouseup', () => {
-    isDragging = false;
-  });
-}
-
-function setupMuseBandEditorEvents() {
-  const museBandSelector = document.getElementById('museBandSelector');
-  const museCurrentBandToggle = document.getElementById('museCurrentBandToggle');
-  const museFreqSlider = document.getElementById('museFreqSlider');
-  const museFreqInput = document.getElementById('museFreqInput');
-  const museGainSlider = document.getElementById('museGainSlider');
-  const museGainInput = document.getElementById('museGainInput');
-  const museQSlider = document.getElementById('museQSlider');
-  const museQInput = document.getElementById('museQInput');
-  const museTypeSelect = document.getElementById('museTypeSelect');
-
-  if (museBandSelector) {
-    museBandSelector.addEventListener('change', () => {
-      museActiveBandIdx = parseInt(museBandSelector.value, 10) || 0;
-      syncMuseBandEditor();
-      drawMusePeqCanvas();
-    });
-  }
-
-  if (museCurrentBandToggle) {
-    museCurrentBandToggle.addEventListener('change', () => {
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.on = museCurrentBandToggle.checked;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        updatePeqHint();
-        peqScheduleReapply();
-      }
-    });
-  }
-
-  if (museFreqSlider && museFreqInput) {
-    museFreqSlider.addEventListener('input', () => {
-      const f = peqFreqFromSlider(parseInt(museFreqSlider.value, 10));
-      museFreqInput.value = Math.round(f);
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.freq = Math.round(f);
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        peqScheduleReapply();
-      }
-    });
-    museFreqInput.addEventListener('change', () => {
-      let f = Number(museFreqInput.value) || 1000;
-      f = Math.max(20, Math.min(20000, f));
-      museFreqInput.value = f;
-      museFreqSlider.value = peqFreqToSlider(f);
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.freq = f;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        peqScheduleReapply();
-      }
-    });
-  }
-
-  if (museGainSlider && museGainInput) {
-    museGainSlider.addEventListener('input', () => {
-      const g = parseFloat(museGainSlider.value) || 0;
-      museGainInput.value = g;
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band && PEQ_GAIN_TYPES.includes(band.type)) {
-        band.gain = g;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        peqScheduleReapply();
-      }
-    });
-    museGainInput.addEventListener('change', () => {
-      let g = parseFloat(museGainInput.value) || 0;
-      g = Math.max(-24, Math.min(24, g));
-      museGainInput.value = g;
-      museGainSlider.value = g;
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band && PEQ_GAIN_TYPES.includes(band.type)) {
-        band.gain = g;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        peqScheduleReapply();
-      }
-    });
-  }
-
-  if (museQSlider && museQInput) {
-    museQSlider.addEventListener('input', () => {
-      const q = peqQFromSlider(parseInt(museQSlider.value, 10));
-      museQInput.value = q.toFixed(2);
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.q = parseFloat(q.toFixed(2));
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        peqScheduleReapply();
-      }
-    });
-    museQInput.addEventListener('change', () => {
-      let q = parseFloat(museQInput.value) || 1.0;
-      q = Math.max(0.1, Math.min(10.0, q));
-      museQInput.value = q.toFixed(2);
-      museQSlider.value = peqQToSlider(q);
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.q = q;
-        state.dsp.peq.preset = 'custom';
-        drawMusePeqCanvas();
-        peqScheduleReapply();
-      }
-    });
-  }
-
-  if (museTypeSelect) {
-    museTypeSelect.addEventListener('change', () => {
-      const band = state.dsp.peq.bands[museActiveBandIdx];
-      if (band) {
-        band.type = museTypeSelect.value;
-        state.dsp.peq.preset = 'custom';
-        syncMuseBandEditor();
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        peqScheduleReapply();
-      }
-    });
-  }
+function applyPeqPreset(key) {
+  const bands = PEQ_PRESETS[key];
+  if (!bands) return;
+  editPeq((peq) => {
+    peq.bands = Array.from({ length: PEQ_BAND_COUNT }, (_, i) => (bands[i] ? { ...bands[i] } : defaultPeqBand(i)));
+    if (bands.length) peq.enabled = true;
+    fitPeqDbRange();
+  }, { preset: key });
 }
 
 function initMuseControls() {
@@ -20195,17 +20004,11 @@ function initMuseControls() {
         toggleMusePeq.checked = false;
         return;
       }
-      state.dsp.peq.enabled = toggleMusePeq.checked;
-      const statusEl = document.getElementById('musePeqStatus');
-      if (statusEl) statusEl.textContent = toggleMusePeq.checked ? '啟用' : '停用';
+      editPeq((peq) => { peq.enabled = toggleMusePeq.checked; }, { preset: null });
       if (toggleMusePeq.checked) {
         const bypassEl = document.getElementById('toggleMuseBypassAll');
         if (bypassEl) bypassEl.checked = false;
       }
-      drawMusePeqCanvas();
-      updatePeqHeadroomNote();
-      updatePeqHint();
-      peqScheduleReapply();
     });
   }
 
@@ -20245,6 +20048,9 @@ function initMuseControls() {
         if (state.dsp._savedCrossfeedEnabled !== undefined) state.dsp.crossfeedEnabled = state.dsp._savedCrossfeedEnabled;
         if (state.dsp.peq && state.dsp._savedPeqEnabled !== undefined) state.dsp.peq.enabled = state.dsp._savedPeqEnabled;
         if (state.dsp.conv && state.dsp._savedConvEnabled !== undefined) state.dsp.conv.enabled = state.dsp._savedConvEnabled;
+        delete state.dsp._savedCrossfeedEnabled;
+        delete state.dsp._savedPeqEnabled;
+        delete state.dsp._savedConvEnabled;
       }
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       renderDspView();
@@ -20252,7 +20058,6 @@ function initMuseControls() {
     });
   }
 
-  // Top Preset Dropdown
   const musePresetBtn = document.getElementById('musePresetBtn');
   const musePresetMenu = document.getElementById('musePresetMenu');
   if (musePresetBtn && musePresetMenu) {
@@ -20261,94 +20066,23 @@ function initMuseControls() {
       musePresetMenu.style.display = musePresetMenu.style.display === 'none' ? 'block' : 'none';
     });
     musePresetMenu.querySelectorAll('.muse-menu-item').forEach(item => {
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const preset = item.getAttribute('data-preset');
-        applyMusePreset(preset);
-        musePresetMenu.style.display = 'none';
-      });
+      item.addEventListener('click', () => applyPeqPreset(item.dataset.preset));
     });
   }
 
-  // PEQ Header Controls
-  const btnMuseEqPreset = document.getElementById('btnMuseEqPreset');
-  const museEqPresetMenu = document.getElementById('museEqPresetMenu');
-  if (btnMuseEqPreset && museEqPresetMenu) {
-    btnMuseEqPreset.addEventListener('click', (e) => {
-      e.stopPropagation();
-      museEqPresetMenu.style.display = museEqPresetMenu.style.display === 'none' ? 'block' : 'none';
-    });
-    museEqPresetMenu.querySelectorAll('.muse-menu-item[data-eq-preset]').forEach(item => {
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const pKey = item.getAttribute('data-eq-preset');
-        if (pKey === 'flat') {
-          state.dsp.peq.bands.forEach(b => { b.on = false; b.gain = 0; });
-        } else if (PEQ_PRESETS[pKey]) {
-          const pb = PEQ_PRESETS[pKey];
-          state.dsp.peq.bands.forEach((b, i) => {
-            if (pb[i]) {
-              b.on = pb[i].on; b.type = pb[i].type; b.freq = pb[i].freq; b.gain = pb[i].gain; b.q = pb[i].q;
-            } else {
-              b.on = false;
-            }
-          });
-        }
-        state.dsp.peq.preset = pKey;
-        state.dsp.peq.enabled = true;
-        const toggleMusePeq = document.getElementById('toggleMusePeq');
-        if (toggleMusePeq) toggleMusePeq.checked = true;
-        const pStatus = document.getElementById('musePeqStatus');
-        if (pStatus) pStatus.textContent = '啟用';
-        syncMuseBandEditor();
-        drawMusePeqCanvas();
-        updatePeqHeadroomNote();
-        updatePeqHint();
-        peqScheduleReapply();
-        museEqPresetMenu.style.display = 'none';
-      });
-    });
-  }
-
-  const btnMuseRemovePeq = document.getElementById('btnMuseRemovePeq');
-  if (btnMuseRemovePeq) {
-    btnMuseRemovePeq.addEventListener('click', () => {
-      state.dsp.peq.enabled = false;
-      const toggleMusePeq = document.getElementById('toggleMusePeq');
-      if (toggleMusePeq) toggleMusePeq.checked = false;
-      const statusEl = document.getElementById('musePeqStatus');
-      if (statusEl) statusEl.textContent = '停用';
-      drawMusePeqCanvas();
-      updatePeqHeadroomNote();
-      updatePeqHint();
-      peqScheduleReapply();
-    });
-  }
-
-  // Zoom controls
-  const btnMuseZoomIn = document.getElementById('btnMuseZoomIn');
-  if (btnMuseZoomIn) {
-    btnMuseZoomIn.addEventListener('click', () => {
-      if (museZoomDb === 24) museZoomDb = 12;
-      else if (museZoomDb === 12) museZoomDb = 6;
-      drawMusePeqCanvas();
-    });
-  }
-  const btnMuseZoomOut = document.getElementById('btnMuseZoomOut');
-  if (btnMuseZoomOut) {
-    btnMuseZoomOut.addEventListener('click', () => {
-      if (museZoomDb === 6) museZoomDb = 12;
-      else if (museZoomDb === 12) museZoomDb = 24;
-      drawMusePeqCanvas();
-    });
-  }
+  document.querySelectorAll('[data-peq-freq]').forEach(btn => btn.addEventListener('click', () => {
+    peqFreqView = btn.dataset.peqFreq;
+    syncPeqEditor();
+  }));
+  document.querySelectorAll('[data-peq-db]').forEach(btn => btn.addEventListener('click', () => {
+    peqDbRange = Number(btn.dataset.peqDb);
+    syncPeqEditor();
+  }));
 
   const toggleMusePeqLinearPhase = document.getElementById('toggleMusePeqLinearPhase');
   if (toggleMusePeqLinearPhase) {
     toggleMusePeqLinearPhase.addEventListener('change', () => {
-      if (!state.dsp.peq) state.dsp.peq = normalizePeqSettings(null);
-      state.dsp.peq.linearPhase = toggleMusePeqLinearPhase.checked;
-      peqScheduleReapply();
+      editPeq((peq) => { peq.linearPhase = toggleMusePeqLinearPhase.checked; }, { preset: null });
     });
   }
 
@@ -20437,27 +20171,12 @@ function initMuseControls() {
     });
   }
 
-  // Canvas and Band editor event listeners
-  setupMuseCanvasEvents();
-  setupMuseBandEditorEvents();
-
-  // Redraw PEQ canvas on window resize if DSP view is active (rAF-coalesced)
-  let _dspResizeRaf = 0;
-  window.addEventListener('resize', () => {
-    if (_dspResizeRaf) return;
-    _dspResizeRaf = requestAnimationFrame(() => {
-      _dspResizeRaf = 0;
-      const dspView = document.getElementById('viewDsp');
-      if (dspView && dspView.classList.contains('active')) {
-        drawMusePeqCanvas();
-      }
-    });
-  });
+  initPeqGraph();
+  initPeqBandList();
 
   // Close menus on outside click
   document.addEventListener('click', () => {
     if (musePresetMenu) musePresetMenu.style.display = 'none';
-    if (museEqPresetMenu) museEqPresetMenu.style.display = 'none';
   });
 }
 
@@ -20696,11 +20415,6 @@ function renderDspView() {
     museCrossfeedLevelSlider.value = String(parseCrossfeedLevelNum(state.dsp.crossfeedLevel));
   }
 
-  const toggleMusePeqLinearPhase = document.getElementById('toggleMusePeqLinearPhase');
-  if (toggleMusePeqLinearPhase) {
-    toggleMusePeqLinearPhase.checked = !!(state.dsp && state.dsp.peq && state.dsp.peq.linearPhase);
-  }
-
   const museDelayLInput = document.getElementById('museDelayLInput');
   if (museDelayLInput) museDelayLInput.value = String(Number(state.dsp.delayLMs) || 0);
   const museDelayRInput = document.getElementById('museDelayRInput');
@@ -20722,11 +20436,10 @@ function renderDspView() {
   const museLoudnessVal = document.getElementById('museLoudnessVal');
   if (museLoudnessVal) museLoudnessVal.textContent = `${loudDb.toFixed(0)} dB`;
 
-  const toggleMusePeq = document.getElementById('toggleMusePeq');
-  if (toggleMusePeq) {
-    toggleMusePeq.checked = !!(state.dsp && state.dsp.peq && state.dsp.peq.enabled);
-    const statusEl = document.getElementById('musePeqStatus');
-    if (statusEl) statusEl.textContent = toggleMusePeq.checked ? '啟用' : '停用';
+  const toggleMuseBypassAll = document.getElementById('toggleMuseBypassAll');
+  if (toggleMuseBypassAll) {
+    toggleMuseBypassAll.checked = state.dsp._savedPeqEnabled !== undefined
+      && !state.dsp.crossfeedEnabled && !state.dsp.peq.enabled && !state.dsp.conv.enabled;
   }
 
   const toggleMuseConv = document.getElementById('toggleMuseConv');
@@ -20736,139 +20449,11 @@ function renderDspView() {
     if (statusEl) statusEl.textContent = toggleMuseConv.checked ? '啟用' : '停用';
   }
 
-  const curNameEl = document.getElementById('museCurrentPresetName');
-  if (curNameEl) {
-    const p = state.dsp.peq ? state.dsp.peq.preset : 'flat';
-    const nameMap = { flat: '沒有預設值', warm: '發燒溫暖厚實', bright: '明亮通透空氣感', vocal: '人聲突出甜美', bass: '深沉低頻下潛', custom: '自訂 EQ' };
-    curNameEl.textContent = nameMap[p] || '沒有預設值';
-  }
-
-  syncMuseBandEditor();
-  drawMusePeqCanvas();
-  updatePeqHeadroomNote();
-  updatePeqHint();
+  fitPeqDbRange();
   buildPeqSlotRow();
+  syncPeqEditor();
   renderReplayGainPanelUI();
   if (typeof syncDspInteractionConstraints === 'function') syncDspInteractionConstraints();
-}
-
-function updatePeqHeadroomNote() {
-  const note = document.getElementById('peqHeadroomNote');
-  if (!note) return;
-  const hr = peqHeadroomDb();
-  note.textContent = `自動預降 -${hr.toFixed(1)} dB（保護電路不削頂）`;
-}
-
-function updatePeqHint() {
-  const hint = document.getElementById('dspActivePeqHint');
-  if (!hint) return;
-  const peq = state.dsp.peq;
-  if (!peq.enabled) { hint.textContent = '關閉'; return; }
-  const n = peq.bands.filter(b => b.on).length;
-  if (!n) { hint.textContent = '尚無作用頻段'; return; }
-  const mode = state.dsp.enabled ? '' : '（原生率處理）';
-  hint.textContent = `${n} 段作用中 (預降 ${peqHeadroomDb().toFixed(1)} dB)${mode}`;
-}
-
-function peqUpdateGainCell(row, band) {
-  const gainS = row.querySelector('.peq-gain-slider');
-  const gainV = row.querySelector('.peq-gain-val');
-  if (!gainS || !gainV) return;
-  const usable = PEQ_GAIN_TYPES.includes(band.type);
-  gainS.disabled = !usable;
-  const cell = gainS.closest('.peq-slider-cell');
-  if (cell) cell.style.opacity = usable ? '1' : '0.35';
-  gainV.textContent = usable ? peqFormatGain(band.gain) : '—';
-}
-
-function buildPeqBandRows() {
-  const list = document.getElementById('peqBandList');
-  if (!list) return;
-  list.innerHTML = '';
-  state.dsp.peq.bands.forEach((band, idx) => {
-    const row = document.createElement('div');
-    row.className = 'peq-band-row' + (band.on ? ' band-on' : '');
-    const typeOpts = PEQ_TYPES.map(t => `<option value="${t}"${t === band.type ? ' selected' : ''}>${PEQ_TYPE_LABELS[t]}</option>`).join('');
-    row.innerHTML = `
-      <label title="啟用此頻段"><input type="checkbox" class="peq-band-on" ${band.on ? 'checked' : ''}></label>
-      <select class="peq-band-type" title="頻段類型">${typeOpts}</select>
-      <div class="peq-slider-cell">
-        <input type="range" class="peq-freq-slider" min="0" max="1000" value="${peqFreqToSlider(band.freq)}" title="頻率 (20 Hz - 20 kHz)">
-        <span class="peq-val peq-freq-val">${peqFormatFreq(band.freq)}</span>
-      </div>
-      <div class="peq-slider-cell">
-        <input type="range" class="peq-gain-slider" min="-24" max="24" step="1" value="${Math.round(band.gain * 2)}" title="增益 (-12 ~ +12 dB)">
-        <span class="peq-val peq-gain-val"></span>
-      </div>
-      <div class="peq-slider-cell">
-        <input type="range" class="peq-q-slider" min="0" max="100" value="${peqQToSlider(band.q)}" title="Q 值（頻寬；越大越窄）">
-        <span class="peq-val peq-q-val">Q ${band.q.toFixed(2)}</span>
-      </div>`;
-
-    const onCb = row.querySelector('.peq-band-on');
-    onCb.addEventListener('change', () => {
-      band.on = onCb.checked;
-      row.classList.toggle('band-on', band.on);
-      state.dsp.peq.preset = 'custom';
-      drawPeqCurve(); updatePeqHeadroomNote(); peqScheduleReapply();
-    });
-    const typeSel = row.querySelector('.peq-band-type');
-    typeSel.addEventListener('change', () => {
-      band.type = PEQ_TYPES.includes(typeSel.value) ? typeSel.value : 'peaking';
-      peqUpdateGainCell(row, band);
-      state.dsp.peq.preset = 'custom';
-      drawPeqCurve(); updatePeqHeadroomNote(); peqScheduleReapply();
-    });
-    const freqS = row.querySelector('.peq-freq-slider');
-    const freqV = row.querySelector('.peq-freq-val');
-    freqS.addEventListener('input', () => {
-      band.freq = peqFreqFromSlider(parseInt(freqS.value, 10));
-      freqV.textContent = peqFormatFreq(band.freq);
-      drawPeqCurve();
-    });
-    freqS.addEventListener('change', () => { state.dsp.peq.preset = 'custom'; peqScheduleReapply(); });
-    const gainS = row.querySelector('.peq-gain-slider');
-    const gainV = row.querySelector('.peq-gain-val');
-    gainS.addEventListener('input', () => {
-      band.gain = parseInt(gainS.value, 10) / 2;
-      gainV.textContent = peqFormatGain(band.gain);
-      drawPeqCurve(); updatePeqHeadroomNote();
-    });
-    gainS.addEventListener('change', () => { state.dsp.peq.preset = 'custom'; peqScheduleReapply(); });
-    const qS = row.querySelector('.peq-q-slider');
-    const qV = row.querySelector('.peq-q-val');
-    qS.addEventListener('input', () => {
-      band.q = peqQFromSlider(parseInt(qS.value, 10));
-      qV.textContent = `Q ${band.q.toFixed(2)}`;
-      drawPeqCurve();
-    });
-    qS.addEventListener('change', () => { state.dsp.peq.preset = 'custom'; peqScheduleReapply(); });
-
-    peqUpdateGainCell(row, band);
-    list.appendChild(row);
-  });
-}
-
-function syncPeqModalUI() {
-  const peq = state.dsp.peq;
-  const cb = document.getElementById('togglePeq');
-  const editor = document.getElementById('peqEditor');
-  const peqCard = document.getElementById('peqCard');
-  if (peqCard) peqCard.classList.toggle('active', peq.enabled);
-  if (cb) cb.checked = peq.enabled;
-  const toggleMusePeq = document.getElementById('toggleMusePeq');
-  if (toggleMusePeq) toggleMusePeq.checked = peq.enabled;
-  const pStatus = document.getElementById('musePeqStatus');
-  if (pStatus) pStatus.textContent = peq.enabled ? '啟用' : '停用';
-  if (editor) editor.style.display = peq.enabled ? 'block' : 'none';
-  document.querySelectorAll('#peqPresetSelector .dsp-pill').forEach(p =>
-    p.classList.toggle('active', peq.enabled && peq.preset !== 'custom' && p.getAttribute('data-peq-preset') === peq.preset));
-  if (peq.enabled) { buildPeqBandRows(); drawPeqCurve(); }
-  buildPeqSlotRow();
-  updatePeqHeadroomNote();
-  updatePeqHint();
-  drawMusePeqCanvas();
-  syncMuseBandEditor();
 }
 
 // ----------------- User PEQ Slots: 6 named saved setups (localStorage) -----------------
@@ -21032,68 +20617,26 @@ function buildPeqSlotRow() {
   };
 
   slots.forEach((slot, i) => row.appendChild(makeChip(slot, i)));
+  syncPeqSlotSelection();
 }
 
 function loadPeqSlot(slot) {
-  state.dsp.peq.enabled = true;
-  state.dsp.peq.preset = 'custom';
-  state.dsp.peq.bands = slot.bands.map(b => ({ ...b }));
-  const cb = document.getElementById('togglePeq');
-  if (cb) cb.checked = true;
-  const peqCard = document.getElementById('peqCard');
-  if (peqCard) peqCard.classList.add('active');
-  const editor = document.getElementById('peqEditor');
-  if (editor) editor.style.display = 'block';
-  buildPeqBandRows();
-  drawPeqCurve();
-  updatePeqHeadroomNote();
-  peqScheduleReapply();
+  editPeq((peq) => {
+    peq.enabled = true;
+    peq.bands = slot.bands.map(b => ({ ...b }));
+    fitPeqDbRange();
+  });
   showToast(`🎚️ 已載入 PEQ 設定「${slot.name}」`);
 }
 
-function initPeqControls() {
-  const togglePeq = document.getElementById('togglePeq');
-  const peqEditor = document.getElementById('peqEditor');
-  const presetSelector = document.getElementById('peqPresetSelector');
-
-  if (togglePeq) {
-    togglePeq.addEventListener('change', () => {
-      state.dsp.peq.enabled = togglePeq.checked;
-      const peqCard = document.getElementById('peqCard');
-      if (peqCard) peqCard.classList.toggle('active', togglePeq.checked);
-      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      if (peqEditor) peqEditor.style.display = togglePeq.checked ? 'block' : 'none';
-      if (togglePeq.checked) { buildPeqBandRows(); drawPeqCurve(); }
-      updatePeqHeadroomNote();
-      updatePeqHint();
-      updateSignalPathUI();
-      peqScheduleReapply();
-    });
-  }
-
-  if (presetSelector) {
-    presetSelector.addEventListener('click', (e) => {
-      const btn = e.target.closest('.dsp-pill');
-      if (!btn) return;
-      const key = btn.getAttribute('data-peq-preset');
-      if (!key || !PEQ_PRESETS[key]) return;
-      presetSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
-      const peq = state.dsp.peq;
-      peq.preset = key;
-      peq.bands = [];
-      for (let i = 0; i < PEQ_BAND_COUNT; i++) {
-        const src = PEQ_PRESETS[key][i];
-        peq.bands.push(src ? { ...src } : defaultPeqBand(i));
-      }
-      buildPeqBandRows();
-      drawPeqCurve();
-      updatePeqHeadroomNote();
-      peqScheduleReapply();
-    });
-  }
-
-  syncPeqModalUI();
+// Marks the saved setup that matches the current bands
+function syncPeqSlotSelection() {
+  const row = document.getElementById('peqSlotRow');
+  if (!row) return;
+  const current = JSON.stringify(normalizePeqSettings(state.dsp.peq).bands);
+  const slots = getPeqSlots();
+  [...row.children].forEach((chip, i) =>
+    chip.classList.toggle('is-current', !!slots[i] && JSON.stringify(slots[i].bands) === current));
 }
 
 // ========================================================
@@ -22805,9 +22348,6 @@ function initDspControls() {
       }, 350);
     });
   }
-
-  // Parametric Equalizer (PEQ) controls
-  initPeqControls();
 
   // Convolution (IR) controls (card below the PEQ card)
   initConvControls();
