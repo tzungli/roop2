@@ -18355,8 +18355,7 @@ function updateSignalPathUI(track = null) {
   document.querySelectorAll('#dspDacBitsSelector .dsp-pill[data-dac-bits]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dac-bits') === curDacBits);
   });
-  const declipBtn = document.getElementById('toggleDspDeclip');
-  if (declipBtn) declipBtn.classList.toggle('active', !!state.dsp.declip);
+  syncDeclipUI();
   const curRadioEnh = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase()) ? String(state.dsp.radioEnhance).toLowerCase() : 'off';
   document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-radio-enhance') === curRadioEnh);
@@ -18633,7 +18632,8 @@ function updateSignalPathUI(track = null) {
       const peqN = liveCfg.peq ? liveCfg.peq.bands.length : 0;
       const peqOn = peqN > 0;
       const convOn = !!liveCfg.irPath;
-      const headroomOn = liveCfg.headroomDb < 0;
+      const headroomDb = liveHeadroomDb(liveCfg);
+      const headroomOn = headroomDb < 0;
       const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
       const softVolume = getSpotifySoftwareVolume();
@@ -18675,7 +18675,7 @@ function updateSignalPathUI(track = null) {
       if (stepHeadroom) stepHeadroom.style.display = headroomOn ? 'flex' : 'none';
       const headroomDesc = document.getElementById('timelineHeadroomDesc');
       if (headroomDesc && headroomOn) {
-        headroomDesc.textContent = `64-bit 浮點動態餘量調整 ${liveCfg.headroomDb.toFixed(1)} dB`;
+        headroomDesc.textContent = `64-bit 浮點動態餘量調整 ${headroomDb.toFixed(1)} dB`;
       }
       const stepRg = document.getElementById('timelineStepRg');
       if (stepRg) stepRg.style.display = 'none';
@@ -18804,11 +18804,12 @@ function updateSignalPathUI(track = null) {
         : ((br >= 256 && (rawRadioMode === 'medium' || rawRadioMode === 'strong')) ? 'light' : rawRadioMode);
       const analogModePop = dspExtraPop.analogMode && dspExtraPop.analogMode !== 'off' ? dspExtraPop.analogMode : '';
       // Exactly what the live pipeline was given
-      const liveCfg = buildAudioCaptureDspConfig(inRate);
+      const liveCfg = buildAudioCaptureDspConfig(inRate, !isLosslessRadio);
       const peqN = liveCfg.peq ? liveCfg.peq.bands.length : 0;
       const peqOn = peqN > 0;
       const convOn = !!liveCfg.irPath;
-      const headroomOn = liveCfg.headroomDb < 0;
+      const headroomDb = liveHeadroomDb(liveCfg);
+      const headroomOn = headroomDb < 0;
       const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
       const isEnhanced = !isLosslessRadio || !!analogModePop || peqOn || convOn || headroomOn || crossfeedOn || srcChanged;
@@ -18841,7 +18842,7 @@ function updateSignalPathUI(track = null) {
       const stepHr = document.getElementById('timelineStepHeadroom');
       if (stepHr) stepHr.style.display = headroomOn ? 'flex' : 'none';
       const hrDesc = document.getElementById('timelineHeadroomDesc');
-      if (hrDesc && headroomOn) hrDesc.textContent = `64-bit 浮點動態餘量調整 ${liveCfg.headroomDb.toFixed(1)} dB`;
+      if (hrDesc && headroomOn) hrDesc.textContent = `64-bit 浮點動態餘量調整 ${headroomDb.toFixed(1)} dB`;
       const stepRg = document.getElementById('timelineStepRg');
       if (stepRg) {
         if (!isLosslessRadio) {
@@ -19306,6 +19307,12 @@ function syncHeadroomGainUI() {
     slider.style.setProperty('--rg-pct', `${((db + 12) / 12) * 100}%`);
   }
   if (input) input.value = String(db);
+}
+
+function syncDeclipUI() {
+  document.querySelectorAll('#dspDeclipSelector .dsp-pill[data-declip]').forEach(p => {
+    p.classList.toggle('active', (p.dataset.declip === 'on') === !!state.dsp.declip);
+  });
 }
 
 function peqScheduleReapply() {
@@ -21616,7 +21623,7 @@ function syncDspInteractionConstraints() {
     toggle48k.classList.toggle('active', !!(state.dsp.dsd48k && !lock48k));
   }
 
-  // DSD Headroom buttons (-4 / -3 / -6 / -0.5 dB) apply to DSD only; De-Clip stays enabled in both PCM & DSD
+  // DSD Headroom buttons (-4 / -3 / -6 / -0.5 dB) apply to DSD only
   document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
     setDspPillDisabled(p, !isDsd, msg('DSD 餘裕僅套用於 1-bit DSD 調變', 'DSD headroom applies to 1-bit DSD modulation only'));
   });
@@ -21785,7 +21792,7 @@ function syncDspInteractionConstraints() {
     if (srcLocked) {
       musePanelSrcEl.querySelectorAll('.dsp-pill').forEach(p => {
         if (dsfDirect && !isAirplay && p.hasAttribute('data-dsd-transport')) return; // 直通的 DSD 檔仍依此選擇傳輸方式
-        if (!analogExclusive && p.id === 'toggleDspDeclip') return; // 削波修復不需要取樣率轉換
+        if (!analogExclusive && p.hasAttribute('data-declip')) return; // 削波修復不需要取樣率轉換
         setDspPillDisabled(p, true, srcLockedReason);
       });
     }
@@ -22205,19 +22212,23 @@ function initDspControls() {
     });
   }
 
-  // DSD 餘裕 (-4 / -3 / -6 / -0.5 dB) 與削波修復
+  const dspDeclipSelector = document.getElementById('dspDeclipSelector');
+  if (dspDeclipSelector) {
+    dspDeclipSelector.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-pill[data-declip]');
+      const on = !!btn && btn.dataset.declip === 'on';
+      if (!btn || btn.disabled || on === !!state.dsp.declip) return;
+      state.dsp.declip = on;
+      syncDeclipUI();
+      syncDspInteractionConstraints();
+      peqScheduleReapply(); // 取樣率轉換關閉時也要立即生效
+    });
+  }
+
+  // DSD 餘裕 (-4 / -3 / -6 / -0.5 dB)
   const dspDsdHeadroomSelector = document.getElementById('dspDsdHeadroomSelector');
   if (dspDsdHeadroomSelector) {
     dspDsdHeadroomSelector.addEventListener('click', (e) => {
-      const declipBtn = e.target.closest('#toggleDspDeclip');
-      if (declipBtn) {
-        if (declipBtn.disabled) return;
-        state.dsp.declip = !state.dsp.declip;
-        declipBtn.classList.toggle('active', !!state.dsp.declip);
-        localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-        triggerLiveDspUpdate();
-        return;
-      }
       const btn = e.target.closest('.dsp-pill[data-dsd-headroom]');
       if (!btn || btn.disabled) return;
       const val = Number(btn.getAttribute('data-dsd-headroom'));
@@ -30040,8 +30051,7 @@ function syncDspControlsFromState() {
   document.querySelectorAll('#dspDacBitsSelector .dsp-pill[data-dac-bits]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dac-bits') === curDacBits);
   });
-  const declipBtn = document.getElementById('toggleDspDeclip');
-  if (declipBtn) declipBtn.classList.toggle('active', !!state.dsp.declip);
+  syncDeclipUI();
   const curRadioEnh = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase()) ? String(state.dsp.radioEnhance).toLowerCase() : 'off';
   document.querySelectorAll('#dspRadioEnhanceSelector .dsp-pill[data-radio-enhance]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-radio-enhance') === curRadioEnh);
@@ -30700,7 +30710,7 @@ function buildLiveCrossfeedConfig() {
   return extra.crossfeedEnabled ? { preset: extra.crossfeedPreset, level: extra.crossfeedLevel } : null;
 }
 
-function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false } = {}) {
+function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false, noDeclip = false } = {}) {
   const dsp = shownDspForZone(state.dsp, state.activeAudioZone) || {};
   const enabled = !!dsp.enabled;
   const isDlna = isActiveZoneDlnaTarget();
@@ -30737,7 +30747,8 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     extra: {
       dither: dsp.dither || 'tpdf',
       dacBits: fx.dacBits,
-      declip: fx.declip,
+      declip: fx.declip && !noDeclip,
+      declipHeadroomDb: dsp.headroomEnabled ? 0 : DEFAULT_DSD_HEADROOM_DB, // 重建的峰值超過滿刻度，不留餘裕會再被限幅
       loudnessDb: fx.loudnessEnabled ? fx.loudnessAttenuationDb : 0,
       delayLMs: fx.delayLMs,
       delayRMs: fx.delayRMs,
@@ -30765,8 +30776,13 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
   };
 }
 
-function buildAudioCaptureDspConfig(inputRate = 48000) {
-  return buildLiveReceiverDspConfig(inputRate, { sharedMaxRate: 96000, respectAirplayZone: true });
+function buildAudioCaptureDspConfig(inputRate = 48000, noDeclip = _spotifyConnectStreaming && !spotifyCanDeclip(inputRate)) {
+  return buildLiveReceiverDspConfig(inputRate, { sharedMaxRate: 96000, respectAirplayZone: true, noDeclip });
+}
+
+// 即時處理實際使用的餘裕，與引擎的 headroom_with_declip 一致
+function liveHeadroomDb(cfg) {
+  return cfg.extra.declip ? Math.min(cfg.headroomDb, cfg.extra.declipHeadroomDb) : cfg.headroomDb;
 }
 
 function buildAirplayReceiverDspConfig() {
@@ -31500,6 +31516,8 @@ let _spotifyConnectListening = false;
 let _spotifyConnectStreaming = false;
 let _spotifyConnectStreamBusy = false;
 let _spotifySongUri = '';
+let _spotifyQualityTier = '';
+let _spotifyDeclipAllowed = false;
 let _spotifyConnectDeviceName = 'rooPlayer';
 let _spotifyConnectPollTimer = null;
 let _spotifyConnectSaveTimer = null;

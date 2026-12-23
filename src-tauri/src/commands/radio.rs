@@ -433,7 +433,7 @@ struct RadioPlaybackEngine {
     conditioner: RadioFrontEndConditioner,
     pipeline: RealtimeDspPipeline,
     airplay_rs: Option<AirPlay44kResampler>,
-    /// Ahead of the conditioner, which reshapes clipped peaks beyond recognition
+    /// Ahead of the resampler, which reshapes clipped peaks beyond recognition
     declipper: Option<LiveDeclipper>,
     // Reusable zero-alloc scratch buffers
     norm_l: Vec<f64>,
@@ -474,7 +474,7 @@ impl RadioPlaybackEngine {
             conditioner: RadioFrontEndConditioner::new(nr, is_lossless),
             pipeline,
             airplay_rs: None,
-            declipper: radio_declip_enabled(inner).then(LiveDeclipper::new),
+            declipper: radio_declip_enabled(inner, is_lossless).then(LiveDeclipper::new),
             norm_l: Vec::with_capacity(4096),
             norm_r: Vec::with_capacity(4096),
             out_bytes: Vec::with_capacity(16_384),
@@ -518,7 +518,7 @@ impl RadioPlaybackEngine {
             if self.airplay_rs.as_ref().is_some_and(|rs| rs.input_rate() != self.norm_rate) {
                 self.airplay_rs = None;
             }
-            if !radio_declip_enabled(inner) {
+            if !radio_declip_enabled(inner, self.is_lossless) {
                 self.declipper = None;
             } else if rate_changed || self.declipper.is_none() {
                 self.declipper = Some(LiveDeclipper::new());
@@ -972,12 +972,16 @@ fn effective_norm_rate(
 
 /// Codec & bitrate-aware smart DSP policy:
 /// - Lossless FLAC/WAV: bypass RadioEnhancer completely to preserve 100% bit-purity.
+/// - Lossy: no de-clipping, which finds nothing there.
 /// - High-bitrate lossy (>= 256 kbps): cap RadioEnhancer to at most "light".
 /// - Standard/low-bitrate (<= 192 kbps): honor full user RadioEnhancer setting.
 fn apply_smart_radio_dsp_policy(cfg: &mut AudioCaptureDspConfig, codec: &str, bitrate_kbps: u32) {
     if is_lossless_codec(codec) {
         cfg.radio_enhance = "off".to_string();
-    } else if bitrate_kbps >= 256 {
+        return;
+    }
+    cfg.extra.declip = false;
+    if bitrate_kbps >= 256 {
         let m = cfg.radio_enhance.trim().to_ascii_lowercase();
         if m == "medium" || m == "strong" {
             cfg.radio_enhance = "light".to_string();
@@ -1631,8 +1635,9 @@ fn decode_and_broadcast_source(
     Ok(decoded_any)
 }
 
-fn radio_declip_enabled(inner: &RadioInner) -> bool {
-    inner.dsp_config.read().map(|c| c.extra.declip).unwrap_or(false)
+/// Lossy coding reshapes the flat tops that the declipper looks for, so there it would only add delay.
+fn radio_declip_enabled(inner: &RadioInner, is_lossless: bool) -> bool {
+    is_lossless && inner.dsp_config.read().map(|c| c.extra.declip).unwrap_or(false)
 }
 
 fn build_radio_dsp_pipeline(
@@ -1650,9 +1655,12 @@ fn build_radio_dsp_pipeline(
         .map(|g| g.clone())
         .unwrap_or_default();
     apply_smart_radio_dsp_policy(&mut cfg, codec, bitrate_kbps);
-    cfg.extra.declip = false; // done by `RadioPlaybackEngine`
+    // De-clipping itself is done by `RadioPlaybackEngine`.
+    cfg.headroom_db = cfg.extra.headroom_with_declip(cfg.headroom_db);
+    let declip = std::mem::take(&mut cfg.extra.declip);
     let rt_cfg = RealtimeDspConfig::from(&cfg);
-    let pipe = RealtimeDspPipeline::new(norm_rate, &rt_cfg);
+    let mut pipe = RealtimeDspPipeline::new(norm_rate, &rt_cfg);
+    pipe.set_input_scaled(declip);
     let out_rate = pipe.output_rate();
     let dsd_rate = pipe.dsd_rate();
     let pcm_bits = pipe.pcm_bits();
@@ -2201,8 +2209,15 @@ mod tests {
             radio_enhance: "strong".to_string(),
             ..Default::default()
         };
+        cfg.extra.declip = true;
         apply_smart_radio_dsp_policy(&mut cfg, "FLAC", 1411);
         assert_eq!(cfg.radio_enhance.as_str(), "off");
+        assert!(cfg.extra.declip);
+        for bitrate in [128, 320] {
+            let mut lossy = cfg.clone();
+            apply_smart_radio_dsp_policy(&mut lossy, "MP3", bitrate);
+            assert!(!lossy.extra.declip);
+        }
 
         let mut cfg_hi = AudioCaptureDspConfig {
             radio_enhance: "strong".to_string(),

@@ -1017,7 +1017,7 @@
     'DSD 傳輸方式': 'DSD Transport',
     'DSF 直通': 'DSF Direct',
     'DSF 與 DFF 檔略過所有音效處理': 'DSF and DFF files skip all sound processing',
-    'DSD 餘裕 / 修復': 'DSD Headroom / De-Clip',
+    'DSD 餘裕': 'DSD Headroom',
     '電台音質強化': 'Radio Enhancer',
     '多區群組同步': 'Multi-Room Group',
     '群組': 'Group',

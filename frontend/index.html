@@ -3609,9 +3609,9 @@
                     <li><strong>時間對齊、平衡與極性</strong>：0.01–20 ms 的延遲誤差低於 0.0001 ms，20 kHz 內音量不變；平衡只降低另一側聲道，設定 3 dB 即為 3.00 dB。</li>
                     <li><strong>DAC 位元深度</strong>：選擇 16、18、20、24 bit 時，輸出的有效位元數與設定相同。</li>
                     <li><strong>預設動態餘量</strong>：開啟後可固定降低 0–12 dB，並與 ReplayGain 相加。降低後已有足夠餘裕時，真峰值保護不會再降低音量。</li>
-                    <li><strong>削波修復</strong>：峰值應為 1.2 倍、在滿刻度被切平的混合音，修復後與原始訊號的誤差由 -28.7 dB 降為 -59.5 dB，重建峰值為 1.195。重建的峰值超過滿刻度，因此整首音量會降低 2.05 dB。訊號越密集，改善越少：同樣被切平的雜訊只改善約 1 dB。</li>
+                    <li><strong>削波修復</strong>：峰值應為 1.2 倍、在滿刻度被切平的混合音，修復後與原始訊號的誤差由 -28.7 dB 降為 -59.5 dB，重建峰值為 1.195。重建的峰值超過滿刻度，因此整首音量會降低 2.05 dB。以真實音樂自製的無損削波檔測試，被切平的樣本誤差中位數改善 7–9 dB，每首由 0 到 19 dB 不等。限幅器壓過、經過取樣率轉換或有損壓縮的削波沒有平頂，因此無法修復。</li>
                     <li><strong>音量增益與真峰值保護</strong>：增益誤差低於 0.001 dB；增益會造成過載時自動降低，輸出峰值停在 -0.5 dBFS。取樣間峰值為 +3 dB 的訊號在 8x 升頻後停在 -0.50 dBFS，切趾・均衡與百萬階 Sinc 為 -1.00 dBFS。</li>
-                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復會增加約 52 ms 延遲，高斯・極致長階與切趾・陡降約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
+                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復只用於無損來源，會增加約 52 ms 延遲，並預留至少 4 dB 餘裕，已開啟預設動態餘量時改用其設定；有損電台會自動略過<span class="win-only">，Spotify 只在無損音質且 Windows 輸出格式為 44.1 kHz 時修復</span>。高斯・極致長階與切趾・陡降則增加約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
                     <li><strong>輸出到 AirPlay</strong>：音效與類比處理都會套用。格式固定為 44.1 kHz / 16-bit，因此取樣率轉換、量化抖動與 DAC 位元深度的設定不作用。</li>
                   </ul>
 
@@ -4277,18 +4277,17 @@
                     </div>
                   </div>
 
-                  <!-- 8. DSD Headroom & De-Clipper -->
+                  <!-- 8. DSD Headroom -->
                   <div class="dsp-option-group roon-src-row" id="dspDsdHeadroomGroup">
                     <div class="dsp-option-label roon-src-label">
-                      <span class="roon-src-label-main">DSD 餘裕 / 修復</span>
-                      <span class="roon-src-label-sub">Headroom &amp; De-Clip</span>
+                      <span class="roon-src-label-main">DSD 餘裕</span>
+                      <span class="roon-src-label-sub">DSD Headroom</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDsdHeadroomSelector">
                       <button class="dsp-pill pill-dsd active" data-dsd-headroom="-4" title="滿刻度不壓縮 -4.0 dBTP 餘裕">-4 dB</button>
                       <button class="dsp-pill pill-dsd" data-dsd-headroom="-3" title="SACD 標準 -3.0 dBTP 餘裕">-3 dB</button>
                       <button class="dsp-pill pill-dsd" data-dsd-headroom="-6" title="寬鬆 -6.0 dBTP 餘裕">-6 dB</button>
                       <button class="dsp-pill pill-dsd" data-dsd-headroom="-0.5" title="高電平 -0.5 dBTP 餘裕">-0.5 dB</button>
-                      <button class="dsp-pill pill-dsd" id="toggleDspDeclip" type="button" title="自迴歸模型平頂削波重建">削波修復</button>
                     </div>
                   </div>
 
@@ -4302,6 +4301,18 @@
                       <button class="dsp-pill pill-dsd active" data-dsd-transport="native" title="原生 DSF 串流（DLNA 原生支援 DSD64～DSD512）">Native DSD</button>
                       <button class="dsp-pill pill-dsd" data-dsd-transport="dop" title="DoP v1.1 封裝於 176.4kHz / 24-bit 無損 PCM（適用僅支援 DoP 之 DAC 與 WASAPI 獨佔模式）">DSD64 DoP</button>
                       <button class="dsp-pill pill-dsd" id="dspDsd48kToggle" type="button" title="48k/96k/192k 啟用原生整數倍 48k 家族 DSD (3.072–24.576 MHz，需 DAC 支援)">48k DSD</button>
+                    </div>
+                  </div>
+
+                  <!-- De-Clipper -->
+                  <div class="dsp-option-group roon-src-row" id="dspDeclipGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">削波修復</span>
+                      <span class="roon-src-label-sub">De-Clip</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDeclipSelector" title="自迴歸模型平頂削波重建">
+                      <button class="dsp-pill active" type="button" data-declip="off">停用</button>
+                      <button class="dsp-pill" type="button" data-declip="on">啟用</button>
                     </div>
                   </div>
 

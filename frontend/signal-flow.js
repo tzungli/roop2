@@ -62,7 +62,8 @@
     '限幅與抖動': 'Limiter and dither', 'PCM 88.2／96 kHz': 'PCM 88.2/96 kHz',
     '低取樣率補足': 'Raise low rates', '只有低於 44.1 kHz 的電台自動經過': 'Automatic, only for stations below 44.1 kHz',
     '44.1／48 kHz': '44.1/48 kHz', '電台前處理': 'Radio conditioning',
-    '有損電台自動經過：削波修復、−1.5 dB、緩慢調平音量': 'Automatic for lossy stations: De-Clip, −1.5 dB, slow leveling',
+    '有損電台自動經過：柔化削波、−1.5 dB、緩慢調平音量': 'Automatic for lossy stations: soften clipping, −1.5 dB, slow leveling',
+    '只有無損電台': 'Lossless stations only', 'Spotify 只在無損 44.1 kHz': 'Spotify: lossless 44.1 kHz only', '削波修復開啟時至少 −4 dB': 'At least −4 dB with De-Clip on',
     '不再更動': 'No further changes', '只有最小相位': 'Minimum phase only', '取樣率轉換開啟時預設 −3 dB': 'Default −3 dB with SRC on', 'DSD 升頻時預設 −4 dB': 'Default −4 dB with DSD upsampling', '最高 384 kHz': 'Up to 384 kHz',
     '只在 DLNA 與 Squeezelite': 'DLNA and Squeezelite only', '256 kbps 以上最多輕度': 'Light at most from 256 kbps',
     '無損電台不作用': 'Off for lossless stations', '開啟時上列處理停用': 'When on, the above are off', '開啟時其他處理停用': 'When on, the rest are off',
@@ -116,7 +117,7 @@
   ];
   const LIVE_FX = [
     ...LIVE_EFFECTS,
-    ['預設動態餘量', 'o', ['取樣率轉換開啟時預設 −3 dB', 'DSD 升頻時預設 −4 dB']],
+    ['預設動態餘量', 'o', ['取樣率轉換開啟時預設 −3 dB', 'DSD 升頻時預設 −4 dB', '削波修復開啟時至少 −4 dB']],
     ['取樣率轉換', 'o', ['百萬階 Sinc 改用切趾・陡降'], '最高 384 kHz']
   ];
   const LIVE_PCM = { head: 'PCM', st: [['真峰值限幅', 'a', ['−0.5 dBTP']], ['量化抖動', 'a', ['依「DAC 位元深度」'], '24／32-bit']] };
@@ -175,7 +176,7 @@
     },
     {
       id: 'radio', nav: '網路電台', src: '網路電台',
-      trunk: [['解碼', 'a'], DECLIP, ['低取樣率補足', 'o', ['只有低於 44.1 kHz 的電台自動經過'], '44.1／48 kHz'], ['電台前處理', 'o', ['有損電台自動經過：削波修復、−1.5 dB、緩慢調平音量']]],
+      trunk: [['解碼', 'a'], ['削波修復', 'o', ['只有無損電台']], ['低取樣率補足', 'o', ['只有低於 44.1 kHz 的電台自動經過'], '44.1／48 kHz'], ['電台前處理', 'o', ['有損電台自動經過：柔化削波、−1.5 dB、緩慢調平音量']]],
       lanes: [
         { col: 0, c: 'bit', head: ['全部關閉'], st: [['直通', 'a', ['不再更動']]], out: ['原取樣率 24／32-bit', ...LOCAL, 'AirPlay'] },
         { col: 1, c: 'main', head: ['任一處理開啟'], st: LIVE_FX, tail: LIVE_PCM, out: ['PCM', ...LOCAL, 'AirPlay'] },
@@ -193,10 +194,10 @@
       trunk: [['擷取', 'a', ['Windows 混音器的取樣率，32-bit 浮點']], ['音量', 'o', ['Spotify 的音量與淡入淡出']]],
       lanes: [
         { col: 0, c: 'bit', head: ['全部關閉'], st: [DC, ['直通', 'a', ['音量不是 100% 時', '才限幅並加抖動']]], out: ['原取樣率 24／32-bit', ...LOCAL] },
-        { col: 1, c: 'main', head: ['任一處理開啟'], st: [DECLIP, DC, ...LIVE_FX], tail: LIVE_PCM, out: ['PCM', ...LOCAL] },
+        { col: 1, c: 'main', head: ['任一處理開啟'], st: [['削波修復', 'o', ['Spotify 只在無損 44.1 kHz']], DC, ...LIVE_FX], tail: LIVE_PCM, out: ['PCM', ...LOCAL] },
         LIVE_DSD,
         { col: 3, c: 'ana', head: ANALOG, st: [DC, ...liveAnalog(['與類比模擬二選一'])], out: ['原取樣率 24／32-bit', ...LOCAL] },
-        { col: 4, c: 'air', head: ['輸出到 AirPlay', 'Spotify 不支援'], st: [DECLIP, DC, ['類比處理與模擬', 'o', ['開啟時其他處理停用']], ...LIVE_EFFECTS, ['預設動態餘量', 'o', ['取樣率轉換開啟時預設 −3 dB']], ['轉換取樣率', 'a', [], '44.1 kHz'], ['真峰值限幅', 'a', ['−0.5 dBTP']], ['15 階極致整形', 'a', [], '16-bit']], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
+        { col: 4, c: 'air', head: ['輸出到 AirPlay', 'Spotify 不支援'], st: [DECLIP, DC, ['類比處理與模擬', 'o', ['開啟時其他處理停用']], ...LIVE_EFFECTS, ['預設動態餘量', 'o', ['取樣率轉換開啟時預設 −3 dB', '削波修復開啟時至少 −4 dB']], ['轉換取樣率', 'a', [], '44.1 kHz'], ['真峰值限幅', 'a', ['−0.5 dBTP']], ['15 階極致整形', 'a', [], '16-bit']], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
       ],
       table: [['Squeezelite', SLIM_DSD], ['System Output', '取樣率轉換最高 96 kHz，之後經過系統混音器。']]
     },

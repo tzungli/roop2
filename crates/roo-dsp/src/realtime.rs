@@ -141,6 +141,8 @@ pub struct LiveExtraConfig {
     /// Resolution of the DAC, `0` for that of the output format
     pub dac_bits: u8,
     pub declip: bool,
+    /// Headroom kept while de-clipping, because the limiter would cut the rebuilt peaks off again
+    pub declip_headroom_db: f64,
     /// Listening level below 80 phon for the loudness compensation, `0.0` when off
     pub loudness_db: f64,
     pub delay_l_ms: f64,
@@ -151,6 +153,11 @@ pub struct LiveExtraConfig {
 }
 
 impl LiveExtraConfig {
+    /// `headroom_db`, or more when de-clipping needs it.
+    pub fn headroom_with_declip(&self, headroom_db: f64) -> f64 {
+        if self.declip { headroom_db.min(self.declip_headroom_db) } else { headroom_db }
+    }
+
     fn time_align(&self, fs: f64) -> Option<LiveTimeAlign> {
         let on = self.delay_l_ms.abs() >= 1e-4
             || self.delay_r_ms.abs() >= 1e-4
@@ -759,7 +766,7 @@ impl RealtimeDspPipeline {
             .crossfeed
             .as_ref()
             .map(|c| Crossfeed::new(base_in as f64, &c.preset, c.level));
-        let headroom_gain = 10.0f64.powf(cfg.headroom_db.clamp(-12.0, 0.0) / 20.0);
+        let headroom_gain = 10.0f64.powf(cfg.extra.headroom_with_declip(cfg.headroom_db).clamp(-12.0, 0.0) / 20.0);
 
         let stage1_in_rate = if need_pre_resample {
             Self::compute_pre_rate(base_in, output_rate)
@@ -1498,6 +1505,55 @@ mod tests {
         };
         assert!((peak(0.0) + 6.02).abs() < 0.01);
         assert!((peak(-6.0) + 12.02).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_live_declip_keeps_headroom_for_rebuilt_peaks() {
+        let fs = 44_100;
+        let tone = |i: usize| {
+            let t = 2.0 * std::f64::consts::PI * i as f64 / fs as f64;
+            // The level moves, as a limiter merely turns a steady tone down
+            let level = 1.0 + 0.4 * (t * 9.0).sin();
+            level * (0.65 * (t * 440.0).sin() + 0.35 * (t * 1130.0 + 0.4).sin())
+        };
+        let n = 2 * fs;
+        let clipped: Vec<f64> = (0..n).map(|i| tone(i).clamp(-1.0, 1.0)).collect();
+        // Error against the unclipped tone at the best delay and level
+        let error = |declip: bool, declip_headroom_db: f64| {
+            let cfg = RealtimeDspConfig {
+                extra: LiveExtraConfig { declip, declip_headroom_db, ..Default::default() },
+                ..Default::default()
+            };
+            let mut dsp = RealtimeDspPipeline::new(fs as u32, &cfg);
+            let mut out: Vec<f64> = Vec::new();
+            for chunk in clipped.chunks(441) {
+                out.extend(dsp.process_to_pcm24(chunk, chunk, 1.0).chunks_exact(6).map(|b| {
+                    (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f64 / 8_388_608.0
+                }));
+            }
+            (0..3000usize)
+                .map(|lag| {
+                    let pairs = (30_000..40_000).map(|i| (tone(i), out[i + lag]));
+                    let (mut tt, mut to, mut oo) = (0.0, 0.0, 0.0);
+                    pairs.for_each(|(t, o)| {
+                        tt += t * t;
+                        to += t * o;
+                        oo += o * o;
+                    });
+                    1.0 - to * to / (tt * oo)
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        let (off, tight, roomy) = (error(false, -4.0), error(true, 0.0), error(true, -4.0));
+        println!("live declip error: off {off:.2e}, no headroom {tight:.2e}, -4 dB {roomy:.2e}");
+        assert!(roomy < 0.1 * off && roomy < 0.1 * tight);
+
+        let gain = |declip| {
+            let extra = LiveExtraConfig { declip, declip_headroom_db: -4.0, ..Default::default() };
+            let cfg = RealtimeDspConfig { headroom_db: -3.0, extra, ..Default::default() };
+            20.0 * RealtimeDspPipeline::new(44_100, &cfg).headroom_gain().log10()
+        };
+        assert!((gain(false) + 3.0).abs() < 1e-9 && (gain(true) + 4.0).abs() < 1e-9);
     }
 
     #[test]
