@@ -8795,6 +8795,25 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   will-change: transform;
 }
 
+/* Dynamic scenes (lyrics-backdrop.js): the canvas covers the picture and its scrim */
+.np-roon-backdrop canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  transition: opacity 1s ease;
+}
+
+.np-roon-backdrop.is-leaving canvas {
+  opacity: 0;
+}
+
+.np-roon-backdrop.is-scene img,
+.np-roon-backdrop.is-scene .np-roon-backdrop-scrim {
+  visibility: hidden;
+}
+
 .np-roon-backdrop-scrim {
   position: absolute;
   inset: 0;

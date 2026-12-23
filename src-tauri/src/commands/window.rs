@@ -101,6 +101,42 @@ pub async fn window_is_maximized(window: Window) -> Result<bool, String> {
     window.is_maximized().map_err(|e| e.to_string())
 }
 
+/// Whether any part of the window can be seen. WebView2 keeps reporting the page as visible when the
+/// window is minimized or fully covered, so the page asks here before it spends time on animations.
+#[tauri::command]
+pub async fn window_is_on_screen(window: Window) -> Result<bool, String> {
+    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
+        return Ok(false);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        Ok(is_uncovered(windows::Win32::Foundation::HWND(hwnd.0)))
+    }
+    #[cfg(not(target_os = "windows"))]
+    Ok(true)
+}
+
+/// Looks at a grid of points: the window is covered when another window is on top at all of them.
+#[cfg(target_os = "windows")]
+fn is_uncovered(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowRect, WindowFromPoint, GA_ROOT};
+    const STEPS: i32 = 8;
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return true;
+    }
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    (0..STEPS * STEPS).any(|i| {
+        let point = POINT {
+            x: rect.left + w * (2 * (i % STEPS) + 1) / (2 * STEPS),
+            y: rect.top + h * (2 * (i / STEPS) + 1) / (2 * STEPS),
+        };
+        unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) == hwnd }
+    })
+}
+
 #[tauri::command]
 pub async fn window_start_dragging(window: Window) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())

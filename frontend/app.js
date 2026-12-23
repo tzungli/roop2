@@ -23525,6 +23525,7 @@ function applyNowPlayingStageState() {
     const modalOpen = !!(modal && modal.style.display !== 'none');
     window.RooDeckVisualizer.setVisible(modalOpen && mainMode === 'deck');
   }
+  if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setLyricsMode(mainMode === 'lyrics');
 
   const fontControls = document.getElementById('npLyricsFontControls');
   if (fontControls) {
@@ -23665,6 +23666,8 @@ function stepNpBackdropAnimation(runId, startTransformOverride = null) {
 
 function startNpBackdropAnimation() {
   if (!npDynamicBackdropEnabled || document.hidden || !isNowPlayingModalVisible()) return;
+  // A scene from lyrics-backdrop.js hides the picture: nothing to move
+  if (window.RooLyricsBackdrop && window.RooLyricsBackdrop.coversImage()) return;
   const imgEl = document.getElementById('nowPlayingBackdropImg');
   if (!imgEl || typeof imgEl.animate !== 'function') return;
 
@@ -23735,6 +23738,7 @@ function toggleNpDynamicBackdrop() {
     localStorage.setItem(NP_DYNAMIC_BACKDROP_STORAGE_KEY, npDynamicBackdropEnabled ? '1' : '0');
   } catch (e) {}
   updateNpDynamicBackdropBtnUI();
+  if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setEnabled(npDynamicBackdropEnabled);
   if (npDynamicBackdropEnabled) {
     startNpBackdropAnimation();
   } else {
@@ -23759,6 +23763,13 @@ function initNowPlayingViewSwitcher() {
     if (btnMotion) {
       btnMotion.addEventListener('click', toggleNpDynamicBackdrop);
       _npDynamicBackdropBound = true;
+    }
+    if (window.RooLyricsBackdrop) {
+      window.RooLyricsBackdrop.configure((imageShown) => {
+        if (imageShown) startNpBackdropAnimation();
+        else if (npBackdropAnim) stopNpBackdropAnimation(false);
+      });
+      window.RooLyricsBackdrop.setEnabled(npDynamicBackdropEnabled);
     }
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -23877,7 +23888,14 @@ function updateNowPlayingModalContent() {
   const coverSrc = (isSpotify && /^https?:\/\//i.test(rawCover))
     ? rawCover
     : (formatCoverSrc(rawCover) || defaultCover);
-  ['nowPlayingCoverImg', 'nowPlayingBackdropImg', 'nowPlayingLargeCoverImg'].forEach((imgId) => {
+  const coverImgIds = ['nowPlayingCoverImg', 'nowPlayingLargeCoverImg'];
+  if (window.RooLyricsBackdrop) {
+    const trackKey = track.filePath || [track.title, track.artist, track.album].join('|');
+    window.RooLyricsBackdrop.setTrack(trackKey, coverSrc, defaultCover);
+  } else {
+    coverImgIds.push('nowPlayingBackdropImg');
+  }
+  coverImgIds.forEach((imgId) => {
     const imgEl = document.getElementById(imgId);
     if (imgEl) {
       imgEl.src = coverSrc;
@@ -24037,6 +24055,7 @@ function openNowPlayingModal() {
   modal.style.display = 'flex';
   updateNowPlayingModalContent();
   applyNowPlayingStageState();
+  if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setVisible(true);
   if (npDynamicBackdropEnabled) {
     startNpBackdropAnimation();
   }
@@ -24054,6 +24073,7 @@ function closeNowPlayingModal() {
   if (window.RooDeckVisualizer) {
     window.RooDeckVisualizer.setVisible(false);
   }
+  if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setVisible(false);
   stopNpBackdropAnimation(false);
   modal.style.display = 'none';
   if (nowPlayingSyncInterval) {

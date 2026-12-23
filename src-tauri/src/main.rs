@@ -537,6 +537,7 @@ async fn main() {
             window_minimize,
             window_maximize_toggle,
             window_is_maximized,
+            window_is_on_screen,
             window_start_dragging,
             window_close,
             window_set_close_to_tray,

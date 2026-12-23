@@ -248,6 +248,7 @@
       } catch (_) {}
       return await invoke('window_is_maximized');
     },
+    isOnScreen: () => invoke('window_is_on_screen'),
     maximizeToggle: async () => {
       try {
         if (window.__TAURI__?.window?.getCurrentWindow) {
