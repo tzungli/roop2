@@ -23,6 +23,8 @@
     '這組量測沒有能靠濾波器縮短的共振，調整不會改變結果。': 'These measurements hold no resonance that a filter can shorten, so there is nothing to adjust.',
     '頻率': 'Frequency', '衰減時間': 'Decay time', '不需要校正': 'No correction needed',
     '產生並套用': 'Create and Apply', '計算中…': 'Calculating…', '已套用量測校正': 'Measurement correction applied',
+    '輸出成 Roon 校正檔': 'Export for Roon', '已儲存 Roon 校正檔': 'Roon correction file saved',
+    '在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。': 'In Roon, add Convolution in MUSE and choose this zip without unpacking it. Setting Headroom Management to −3 dB is recommended.',
     '低頻校正前後的頻率響應': 'Frequency response before and after correction',
     '讀不到這個檔案': 'This file cannot be read',
     '這個文字檔沒有頻率響應資料，請在 REW 用 Export measurement as text 匯出': 'This text file holds no frequency response. Use Export measurement as text in REW',
@@ -74,6 +76,7 @@
   let analysis = null;
   let runId = 0;
   let timer = null;
+  let roonFile = null; // last exported zip
   let guideOpen = null; // null = open until there are files
 
   function guessSide(file) {
@@ -92,6 +95,10 @@
   async function analyze() {
     clearTimeout(timer);
     const id = ++runId;
+    // The exported file belongs to the previous settings.
+    roonFile = null;
+    const roonNote = root.querySelector('.rc-roon');
+    if (roonNote) roonNote.remove();
     if (!files.length) {
       analysis = null;
       render();
@@ -182,7 +189,8 @@
       ${files.length && !analysis ? `<div class="rc-note">${T('計算中…')}</div>` : ''}
       ${c ? `<div class="rc-legend"><span><i class="rc-key-before"></i>${T('校正前')}</span><span><i class="rc-key-after"></i>${T('校正後（預估）')}</span><span><i class="rc-key-cut"></i>${T('校正量')}</span></div>
       <div class="rc-charts"></div>
-      <div class="rc-footer">${decayControl(c)}<button type="button" class="rc-apply" data-rc="apply">${T('產生並套用')}</button></div>` : ''}`;
+      <div class="rc-footer">${decayControl(c)}<div class="rc-output"><button type="button" class="dsp-pill" data-rc="roon">${T('輸出成 Roon 校正檔')}</button><button type="button" class="rc-apply" data-rc="apply">${T('產生並套用')}</button></div></div>
+      ${roonFile ? `<div class="rc-roon"><strong title="${esc(roonFile)}">${esc(baseName(roonFile))}</strong><br>${T('在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。')}</div>` : ''}` : ''}`;
     if (c) renderResult();
   }
 
@@ -197,13 +205,29 @@
     await analyze();
   }
 
+  function fileStamp() {
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+  }
+
+  async function exportRoon(btn) {
+    btn.disabled = true;
+    try {
+      const saved = await api.roomCorrectionExportRoon(request(), fileStamp());
+      if (!saved) return;
+      roonFile = saved;
+      render();
+      showToast(T('已儲存 Roon 校正檔'));
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function apply(btn) {
     btn.disabled = true;
     try {
-      const now = new Date();
-      const two = (n) => String(n).padStart(2, '0');
-      const stamp = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
-      applyConvIr(await api.roomCorrectionSave(request(), stamp));
+      applyConvIr(await api.roomCorrectionSave(request(), fileStamp()));
       showToast(T('已套用量測校正'));
     } finally {
       btn.disabled = false;
@@ -213,6 +237,7 @@
   const ACTIONS = {
     pick,
     apply,
+    roon: exportRoon,
     cal: async () => {
       const path = await api.roomCorrectionPickCal();
       if (!path) return;

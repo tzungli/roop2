@@ -1,8 +1,12 @@
 use roo_dsp::room_correction::{
-    analyze_room, parse_response_text, Measurement, MeasurementData, Problem, RoomAnalysis, Side,
+    analyze_room, parse_response_text, Measurement, MeasurementData, Problem, RoomAnalysis, RoomCorrection, Side,
+    CORRECTION_RATE,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// Roon takes the file that matches the music and converts only when there is none.
+const ROON_RATES: [u32; 8] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000];
 
 const MAX_TEXT_BYTES: u64 = 20 * 1024 * 1024;
 /// Longer files are no impulse responses, reading more would not change that.
@@ -153,18 +157,95 @@ pub async fn room_correction_save(req: RoomCorrectionRequest, stamp: String) -> 
     blocking(move || save(&req, &stamp, &dir)).await?
 }
 
-fn save(req: &RoomCorrectionRequest, stamp: &str, dir: &Path) -> Result<String, String> {
-    if stamp.is_empty() || !stamp.chars().all(|c| c.is_ascii_digit() || c == '-') {
-        return Err("invalid stamp".to_string());
-    }
-    let correction = analyze(req).correction.ok_or("無法使用這組量測檔")?;
-    let path = dir.join(format!("room-correction-{stamp}.wav"));
+/// Asks where to put a zip with the correction for Roon's convolution filter. `None` when cancelled.
+#[tauri::command]
+pub async fn room_correction_export_roon(req: RoomCorrectionRequest, stamp: String) -> Result<Option<String>, String> {
+    check_stamp(&stamp)?;
+    blocking(move || {
+        let correction = correct(&req)?;
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("輸出成 Roon 校正檔")
+            .set_file_name(format!("Roon-RoomCorrection-{stamp}.zip"))
+            .add_filter("ZIP", &["zip"])
+            .save_file()
+        else {
+            return Ok(None);
+        };
+        write_file(&path, &roon_zip(&correction))?;
+        Ok(Some(path.to_string_lossy().to_string()))
+    })
+    .await?
+}
+
+fn check_stamp(stamp: &str) -> Result<(), String> {
+    let ok = !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_digit() || c == '-');
+    ok.then_some(()).ok_or_else(|| "invalid stamp".to_string())
+}
+
+fn correct(req: &RoomCorrectionRequest) -> Result<RoomCorrection, String> {
+    analyze(req).correction.ok_or_else(|| "無法使用這組量測檔".to_string())
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
-    std::fs::create_dir_all(dir)
-        .and_then(|_| std::fs::write(&tmp, correction.to_wav()))
-        .and_then(|_| std::fs::rename(&tmp, &path))
-        .map_err(|e| format!("無法儲存校正檔：{}", e))?;
+    std::fs::write(&tmp, bytes)
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("無法儲存校正檔：{}", e))
+}
+
+fn save(req: &RoomCorrectionRequest, stamp: &str, dir: &Path) -> Result<String, String> {
+    check_stamp(stamp)?;
+    let correction = correct(req)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("無法儲存校正檔：{}", e))?;
+    let path = dir.join(format!("room-correction-{stamp}.wav"));
+    write_file(&path, &correction.to_wav(CORRECTION_RATE))?;
     Ok(path.to_string_lossy().to_string())
+}
+
+fn roon_zip(correction: &RoomCorrection) -> Vec<u8> {
+    let files: Vec<_> =
+        ROON_RATES.iter().map(|rate| (format!("RoomCorrection_{rate}.wav"), correction.to_wav(*rate))).collect();
+    zip(&files)
+}
+
+/// Zip archive without compression.
+fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    const DATE: u16 = (1 << 5) | 1; // 1 January 1980, the zero of the format
+    let mut out = Vec::new();
+    let mut directory = Vec::new();
+    for (name, data) in files {
+        let offset = out.len() as u32;
+        let mut common = Vec::new();
+        for v in [20u16, 0, 0, 0, DATE] {
+            common.extend(v.to_le_bytes());
+        }
+        for v in [crc32fast::hash(data), data.len() as u32, data.len() as u32] {
+            common.extend(v.to_le_bytes());
+        }
+        common.extend((name.len() as u16).to_le_bytes());
+        common.extend(0u16.to_le_bytes());
+
+        out.extend(b"PK\x03\x04");
+        out.extend(&common);
+        out.extend(name.as_bytes());
+        out.extend(data);
+
+        directory.extend(b"PK\x01\x02\x14\0");
+        directory.extend(&common);
+        directory.extend([0; 10]); // comment, disk, attributes
+        directory.extend(offset.to_le_bytes());
+        directory.extend(name.as_bytes());
+    }
+    let start = out.len() as u32;
+    let count = (files.len() as u16).to_le_bytes();
+    out.extend(&directory);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend(count);
+    out.extend(count);
+    out.extend((directory.len() as u32).to_le_bytes());
+    out.extend(start.to_le_bytes());
+    out.extend([0; 2]);
+    out
 }
 
 #[cfg(test)]
@@ -218,6 +299,13 @@ mod tests {
         let (fs, ir) = roo_decoder::read_wav_pcm_multichannel(&saved, 0.0, 30.0).unwrap();
         assert_eq!((fs, ir.len()), (192_000, 2));
         assert!(roo_dsp::ir_set_response_peak(&ir) < 1.0001);
+
+        // Kept when asked for, so that other programs can check it
+        let archive = roon_zip(&correct(&req).unwrap());
+        assert_eq!(archive.windows(4).filter(|w| w == b"PK\x01\x02").count(), ROON_RATES.len());
+        if let Ok(path) = std::env::var("ROO_TEST_ROON_ZIP") {
+            std::fs::write(path, &archive).unwrap();
+        }
 
         req.cal_path = Some(stereo.to_string_lossy().to_string());
         assert_eq!(analyze(&req).problems[0].code, "badCal");

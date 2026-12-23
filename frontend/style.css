@@ -23947,8 +23947,20 @@ html:not([data-os="mac"]) .mac-only {
   background: var(--bg-main);
 }
 
-.rc-apply {
+.rc-output {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-left: auto;
+}
+
+.rc-roon {
+  margin-top: 14px;
+  color: var(--text-sub);
+  line-height: 1.7;
+}
+
+.rc-apply {
   padding: 8px 18px;
   border: none;
   border-radius: 2px;

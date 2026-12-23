@@ -558,6 +558,7 @@ async fn main() {
             room_correction_pick_cal,
             room_correction_analyze,
             room_correction_save,
+            room_correction_export_roon,
             // DSP commands
             dsp_list_filter_plugins,
             filters_list_slots,

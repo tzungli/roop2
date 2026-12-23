@@ -23,6 +23,7 @@ rfd = "0.14"
 open = "5.3"
 dirs = "5.0"
 sha2 = "0.10"
+crc32fast = "1.5"
 
 roo-dsp = { path = "../crates/roo-dsp" }
 roo-decoder = { path = "../crates/roo-decoder" }

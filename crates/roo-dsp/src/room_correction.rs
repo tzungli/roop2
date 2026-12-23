@@ -257,7 +257,10 @@ fn reference_level(levels: &[f64]) -> f64 {
 }
 
 /// Peaking bands in series.
-struct Filter(Vec<BiquadCoeffs>);
+struct Filter {
+    rate: f64,
+    sections: Vec<BiquadCoeffs>,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Band {
@@ -268,18 +271,22 @@ struct Band {
 
 impl Filter {
     fn new(bands: &[Band]) -> Self {
-        Self(
-            bands
-                .iter()
-                .filter(|b| b.gain_db < 0.0)
-                .filter_map(|b| biquad_coeffs(BiquadType::Peaking, CORRECTION_RATE as f64, b.f0, b.gain_db, b.q))
-                .collect(),
-        )
+        Self::at_rate(bands, CORRECTION_RATE)
+    }
+
+    fn at_rate(bands: &[Band], rate: u32) -> Self {
+        let rate = rate as f64;
+        let sections = bands
+            .iter()
+            .filter(|b| b.gain_db < 0.0)
+            .filter_map(|b| biquad_coeffs(BiquadType::Peaking, rate, b.f0, b.gain_db, b.q))
+            .collect();
+        Self { rate, sections }
     }
 
     fn at(&self, f: f64) -> Complex64 {
-        let z = Complex64::from_polar(1.0, -2.0 * std::f64::consts::PI * f / CORRECTION_RATE as f64);
-        self.0.iter().fold(Complex64::new(1.0, 0.0), |h, c| {
+        let z = Complex64::from_polar(1.0, -2.0 * std::f64::consts::PI * f / self.rate);
+        self.sections.iter().fold(Complex64::new(1.0, 0.0), |h, c| {
             h * (c.b0 + z * (c.b1 + z * c.b2)) / (1.0 + z * (c.a1 + z * c.a2))
         })
     }
@@ -289,9 +296,9 @@ impl Filter {
     }
 
     fn impulse(&self) -> Vec<f64> {
-        let mut x = vec![0.0; (CORRECTION_RATE as f64 * CORRECTION_SECS) as usize];
+        let mut x = vec![0.0; (self.rate * CORRECTION_SECS) as usize];
         x[0] = 1.0;
-        for c in &self.0 {
+        for c in &self.sections {
             let (mut s1, mut s2) = (0.0, 0.0);
             for v in &mut x {
                 let y = c.b0 * *v + s1;
@@ -537,7 +544,7 @@ impl<'a> Designer<'a> {
                     freq: b.f0,
                     gain_db: b.gain_db,
                     q: b.q,
-                    decay_before: self.decay_time(b.f0, &Filter(Vec::new())),
+                    decay_before: self.decay_time(b.f0, &Filter::new(&[])),
                     decay_after: self.decay_time(b.f0, &filter),
                 })
                 .collect(),
@@ -756,28 +763,33 @@ pub fn analyze_room(measurements: &[Measurement], mic_cal: &[(f64, f64)], decay:
 }
 
 impl ChannelCorrection {
-    fn impulse(&self) -> Vec<f64> {
+    fn impulse(&self, rate: u32) -> Vec<f64> {
         let bands: Vec<Band> = self.bands.iter().map(|b| Band { f0: b.freq, gain_db: b.gain_db, q: b.q }).collect();
-        Filter::new(&bands).impulse()
+        Filter::at_rate(&bands, rate).impulse()
     }
 }
 
 impl RoomCorrection {
     /// The correction as a 32-bit float stereo WAV file.
-    pub fn to_wav(&self) -> Vec<u8> {
-        let (l, r) = (self.left.impulse(), self.right.impulse());
+    pub fn to_wav(&self, rate: u32) -> Vec<u8> {
+        let (l, r) = (self.left.impulse(rate), self.right.impulse(rate));
         let data = (l.len() * 8) as u32;
-        let mut out = Vec::with_capacity(44 + data as usize);
+        let mut out = Vec::with_capacity(58 + data as usize);
         out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&(36 + data).to_le_bytes());
+        out.extend_from_slice(&(50 + data).to_le_bytes());
         out.extend_from_slice(b"WAVEfmt ");
-        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&18u32.to_le_bytes());
         out.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
         out.extend_from_slice(&2u16.to_le_bytes());
-        out.extend_from_slice(&CORRECTION_RATE.to_le_bytes());
-        out.extend_from_slice(&(CORRECTION_RATE * 8).to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * 8).to_le_bytes());
         out.extend_from_slice(&8u16.to_le_bytes());
         out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        // Float files must state their number of frames.
+        out.extend_from_slice(b"fact");
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&(l.len() as u32).to_le_bytes());
         out.extend_from_slice(b"data");
         out.extend_from_slice(&data.to_le_bytes());
         for (a, b) in l.iter().zip(&r) {
@@ -891,17 +903,22 @@ mod tests {
     #[test]
     fn preview_matches_the_generated_file() {
         let c = analyze_room(&pair(&[MODE, (110.0, 0.4, 60.0)]), &[], 0.5).correction.unwrap();
-        let wav = c.to_wav();
-        assert_eq!(&wav[..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize, wav.len() - 44);
-        let samples: Vec<f64> =
-            wav[44..].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect();
-        let channels = vec![
-            samples.iter().step_by(2).copied().collect::<Vec<_>>(),
-            samples.iter().skip(1).step_by(2).copied().collect(),
-        ];
-        for fs in [44_100u32, 96_000, 192_000] {
-            let ir = PreparedIr::prepare(CORRECTION_RATE, channels.clone(), fs).unwrap();
+        let read = |rate: u32| {
+            let wav = c.to_wav(rate);
+            assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize, wav.len() - 8);
+            assert_eq!(u32::from_le_bytes(wav[54..58].try_into().unwrap()) as usize, wav.len() - 58);
+            let samples: Vec<f64> =
+                wav[58..].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect();
+            vec![
+                samples.iter().step_by(2).copied().collect::<Vec<_>>(),
+                samples.iter().skip(1).step_by(2).copied().collect(),
+            ]
+        };
+        // One file for all rates, as in this player, and files made for each rate, as for Roon
+        for (made_for, fs) in
+            [(CORRECTION_RATE, 44_100u32), (CORRECTION_RATE, 96_000), (CORRECTION_RATE, 192_000), (44_100, 44_100), (384_000, 384_000)]
+        {
+            let ir = PreparedIr::prepare(made_for, read(made_for), fs).unwrap();
             let n = 2 * fs as usize;
             let mut x = vec![0.0; n];
             x[fs as usize / 2] = 1.0;

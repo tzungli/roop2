@@ -618,6 +618,7 @@
     roomCorrectionPickCal: () => invoke('room_correction_pick_cal'),
     roomCorrectionAnalyze: (req) => invoke('room_correction_analyze', { req }),
     roomCorrectionSave: (req, stamp) => invoke('room_correction_save', { req, stamp }),
+    roomCorrectionExportRoon: (req, stamp) => invoke('room_correction_export_roon', { req, stamp }),
     listFilterPlugins: () => invoke('dsp_list_filter_plugins'),
     listFilterSlots: () => invoke('filters_list_slots'),
     saveFilterSlot: (spec) => invoke('filters_save_slot', { spec }),
