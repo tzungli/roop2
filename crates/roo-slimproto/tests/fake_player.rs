@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use roo_slimproto::protocol::{AudioFormat, PcmFormat};
 use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, SlimEvent, SlimManager};
 use roo_streamer::DspStreamOptions;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -451,14 +452,18 @@ async fn podcast_episode_reports_its_own_position_and_goes_on_after_a_break() {
 #[tokio::test(flavor = "multi_thread")]
 async fn live_audio_has_no_header() {
     let s = setup().await;
-    let (tx, _keep) = tokio::sync::broadcast::channel::<Vec<u8>>(64);
+    use roo_dsp::{LiveChunk, LiveFormat};
+    let (tx, _keep) = tokio::sync::broadcast::channel::<LiveChunk>(64);
+    let pcm = |rate| AudioFormat::Pcm(PcmFormat { rate, bits: 24 });
     let n = |v| Arc::new(AtomicU32::new(v));
     roo_streamer::register_audio_capture_source(tx.clone(), n(48_000), n(0), Arc::new(std::sync::atomic::AtomicU16::new(24)));
     let mut p = FakePlayer::connect(&s, 48_000).await;
-    assert!(s.manager.play_live(ID, "/capture-rx/live.wav?rate=96000&raw=1", 96_000).is_err());
-    s.manager.play_live(ID, "/capture-rx/live.wav?rate=48000&raw=1", 48_000).unwrap();
+    assert!(s.manager.play_live(ID, "/capture-rx/live.wav?rate=96000&raw=1", pcm(96_000)).is_err());
+    s.manager.play_live(ID, "/capture-rx/live.wav?rate=48000&raw=1", pcm(48_000)).unwrap();
     let sent = samples(9, 100, 24);
-    let feed = sent.clone();
+    let format = LiveFormat { rate: 48_000, dsd_rate: 0, bits: 24 };
+    let feed = LiveChunk { format, data: sent.clone() };
+    let again = tx.clone();
     let done = Arc::new(AtomicU32::new(0));
     let flag = done.clone();
     tokio::spawn(async move {
@@ -467,11 +472,44 @@ async fn live_audio_has_no_header() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         tx.send(feed).unwrap();
-        tx.send(Vec::new()).unwrap();
+        tx.send(LiveChunk::default()).unwrap();
         flag.store(1, Ordering::SeqCst);
     });
     assert!(p.fetch().await.1 == sent);
     assert_eq!(done.load(Ordering::SeqCst), 1);
+
+    // DSD only at full volume and within what the player can take
+    let dsd = |rate| AudioFormat::Dsd { rate };
+    let path = "/capture-rx/live.dsf?rate=2822400";
+    assert!(s.manager.play_live(ID, path, dsd(2_822_400)).is_err(), "48 kHz are too few");
+    drop(p);
+    let mut p = FakePlayer::connect(&s, 192_000).await;
+    s.manager.set_volume(ID, 99).unwrap();
+    p.expect(b"audg").await;
+    assert!(s.manager.play_live(ID, path, dsd(2_822_400)).is_err());
+    s.manager.set_volume(ID, 100).unwrap();
+    p.expect(b"audg").await;
+    s.manager.play_live(ID, path, dsd(2_822_400)).unwrap();
+    let wanted: Vec<u8> = (0..8192u32 * 3).map(|i| (i % 251) as u8).collect();
+    let feed: Vec<Vec<u8>> = wanted.chunks(8192).map(<[u8]>::to_vec).collect();
+    tokio::spawn(async move {
+        while roo_streamer::capture_client_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let dsd = LiveFormat { rate: 352_800, dsd_rate: 2_822_400, bits: 24 };
+        // PCM from before and after the change of the source never reaches the player
+        for data in feed {
+            again.send(LiveChunk { format, data: vec![0x55; 24_576] }).unwrap();
+            again.send(LiveChunk { format: dsd, data }).unwrap();
+        }
+        again.send(LiveChunk { format, data: vec![0x55; 24_576] }).unwrap();
+        again.send(LiveChunk::default()).unwrap();
+    });
+    let (format, got) = p.fetch().await;
+    assert_eq!(&format[..2], "1d");
+    assert_eq!(&got[..4], b"DSD ");
+    assert!(got[92..] == wanted);
 }
 
 #[tokio::test(flavor = "multi_thread")]

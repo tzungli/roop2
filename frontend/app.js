@@ -152,13 +152,7 @@ function slimSendsFileDsd(track, zoneId) {
   return isDsdFilePath(track && track.filePath) && (Number(track.sampleRate) || 2822400) <= slimMaxDsdRate(zoneId);
 }
 
-// 即時來源在 Squeezelite 只送 PCM：選擇 DSD 升頻時改用 4x PCM，與不支援 DSD 的本機裝置相同
-function liveDspForZone(cfg, zoneId) {
-  const out = dspForZone(cfg, zoneId);
-  return out && isSlimZone(zoneId) && isDsdRateMode(out.rateMode) ? { ...out, rateMode: '4x' } : out;
-}
-
-// 顯示用：Squeezelite 播放器實際收到的升頻規格
+// Squeezelite 播放器實際收到的升頻規格，用於顯示與即時來源；不能送 DSD 時改用 4x PCM
 function shownDspForZone(cfg, zoneId) {
   const out = dspForZone(cfg, zoneId);
   if (!out || !isSlimZone(zoneId) || !isDsdRateMode(out.rateMode)) return out;
@@ -24832,6 +24826,14 @@ let lastVolume = 1; // 解除靜音時回復的音量（預設最大）
 let lineOutRestoreVolume = null; // 解除 Line Out 時回復的音量
 let lastUserVolumeWriteMs = 0;
 
+// DSD 不能調音量，所以離開或回到 100% 時，即時來源要改送 PCM 或 DSD
+function onSlimFullVolumeChanged() {
+  updateSignalPathUI();
+  if (!state.dsp || !state.dsp.enabled || !isDsdRateMode(state.dsp.rateMode)) return;
+  syncAudioCaptureDsp();
+  syncAirplayReceiverDsp();
+}
+
 function applySyncedVolumeFromDevice(volPct, force = false) {
   if (typeof volPct !== 'number' || !Number.isFinite(volPct)) return;
   if (state.lineOut) return;
@@ -24844,7 +24846,7 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
   if (v > 0) lastVolume = v;
   const wasFull = state.volume >= 0.995;
   state.volume = v;
-  if (isActiveZoneSlim() && wasFull !== (vol100 >= 100)) updateSignalPathUI();
+  if (isActiveZoneSlim() && wasFull !== (vol100 >= 100)) onSlimFullVolumeChanged();
   if (typeof followSpotifyVolume === 'function') followSpotifyVolume(vol100);
   const activeZ = state.activeAudioZone || 'local';
   if (typeof saveZoneVolume === 'function') saveZoneVolume(activeZ, v);
@@ -24922,7 +24924,7 @@ function applyVolume(v) {
   if (v > 0 && !state.lineOut) lastVolume = v;
   const wasFull = state.volume >= 0.995;
   state.volume = v;
-  if (isActiveZoneSlim() && wasFull !== (v >= 0.995)) updateSignalPathUI();
+  if (isActiveZoneSlim() && wasFull !== (v >= 0.995)) onSlimFullVolumeChanged();
   lastUserVolumeWriteMs = Date.now();
   const activeZ = state.activeAudioZone || 'local';
   if (activeZ === 'local') {
@@ -31210,7 +31212,7 @@ function buildLiveCrossfeedConfig() {
 }
 
 function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false } = {}) {
-  const dsp = liveDspForZone(state.dsp, state.activeAudioZone) || {};
+  const dsp = shownDspForZone(state.dsp, state.activeAudioZone) || {};
   const enabled = !!dsp.enabled;
   const isDlna = isActiveZoneDlnaTarget();
   const isAirplay = respectAirplayZone && isActiveZoneAirplayTarget();
@@ -31231,6 +31233,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
       targetRate = sharedMaxRate;
     }
   }
+  const dsd48kFits = !wantsDsd || !isActiveZoneSlim() || sampleRateForMode(baseIn, dsdMode) * 48 / 44.1 <= slimMaxDsdRate(state.activeAudioZone);
   const pcmBits = (useExclusive && !wantsDsd && typeof exclusiveSupportedBits === 'function' && exclusiveSupportedBits() === 32) ? 32 : 24;
   const analogProcOn = !!dsp.analogProcessingEnabled;
   const effEnabled = !analogProcOn && enabled;
@@ -31258,7 +31261,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
     headroomDb: (!analogProcOn && dsp.headroomEnabled) ? normalizeHeadroomDb(dsp.headroomDb) : (effDsdMode ? DEFAULT_DSD_HEADROOM_DB : (effEnabled ? -3.0 : 0.0)),
     dsdMode: effDsdMode,
     dsdOrder,
-    dsd48k: !!(effEnabled && dsp.dsd48k && dsp.dsdTransport !== 'dop'),
+    dsd48k: !!(effEnabled && dsp.dsd48k && dsp.dsdTransport !== 'dop' && dsd48kFits),
     pcmBits,
     radioEnhance: (analogProcOn && !effEnabled && ['light', 'medium', 'strong'].includes(String(dsp.radioEnhance || '').toLowerCase())) ? String(dsp.radioEnhance).toLowerCase() : 'off',
     analogMode: (analogProcOn && !effEnabled && ['vinyl', 'tape', 'cassette'].includes(String(dsp.analogMode || '').toLowerCase())) ? String(dsp.analogMode).toLowerCase() : 'off',

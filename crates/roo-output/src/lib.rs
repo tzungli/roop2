@@ -1,6 +1,7 @@
 // roo-output
 pub mod asio;
 mod drift;
+pub use drift::publish_player_buffered_ms;
 pub mod mmcss;
 pub mod wasapi_exclusive;
 pub mod wasapi_shared;
