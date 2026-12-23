@@ -25562,8 +25562,9 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
   if (!exclusiveActive || !exclusiveRate) return;
   if (!window.electronAPI || !window.electronAPI.exclusiveQueueNext) return;
   if (exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
-  // 卷積與升頻要讓下一首的前振鈴接進目前曲目的結尾，必須在結尾算好之前備妥下一首
-  const leadSec = buildConvPayload() || (state.dsp && state.dsp.enabled) ? 20.0 : 10.0;
+  // 音效與升頻要讓下一首的前振鈴接進目前曲目的結尾，必須在結尾算好之前備妥下一首
+  const processed = (state.dsp && state.dsp.enabled) || peqPayloadJson() || convPayloadJson() || hasActiveDspExtra() || effectiveUltrasonicFilter(state.queue[state.currentTrackIndex]) !== 'none';
+  const leadSec = processed ? 20.0 : 10.0;
   if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= leadSec)) return;
   exclusiveGaplessQueuedFor = state.currentTrackIndex;
   const queueEpoch = _queueEditEpoch;

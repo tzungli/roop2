@@ -13,7 +13,7 @@ use roo_dsp::convolution::resample_ir_to_rate;
 
 use crate::session::{
     apply_declipper_if_enabled, apply_gain_db_stereo, apply_pre_upsample_dsp, cancel_progressive_stream,
-    configured_ir, get_progressive_session, parse_dsp_extra, total_gain_db, DspStreamOptions,
+    get_progressive_session, has_active_dsp_or_gain, parse_dsp_extra, total_gain_db, DspExtraConfig, DspStreamOptions,
     ProgressiveSession, StageResampler,
 };
 use crate::track_stream::{context_secs, StereoWindow, SCAN_SETTLE_SECS};
@@ -175,12 +175,29 @@ pub(crate) fn resampled_rate(opts: &DspStreamOptions, src_rate: u32) -> u32 {
     }
 }
 
-/// Convolution and resampling are continued, other processing on its own is not. Analog modes are not
-/// linear.
+/// Whether an effect ahead of the resampler still sounds after its input, or already before it.
+fn has_filters(opts: &DspStreamOptions) -> bool {
+    let extra = parse_dsp_extra(opts);
+    let filters = DspExtraConfig {
+        delay_l_ms: extra.delay_l_ms,
+        delay_r_ms: extra.delay_r_ms,
+        loudness_enabled: extra.loudness_enabled,
+        loudness_attenuation_db: extra.loudness_attenuation_db,
+        crossfeed_enabled: extra.crossfeed_enabled,
+        ..DspExtraConfig::default()
+    };
+    has_active_dsp_or_gain(&DspStreamOptions {
+        gain_db: None,
+        dsp_extra_json: serde_json::to_string(&filters).ok(),
+        ..opts.clone()
+    })
+}
+
+/// Filters and resampling are continued. Analog modes are not linear, so they start anew.
 fn continues(opts: &DspStreamOptions, src_rate: u32) -> bool {
     let extra = parse_dsp_extra(opts);
     let analog = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode).is_active();
-    !analog && (resampled_rate(opts, src_rate) != src_rate || configured_ir(&opts.conv_json, src_rate).is_some())
+    !analog && (resampled_rate(opts, src_rate) != src_rate || has_filters(opts))
 }
 
 /// The stream that `opts` continues without a gap, if both can be joined and leave in one format.
@@ -394,8 +411,8 @@ fn join(
         Some(head) => head,
         None => read_start(&next.opts, next.src_rate)?,
     };
-    let (mut before, ring_out) = around_end(&ending, tail);
-    let (ring_in, mut after) = around_start(next, head);
+    let Edge { inside: mut before, outside: ring_out, cut_off: end_fix } = around_end(&ending, tail);
+    let Edge { inside: mut after, outside: ring_in, cut_off: start_fix } = around_start(next, head);
     let ring_out = to_rate(ring_out, ending.src_rate, next.src_rate);
     let ring_in = to_rate(ring_in, next.src_rate, ending.src_rate);
     // What actually reaches the resamplers on both sides
@@ -431,12 +448,20 @@ fn join(
             }
             Patch { start: at + from, l, r }
         });
+        let (mut ring_in, end_fix) = longer_first(ring_in, end_fix);
+        mix_at_end(&mut ring_in, &end_fix);
         let start = ending.total_frames.saturating_sub(ring_in.0.len());
         let skip = ring_in.0.len().saturating_sub(ending.total_frames);
         let ring_in = (ring_in.0[skip..].to_vec(), ring_in.1[skip..].to_vec());
         previous.seam.lock().from_next = Some((token.to_string(), Overlay::new(start, ring_in), end_patch));
     }
+    let (mut ring_out, start_fix) = longer_first(ring_out, start_fix);
+    mix_at_start(&mut ring_out, &start_fix);
     Some((Overlay::new(0, ring_out), start_patch))
+}
+
+fn longer_first(a: StereoWindow, b: StereoWindow) -> (StereoWindow, StereoWindow) {
+    if a.0.len() >= b.0.len() { (a, b) } else { (b, a) }
 }
 
 fn mix_at_start(x: &mut StereoWindow, add: &StereoWindow) {
@@ -482,28 +507,49 @@ fn read_start(opts: &DspStreamOptions, rate: u32) -> Option<StereoWindow> {
     Some((l, r))
 }
 
-/// The last frames of `track` and what its filters still play after them.
-fn around_end(track: &Ending, (mut l, mut r): StereoWindow) -> (StereoWindow, StereoWindow) {
+/// Filtered audio at one end of a track, as if silence surrounded the track.
+struct Edge {
+    /// Within the track
+    inside: StereoWindow,
+    /// What the filters sound beyond it
+    outside: StereoWindow,
+    /// What the stream of the track lacks within it: each filter there only sees the output of the one
+    /// before up to the edge, not what that sounds beyond it
+    cut_off: StereoWindow,
+}
+
+/// The end of `track`, from its last frames.
+fn around_end(track: &Ending, (mut l, mut r): StereoWindow) -> Edge {
     let n = l.len();
     let len = n + context_secs(&track.opts, track.src_rate, SCAN_SETTLE_SECS).0 * track.src_rate as usize;
     apply_declipper_if_enabled(&track.opts, &mut l, &mut r);
+    let mut alone = (l.clone(), r.clone());
+    filter(track, &mut alone.0, &mut alone.1);
     l.resize(len, 0.0);
     r.resize(len, 0.0);
     filter(track, &mut l, &mut r);
-    let after = (l.split_off(n), r.split_off(n));
-    ((l, r), after)
+    let outside = (l.split_off(n), r.split_off(n));
+    Edge { cut_off: difference(&l, &r, alone), inside: (l, r), outside }
 }
 
-/// What the filters already play before the start of `track`, and its first frames.
-fn around_start(track: &Ending, (mut l, mut r): StereoWindow) -> (StereoWindow, StereoWindow) {
+/// The start of `track`, from its first frames.
+fn around_start(track: &Ending, (mut l, mut r): StereoWindow) -> Edge {
     let n = context_secs(&track.opts, track.src_rate, SCAN_SETTLE_SECS).1 * track.src_rate as usize;
     apply_declipper_if_enabled(&track.opts, &mut l, &mut r);
+    let mut alone = (l.clone(), r.clone());
+    filter(track, &mut alone.0, &mut alone.1);
     for ch in [&mut l, &mut r] {
         ch.splice(..0, std::iter::repeat(0.0).take(n));
     }
     filter(track, &mut l, &mut r);
-    let after = (l.split_off(n), r.split_off(n));
-    ((l, r), after)
+    let inside = (l.split_off(n), r.split_off(n));
+    Edge { cut_off: difference(&inside.0, &inside.1, alone), inside, outside: (l, r) }
+}
+
+fn difference(l: &[f64], r: &[f64], mut alone: StereoWindow) -> StereoWindow {
+    let left = alone.0.iter_mut().zip(l);
+    left.chain(alone.1.iter_mut().zip(r)).for_each(|(own, full)| *own = full - *own);
+    alone
 }
 
 fn filter(track: &Ending, l: &mut Vec<f64>, r: &mut Vec<f64>) {
@@ -680,7 +726,7 @@ mod tests {
         let b = files.wav("b.wav", rate, &l[cut..], &r[cut..]);
         let eq = serde_json::json!({ "gapless": true, "peq_json": serde_json::json!({
             "enabled": true, "preGainDb": -3.0,
-            "bands": [{ "type": "peaking", "freq": 80.0, "gain": 5.0, "q": 1.5, "enabled": true }]
+            "bands": [{ "type": "peaking", "f0": 80.0, "gain_db": 5.0, "q": 1.5 }]
         }).to_string() });
         for (name, extra) in [("plain", serde_json::json!({ "gapless": true })), ("eq", eq)] {
             let o = |p: &str| opts(p, Some(&ir), rate, extra.clone());
@@ -729,6 +775,62 @@ mod tests {
             let error = worst(&joined[range.clone()], &expected[range.clone()]);
             assert!(error < 1e-4, "{range:?}: {error}");
         }
+    }
+
+    #[test]
+    fn test_effects_continue_across_the_join() {
+        let files = Files::new("effects");
+        let peq = |linear: bool| serde_json::json!({ "peq_json": serde_json::json!({
+            "enabled": true, "preGainDb": -3.0, "linearPhase": linear,
+            "bands": [
+                { "type": "peaking", "f0": 40.0, "gain_db": 6.0, "q": 4.0 },
+                { "type": "highshelf", "f0": 6000.0, "gain_db": -4.0, "q": 0.7 },
+            ]
+        }).to_string() });
+        let extra = |v: serde_json::Value| serde_json::json!({ "dsp_extra_json": v.to_string() });
+        let cases = [
+            ("peq", 44_100, peq(false)),
+            ("linear peq", 44_100, peq(true)),
+            ("loudness", 44_100, extra(serde_json::json!({ "loudness_enabled": true, "loudness_attenuation_db": -10.0 }))),
+            ("crossfeed", 44_100, extra(serde_json::json!({ "crossfeed_enabled": true, "crossfeed_level": 0.8 }))),
+            ("delay", 44_100, extra(serde_json::json!({ "delay_l_ms": 3.21 }))),
+            ("ultrasonic", 96_000, serde_json::json!({ "ultrasonic_filter": "30k" })),
+        ];
+        for (name, rate, mut settings) in cases {
+            settings["gapless"] = true.into();
+            let (n, cut) = (rate as usize * 7, rate as usize * 5 + 77);
+            // The high part gives the ultrasonic filter something to do
+            let high = |i: usize| if rate > 48_000 { 0.05 * (i as f64 * 2.1).sin() } else { 0.0 };
+            let make = |from: usize| -> Vec<f64> {
+                tones(from, n, rate, 0.1).into_iter().enumerate().map(|(i, s)| s + high(i)).collect()
+            };
+            let (l, r) = (make(0), make(7000));
+            let o = |p: &str| opts(p, None, rate, settings.clone());
+            let whole = o(&files.wav("whole.wav", rate, &l, &r));
+            let a = o(&files.wav("a.wav", rate, &l[..cut], &r[..cut]));
+            let b = o(&files.wav("b.wav", rate, &l[cut..], &r[cut..]));
+            let render = |o: &DspStreamOptions| {
+                let s = samples(&start_progressive_stream(o, "fx_one").unwrap());
+                cancel_progressive_stream("fx_one");
+                s
+            };
+            let expected = render(&whole);
+            let separate = [render(&a), render(&b)].concat();
+            let (joined, _) = pair("fx", &a, &b);
+            assert_eq!(joined.len(), expected.len());
+            let (before, after) = (worst(&separate, &expected), worst(&joined, &expected));
+            assert!(before > 1e-4 && after < 1e-6, "{name}: {before} {after}");
+        }
+    }
+
+    #[test]
+    fn test_effects_without_memory_are_not_joined() {
+        let plain = |extra: serde_json::Value| {
+            opts("x.wav", None, 44_100, serde_json::json!({ "gain_db": -3.0, "dsp_extra_json": extra.to_string() }))
+        };
+        assert!(!continues(&plain(serde_json::json!({ "balance_db": 2.0, "invert_l": true, "headroom_db": -3.0 })), 44_100));
+        assert!(!continues(&plain(serde_json::json!({ "delay_l_ms": 1.0, "analog_mode": "tape" })), 44_100));
+        assert!(continues(&plain(serde_json::json!({ "delay_l_ms": 1.0 })), 44_100));
     }
 
     #[test]
