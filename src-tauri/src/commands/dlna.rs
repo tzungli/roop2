@@ -730,16 +730,32 @@ fn resolve_dlna_dsp_plan(
     let is_native_dff = lower_fp.ends_with(".dff");
     let is_native_dsd = is_native_dsf || is_native_dff;
     let is_dsd_upsample = !dsd_mode.is_empty();
-    let is_dsd = is_dsd_upsample || is_native_dsd;
-    let use_dop = dop && is_dsd;
+    let use_dop = dop && (is_dsd_upsample || is_native_dsd);
+    let is_direct_dsd = is_native_dsd
+        && !is_dsd_upsample
+        && !use_dop
+        && peq_json.is_empty()
+        && conv_json.is_empty()
+        && gain_db.is_none()
+        && !has_extra_active;
+    // A DSD file that is processed without DSD upsampling or DoP leaves the engine as PCM
+    let is_dsd = is_dsd_upsample || is_direct_dsd || use_dop;
     let track_sample_rate = track.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(44100) as u32;
     let use_dsd_48k = dsd_48k && !use_dop && (track_sample_rate % 48_000 == 0);
+
+    // The player passes the DSD bit rate when no PCM rate was chosen; PCM keeps the decimated rate then
+    let (target_rate, pcm_source_rate) = if is_native_dsd {
+        let rate = if target_rate >= 2_822_400 { 0 } else { target_rate };
+        (rate, roo_decoder::DsdToPcmDecimator::new(track_sample_rate).out_rate)
+    } else {
+        (target_rate, track_sample_rate)
+    };
 
     let dsd_hz: Option<u32> = if use_dop {
         None
     } else if is_dsd_upsample {
         Some(roo_dsp::get_dsd_rate_for_family(&dsd_mode, use_dsd_48k))
-    } else if is_native_dsd {
+    } else if is_direct_dsd {
         Some(if track_sample_rate > 0 { track_sample_rate } else { 2822400 })
     } else {
         None
@@ -747,7 +763,7 @@ fn resolve_dlna_dsp_plan(
     let pcm_hz: Option<u32> = if use_dop {
         Some(176400)
     } else if !is_dsd {
-        let hz = if target_rate > 0 { target_rate } else { track_sample_rate };
+        let hz = if target_rate > 0 { target_rate } else { pcm_source_rate };
         if hz > 0 { Some(hz) } else { None }
     } else {
         None
@@ -757,13 +773,6 @@ fn resolve_dlna_dsp_plan(
     } else {
         "audio.wav"
     };
-    let is_direct_dsd = is_native_dsd
-        && !is_dsd_upsample
-        && !use_dop
-        && peq_json.is_empty()
-        && conv_json.is_empty()
-        && gain_db.is_none()
-        && !has_extra_active;
     let direct_mime = if is_native_dff { "audio/x-dff" } else { "audio/x-dsf" };
 
     let opts = roo_streamer::DspStreamOptions {
@@ -1461,4 +1470,40 @@ pub async fn dlna_play_live_url(
 #[tauri::command]
 pub async fn dlna_fake_renderer_actions() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "ok": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn plan(path: &str, rate: u32, options: serde_json::Value) -> DlnaDspPlan {
+        let track = json!({ "sampleRate": rate, "bitsPerSample": 1 });
+        resolve_dlna_dsp_plan(path, &track, &Some(options), 0.0)
+    }
+
+    #[test]
+    fn processed_dsd_file_is_announced_as_the_pcm_it_becomes() {
+        for (path, rate, pcm) in [("a.dsf", 2_822_400, 88_200), ("a.dff", 5_644_800, 88_200), ("a.dsf", 3_072_000, 96_000)] {
+            let p = plan(path, rate, json!({ "sampleRate": rate, "dsdMode": "", "gainDb": -3.0 }));
+            assert_eq!((p.stream_filename, p.dsd_hz, p.pcm_hz), ("audio.wav", None, Some(pcm)));
+            assert!(!p.is_direct_dsd && !p.is_dsd);
+            assert_eq!(p.opts.target_rate, 0, "PCM must not be resampled to the DSD bit rate");
+        }
+        let chosen = plan("a.dsf", 2_822_400, json!({ "sampleRate": 384_000, "dsdMode": "", "gainDb": -3.0 }));
+        assert_eq!((chosen.stream_filename, chosen.pcm_hz, chosen.opts.target_rate), ("audio.wav", Some(384_000), 384_000));
+    }
+
+    #[test]
+    fn direct_dsd_dop_and_dsd_upsampling_keep_their_format() {
+        let direct = resolve_dlna_dsp_plan("a.dff", &json!({ "sampleRate": 5_644_800 }), &None, 0.0);
+        assert!(direct.is_direct_dsd);
+        assert_eq!((direct.stream_filename, direct.dsd_hz, direct.pcm_hz), ("audio.dff", Some(5_644_800), None));
+
+        let dop = plan("a.dsf", 2_822_400, json!({ "sampleRate": 2_822_400, "dsdMode": "", "dop": true, "gainDb": -3.0 }));
+        assert_eq!((dop.stream_filename, dop.dsd_hz, dop.pcm_hz), ("audio.wav", None, Some(176_400)));
+
+        let upsampled = plan("a.dsf", 2_822_400, json!({ "sampleRate": 11_289_600, "dsdMode": "dsd256", "gainDb": -3.0 }));
+        assert_eq!((upsampled.stream_filename, upsampled.dsd_hz, upsampled.pcm_hz), ("audio.dsf", Some(11_289_600), None));
+    }
 }

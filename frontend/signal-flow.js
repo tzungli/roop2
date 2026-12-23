@@ -52,8 +52,8 @@
     '對 DSD 檔不作用': 'No effect on DSD files', '固定 5 階標準調變器': 'Always SDM-5', '限幅與三角分佈抖動': 'Limiter, TPDF dither',
     '沒走 DoP 時': 'When not using DoP', '88.2／96 kHz 24-bit': '88.2/96 kHz 24-bit', 'PCM 或 DoP': 'PCM or DoP',
     'System Output（PCM）': 'System Output (PCM)', '在 DLNA 播放': 'DLNA playback', '且任一處理開啟': 'with any processing on',
-    '依「DSD 餘裕」': 'Uses DSD Headroom', '選 DSD 升頻': 'DSD upsampling', '沒選 DSD 升頻或 DoP 時': 'Without DSD or DoP selected,',
-    '送出的是 PCM': 'the data sent is PCM', '限幅與抖動': 'Limiter and dither', 'PCM 88.2／96 kHz': 'PCM 88.2/96 kHz',
+    '依「DSD 餘裕」': 'Uses DSD Headroom', 'DSD 升頻或 DoP': 'DSD upsampling or DoP',
+    '限幅與抖動': 'Limiter and dither', 'PCM 88.2／96 kHz': 'PCM 88.2/96 kHz',
     '低取樣率補足': 'Raise low rates', '只有低於 44.1 kHz 的電台自動經過': 'Automatic, only for stations below 44.1 kHz',
     '44.1／48 kHz': '44.1/48 kHz', '電台前處理': 'Radio conditioning',
     '有損電台自動經過：削波修復、−1.5 dB、緩慢調平音量': 'Automatic for lossy stations: De-Clip, −1.5 dB, slow leveling',
@@ -145,9 +145,10 @@
       lanes: [
         { col: 0, c: 'bit', head: ['全部關閉', '原始位元直送'], st: [['直通', 'a', ['不解碼、不降採樣']], ['DSD64 DoP', 'o', ['僅 .dsf 的 DSD64', '位元不變'], '176.4 kHz／24-bit']], out: ['原生 DSD 或 DoP', 'DLNA', 'ASIO（從頭播放時）', 'WASAPI 獨佔（僅 DoP）'] },
         { col: 1, c: 'main', head: ['在本機播放'], st: [DECIMATE, SEVEN, ['真峰值餘裕', 'a'], ['取樣率轉換', 'x', ['對 DSD 檔不作用']], ...(isMac ? [] : [LOCAL_DOP]), ['限幅與三角分佈抖動', 'a', isMac ? [] : ['沒走 DoP 時'], '88.2／96 kHz 24-bit']], out: [isMac ? 'PCM' : 'PCM 或 DoP', 'System Output（PCM）', 'WASAPI 獨佔、ASIO'] },
-        { col: 2, c: 'main', head: ['在 DLNA 播放', '且任一處理開啟'], st: [DECIMATE, SEVEN, ['超音波防護', 'o'], ['真峰值餘裕', 'a', ['依「DSD 餘裕」']], ['取樣率轉換', 'o', ['選 DSD 升頻']], ['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512']], out: ['DSD 或 DoP', 'DLNA', '沒選 DSD 升頻或 DoP 時', '送出的是 PCM'] },
-        { col: 3, c: 'ana', head: ANALOG, st: [DECIMATE, ['電台音質強化', 'o', ['與類比模擬二選一']], ['真峰值餘裕', 'a'], ['類比模擬', 'o', ['黑膠、盤帶、卡帶']], ['限幅與抖動', 'a', [], '24-bit']], out: ['PCM 88.2／96 kHz', 'System Output', 'WASAPI 獨佔、ASIO'] },
-        { col: 4, c: 'air', head: ['輸出到 AirPlay'], st: [DECIMATE, ...AIRPLAY_FILE], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
+        { col: 2, c: 'main', head: ['在 DLNA 播放', '且任一處理開啟'], st: [DECIMATE, SEVEN, ['超音波防護', 'o'], ['真峰值餘裕', 'a', ['依「DSD 餘裕」']], ['取樣率轉換', 'o', ['依「轉換濾波器」']]], tail: { head: 'PCM', st: [['限幅與抖動', 'a', [], '24-bit']] }, out: ['PCM', 'DLNA'] },
+        { col: 3, from: 2, c: 'main', head: ['DSD 升頻或 DoP'], st: [['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512']], out: ['DSD 或 DoP', 'DLNA'] },
+        { col: 4, c: 'ana', head: ANALOG, st: [DECIMATE, ['電台音質強化', 'o', ['與類比模擬二選一']], ['真峰值餘裕', 'a'], ['類比模擬', 'o', ['黑膠、盤帶、卡帶']], ['限幅與抖動', 'a', [], '24-bit']], out: ['PCM 88.2／96 kHz', 'System Output', 'WASAPI 獨佔、ASIO'] },
+        { col: 5, c: 'air', head: ['輸出到 AirPlay'], st: [DECIMATE, ...AIRPLAY_FILE], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
       ]
     },
     {
