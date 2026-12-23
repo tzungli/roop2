@@ -30,7 +30,7 @@
     '取樣率與數值不變': 'Rate and samples unchanged', '不加餘裕、限幅、抖動': 'No headroom, limiter, dither',
     '原取樣率 24／32-bit': 'Source rate, 24/32-bit', 'WASAPI 獨佔、ASIO': 'WASAPI Exclusive, ASIO',
     'ReplayGain 音量平衡': 'ReplayGain', '參數等化器': 'Parametric EQ', '最小或線性相位': 'Minimum or linear phase',
-    '依最大增益自動預降': 'Auto pre-gain from peak boost', 'ISO 226 等響度': 'ISO 226 Loudness', '卷積濾波器 (IR)': 'Convolution (IR)',
+    '依合成曲線自動預降': 'Auto pre-gain from combined curve', 'ISO 226 等響度': 'ISO 226 Loudness', '卷積濾波器 (IR)': 'Convolution (IR)',
     '聲道延遲、平衡、極性': 'Delay, balance, polarity', '來源 48 kHz 以下略過': 'Skipped at 48 kHz or below',
     '先量整首峰值': 'Whole-track peak scan', '−0.5 或 −1 dBTP': '−0.5 or −1 dBTP', 'DSD 依「DSD 餘裕」': 'DSD uses DSD Headroom',
     '依「轉換濾波器」': 'Uses the chosen filter', '真峰值限幅': 'True-peak limiter', '量化抖動': 'Dither',
@@ -100,7 +100,7 @@
   const ANALOG = ['類比處理與模擬', '其他處理全部停用'];
   const FILE_FX = [
     ['削波修復', 'o'], ['預設動態餘量', 'o'], ['ReplayGain 音量平衡', 'o'],
-    ['參數等化器', 'o', ['最小或線性相位', '依最大增益自動預降']],
+    ['參數等化器', 'o', ['最小或線性相位', '依合成曲線自動預降']],
     ['ISO 226 等響度', 'o'], ['Crossfeed', 'o'], ['卷積濾波器 (IR)', 'o'],
     ['聲道延遲、平衡、極性', 'o']
   ];

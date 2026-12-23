@@ -23752,7 +23752,12 @@ html:not([data-os="mac"]) .mac-only {
   --peq-band-4: #facc15;
   --peq-band-5: #60a5fa;
   --peq-band-6: #fb923c;
+  --peq-band-7: #4ade80;
+  --peq-band-8: #f87171;
+  --peq-band-9: #a3e635;
+  --peq-band-10: #cbd5e1;
   container: peq / inline-size;
+  margin-bottom: -20px;
 }
 
 [data-theme="light"] #musePanelPeq {
@@ -23764,12 +23769,16 @@ html:not([data-os="mac"]) .mac-only {
   --peq-band-4: #a16207;
   --peq-band-5: #1d4ed8;
   --peq-band-6: #c2410c;
+  --peq-band-7: #15803d;
+  --peq-band-8: #b91c1c;
+  --peq-band-9: #4d7c0f;
+  --peq-band-10: #475569;
 }
 
 .peq-header {
   flex-wrap: wrap;
   gap: 10px 16px;
-  margin-bottom: 14px;
+  margin-bottom: 8px;
 }
 
 .peq-header-controls {
@@ -23853,12 +23862,12 @@ html:not([data-os="mac"]) .mac-only {
 #musePeqCanvas {
   display: block;
   width: 100%;
-  height: clamp(200px, 25vh, 380px);
+  height: clamp(180px, 21vh, 380px);
   touch-action: none;
 }
 
 .peq-bands {
-  margin-top: 12px;
+  margin-top: 6px;
 }
 
 .peq-bands-head,
@@ -23881,7 +23890,7 @@ html:not([data-os="mac"]) .mac-only {
 }
 
 .peq-row {
-  height: 34px;
+  height: 28px;
   border-radius: 2px;
 }
 
@@ -23892,7 +23901,7 @@ html:not([data-os="mac"]) .mac-only {
 
 .peq-row-num {
   width: 24px;
-  height: 24px;
+  height: 22px;
   border: none;
   border-radius: 2px;
   background: var(--band);
@@ -23910,7 +23919,8 @@ html:not([data-os="mac"]) .mac-only {
 
 .peq-row-type {
   width: 100%;
-  padding: 4px 6px;
+  height: 24px;
+  padding: 0 6px;
 }
 
 .peq-field {
@@ -23922,7 +23932,8 @@ html:not([data-os="mac"]) .mac-only {
 
 .peq-field .muse-number-input {
   flex: 0 0 62px;
-  padding-right: 8px;
+  height: 24px;
+  padding: 0 8px;
   text-align: right;
   appearance: textfield;
 }
@@ -23975,7 +23986,7 @@ html:not([data-os="mac"]) .mac-only {
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 .peq-headroom-note {

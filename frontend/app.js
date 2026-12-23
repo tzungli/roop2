@@ -7,7 +7,7 @@
 // Audio processing itself lives in dsp-kernel.js (single source of truth);
 // this block only manages the settings model, presets and the preview curve.
 // ============================================================
-const PEQ_BAND_COUNT = 6;
+const PEQ_BAND_COUNT = 10;
 const PEQ_TYPES = ['lowshelf', 'peaking', 'highshelf', 'lowpass', 'highpass', 'notch'];
 const PEQ_TYPE_LABELS = { lowshelf: '低架', peaking: '峰值', highshelf: '高架', lowpass: '低通', highpass: '高通', notch: '陷波' };
 // Limits of the editor; saved settings are held to the same ones
@@ -23,7 +23,11 @@ function defaultPeqBand(i) {
     { type: 'highshelf', freq: 6000, gain: -2, q: 0.707 },
     { type: 'peaking', freq: 300, gain: -2, q: 1.0 },
     { type: 'peaking', freq: 3000, gain: 2, q: 1.2 },
-    { type: 'highpass', freq: 40, gain: 0, q: 0.707 }
+    { type: 'highpass', freq: 40, gain: 0, q: 0.707 },
+    { type: 'peaking', freq: 60, gain: 0, q: 4 },
+    { type: 'peaking', freq: 120, gain: 0, q: 4 },
+    { type: 'peaking', freq: 200, gain: 0, q: 4 },
+    { type: 'peaking', freq: 8000, gain: 0, q: 1 }
   ];
   const p = presets[i] || presets[1];
   return { on: false, type: p.type, freq: p.freq, gain: p.gain, q: p.q };
@@ -81,16 +85,17 @@ function countActivePeqBands(dspOverride = null) {
   return peq.bands.filter(b => b.on).length;
 }
 
-// Pre-gain sent to the engine: -(highest boost of a single band + 0.5 dB)
+// Pre-gain sent to the engine: -(highest point of the combined curve + 0.5 dB)
 function peqHeadroomDb(dspOverride = null) {
   const cfg = dspOverride || state.dsp;
   const peq = cfg && cfg.peq;
   if (!peq || !peq.enabled) return 0;
-  let maxBoost = 0;
-  for (const b of peq.bands) {
-    if (b.on && PEQ_GAIN_TYPES.includes(b.type)) maxBoost = Math.max(maxBoost, b.gain);
-  }
-  return Math.max(0, maxBoost) + 0.5;
+  const bands = peq.bands.filter(b => b.on);
+  let peak = 0;
+  for (const b of bands) peak = Math.max(peak, peqUiMagDb(bands, b.freq));
+  // 2 Hz to 96 kHz in 1/48 octaves, so that shelves reach their full gain
+  for (let i = 0; i <= 750; i++) peak = Math.max(peak, peqUiMagDb(bands, 2 * Math.pow(2, i / 48)));
+  return Math.round((peak + 0.5) * 10) / 10;
 }
 
 // Compact payload sent to the engine (DLNA dspOptions.peq / local stream ?peq= JSON).
