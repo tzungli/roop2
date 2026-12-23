@@ -246,7 +246,7 @@ pub async fn audio_get_sox_stream_url(
 #[tauri::command]
 pub async fn audio_get_duration(file_path: String) -> Result<f64, String> {
     let p = Path::new(&file_path);
-    if let Ok(tagged) = lofty::probe::Probe::open(p).and_then(|pr| pr.read().map_err(Into::into)) {
+    if let Ok(tagged) = roo_library::read_tagged_file(p) {
         return Ok(tagged.properties().duration().as_secs_f64());
     }
     Ok(0.0)

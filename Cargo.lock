@@ -3911,6 +3911,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "lofty",
+ "roo-decoder",
  "rusqlite",
  "serde",
  "serde_json",

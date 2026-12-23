@@ -1,5 +1,6 @@
 // roo-library
 pub mod scanner;
+pub mod tagged;
 pub mod db;
 pub mod playlist;
 pub mod smb;
@@ -11,6 +12,7 @@ pub mod matching;
 pub mod discovery;
 
 pub use scanner::*;
+pub use tagged::*;
 pub use db::*;
 pub use playlist::*;
 pub use smb::*;

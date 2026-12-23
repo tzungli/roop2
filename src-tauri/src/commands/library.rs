@@ -3301,36 +3301,34 @@ pub async fn library_read_track_lyrics(file_path: String) -> Result<Option<serde
 
         // 2. Embedded lyrics tag inside the audio file (USLT / LYRICS / ©lyr / APE Lyrics)
         if audio_path.is_file() {
-            if let Ok(probe) = lofty::probe::Probe::open(&audio_path) {
-                if let Ok(tagged) = probe.read() {
-                    let mut found: Option<String> = None;
-                    if let Some(primary) = tagged.primary_tag() {
-                        if let Some(s) = primary.get_string(&lofty::tag::ItemKey::Lyrics) {
+            if let Ok(tagged) = roo_library::read_tagged_file(&audio_path) {
+                let mut found: Option<String> = None;
+                if let Some(primary) = tagged.primary_tag() {
+                    if let Some(s) = primary.get_string(&lofty::tag::ItemKey::Lyrics) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            found = Some(t.to_string());
+                        }
+                    }
+                }
+                if found.is_none() {
+                    for tag in tagged.tags() {
+                        if let Some(s) = tag.get_string(&lofty::tag::ItemKey::Lyrics) {
                             let t = s.trim();
                             if !t.is_empty() {
                                 found = Some(t.to_string());
+                                break;
                             }
                         }
                     }
-                    if found.is_none() {
-                        for tag in tagged.tags() {
-                            if let Some(s) = tag.get_string(&lofty::tag::ItemKey::Lyrics) {
-                                let t = s.trim();
-                                if !t.is_empty() {
-                                    found = Some(t.to_string());
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if let Some(raw) = found {
-                        let is_synced = has_lrc_timestamps(&raw);
-                        return Some(serde_json::json!({
-                            "source": "音訊檔案內嵌歌詞",
-                            "synced": if is_synced { Some(raw.clone()) } else { None },
-                            "plain": raw,
-                        }));
-                    }
+                }
+                if let Some(raw) = found {
+                    let is_synced = has_lrc_timestamps(&raw);
+                    return Some(serde_json::json!({
+                        "source": "音訊檔案內嵌歌詞",
+                        "synced": if is_synced { Some(raw.clone()) } else { None },
+                        "plain": raw,
+                    }));
                 }
             }
         }

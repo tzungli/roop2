@@ -767,7 +767,7 @@ async fn resolve_cover_response(q: CoverQuery) -> Response {
                 }
                 if tp.exists() && tp.is_file() {
                     use lofty::file::TaggedFileExt;
-                    if let Ok(tagged_file) = lofty::probe::Probe::open(tp).and_then(|pr| pr.read().map_err(Into::into)) {
+                    if let Ok(tagged_file) = roo_library::read_tagged_file(tp) {
                         let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
                         if let Some(t) = tag {
                             if let Some(pic) = t.pictures().first() {

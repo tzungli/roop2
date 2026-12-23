@@ -155,7 +155,13 @@ pub fn get_subsonic_dsp_profile() -> SubsonicDspProfile {
 }
 
 pub fn build_subsonic_dsp_options(song_path: &str, src_rate: u32, profile: &SubsonicDspProfile) -> DspStreamOptions {
-    let base_rate = src_rate.max(44_100);
+    // DSD files are decimated to PCM first; their catalogue rate is the 1-bit rate
+    let lower_path = song_path.to_ascii_lowercase();
+    let base_rate = if lower_path.ends_with(".dsf") || lower_path.ends_with(".dff") {
+        roo_decoder::DsdToPcmDecimator::new(src_rate).out_rate
+    } else {
+        src_rate.max(44_100)
+    };
     let mode_lc = profile.rate_mode.trim().to_ascii_lowercase();
     let is_dsd = profile.enabled && matches!(mode_lc.as_str(), "dsd64" | "dsd128" | "dsd256" | "dsd512");
 
@@ -1845,6 +1851,11 @@ mod tests {
         };
         let opts_native = build_subsonic_dsp_options("a.flac", 96000, &prof_native);
         assert_eq!(opts_native.target_rate, 96000);
+
+        let opts_dsd_file = build_subsonic_dsp_options("a.DSF", 2_822_400, &prof_native);
+        assert_eq!(opts_dsd_file.target_rate, 88_200);
+        let opts_dsd_file_4x = build_subsonic_dsp_options("a.dff", 5_644_800, &prof_4x);
+        assert_eq!(opts_dsd_file_4x.target_rate, 352_800);
         assert_eq!(opts_native.dsd_mode, None);
     }
 }
