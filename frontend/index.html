@@ -3796,20 +3796,6 @@
                 </button>
               </div>
 
-              <!-- DSF Direct -->
-              <div class="muse-chain-card muse-direct-card" id="museCardDsfDirect" title="DSF 與 DFF 檔略過所有音效處理">
-                <div class="muse-card-body">
-                  <div class="muse-card-title">DSF 直通</div>
-                  <div class="muse-card-toggle-wrap">
-                    <label class="muse-switch">
-                      <input type="checkbox" id="toggleMuseDsfDirect" aria-label="DSF 直通">
-                      <span class="muse-slider"></span>
-                    </label>
-                    <span class="muse-toggle-text" id="museDsfDirectStatus">停用</span>
-                  </div>
-                </div>
-              </div>
-
               <!-- Fixed Processing Block 1: Headroom Management -->
               <div class="muse-chain-card" data-tab="headroom" id="museCardHeadroom">
                 <div class="muse-card-body">
@@ -4116,6 +4102,18 @@
                 </div>
 
                 <div class="dsp-sox-body roon-src-card" id="dspSoxBody">
+                  <!-- DSF Direct -->
+                  <div class="dsp-option-group roon-src-row" id="dspDsfDirectGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">DSF 直通</span>
+                      <span class="roon-src-label-sub">DSF Direct</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDsfDirectSelector" title="DSF 與 DFF 檔略過所有音效處理">
+                      <button class="dsp-pill active" type="button" data-dsf-direct="off">停用</button>
+                      <button class="dsp-pill" type="button" data-dsf-direct="on">啟用</button>
+                    </div>
+                  </div>
+
                   <!-- 1. Target Sample Rate Selection (PCM) -->
                   <div class="dsp-option-group roon-src-row">
                     <div class="dsp-option-label roon-src-label">

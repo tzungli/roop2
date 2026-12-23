@@ -119,6 +119,8 @@
     '復原佇列': 'Undo queue',
     '獨佔': 'Exclusive',
     '目前停用': 'Currently off',
+    '取樣率轉換已停用，DSF 直通仍有效': 'Sample rate conversion is off; DSF Direct still applies',
+    '類比處理使用中，取樣率轉換已停用，DSF 直通仍有效': 'Sample rate conversion is off while analog processing is in use; DSF Direct still applies',
     '即時來源改用切趾・陡降濾波器': 'Live sources use the Apod-3 filter instead',
     '改用這個': 'Use this instead',
     '類比處理使用中，此功能已停用': 'Off while analog processing is in use',

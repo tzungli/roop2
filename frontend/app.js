@@ -19899,10 +19899,14 @@ function initMuseControls() {
   }
 
   // DSF 直通
-  const toggleMuseDsfDirect = document.getElementById('toggleMuseDsfDirect');
-  if (toggleMuseDsfDirect) {
-    toggleMuseDsfDirect.addEventListener('change', () => {
-      state.dsp.dsfDirect = toggleMuseDsfDirect.checked;
+  const dspDsfDirectSelector = document.getElementById('dspDsfDirectSelector');
+  if (dspDsfDirectSelector) {
+    dspDsfDirectSelector.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-pill[data-dsf-direct]');
+      const on = !!btn && btn.dataset.dsfDirect === 'on';
+      if (!btn || on === !!state.dsp.dsfDirect) return;
+      state.dsp.dsfDirect = on;
+      syncDspInteractionConstraints();
       triggerLiveDspUpdate({ forceNativeDsdRestart: true });
       updatePlayerReplayGainBadge();
     });
@@ -21644,10 +21648,9 @@ function syncDspInteractionConstraints() {
   const isDsd = isDsdRateMode(rateMode);
   const isDop = state.dsp.dsdTransport === 'dop';
   const dsfDirect = !!state.dsp.dsfDirect;
-  const toggleDsfDirect = document.getElementById('toggleMuseDsfDirect');
-  if (toggleDsfDirect) toggleDsfDirect.checked = dsfDirect;
-  const dsfDirectStatus = document.getElementById('museDsfDirectStatus');
-  if (dsfDirectStatus) dsfDirectStatus.textContent = dsfDirect ? '啟用' : '停用';
+  document.querySelectorAll('#dspDsfDirectSelector .dsp-pill[data-dsf-direct]').forEach(p => {
+    p.classList.toggle('active', (p.dataset.dsfDirect === 'on') === dsfDirect);
+  });
 
   // 1. PCM vs DSD exclusive parameter groups
   const orderGroup = document.getElementById('dspOrderGroup');
@@ -21846,6 +21849,7 @@ function syncDspInteractionConstraints() {
     musePanelSrcEl.classList.toggle('is-dsp-locked', srcLocked);
     if (srcLocked) {
       musePanelSrcEl.querySelectorAll('.dsp-pill').forEach(p => {
+        if (p.hasAttribute('data-dsf-direct')) return; // DSF 直通不受取樣率轉換開關影響
         if (dsfDirect && !isAirplay && p.hasAttribute('data-dsd-transport')) return; // 直通的 DSD 檔仍依此選擇傳輸方式
         if (!analogExclusive && p.hasAttribute('data-declip')) return; // 削波修復不需要取樣率轉換
         setDspPillDisabled(p, true, srcLockedReason);
@@ -21910,8 +21914,8 @@ function syncDspInteractionConstraints() {
 
   // 9. 面板頂端以一行文字說明目前為何停用，並可直接切換
   if (isAirplay) setDspPanelNote('musePanelSrc', airplaySrcReason);
-  else if (analogExclusive) setDspPanelNote('musePanelSrc', '類比處理使用中，取樣率轉換已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', 'toggleMuseSrc'));
-  else if (!srcExclusive) setDspPanelNote('musePanelSrc', '目前停用', '啟用', () => switchDspBlock(null, 'toggleMuseSrc'));
+  else if (analogExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '類比處理使用中，取樣率轉換已停用，DSF 直通仍有效' : '類比處理使用中，取樣率轉換已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', 'toggleMuseSrc'));
+  else if (!srcExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '取樣率轉換已停用，DSF 直通仍有效' : '目前停用', '啟用', () => switchDspBlock(null, 'toggleMuseSrc'));
   else if (_liveSourceActive && String(state.dsp.filterPhase || '').startsWith('sinc-')) setDspPanelNote('musePanelSrc', '即時來源改用切趾・陡降濾波器');
   else setDspPanelNote('musePanelSrc', '');
   if (srcExclusive) setDspPanelNote('musePanelAnalog', '取樣率轉換使用中，類比處理已停用', '改用這個', () => switchDspBlock('toggleMuseSrc', 'toggleMuseAnalog'));

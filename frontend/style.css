@@ -5032,6 +5032,11 @@ body.table-col-resizing * {
   opacity: 0.42;
 }
 
+.muse-panel.is-dsp-locked #dspDsfDirectGroup .roon-src-label-main,
+.muse-panel.is-dsp-locked #dspDsfDirectGroup .roon-src-label-sub {
+  opacity: 1;
+}
+
 .muse-chain-card.is-dsp-locked .muse-switch,
 .muse-panel.is-dsp-locked input:disabled,
 .muse-panel.is-dsp-locked select:disabled,
@@ -13312,10 +13317,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   box-shadow: 0 0 0 1px #a855f7;
 }
 
-.muse-direct-card {
-  cursor: default;
-}
-
 .muse-card-body {
   display: flex;
   flex-direction: column;
@@ -19180,7 +19181,7 @@ body.roo-window-hidden *::after {
   box-shadow: none !important;
 }
 
-.muse-chain-card:not(.muse-direct-card):hover {
+.muse-chain-card:hover {
   background: var(--overview-tonal-hover) !important;
 }
 
