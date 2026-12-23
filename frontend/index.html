@@ -2881,6 +2881,7 @@
 
               <!-- Quick Navigation Tabs / Index -->
               <div class="about-quick-nav">
+                <a href="#aboutSectionGuide" class="about-nav-link">功能使用說明</a>
                 <a href="#aboutSectionFilterReport" class="about-nav-link">DSP 實測數據與搭配指南</a>
                 <a href="#aboutSectionTech" class="about-nav-link">核心技術規格</a>
                 <a href="#aboutSectionLicense" class="about-nav-link">授權與開源宣告</a>
@@ -2891,8 +2892,94 @@
                 </div>
               </div>
 
-              <!-- 1. DSP Measurement Report & Acoustic Matching Guide -->
-              <div id="aboutSectionFilterReport" class="about-card" data-i18n-html="about.filter_report">
+              <!-- 1. How to use the features -->
+              <div id="aboutSectionGuide" class="about-card" data-i18n-html="about.guide" data-i18n-skip>
+                <div class="about-card-title">
+                  <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"></path><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"></path></svg></span>
+                  <h3>功能使用說明與設定建議</h3>
+                </div>
+                <div class="manual-item-body" style="font-size: 13px; line-height: 1.7; color: var(--text-sub);">
+                  <h4 style="color: var(--text-main); margin-top: 0; margin-bottom: 8px;">開始之前</h4>
+                  <ul>
+                    <li><strong>不需要音效時全部關閉</strong>：rooPlayer 會把音樂原封不動送到輸出端。需要改善某個問題時，再開啟對應的一項，比較容易聽出差別。</li>
+                    <li><strong>每台輸出設備各自記住 rooDSP 設定</strong>：喇叭與耳機可以用不同的等化器與校正。</li>
+                    <li><strong>rooDSP 左側選單依處理順序由上往下排列</strong>。「類比處理與模擬」例外，開啟後會取代其他所有處理，也不能和取樣率轉換同時使用。各音源的完整順序請看「設定 → 音訊處理流程」。</li>
+                  </ul>
+
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">rooDSP 音效</h4>
+                  <ul>
+                    <li><strong>動態範圍餘量管理</strong>：五個項目可以分別開關。
+                      <br>• <strong>預設動態餘量</strong>：預先降低音量，避免升頻或等化器讓峰值過載。同一張專輯開啟升頻後忽大忽小時適合使用，PCM 升頻可從 -1 dB、DSD 升頻可從 -6 dB 開始。和 ReplayGain 只能擇一。
+                      <br>• <strong>聲道延遲</strong>：左右喇叭離座位不一樣遠時，延遲較近的一側，每 10 公分約 0.29 ms。
+                      <br>• <strong>聲道平衡</strong>：人聲偏向一邊時，降低較大聲的一側。
+                      <br>• <strong>極性反轉</strong>：喇叭線正負極接反，又不方便重接時使用。
+                      <br>• <strong>ISO 226 等響度</strong>：小聲聆聽時補足低音與高音。滑桿越往左補償越多，整體也會越小聲。</li>
+                    <li><strong>ReplayGain 音量平衡</strong>：讓不同專輯的音量接近，不必一直調音量。一般選「智慧」：連續播放同一張專輯時保留曲目之間原有的音量差，隨機播放時逐首調整。沒有音量標籤的歌曲使用「無標籤曲目」的數值。</li>
+                    <li><strong>參數等化器</strong>：調整特定頻率的音量，共 10 段。在曲線上拖曳可改頻率與增益，滾輪改 Q，按兩下開關該段；修低音時可切換到「20–300 Hz」檢視。程式會依所有頻段合成後的最高點自動預降，不必自己留餘量。設定可存成 6 組。修低音建議關閉「線性相位」。</li>
+                    <li><strong>Crossfeed</strong>：只建議耳機使用。把少量聲音混到另一側，減輕左右分得太開、聲音擠在頭裡的感覺。從 5 級開始，太窄就調低。</li>
+                    <li><strong>卷積濾波器 (IR)</strong>：載入校正檔來修正喇叭、房間或耳機。沒有校正檔時，可以用同一頁的「量測校正」產生，做法見下一節。</li>
+                    <li><strong>取樣率轉換</strong>：由電腦先完成升頻，再交給 DAC。不確定怎麼選時，用「4x 整數倍頻」加「精準・線性相位」。
+                      <br>• <strong>DSF 直通</strong>：啟用後，.dsf 與 .dff 檔略過所有音效，直接送到輸出端；取樣率轉換關閉時也有效。無法傳送 DSD 的輸出會改為 PCM。
+                      <br>• <strong>DSD 升頻</strong>：DAC 或串流播放器支援 DSD 時使用。先選設備支援的最高規格；聲音斷續時，改選較低的規格或 5 階、7 階標準調變器。
+                      <br>• <strong>DSD 餘裕</strong>：保留預設的 -4 dB 即可。-3 dB 與 -0.5 dB 較大聲，但接近滿刻度的段落會失真。
+                      <br>• <strong>削波修復</strong>：修補錄音太大聲而被切平的波形，修復後音量會降低。只對無損音樂有效，取樣率轉換關閉時也能使用。
+                      <br>• <strong>DAC 位元深度與量化抖動</strong>：一般保留「自動」與「三角分佈」。使用 16、18 或 20 bit 的 R2R DAC 時，再選擇對應的位元深度。</li>
+                    <li><strong>類比處理與模擬</strong>：低碼率電台聽起來悶時，用「電台音質強化」；想要黑膠、盤帶或卡帶的音色時，用「類比模擬」。兩者只能擇一。</li>
+                  </ul>
+
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">空間校正</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">房間會讓某些低音特別大聲、拖得特別久。「rooDSP → 卷積濾波器 (IR) → 量測校正」依量測結果，把左右聲道 300 Hz 以下突出的低音分別壓低，最多 12 dB。凹陷的部分不會硬補，以免喇叭負擔過重。</p>
+                  <ul>
+                    <li class="win-only"><strong>用麥克風量測</strong>：建議使用 UMIK-1 之類的量測麥克風，筆電內建麥克風的低音不準。
+                      <br>1. 麥克風放在聆聽位置，與耳朵同高，選擇麥克風與要量測的播放設備。播放設備在量測視窗裡單獨選擇，不影響播放列目前的設備；AirPlay 設備無法量測。
+                      <br>2. 先把擴大機調小聲，再播放測試音。測試音會逐漸變大，依畫面提示調整擴大機。
+                      <br>3. 開始量測，左、右喇叭各播放 10 秒，期間不要移動麥克風或改變音量。音樂會先暫停，關閉視窗後接續播放。
+                      <br>4. 麥克風往左、右、前、後各移約 20 公分再量，結果會自動平均。校正會套用到量測時選的設備。</li>
+                    <li><strong>匯入 REW 量測檔</strong>：在 REW 分別量測左、右喇叭，用 Export impulse response as WAV 匯出，檔名以 L 或 R 開頭，再一次選取全部檔案匯入。</li>
+                    <li><strong>麥克風校正檔</strong>：REW 匯出的 WAV 不含麥克風校正，請另外載入麥克風附的 .txt 或 .cal 檔。麥克風朝上時用 90° 的檔案。</li>
+                    <li><strong>套用</strong>：先看校正前後的曲線，再按「產生並套用」。「平坦」到「衰減快」的滑桿可加強縮短低音殘響；量測中沒有能縮短的共振時，會改為顯示說明。</li>
+                    <li><strong>300 Hz 以上的音色微調</strong>：同一組量測會建議幾段和緩的等化器設定，按「套用到 PEQ」才會生效，也可以還原。等化器左右共用，因此只調整兩側都有的偏差。建議左右各量 5 個位置；沒有麥克風校正檔時，8 kHz 以上不採用。</li>
+                    <li><strong>輸出成 Roon 校正檔</strong>：產生 zip 檔，在 Roon 的 MUSE 新增 Convolution 並選擇這個檔案，不必解壓縮。</li>
+                  </ul>
+
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">輸出設備</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">在播放列選擇輸出設備。不使用的設備可在「設定 → 音訊輸出」停用。</p>
+                  <ul>
+                    <li><strong>System Output</strong>：經過作業系統的混音器，最方便，但無法保證位元完美。升頻最高 96 kHz，DSD 升頻會改以 PCM 輸出。</li>
+                    <li class="win-only"><strong>WASAPI 獨佔</strong>：繞過 Windows 混音器，適合 USB DAC。用播放列上的按鈕開啟。音量固定為最大，開啟前請先調低擴大機。DSD 以 DoP 傳送，僅限 DSD64。</li>
+                    <li class="win-only"><strong>ASIO</strong>：DAC 有 ASIO 驅動程式時使用，裝置支援時可直接傳送原生 DSD。</li>
+                    <li><strong>DLNA</strong>：適合區域網路中的串流播放器，支援 PCM 與 DSD。設備不接受所選格式時，會自動改用較低的取樣率。</li>
+                    <li><strong>Squeezelite</strong>：適合在樹莓派等小電腦上執行 Squeezelite 的播放器，支援 PCM、DSD64 到 DSD512、電台與 Podcast。
+                      <br>• 在「設定 → 音訊輸出」開啟「Squeezelite 播放器」，並讓防火牆允許 TCP 3483、UDP 3483 與 TCP 39840。同一台電腦上的 Lyrion Music Server 或 Roon 的 Squeezebox 支援請先關閉。
+                      <br>• 第一次連線的音量是 50%。音量 100% 或開啟 Line Out 時才不更動數值，也才會傳送 DSD；其他音量會改送 PCM。
+                      <br>• 用原生 DSD 還是 DoP，由播放器自己的設定決定。DSD512 需要播放器回報的最高取樣率達 705.6 kHz。
+                      <br>• 目前不能加入多房間同步播放。</li>
+                    <li><strong>AirPlay</strong>：音效都會套用，格式固定為 44.1 kHz / 16-bit。</li>
+                  </ul>
+
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">音樂來源</h4>
+                  <ul>
+                    <li><strong>TIDAL<span class="win-only"> 與 Spotify</span> 快取</strong>：播過的歌曲會暫存在電腦，重播時不必再下載。可在「設定 → 串流服務」調整上限與資料夾，TIDAL 預設 2 GB<span class="win-only">、Spotify 預設 1 GB</span>。</li>
+                    <li class="win-only"><strong>Spotify Connect</strong>：用手機或電腦的 Spotify 遙控，聲音由 rooPlayer 處理後輸出。
+                      <br>• 在「設定 → 串流服務」指定 soloist.exe 的位置並輸入 API Key，再開啟開關。該頁有申請與下載連結。
+                      <br>• 輸出設備請選 DLNA、Squeezelite 或 ASIO。
+                      <br>• Spotify 的音樂是 44.1 kHz。請在「設定 → 音訊輸出 → Windows 裝置格式快捷切換」選 44.1k，避免 Windows 先轉換一次取樣率。</li>
+                    <li><strong>網路電台</strong>：除了 ReplayGain，音效都能使用。有損電台會自動柔化削波並調平音量，無損電台不做這項處理。</li>
+                    <li><strong>Podcast</strong>：可調整播放速度並開啟人聲強化。輸出到 DLNA 時由設備直接讀取節目檔，這兩項不作用。</li>
+                    <li><strong>接收與擷取</strong>：在「設定 → 接收與擷取」開啟後，手機可用 AirPlay 或 DLNA 把音樂送進 rooPlayer<span class="win-only">，也能擷取電腦的聲音或外接音源</span>。AirPlay 接收器需要先放入金鑰檔，步驟寫在該頁。</li>
+                  </ul>
+
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">播放畫面</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">點選播放列的封面可展開播放畫面，右上角可切換歌詞、封面、音響模式、專輯資料與曲目清單。</p>
+                  <ul>
+                    <li><strong>歌詞動態背景</strong>：共 20 種，以專輯封面製作，每首歌隨機換一種。想要靜止畫面時，關閉「動態背景」。</li>
+                    <li><strong>音響模式</strong>：有黑膠、盤帶、卡帶、D-50 與 PC-E 五種播放機外觀，搭配 12 種即時音量表。選「自動」時，外觀會跟著類比模擬的設定切換。</li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- 2. DSP Measurement Report & Acoustic Matching Guide -->
+              <div id="aboutSectionFilterReport" class="about-card" data-i18n-html="about.filter_report" data-i18n-skip>
                 <div class="about-card-title">
                   <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6.5L5.5 18a2 2 0 0 0 1.7 3h9.6a2 2 0 0 0 1.7-3L14 9.5V3"></path></svg></span>
                   <h3>DSP 核心演算法量測數據驗證與發燒搭配指南</h3>
@@ -3170,12 +3257,12 @@
                     </table>
                   </div>
 
-                  <!-- 區塊二：DSD 7 款調變器聲音特性與實測驗證 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、rooUpscaler 7 款 DSD 調變器聲音特性與實測驗證 (DSD64 ~ DSD512)</h4>
+                  <!-- 區塊二：DSD 6 款調變器聲音特性與實測驗證 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、rooUpscaler 6 款 DSD 調變器聲音特性與實測驗證 (DSD64 ~ DSD512)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
                     rooPlayer 內建純 64 位元浮點<strong>三級多相抗鏡像 Sigma-Delta 調變架構</strong>：<strong>Stage 1</strong> 以所選旗艦 FIR / Partitioned FFT 升頻至 352.8 kHz 消除近端鏡像（&lt; -180 ~ -210 dB）➔ <strong>Stage 1B</strong> 以 <strong>AVX2 四相轉置 16-tap Kaiser 多相抗鏡像 FIR</strong> 升頻 4x 至 <strong>1.4112 MHz</strong>（0~50 kHz 維持 <strong>0.00000 dB</strong> 平坦、超聲鏡像壓制至 <strong>-135.44 dB</strong>）➔ <strong>Stage 2</strong> 以 AVX2 多核心平行調變直入 DSD 頻率。各款調變器特性與聽感如下：
                     <br>• <strong>5 階標準 (SDM-5)</strong>：5 階 CRFB 級聯共振回授（H<sub>&infin;</sub> = 1.55），CPU 佔用極低（DSD512 達 3.7x 即時速度）。<strong>聲音特性</strong>：溫潤厚實、中頻飽滿、類比氛圍感濃郁。
-                    <br>• <strong>7 階標準 (SDM-7)</strong>：7 階 CLANS 閉迴路局部反饋（H<sub>&infin;</sub> = 1.50），推噪斜率達 <strong>52.6 dB/oct</strong>。<strong>聲音特性</strong>：背景極致漆黑寧靜、微動態解析度高、音場更為開闊。
+                    <br>• <strong>7 階標準 (SDM-7)</strong>：7 階 CLANS 閉迴路局部反饋（H<sub>&infin;</sub> = 1.50），DSD 規格每提高一級，訊噪比約增加 <strong>45 dB</strong>（DSD64 至 DSD256）。<strong>聲音特性</strong>：背景極致漆黑寧靜、微動態解析度高、音場更為開闊。
                     <br>• <strong>5 階延伸補償 (EC-5)</strong>：高增益 5 階 NTF（H<sub>&infin;</sub> = 1.88）搭配 AVX2 M=4 / L=32 Trellis 誤差修正，DSD64 ~ DSD256 的 20–50 kHz 噪聲比 SDM-5 低 <strong>12.6 ~ 12.7 dB</strong>。<strong>聲音特性</strong>：保留 5 階自然寬鬆的音樂味，同時大幅提升高頻透明感與線條密度。
                     <br>• <strong>5 階超淨補償 (EC-5 Ultra)</strong>：雜訊整形更強的 5 階 Trellis（H<sub>&infin;</sub> = 1.86），選擇路徑時會一併考量積分器狀態，滿刻度時也比 EC-5 穩定。各取樣率的音訊頻帶雜訊都比 EC-5 低約 4 dB，DSD256 訊噪比 <strong>200.8 dB</strong>。<strong>聲音特性</strong>：保有 5 階溫潤柔美音色，底噪更低。
                     <br>• <strong>7 階延伸補償 (EC-7)</strong>：高增益 7 階 NTF（H<sub>&infin;</sub> = 1.78）搭配 AVX2 四路平行 M=4 / L=32 Trellis 與自適應軟限幅，DSD256 訊噪比達 <strong>232.3 dB</strong>。<strong>聲音特性</strong>：極致純淨通透、弱音殘響與立體堂音細節極為豐富。
@@ -3184,7 +3271,7 @@
 
                   <!-- 表 2-1、2-2: DSD 調變器與 DSD 餘裕實測表 -->
                   <div style="overflow-x: auto; margin-bottom: 16px;">
-                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 2-1：7 款 DSD 調變器實測（來源 44.1 kHz，1 kHz -6 dBFS，精準・線性相位，高通高斯抖動，經完整播放路徑）</div>
+                    <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">表 2-1：6 款 DSD 調變器實測（來源 44.1 kHz，1 kHz -6 dBFS，精準・線性相位，經完整播放路徑）</div>
                     <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                       <thead>
                         <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -3482,30 +3569,31 @@
 
                   <!-- 區塊四：發燒全鏈路聲音搭配指南 -->
                   <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">四、發燒最佳全鏈路聲音搭配指南 (Acoustic Matching Guide)</h4>
+                  <p style="font-size: 12.5px; margin-bottom: 8px;">DSD 組合依序為轉換濾波器、調變器、DSD 規格；PCM 組合依序為轉換濾波器、升頻規格、量化抖動。</p>
                   <ul>
-                    <li><strong>最高保真監聽組合（旗艦推薦預設）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。全頻段絕對零相位失真、阻帶衰減 &gt;140 dB，音場定位如刀刻清晰，忠實呈現交響樂與母帶細節。</li>
-                    <li><strong>極致漆黑背景與微弱細節挖掘（PCM / R2R 推薦）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>4x / 8x PCM</code> ➔ <code>15 階極致整形 (NS-15)</code> ➔ <code>關閉</code>。高階心理聲學整形將敏感頻段底噪深挖至極限漆黑，殘響與空間空氣感纖毫畢現。</li>
-                    <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準・最小相位 (Kaiser-Min)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>DSD128</code> ➔ <code>關閉</code>。極短的前鈴振讓能量集中於脈衝起始，爵士鼓點與低頻下潛凝聚結實、速度感凌厲。</li>
-                    <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑・線性相位 (Spline-Lin)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。泛音溫暖厚實自然、消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
-                    <li><strong>黑膠老類比韻味組合</strong>：<code>平滑・最小相位 (Spline-Min)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>DSD64 / DSD128</code> ➔ <code>關閉</code>。極短前鈴振加短後鈴振，徹底消除數位硬邊，重現經典類比溫潤厚重感。</li>
-                    <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階延伸補償 (EC-7)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。純高斯平滑包絡搭配 7 階 Trellis 強化修正，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
-                    <li><strong>高線性溫潤平衡組合</strong>：<code>切趾・均衡 (Apod-2)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。人聲與微細節透明自然、超聲噪聲更低且 CPU 負載輕盈。</li>
+                    <li><strong>最高保真監聽組合</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>DSD128 / DSD256</code>。全頻段絕對零相位失真、阻帶衰減 &gt;140 dB，音場定位如刀刻清晰，忠實呈現交響樂與母帶細節。</li>
+                    <li><strong>極致漆黑背景與微弱細節挖掘（PCM / R2R 推薦）</strong>：<code>精準・線性相位 (Kaiser-Lin)</code> ➔ <code>4x / 8x PCM</code> ➔ <code>15 階極致整形 (NS-15)</code>。高階心理聲學整形將敏感頻段底噪深挖至極限漆黑，殘響與空間空氣感纖毫畢現。</li>
+                    <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準・最小相位 (Kaiser-Min)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>DSD128</code>。極短的前鈴振讓能量集中於脈衝起始，爵士鼓點與低頻下潛凝聚結實、速度感凌厲。</li>
+                    <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑・線性相位 (Spline-Lin)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>DSD128 / DSD256</code>。泛音溫暖厚實自然、消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
+                    <li><strong>黑膠老類比韻味組合</strong>：<code>平滑・最小相位 (Spline-Min)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>DSD64 / DSD128</code>。極短前鈴振加短後鈴振，徹底消除數位硬邊，重現經典類比溫潤厚重感。</li>
+                    <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階延伸補償 (EC-7)</code> ➔ <code>DSD128 / DSD256</code>。純高斯平滑包絡搭配 7 階 Trellis 強化修正，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
+                    <li><strong>高線性溫潤平衡組合</strong>：<code>切趾・均衡 (Apod-2)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>DSD128 / DSD256</code>。人聲與微細節透明自然、超聲噪聲也比 5 階標準更低。</li>
                     <li><strong>老 CD 母帶淨化組合</strong>：<code>切趾・陡降 (Apod-3) 或 高斯・極致長階 (Gauss-XL)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD256</code>。提前於奈奎斯特前垂直切趾，徹底抹除早期 CD 錄音預響鈴與毛躁感。</li>
-                    <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM（搭配 15 階極致整形 NS-15）或 DSD256</code> ➔ <code>關閉</code>。Partitioned FFT 百萬階多相卷積提供平坦至 22.02 kHz 的通帶與針點結像。</li>
-                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>關閉</code>。262k-pt FFT 兩百萬階磚牆結合 7 階超淨 Trellis（DSD512 訊噪比 232.4 dB），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
+                    <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM</code> ➔ <code>15 階極致整形 (NS-15)</code>。Partitioned FFT 百萬階多相卷積提供平坦至 22.02 kHz 的通帶與針點結像。</li>
+                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD512 / DSD256</code>。262k-pt FFT 兩百萬階磚牆結合 7 階超淨 Trellis（DSD512 訊噪比 232.4 dB），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
                   </ul>
 
                   <!-- 區塊五：電台音質強化與類比模擬模組 -->
                   <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">五、電台音質強化與類比模擬模組 (Radio Enhancer &amp; Analog Character)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
-                    本機播放、<span class="win-only">WASAPI 獨占、ASIO、</span>DLNA、AirPlay 接收<span class="win-only">、Spotify Connect 與外部音訊擷取</span>皆支援即時串接以下前級音色處理模組（關閉時為位元精確零運算直通）：
+                    本機播放、<span class="win-only">WASAPI 獨占、ASIO、</span>DLNA、AirPlay 接收<span class="win-only">、Spotify Connect 與外部音訊擷取</span>皆支援即時串接以下前級音色處理模組（關閉時為位元精確零運算直通）。電台音質強化與類比模擬只能擇一，開啟後會取代其他音效與取樣率轉換：
                   </p>
                   <ul>
-                    <li><strong>電台音質強化 (Radio Enhancer)</strong>：專為 FM 廣播、網路電台與低碼率串流（48–128 kbps）設計的四段純時域處理鏈，整合 <strong>19 kHz FM 導頻陷波</strong>、<strong>自適應高頻去嘶聲</strong>、<strong>12–20 kHz 諧波頻寬重建 (BWE)</strong> 與 <strong>微動態擴展</strong>。提供 <code>輕度</code>（溫和補氣）、<code>標準</code>（平衡還原泛音與打擊動態）、<code>強力</code>（拯救悶濁低碼率串流）三段檔位。</li>
+                    <li><strong>電台音質強化 (Radio Enhancer)</strong>：專為 FM 廣播、網路電台與低碼率串流（48–128 kbps）設計的四段純時域處理鏈，整合 <strong>19 kHz FM 導頻陷波</strong>、<strong>自適應高頻去嘶聲</strong>、<strong>12–20 kHz 諧波頻寬重建 (BWE)</strong> 與 <strong>微動態擴展</strong>。提供 <code>輕度</code>（溫和補氣）、<code>標準</code>（平衡還原泛音與打擊動態）、<code>強力</code>（拯救悶濁低碼率串流）三段檔位。256 kbps 以上的電台最多使用輕度，無損電台不作用。</li>
                     <li><strong>類比模擬 — 黑膠 (Vinyl)</strong>：140 Hz 以下 Side 聲道高通橢圓濾波（低頻單聲道凝聚）、唱放溫暖中低頻塑形、4x 過採樣非對稱諧波飽和與柔順高頻滾降。<strong>聲音特性</strong>：低頻結實集中、人聲厚實有密度，消除數位冷硬毛刺。</li>
                     <li><strong>類比模擬 — 盤帶 (Open-Reel 15 ips)</strong>：經典 78 Hz 磁頭低頻隆起（Head Bump）、動態高頻磁通壓縮與對稱磁滯軟飽和。<strong>聲音特性</strong>：小聲清澈、大聲時高頻自然收斂不刺耳，重現錄音室母帶寬鬆滑順的黏著感。</li>
                     <li><strong>類比模擬 — 卡帶 (Cassette)</strong>：105 Hz 溫厚中低頻、52 Hz 次低頻修剪、約 11.5 kHz 經典復古滾降、較濃郁磁帶飽和與輕微窄軌串音。<strong>聲音特性</strong>：濃厚復古氛圍、中頻飽滿溫暖、久聽放鬆。</li>
-                    <li><strong>強度與物理紋理獨立控制</strong>：啟用任一類比模式後可自由調整 <strong>強度 (10%–100%)</strong>；並獨立提供 <strong>底噪／抖晃</strong> 開關（預設關閉，開啟後黑膠加入 33⅓ 轉偏心微抖晃、粉紅底噪與細微爆豆聲，盤帶／卡帶加入抖晃與磁帶嘶聲，且於靜音段落自動平滑淡出）。</li>
+                    <li><strong>強度與物理紋理獨立控制</strong>：啟用任一類比模式後可自由調整 <strong>強度 (10%–100%)</strong>；也可分別調整溫暖厚度、高頻空氣、低頻磁飽和與諧波／磁滯。<strong>底噪質感</strong>與<strong>機械抖晃</strong>各有滑桿（預設 0%，調高後黑膠加入 33⅓ 轉偏心微抖晃、粉紅底噪與細微爆豆聲，盤帶／卡帶加入抖晃與磁帶嘶聲，且於靜音段落自動平滑淡出）。</li>
                   </ul>
 
                   <div style="overflow-x: auto; margin-bottom: 16px;">
@@ -3661,69 +3749,71 @@
                 </div>
               </div>
 
-              <!-- 2. Technical Specifications -->
+              <!-- 3. Technical Specifications -->
               <div id="aboutSectionTech" class="about-card">
-                <div class="about-card-title" data-i18n-html="about.tech.title">
+                <div class="about-card-title" data-i18n-html="about.tech.title" data-i18n-skip>
                   <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></span>
                   <h3>核心技術與發燒音訊規格 (Audiophile Specifications)</h3>
                 </div>
                 <div class="tech-spec-grid">
-                  <div class="spec-row" data-i18n-html="about.tech.s1">
+                  <div class="spec-row" data-i18n-html="about.tech.s1" data-i18n-skip>
                     <span class="spec-label">支援音訊格式</span>
                     <span class="spec-value">FLAC (24/192), WAV (32-bit Float), AIFF, DSF (DSD64/128/256/512), DFF, MP3, M4A, AAC, OGG</span>
                   </div>
-                  <div class="spec-row" data-i18n-html="about.tech.s2">
+                  <div class="spec-row" data-i18n-html="about.tech.s2" data-i18n-skip>
                     <span class="spec-label">PCM 升頻引擎</span>
                     <span class="spec-value">自研 64-bit 浮點 rooUpscaler 多相 FIR 與 Partitioned FFT 卷積核心：2x~16x 整數倍頻、96k~768k DXD；含 兩百萬階 Sinc (Sinc-2M)、百萬階 Sinc (Sinc-1M)、切趾・陡降 (Apod-3)、高斯・極致長階 (Gauss-XL)、高斯・長階 (Gauss-L) 等 11 種核心濾波器（22.05 kHz 以上殘留最低 -255 dB）</span>
                   </div>
-                  <div class="spec-row" data-i18n-html="about.tech.s3">
+                  <div class="spec-row" data-i18n-html="about.tech.s3" data-i18n-skip>
                     <span class="spec-label">DSD 調變器</span>
                     <span class="spec-value">6 款 rooUpscaler 1-bit 調變器：5/7 階標準 (SDM-5/7)、5/7 階延伸補償 (EC-5/7) 與 5/7 階超淨補償 (EC-5/7 Ultra)（DSD64 ~ DSD512，訊噪比最高 232.4 dB）</span>
                   </div>
-                  <div class="spec-row" data-i18n-html="about.tech.s4">
+                  <div class="spec-row" data-i18n-html="about.tech.s4" data-i18n-skip>
                     <span class="spec-label">專屬 rooDSP</span>
-                    <span class="spec-value">動態餘量 (-12–0 dB)、10 段 PEQ (6 組自訂槽)、Crossfeed 耳機互饋、卷積濾波 (IR)、電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可開關底噪與抖晃)</span>
+                    <span class="spec-value">動態餘量 (-12–0 dB)、ReplayGain 音量平衡、10 段 PEQ (6 組自訂槽)、ISO 226 等響度、Crossfeed 耳機互饋、卷積濾波 (IR) 與空間量測校正、聲道延遲／平衡／極性、削波修復、電台音質強化 (FM 導頻陷波 / BWE)、類比模擬 (黑膠 / 盤帶 / 卡帶＋可調底噪與抖晃)</span>
                   </div>
-                  <div class="spec-row" data-i18n-html="about.tech.s5">
+                  <div class="spec-row" data-i18n-html="about.tech.s5" data-i18n-skip>
                     <span class="spec-label">音訊輸出架構</span>
-                    <span class="spec-value"><span class="win-only">WASAPI Exclusive 獨佔模式、ASIO 原生輸出、</span>DLNA / UPnP MediaRenderer (漸進式 HTTP 串流與 DSF 原生直通)、AirPlay<span class="win-only"> 與 Spotify Connect</span> 接收串流</span>
+                    <span class="spec-value"><span class="win-only">WASAPI Exclusive 獨佔模式、ASIO 原生輸出、</span>DLNA / UPnP MediaRenderer (漸進式 HTTP 串流與 DSF 原生直通)、Squeezelite (PCM 與 DSD64 ~ DSD512)、AirPlay (44.1 kHz / 16-bit)；可接收 AirPlay、DLNA<span class="win-only"> 與 Spotify Connect</span></span>
                   </div>
-                  <div class="spec-row" data-i18n-html="about.tech.s6">
+                  <div class="spec-row" data-i18n-html="about.tech.s6" data-i18n-skip>
                     <span class="spec-label">本地資料庫</span>
-                    <span class="spec-value">高效 JSON 索引快取、路徑與元資料智慧去重、我的最愛與播放計數同步</span>
+                    <span class="spec-value">SQLite 曲庫資料庫（升級格式前自動備份）、JSON 匯出與匯入、路徑與元資料智慧去重、我的最愛與播放計數</span>
                   </div>
-                  <div class="spec-row" data-i18n-html="about.tech.s7">
+                  <div class="spec-row" data-i18n-html="about.tech.s7" data-i18n-skip>
                     <span class="spec-label">視窗與系統架構</span>
                     <span class="spec-value">Rust + Tauri v2 原生視窗、840×680 自適應安全邊界、深淺高對比主題、中英雙語系即時切換</span>
                   </div>
                 </div>
               </div>
 
-              <!-- 3. License Terms -->
+              <!-- 4. License Terms -->
               <div id="aboutSectionLicense" class="about-card">
-                <div class="about-card-title" data-i18n-html="about.license.title">
+                <div class="about-card-title" data-i18n-html="about.license.title" data-i18n-skip>
                   <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="13"></line><line x1="8" y1="17" x2="13" y2="17"></line></svg></span>
                   <h3>使用授權範圍與開源宣告 (License)</h3>
                 </div>
                 <div class="legal-content">
-                  <div class="legal-block" data-i18n-html="about.license.b1">
+                  <div class="legal-block" data-i18n-html="about.license.b1" data-i18n-skip>
                     <h4>1. 個人與非商業使用授權</h4>
                     <p>
                       rooPlayer 遵循 MIT 授權條款精神開發，供個人愛樂者、發燒音響玩家於個人電腦或家用網路環境中進行非商業性質之音訊播放、母帶數位檔案管理與數位訊號處理（DSP）。
                     </p>
                   </div>
-                  <div class="legal-block" data-i18n-html="about.license.b2">
+                  <div class="legal-block" data-i18n-html="about.license.b2" data-i18n-skip>
                     <h4>2. 第三方元件與開放原始碼宣告</h4>
                     <p>本軟體整合業界先進開放技術與自研核心，智財權歸屬其原作者所有：</p>
                     <ul>
-                      <li><strong>Rust + Tauri v2</strong>：現代原生執行架構，具備極致低記憶體佔用與待機 0% CPU 表現。</li>
-                      <li class="win-only"><strong>WASAPI Exclusive (cpal / windows-rs)</strong>：Windows 底層獨佔音訊控制，實現位元完美直通輸出。</li>
+                      <li><strong>Rust + Tauri v2</strong>：原生視窗與執行架構。</li>
+                      <li class="win-only"><strong>WASAPI Exclusive (windows-rs)</strong>：Windows 底層獨佔音訊控制，實現位元完美直通輸出。</li>
                       <li><strong>rooDSP 原生核心 (Rust)</strong>：自研 PEQ 參數等化、Crossfeed、分割式頻域卷積 (IR)、64-bit 浮點多相 FIR 升頻與 1-bit Delta-Sigma DSD 調變器。</li>
-                      <li><strong>@wasm-audio-decoders/flac</strong>：WebAssembly 高效能本地 FLAC 無損解碼。</li>
-                      <li><strong>music-metadata</strong>：音訊標頭解析與母帶元資料讀取引擎。</li>
+                      <li><strong>Symphonia</strong>：FLAC、MP3、AAC 與 OGG 等格式的解碼。</li>
+                      <li><strong>Lofty</strong>：讀取歌曲標籤與封面。</li>
+                      <li><strong>RustFFT</strong>：濾波器與卷積使用的快速傅立葉轉換。</li>
+                      <li><strong>SQLite (rusqlite)</strong>：曲庫資料庫。</li>
                     </ul>
                   </div>
-                  <div class="legal-block" data-i18n-html="about.license.b3">
+                  <div class="legal-block" data-i18n-html="about.license.b3" data-i18n-skip>
                     <h4>3. 串流平台 API 授權遵循</h4>
                     <p>
                       本軟體之線上曲庫功能係透過 KKBOX Open API 與 TIDAL 介面整合。所有曲目權利、封面圖片及試聽版權均屬原平台及各唱片公司所有。本程式嚴格遵守其條款，不對 DRM 加密之付費音訊進行破解或未授權側錄。
@@ -3732,26 +3822,26 @@
                 </div>
               </div>
 
-              <!-- 4. Disclaimer -->
+              <!-- 5. Disclaimer -->
               <div id="aboutSectionDisclaimer" class="about-card">
-                <div class="about-card-title" data-i18n-html="about.disclaimer.title">
+                <div class="about-card-title" data-i18n-html="about.disclaimer.title" data-i18n-skip>
                   <span class="title-icon ui-svg-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="3" x2="12" y2="21"></line><line x1="5" y1="7" x2="19" y2="7"></line><path d="M5 7l-2.5 6a3 3 0 0 0 5 0L5 7z"></path><path d="M19 7l-2.5 6a3 3 0 0 0 5 0L19 7z"></path><line x1="8" y1="21" x2="16" y2="21"></line></svg></span>
                   <h3>免責聲明 (Disclaimer)</h3>
                 </div>
                 <div class="legal-content">
-                  <div class="legal-block" data-i18n-html="about.disclaimer.b1">
+                  <div class="legal-block" data-i18n-html="about.disclaimer.b1" data-i18n-skip>
                     <h4>1. 音訊硬體輸出與音量防護</h4>
                     <p>
                       本軟體提供發燒級 DSP 升頻超取樣、1-bit DSD 調變以及 DLNA/UPnP 網路端點推送功能。高取樣率（如 384 kHz、DSD256、DSD512）會產生極寬頻率響應與高頻能量，切換升頻模式或更換 DAC 解碼裝置前，<strong>請務必先將音響擴大機或前級音量調至適當大小</strong>，以避免因硬體設備相容性或突波造成揚聲器、耳機或聽力損傷。
                     </p>
                   </div>
-                  <div class="legal-block" data-i18n-html="about.disclaimer.b2">
+                  <div class="legal-block" data-i18n-html="about.disclaimer.b2" data-i18n-skip>
                     <h4>2. 本機音訊檔案安全性</h4>
                     <p>
                       rooPlayer 在執行音樂庫掃描、資料庫匯入/匯出及播放時，皆以<strong>唯讀 (Read-Only)</strong> 方式讀取您的原始無損音訊檔案。從資料庫移除資料夾僅刪除軟體內部的索引快取，不會刪除您實體硬碟中的任何音訊檔案。
                     </p>
                   </div>
-                  <div class="legal-block" data-i18n-html="about.disclaimer.b3">
+                  <div class="legal-block" data-i18n-html="about.disclaimer.b3" data-i18n-skip>
                     <h4>3. 軟體現況提供 (AS-IS)</h4>
                     <p>
                       本軟體依「現況」(AS-IS) 提供，不附帶任何明示或暗示之擔保，包括但不限於特定目的之適用性、不中斷性或無錯誤運作。

@@ -7,166 +7,89 @@
   'use strict';
 
   const DOC_EN = {
-    // ================= 說明頁：各選單操作手冊 =================
-    'about.manual.title': `<span class="title-icon">📖</span>
-              <h3>Menu Features &amp; User Manual</h3>`,
+    // ================= 功能使用說明 =================
+    'about.guide': `<div class="about-card-title">
+              <span class="title-icon">📖</span>
+              <h3>How to Use the Features</h3>
+            </div>
+            <div class="manual-item-body" style="font-size: 13px; line-height: 1.7; color: var(--text-sub);">
+              <h4 style="color: var(--text-main); margin-top: 0; margin-bottom: 8px;">Before You Start</h4>
+              <ul>
+                <li><strong>Leave every effect off if you need none</strong>: rooPlayer then sends the music to the output unchanged. When you want to solve a problem, turn on only the matching item, so that the difference is easier to hear.</li>
+                <li><strong>Each output device keeps its own rooDSP settings</strong>: Speakers and headphones can use different equalizers and corrections.</li>
+                <li><strong>The rooDSP menu runs from top to bottom in processing order</strong>. The exception is Analog Processing &amp; Emulation: it replaces all other processing and cannot be used together with Sample Rate Conversion. Settings → Signal Flow shows the full order for each source.</li>
+              </ul>
 
-    'about.manual.intro': `
-              rooPlayer combines high-performance Rust + Tauri v2 native architecture with local lossless library management, dedicated rooDSP processing, <span class="win-only">WASAPI Exclusive bit-perfect output, </span>and DLNA network streaming. Key features are summarized below:
-            `,
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">rooDSP Effects</h4>
+              <ul>
+                <li><strong>Headroom Management</strong>: Five items, each with its own switch.
+                  <br>• <strong>Default Headroom</strong>: Lowers the level in advance, so that upsampling or the equalizer does not overload the peaks. Useful when the tracks of one album change in loudness after you turn on upsampling. Start at -1 dB for PCM upsampling or -6 dB for DSD upsampling. It cannot be combined with ReplayGain.
+                  <br>• <strong>Channel Delay</strong>: When one speaker is closer to your seat, delay that side by about 0.29 ms per 10 cm.
+                  <br>• <strong>Channel Balance</strong>: When voices lean to one side, lower the louder side.
+                  <br>• <strong>Polarity Invert</strong>: For speaker cables with swapped + and − that are hard to reconnect.
+                  <br>• <strong>ISO 226 Loudness</strong>: Restores bass and treble at low listening levels. Further left compensates more and also plays more quietly.</li>
+                <li><strong>ReplayGain Volume Leveling</strong>: Brings albums to a similar loudness, so you do not have to keep adjusting the volume. Auto suits most cases: it keeps the level differences between tracks when an album plays in order, and levels each track when you shuffle. Tracks without tags use the Untagged fallback value.</li>
+                <li><strong>Parametric EQ</strong>: Changes the level of chosen frequencies with 10 bands. On the curve, drag to set frequency and gain, use the wheel for Q, and double-click to switch a band. The 20–300 Hz view helps with bass. The level is lowered automatically according to the highest point of all bands combined, so you need no extra headroom. Six settings can be saved. For bass correction, leave Linear phase off.</li>
+                <li><strong>Crossfeed</strong>: For headphones only. It mixes a little of each side into the other, so that the sound is less split and less inside your head. Start at level 5 and go lower if it becomes too narrow.</li>
+                <li><strong>Convolution filter (IR)</strong>: Loads a correction file for speakers, room or headphones. If you have none, create one with Measurement Correction on the same page, as described in the next section.</li>
+                <li><strong>Sample Rate Conversion</strong>: Upsamples on the computer before the DAC. If you are unsure, use 4x with Kaiser-Lin.
+                  <br>• <strong>DSF Direct</strong>: Sends .dsf and .dff files to the output without any effects, even when Sample Rate Conversion is off. Outputs that cannot carry DSD receive PCM.
+                  <br>• <strong>DSD Upsampling</strong>: For DACs and network players that support DSD. Start with the highest rate your device supports. If playback stutters, choose a lower rate or the SDM-5 or SDM-7 modulator.
+                  <br>• <strong>DSD Headroom</strong>: Keep the default of -4 dB. -3 dB and -0.5 dB are louder, but passages close to full scale are distorted.
+                  <br>• <strong>De-Clip</strong>: Repairs waveforms that were cut flat because the recording is too loud, and lowers the volume in return. It only works on lossless music, and also with Sample Rate Conversion off.
+                  <br>• <strong>DAC Bit Depth and Dithering</strong>: Auto and TPDF suit most cases. Choose a bit depth only for an R2R DAC with 16, 18 or 20 bits.</li>
+                <li><strong>Analog Processing &amp; Emulation</strong>: Use the Radio Enhancer when a low-bitrate station sounds dull, or Analog Character for the sound of vinyl, open-reel tape or cassette. Only one of the two can be on.</li>
+              </ul>
 
-    'about.manual.langnote': `
-              <strong>Language &amp; Adaptive Window</strong>: Toggle between Traditional Chinese and English, or Dark and Light themes from the top bar. Window dimensions are constrained to a minimum of 840 × 680 with responsive layout to prevent button collisions.
-            `,
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Room Correction</h4>
+              <p style="font-size: 12.5px; margin-bottom: 8px;">A room makes some bass notes too loud and lets them ring too long. rooDSP → Convolution filter (IR) → Measurement Correction uses your measurements to lower the bass peaks below 300 Hz by up to 12 dB, separately for left and right. Dips are not filled, because that would strain the speakers.</p>
+              <ul>
+                <li class="win-only"><strong>Measure with a Microphone</strong>: A measurement microphone such as the UMIK-1 is recommended. Built-in laptop microphones are not accurate in the bass.
+                  <br>1. Put the microphone at the listening position, at ear height, and choose the microphone and the output to measure. The output is chosen in the measurement window and does not change the device of the player bar. AirPlay devices cannot be measured.
+                  <br>2. Turn the amplifier down first, then play the test sound. It gets louder step by step; adjust the amplifier as the window suggests.
+                  <br>3. Start measuring. The left and the right speaker play for 10 seconds each. Do not move the microphone or change the volume meanwhile. Music pauses first and goes on when you close the window.
+                  <br>4. Move the microphone about 20 cm to the left, right, front and back and measure again. The results are averaged. The correction applies to the device you measured.</li>
+                <li><strong>Import Measurements from REW</strong>: Measure the left and right speakers separately in REW, export them with Export impulse response as WAV, start the file names with L or R, and import all files at once.</li>
+                <li><strong>Microphone Calibration</strong>: WAV files from REW do not include the microphone calibration, so load the .txt or .cal file of your microphone as well. Use the 90° file if the microphone points up.</li>
+                <li><strong>Apply</strong>: Compare the curves before and after, then press Create and Apply. The slider from Flat to Fast decay shortens the ringing of the bass further. If the measurements hold no resonance that can be shortened, the page says so instead of showing the slider.</li>
+                <li><strong>Tone Adjustment Above 300 Hz</strong>: The same measurements also suggest a few gentle equalizer bands. They take effect only after you press Apply to PEQ, and you can restore the previous PEQ. The equalizer treats both sides alike, so only shared deviations are adjusted. Five positions per side are recommended. Without a microphone calibration, nothing above 8 kHz is used.</li>
+                <li><strong>Export for Roon</strong>: Creates a zip file. In Roon, add Convolution in MUSE and choose this file without unpacking it.</li>
+              </ul>
 
-    'about.manual.m1': `<div class="manual-item-header">
-                  <span class="item-badge">Overview</span>
-                  <h4>Home Overview (Overview)</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Central music dashboard integrating local files and online streaming:</p>
-                  <ul>
-                    <li><strong>Library Statistics</strong>: Real-time count of albums, tracks, and Hi-Res formats.</li>
-                    <li><strong>Recently Played</strong>: Displays recent listening history with one-click resume.</li>
-                    <li><strong>Daily Picks &amp; Spotlight</strong>: Curated audiophile recommendations and artist spotlights refreshed daily.</li>
-                  </ul>
-                </div>`,
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Output Devices</h4>
+              <p style="font-size: 12.5px; margin-bottom: 8px;">Choose the output device in the player bar. Devices you do not use can be turned off in Settings → Audio Output.</p>
+              <ul>
+                <li><strong>System Output</strong>: Goes through the mixer of the operating system. It is the easiest choice, but bit-perfect output is not guaranteed. Upsampling goes up to 96 kHz, and DSD upsampling is sent as PCM.</li>
+                <li class="win-only"><strong>WASAPI Exclusive</strong>: Bypasses the Windows mixer and suits USB DACs. Turn it on with the button in the player bar. The volume is fixed at maximum, so turn the amplifier down first. DSD is sent as DoP, DSD64 only.</li>
+                <li class="win-only"><strong>ASIO</strong>: For DACs with an ASIO driver. It can send native DSD if the device supports it.</li>
+                <li><strong>DLNA</strong>: For network players in your home network, with PCM and DSD. If a device rejects the chosen format, a lower sample rate is used automatically.</li>
+                <li><strong>Squeezelite</strong>: For players that run Squeezelite on a small computer such as a Raspberry Pi. It supports PCM, DSD64 to DSD512, radio and podcasts.
+                  <br>• Turn on Squeezelite Players in Settings → Audio Output, and let the firewall allow TCP 3483, UDP 3483 and TCP 39840. First turn off Lyrion Music Server or the Squeezebox support of Roon on the same computer.
+                  <br>• The volume is 50% at the first connection. Only at 100% or with Line Out on are the samples unchanged and DSD is sent. At any other volume the player receives PCM.
+                  <br>• The settings of the player decide between native DSD and DoP. DSD512 needs a player that reports a maximum sample rate of 705.6 kHz.
+                  <br>• It cannot join synchronized multi-room playback yet.</li>
+                <li><strong>AirPlay</strong>: All effects apply. The format is fixed at 44.1 kHz / 16-bit.</li>
+              </ul>
 
-    'about.manual.m2': `<div class="manual-item-header">
-                  <span class="item-badge">Browsing</span>
-                  <h4>Albums, Artists &amp; Tracks (Library)</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Multi-dimensional library browsing with customizable layout:</p>
-                  <ul>
-                    <li><strong>Sorting</strong>: Sort by date added, title A-Z, artist, release year, or play count.</li>
-                    <li><strong>Cover Sizing</strong>: Toggle between small, medium, and large grids with per-page persistence.</li>
-                    <li><strong>Clean Metadata</strong>: Elegant presentation of artist, record label, year, and track details.</li>
-                  </ul>
-                </div>`,
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Music Sources</h4>
+              <ul>
+                <li><strong>TIDAL<span class="win-only"> and Spotify</span> cache</strong>: Songs you have played stay on the computer for a while, so they are not downloaded again. Set the limit and the folder in Settings → Streaming Services. The default is 2 GB for TIDAL<span class="win-only"> and 1 GB for Spotify</span>.</li>
+                <li class="win-only"><strong>Spotify Connect</strong>: Control playback from Spotify on your phone or computer while rooPlayer processes and outputs the sound.
+                  <br>• In Settings → Streaming Services, choose the location of soloist.exe, enter the API key and turn on the switch. The page has a link for applying and downloading.
+                  <br>• Choose a DLNA, Squeezelite or ASIO device as the output.
+                  <br>• Spotify plays at 44.1 kHz. Choose 44.1k in Settings → Audio Output → Windows device format, so that Windows does not convert the sample rate first.</li>
+                <li><strong>Internet radio</strong>: All effects except ReplayGain are available. Clipping is softened and loudness is leveled automatically on lossy stations. Lossless stations skip this step.</li>
+                <li><strong>Podcasts</strong>: You can change the playback speed and turn on Voice boost. With DLNA the device reads the episode itself, so these two have no effect.</li>
+                <li><strong>Receive &amp; Capture</strong>: Turn these on in Settings → Receive &amp; Capture to send music from a phone to rooPlayer over AirPlay or DLNA<span class="win-only">, or to capture the sound of the computer or an external source</span>. The AirPlay receiver needs a key file first; the page lists the steps.</li>
+              </ul>
 
-    'about.manual.m3': `<div class="manual-item-header">
-                  <span class="item-badge">Favorites</span>
-                  <h4>Favorites (Albums / Tracks / Artists)</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Personal audiophile favorites library:</p>
-                  <ul>
-                    <li><strong>One-Click Favoriting</strong>: Click the heart icon (♡) on any album, track, or artist.</li>
-                    <li><strong>Quick Playback</strong>: Play all favorites in order or shuffle with one click.</li>
-                    <li><strong>Backup &amp; Migration</strong>: Export favorites or import them with lossless de-duplication.</li>
-                  </ul>
-                </div>`,
-
-    'about.manual.m4': `<div class="manual-item-header">
-                  <span class="item-badge" style="background: rgba(139, 92, 246, 0.16); color: #a78bfa; border: 1px solid rgba(139, 92, 246, 0.35);">Playlists</span>
-                  <h4>Playlists (Create / Edit / Import)</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Organize and customize track playback order:</p>
-                  <ul>
-                    <li><strong>Save &amp; Create</strong>: Save the current playback queue into a named playlist or create a blank one.</li>
-                    <li><strong>Track Reordering</strong>: Move tracks up/down, remove individual songs, or rename playlists.</li>
-                    <li><strong>Import &amp; Export</strong>: Full support for <code>.m3u</code>, <code>.m3u8</code>, and <code>.json</code> formats.</li>
-                  </ul>
-                </div>`,
-
-    'about.manual.m5': `<div class="manual-item-header">
-                  <span class="item-badge" style="background: rgba(0, 229, 255, 0.15); color: #00e5ff; border: 1px solid rgba(0, 229, 255, 0.3);">Hi-Res Streaming</span>
-                  <h4>TIDAL Streaming Explorer (TIDAL Hi-Res)</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Direct integration with master-quality TIDAL Hi-Res MAX streaming:</p>
-                  <ul>
-                    <li><strong>Audiophile Picks</strong>: Filter reference albums, vocals, classical, and jazz in one tap.</li>
-                    <li><strong>New Releases &amp; Mixes</strong>: Stream latest high-dynamic releases and official playlists.</li>
-                    <li><strong>Cloud Sync &amp; Library Integration</strong>: Sync TIDAL favorites or add online albums directly to local library.</li>
-                  </ul>
-                </div>`,
-
-    'about.manual.m6': `<div class="manual-item-header">
-                  <span class="item-badge" style="background: rgba(37, 213, 255, 0.15); color: #25d5ff; border: 1px solid rgba(37, 213, 255, 0.3);">Online Streaming</span>
-                  <h4>KKBOX Streaming Center (KKBOX)</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Streamlined access to Mandarin and global pop catalogs:</p>
-                  <ul>
-                    <li><strong>Live Charts</strong>: Real-time charts across Mandarin, Western, Asian pop, rock, and jazz.</li>
-                    <li><strong>Featured &amp; New Releases</strong>: Curated mood playlists and trending hits.</li>
-                    <li><strong>Chart Playback &amp; Search</strong>: One-click chart playback, queue integration, and live search.</li>
-                  </ul>
-                </div>`,
-
-    'about.manual.m7': `<div class="manual-item-header">
-                  <span class="item-badge">Storage &amp; Maintenance</span>
-                  <h4>Storage &amp; Database Maintenance</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Local folder indexing and database backup:</p>
-                  <ul>
-                    <li><strong>Fast Scanning</strong>: High-speed metadata and artwork extraction for FLAC, WAV, DSF, and DFF.</li>
-                    <li><strong>Read-Only Safety</strong>: Scans audio files in read-only mode without modifying original files.</li>
-                    <li><strong>Backup &amp; Restore</strong>: Export library data and favorites as JSON with smart de-duplication on import.</li>
-                  </ul>
-                </div>`,
-
-    'about.manual.m8': `<div class="manual-item-header">
-                  <span class="item-badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35);">Dedicated DSP Processor</span>
-                  <h4>Dedicated rooDSP Processor (rooDSP)</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Full-page audiophile DSP tuning environment with preset management:</p>
-                  <ul>
-                    <li><strong>Headroom Management</strong>: Set 0 to -24dB pre-attenuation to prevent clipping distortion with built-in clip indicator.</li>
-                    <li><strong>Parametric EQ (PEQ)</strong>: Interactive drag-and-drop curve editor with multi-band biquads and 6 named user preset slots.</li>
-                    <li><strong>Crossfeed</strong>: Blends stereo channels to alleviate headphone "in-head" effect and recreate a natural frontal soundstage.</li>
-                    <li><strong>Convolution (IR)</strong>: Load room correction or headphone impulse-response WAVs with 64-bit floating partitioned FFT.</li>
-                    <li><strong>Sample Rate Conversion (SRC)</strong>:
-                      <br>• <strong>PCM Upsampling</strong>: 2x/4x integer upsampling with high-grade FIR filter phases (Pure-Flat, Linear/Minimum phase, Gaussian, PS-EXT2 with up to -180dB stopband attenuation).
-                      <br>• <strong>1-bit DSD Modulation</strong>: 2nd, 5th, and 7th-order resonant noise-shaping Delta-Sigma modulators (DSD64 to DSD512).
-                    </li>
-                  </ul>
-                </div>`,
-
-    'about.manual.m9': `<div class="manual-item-header">
-                  <span class="item-badge">Output &amp; Signal Path</span>
-                  <h4>Signal Path &amp; Audio Zones</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Audiophile bit-perfect delivery and network streaming:</p>
-                  <ul>
-                    <li><strong>Signal Path</strong>: Click the purple status dot to inspect the live chain ("Source ➔ Decoder ➔ DSP ➔ Output") with Bit-Perfect verification.</li>
-                    <li class="win-only"><strong>WASAPI Exclusive Mode</strong>: Bypasses the Windows mixer with a dedicated thread directly to the USB DAC for pure bit-perfect playback.</li>
-                    <li><strong>DLNA / UPnP Streaming</strong>: Auto-discover or probe LAN network streamers (Eversolo, WiIM, Linn, etc.) with lossless PCM and DSF pass-through.</li>
-                    <li><strong>Progressive Flow Control</strong>: Multi-core parallel generation streams audio on the fly with instant start and buffer clearing on track changes.</li>
-                  </ul>
-                </div>`,
-
-    'about.manual.m10': `<div class="manual-item-header">
-                  <span class="item-badge">Smart Search</span>
-                  <h4>Global Real-Time Search</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Instant millisecond search across libraries:</p>
-                  <ul>
-                    <li><strong>Unified Search</strong>: Query local library and online catalogs (TIDAL / KKBOX) simultaneously.</li>
-                    <li><strong>Filter Tabs</strong>: Quickly switch between All, Local, and Streaming results.</li>
-                  </ul>
-                </div>`,
-
-    'about.manual.m11': `<div class="manual-item-header">
-                  <span class="item-badge">Playback Experience</span>
-                  <h4>Player Controls &amp; Adaptive UI</h4>
-                </div>
-                <div class="manual-item-body">
-                  <p>Immersive audiophile player and responsive window layout:</p>
-                  <ul>
-                    <li><strong>Audiophile Bottom Bar</strong>: Full playback controls, repeat/shuffle modes, volume slider, and live Hi-Res format badge.</li>
-                    <li><strong>Full-Screen Now Playing</strong>: Click cover art to open full-screen view featuring synced lyrics, large album artwork, album info, and tracklist.</li>
-                    <li><strong>840 × 680 Window Protection</strong>: Minimum window boundary locked to 840 × 680 with responsive element layout to eliminate button collisions.</li>
-                    <li><strong>Smart Resume</strong>: Automatically restores the last played track upon launch.</li>
-                  </ul>
-                </div>`,
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Now Playing Screen</h4>
+              <p style="font-size: 12.5px; margin-bottom: 8px;">Click the cover in the player bar to open it. The buttons at the top right switch between lyrics, cover, hi-fi mode, album details and track list.</p>
+              <ul>
+                <li><strong>Dynamic lyrics backdrop</strong>: 20 kinds, all made from the album cover, with a random one for each song. Turn off Dynamic Backdrop for a still picture.</li>
+                <li><strong>Hi-fi mode</strong>: Five player looks (vinyl, open-reel, cassette, D-50 and PC-E) with 12 live level meters. With Auto, the look follows the Analog Character setting.</li>
+              </ul>
+            </div>`,
 
     // ================= 使用授權範圍 =================
     'about.license.title': `<span class="title-icon">📜</span>
@@ -180,11 +103,13 @@
     'about.license.b2': `<h4>2. Third-Party Components &amp; Open-Source Notices</h4>
                 <p>This software combines industry-standard open-source technologies with proprietary native modules:</p>
                 <ul>
-                  <li><strong>Rust + Tauri v2</strong>: Modern native runtime delivering ultra-low memory footprint and 0% idle CPU usage.</li>
-                  <li class="win-only"><strong>WASAPI Exclusive (cpal / windows-rs)</strong>: Low-level Windows audio exclusive mode for bit-perfect output.</li>
+                  <li><strong>Rust + Tauri v2</strong>: Native window and runtime framework.</li>
+                  <li class="win-only"><strong>WASAPI Exclusive (windows-rs)</strong>: Low-level Windows audio exclusive mode for bit-perfect output.</li>
                   <li><strong>rooDSP Native Kernel (Rust)</strong>: PEQ biquad chain, Crossfeed, partitioned FFT convolution (IR), 64-bit floating polyphase FIR upsampler, and 1-bit Delta-Sigma DSD modulators.</li>
-                  <li><strong>@wasm-audio-decoders/flac</strong>: High-performance pure-local WebAssembly FLAC decoding.</li>
-                  <li><strong>music-metadata</strong>: Audio header parsing and master metadata extraction.</li>
+                  <li><strong>Symphonia</strong>: Decoding of FLAC, MP3, AAC, OGG and other formats.</li>
+                  <li><strong>Lofty</strong>: Reading of song tags and covers.</li>
+                  <li><strong>RustFFT</strong>: Fast Fourier transforms for filters and convolution.</li>
+                  <li><strong>SQLite (rusqlite)</strong>: The library database.</li>
                 </ul>`,
 
     'about.license.b3': `<h4>3. Streaming Platform API Terms</h4>
@@ -225,13 +150,13 @@
                 <span class="spec-value">6 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, and EC-5/7 Ultra (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
-                <span class="spec-value">Headroom (-12–0 dB), 10-band PEQ (6 preset slots), Crossfeed, Convolution (IR), Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with toggleable noise &amp; wow/flutter)</span>`,
+                <span class="spec-value">Headroom (-12–0 dB), ReplayGain, 10-band PEQ (6 preset slots), ISO 226 Loudness, Crossfeed, Convolution (IR) with room measurement correction, channel delay / balance / polarity, De-Clip, Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with adjustable noise &amp; wow/flutter)</span>`,
 
     'about.tech.s5': `<span class="spec-label">Audio Output Architecture</span>
-                <span class="spec-value"><span class="win-only">WASAPI Exclusive Mode, native ASIO output, </span>DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), AirPlay<span class="win-only"> &amp; Spotify Connect</span> receiver streaming</span>`,
+                <span class="spec-value"><span class="win-only">WASAPI Exclusive Mode, native ASIO output, </span>DLNA / UPnP MediaRenderer (progressive HTTP streaming with native DSF pass-through), Squeezelite (PCM and DSD64 to DSD512), AirPlay (44.1 kHz / 16-bit); receives AirPlay, DLNA<span class="win-only"> and Spotify Connect</span></span>`,
 
     'about.tech.s6': `<span class="spec-label">Local Database</span>
-                <span class="spec-value">High-speed JSON index cache, multi-level path/metadata de-duplication, full favorites and play-count synchronization</span>`,
+                <span class="spec-value">SQLite library database (backed up before each format upgrade), JSON export and import, path/metadata de-duplication, favorites and play counts</span>`,
 
     'about.tech.s7': `<span class="spec-label">Window &amp; Runtime Architecture</span>
                 <span class="spec-value">Rust + Tauri v2 native window, 840×680 adaptive boundary protection, Dark/Light high-contrast themes, seamless bilingual switching</span>`,
@@ -513,12 +438,12 @@
                 </table>
               </div>
 
-              <!-- Section 2: rooUpscaler 7 DSD Modulators: Sonic Character & Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 7 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
+              <!-- Section 2: rooUpscaler 6 DSD Modulators: Sonic Character & Benchmarks -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 6 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
                 rooPlayer features a pure 64-bit floating-point <strong>Three-Stage Polyphase Anti-Imaging Sigma-Delta Architecture</strong>: <strong>Stage 1</strong> upsamples to 352.8 kHz via the selected FIR / Partitioned FFT filter &rarr; <strong>Stage 1B</strong> upsamples 4x to <strong>1.4112 MHz</strong> via an <strong>AVX2 4-phase 16-tap Kaiser Anti-Imaging FIR</strong> (0.00000 dB flat 0–50 kHz, -135.44 dB image suppression) &rarr; <strong>Stage 2</strong> feeds parallel AVX2 modulators into native DSD rates:
                 <br>• <strong>SDM-5</strong>: 5th-order CRFB modulator (H<sub>&infin;</sub> = 1.55), ultra-low CPU load (3.7x real-time at DSD512). <strong>Sonic Character</strong>: Warm, full-bodied midrange with inviting analog musicality.
-                <br>• <strong>SDM-7</strong>: 7th-order CLANS modulator (H<sub>&infin;</sub> = 1.50, <strong>52.6 dB/oct</strong> noise-shaping slope). <strong>Sonic Character</strong>: Pitch-black background, crisp micro-dynamics, and expanded soundstage width.
+                <br>• <strong>SDM-7</strong>: 7th-order CLANS modulator (H<sub>&infin;</sub> = 1.50). Each step up in DSD rate adds about <strong>45 dB</strong> of SNR (DSD64 to DSD256). <strong>Sonic Character</strong>: Pitch-black background, crisp micro-dynamics, and expanded soundstage width.
                 <br>• <strong>EC-5</strong>: High-gain 5th-order NTF (H<sub>&infin;</sub> = 1.88) with AVX2 M=4 / L=32 Trellis error compensation (20–50 kHz noise 12.6 to 12.7 dB below SDM-5 at DSD64 to DSD256). <strong>Sonic Character</strong>: Preserves 5th-order warmth while markedly improving treble clarity and tonal density.
                 <br>• <strong>EC-5 Ultra</strong>: 5th-order Trellis with stronger noise shaping (H<sub>&infin;</sub> = 1.86) that also weighs the integrator states when it chooses a path, so it stays more stable than EC-5 at full scale. Audio-band noise is about 4 dB below EC-5 at every rate (<strong>200.8 dB SNR</strong> at DSD256). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone with a lower noise floor.
                 <br>• <strong>EC-7</strong>: High-gain 7th-order NTF (H<sub>&infin;</sub> = 1.78) with 4-wide AVX2 M=4 / L=32 Trellis (232.3 dB SNR at DSD256). <strong>Sonic Character</strong>: Ultra-pure transparency with lifelike room reverberation and micro-detail.
@@ -527,7 +452,7 @@
 
               <!-- Tables 2-1 and 2-2: DSD Modulators and DSD Headroom -->
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 2-1: Measurements of the 7 DSD Modulators (44.1 kHz source, 1 kHz at -6 dBFS, Kaiser-Lin, HP-Gauss dither, full playback path)</div>
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 2-1: Measurements of the 6 DSD Modulators (44.1 kHz source, 1 kHz at -6 dBFS, Kaiser-Lin, full playback path)</div>
                 <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -825,28 +750,31 @@
 
               <!-- Section 4: Audiophile Synergy Matching Guide -->
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">4. Full-Chain Audiophile Acoustic Synergy Matching Guide</h4>
+              <p style="font-size: 12.5px; margin-bottom: 8px;">DSD pairings list the resampling filter, the modulator and the DSD rate. PCM pairings list the resampling filter, the rate and the dither.</p>
               <ul>
-                <li><strong>Ultimate Master Monitoring (Flagship Default)</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
-                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15</code> &rarr; <code>Off</code>. High-order psychoacoustic shaping digs deep into the audible floor to expose delicate hall decay.</li>
-                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
-                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Velvety treble and natural harmonics without digital hardness.</li>
-                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
-                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
+                <li><strong>Ultimate Master Monitoring</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128 / DSD256</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
+                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15</code>. High-order psychoacoustic shaping digs deep into the audible floor to expose delicate hall decay.</li>
+                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128</code>. Very short pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
+                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD128 / DSD256</code>. Velvety treble and natural harmonics without digital hardness.</li>
+                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD64 / DSD128</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
+                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>DSD128 / DSD256</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
+                <li><strong>High-Linearity Warm Balance</strong>: <code>Apod-2</code> &rarr; <code>EC-5 or EC-5 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Transparent, natural vocals and micro-detail with less ultrasonic noise than SDM-5.</li>
                 <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
-                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with the 7th-order Ultra Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
+                <li><strong>Million-Tap Spatial Resolution</strong>: <code>Sinc-1M</code> &rarr; <code>8x / 16x PCM</code> &rarr; <code>NS-15</code>. Partitioned FFT million-tap polyphase convolution with a passband flat to 22.02 kHz and pinpoint imaging.</li>
+                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD512 / DSD256</code>. 262k-pt FFT 2.1M-tap brickwall paired with the 7th-order Ultra Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
               </ul>
 
               <!-- Section 5: Radio Enhancer & Analog Character Modules -->
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">5. Radio Enhancer &amp; Analog Character Modules</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                Available in real time across local playback, <span class="win-only">WASAPI Exclusive, ASIO, </span>DLNA, <span class="win-only">AirPlay Receiver, Spotify Connect, and external audio capture</span><span class="mac-only">and AirPlay Receiver</span> (bit-exact zero-cost bypass when Off):
+                Available in real time across local playback, <span class="win-only">WASAPI Exclusive, ASIO, </span>DLNA, <span class="win-only">AirPlay Receiver, Spotify Connect, and external audio capture</span><span class="mac-only">and AirPlay Receiver</span> (bit-exact zero-cost bypass when Off). Only one of the Radio Enhancer and Analog Character can be on, and it replaces the other effects and Sample Rate Conversion:
               </p>
               <ul>
-                <li><strong>Radio Enhancer</strong>: Four-stage time-domain restoration chain tailored for FM broadcasts, internet radio, and low-bitrate streams (48–128 kbps), combining a <strong>19 kHz FM pilot notch</strong>, <strong>adaptive HF de-hiss</strong>, <strong>12–20 kHz harmonic bandwidth extension (BWE)</strong>, and <strong>micro-dynamic expansion</strong>. Offers <code>Light</code> (gentle air restoration), <code>Medium</code> (balanced harmonics and punch), and <code>Strong</code> (rescues dull 48–64 kbps streams).</li>
+                <li><strong>Radio Enhancer</strong>: Four-stage time-domain restoration chain tailored for FM broadcasts, internet radio, and low-bitrate streams (48–128 kbps), combining a <strong>19 kHz FM pilot notch</strong>, <strong>adaptive HF de-hiss</strong>, <strong>12–20 kHz harmonic bandwidth extension (BWE)</strong>, and <strong>micro-dynamic expansion</strong>. Offers <code>Light</code> (gentle air restoration), <code>Medium</code> (balanced harmonics and punch), and <code>Strong</code> (rescues dull 48–64 kbps streams). Stations at 256 kbps and above use Light at most, and lossless stations skip it.</li>
                 <li><strong>Analog Character — Vinyl</strong>: Side-channel elliptical high-pass filter below 140 Hz (focused mono bass), warm phono low-mid body, 4x oversampled asymmetric saturation, and smooth cartridge HF roll-off. <strong>Sonic Character</strong>: Tight, centered bass and rich, dense vocals free of digital glare.</li>
                 <li><strong>Analog Character — Open-Reel (15 ips)</strong>: Classic 78 Hz tape head bump, dynamic high-frequency flux compression, and symmetric magnetic hysteresis saturation. <strong>Sonic Character</strong>: Crisp at low levels while naturally taming hot treble transients for effortless studio-master glue.</li>
                 <li><strong>Analog Character — Cassette</strong>: Warm 105 Hz low-mid focus, 52 Hz sub-cut, vintage ~11.5 kHz roll-off, richer magnetic saturation, and subtle narrow-track stereo crosstalk. <strong>Sonic Character</strong>: Nostalgic, warm, fatigue-free midrange charm.</li>
-                <li><strong>Independent Depth &amp; Physical Texture</strong>: Adjust <strong>Depth (10%–100%)</strong> per mode and toggle <strong>Noise / Wow</strong> independently (off by default; when enabled, adds 33⅓ RPM eccentricity wow, pink surface noise, and sparse dust crackle for Vinyl, or wow/flutter and tape hiss for Open-Reel/Cassette, fading smoothly during digital silence).</li>
+                <li><strong>Independent Depth &amp; Physical Texture</strong>: Adjust <strong>Depth (10%–100%)</strong> per mode as well as warmth, air, core saturation and harmonics. <strong>Noise</strong> and <strong>Wow</strong> have their own sliders (0% by default; when raised, they add 33⅓ RPM eccentricity wow, pink surface noise, and sparse dust crackle for Vinyl, or wow/flutter and tape hiss for Open-Reel/Cassette, fading smoothly during digital silence).</li>
               </ul>
 
               <div style="overflow-x: auto; margin-bottom: 16px;">

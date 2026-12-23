@@ -978,6 +978,7 @@
     '在瀏覽器開啟': 'Open in Browser',
     '請確保手機、平板或電視與此電腦連線至相同的區網 (Wi-Fi / LAN)。於網頁內點擊右下角按鈕或按 F 鍵即可切換全螢幕。': 'Ensure your phone, tablet, or TV is on the same Wi-Fi / LAN. Click the bottom-right button or press F to toggle full screen.',
     '0 款 SVG 圖案': '0 SVG icons',
+    '功能使用說明': 'How to Use the Features',
     'DSP 實測數據與搭配指南': 'DSP Measurements & Pairing Guide',
     '核心技術規格': 'Technical Specifications',
     '授權與開源宣告': 'License & Open Source',
