@@ -3611,7 +3611,7 @@
                     <li><strong>預設動態餘量</strong>：開啟後可固定降低 0–12 dB，並與 ReplayGain 相加。降低後已有足夠餘裕時，真峰值保護不會再降低音量。</li>
                     <li><strong>削波修復</strong>：峰值應為 1.2 倍、在滿刻度被切平的混合音，修復後與原始訊號的誤差由 -28.7 dB 降為 -59.5 dB，重建峰值為 1.195。重建的峰值超過滿刻度，因此整首音量會降低 2.05 dB。以真實音樂自製的無損削波檔測試，被切平的樣本誤差中位數改善 7–9 dB，每首由 0 到 19 dB 不等。限幅器壓過、經過取樣率轉換或有損壓縮的削波沒有平頂，因此無法修復。</li>
                     <li><strong>音量增益與真峰值保護</strong>：增益誤差低於 0.001 dB；增益會造成過載時自動降低，輸出峰值停在 -0.5 dBFS。取樣間峰值為 +3 dB 的訊號在 8x 升頻後停在 -0.50 dBFS，切趾・均衡與百萬階 Sinc 為 -1.00 dBFS。</li>
-                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復只用於無損來源，會增加約 52 ms 延遲，並預留至少 4 dB 餘裕，已開啟預設動態餘量時改用其設定；有損電台會自動略過<span class="win-only">，Spotify 只在無損音質且 Windows 輸出格式為 44.1 kHz 時修復</span>。高斯・極致長階與切趾・陡降則增加約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
+                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復只用於無損來源，會增加約 52 ms 延遲，並預留至少 4 dB 餘裕，已開啟預設動態餘量時改用其設定（升頻為 DSD 時仍至少 4 dB）；有損電台會自動略過<span class="win-only">，Spotify 只在無損音質且 Windows 輸出格式為 44.1 kHz 時修復</span>。高斯・極致長階與切趾・陡降則增加約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
                     <li><strong>輸出到 AirPlay</strong>：音效與類比處理都會套用。格式固定為 44.1 kHz / 16-bit，因此取樣率轉換、量化抖動與 DAC 位元深度的設定不作用。</li>
                   </ul>
 
@@ -4362,71 +4362,81 @@
                   </div>
                 </div>
 
-                <div class="muse-headroom-body" style="margin-top: 24px; max-width: 680px;">
+                <div class="muse-headroom-body rg-panel-body">
                   <div class="muse-param-row">
-                    <span class="muse-param-label">預設動態餘量</span>
+                    <label class="muse-switch">
+                      <input type="checkbox" id="toggleMuseHeadroomGain" aria-label="預設動態餘量">
+                      <span class="muse-slider"></span>
+                    </label>
+                    <label class="muse-param-label" for="museHeadroomGainSlider">預設動態餘量</label>
                     <div class="muse-param-slider-cell">
                       <input type="range" class="muse-range-slider rg-range-slider" id="museHeadroomGainSlider" min="-12" max="0" step="0.5" value="-3">
                     </div>
                     <div class="muse-param-input-box">
-                      <input type="number" class="muse-number-input" id="museHeadroomGainInput" min="-12" max="0" step="0.5" value="-3">
+                      <input type="number" class="muse-number-input" id="museHeadroomGainInput" aria-label="預設動態餘量" min="-12" max="0" step="0.5" value="-3">
                       <span class="muse-unit">dB</span>
                     </div>
                   </div>
 
                   <div class="muse-param-row">
-                    <span class="muse-param-label">左聲道延遲</span>
-                    <div class="muse-param-input-box">
+                    <label class="muse-switch">
+                      <input type="checkbox" id="toggleMuseDelay" aria-label="聲道延遲">
+                      <span class="muse-slider"></span>
+                    </label>
+                    <span class="muse-param-label">聲道延遲</span>
+                    <label class="muse-channel-field">
+                      <span>左</span>
                       <input type="number" class="muse-number-input" id="museDelayLInput" min="0" max="20" step="0.01" value="0">
                       <span class="muse-unit">ms</span>
-                    </div>
-                  </div>
-
-                  <div class="muse-param-row">
-                    <span class="muse-param-label">右聲道延遲</span>
-                    <div class="muse-param-input-box">
+                    </label>
+                    <label class="muse-channel-field">
+                      <span>右</span>
                       <input type="number" class="muse-number-input" id="museDelayRInput" min="0" max="20" step="0.01" value="0">
                       <span class="muse-unit">ms</span>
-                    </div>
+                    </label>
                   </div>
 
                   <div class="muse-param-row">
-                    <span class="muse-param-label">聲道平衡</span>
+                    <label class="muse-switch">
+                      <input type="checkbox" id="toggleMuseBalance" aria-label="聲道平衡">
+                      <span class="muse-slider"></span>
+                    </label>
+                    <label class="muse-param-label" for="museBalanceSlider">聲道平衡</label>
                     <div class="muse-param-slider-cell">
-                      <input type="range" class="muse-range-slider" id="museBalanceSlider" min="-6" max="6" step="0.1" value="0">
+                      <input type="range" class="muse-range-slider rg-range-slider" id="museBalanceSlider" min="-6" max="6" step="0.1" value="0">
                     </div>
                     <div class="muse-param-input-box">
-                      <output class="rg-param-output" id="museBalanceVal">0.0 dB</output>
+                      <output class="rg-param-output" id="museBalanceVal" for="museBalanceSlider">+0.0 dB</output>
                     </div>
                   </div>
 
                   <div class="muse-param-row">
+                    <label class="muse-switch">
+                      <input type="checkbox" id="toggleMusePolarity" aria-label="極性反轉">
+                      <span class="muse-slider"></span>
+                    </label>
                     <span class="muse-param-label">極性反轉</span>
-                    <div style="display: flex; align-items: center; gap: 18px;">
-                      <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
-                        <input type="checkbox" id="toggleMuseInvertL">
-                        <span>L</span>
-                      </label>
-                      <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
-                        <input type="checkbox" id="toggleMuseInvertR">
-                        <span>R</span>
-                      </label>
-                    </div>
+                    <label class="muse-channel-field">
+                      <input type="checkbox" id="toggleMuseInvertL">
+                      <span>左</span>
+                    </label>
+                    <label class="muse-channel-field">
+                      <input type="checkbox" id="toggleMuseInvertR">
+                      <span>右</span>
+                    </label>
                   </div>
 
                   <div class="muse-param-row">
-                    <span class="muse-param-label">ISO 226 等響度</span>
-                    <div style="display: flex; align-items: center; gap: 12px; flex: 1;">
-                      <label class="muse-switch">
-                        <input type="checkbox" id="toggleMuseLoudness">
-                        <span class="muse-slider"></span>
-                      </label>
-                      <div class="muse-param-slider-cell" style="flex: 1;">
-                        <input type="range" class="muse-range-slider" id="museLoudnessSlider" min="-30" max="0" step="1" value="-15">
-                      </div>
-                      <div class="muse-param-input-box">
-                        <output class="rg-param-output" id="museLoudnessVal">-15 dB</output>
-                      </div>
+                    <label class="muse-switch">
+                      <input type="checkbox" id="toggleMuseLoudness" aria-label="ISO 226 等響度">
+                      <span class="muse-slider"></span>
+                    </label>
+                    <label class="muse-param-label" for="museLoudnessSlider">ISO 226 等響度</label>
+                    <div class="muse-param-slider-cell">
+                      <input type="range" class="muse-range-slider rg-range-slider" id="museLoudnessSlider" min="-30" max="0" step="1" value="-15">
+                    </div>
+                    <div class="muse-param-input-box">
+                      <output class="rg-param-output" id="museLoudnessVal" for="museLoudnessSlider">-15 dB</output>
                     </div>
                   </div>
                 </div>
@@ -5563,6 +5573,23 @@
           </div>
         </div>
 
+        <!-- Optional DSP: 削波修復 -->
+        <div class="timeline-step" id="timelineStepDeclip" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle">DC</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span>削波修復</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelineStepDeclipDesc"></div>
+          </div>
+        </div>
+
         <!-- Node 1a (Optional DSP): 動態範圍餘量管理 -->
         <div class="timeline-step" id="timelineStepHeadroom" style="display: none;">
           <div class="timeline-node-col">
@@ -5631,6 +5658,23 @@
           </div>
         </div>
 
+        <!-- Optional DSP: ISO 226 等響度 -->
+        <div class="timeline-step" id="timelineStepLoudness" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle">LN</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span>ISO 226 等響度</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelineStepLoudnessDesc"></div>
+          </div>
+        </div>
+
         <!-- Node 1e (Optional DSP): Crossfeed -->
         <div class="timeline-step" id="timelineStepCrossfeed" style="display: none;">
           <div class="timeline-node-col">
@@ -5662,6 +5706,23 @@
               </svg>
             </div>
             <div class="timeline-step-desc" id="timelineConvDesc">分割式頻域卷積處理</div>
+          </div>
+        </div>
+
+        <!-- Optional DSP: 聲道延遲、平衡、極性 -->
+        <div class="timeline-step" id="timelineStepChannel" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle">CH</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span>聲道調整</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelineStepChannelDesc"></div>
           </div>
         </div>
 
