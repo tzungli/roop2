@@ -22224,28 +22224,40 @@ body.roo-window-hidden *::after {
 .np-cassette-deck .np-cassette-tape-bridge {
   display: none;
 }
+/* Positions below are measured on the 800x800 faceplate photo: label 438x196 at (181, 289.5),
+   reel wells 68 wide centred at (291, 402) and (509.5, 402). The mask cuts out the reel and tape window. */
 .np-cassette-deck .np-cassette-label-wrap {
   position: absolute;
-  top: 34.5%;
-  left: 23.5%;
-  right: 23.5%;
-  height: 10.2%;
-  border-radius: 2px;
-  opacity: 0.78;
-  mix-blend-mode: lighten;
+  top: 36.19%;
+  left: 22.65%;
+  width: 54.75%;
+  height: 24.5%;
+  border-radius: 0;
+  background: none;
+  opacity: 0.84;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 438 196' preserveAspectRatio='none'%3E%3Cpath fill-rule='evenodd' d='M10 0H428L438 10V188A8 8 0 0 1 430 196H8A8 8 0 0 1 0 188V10ZM111.5 68.5A44 44 0 0 0 111.5 156.5H328A44 44 0 0 0 328 68.5Z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 438 196' preserveAspectRatio='none'%3E%3Cpath fill-rule='evenodd' d='M10 0H428L438 10V188A8 8 0 0 1 430 196H8A8 8 0 0 1 0 188V10ZM111.5 68.5A44 44 0 0 0 111.5 156.5H328A44 44 0 0 0 328 68.5Z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+.np-cassette-deck .np-cassette-art {
+  opacity: 1;
+}
+.np-cassette-deck .np-cassette-label-scrim {
+  background: linear-gradient(180deg, rgba(10, 12, 16, 0.12) 0%, rgba(10, 12, 16, 0.3) 100%);
 }
 .np-cassette-deck .np-cassette-window {
-  top: 50.2%;
-  left: 50%;
-  width: 39.5%;
-  height: 40px;
+  top: 50.22%;
+  left: 50.02%;
+  width: 35.84%;
+  height: 8.5%;
   background: transparent;
   border: none;
   padding: 0;
 }
 .np-cassette-deck .np-cassette-hub {
-  width: 33px;
-  height: 33px;
+  box-sizing: border-box;
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1;
   border-color: rgba(241, 245, 249, 0.76);
   background: radial-gradient(circle, rgba(10, 12, 16, 0.85) 38%, rgba(71, 85, 105, 0.55) 42%, transparent 100%);
 }
