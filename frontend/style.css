@@ -23250,7 +23250,9 @@ html:not([data-os="mac"]) .mac-only {
 
 /* ===== 卷積濾波器 ➔ 量測校正（room-correction.js） ===== */
 .room-correction {
-  --rc-before: #8b90a0;
+  --rc-before: #4f8ff7;
+  --rc-after: #22a565;
+  --rc-side: #8b90a0;
   --rc-cut: #d97a1c;
   margin-top: 28px;
   color: var(--text-main);
@@ -23258,7 +23260,9 @@ html:not([data-os="mac"]) .mac-only {
 }
 
 [data-theme="light"] .room-correction {
-  --rc-before: #6b7280;
+  --rc-before: #2563eb;
+  --rc-after: #059669;
+  --rc-side: #6b7280;
   --rc-cut: #b45309;
 }
 
@@ -23411,7 +23415,7 @@ html:not([data-os="mac"]) .mac-only {
 }
 
 .rc-key-before { background: var(--rc-before); }
-.rc-key-after { background: var(--album-accent); }
+.rc-key-after { background: var(--rc-after); }
 .rc-key-cut { background: var(--rc-cut); }
 
 .rc-charts {
@@ -23465,7 +23469,7 @@ html:not([data-os="mac"]) .mac-only {
 
 .rc-chart svg .rc-grid { stroke: var(--border-color); stroke-width: 1; }
 .rc-chart svg .rc-before { stroke: var(--rc-before); }
-.rc-chart svg .rc-after { stroke: var(--album-accent); }
+.rc-chart svg .rc-after { stroke: var(--rc-after); }
 .rc-chart svg .rc-cut { stroke: var(--rc-cut); }
 .rc-chart svg .rc-cursor { stroke: var(--text-sub); stroke-width: 1; }
 
@@ -23573,10 +23577,10 @@ html:not([data-os="mac"]) .mac-only {
 .rc-treble .rc-legend { margin-top: 12px; }
 .rc-treble-chart { margin: 10px 0 0; }
 .rc-chart svg .rc-unused { fill: color-mix(in srgb, var(--text-main) 5%, transparent); }
-.rc-chart svg .rc-side { stroke: var(--rc-before); stroke-width: 1; opacity: 0.55; }
+.rc-chart svg .rc-side { stroke: var(--rc-side); stroke-width: 1; opacity: 0.55; }
 .rc-chart svg .rc-target { stroke: var(--text-main); stroke-width: 1.5; stroke-dasharray: 6 5; }
 
-.rc-legend .rc-key-side { height: 1px; background: var(--rc-before); }
+.rc-legend .rc-key-side { height: 1px; background: var(--rc-side); }
 .rc-legend .rc-key-target { height: 0; border-top: 2px dashed var(--text-main); }
 
 .rc-slope-value {
