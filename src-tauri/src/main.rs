@@ -23,6 +23,7 @@ use commands::kkbox::*;
 use commands::portrait_cache::*;
 use commands::airplay_rx::*;
 use commands::dlna_rx::*;
+use commands::slimproto::*;
 use commands::capture_rx::*;
 use commands::spotify_rx::*;
 use commands::subsonic::*;
@@ -125,6 +126,7 @@ async fn main() {
     let exclusive_controller = ExclusiveController::new();
     let dlna_manager = DlnaManager::new();
     let airplay_manager = AirPlayManager::new();
+    let slim_manager = commands::slimproto::new_manager();
     let airplay_receiver = AirPlayReceiverController::new();
     roo_streamer::register_airplay_receiver_source(
         airplay_receiver.pcm_sender(),
@@ -326,6 +328,7 @@ async fn main() {
                                 let dlna = h.state::<DlnaManager>();
                                 let airplay = h.state::<AirPlayManager>();
                                 airplay.stop_all();
+                                h.state::<roo_slimproto::SlimManager>().shut_down().await;
                                 let _ = tokio::time::timeout(
                                     std::time::Duration::from_millis(1200),
                                     dlna.stop_active(),
@@ -383,6 +386,7 @@ async fn main() {
 
             let handle = app.handle().clone();
             let dlna_warm_handle = app.handle().clone();
+            commands::slimproto::forward_events(app.handle().clone());
             commands::dlna::start_ssdp_notify_background(app.handle().clone());
             tokio::spawn(async move {
                 // Phase 1 (< 100ms): Fast parallel warm-probe of all remembered DLNA & AirPlay addresses
@@ -514,6 +518,7 @@ async fn main() {
         .manage(exclusive_controller)
         .manage(dlna_manager)
         .manage(airplay_manager)
+        .manage(slim_manager)
         .manage(airplay_receiver)
         .manage(dlna_receiver)
         .manage(audio_capture)
@@ -586,6 +591,8 @@ async fn main() {
             dlna_set_volume,
             dlna_get_volume,
             dlna_fake_renderer_actions,
+            slim_server_start,
+            slim_server_stop,
             // Library & Samba commands
             dialog_select_folder,
             dialog_select_network_folder,

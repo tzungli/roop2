@@ -3936,6 +3936,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "roo-slimproto"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rand",
+ "roo-streamer",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "roo-streamer"
 version = "0.1.0"
 dependencies = [
@@ -3973,6 +3986,7 @@ dependencies = [
  "roo-dsp",
  "roo-library",
  "roo-output",
+ "roo-slimproto",
  "roo-streamer",
  "serde",
  "serde_json",

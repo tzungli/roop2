@@ -74,6 +74,7 @@
     for (const dev of netList) {
       if (seen.has(dev.id)) continue;
       seen.add(dev.id);
+      if (dev.protocol === 'slimproto') continue; // 尚不支援同步播放
       const isAirPlay = dev.protocol === 'airplay' || String(dev.id).startsWith('airplay:');
       out.push({
         id: dev.id,

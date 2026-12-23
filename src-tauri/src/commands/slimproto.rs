@@ -1,0 +1,199 @@
+//! Squeezelite players. They share the `dlna_*` commands of the other network outputs; only what
+//! differs is here.
+
+use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, SlimDevice, SlimEvent, SlimManager, SlimStatus};
+use roo_streamer::DspStreamOptions;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const LIVE_PATHS: [&str; 3] = ["/radio-rx/live.wav", "/capture-rx/live.wav", "/airplay-receiver/live.wav"];
+
+pub fn new_manager() -> SlimManager {
+    SlimManager::new(dirs::data_local_dir().map(|d| d.join("rooPlayer").join("squeezelite_players.json")))
+}
+
+pub fn forward_events(app: AppHandle) {
+    let handle = app.clone();
+    app.state::<SlimManager>().on_event(move |event| match event {
+        SlimEvent::DevicesChanged => {
+            let _ = handle.emit("slim:status", handle.state::<SlimManager>().status());
+            super::dlna::emit_merged_devices(&handle, &handle.state(), &handle.state());
+        }
+        SlimEvent::Player { device_id, event } => {
+            let _ = match event {
+                PlayerEvent::Progress { position, duration, state } => handle.emit("dlna:progress", json!({
+                    "deviceId": device_id,
+                    "currentSec": position,
+                    "positionSec": position,
+                    "durationSec": duration,
+                    "maxSec": position,
+                    "relTime": format!("{position:.1}"),
+                    "trackDuration": format!("{duration:.1}"),
+                    "state": state
+                })),
+                PlayerEvent::Ended => handle.emit("dlna:trackEnded", json!({ "deviceId": device_id })),
+                PlayerEvent::Advanced => handle.emit("dlna:gaplessAdvanced", json!({ "deviceId": device_id })),
+                PlayerEvent::Failed(error) => {
+                    tracing::warn!("[SlimProto] {device_id}: {error}");
+                    handle.emit("slim:playbackFailed", json!({ "deviceId": device_id, "error": error }))
+                }
+            };
+        }
+    });
+}
+
+pub fn unified_json(dev: &SlimDevice) -> Value {
+    json!({
+        "id": dev.id,
+        "name": dev.name,
+        "model": dev.model,
+        "ip": dev.ip,
+        "port": roo_slimproto::CONTROL_PORT,
+        "protocol": "slimproto",
+        "deviceCategory": "streamer",
+        "isLocal": false,
+        "maxSampleRate": dev.max_sample_rate,
+    })
+}
+
+/// The DSP options of the other network outputs. This output sends PCM only, so where DSD was
+/// chosen it gets the PCM rate that a local device without DSD would get.
+fn pcm_options(mut opts: DspStreamOptions, track_rate: u32) -> DspStreamOptions {
+    if opts.target_rate >= 2_822_400 {
+        opts.target_rate = match track_rate {
+            0..=48_000 => track_rate * 4,
+            48_001..=96_000 => track_rate * 2,
+            _ => track_rate,
+        };
+    }
+    opts.dsd_mode = None;
+    opts.dop = Some(false);
+    opts
+}
+
+fn playable_file(track: &Value) -> Result<&str, String> {
+    let path = track.get("filePath").or_else(|| track.get("path")).and_then(|v| v.as_str()).unwrap_or("");
+    if path.is_empty() {
+        return Err("曲目缺少檔案路徑 (Track has no filePath)".to_string());
+    }
+    if !std::path::Path::new(path).exists() {
+        return Err(format!("找不到音訊檔案（若為網路磁碟請先掛載）：{path}"));
+    }
+    Ok(path)
+}
+
+pub async fn play_track(slim: &SlimManager, device_id: &str, track: &Value, start_sec: f64, dsp: &Option<Value>) -> Result<Value, String> {
+    let path = playable_file(track)?;
+    let plan = super::dlna::resolve_dlna_dsp_plan(path, track, dsp, start_sec);
+    let wanted = plan.pcm_hz.filter(|_| !plan.is_dsd);
+    let opts = pcm_options(plan.opts, plan.track_sample_rate);
+    Ok(match slim.play(device_id, opts).await {
+        Ok(PlayOutcome::Playing { rate, .. }) => {
+            let mut res = json!({ "success": true, "ok": true, "protocol": "slimproto" });
+            if wanted.map_or(true, |w| rate < w) {
+                res["fallback"] = json!(true);
+                res["fallbackRate"] = json!(rate);
+            }
+            res
+        }
+        Ok(PlayOutcome::Superseded) => json!({ "success": false, "ok": false, "cancelled": true }),
+        Err(e) => {
+            tracing::error!("[SlimProto] play failed on {device_id}: {e:#}");
+            json!({ "success": false, "ok": false, "error": e.to_string(), "msg": e.to_string() })
+        }
+    })
+}
+
+pub async fn queue_next(slim: &SlimManager, device_id: &str, track: &Value, dsp: &Option<Value>) -> Result<Value, String> {
+    let Ok(path) = playable_file(track) else {
+        return Ok(json!({ "ok": false, "reason": "no filePath" }));
+    };
+    let plan = super::dlna::resolve_dlna_dsp_plan(path, track, dsp, 0.0);
+    let opts = pcm_options(plan.opts, plan.track_sample_rate);
+    Ok(match slim.queue_next(device_id, opts).await {
+        Ok(QueueOutcome::Queued) => json!({ "ok": true }),
+        Ok(QueueOutcome::TooLate) => json!({ "ok": false, "alreadyQueued": true }),
+        Ok(QueueOutcome::Superseded) => json!({ "ok": false }),
+        Err(e) => {
+            tracing::warn!("[SlimProto] next track failed on {device_id}: {e:#}");
+            json!({ "ok": false })
+        }
+    })
+}
+
+/// Only this program's own live sources can be played, as raw samples.
+fn live_request(stream_url: &str, sample_rate: Option<u32>) -> Result<(String, u32), String> {
+    let unsupported = || "Squeezelite 輸出目前只支援 PCM 即時串流".to_string();
+    let url = reqwest::Url::parse(stream_url).map_err(|e| e.to_string())?;
+    if url.port() != Some(39840) || !LIVE_PATHS.contains(&url.path()) {
+        return Err(unsupported());
+    }
+    let number = |key: &str| url.query_pairs().find(|(k, _)| k == key).and_then(|(_, v)| v.parse::<u64>().ok());
+    let rate = number("rate").map(|r| r as u32).or(sample_rate).ok_or_else(unsupported)?;
+    let mut path = format!("{}?rate={rate}&bits=24&raw=1", url.path());
+    for key in ["sid", "preroll_ms", "song"] {
+        if let Some(v) = number(key) {
+            path.push_str(&format!("&{key}={v}"));
+        }
+    }
+    Ok((path, rate))
+}
+
+pub fn play_live(slim: &SlimManager, device_id: &str, stream_url: &str, sample_rate: Option<u32>) -> Result<Value, String> {
+    let (path, rate) = live_request(stream_url, sample_rate)?;
+    slim.play_live(device_id, &path, rate).map_err(|e| e.to_string())?;
+    Ok(json!({ "success": true, "ok": true, "protocol": "slimproto" }))
+}
+
+pub fn volume_json(slim: &SlimManager, device_id: &str) -> Value {
+    json!({
+        "protocol": "slimproto",
+        "supported": true,
+        "verified": true,
+        "syncable": true,
+        "volume": slim.volume(device_id)
+    })
+}
+
+#[tauri::command]
+pub async fn slim_server_start(slim: State<'_, SlimManager>) -> Result<SlimStatus, String> {
+    Ok(slim.start_server().await)
+}
+
+#[tauri::command]
+pub async fn slim_server_stop(slim: State<'_, SlimManager>) -> Result<SlimStatus, String> {
+    Ok(slim.stop_server().await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dsd_settings_become_pcm() {
+        let options = |rate: u64, mode: &str, dop: bool| Some(json!({ "sampleRate": rate, "dsdMode": mode, "dop": dop, "gainDb": -4.0 }));
+        let get = |path: &str, rate: u32, o: &Option<Value>| {
+            let p = super::super::dlna::resolve_dlna_dsp_plan(path, &json!({ "sampleRate": rate }), o, 0.0);
+            let o = pcm_options(p.opts, p.track_sample_rate);
+            (o.target_rate, o.dsd_mode, o.dop, o.gain_db)
+        };
+        assert_eq!(get("a.flac", 44_100, &options(11_289_600, "dsd256", false)), (176_400, None, Some(false), Some(-4.0)));
+        assert_eq!(get("a.flac", 96_000, &options(2_822_400, "dsd64", true)), (192_000, None, Some(false), Some(-4.0)));
+        assert_eq!(get("a.dsf", 2_822_400, &options(2_822_400, "", true)), (0, None, Some(false), Some(-4.0)));
+        assert_eq!(get("a.dsf", 2_822_400, &None), (0, None, Some(false), None));
+        assert_eq!(get("a.flac", 44_100, &None), (0, None, Some(false), None));
+    }
+
+    #[test]
+    fn only_own_live_sources_are_accepted() {
+        let (path, rate) = live_request("http://192.168.1.5:39840/capture-rx/live.wav?sid=7&rate=96000&song=1&title=a%0D%0Ab", None).unwrap();
+        assert_eq!((path.as_str(), rate), ("/capture-rx/live.wav?rate=96000&bits=24&raw=1&sid=7&song=1", 96_000));
+        for url in [
+            "http://192.168.1.5:39840/radio-rx/live.dsf?rate=2822400",
+            "http://192.168.1.5:39840/sox-stream?path=C%3A%5Ca.wav&rate=44100",
+            "https://example.com/radio-rx/live.wav?rate=44100",
+        ] {
+            assert!(live_request(url, Some(44_100)).is_err(), "{url}");
+        }
+    }
+}

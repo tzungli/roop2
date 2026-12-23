@@ -3,6 +3,7 @@ pub mod audio;
 pub mod dsp;
 pub mod exclusive;
 pub mod dlna;
+pub mod slimproto;
 pub mod library;
 pub mod tidal;
 pub mod media_cache;

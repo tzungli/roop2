@@ -220,6 +220,8 @@
     '已開啟 AirPlay 接收器': 'AirPlay Receiver enabled',
     '已關閉 AirPlay 接收器': 'AirPlay Receiver disabled',
     'DLNA 接收器': 'DLNA Receiver',
+    'Squeezelite 播放器': 'Squeezelite Players',
+    '等待播放器連線': 'Waiting for players',
     '已開啟 DLNA 接收器': 'DLNA Receiver enabled',
     '已關閉 DLNA 接收器': 'DLNA Receiver disabled',
     '本機資料夾管理': 'Local Folders',
@@ -1432,6 +1434,7 @@
     '正在檢查待補齊專輯...': 'Checking albums pending enrichment...',
     '透過 AirPlay 串流': 'Via AirPlay',
     '透過 DLNA / UPnP 串流': 'Via DLNA / UPnP',
+    '透過 Squeezelite 串流': 'Via Squeezelite',
     '瀏覽': 'Browse',
   };
 
@@ -1629,6 +1632,11 @@
     [/^正在掃描 TIDAL 專輯 \((\d+)\/(\d+)\)\.\.\.$/, 'Scanning TIDAL albums ($1/$2)...'],
     [/^正在於閒置時補抓本機專輯評分（剩餘 (\d+) 張）\.\.\.$/, 'Fetching community ratings while idle ($1 remaining)...'],
     [/^透過 AirPlay 串流, (.+)$/, 'Via AirPlay, $1'],
+    [/^透過 Squeezelite 串流, (.+)$/, 'Via Squeezelite, $1'],
+    [/^已連線 (\d+) 台$/, '$1 connected'],
+    [/^無法使用：TCP (\d+) 已被其他程式使用（例如 Lyrion Music Server）$/, 'Unavailable: TCP $1 is in use by another program (such as Lyrion Music Server)'],
+    [/^無法使用：無法開啟 TCP (\d+)：(.+)$/, 'Unavailable: could not open TCP $1: $2'],
+    [/^音量 \((\d+)%\)$/, 'Volume ($1%)'],
     [/^透過 DLNA \/ UPnP 串流, (.+)$/, 'Via DLNA / UPnP, $1'],
     [/^64-bit 浮點即時超取樣調變 ➔ (.+?) \(1-bit \/ (.+?) • (.+?) • (.+?) • 防護 (.+?)\)$/, '64-bit Float Real-Time Modulation ➔ $1 (1-bit / $2 • $3 • $4 • Guard $5)'],
   ];

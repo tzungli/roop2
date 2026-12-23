@@ -80,6 +80,7 @@ ROO-RUST-ANT2/
 │   ├── roo-streamer/  # 漸進式 HTTP 音訊串流伺服器與全螢幕網頁顯示器 (/display/)
 │   ├── roo-dlna/      # DLNA / UPnP 裝置探索與 AVTransport / RenderingControl 控制
 │   ├── roo-airplay/   # AirPlay 探索與無損 ALAC 串流
+│   ├── roo-slimproto/ # Squeezelite（SlimProto）播放器伺服器與 PCM 串流
 │   └── roo-library/   # 本機 / SMB 多執行緒掃描、標籤解析與 SQLite 索引
 ├── src-tauri/         # Tauri 2 主程式、系統列、單一執行個體、自動更新與 IPC 指令
 └── frontend/          # 前端介面（HTML / CSS / Vanilla JS + tauri-shim.js）

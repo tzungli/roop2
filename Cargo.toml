@@ -8,6 +8,7 @@ members = [
     "crates/roo-dlna",
     "crates/roo-airplay",
     "crates/roo-library",
+    "crates/roo-slimproto",
     "src-tauri",
 ]
 

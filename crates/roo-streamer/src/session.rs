@@ -37,6 +37,11 @@ fn compute_progressive_lead_in_sec(
     }
 }
 
+/// Silence at the start of a PCM stream with these options, unless it continues another stream.
+pub fn pcm_lead_in_sec(opts: &DspStreamOptions) -> f64 {
+    compute_progressive_lead_in_sec(opts.start_sec, opts.gapless.unwrap_or(false), false, 0)
+}
+
 /// Bounded sliding RAM window for `ProgressiveSession` so sequential HTTP/WASAPI playback
 /// reads directly from memory (zero disk read stalls) while capping RAM at 24 MB.
 pub struct ProgressiveRamWindow {

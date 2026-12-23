@@ -7,6 +7,8 @@ use roo_dlna::{
     spawn_ssdp_notify_listener, DlnaDevice, DlnaManager, SsdpNotifyEvent,
 };
 use roo_airplay::{discover_airplay_devices, AirPlayDevice, AirPlayManager};
+use roo_slimproto::SlimManager;
+use super::slimproto;
 
 fn dlna_device_to_unified_json(dev: &DlnaDevice) -> Option<serde_json::Value> {
     let mut val = serde_json::to_value(dev).ok()?;
@@ -128,7 +130,7 @@ fn airplay_to_unified_json(
     })
 }
 
-pub fn merged_devices_json(dlna: &DlnaManager, airplay: &AirPlayManager) -> Vec<serde_json::Value> {
+pub fn merged_devices_json(dlna: &DlnaManager, airplay: &AirPlayManager, slim: &SlimManager) -> Vec<serde_json::Value> {
     let dlna_devs = dlna.get_devices();
     let mut dlna_name_by_ip: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for kd in load_known_dlna_devices() {
@@ -161,11 +163,12 @@ pub fn merged_devices_json(dlna: &DlnaManager, airplay: &AirPlayManager) -> Vec<
         }
         out.push(airplay_to_unified_json(&ap, &dlna_name_by_ip));
     }
+    out.extend(slim.devices().iter().map(slimproto::unified_json));
     out
 }
 
 pub fn emit_merged_devices(app: &AppHandle, dlna: &DlnaManager, airplay: &AirPlayManager) {
-    let merged = merged_devices_json(dlna, airplay);
+    let merged = merged_devices_json(dlna, airplay, &app.state::<SlimManager>());
     let _ = app.emit("dlna:devicesChanged", &merged);
 }
 
@@ -497,8 +500,9 @@ pub fn resolve_local_ip_for_target(target_host_or_ip: &str) -> String {
 pub async fn dlna_get_devices(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    Ok(merged_devices_json(&manager, &airplay))
+    Ok(merged_devices_json(&manager, &airplay, &slim))
 }
 
 #[tauri::command]
@@ -506,6 +510,7 @@ pub async fn dlna_scan(
     app: AppHandle,
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
 ) -> Result<Vec<serde_json::Value>, String> {
     // Phase 1 (< 100ms): Instantly warm-probe all remembered DLNA & AirPlay addresses in parallel
     let (fast_dlna, fast_ap) = warm_probe_all_known(&app, &manager, &airplay).await;
@@ -545,7 +550,7 @@ pub async fn dlna_scan(
     airplay.set_devices(ap_devices);
     persist_dlna_diag_log();
 
-    let all_devices = merged_devices_json(&manager, &airplay);
+    let all_devices = merged_devices_json(&manager, &airplay, &slim);
     let _ = app.emit("dlna:devicesChanged", &all_devices);
     Ok(all_devices)
 }
@@ -555,6 +560,7 @@ pub async fn dlna_probe_ip(
     app: AppHandle,
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     ip: String,
 ) -> Result<serde_json::Value, String> {
     let trimmed = ip.trim().to_string();
@@ -571,7 +577,7 @@ pub async fn dlna_probe_ip(
             manager.set_devices(list);
             persist_dlna_diag_log();
 
-            let all_devices = merged_devices_json(&manager, &airplay);
+            let all_devices = merged_devices_json(&manager, &airplay, &slim);
             let _ = app.emit("dlna:devicesChanged", &all_devices);
             let unified_dev = dlna_device_to_unified_json(&dev)
                 .unwrap_or_else(|| serde_json::json!(dev));
@@ -636,11 +642,16 @@ pub async fn dlna_get_diagnostics() -> Result<serde_json::Value, String> {
 pub async fn dlna_select_device(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         let _ = manager.select_device("local");
         return Ok(airplay.get_device(&device_id).is_some());
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        let _ = manager.select_device("local");
+        return Ok(slim.device(&device_id).is_some());
     }
     let ok = manager.select_device(&device_id);
     if ok {
@@ -653,19 +664,19 @@ pub async fn dlna_select_device(
 
 static TOKEN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-struct DlnaDspPlan {
+pub(super) struct DlnaDspPlan {
     dsd_hz: Option<u32>,
-    pcm_hz: Option<u32>,
+    pub(super) pcm_hz: Option<u32>,
     pcm_bits: Option<u16>,
-    is_dsd: bool,
-    track_sample_rate: u32,
+    pub(super) is_dsd: bool,
+    pub(super) track_sample_rate: u32,
     stream_filename: &'static str,
     is_direct_dsd: bool,
     direct_mime: &'static str,
-    opts: roo_streamer::DspStreamOptions,
+    pub(super) opts: roo_streamer::DspStreamOptions,
 }
 
-fn resolve_dlna_dsp_plan(
+pub(super) fn resolve_dlna_dsp_plan(
     file_path: &str,
     track: &serde_json::Value,
     dsp_options: &Option<serde_json::Value>,
@@ -841,6 +852,7 @@ pub async fn dlna_play_track(
     app: AppHandle,
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
     track: serde_json::Value,
     start_sec: Option<f64>,
@@ -849,6 +861,10 @@ pub async fn dlna_play_track(
     let title = track.get("title").and_then(|v| v.as_str()).unwrap_or("Track");
     let artist = track.get("artist").and_then(|v| v.as_str()).unwrap_or("Artist");
     let album = track.get("album").and_then(|v| v.as_str()).unwrap_or("Album");
+
+    if SlimManager::is_slim_id(&device_id) {
+        return slimproto::play_track(&slim, &device_id, &track, start_sec.unwrap_or(0.0), &dsp_options).await;
+    }
 
     // Route AirPlay devices directly to native RAOP engine (44.1kHz / 16-bit ALAC lossless)
     if device_id.starts_with("airplay:") {
@@ -1173,12 +1189,16 @@ pub async fn dlna_play_track(
 #[tauri::command]
 pub async fn dlna_queue_next_track(
     manager: State<'_, DlnaManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
     track: serde_json::Value,
     dsp_options: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     if device_id.starts_with("airplay:") {
         return Ok(serde_json::json!({ "ok": false, "unsupported": true }));
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        return slimproto::queue_next(&slim, &device_id, &track, &dsp_options).await;
     }
     let file_path = track.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
     if file_path.is_empty() {
@@ -1264,10 +1284,14 @@ pub async fn dlna_queue_next_track(
 pub async fn dlna_pause(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         return airplay.pause(&device_id).map(|_| true).map_err(|e| e.to_string());
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        return slim.pause(&device_id).map(|_| true).map_err(|e| e.to_string());
     }
     manager.pause(&device_id).await.map(|_| true).map_err(|e| e.to_string())
 }
@@ -1276,10 +1300,14 @@ pub async fn dlna_pause(
 pub async fn dlna_resume(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         return airplay.resume(&device_id).map(|_| true).map_err(|e| e.to_string());
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        return slim.resume(&device_id).await.map(|_| true).map_err(|e| e.to_string());
     }
     manager.resume(&device_id).await.map(|_| true).map_err(|e| e.to_string())
 }
@@ -1288,11 +1316,15 @@ pub async fn dlna_resume(
 pub async fn dlna_stop(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         airplay.stop(&device_id);
         return Ok(true);
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        return slim.stop(&device_id).map(|_| true).map_err(|e| e.to_string());
     }
     if let Some(old_tok) = manager.take_device_token(&device_id) {
         roo_streamer::cancel_progressive_stream(&old_tok);
@@ -1307,11 +1339,15 @@ pub async fn dlna_stop(
 pub async fn dlna_seek(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
     seconds: f64,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         return airplay.seek(&device_id, seconds).map(|_| true).map_err(|e| e.to_string());
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        return slim.seek(&device_id, seconds).await.map(|_| true).map_err(|e| e.to_string());
     }
     manager.seek(&device_id, seconds).await.map(|_| true).map_err(|e| e.to_string())
 }
@@ -1320,11 +1356,15 @@ pub async fn dlna_seek(
 pub async fn dlna_set_volume(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
     volume: u32,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         return airplay.set_volume(&device_id, volume).map(|_| true).map_err(|e| e.to_string());
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        return slim.set_volume(&device_id, volume).map(|_| true).map_err(|e| e.to_string());
     }
     manager.set_volume(&device_id, volume).await.map(|_| true).map_err(|e| e.to_string())
 }
@@ -1333,6 +1373,7 @@ pub async fn dlna_set_volume(
 pub async fn dlna_get_volume(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
 ) -> Result<serde_json::Value, String> {
     if device_id.starts_with("airplay:") {
@@ -1344,6 +1385,9 @@ pub async fn dlna_get_volume(
             "syncable": false,
             "volume": vol_opt
         }));
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        return Ok(slimproto::volume_json(&slim, &device_id));
     }
     match manager.get_volume(&device_id).await {
         Ok(vol) => Ok(serde_json::json!({
@@ -1368,6 +1412,7 @@ pub async fn dlna_get_volume(
 pub async fn dlna_play_live_url(
     app: AppHandle,
     manager: State<'_, DlnaManager>,
+    slim: State<'_, SlimManager>,
     device_id: String,
     stream_url: String,
     title: Option<String>,
@@ -1380,6 +1425,9 @@ pub async fn dlna_play_live_url(
 ) -> Result<serde_json::Value, String> {
     if device_id.starts_with("airplay:") {
         return Err("AirPlay 輸出目標不支援即時 HTTP WAV/DSF 串流轉送".to_string());
+    }
+    if SlimManager::is_slim_id(&device_id) {
+        return slimproto::play_live(&slim, &device_id, &stream_url, sample_rate);
     }
     let ts_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

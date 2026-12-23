@@ -937,13 +937,13 @@ pub(crate) async fn serve_progressive_stream(
         file_pos: u64,
         current_pos: u64,
         end_pos: u64,
-        total_len: u64,
         bytes_sent: u64,
         stream_start: std::time::Instant,
         bytes_written: Arc<std::sync::atomic::AtomicU64>,
         is_completed: Arc<std::sync::atomic::AtomicBool>,
         is_cancelled: Arc<std::sync::atomic::AtomicBool>,
         notify: Arc<tokio::sync::Notify>,
+        is_tail_probe: bool,
     }
 
     let initial_state = ReaderState {
@@ -953,13 +953,15 @@ pub(crate) async fn serve_progressive_stream(
         file_pos: u64::MAX,
         current_pos: start,
         end_pos: end,
-        total_len,
         bytes_sent: 0,
         stream_start: std::time::Instant::now(),
         bytes_written: session.bytes_written.clone(),
         is_completed: session.is_completed.clone(),
         is_cancelled: session.is_cancelled.clone(),
         notify: session.notify.clone(),
+        // Renderers that look at the end of the file before they play must not wait for it. A player
+        // that arrives there while playing must, or it misses the end when the DSP is slower.
+        is_tail_probe: start > 44 && start >= total_len.saturating_sub(256 * 1024),
     };
 
     let stream = futures_util::stream::unfold(initial_state, |mut state| async move {
@@ -967,8 +969,7 @@ pub(crate) async fn serve_progressive_stream(
             return None;
         }
 
-        let is_tail_probe = state.end_pos >= state.total_len.saturating_sub(256 * 1024)
-            && state.current_pos >= state.total_len.saturating_sub(256 * 1024);
+        let is_tail_probe = state.is_tail_probe;
 
         // After initial renderer pre-fill burst (16 MiB for Native DSD / 4 MiB for PCM/DoP),
         // smooth traffic to 64 KiB paced chunks so DLNA FIFOs fill immediately without LAN spikes.
@@ -1392,6 +1393,9 @@ struct AirPlayLiveQuery {
     artist: Option<String>,
     #[serde(default)]
     album: Option<String>,
+    /// 1: only the samples, for players that would play the header
+    #[serde(default)]
+    raw: Option<u8>,
 }
 
 fn build_streaming_wav24_header(sample_rate: u32) -> Vec<u8> {
@@ -1420,7 +1424,7 @@ fn skip_to_live(
 }
 
 fn build_airplay_live_stream_response(
-    header: bytes::Bytes,
+    header: Option<bytes::Bytes>,
     preroll_bytes: Option<bytes::Bytes>,
     rx: tokio::sync::broadcast::Receiver<Vec<u8>>,
     active_clients: Arc<std::sync::atomic::AtomicUsize>,
@@ -1429,7 +1433,7 @@ fn build_airplay_live_stream_response(
     active_clients.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let client_guard = LiveClientGuard(active_clients);
     let stream = futures_util::stream::unfold(
-        (Some(header), preroll_bytes, rx, false, client_guard),
+        (header, preroll_bytes, rx, false, client_guard),
         |(mut pending_header, mut pending_preroll, mut rx, mut ended, guard)| async move {
             if let Some(h) = pending_header.take() {
                 return Some((Ok::<bytes::Bytes, std::io::Error>(h), (None, pending_preroll, rx, false, guard)));
@@ -1594,6 +1598,7 @@ fn serve_live_wav(
     ensure_capture_preroll_tap(&src);
     let align = if bits == 32 { 8usize } else { 6usize };
     let (preroll_bytes, rx) = subscribe_with_preroll(&src, &q, align, sample_rate as usize * align / 1000, 0);
+    let header = (q.raw != Some(1)).then_some(header);
     build_airplay_live_stream_response(header, preroll_bytes, rx, Arc::clone(&src.active_clients), "audio/wav")
 }
 
@@ -1625,7 +1630,7 @@ fn serve_live_dsf(
     ));
     ensure_capture_preroll_tap(&src);
     let (preroll_bytes, rx) = subscribe_with_preroll(&src, &q, 8192, dsd_rate as usize / 4000, 0x69);
-    build_airplay_live_stream_response(header, preroll_bytes, rx, Arc::clone(&src.active_clients), "audio/x-dsf")
+    build_airplay_live_stream_response(Some(header), preroll_bytes, rx, Arc::clone(&src.active_clients), "audio/x-dsf")
 }
 
 async fn handle_airplay_receiver_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
@@ -1785,7 +1790,7 @@ mod tests {
         use futures_util::StreamExt;
         let (tx, rx) = tokio::sync::broadcast::channel::<Vec<u8>>(4);
         let resp = build_airplay_live_stream_response(
-            bytes::Bytes::from_static(b"H"),
+            Some(bytes::Bytes::from_static(b"H")),
             None,
             rx,
             Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -2011,6 +2016,7 @@ mod tests {
             bits: None,
             preroll_ms: Some(1300),
             song,
+            raw: None,
             title: None,
             artist: None,
             album: None,
