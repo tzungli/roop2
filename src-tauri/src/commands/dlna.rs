@@ -682,7 +682,7 @@ pub(super) fn resolve_dlna_dsp_plan(
     dsp_options: &Option<serde_json::Value>,
     start_sec: f64,
 ) -> DlnaDspPlan {
-    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, ultrasonic_filter, dither, dop, dsd_48k) =
+    let (target_rate, dsd_mode, dsd_order, filter_phase, peq_json, conv_json, dither, dop, dsd_48k) =
         if let Some(opts) = dsp_options {
             let rate = opts.get("sampleRate").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let dsd_m = opts.get("dsdMode").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -700,13 +700,12 @@ pub(super) fn resolve_dlna_dsp_plan(
                 .map(|v| if let Some(s) = v.as_str() { s.trim().to_string() } else { v.to_string() })
                 .filter(|s| !s.is_empty() && s != "null" && s.contains("\"enabled\":true"))
                 .unwrap_or_default();
-            let ultra = opts.get("ultrasonicFilter").and_then(|v| v.as_str()).unwrap_or("none").to_string();
             let dith = opts.get("dither").and_then(|v| v.as_str()).map(|s| s.to_string());
             let dop_flag = opts.get("dop").and_then(|v| v.as_bool()).unwrap_or(false);
             let dsd48_flag = opts.get("dsd48k").and_then(|v| v.as_bool()).unwrap_or(false);
-            (rate, dsd_m, dsd_o, phase, peq, conv, ultra, dith, dop_flag, dsd48_flag)
+            (rate, dsd_m, dsd_o, phase, peq, conv, dith, dop_flag, dsd48_flag)
         } else {
-            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), "none".to_string(), None, false, false)
+            (0, String::new(), 5, "linear".to_string(), String::new(), String::new(), None, false, false)
         };
     let gain_db: Option<f64> = dsp_options
         .as_ref()
@@ -801,7 +800,6 @@ pub(super) fn resolve_dlna_dsp_plan(
         filter_phase,
         peq_json: if peq_json.is_empty() { None } else { Some(peq_json) },
         conv_json: if conv_json.is_empty() { None } else { Some(conv_json) },
-        ultrasonic_filter: Some(ultrasonic_filter),
         dop: Some(use_dop),
         dsd_48k: Some(use_dsd_48k),
         dither,
@@ -836,7 +834,6 @@ fn airplay_dsp_options(file_path: &str, start_sec: f64, options: Option<&serde_j
         filter_phase: String::new(),
         peq_json: json("peq"),
         conv_json: json("conv"),
-        ultrasonic_filter: None,
         dop: None,
         dsd_48k: None,
         dither: None,

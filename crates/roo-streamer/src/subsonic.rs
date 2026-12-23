@@ -65,8 +65,6 @@ pub struct SubsonicDspProfile {
     #[serde(default)]
     pub dither: Option<String>,
     #[serde(default)]
-    pub ultrasonic_filter: Option<String>,
-    #[serde(default)]
     pub peq_json: Option<String>,
     #[serde(default)]
     pub conv_json: Option<String>,
@@ -84,7 +82,6 @@ impl Default for SubsonicDspProfile {
             filter_phase: default_subsonic_filter_phase(),
             dsd_order: default_subsonic_dsd_order(),
             dither: Some("tpdf".to_string()),
-            ultrasonic_filter: None,
             peq_json: None,
             conv_json: None,
             dop: false,
@@ -194,7 +191,6 @@ pub fn build_subsonic_dsp_options(song_path: &str, src_rate: u32, profile: &Subs
         },
         peq_json: profile.peq_json.clone().filter(|s| !s.trim().is_empty()),
         conv_json: profile.conv_json.clone().filter(|s| !s.trim().is_empty()),
-        ultrasonic_filter: profile.ultrasonic_filter.clone().filter(|s| !s.trim().is_empty()),
         dop: Some(profile.dop),
         dsd_48k: None,
         dither: profile.dither.clone().filter(|s| !s.trim().is_empty()),

@@ -1050,7 +1050,6 @@
     '強力': 'Strong',
     '削波修復': 'De-Clip',
     '目前為本機輸出（System Output），播放時將自動以 2x PCM（最高 96kHz，獨佔模式可達 4x）升頻並保留所選濾波器；原生 DSD 升頻於 DLNA 設備生效。': 'System Output active: automatically upsamples to 2x PCM (up to 96 kHz, or 4x in Exclusive mode) with your selected filter; native DSD upsampling applies to DLNA/ASIO devices.',
-    '超音波防護': 'Ultrasonic Guard',
     '量化抖動': 'Dithering',
     'DAC 位元深度': 'DAC Bit Depth',
     '自動': 'Auto',
@@ -1239,9 +1238,6 @@
     '寬鬆 -6.0 dBTP 餘裕': 'Conservative -6.0 dBTP headroom',
     '高電平 -0.5 dBTP 餘裕': 'High-level -0.5 dBTP headroom',
     '自迴歸模型平頂削波重建': 'Autoregressive flat-top de-clipping reconstruction',
-    '30 kHz 截止：濾除高解析來源 30 kHz 以上的超音波內容 (44.1k / 48k 來源不作用)': '30 kHz cutoff: removes content above 30 kHz from hi-res sources (no effect on 44.1k / 48k)',
-    '40 kHz 截止：濾除高解析來源 40 kHz 以上的超音波內容 (44.1k / 48k 來源不作用)': '40 kHz cutoff: removes content above 40 kHz from hi-res sources (no effect on 44.1k / 48k)',
-    '關閉超音波防護 (無濾波)': 'Disable ultrasonic guard (no filtering)',
     'TPDF：標準三角形機率密度抖動 (錄音室標準，絕對線性)': 'TPDF: Standard triangular PDF dither (studio reference, strictly linear)',
     'HP-TPDF：高頻加權三角形抖動 (降低人耳敏感區底噪 ~4.3dB)': 'HP-TPDF: High-pass triangular dither (~4.3 dB lower audible-band noise floor)',
     'Noise-Shaped (LNS15)：取樣率自適應 15 階 Terhardt / ISO-226 心理聲學噪聲整形 + 超聲保護階梯': 'Noise-Shaped (LNS15): Sample-rate adaptive 15-tap Terhardt / ISO-226 psychoacoustic noise shaping with ultrasonic guard',
@@ -1627,7 +1623,6 @@
     [/^無法使用：無法開啟 TCP (\d+)：(.+)$/, 'Unavailable: could not open TCP $1: $2'],
     [/^音量 \((\d+)%\)$/, 'Volume ($1%)'],
     [/^透過 DLNA \/ UPnP 串流, (.+)$/, 'Via DLNA / UPnP, $1'],
-    [/^64-bit 浮點即時超取樣調變 ➔ (.+?) \(1-bit \/ (.+?) • (.+?) • (.+?) • 防護 (.+?)\)$/, '64-bit Float Real-Time Modulation ➔ $1 (1-bit / $2 • $3 • $4 • Guard $5)'],
   ];
 
   // ---------------- 訊息模板（‖ 代表程式插值處，編譯成 ^…$ regex） ----------------

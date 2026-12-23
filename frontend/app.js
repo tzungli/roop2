@@ -172,7 +172,6 @@ function effectiveDspForTrack(track, dspOverride = null) {
     enabled: false,
     dsdTransport: cfg.dsdTransport === 'dop' && exactDop ? 'dop' : 'native',
     dsd48k: false,
-    ultrasonicFilter: 'none',
     dacBits: 0,
     dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB,
     declip: false,
@@ -654,24 +653,6 @@ function localDspActive(track = null) {
   return (!analogLock && !!dsp.enabled) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || hasActiveDspExtra(dsp) || (rg.active && rg.hasGainOffset);
 }
 
-// 超音波防護只有 none / 30k / 40k；舊版的 20k、50k 轉為最接近的檔位。
-function normalizeUltrasonicFilter(mode) {
-  const m = String(mode || '').trim().toLowerCase();
-  if (m === '20k' || m === '30k') return '30k';
-  if (m === '40k' || m === '50k') return '40k';
-  return 'none';
-}
-
-// 實際會作用在這首曲目上的超音波防護：沒有任何 DSP 作用時不濾波，讓 PCM 位元完美直出；
-// 44.1k / 48k 來源沒有可濾除的超音波，引擎一律略過；DSD 檔未經升頻引擎時由降採樣濾波處理。
-function effectiveUltrasonicFilter(track = null) {
-  const mode = normalizeUltrasonicFilter(state.dsp && state.dsp.ultrasonicFilter);
-  if (mode === 'none' || !localDspActive(track)) return 'none';
-  if (track && isDsdFilePath(track.filePath)) return state.dsp.enabled ? mode : 'none';
-  const srcRate = Number(track && track.sampleRate) || 0;
-  return srcRate > 0 && srcRate <= 48000 ? 'none' : mode;
-}
-
 // ----------------- Filter plugin registry UI -----------------
 // 濾波器清單來自引擎的插件註冊表（main.js IPC dsp:listFilterPlugins）。
 // 設定頁的濾波器按鈕與滑鼠提示全部由插件描述卡動態生成；新增濾波器只需在
@@ -787,7 +768,6 @@ function buildDspOptions(track, dspOverride = null) {
     dop: dopMode,
     dsd48k: !!(dspCfg.dsd48k && !dopMode),
     filterPhase: dspCfg.filterPhase || 'precise-linear',
-    ultrasonicFilter: normalizeUltrasonicFilter(dspCfg.ultrasonicFilter),
     dither: dspCfg.dither || 'tpdf',
     peq: peqPayload,
     conv: convPayload,
@@ -867,7 +847,6 @@ const state = {
         dsfDirect: saved.dsfDirect === true,
         dsd48k: saved.dsd48k === true,
         filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
-        ultrasonicFilter: normalizeUltrasonicFilter(saved.ultrasonicFilter),
         dither: normalizeDither(saved.dither),
         dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(saved.dacBits, 10)) ? parseInt(saved.dacBits, 10) : 0,
         dsdHeadroomDb: normalizeDsdHeadroomDb(saved.dsdHeadroomDb),
@@ -901,7 +880,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', ultrasonicFilter: 'none', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB, headroomEnabled: false, headroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB, headroomEnabled: false, headroomDb: -3, declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), delayLMs: 0, delayRMs: 0, balanceDb: 0, invertL: false, invertR: false, loudnessEnabled: false, loudnessAttenuationDb: -15, crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -18117,7 +18096,6 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const dsdMode = '';
     const dsdOrder = state.dsp.dsdOrder || 5;
     const filterPhase = state.dsp.filterPhase || 'precise-linear';
-    const ultrasonicFilter = effectiveUltrasonicFilter(track);
     const dither = (state.dsp && state.dsp.dither) || 'tpdf';
     const rgInfo = computeReplayGainInfo(track);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
@@ -18139,7 +18117,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       if (dsdRates.includes(targetDsdRate)) {
         const dsdUrl = await window.electronAPI.getSoxStreamUrl(
           track.filePath, startSec, 0, state.dsp.rateMode, dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
           null, false, true, dspExtraJson
         );
         if (dsdUrl && await exclusiveStartStream(track, startSec, dsdUrl, targetDsdRate, { dsdNative: true, pcmBits: 1 })) {
@@ -18152,7 +18130,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       }
     }
     if (requestedDsd && wantDop && useExclusive && exclusiveSupportedRates().includes(176400)) {
-      const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, rgGainDb, true, false, null, false, false, dspExtraJson);
+      const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqJson, convJson, dither, rgGainDb, true, false, null, false, false, dspExtraJson);
       if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400, { pcmBits: 24 })) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
@@ -18170,7 +18148,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
         const progressive = exRate >= 352800 || outBits === 32;
         const exUrl = await window.electronAPI.getSoxStreamUrl(
           track.filePath, startSec, exRate, '', dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
           outBits, false, progressive, dspExtraJson
         );
         if (exUrl && await exclusiveStartStream(track, startSec, exUrl, exRate, { pcmBits: outBits })) {
@@ -18187,7 +18165,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       if (isAsio) return;
     }
 
-    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k), null, false, false, dspExtraJson);
+    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k), null, false, false, dspExtraJson);
     if (!streamUrl) {
       playerArtist.textContent = '無法建立 SoX 升頻串流服務';
       return;
@@ -18357,14 +18335,6 @@ function updateSignalPathUI(track = null) {
     if (dspActivePhaseHint) dspActivePhaseHint.textContent = phasePill.textContent;
   }
 
-  const curUltrasonic = normalizeUltrasonicFilter(state.dsp.ultrasonicFilter);
-  const ultrasonicPill = document.querySelector(`#dspUltrasonicSelector .dsp-pill[data-ultrasonic="${curUltrasonic}"]`);
-  const dspActiveUltrasonicHint = document.getElementById('dspActiveUltrasonicHint');
-  if (ultrasonicPill) {
-    document.querySelectorAll('#dspUltrasonicSelector .dsp-pill').forEach(p => p.classList.remove('active'));
-    ultrasonicPill.classList.add('active');
-    if (dspActiveUltrasonicHint) dspActiveUltrasonicHint.textContent = ultrasonicPill.textContent;
-  }
 
   const curDither = state.dsp.dither || 'tpdf';
   const ditherPill = document.querySelector(`#dspDitherSelector .dsp-pill[data-dither="${curDither}"]`);
@@ -18638,24 +18608,6 @@ function updateSignalPathUI(track = null) {
     } else {
       convArrow.style.display = 'none';
       convStage.style.display = 'none';
-    }
-  }
-
-  // Ultrasonic Filter stage node
-  const ultrasonicStage = document.getElementById('signalUltrasonicStage');
-  const ultrasonicArrow = document.getElementById('signalUltrasonicArrow');
-  const ultrasonicMode = effectiveUltrasonicFilter(track);
-  if (ultrasonicStage && ultrasonicArrow) {
-    if (ultrasonicMode !== 'none') {
-      ultrasonicArrow.style.display = 'block';
-      ultrasonicStage.style.display = 'flex';
-      const ultrasonicTitle = document.getElementById('signalUltrasonicTitle');
-      const ultrasonicDesc = document.getElementById('signalUltrasonicDesc');
-      if (ultrasonicTitle) ultrasonicTitle.textContent = `超音波噪聲防護 (${ultrasonicMode.toUpperCase()})`;
-      if (ultrasonicDesc) ultrasonicDesc.textContent = `${ultrasonicMode.toUpperCase()} 線性相位 FIR 低通濾波：濾除高解析來源的超音波內容`;
-    } else {
-      ultrasonicArrow.style.display = 'none';
-      ultrasonicStage.style.display = 'none';
     }
   }
 
@@ -19226,8 +19178,7 @@ function updateSignalPathUI(track = null) {
               const mhz = getDsdMhz(outMode);
               const modeUpper = dopOut ? 'DSD64 DoP' : outMode.toUpperCase();
               const orderStr = dsdOrderLabel(dspNow.dsdOrder);
-              const ultrasonic = ultrasonicMode !== 'none' ? ` • 防護 ${ultrasonicMode}` : '';
-              timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName}${ultrasonic})`;
+              timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName})`;
             } else {
               const tgtRate = plan ? plan.rate : calculateTargetSampleRate(srcRate, dspNow.rateMode);
               const outBitsLabel = plan ? plan.bits : 24;
@@ -19719,7 +19670,6 @@ function applyMusePreset(presetKey) {
     state.dsp.rateMode = '4x';
     state.dsp.filterPhase = 'precise-linear';
     state.dsp.dsdOrder = 5;
-    state.dsp.ultrasonicFilter = 'none';
   } else if (PEQ_PRESETS[presetKey]) {
     const pb = PEQ_PRESETS[presetKey];
     state.dsp.peq.bands.forEach((b, i) => {
@@ -22340,9 +22290,6 @@ function syncDspInteractionConstraints() {
     document.querySelectorAll('#dspPhaseSelector .dsp-pill[data-phase^="sinc-"]').forEach(p => {
       setDspPillDisabled(p, true, msg('延遲超過 0.7 秒，即時來源改用切趾・陡降', 'Adds over 0.7 s of delay; live sources use Apod-3 instead'));
     });
-    document.querySelectorAll('#dspUltrasonicSelector .dsp-pill').forEach(p => {
-      setDspPillDisabled(p, true, msg('不適用於即時來源', 'Not available for live sources'));
-    });
   }
   const linearPhaseEl = document.getElementById('toggleMusePeqLinearPhase');
   if (linearPhaseEl && !analogExclusive) {
@@ -22729,25 +22676,6 @@ function initDspControls() {
       dspDsdHeadroomSelector.querySelectorAll('.dsp-pill[data-dsd-headroom]').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      triggerLiveDspUpdate();
-    });
-  }
-
-  // 超音波噪聲防護濾波器選擇 (none, 30k, 40k)
-  const dspUltrasonicSelector = document.getElementById('dspUltrasonicSelector');
-  const dspActiveUltrasonicHint = document.getElementById('dspActiveUltrasonicHint');
-  if (dspUltrasonicSelector) {
-    dspUltrasonicSelector.addEventListener('click', (e) => {
-      const btn = e.target.closest('.dsp-pill');
-      if (!btn || btn.disabled) return;
-      const mode = normalizeUltrasonicFilter(btn.getAttribute('data-ultrasonic'));
-
-      dspUltrasonicSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
-
-      state.dsp.ultrasonicFilter = mode;
-      localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      if (dspActiveUltrasonicHint) dspActiveUltrasonicHint.textContent = btn.textContent;
       triggerLiveDspUpdate();
     });
   }
@@ -25661,7 +25589,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
   if (!window.electronAPI || !window.electronAPI.exclusiveQueueNext) return;
   if (exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
   // 音效與升頻要讓下一首的前振鈴接進目前曲目的結尾，必須在結尾算好之前備妥下一首
-  const processed = (state.dsp && state.dsp.enabled) || peqPayloadJson() || convPayloadJson() || hasActiveDspExtra() || effectiveUltrasonicFilter(state.queue[state.currentTrackIndex]) !== 'none';
+  const processed = (state.dsp && state.dsp.enabled) || peqPayloadJson() || convPayloadJson() || hasActiveDspExtra();
   const leadSec = processed ? 20.0 : 10.0;
   if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= leadSec)) return;
   exclusiveGaplessQueuedFor = state.currentTrackIndex;
@@ -25687,7 +25615,6 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
     const wantDop = dsp.dsdTransport === 'dop';
     const dsdOrder = (state.dsp && state.dsp.dsdOrder) || 5;
     const filterPhase = (state.dsp && state.dsp.filterPhase) || 'precise-linear';
-    const ultrasonicFilter = effectiveUltrasonicFilter(nextTrack);
     const dither = (state.dsp && state.dsp.dither) || 'tpdf';
     const dsd48k = !!(state.dsp && state.dsp.dsd48k);
     let nextUrl = null;
@@ -25704,7 +25631,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         if (dsdBase * dsdMult !== exclusiveRate) return;
         nextUrl = await window.electronAPI.getSoxStreamUrl(
           nextTrack.filePath, 0, 0, state.dsp.rateMode, dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, dsd48k, null, true, true, dspExtraJson
+          peqJson, convJson, dither, rgGainDb, false, dsd48k, null, true, true, dspExtraJson
         );
       }
     } else if (isDsdFile && !engineOn) {
@@ -25722,7 +25649,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         if (exclusiveRate !== 176400 || exclusiveBits !== 24) return;
         nextUrl = await window.electronAPI.getSoxStreamUrl(
           nextTrack.filePath, 0, 176400, 'dsd64', dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, true, false, 24, true, true, dspExtraJson
+          peqJson, convJson, dither, rgGainDb, true, false, 24, true, true, dspExtraJson
         );
       } else {
         const effTarget = requestedDsd ? calculateTargetSampleRate(srcRate, '4x') : rawTarget;
@@ -25732,7 +25659,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         if (outBits !== exclusiveBits) return;
         nextUrl = await window.electronAPI.getSoxStreamUrl(
           nextTrack.filePath, 0, exRate, '', dsdOrder, filterPhase,
-          peqJson, convJson, ultrasonicFilter, dither, rgGainDb, false, dsd48k,
+          peqJson, convJson, dither, rgGainDb, false, dsd48k,
           outBits, true, (exRate >= 352800 || outBits === 32), dspExtraJson
         );
       }
@@ -30380,7 +30307,6 @@ function cloneDspConfig(dspObj) {
     dsfDirect: src.dsfDirect === true,
     dsd48k: !!src.dsd48k,
     filterPhase: isValidFilterPhaseId(src.filterPhase) ? src.filterPhase : 'precise-linear',
-    ultrasonicFilter: normalizeUltrasonicFilter(src.ultrasonicFilter),
     dither: normalizeDither(src.dither),
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
     dsdHeadroomDb: normalizeDsdHeadroomDb(src.dsdHeadroomDb),
@@ -30546,16 +30472,6 @@ function syncDspControlsFromState() {
     p.classList.toggle('active', active);
     if (active) {
       const hint = document.getElementById('dspActivePhaseHint');
-      if (hint) hint.textContent = p.textContent;
-    }
-  });
-
-  const curUltra = normalizeUltrasonicFilter(state.dsp.ultrasonicFilter);
-  document.querySelectorAll('#dspUltrasonicSelector .dsp-pill').forEach(p => {
-    const active = p.getAttribute('data-ultrasonic') === curUltra;
-    p.classList.toggle('active', active);
-    if (active) {
-      const hint = document.getElementById('dspActiveUltrasonicHint');
       if (hint) hint.textContent = p.textContent;
     }
   });
@@ -33234,7 +33150,6 @@ function buildSubsonicDspProfile() {
     filterPhase: String(dspCfg.filterPhase || 'precise-linear'),
     dsdOrder: normalizeDsdOrder(dspCfg.dsdOrder),
     dither: dspCfg.dither || 'tpdf',
-    ultrasonicFilter: normalizeUltrasonicFilter(dspCfg.ultrasonicFilter),
     peqJson: peqStr || null,
     convJson: convStr || null,
     dop: dspCfg.dsdTransport === 'dop',
