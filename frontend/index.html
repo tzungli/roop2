@@ -3165,9 +3165,9 @@
                     <br>• <strong>5 階標準 (SDM-5)</strong>：5 階 CRFB 級聯共振回授（H<sub>&infin;</sub> = 1.55），CPU 佔用極低（DSD512 達 3.7x 即時速度）。<strong>聲音特性</strong>：溫潤厚實、中頻飽滿、類比氛圍感濃郁。
                     <br>• <strong>7 階標準 (SDM-7)</strong>：7 階 CLANS 閉迴路局部反饋（H<sub>&infin;</sub> = 1.50），推噪斜率達 <strong>52.6 dB/oct</strong>。<strong>聲音特性</strong>：背景極致漆黑寧靜、微動態解析度高、音場更為開闊。
                     <br>• <strong>5 階延伸補償 (EC-5)</strong>：高增益 5 階 NTF（H<sub>&infin;</sub> = 1.88）搭配 AVX2 M=4 / L=32 Trellis 誤差修正，DSD64 ~ DSD256 的 20–50 kHz 噪聲比 SDM-5 低 <strong>12.6 ~ 12.7 dB</strong>。<strong>聲音特性</strong>：保留 5 階自然寬鬆的音樂味，同時大幅提升高頻透明感與線條密度。
-                    <br>• <strong>5 階超淨補償 (EC-5 Ultra)</strong>：專為 DSD256/DSD512 調校之雙頻段非對稱 5 階 Trellis（H<sub>&infin;</sub> = 1.82，14.5k/36kHz 諧振），DSD256 的 20–50 kHz 噪聲為 <strong>-139.0 dB</strong>。<strong>聲音特性</strong>：兼具 5 階溫潤柔美音色與極度乾淨的超聲底噪，對敏感型高音單體更友善。
+                    <br>• <strong>5 階超淨補償 (EC-5 Ultra)</strong>：雜訊整形更強的 5 階 Trellis（H<sub>&infin;</sub> = 1.86），選擇路徑時會一併考量積分器狀態，滿刻度時也比 EC-5 穩定。各取樣率的音訊頻帶雜訊都比 EC-5 低約 4 dB，DSD256 訊噪比 <strong>200.8 dB</strong>。<strong>聲音特性</strong>：保有 5 階溫潤柔美音色，底噪更低。
                     <br>• <strong>7 階延伸補償 (EC-7)</strong>：高增益 7 階 NTF（H<sub>&infin;</sub> = 1.78）搭配 AVX2 四路平行 M=4 / L=32 Trellis 與自適應軟限幅，DSD256 訊噪比達 <strong>232.3 dB</strong>。<strong>聲音特性</strong>：極致純淨通透、弱音殘響與立體堂音細節極為豐富。
-                    <br>• <strong>7 階超淨補償 (EC-7 Ultra)</strong>：雙頻段非對稱 7 階旗艦 Trellis（9.5k/18.5k/38kHz 諧振），DSD256 的 20–50 kHz 噪聲為 <strong>-162.0 dB</strong>、訊噪比 <strong>226.5 dB</strong>。<strong>聲音特性</strong>：兼具最高解析、極深音場與最純淨超聲頻段，DSD256 / DSD512 旗艦首選。
+                    <br>• <strong>7 階超淨補償 (EC-7 Ultra)</strong>：雜訊整形更強的 7 階旗艦 Trellis（H<sub>&infin;</sub> = 1.85），路徑選擇方式與 EC-5 Ultra 相同。各取樣率的音訊頻帶雜訊都比 EC-7 低約 4 dB，DSD128 訊噪比 <strong>205.9 dB</strong>。DSD64 的 50–100 kHz 噪聲比 EC-7 高約 6 dB。<strong>聲音特性</strong>：兼具最高解析與極深音場，DSD128 以上首選。
                     <br>• <strong>7 階網格前瞻 (Trellis-7 M8)</strong>：7 階雙頻段非對稱諧振＋AVX2 雙組 <strong>M=8 / L=64 寬束 8 路徑網格前瞻搜尋</strong>（支援 DSD64～DSD256）。<strong>聲音特性</strong>：最深前瞻最佳化帶來最低切換雜訊與極致微弱訊號線性度，呈現如臨現場的空氣感與綿密質感。
                   </p>
 
@@ -3210,10 +3210,10 @@
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階超淨補償 (EC-5 Ultra)</td>
-                          <td style="padding: 8px 10px;">129.4 dB</td>
-                          <td style="padding: 8px 10px;">-152.5 dB</td>
-                          <td style="padding: 8px 10px;">-69.9 dB</td>
-                          <td style="padding: 8px 10px;">-141.9 dBFS</td>
+                          <td style="padding: 8px 10px;">134.5 dB</td>
+                          <td style="padding: 8px 10px;">-155.1 dB</td>
+                          <td style="padding: 8px 10px;">-73.2 dB</td>
+                          <td style="padding: 8px 10px;">-146.9 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階延伸補償 (EC-7)</td>
@@ -3224,10 +3224,10 @@
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階超淨補償 (EC-7 Ultra)</td>
-                          <td style="padding: 8px 10px;">155.5 dB</td>
-                          <td style="padding: 8px 10px;">-180.2 dB</td>
-                          <td style="padding: 8px 10px;">-69.9 dB</td>
-                          <td style="padding: 8px 10px;">-168.5 dBFS</td>
+                          <td style="padding: 8px 10px;">161.1 dB</td>
+                          <td style="padding: 8px 10px;">-185.3 dB</td>
+                          <td style="padding: 8px 10px;">-71.5 dB</td>
+                          <td style="padding: 8px 10px;">-174.6 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階網格前瞻 (Trellis-7 M8)</td>
@@ -3260,10 +3260,10 @@
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階超淨補償 (EC-5 Ultra)</td>
-                          <td style="padding: 8px 10px;">156.2 dB</td>
-                          <td style="padding: 8px 10px;">-179.3 dB</td>
-                          <td style="padding: 8px 10px;">-103.8 dB</td>
-                          <td style="padding: 8px 10px;">-168.7 dBFS</td>
+                          <td style="padding: 8px 10px;">167.6 dB</td>
+                          <td style="padding: 8px 10px;">-190.7 dB</td>
+                          <td style="padding: 8px 10px;">-107.7 dB</td>
+                          <td style="padding: 8px 10px;">-180.2 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階延伸補償 (EC-7)</td>
@@ -3274,10 +3274,10 @@
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階超淨補償 (EC-7 Ultra)</td>
-                          <td style="padding: 8px 10px;">191.1 dB</td>
-                          <td style="padding: 8px 10px;">-218.0 dB</td>
-                          <td style="padding: 8px 10px;">-116.0 dB</td>
-                          <td style="padding: 8px 10px;">-204.0 dBFS</td>
+                          <td style="padding: 8px 10px;">205.9 dB</td>
+                          <td style="padding: 8px 10px;">-229.5 dB</td>
+                          <td style="padding: 8px 10px;">-119.7 dB</td>
+                          <td style="padding: 8px 10px;">-219.3 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階網格前瞻 (Trellis-7 M8)</td>
@@ -3310,10 +3310,10 @@
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階超淨補償 (EC-5 Ultra)</td>
-                          <td style="padding: 8px 10px;">180.9 dB</td>
-                          <td style="padding: 8px 10px;">-204.7 dB</td>
-                          <td style="padding: 8px 10px;">-139.0 dB</td>
-                          <td style="padding: 8px 10px;">-193.4 dBFS</td>
+                          <td style="padding: 8px 10px;">200.8 dB</td>
+                          <td style="padding: 8px 10px;">-223.9 dB</td>
+                          <td style="padding: 8px 10px;">-141.0 dB</td>
+                          <td style="padding: 8px 10px;">-213.2 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階延伸補償 (EC-7)</td>
@@ -3324,10 +3324,10 @@
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階超淨補償 (EC-7 Ultra)</td>
-                          <td style="padding: 8px 10px;">226.5 dB</td>
-                          <td style="padding: 8px 10px;">-254.2 dB</td>
-                          <td style="padding: 8px 10px;">-162.0 dB</td>
-                          <td style="padding: 8px 10px;">-240.8 dBFS</td>
+                          <td style="padding: 8px 10px;">232.3 dB</td>
+                          <td style="padding: 8px 10px;">-272.3 dB</td>
+                          <td style="padding: 8px 10px;">-162.7 dB</td>
+                          <td style="padding: 8px 10px;">-264.3 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階網格前瞻 (Trellis-7 M8)</td>
@@ -3360,10 +3360,10 @@
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階超淨補償 (EC-5 Ultra)</td>
-                          <td style="padding: 8px 10px;">208.4 dB</td>
-                          <td style="padding: 8px 10px;">-231.3 dB</td>
-                          <td style="padding: 8px 10px;">-165.5 dB</td>
-                          <td style="padding: 8px 10px;">-220.9 dBFS</td>
+                          <td style="padding: 8px 10px;">230.0 dB</td>
+                          <td style="padding: 8px 10px;">-255.4 dB</td>
+                          <td style="padding: 8px 10px;">-165.3 dB</td>
+                          <td style="padding: 8px 10px;">-246.4 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階延伸補償 (EC-7)</td>
@@ -3377,7 +3377,7 @@
                           <td style="padding: 8px 10px;">232.4 dB</td>
                           <td style="padding: 8px 10px;">-277.9 dB</td>
                           <td style="padding: 8px 10px;">-165.9 dB</td>
-                          <td style="padding: 8px 10px;">-281.3 dBFS</td>
+                          <td style="padding: 8px 10px;">-309.4 dBFS</td>
                         </tr>
                       </tbody>
                     </table>
@@ -3581,7 +3581,7 @@
                     <li><strong>高線性溫潤平衡組合</strong>：<code>切趾・均衡 (Apod-2)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD128 / DSD256</code> ➔ <code>關閉</code>。人聲與微細節透明自然、超聲噪聲更低且 CPU 負載輕盈。</li>
                     <li><strong>老 CD 母帶淨化組合</strong>：<code>切趾・陡降 (Apod-3) 或 高斯・極致長階 (Gauss-XL)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra) 或 7 階網格前瞻 (Trellis-7 M8)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD256</code>。提前於奈奎斯特前垂直切趾，徹底抹除早期 CD 錄音預響鈴與毛躁感。</li>
                     <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM 或 DSD256</code> ➔ <code>15 階極致整形 (NS-15) / 高通高斯 (HP-Gauss)</code> ➔ <code>關閉</code>。Partitioned FFT 百萬階多相卷積提供平坦至 22.02 kHz 的通帶與針點結像。</li>
-                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>關閉</code>。262k-pt FFT 兩百萬階磚牆結合雙頻段非對稱 7 階 Trellis（DSD512 訊噪比 232.4 dB），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
+                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>高通高斯 (HP-Gauss)</code> ➔ <code>DSD512 / DSD256</code> ➔ <code>關閉</code>。262k-pt FFT 兩百萬階磚牆結合 7 階超淨 Trellis（DSD512 訊噪比 232.4 dB），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
                   </ul>
 
                   <!-- 區塊六：電台音質強化與類比模擬模組 -->
@@ -4452,8 +4452,8 @@
                       <button class="dsp-pill pill-dsd" data-order="7" title="SDM-7：7 階 Σ-Δ 標準調變（CLANS 三重諧振零點，極致微動態解析與寬廣音場）">7 階標準</button>
                       <button class="dsp-pill pill-dsd" data-order="50" title="EC-5：5 階延伸補償調變（高 H∞=1.88 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +10~14 dB、超聲噪聲 -12~-13.5 dB）">5 階延伸補償</button>
                       <button class="dsp-pill pill-dsd" data-order="70" title="EC-7：7 階延伸補償調變（高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，DSD256 SNR 達 245.5 dB，極致純淨與立體堂音）">7 階延伸補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="55" title="EC-5 Ultra：5 階超淨補償調變（雙頻段非對稱 14.5k/36kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 超聲底噪 -186.38 dBFS）">5 階超淨補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="75" title="EC-7 Ultra：7 階超淨補償調變（雙頻段非對稱 9.5k/18.5k/38kHz 諧振 + AVX2 M=4/L=32 Trellis，DSD512 帶內 SNR 達 254.26 dB、超聲底噪 -222.68 dBFS）">7 階超淨補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="55" title="EC-5 Ultra：5 階超淨補償調變（AVX2 M=4/L=32 Trellis，音訊頻帶雜訊比 EC-5 低約 4 dB）">5 階超淨補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="75" title="EC-7 Ultra：7 階超淨補償調變（AVX2 M=4/L=32 Trellis，音訊頻帶雜訊比 EC-7 低約 4 dB）">7 階超淨補償</button>
                       <button class="dsp-pill pill-dsd" data-order="79" title="Trellis-7 M8：7 階 8 路徑網格前瞻搜尋調變（AVX2 雙組 M=8 / L=64 寬束 Trellis，支援 DSD64～DSD256，極致帶內 SNR 與更低切換率）">7 階網格前瞻</button>
                     </div>
                   </div>

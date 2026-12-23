@@ -522,9 +522,9 @@
                 <br>• <strong>SDM-5</strong>: 5th-order CRFB modulator (H<sub>&infin;</sub> = 1.55), ultra-low CPU load (3.7x real-time at DSD512). <strong>Sonic Character</strong>: Warm, full-bodied midrange with inviting analog musicality.
                 <br>• <strong>SDM-7</strong>: 7th-order CLANS modulator (H<sub>&infin;</sub> = 1.50, <strong>52.6 dB/oct</strong> noise-shaping slope). <strong>Sonic Character</strong>: Pitch-black background, crisp micro-dynamics, and expanded soundstage width.
                 <br>• <strong>EC-5</strong>: High-gain 5th-order NTF (H<sub>&infin;</sub> = 1.88) with AVX2 M=4 / L=32 Trellis error compensation (20–50 kHz noise 12.6 to 12.7 dB below SDM-5 at DSD64 to DSD256). <strong>Sonic Character</strong>: Preserves 5th-order warmth while markedly improving treble clarity and tonal density.
-                <br>• <strong>EC-5 Ultra</strong>: Dual-band asymmetric 5th-order Trellis (H<sub>&infin;</sub> = 1.82, 14.5k/36kHz notches) tuned for DSD256/DSD512 (-139.0 dB of 20–50 kHz noise at DSD256). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone paired with an ultra-clean ultrasonic floor friendly to sensitive tweeters.
+                <br>• <strong>EC-5 Ultra</strong>: 5th-order Trellis with stronger noise shaping (H<sub>&infin;</sub> = 1.86) that also weighs the integrator states when it chooses a path, so it stays more stable than EC-5 at full scale. Audio-band noise is about 4 dB below EC-5 at every rate (<strong>200.8 dB SNR</strong> at DSD256). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone with a lower noise floor.
                 <br>• <strong>EC-7</strong>: High-gain 7th-order NTF (H<sub>&infin;</sub> = 1.78) with 4-wide AVX2 M=4 / L=32 Trellis (232.3 dB SNR at DSD256). <strong>Sonic Character</strong>: Ultra-pure transparency with lifelike room reverberation and micro-detail.
-                <br>• <strong>EC-7 Ultra</strong>: Flagship dual-band asymmetric 7th-order Trellis (9.5k/18.5k/38kHz notches), with <strong>-162.0 dB</strong> of 20–50 kHz noise and <strong>226.5 dB SNR</strong> at DSD256. <strong>Sonic Character</strong>: Maximum resolution, deepest soundstage, and cleanest ultrasonic spectrum for DSD256/DSD512.
+                <br>• <strong>EC-7 Ultra</strong>: Flagship 7th-order Trellis with stronger noise shaping (H<sub>&infin;</sub> = 1.85) and the same path selection as EC-5 Ultra. Audio-band noise is about 4 dB below EC-7 at every rate (<strong>205.9 dB SNR</strong> at DSD128). At DSD64 its 50–100 kHz noise is about 6 dB above EC-7. <strong>Sonic Character</strong>: Maximum resolution and the deepest soundstage, best at DSD128 and above.
                 <br>• <strong>Trellis-7 M8</strong>: 7th-order dual-band asymmetric resonator with AVX2 dual <strong>M=8 / L=64 8-path look-ahead Trellis</strong> (DSD64–DSD256). <strong>Sonic Character</strong>: Deepest look-ahead optimization for the lowest switching noise, supreme low-level linearity, and tactile, holographic air.
               </p>
 
@@ -567,10 +567,10 @@
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
-                      <td style="padding: 8px 10px;">129.4 dB</td>
-                      <td style="padding: 8px 10px;">-152.5 dB</td>
-                      <td style="padding: 8px 10px;">-69.9 dB</td>
-                      <td style="padding: 8px 10px;">-141.9 dBFS</td>
+                      <td style="padding: 8px 10px;">134.5 dB</td>
+                      <td style="padding: 8px 10px;">-155.1 dB</td>
+                      <td style="padding: 8px 10px;">-73.2 dB</td>
+                      <td style="padding: 8px 10px;">-146.9 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
@@ -581,10 +581,10 @@
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
-                      <td style="padding: 8px 10px;">155.5 dB</td>
-                      <td style="padding: 8px 10px;">-180.2 dB</td>
-                      <td style="padding: 8px 10px;">-69.9 dB</td>
-                      <td style="padding: 8px 10px;">-168.5 dBFS</td>
+                      <td style="padding: 8px 10px;">161.1 dB</td>
+                      <td style="padding: 8px 10px;">-185.3 dB</td>
+                      <td style="padding: 8px 10px;">-71.5 dB</td>
+                      <td style="padding: 8px 10px;">-174.6 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
@@ -617,10 +617,10 @@
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
-                      <td style="padding: 8px 10px;">156.2 dB</td>
-                      <td style="padding: 8px 10px;">-179.3 dB</td>
-                      <td style="padding: 8px 10px;">-103.8 dB</td>
-                      <td style="padding: 8px 10px;">-168.7 dBFS</td>
+                      <td style="padding: 8px 10px;">167.6 dB</td>
+                      <td style="padding: 8px 10px;">-190.7 dB</td>
+                      <td style="padding: 8px 10px;">-107.7 dB</td>
+                      <td style="padding: 8px 10px;">-180.2 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
@@ -631,10 +631,10 @@
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
-                      <td style="padding: 8px 10px;">191.1 dB</td>
-                      <td style="padding: 8px 10px;">-218.0 dB</td>
-                      <td style="padding: 8px 10px;">-116.0 dB</td>
-                      <td style="padding: 8px 10px;">-204.0 dBFS</td>
+                      <td style="padding: 8px 10px;">205.9 dB</td>
+                      <td style="padding: 8px 10px;">-229.5 dB</td>
+                      <td style="padding: 8px 10px;">-119.7 dB</td>
+                      <td style="padding: 8px 10px;">-219.3 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
@@ -667,10 +667,10 @@
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
-                      <td style="padding: 8px 10px;">180.9 dB</td>
-                      <td style="padding: 8px 10px;">-204.7 dB</td>
-                      <td style="padding: 8px 10px;">-139.0 dB</td>
-                      <td style="padding: 8px 10px;">-193.4 dBFS</td>
+                      <td style="padding: 8px 10px;">200.8 dB</td>
+                      <td style="padding: 8px 10px;">-223.9 dB</td>
+                      <td style="padding: 8px 10px;">-141.0 dB</td>
+                      <td style="padding: 8px 10px;">-213.2 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
@@ -681,10 +681,10 @@
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
-                      <td style="padding: 8px 10px;">226.5 dB</td>
-                      <td style="padding: 8px 10px;">-254.2 dB</td>
-                      <td style="padding: 8px 10px;">-162.0 dB</td>
-                      <td style="padding: 8px 10px;">-240.8 dBFS</td>
+                      <td style="padding: 8px 10px;">232.3 dB</td>
+                      <td style="padding: 8px 10px;">-272.3 dB</td>
+                      <td style="padding: 8px 10px;">-162.7 dB</td>
+                      <td style="padding: 8px 10px;">-264.3 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Trellis-7 M8</td>
@@ -717,10 +717,10 @@
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
-                      <td style="padding: 8px 10px;">208.4 dB</td>
-                      <td style="padding: 8px 10px;">-231.3 dB</td>
-                      <td style="padding: 8px 10px;">-165.5 dB</td>
-                      <td style="padding: 8px 10px;">-220.9 dBFS</td>
+                      <td style="padding: 8px 10px;">230.0 dB</td>
+                      <td style="padding: 8px 10px;">-255.4 dB</td>
+                      <td style="padding: 8px 10px;">-165.3 dB</td>
+                      <td style="padding: 8px 10px;">-246.4 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
@@ -734,7 +734,7 @@
                       <td style="padding: 8px 10px;">232.4 dB</td>
                       <td style="padding: 8px 10px;">-277.9 dB</td>
                       <td style="padding: 8px 10px;">-165.9 dB</td>
-                      <td style="padding: 8px 10px;">-281.3 dBFS</td>
+                      <td style="padding: 8px 10px;">-309.4 dBFS</td>
                     </tr>
                   </tbody>
                 </table>
@@ -936,7 +936,7 @@
                 <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD64 / DSD128</code> &rarr; <code>Off</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
                 <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD128 / DSD256</code> &rarr; <code>Off</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
                 <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra / Trellis-7 M8</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
-                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with dual-band 7th-order Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
+                <li><strong>Dual-Flagship Reference Synergy</strong>: <code>Sinc-2M</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>HP-Gauss</code> &rarr; <code>DSD512 / DSD256</code> &rarr; <code>Off</code>. 262k-pt FFT 2.1M-tap brickwall paired with the 7th-order Ultra Trellis (232.4 dB SNR at DSD512) for holographic 3D soundstage depth.</li>
               </ul>
 
               <!-- Section 6: Radio Enhancer & Analog Character Modules -->
