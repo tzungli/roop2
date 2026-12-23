@@ -9,7 +9,7 @@
 
 use std::f64::consts::PI;
 use crate::fir::{bessel_i0, polyphase_dot_product};
-use crate::peq::{BiquadType, PeqBand, PeqChain};
+use crate::peq::{BiquadType, PeqBand, PeqChain, PeqState};
 
 /// A flat-topped run of clipped samples: `start..=end`, all at `level` with the given `sign`.
 struct ClipRun {
@@ -45,20 +45,23 @@ pub fn apply_declipper_stereo(left: &mut [f64], right: &mut [f64]) {
     declip_channel(right);
 }
 
-fn find_clip_runs(ch: &[f64]) -> Vec<ClipRun> {
-    /// Spread within a flat top; allows for 16-bit rounding and dither.
-    const TOL: f64 = 1.0e-4;
+/// Spread within a flat top; allows for 16-bit rounding and dither.
+const TOL: f64 = 1.0e-4;
+const MAX_RUN: usize = 256;
+/// A clipped sample is the highest one within this distance.
+const LOCAL: usize = 2048;
+/// One or two samples at the top are no proof of clipping: accept them only near a longer run at
+/// the same level.
+const SHORT_REACH: usize = 44_100;
+
+/// Flat tops that start at `from` or later, including short ones that need confirmation.
+fn scan_clip_runs(ch: &[f64], from: usize) -> Vec<ClipRun> {
     /// A band-limited peak that is flat to within `TOL` has edges no steeper than twice that.
     const MIN_SLOPE: f64 = 8.0 * TOL;
     const MIN_LEVEL: f64 = 0.1;
-    const MAX_RUN: usize = 256;
-    const LOCAL: usize = 2048;
-    /// One or two samples at the top are no proof of clipping: accept them only near a longer run at
-    /// the same level.
-    const SHORT_REACH: usize = 44_100;
     let n = ch.len();
     let mut runs: Vec<ClipRun> = Vec::new();
-    let mut i = 2usize;
+    let mut i = from.max(2);
     while i + 2 < n {
         let first = ch[i].abs();
         if first < MIN_LEVEL {
@@ -103,7 +106,11 @@ fn find_clip_runs(ch: &[f64]) -> Vec<ClipRun> {
         let curvature = (edge - beyond) / (len + 2) as f64;
         runs.push(ClipRun { start, end, level: hi, sign, edge, curvature });
     }
+    runs
+}
 
+fn find_clip_runs(ch: &[f64]) -> Vec<ClipRun> {
+    let mut runs = scan_clip_runs(ch, 0);
     let confirmed: Vec<(usize, f64, f64)> = runs
         .iter()
         .filter(|r| r.end - r.start >= 2)
@@ -125,17 +132,21 @@ fn find_clip_runs(ch: &[f64]) -> Vec<ClipRun> {
 /// Janssen's method: model the surrounding audio as autoregressive and solve for the clipped samples
 /// that fit it best, never below the level at which they were cut.
 fn declip_channel(ch: &mut [f64]) {
-    const CONTEXT: usize = 1024;
+    let runs = find_clip_runs(ch);
+    rebuild_runs(ch, &runs, 0..runs.len());
+}
+
+/// Rebuild `runs[which]`. The others count as unreliable samples; those nearby change as well.
+fn rebuild_runs(ch: &mut [f64], runs: &[ClipRun], which: std::ops::Range<usize>) {
     const GROUP: usize = 1024;
     const ITERATIONS: usize = 3;
 
-    let runs = find_clip_runs(ch);
     let n = ch.len();
-    let mut next = 0usize;
-    while next < runs.len() {
+    let mut next = which.start;
+    while next < which.end {
         let group_start = runs[next].start;
         let mut after = next + 1;
-        while after < runs.len() && runs[after].end < group_start + GROUP {
+        while after < which.end && runs[after].end < group_start + GROUP {
             after += 1;
         }
         let w0 = group_start.saturating_sub(CONTEXT);
@@ -159,6 +170,97 @@ fn declip_channel(ch: &mut [f64]) {
             }
         }
         next = after;
+    }
+}
+
+/// Audio around a clipped run that the model is built from
+const CONTEXT: usize = 1024;
+
+/// [`apply_declipper_stereo`] for live sources. Output lags by [`Self::LATENCY`] frames, because a
+/// peak can only be judged with the audio after it.
+pub struct LiveDeclipper {
+    left: LiveDeclipChannel,
+    right: LiveDeclipChannel,
+}
+
+struct LiveDeclipChannel {
+    /// The last `HISTORY + LATENCY` input samples, as received and with rebuilt peaks
+    raw: Vec<f64>,
+    rebuilt: Vec<f64>,
+    /// Runs that start before this index are done
+    done: usize,
+    /// Position, level and sign of recent runs that prove clipping
+    confirmed: Vec<(u64, f64, f64)>,
+    /// Position of `raw[0]`
+    base: u64,
+}
+
+impl LiveDeclipper {
+    pub const LATENCY: usize = LOCAL + MAX_RUN + 2;
+
+    pub fn new() -> Self {
+        Self { left: LiveDeclipChannel::new(), right: LiveDeclipChannel::new() }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub fn process_in_place(&mut self, left: &mut [f64], right: &mut [f64]) {
+        self.left.process(left);
+        self.right.process(right);
+    }
+}
+
+impl Default for LiveDeclipper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiveDeclipChannel {
+    const HISTORY: usize = CONTEXT + MAX_RUN + LOCAL;
+
+    fn new() -> Self {
+        let len = Self::HISTORY + LiveDeclipper::LATENCY;
+        Self { raw: vec![0.0; len], rebuilt: vec![0.0; len], done: 0, confirmed: Vec::new(), base: 0 }
+    }
+
+    fn process(&mut self, ch: &mut [f64]) {
+        let n = ch.len();
+        self.raw.extend_from_slice(ch);
+        self.rebuilt.extend_from_slice(ch);
+        let len = self.raw.len();
+
+        let mut runs = scan_clip_runs(&self.raw, LOCAL);
+        for r in runs.iter().filter(|r| r.end - r.start >= 2) {
+            let at = self.base + r.start as u64;
+            if self.confirmed.last().is_none_or(|c| c.0 < at) {
+                self.confirmed.push((at, r.level, r.sign));
+            }
+        }
+        let oldest = (self.base + LOCAL as u64).saturating_sub(SHORT_REACH as u64);
+        self.confirmed.retain(|c| c.0 >= oldest);
+        runs.retain(|r| {
+            r.end - r.start >= 2
+                || self.confirmed.iter().any(|c| c.2 == r.sign && (c.1 - r.level).abs() <= TOL)
+        });
+        // Later runs wait until the audio after them has arrived.
+        let ready = runs.partition_point(|r| r.end + LOCAL < len);
+        let first = runs[..ready].partition_point(|r| r.start < self.done);
+        if first < ready {
+            self.done = runs[ready - 1].end + 1;
+            rebuild_runs(&mut self.rebuilt, &runs, first..ready);
+            for r in &runs[ready..] {
+                self.rebuilt[r.start..=r.end].copy_from_slice(&self.raw[r.start..=r.end]);
+            }
+        }
+
+        ch.copy_from_slice(&self.rebuilt[Self::HISTORY..Self::HISTORY + n]);
+        self.raw.drain(..n);
+        self.rebuilt.drain(..n);
+        self.done = self.done.saturating_sub(n);
+        self.base += n as u64;
     }
 }
 
@@ -278,15 +380,7 @@ pub fn apply_time_alignment_stereo(
         return;
     }
 
-    let bal = balance_db.clamp(-6.0, 6.0);
-    let mut gain_l = if invert_l { -1.0 } else { 1.0 };
-    let mut gain_r = if invert_r { -1.0 } else { 1.0 };
-    if bal > 1e-4 {
-        gain_l *= 10.0f64.powf(-bal / 20.0);
-    } else if bal < -1e-4 {
-        gain_r *= 10.0f64.powf(bal / 20.0);
-    }
-
+    let (gain_l, gain_r) = channel_gains(balance_db, invert_l, invert_r);
     if (gain_l - 1.0).abs() > 1e-12 {
         for x in &mut left[..n] {
             *x *= gain_l;
@@ -310,16 +404,107 @@ pub fn apply_time_alignment_stereo(
     }
 }
 
+fn channel_gains(balance_db: f64, invert_l: bool, invert_r: bool) -> (f64, f64) {
+    let bal = balance_db.clamp(-6.0, 6.0);
+    let mut gain_l = if invert_l { -1.0 } else { 1.0 };
+    let mut gain_r = if invert_r { -1.0 } else { 1.0 };
+    if bal > 1e-4 {
+        gain_l *= 10.0f64.powf(-bal / 20.0);
+    } else if bal < -1e-4 {
+        gain_r *= 10.0f64.powf(bal / 20.0);
+    }
+    (gain_l, gain_r)
+}
+
+/// Half-length and length of the fractional delay filter
+const DELAY_HALF: usize = 127;
+const DELAY_TAPS: usize = 2 * DELAY_HALF + 1;
+
+/// Whole samples of a delay, and the filter for the rest of it when there is one.
+fn split_delay(fs: f64, delay_ms: f64) -> (usize, Option<[f64; DELAY_TAPS]>) {
+    let delay_samples = (delay_ms * fs / 1000.0).max(0.0);
+    let int_delay = delay_samples.floor() as usize;
+    let frac = delay_samples - int_delay as f64;
+    if frac <= 1e-5 {
+        return (int_delay, None);
+    }
+    const BETA: f64 = 9.0;
+    let i0_beta = bessel_i0(BETA);
+    // Reversed, so that it lines up with the input in ascending order.
+    let mut h = [0.0f64; DELAY_TAPS];
+    for (idx, c) in h.iter_mut().enumerate() {
+        let x = (DELAY_HALF as f64 - idx as f64) - frac;
+        let arg = PI * x;
+        let u = x / ((DELAY_HALF + 1) as f64);
+        *c = arg.sin() / arg * bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
+    }
+    let inv = 1.0 / h.iter().sum::<f64>();
+    h.iter_mut().for_each(|c| *c *= inv);
+    (int_delay, Some(h))
+}
+
+/// [`apply_time_alignment_stereo`] for live sources. A delay that is no whole number of samples makes
+/// both channels lag by another 127 samples.
+pub struct LiveTimeAlign {
+    left: LiveDelay,
+    right: LiveDelay,
+}
+
+struct LiveDelay {
+    gain: f64,
+    kernel: Option<[f64; DELAY_TAPS]>,
+    /// The last input samples, as many as the output lags
+    buf: Vec<f64>,
+}
+
+impl LiveTimeAlign {
+    pub fn new(fs: f64, delay_l_ms: f64, delay_r_ms: f64, balance_db: f64, invert_l: bool, invert_r: bool) -> Self {
+        let (gain_l, gain_r) = channel_gains(balance_db, invert_l, invert_r);
+        let (int_l, kernel_l) = split_delay(fs, delay_l_ms.clamp(0.0, 20.0));
+        let (int_r, kernel_r) = split_delay(fs, delay_r_ms.clamp(0.0, 20.0));
+        let common = if kernel_l.is_some() || kernel_r.is_some() { DELAY_HALF } else { 0 };
+        let delay = |gain, whole: usize, kernel: Option<_>| {
+            let reach = if kernel.is_some() { 2 * DELAY_HALF } else { common };
+            LiveDelay { gain, kernel, buf: vec![0.0; whole + reach] }
+        };
+        Self { left: delay(gain_l, int_l, kernel_l), right: delay(gain_r, int_r, kernel_r) }
+    }
+
+    pub fn reset(&mut self) {
+        self.left.buf.fill(0.0);
+        self.right.buf.fill(0.0);
+    }
+
+    pub fn process_in_place(&mut self, left: &mut [f64], right: &mut [f64]) {
+        self.left.process(left);
+        self.right.process(right);
+    }
+}
+
+impl LiveDelay {
+    fn process(&mut self, ch: &mut [f64]) {
+        let n = ch.len();
+        self.buf.extend_from_slice(ch);
+        for (i, y) in ch.iter_mut().enumerate() {
+            *y = self.gain
+                * match &self.kernel {
+                    Some(h) => polyphase_dot_product(&self.buf[i..i + DELAY_TAPS], h),
+                    None => self.buf[i],
+                };
+        }
+        self.buf.drain(..n);
+    }
+}
+
 fn apply_fractional_delay_channel(ch: &mut [f64], fs: f64, delay_ms: f64) {
     let n = ch.len();
     if n == 0 {
         return;
     }
-    let delay_samples = (delay_ms * fs / 1000.0).max(0.0);
-    let int_delay = delay_samples.floor() as usize;
-    let frac = delay_samples - int_delay as f64;
-
-    if frac <= 1e-5 {
+    const HALF: usize = DELAY_HALF;
+    const TAPS: usize = DELAY_TAPS;
+    let (int_delay, kernel) = split_delay(fs, delay_ms);
+    let Some(h) = kernel else {
         if int_delay >= n {
             ch.fill(0.0);
         } else if int_delay > 0 {
@@ -327,22 +512,7 @@ fn apply_fractional_delay_channel(ch: &mut [f64], fs: f64, delay_ms: f64) {
             ch[..int_delay].fill(0.0);
         }
         return;
-    }
-
-    const HALF: usize = 127;
-    const TAPS: usize = 2 * HALF + 1;
-    const BETA: f64 = 9.0;
-    let i0_beta = bessel_i0(BETA);
-    // Reversed, so that it lines up with the input in ascending order.
-    let mut h = [0.0f64; TAPS];
-    for (idx, c) in h.iter_mut().enumerate() {
-        let x = (HALF as f64 - idx as f64) - frac;
-        let arg = PI * x;
-        let u = x / ((HALF + 1) as f64);
-        *c = arg.sin() / arg * bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
-    }
-    let inv = 1.0 / h.iter().sum::<f64>();
-    h.iter_mut().for_each(|c| *c *= inv);
+    };
 
     // In place from the end, because every output needs earlier input. `ahead` keeps the original
     // samples that the previous (later) block has already overwritten.
@@ -375,14 +545,39 @@ pub fn apply_iso226_loudness_stereo(
     fs: f64,
     attenuation_db: f64,
 ) {
-    if fs <= 0.0 || !attenuation_db.is_finite() {
-        return;
+    if let Some(chain) = loudness_chain_for(fs, attenuation_db) {
+        chain.apply_in_place(left, right);
     }
+}
+
+fn loudness_chain_for(fs: f64, attenuation_db: f64) -> Option<PeqChain> {
     let atten = attenuation_db.clamp(-40.0, 0.0);
-    if atten >= -0.5 {
-        return;
+    (fs > 0.0 && atten < -0.5).then(|| loudness_chain(fs, -atten))
+}
+
+/// [`apply_iso226_loudness_stereo`] for live sources, without delay.
+pub struct LiveLoudness {
+    chain: PeqChain,
+    state: PeqState,
+}
+
+impl LiveLoudness {
+    /// `None` when `attenuation_db` asks for no compensation.
+    pub fn new(fs: f64, attenuation_db: f64) -> Option<Self> {
+        let chain = loudness_chain_for(fs, attenuation_db)?;
+        let state = chain.create_state();
+        Some(Self { chain, state })
     }
-    loudness_chain(fs, -atten).apply_in_place(left, right);
+
+    pub fn reset(&mut self) {
+        self.state = self.chain.create_state();
+    }
+
+    pub fn process_in_place(&mut self, left: &mut [f64], right: &mut [f64]) {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            (*l, *r) = self.chain.process_pair(&mut self.state, *l, *r);
+        }
+    }
 }
 
 fn loudness_chain(fs: f64, drop_db: f64) -> PeqChain {
@@ -563,6 +758,68 @@ mod tests {
         // Steady-state right output should be non-zero from L->R crossfeed, and L+R sum approaches 0.5
         assert!(r[1000] > 0.05 && r[1000] < 0.25, "Expected steady L->R crossfeed, got {}", r[1000]);
         assert!((l[1000] + r[1000] - 0.5).abs() < 1e-4);
+    }
+
+    /// Runs `process` over uneven chunks and removes `lag` samples of delay.
+    fn in_chunks(input: &[f64], lag: usize, mut process: impl FnMut(&mut [f64], &mut [f64])) -> (Vec<f64>, Vec<f64>) {
+        let mut l = input.to_vec();
+        l.resize(input.len() + lag, 0.0);
+        let mut r: Vec<f64> = l.iter().map(|v| -v).collect();
+        let mut at = 0;
+        for size in [1usize, 352, 7, 1408, 480, 4096].into_iter().cycle() {
+            let to = (at + size).min(l.len());
+            process(&mut l[at..to], &mut r[at..to]);
+            at = to;
+            if at == l.len() {
+                break;
+            }
+        }
+        (l.split_off(lag), r.split_off(lag))
+    }
+
+    #[test]
+    fn test_live_processors_match_whole_track_processing() {
+        let fs = 44_100.0;
+        let mix = |i: usize| {
+            let t = 2.0 * PI * i as f64 / fs;
+            let swell = 0.75 + 0.25 * (t * 0.5).sin();
+            swell * (0.7 * (t * 440.0).sin() + 0.4 * (t * 1130.0 + 0.4).sin() + 0.2 * (t * 61.0).sin())
+        };
+        let clipped: Vec<f64> = (0..3 * 44_100).map(|i| mix(i).clamp(-0.8, 0.8)).collect();
+        let clean: Vec<f64> = (0..3 * 44_100).map(|i| 0.7 * mix(i)).collect();
+
+        let mut live = LiveDeclipper::new();
+        let (l, r) = in_chunks(&clipped, LiveDeclipper::LATENCY, |a, b| live.process_in_place(a, b));
+        let (mut wl, mut wr) = (clipped.clone(), clipped.iter().map(|v| -v).collect::<Vec<_>>());
+        apply_declipper_stereo(&mut wl, &mut wr);
+        let error = |x: &[f64]| x.iter().enumerate().map(|(i, v)| (v - mix(i)).powi(2)).sum::<f64>();
+        println!("declip error: before {}, whole track {}, live {}", error(&clipped), error(&wl), error(&l));
+        assert!(error(&l) < 0.1 * error(&clipped));
+        assert!(error(&l) < 1.5 * error(&wl));
+        assert!(l.iter().zip(&r).all(|(a, b)| (a + b).abs() < 1e-12));
+        let mut live = LiveDeclipper::new();
+        assert_eq!(in_chunks(&clean, LiveDeclipper::LATENCY, |a, b| live.process_in_place(a, b)).0, clean);
+
+        let same = |a: &(Vec<f64>, Vec<f64>), b: &(Vec<f64>, Vec<f64>), what: &str| {
+            for i in 0..clean.len() - 300 {
+                assert!((a.0[i] - b.0[i]).abs() < 1e-9 && (a.1[i] - b.1[i]).abs() < 1e-9, "{what}: sample {i}");
+            }
+        };
+        let whole = |f: &dyn Fn(&mut Vec<f64>, &mut Vec<f64>)| {
+            let (mut l, mut r) = (clean.clone(), clean.iter().map(|v| -v).collect::<Vec<_>>());
+            f(&mut l, &mut r);
+            (l, r)
+        };
+        let mut live = LiveLoudness::new(fs, -15.0).unwrap();
+        let got = in_chunks(&clean, 0, |a, b| live.process_in_place(a, b));
+        same(&got, &whole(&|l, r| apply_iso226_loudness_stereo(l, r, fs, -15.0)), "loudness");
+        assert!(LiveLoudness::new(fs, 0.0).is_none() && LiveLoudness::new(fs, f64::NAN).is_none());
+
+        for (dl, dr, bal, lag) in [(0.0, 0.0, 3.0, 0), (0.37, 0.0, -2.0, 127), (10.0, 1.23, 0.0, 127), (10.0, 0.0, 0.0, 0)] {
+            let mut live = LiveTimeAlign::new(fs, dl, dr, bal, false, true);
+            let got = in_chunks(&clean, lag, |a, b| live.process_in_place(a, b));
+            same(&got, &whole(&|l, r| apply_time_alignment_stereo(l, r, fs, dl, dr, bal, false, true)), "alignment");
+        }
     }
 
     fn response_db(imp: &[f64], f: f64, fs: f64) -> f64 {

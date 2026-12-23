@@ -3,7 +3,7 @@ use std::thread::{self, JoinHandle};
 
 use serde::{Deserialize, Serialize};
 
-use crate::acoustics::Crossfeed;
+use crate::acoustics::{Crossfeed, LiveDeclipper, LiveLoudness, LiveTimeAlign};
 use crate::convolution::{IrReader, LiveConvolver, PreparedIr};
 use crate::dither::{DitherType, StereoPcmDitherer};
 use crate::dsd::{get_dsd_rate_for_family, DsdModulator};
@@ -13,6 +13,7 @@ use crate::fir::{
 };
 use crate::peq::{PeqBand, PeqChain, PeqState};
 use crate::registry::REGISTRY;
+use crate::sinc_m::{LiveFftUpsampler, SincLongPreset};
 
 const DSD_LEAD_PAD: usize = 24;
 const DSD_TAIL_PAD: usize = 26;
@@ -127,6 +128,39 @@ pub struct RealtimeDspConfig {
     pub peq: Option<LivePeqConfig>,
     #[serde(default)]
     pub crossfeed: Option<LiveCrossfeedConfig>,
+    #[serde(default)]
+    pub extra: LiveExtraConfig,
+}
+
+/// Remaining effects for live sources. The default is everything off.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LiveExtraConfig {
+    /// Name of the dither; empty selects the default.
+    pub dither: String,
+    /// Resolution of the DAC, `0` for that of the output format
+    pub dac_bits: u8,
+    pub declip: bool,
+    /// Listening level below 80 phon for the loudness compensation, `0.0` when off
+    pub loudness_db: f64,
+    pub delay_l_ms: f64,
+    pub delay_r_ms: f64,
+    pub balance_db: f64,
+    pub invert_l: bool,
+    pub invert_r: bool,
+}
+
+impl LiveExtraConfig {
+    fn time_align(&self, fs: f64) -> Option<LiveTimeAlign> {
+        let on = self.delay_l_ms.abs() >= 1e-4
+            || self.delay_r_ms.abs() >= 1e-4
+            || self.balance_db.abs() >= 1e-4
+            || self.invert_l
+            || self.invert_r;
+        on.then(|| {
+            LiveTimeAlign::new(fs, self.delay_l_ms, self.delay_r_ms, self.balance_db, self.invert_l, self.invert_r)
+        })
+    }
 }
 
 /// Minimum-phase PEQ for live sources.
@@ -169,6 +203,7 @@ impl Default for RealtimeDspConfig {
             ir: None,
             peq: None,
             crossfeed: None,
+            extra: LiveExtraConfig::default(),
         }
     }
 }
@@ -500,6 +535,7 @@ impl Drop for StereoConvolveWorker {
 }
 
 /// Resolve user/UI filter names into canonical FIR filter IDs safe for real-time polyphase DSP.
+/// The long filters of [`live_long_preset`] do not get here.
 pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
     let trimmed = filter_name.trim();
     if trimmed.starts_with("uf-") {
@@ -511,20 +547,32 @@ pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
         "smooth-linear" | "intermediate" => "smooth-linear",
         "smooth-min" | "gauss-min" => "smooth-min",
         "gauss-hires-lp" | "poly-sinc-gauss-hires-lp" | "hqp-gauss-hires-lp" => "gauss-hires-lp",
-        "gauss-long" | "poly-sinc-gauss-long" | "gauss-xla" | "poly-sinc-gauss-xla"
-        | "hqp-gauss-xla" => "gauss-long",
-        // poly-ext3 has 4097 input taps per sample; map to 1281-tap poly-ext2 in real-time mode.
-        "poly-ext2" | "hqp-ps-ext2" | "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3"
-        | "sinc-m" | "hqp-sinc-m" | "sinc-l" | "hqp-sinc-l" => "poly-ext2",
+        "gauss-long" | "poly-sinc-gauss-long" => "gauss-long",
+        "poly-ext2" | "hqp-ps-ext2" => "poly-ext2",
         "gauss" | "" => "gauss",
-        s if s.contains("ext3") || s.contains("ext2") || s.contains("sinc-m") || s.contains("sinc-l") => "poly-ext2",
+        s if s.contains("ext2") => "poly-ext2",
         s if s.contains("gauss-hires") => "gauss-hires-lp",
-        s if s.contains("gauss-long") || s.contains("gauss-xla") => "gauss-long",
+        s if s.contains("gauss-long") => "gauss-long",
         s if s.contains("smooth") && s.contains("linear") => "smooth-linear",
         s if s.contains("smooth") => "smooth-min",
         s if s.contains("precise") && s.contains("min") => "precise-min",
         s if s.contains("precise") || s.contains("linear") => "precise-linear",
         _ => "gauss",
+    }
+}
+
+/// Long filters that live sources run by FFT. sinc-M and sinc-L would delay live audio by 0.7 and
+/// 1.5 seconds; poly-ext3 is the nearest filter without that.
+fn live_long_preset(filter_name: &str) -> Option<SincLongPreset> {
+    let name = filter_name.trim().to_ascii_lowercase();
+    if name.starts_with("uf-") {
+        None
+    } else if name.contains("gauss-xla") {
+        Some(SincLongPreset::GaussXla)
+    } else if ["ext3", "sinc-m", "sinc-l"].iter().any(|s| name.contains(s)) {
+        Some(SincLongPreset::PolyExt3)
+    } else {
+        None
     }
 }
 
@@ -617,6 +665,13 @@ pub struct RealtimeDspPipeline {
     peq: Option<(PeqChain, PeqState)>,
     crossfeed: Option<Crossfeed>,
     convolver: Option<LiveConvolver>,
+    declipper: Option<LiveDeclipper>,
+    loudness: Option<LiveLoudness>,
+    time_align: Option<LiveTimeAlign>,
+    /// Replaces `bank` for the long filters
+    fft_upsampler: Option<LiveFftUpsampler>,
+    dither: DitherType,
+    dac_bits: u8,
     dsp_enabled: bool,
     input_scaled: bool,
 }
@@ -718,7 +773,8 @@ impl RealtimeDspPipeline {
         };
 
         let (dsd_mod, dsd_stage2_ratio, dsd_samples_per_block, s1_buf_l, s1_buf_r) = if dsd_rate > 0 {
-            let mut m = DsdModulator::new(cfg.dsd_order, &cfg.filter_name, DitherType::Gauss, None);
+            let dither = DitherType::from_str_opt(&cfg.extra.dither).unwrap_or(DitherType::Gauss);
+            let mut m = DsdModulator::new(cfg.dsd_order, &cfg.filter_name, dither, None);
             m.set_dsd_rate(dsd_rate);
             let s2_ratio = (dsd_rate / output_rate).max(1) as usize;
             let spb = (32_768 / s2_ratio).max(1);
@@ -731,6 +787,16 @@ impl RealtimeDspPipeline {
             )
         } else {
             (None, 0, 0, Vec::new(), Vec::new())
+        };
+
+        let declipper = cfg.extra.declip.then(LiveDeclipper::new);
+        let loudness = LiveLoudness::new(base_in as f64, cfg.extra.loudness_db);
+        let time_align = cfg.extra.time_align(base_in as f64);
+        let dither = DitherType::from_str_opt(&cfg.extra.dither).unwrap_or(DitherType::Shibata);
+        let pcm_bits: u16 = if cfg.pcm_bits == 32 { 32 } else { 24 };
+        let dac_bits = match cfg.extra.dac_bits {
+            bits if bits >= 8 && (bits as u16) < pcm_bits => bits,
+            _ => 0,
         };
 
         if factor <= 1 {
@@ -764,7 +830,7 @@ impl RealtimeDspPipeline {
                 scratch_hb_r: Vec::new(),
                 scratch_worker_out_l: Vec::new(),
                 stereo_worker: None,
-                pcm_bits: if cfg.pcm_bits == 32 { 32 } else { 24 },
+                pcm_bits,
                 pcm_dither: StereoPcmDitherer::with_sample_rate(output_rate as f64),
                 tp_limiter: crate::dither::StereoTruePeakLimiter::new(0.94406, output_rate as f64),
                 dc_blocker: StereoDcBlocker::new(base_in as f64),
@@ -782,6 +848,12 @@ impl RealtimeDspPipeline {
                 peq,
                 crossfeed,
                 convolver,
+                declipper,
+                loudness,
+                time_align,
+                fft_upsampler: None,
+                dither,
+                dac_bits,
                 dsp_enabled: cfg.enabled,
                 input_scaled: false,
             };
@@ -789,9 +861,15 @@ impl RealtimeDspPipeline {
 
         let fs_out = output_rate as f64;
         let fs_in = stage1_in_rate as f64;
-        let (bank, max_taps) = get_or_build_realtime_bank(fs_out, fs_in, &cfg.filter_name)
-            .map(|(b, t)| (Some(b), t))
-            .unwrap_or((None, 0));
+        let fft_upsampler =
+            live_long_preset(&cfg.filter_name).and_then(|preset| LiveFftUpsampler::new(factor, preset));
+        let (bank, max_taps) = if fft_upsampler.is_some() {
+            (None, 0)
+        } else {
+            get_or_build_realtime_bank(fs_out, fs_in, &cfg.filter_name)
+                .map(|(b, t)| (Some(b), t))
+                .unwrap_or((None, 0))
+        };
 
         Self {
             factor,
@@ -823,7 +901,7 @@ impl RealtimeDspPipeline {
             scratch_hb_r: Vec::new(),
             scratch_worker_out_l: Vec::with_capacity(if dsd_rate == 0 { 4096 } else { 4096 }),
             stereo_worker: None,
-            pcm_bits: if cfg.pcm_bits == 32 { 32 } else { 24 },
+            pcm_bits,
             pcm_dither: StereoPcmDitherer::with_sample_rate(output_rate as f64),
             tp_limiter: crate::dither::StereoTruePeakLimiter::new(0.94406, output_rate as f64),
             dc_blocker: StereoDcBlocker::new(base_in as f64),
@@ -841,6 +919,12 @@ impl RealtimeDspPipeline {
             peq,
             crossfeed,
             convolver,
+            declipper,
+            loudness,
+            time_align,
+            fft_upsampler,
+            dither,
+            dac_bits,
             dsp_enabled: cfg.enabled,
             input_scaled: false,
         }
@@ -932,6 +1016,18 @@ impl RealtimeDspPipeline {
         if let Some(c) = self.convolver.as_mut() {
             c.reset();
         }
+        if let Some(d) = self.declipper.as_mut() {
+            d.reset();
+        }
+        if let Some(l) = self.loudness.as_mut() {
+            l.reset();
+        }
+        if let Some(t) = self.time_align.as_mut() {
+            t.reset();
+        }
+        if let Some(u) = self.fft_upsampler.as_mut() {
+            u.reset();
+        }
         if let Some(pre) = self.pre_resampler.as_mut() {
             pre.reset();
         }
@@ -947,22 +1043,32 @@ impl RealtimeDspPipeline {
         }
     }
 
-    fn run_stage1(&mut self, in_l: &[f64], in_r: &[f64], total_gain: f64, into_dsd_buf: bool) -> bool {
-        let n = in_l.len().min(in_r.len());
-        if n == 0 {
-            return false;
-        }
-        let (clean_l, clean_r): (&[f64], &[f64]) = if self.dc_block_enabled
+    /// Whether any effect ahead of the upsampler is on.
+    fn has_effects(&self) -> bool {
+        self.dc_block_enabled
             || self.radio_enhancer.is_active()
             || self.analog_character.is_active()
             || self.peq.is_some()
             || self.crossfeed.is_some()
             || self.convolver.is_some()
-        {
-            self.scratch_dc_l.clear();
-            self.scratch_dc_r.clear();
-            self.scratch_dc_l.extend_from_slice(&in_l[..n]);
-            self.scratch_dc_r.extend_from_slice(&in_r[..n]);
+            || self.declipper.is_some()
+            || self.loudness.is_some()
+            || self.time_align.is_some()
+    }
+
+    /// Run the effects at the input rate. The result, before headroom and upsampling, is returned and
+    /// kept for [`Self::output_effects_into`].
+    pub fn process_effects(&mut self, in_l: &[f64], in_r: &[f64]) -> (&[f64], &[f64]) {
+        let n = in_l.len().min(in_r.len());
+        self.scratch_dc_l.clear();
+        self.scratch_dc_r.clear();
+        self.scratch_dc_l.extend_from_slice(&in_l[..n]);
+        self.scratch_dc_r.extend_from_slice(&in_r[..n]);
+        if n > 0 && self.has_effects() {
+            // On untouched samples, because it recognises clipping by its shape
+            if let Some(d) = self.declipper.as_mut() {
+                d.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
             if self.dc_block_enabled {
                 self.dc_blocker
                     .process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
@@ -980,17 +1086,28 @@ impl RealtimeDspPipeline {
                     (*l, *r) = chain.process_pair(state, *l, *r);
                 }
             }
+            if let Some(l) = self.loudness.as_mut() {
+                l.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
             if let Some(c) = self.crossfeed.as_mut() {
                 c.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
             }
             if let Some(c) = self.convolver.as_mut() {
                 c.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
             }
-            (&self.scratch_dc_l, &self.scratch_dc_r)
-        } else {
-            (&in_l[..n], &in_r[..n])
-        };
+            if let Some(t) = self.time_align.as_mut() {
+                t.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
+        }
+        (&self.scratch_dc_l, &self.scratch_dc_r)
+    }
 
+    /// Upsample the result of the last `process_effects`.
+    fn run_stage1(&mut self, total_gain: f64, into_dsd_buf: bool) -> bool {
+        if self.scratch_dc_l.is_empty() {
+            return false;
+        }
+        let (clean_l, clean_r) = (&self.scratch_dc_l[..], &self.scratch_dc_r[..]);
         let resampler = self.pre_resampler.as_mut().or(self.drift_resampler.as_mut());
         let (stage_l, stage_r): (&[f64], &[f64]) = if let Some(r) = resampler {
             self.scratch_pre_l.clear();
@@ -1012,6 +1129,12 @@ impl RealtimeDspPipeline {
             (&mut self.scratch_s1_l, &mut self.scratch_s1_r)
         };
 
+        if let Some(u) = self.fft_upsampler.as_mut() {
+            let from = out_l.len();
+            u.process(stage_l, stage_r, total_gain, out_l, out_r);
+            crate::vu_meter::feed_stereo(&out_l[from..], &out_r[from..]);
+            return out_l.len() > from;
+        }
         upsample_stage1_f64(
             self.factor,
             self.bank.as_ref(),
@@ -1040,23 +1163,20 @@ impl RealtimeDspPipeline {
         volume_gain: f64,
         out_bytes: &mut Vec<u8>,
     ) {
-        out_bytes.clear();
-        let n = in_l.len().min(in_r.len());
-        if n == 0 {
-            return;
-        }
+        self.process_effects(in_l, in_r);
+        self.output_effects_into(volume_gain, out_bytes);
+    }
 
+    /// Turn the result of the last `process_effects` into output (`out_bytes` is cleared first).
+    pub fn output_effects_into(&mut self, volume_gain: f64, out_bytes: &mut Vec<u8>) {
+        out_bytes.clear();
         if self.dsd_mod.is_none() || self.dsd_rate == 0 {
-            if self.pcm_bits == 32 {
-                self.process_to_pcm32_into(&in_l[..n], &in_r[..n], volume_gain, out_bytes);
-            } else {
-                self.process_to_pcm24_into(&in_l[..n], &in_r[..n], volume_gain, out_bytes);
-            }
+            self.output_pcm_into(self.pcm_bits, volume_gain, out_bytes);
             return;
         }
 
         let total_gain = self.headroom_gain * volume_gain;
-        if !self.run_stage1(&in_l[..n], &in_r[..n], total_gain, true) {
+        if !self.run_stage1(total_gain, true) {
             return;
         }
 
@@ -1117,9 +1237,8 @@ impl RealtimeDspPipeline {
     fn is_bit_perfect(&self, total_gain: f64) -> bool {
         !self.dsp_enabled
             && !self.input_scaled
-            && self.peq.is_none()
-            && self.crossfeed.is_none()
-            && self.convolver.is_none()
+            && !self.has_effects()
+            && self.dac_bits == 0
             && self.factor <= 1
             && self.pre_resampler.is_none()
             && self.drift_resampler.is_none()
@@ -1148,20 +1267,26 @@ impl RealtimeDspPipeline {
         volume_gain: f64,
         out_bytes: &mut Vec<u8>,
     ) {
+        self.process_effects(in_l, in_r);
+        self.output_pcm_into(24, volume_gain, out_bytes);
+    }
+
+    fn output_pcm_into(&mut self, bits: u16, volume_gain: f64, out_bytes: &mut Vec<u8>) {
         out_bytes.clear();
         let total_gain = self.headroom_gain * volume_gain;
-        if !self.run_stage1(in_l, in_r, total_gain, false) {
+        if !self.run_stage1(total_gain, false) {
             return;
         }
         let bit_perfect = self.is_bit_perfect(total_gain);
         self.apply_true_peak_guard_s1(bit_perfect);
 
-        self.pcm_dither.quantize_24bit_to_le_bytes(
-            &self.scratch_s1_l,
-            &self.scratch_s1_r,
-            if bit_perfect { DitherType::None } else { DitherType::Shibata },
-            out_bytes,
-        );
+        let dither = if bit_perfect { DitherType::None } else { self.dither };
+        let (l, r) = (&self.scratch_s1_l, &self.scratch_s1_r);
+        if bits == 32 {
+            self.pcm_dither.quantize_32bit_with_dac_bits_to_le_bytes(l, r, dither, self.dac_bits, out_bytes);
+        } else {
+            self.pcm_dither.quantize_24bit_with_dac_bits_to_le_bytes(l, r, dither, self.dac_bits, out_bytes);
+        }
     }
 
     /// Upsample stereo `f64` input frames and pack as 24-bit signed little-endian stereo PCM.
@@ -1180,20 +1305,8 @@ impl RealtimeDspPipeline {
         volume_gain: f64,
         out_bytes: &mut Vec<u8>,
     ) {
-        out_bytes.clear();
-        let total_gain = self.headroom_gain * volume_gain;
-        if !self.run_stage1(in_l, in_r, total_gain, false) {
-            return;
-        }
-        let bit_perfect = self.is_bit_perfect(total_gain);
-        self.apply_true_peak_guard_s1(bit_perfect);
-
-        self.pcm_dither.quantize_32bit_to_le_bytes(
-            &self.scratch_s1_l,
-            &self.scratch_s1_r,
-            if bit_perfect { DitherType::None } else { DitherType::Shibata },
-            out_bytes,
-        );
+        self.process_effects(in_l, in_r);
+        self.output_pcm_into(32, volume_gain, out_bytes);
     }
 
     /// Upsample stereo `f64` input frames and pack as 32-bit signed little-endian stereo PCM (`8 bytes/frame`).
@@ -1347,7 +1460,7 @@ mod tests {
             .map(|i| 0.4 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin())
             .collect();
         for (enabled, target_rate) in [(false, 48_000), (true, 96_000)] {
-            let mut level = |ir: Option<(String, IrReader)>| {
+            let level = |ir: Option<(String, IrReader)>| {
                 let cfg = RealtimeDspConfig { enabled, target_rate, headroom_db: 0.0, ir, ..Default::default() };
                 let mut dsp = RealtimeDspPipeline::new(48_000, &cfg);
                 let mut out = Vec::new();
@@ -1416,7 +1529,8 @@ mod tests {
         let mut pos = 0;
         for len in [441, 7, 1024].into_iter().cycle() {
             let end = (pos + len).min(n);
-            assert!(dsp.run_stage1(&in_l[pos..end], &in_r[pos..end], 1.0, false));
+            dsp.process_effects(&in_l[pos..end], &in_r[pos..end]);
+            assert!(dsp.run_stage1(1.0, false));
             for i in pos..end {
                 assert!((dsp.scratch_s1_l[i - pos] - want_l[i]).abs() < 1e-9, "left {i}");
                 assert!((dsp.scratch_s1_r[i - pos] - want_r[i]).abs() < 1e-9, "right {i}");
@@ -1531,6 +1645,124 @@ mod tests {
         assert_eq!(out_after_reset.len() % 8192, 0);
     }
 
+    fn pcm24_to_f64(bytes: &[u8]) -> (Vec<f64>, Vec<f64>) {
+        let v = |b: &[u8]| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f64 / 8_388_608.0;
+        bytes.chunks_exact(6).map(|f| (v(&f[..3]), v(&f[3..]))).unzip()
+    }
+
+    fn run_pcm(cfg: &RealtimeDspConfig, l: &[f64], r: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let mut dsp = RealtimeDspPipeline::new(44_100, cfg);
+        let (mut all, mut out) = (Vec::new(), Vec::new());
+        for (a, b) in l.chunks(1408).zip(r.chunks(1408)) {
+            dsp.process_to_pcm24_into(a, b, 1.0, &mut out);
+            all.extend_from_slice(&out);
+        }
+        pcm24_to_f64(&all)
+    }
+
+    fn loud_mix(n: usize) -> Vec<f64> {
+        let s: Vec<f64> = (0..n)
+            .map(|i| {
+                let t = 2.0 * std::f64::consts::PI * i as f64 / 44_100.0;
+                (t * 80.0).sin() * 0.5 + (t * 997.0).sin() * 0.35 + (t * 6100.0).sin() * 0.2 + (t * 9300.0).sin() * 0.15
+            })
+            .collect();
+        let max = s.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        s.iter().map(|v| v / max * 0.98).collect()
+    }
+
+    #[test]
+    fn test_loud_live_audio_with_enhancer_or_analog_does_not_clip() {
+        let mix = loud_mix(88_200);
+        for (enhance, analog) in [("light", ""), ("medium", ""), ("strong", ""), ("", "vinyl"), ("", "tape"), ("", "cassette")] {
+            let cfg = RealtimeDspConfig {
+                radio_enhance: enhance.into(),
+                analog_mode: analog.into(),
+                analog_amount: 1.0,
+                ..Default::default()
+            };
+            let (l, r) = run_pcm(&cfg, &mix, &mix);
+            let peak = crate::dither::estimate_stereo_true_peak_8x(&l, &r);
+            println!("{enhance}{analog}: true peak {:.2} dBTP", 20.0 * peak.log10());
+            assert!(peak < 0.95, "{enhance}{analog}: {peak}");
+        }
+    }
+
+    #[test]
+    fn test_live_output_is_bit_exact_with_everything_off() {
+        let q = |v: f64| (v * 8_388_607.0).round() / 8_388_608.0;
+        let l: Vec<f64> = loud_mix(20_000).iter().map(|v| q(*v)).collect();
+        let r: Vec<f64> = l.iter().map(|v| -v).collect();
+        // Settings that change nothing: they leave the output alone as well
+        for extra in [
+            LiveExtraConfig::default(),
+            LiveExtraConfig { dither: "shaped".into(), dac_bits: 24, loudness_db: -0.2, ..Default::default() },
+        ] {
+            let (a, b) = run_pcm(&RealtimeDspConfig { extra, ..Default::default() }, &l, &r);
+            let lag = crate::dither::StereoTruePeakLimiter::new(0.9, 44_100.0).latency();
+            assert!(a[lag..] == l[..l.len() - lag] && b[lag..] == r[..r.len() - lag]);
+        }
+    }
+
+    #[test]
+    fn test_live_extras_reach_the_output() {
+        let mix: Vec<f64> = loud_mix(44_100).iter().map(|v| v * 0.3).collect();
+        let run = |extra| run_pcm(&RealtimeDspConfig { extra, ..Default::default() }, &mix, &mix);
+        let rms = |x: &[f64]| (x[4000..].iter().map(|v| v * v).sum::<f64>() / (x.len() - 4000) as f64).sqrt();
+        let (l0, _) = run(LiveExtraConfig::default());
+
+        let (l, r) = run(LiveExtraConfig { balance_db: 6.0, invert_r: true, ..Default::default() });
+        assert!((20.0 * (rms(&l) / rms(&l0)).log10() + 6.0).abs() < 0.01);
+        assert!(r.iter().zip(&l0).all(|(a, b)| (a + b).abs() < 1e-6));
+        let (l, r) = run(LiveExtraConfig { delay_l_ms: 10.0, ..Default::default() });
+        assert!((441..44_100).all(|i| (l[i] - r[i - 441]).abs() < 5e-6));
+
+        let (l, _) = run(LiveExtraConfig { dac_bits: 16, ..Default::default() });
+        assert!(l.iter().all(|v| (v * 32_768.0).fract() == 0.0));
+        // Shaped dither has more noise in total, no dither the least
+        let noise = |dither: &str| {
+            let (l, _) = run(LiveExtraConfig { dac_bits: 16, dither: dither.into(), ..Default::default() });
+            rms(&l.iter().zip(&l0).map(|(a, b)| a - b).collect::<Vec<_>>())
+        };
+        let (none, tpdf, shaped) = (noise("none"), noise("tpdf"), noise("shibata"));
+        assert!(1.5 * none < tpdf && 1.5 * tpdf < shaped, "{none} {tpdf} {shaped}");
+        assert!(rms(&run(LiveExtraConfig { loudness_db: -20.0, ..Default::default() }).0) != rms(&l0));
+    }
+
+    #[test]
+    fn test_live_long_filters_match_file_playback() {
+        let mix: Vec<f64> = loud_mix(30_000).iter().map(|v| v * 0.5).collect();
+        let neg: Vec<f64> = mix.iter().map(|v| -0.5 * v).collect();
+        for (name, preset) in [
+            ("gauss-xla", SincLongPreset::GaussXla),
+            ("poly-ext3", SincLongPreset::PolyExt3),
+            ("sinc-l", SincLongPreset::PolyExt3),
+        ] {
+            let cfg = RealtimeDspConfig {
+                enabled: true,
+                target_rate: 176_400,
+                filter_name: name.into(),
+                ..Default::default()
+            };
+            let mut dsp = RealtimeDspPipeline::new(44_100, &cfg);
+            let (mut l, mut r) = (Vec::new(), Vec::new());
+            for (a, b) in mix.chunks(352).zip(neg.chunks(352)) {
+                dsp.process_effects(a, b);
+                if dsp.run_stage1(1.0, false) {
+                    l.extend_from_slice(&dsp.scratch_s1_l);
+                    r.extend_from_slice(&dsp.scratch_s1_r);
+                }
+            }
+            let lag = preset.half_in() as usize * 4;
+            let stage = crate::sinc_m::SincMIntegerStage::new_with_preset(4, preset);
+            let (wl, wr) = stage.upsample_range_stereo(&mix, &neg, 0, l.len() - lag);
+            assert!(l.len() > 100_000);
+            for i in 0..wl.len() {
+                assert!((l[i + lag] - wl[i]).abs() < 1e-9 && (r[i + lag] - wr[i]).abs() < 1e-9, "{name}: {i}");
+            }
+        }
+    }
+
     #[test]
     fn test_resolve_realtime_filter_id_bugfixes() {
         assert_eq!(resolve_realtime_filter_id("smooth-linear"), "smooth-linear");
@@ -1539,12 +1771,8 @@ mod tests {
         assert_eq!(resolve_realtime_filter_id("precise-linear"), "precise-linear");
         assert_eq!(resolve_realtime_filter_id("gauss-long"), "gauss-long");
         assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-long"), "gauss-long");
-        assert_eq!(resolve_realtime_filter_id("gauss-xla"), "gauss-long");
-        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-xla"), "gauss-long");
         assert_eq!(resolve_realtime_filter_id("gauss-hires-lp"), "gauss-hires-lp");
         assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-hires-lp"), "gauss-hires-lp");
-        assert_eq!(resolve_realtime_filter_id("poly-ext3"), "poly-ext2");
-        assert_eq!(resolve_realtime_filter_id("sinc-l"), "poly-ext2");
         assert_eq!(resolve_realtime_filter_id("uf-slot1"), "uf-slot1");
         assert_eq!(resolve_realtime_filter_id("gauss"), "gauss");
     }

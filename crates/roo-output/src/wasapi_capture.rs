@@ -133,6 +133,8 @@ pub struct AudioCaptureDspConfig {
     pub peq: Option<roo_dsp::LivePeqConfig>,
     #[serde(default)]
     pub crossfeed: Option<roo_dsp::LiveCrossfeedConfig>,
+    #[serde(default)]
+    pub extra: roo_dsp::LiveExtraConfig,
 }
 
 fn default_capture_analog_amount() -> f64 {
@@ -164,6 +166,7 @@ impl Default for AudioCaptureDspConfig {
             ir_path: None,
             peq: None,
             crossfeed: None,
+            extra: Default::default(),
         }
     }
 }
@@ -292,6 +295,7 @@ impl From<&AudioCaptureDspConfig> for RealtimeDspConfig {
                 .map(|p| (p, roo_decoder::read_impulse_response as roo_dsp::IrReader)),
             peq: cfg.peq.clone(),
             crossfeed: cfg.crossfeed.clone(),
+            extra: cfg.extra.clone(),
         }
     }
 }
@@ -360,6 +364,18 @@ impl RealtimeCaptureDsp {
 
     pub fn process_to_output(&mut self, in_l: &[f64], in_r: &[f64], volume_gain: f64) -> Vec<u8> {
         self.0.process_to_output(in_l, in_r, volume_gain)
+    }
+
+    /// See [`RealtimeDspPipeline::process_effects`].
+    pub fn process_effects(&mut self, in_l: &[f64], in_r: &[f64]) -> (&[f64], &[f64]) {
+        self.0.process_effects(in_l, in_r)
+    }
+
+    /// Output for the audio of the last `process_effects`.
+    pub fn output_effects(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.0.output_effects_into(1.0, &mut out);
+        out
     }
 }
 
@@ -1763,18 +1779,24 @@ impl CaptureDspWorker {
                     gain = next_gain;
                     fade_in = fade_out;
 
-                    if self.pcm_tx.receiver_count() > 0 {
-                        let out_bytes = dsp.process_to_output(&in_l, &in_r, 1.0);
-                        if !out_bytes.is_empty() {
-                            let _ = self.pcm_tx.send(out_bytes);
+                    let to_airplay = self.airplay_tx.receiver_count() > 0;
+                    let to_player = self.pcm_tx.receiver_count() > 0;
+                    if to_airplay || to_player {
+                        let headroom = dsp.headroom_gain();
+                        let (l, r) = dsp.process_effects(&in_l, &in_r);
+                        if to_airplay {
+                            let i16_samples = airplay_resampler
+                                .get_or_insert_with(|| AirPlay44kResampler::new(self.in_rate))
+                                .process(l, r, headroom);
+                            if !i16_samples.is_empty() {
+                                let _ = self.airplay_tx.send(i16_samples);
+                            }
                         }
                     }
-                    if self.airplay_tx.receiver_count() > 0 {
-                        let rs = airplay_resampler
-                            .get_or_insert_with(|| AirPlay44kResampler::new(self.in_rate));
-                        let i16_samples = rs.process(&in_l, &in_r, dsp.headroom_gain());
-                        if !i16_samples.is_empty() {
-                            let _ = self.airplay_tx.send(i16_samples);
+                    if to_player {
+                        let out_bytes = dsp.output_effects();
+                        if !out_bytes.is_empty() {
+                            let _ = self.pcm_tx.send(out_bytes);
                         }
                     }
                 }
@@ -1981,6 +2003,28 @@ mod tests {
             total_bytes += out.len();
         }
         assert!(total_bytes >= 8192, "expected at least one packed DSF block");
+    }
+
+    #[test]
+    fn test_capture_effects_reach_player_and_airplay() {
+        let old = r#"{"enabled":false,"targetRate":44100,"filterName":"gauss-long","headroomDb":0,"dsdMode":"","dsdOrder":5,"dsd48k":false,"pcmBits":24,"exclusive":false}"#;
+        let new = r#"{"enabled":false,"targetRate":44100,"filterName":"gauss-long","headroomDb":0,"dsdMode":"","dsdOrder":5,"dsd48k":false,"pcmBits":24,"exclusive":false,"extra":{"dither":"none","dacBits":0,"declip":false,"loudnessDb":0,"balanceDb":6}}"#;
+        let run = |json: &str| {
+            let mut dsp = RealtimeCaptureDsp::new(48_000, &serde_json::from_str(json).unwrap());
+            let x: Vec<f64> = (0..48_000).map(|i| 0.25 * (i as f64 * 0.05).sin()).collect();
+            let headroom = dsp.headroom_gain();
+            let (l, r) = dsp.process_effects(&x, &x);
+            let airplay = AirPlay44kResampler::new(48_000).process(l, r, headroom);
+            let pcm = dsp.output_effects();
+            let peak = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0f64, |m, s| m.max(s.abs()));
+            (
+                peak(&mut airplay.iter().step_by(2).map(|&s| s as f64 / 32_768.0)),
+                peak(&mut pcm.chunks_exact(6).map(|f| (i32::from_le_bytes([0, f[0], f[1], f[2]]) >> 8) as f64 / 8_388_608.0)),
+            )
+        };
+        let (plain, balanced) = (run(old), run(new));
+        assert!((plain.0 - 0.25).abs() < 0.002 && (plain.1 - 0.25).abs() < 1e-6, "{plain:?}");
+        assert!((balanced.0 / plain.0 - 0.501).abs() < 0.01 && (balanced.1 / plain.1 - 0.501).abs() < 1e-3, "{balanced:?}");
     }
 
     #[test]

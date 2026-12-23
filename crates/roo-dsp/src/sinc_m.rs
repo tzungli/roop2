@@ -681,6 +681,79 @@ impl SincMIntegerStage {
     }
 }
 
+/// [`SincMIntegerStage`] for live sources, for the filters with a short enough reach. Audio comes out
+/// in steps of `HOP` input frames and lags by the reach of the filter plus up to one step.
+pub(crate) struct LiveFftUpsampler {
+    p: usize,
+    kernel: Arc<SincMKernel>,
+    /// Input as `left + i * right`: the reach of the filter, then the frames not yet processed
+    input: Vec<Complex<f64>>,
+    reach: usize,
+    spectrum: Vec<Complex<f64>>,
+    work: Vec<Complex<f64>>,
+    scratch: Vec<Complex<f64>>,
+}
+
+impl LiveFftUpsampler {
+    pub(crate) const HOP: usize = 1024;
+
+    /// `None` for sinc-M and sinc-L, which would delay live audio by 0.7 and 1.5 seconds.
+    pub(crate) fn new(p: usize, preset: SincLongPreset) -> Option<Self> {
+        if !(2..=32).contains(&p) || !matches!(preset, SincLongPreset::GaussXla | SincLongPreset::PolyExt3) {
+            return None;
+        }
+        let stage = SincMIntegerStage::new_with_preset(p, preset);
+        let zero = Complex::new(0.0, 0.0);
+        let kernel = stage.kernel;
+        let scratch_len = kernel.fft_fwd.get_inplace_scratch_len().max(kernel.fft_inv.get_inplace_scratch_len());
+        let reach = 2 * stage.half_in as usize;
+        Some(Self {
+            p,
+            input: vec![zero; reach],
+            reach,
+            spectrum: vec![zero; stage.fft_size],
+            work: vec![zero; stage.fft_size],
+            scratch: vec![zero; scratch_len],
+            kernel,
+        })
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.input.clear();
+        self.input.resize(self.reach, Complex::new(0.0, 0.0));
+    }
+
+    /// Append the output that has become available to `out_l` and `out_r`.
+    pub(crate) fn process(
+        &mut self,
+        in_l: &[f64],
+        in_r: &[f64],
+        gain: f64,
+        out_l: &mut Vec<f64>,
+        out_r: &mut Vec<f64>,
+    ) {
+        self.input.extend(in_l.iter().zip(in_r).map(|(&l, &r)| Complex::new(l, r)));
+        let (p, window) = (self.p, self.reach + Self::HOP);
+        while self.input.len() >= window {
+            self.spectrum[..window].copy_from_slice(&self.input[..window]);
+            self.spectrum[window..].fill(Complex::new(0.0, 0.0));
+            self.kernel.fft_fwd.process_with_scratch(&mut self.spectrum, &mut self.scratch);
+            let at = out_l.len();
+            out_l.resize(at + Self::HOP * p, 0.0);
+            out_r.resize(at + Self::HOP * p, 0.0);
+            for (phi, h) in self.kernel.phase_spectra.iter().enumerate() {
+                complex_mul_slice(&self.spectrum, h, &mut self.work);
+                self.kernel.fft_inv.process_with_scratch(&mut self.work, &mut self.scratch);
+                for (i, c) in self.work[self.reach..window].iter().enumerate() {
+                    out_l[at + i * p + phi] = c.re * gain;
+                    out_r[at + i * p + phi] = c.im * gain;
+                }
+            }
+            self.input.drain(..Self::HOP);
+        }
+    }
+}
+
 /// Complete `sinc-M` Partitioned FFT Polyphase Resampler.
 /// - For integer upsampling ratios `2..=32` (44.1k->88.2/176.4/352.8/705.6k, 48k->96/192/384/768k, etc.),
 ///   runs single-stage exact FFT polyphase convolution (up to 1,048,545 taps at 16x).
