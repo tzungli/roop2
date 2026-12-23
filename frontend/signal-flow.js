@@ -41,6 +41,8 @@
     '類比模擬': 'Analog Character', '黑膠、盤帶、卡帶': 'Vinyl, tape, cassette', '轉換取樣率': 'Resample',
     '固定用高斯・長階': 'Always Gauss-L', '極零點整形': 'Pole-Zero shaping', 'ALAC 44.1 kHz／16-bit': 'ALAC 44.1 kHz/16-bit',
     '輸出': 'Output', '到這裡會再發生的事': 'What happens next',
+    '取樣率與 DSD 規格不超過播放器回報的上限。音量不是 100% 時，DSD 升頻改以 4x PCM 輸出；音量 100% 時不更動數值。': 'Rate and DSD format stay within what the player reports. Below 100% volume, DSD upsampling becomes 4x PCM. Samples are unchanged at 100% volume.',
+    '用原生 DSD 還是 DoP 由播放器的設定決定。音量不是 100% 或超過播放器的上限時轉成 PCM。': 'The player decides between native DSD and DoP. Files become PCM below 100% volume or above what the player supports.',
     '取樣率不超過播放器回報的上限，DSD 升頻改以 4x PCM 輸出。音量 100% 時不更動數值。': 'The rate stays within what the player reports. DSD upsampling becomes 4x PCM. Samples are unchanged at 100% volume.',
     '裝置不收所選格式時，自動改為 88.2／96 kHz，再不行改為 48 kHz，都是 24-bit PCM。': 'If the device rejects the format, it falls back to 88.2/96 kHz, then 48 kHz, both 24-bit PCM.',
     '有處理時最高 88.2／96 kHz，DSD 升頻改以 2x PCM 輸出，之後由系統混音器再轉一次取樣率。': 'Up to 88.2/96 kHz when processing. DSD upsampling becomes 2x PCM. The system mixer then resamples again.',
@@ -128,7 +130,8 @@
   const SEVEN = ['削波修復到聲道調整', 'o', ['八項處理，順序與', 'PCM 檔相同']];
   const LOCAL_DOP = ['DSD64 DoP', 'o', ['固定 5 階標準調變器'], '176.4 kHz／24-bit'];
 
-  const SLIM_PCM = '取樣率不超過播放器回報的上限，DSD 升頻改以 4x PCM 輸出。音量 100% 時不更動數值。';
+  const SLIM_FILE = '取樣率與 DSD 規格不超過播放器回報的上限。音量不是 100% 時，DSD 升頻改以 4x PCM 輸出；音量 100% 時不更動數值。';
+  const SLIM_LIVE = '取樣率不超過播放器回報的上限，DSD 升頻改以 4x PCM 輸出。音量 100% 時不更動數值。';
 
   const ROUTES = [
     {
@@ -142,13 +145,13 @@
           tail: { head: 'PCM', st: [['真峰值限幅', 'a', ['−0.1 dBTP']], ['量化抖動', 'a', ['依「DAC 位元深度」'], '24／32-bit']] },
           out: ['PCM 最高 768 kHz', ...LOCAL]
         },
-        { col: 2, from: 1, c: 'main', head: ['DSD 升頻'], st: [['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512'], ['DSD64 DoP', 'o', ['包成 PCM 傳送'], '176.4 kHz／24-bit']], out: ['DSD 或 DoP', 'DLNA', 'ASIO', 'WASAPI 獨佔（僅 DoP）'] },
+        { col: 2, from: 1, c: 'main', head: ['DSD 升頻'], st: [['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512'], ['DSD64 DoP', 'o', ['包成 PCM 傳送'], '176.4 kHz／24-bit']], out: ['DSD 或 DoP', 'DLNA', 'Squeezelite', 'ASIO', 'WASAPI 獨佔（僅 DoP）'] },
         { col: 3, c: 'ana', head: ANALOG, st: [['電台音質強化', 'o', ['與類比模擬二選一']], ['真峰值餘裕', 'a', ['−0.5 dBTP']], ['類比模擬', 'o', ['黑膠、盤帶、卡帶']], ['真峰值限幅', 'a', ['−0.1 dBTP']], ['量化抖動', 'a', [], '24／32-bit']], out: ['原取樣率 24／32-bit', ...LOCAL] },
         { col: 4, c: 'air', head: ['輸出到 AirPlay'], st: AIRPLAY_FILE, out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
       ],
       table: [
         ['DLNA', '裝置不收所選格式時，自動改為 88.2／96 kHz，再不行改為 48 kHz，都是 24-bit PCM。'],
-        ['Squeezelite', SLIM_PCM],
+        ['Squeezelite', SLIM_FILE],
         ['System Output', '有處理時最高 88.2／96 kHz，DSD 升頻改以 2x PCM 輸出，之後由系統混音器再轉一次取樣率。'],
         ['WASAPI 獨佔', '繞過 Windows 混音器，取樣率依裝置支援選擇。DSD 升頻走 DoP，否則改以 4x PCM 輸出。'],
         ['ASIO', '裝置支援時直接送原生 DSD，否則改 DoP 或 PCM。']
@@ -157,15 +160,15 @@
     {
       id: 'dsd', nav: 'DSD 檔', src: '.dsf / .dff',
       lanes: [
-        { col: 0, c: 'bit', head: ['全部關閉', '或開啟 DSF 直通'], st: [['直通', 'a', ['不解碼、不降採樣']], ['DSD64 DoP', 'o', ['僅 .dsf 的 DSD64', '位元不變'], '176.4 kHz／24-bit']], out: ['原生 DSD 或 DoP', 'DLNA', 'ASIO', 'WASAPI 獨佔（僅 DoP）'] },
+        { col: 0, c: 'bit', head: ['全部關閉', '或開啟 DSF 直通'], st: [['直通', 'a', ['不解碼、不降採樣']], ['DSD64 DoP', 'o', ['僅 .dsf 的 DSD64', '位元不變'], '176.4 kHz／24-bit']], out: ['原生 DSD 或 DoP', 'DLNA', 'Squeezelite', 'ASIO', 'WASAPI 獨佔（僅 DoP）'] },
         { col: 1, c: 'main', head: ['在本機播放'], st: [DECIMATE, SEVEN, ['真峰值餘裕', 'a'], ['取樣率轉換', 'x', ['對 DSD 檔不作用']], ...(isMac ? [] : [LOCAL_DOP]), ['限幅與三角分佈抖動', 'a', isMac ? [] : ['沒走 DoP 時'], '88.2／96 kHz 24-bit']], out: [isMac ? 'PCM' : 'PCM 或 DoP', 'System Output（PCM）', 'WASAPI 獨佔、ASIO'] },
         { col: 2, c: 'main', head: ['在 DLNA 或 Squeezelite', '且任一處理開啟'], st: [DECIMATE, SEVEN, ['超音波防護', 'o'], ['真峰值餘裕', 'a', ['依「DSD 餘裕」']], ['取樣率轉換', 'o', ['依「轉換濾波器」']]], tail: { head: 'PCM', st: [['限幅與抖動', 'a', [], '24-bit']] }, out: ['PCM', 'DLNA', 'Squeezelite'] },
-        { col: 3, from: 2, c: 'main', head: ['DSD 升頻或 DoP'], st: [['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512']], out: ['DSD 或 DoP', 'DLNA'] },
+        { col: 3, from: 2, c: 'main', head: ['DSD 升頻或 DoP'], st: [['調變器', 'a', ['依「調變器階數」', '與「量化抖動」'], '1-bit DSD64–512']], out: ['DSD 或 DoP', 'DLNA', 'Squeezelite'] },
         { col: 4, c: 'ana', head: ANALOG, st: [DECIMATE, ['電台音質強化', 'o', ['與類比模擬二選一']], ['真峰值餘裕', 'a'], ['類比模擬', 'o', ['黑膠、盤帶、卡帶']], ['限幅與抖動', 'a', [], '24-bit']], out: ['PCM 88.2／96 kHz', 'Squeezelite', 'System Output', 'WASAPI 獨佔、ASIO'] },
         { col: 5, c: 'air', head: ['輸出到 AirPlay'], st: [DECIMATE, ...AIRPLAY_FILE], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
       ],
       table: [
-        ['Squeezelite', '無法傳送 DSD。開啟 DSF 直通時只轉成 PCM，不套用音效。'],
+        ['Squeezelite', '用原生 DSD 還是 DoP 由播放器的設定決定。音量不是 100% 或超過播放器的上限時轉成 PCM。'],
         ['System Output', '無法傳送 DSD。開啟 DSF 直通時只轉成 PCM，不套用音效。'],
         ['WASAPI 獨佔', 'DSD 傳輸方式選 DoP 才能直通，而且只限 DSD64 的 .dsf，其他檔案轉成 PCM。'],
         ['ASIO', '裝置支援時直接送原生 DSD。沒開啟 DSF 直通時，從中間開始播放會轉成 PCM。'],
@@ -183,7 +186,7 @@
       ],
       table: [
         ['AirPlay', '電台做完音效後直接轉成 44.1 kHz，經限幅與極零點整形，以 16-bit ALAC 送出。'],
-        ['Squeezelite', SLIM_PCM],
+        ['Squeezelite', SLIM_LIVE],
         ['System Output', '取樣率轉換最高 96 kHz，之後經過系統混音器。']
       ]
     },
@@ -197,7 +200,7 @@
         { col: 3, c: 'ana', head: ANALOG, st: [DC, ...liveAnalog(['與類比模擬二選一'])], out: ['原取樣率 24／32-bit', ...LOCAL] },
         { col: 4, c: 'air', head: ['輸出到 AirPlay', 'Spotify 不支援'], st: [DECLIP, DC, ['類比處理與模擬', 'o', ['開啟時其他處理停用']], ...LIVE_EFFECTS, ['預設動態餘量', 'o', ['取樣率轉換開啟時預設 −3 dB']], ['轉換取樣率', 'a', [], '44.1 kHz'], ['真峰值限幅', 'a', ['−0.5 dBTP']], ['極零點整形', 'a', [], '16-bit']], out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
       ],
-      table: [['Squeezelite', SLIM_PCM], ['System Output', '取樣率轉換最高 96 kHz，之後經過系統混音器。']]
+      table: [['Squeezelite', SLIM_LIVE], ['System Output', '取樣率轉換最高 96 kHz，之後經過系統混音器。']]
     },
     {
       id: 'airplay', nav: 'AirPlay 接收器', src: '手機或電腦以 AirPlay 送來',
@@ -208,7 +211,7 @@
         LIVE_DSD,
         { col: 3, c: 'ana', head: ANALOG, st: liveAnalog(['與類比模擬二選一']), out: ['44.1 kHz 24／32-bit', ...LOCAL] }
       ],
-      table: [['Squeezelite', SLIM_PCM], ['System Output', '取樣率轉換最高 88.2 kHz，之後經過系統混音器。']]
+      table: [['Squeezelite', SLIM_LIVE], ['System Output', '取樣率轉換最高 88.2 kHz，之後經過系統混音器。']]
     },
     {
       id: 'subsonic', nav: 'OpenSubsonic', src: '遠端 App 播放曲庫',

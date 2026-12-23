@@ -232,6 +232,7 @@ window.I18N_MESSAGE_TEMPLATES = [
 
   // ---------------- 升頻 / DSD / WASAPI 狀態訊息 ----------------
   ['⚡ 1-bit DSD 調變: PCM ➔ ‖ (‖ 階 • ‖ • ‖)', '⚡ 1-bit DSD modulation: PCM ➔ ‖ (‖-order • ‖ • ‖)'],
+  ['🔄 音量未達 100%，改以 ‖ PCM 播放（DSD 無法調整音量）', '🔄 Volume is below 100%, playing as ‖ PCM (DSD has no volume control)'],
   ['⚡ 正在以 1-bit ‖ 串流至 ‖: ‖', '⚡ Streaming 1-bit ‖ to ‖: ‖'],
   ['⚡ DSD 啟用: 即時轉為 24-bit/88.2kHz PCM 發燒音質', '⚡ DSD enabled: converted live to 24-bit/88.2kHz PCM'],
   ['🎚️ 原生採樣率處理 (‖ 24-bit): ‖', '🎚️ Native sample-rate processing (‖ 24-bit): ‖'],

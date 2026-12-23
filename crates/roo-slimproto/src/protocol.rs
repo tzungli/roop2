@@ -40,6 +40,37 @@ impl PcmFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioFormat {
+    Pcm(PcmFormat),
+    /// A DSF or DSDIFF file. The player sends it on as native DSD or DoP, as set there.
+    Dsd { rate: u32 },
+}
+
+impl AudioFormat {
+    pub fn rate(&self) -> u32 {
+        match self {
+            Self::Pcm(f) => f.rate,
+            Self::Dsd { rate } => *rate,
+        }
+    }
+
+    pub fn is_dsd(&self) -> bool {
+        matches!(self, Self::Dsd { .. })
+    }
+
+    /// The output of the player does not stop between two streams of these formats.
+    pub fn follows(&self, previous: &Self) -> bool {
+        self.is_dsd() == previous.is_dsd() && self.rate() == previous.rate()
+    }
+}
+
+/// Native DSD leaves the player in groups of 32 bits, whose rate counts as the sample rate. Above
+/// its highest rate the player would turn the DSD into PCM by itself.
+pub fn dsd_fits(dsd_rate: u32, max: u32) -> bool {
+    dsd_rate / 32 <= max
+}
+
 fn rate_code(rate: u32) -> Option<u8> {
     PCM_RATES.iter().find(|(r, _)| *r == rate).map(|(_, c)| *c)
 }
@@ -59,6 +90,7 @@ pub struct Hello {
     pub reconnect: bool,
     pub model: String,
     pub max_rate: u32,
+    pub takes_dsd: bool,
 }
 
 impl Hello {
@@ -87,6 +119,7 @@ impl Hello {
                 .filter(|r| *r >= 44_100)
                 .unwrap_or(48_000)
                 .min(768_000),
+            takes_dsd: ["dsf", "dff"].iter().all(|k| caps.split(',').any(|c| c.trim() == *k)),
         })
     }
 }
@@ -168,7 +201,7 @@ pub fn set_volume(volume: u32) -> Vec<u8> {
 }
 
 pub struct StreamStart<'a> {
-    pub format: PcmFormat,
+    pub format: AudioFormat,
     /// Compressed or raw data to collect before decoding starts.
     pub threshold_kb: u8,
     /// Audio to collect before the output starts, in tenths of a second.
@@ -178,16 +211,22 @@ pub struct StreamStart<'a> {
 }
 
 pub fn start_stream(s: &StreamStart) -> Result<Vec<u8>> {
-    let (Some(rate), bits @ (16 | 24 | 32)) = (rate_code(s.format.rate), s.format.bits) else {
-        bail!("The player cannot take {} Hz / {} bit PCM", s.format.rate, s.format.bits);
-    };
     let mut p = strm(b's');
     p[1] = b'1'; // start by itself as soon as enough is buffered
-    p[2] = b'p';
-    p[3] = b'0' + (bits / 8 - 1) as u8;
-    p[4] = rate;
-    p[5] = b'2';
-    p[6] = b'1'; // little-endian
+    match s.format {
+        AudioFormat::Pcm(f) => {
+            let (Some(rate), bits @ (16 | 24 | 32)) = (rate_code(f.rate), f.bits) else {
+                bail!("The player cannot take {} Hz / {} bit PCM", f.rate, f.bits);
+            };
+            p[2] = b'p';
+            p[3] = b'0' + (bits / 8 - 1) as u8;
+            p[4] = rate;
+            p[5] = b'2';
+            p[6] = b'1'; // little-endian
+        }
+        // Everything else is in the header of the file
+        AudioFormat::Dsd { .. } => p[2] = b'd',
+    }
     p[7] = s.threshold_kb;
     p[12] = s.output_threshold;
     // Bytes 14..18 are the replay gain; zero means the player does not change the level
@@ -251,7 +290,7 @@ mod tests {
     #[test]
     fn start_message_has_the_documented_layout() {
         let m = start_stream(&StreamStart {
-            format: PcmFormat { rate: 192_000, bits: 24 },
+            format: AudioFormat::Pcm(PcmFormat { rate: 192_000, bits: 24 }),
             threshold_kb: 128,
             output_threshold: 5,
             port: 39840,
@@ -266,6 +305,16 @@ mod tests {
         assert_eq!(&m[24..26], &39840u16.to_be_bytes());
         assert_eq!(&m[26..30], &[0; 4]);
         assert_eq!(&m[30..], b"GET / HTTP/1.0\r\n\r\n");
+    }
+
+    #[test]
+    fn dsd_is_announced_and_limited_by_the_player() {
+        let start = |format| start_stream(&StreamStart { format, threshold_kb: 1, output_threshold: 1, port: 1, request: "" }).unwrap();
+        assert_eq!(&start(AudioFormat::Dsd { rate: 22_579_200 })[6..13], b"s1d????");
+        assert!(dsd_fits(22_579_200, 705_600) && dsd_fits(11_289_600, 384_000));
+        assert!(!dsd_fits(22_579_200, 384_000) && !dsd_fits(24_576_000, 705_600));
+        assert!(Hello::parse(&hello("MaxSampleRate=768000,dsf,dff,pcm", 0)).unwrap().takes_dsd);
+        assert!(!Hello::parse(&hello("MaxSampleRate=768000,flc,pcm", 0)).unwrap().takes_dsd);
     }
 
     #[test]

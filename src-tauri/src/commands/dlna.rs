@@ -671,7 +671,7 @@ pub(super) struct DlnaDspPlan {
     pub(super) is_dsd: bool,
     pub(super) track_sample_rate: u32,
     stream_filename: &'static str,
-    is_direct_dsd: bool,
+    pub(super) is_direct_dsd: bool,
     direct_mime: &'static str,
     pub(super) opts: roo_streamer::DspStreamOptions,
 }

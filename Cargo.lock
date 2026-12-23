@@ -3941,6 +3941,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "rand",
+ "roo-decoder",
+ "roo-dsp",
  "roo-streamer",
  "serde",
  "serde_json",

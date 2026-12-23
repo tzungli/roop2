@@ -2,9 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use roo_streamer::DspStreamOptions;
-
-use crate::protocol::{self, PcmFormat, Stat, StreamStart};
+use crate::protocol::{self, AudioFormat, Stat, StreamStart};
+use crate::Request;
 
 /// A player that has everything decoded but never starts holds less audio than it wants to buffer.
 const NEVER_STARTS: Duration = Duration::from_secs(5);
@@ -40,9 +39,9 @@ pub struct Stream {
     /// `None` for live audio, which this program does not own.
     pub token: Option<String>,
     pub request: String,
-    pub format: PcmFormat,
-    /// How to prepare the audio again from another position. `None` for live audio.
-    pub opts: Option<DspStreamOptions>,
+    pub format: AudioFormat,
+    /// What was asked for, to prepare the audio again. `None` for live audio.
+    pub source: Option<Request>,
     pub start_sec: f64,
     /// Silence before the first sample.
     pub lead_sec: f64,
@@ -57,12 +56,12 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn new(token: Option<String>, request: String, format: PcmFormat, opts: Option<DspStreamOptions>) -> Self {
+    pub fn new(token: Option<String>, request: String, format: AudioFormat, source: Option<Request>) -> Self {
         Self {
             token,
             request,
             format,
-            opts,
+            source,
             start_sec: 0.0,
             lead_sec: 0.0,
             total_sec: 0.0,
@@ -76,7 +75,12 @@ impl Stream {
     }
 
     fn is_live(&self) -> bool {
-        self.opts.is_none()
+        self.source.is_none()
+    }
+
+    /// DSD was asked for, but this is PCM.
+    fn could_be_dsd(&self) -> bool {
+        !self.format.is_dsd() && self.source.as_ref().is_some_and(Request::wants_dsd)
     }
 
     fn position_at(&self, elapsed_ms: u32) -> f64 {
@@ -106,11 +110,13 @@ impl Playback {
     fn start_message(stream: &mut Stream, stream_port: u16, now: Instant) -> Option<Action> {
         let live = stream.is_live();
         let left = stream.total_sec - stream.start_sec + stream.lead_sec;
+        // Half a second of DSD512 nearly fills the default buffer of the player
+        let reserve = if matches!(stream.format, AudioFormat::Dsd { rate } if rate > 6_144_000) { 3 } else { 5 };
         let msg = protocol::start_stream(&StreamStart {
             format: stream.format,
             threshold_kb: if live { 100 } else { 128 },
             // Live audio arrives no faster than it plays, so it needs a reserve
-            output_threshold: if live { 10 } else if left < 2.0 { 1 } else { 5 },
+            output_threshold: if live { 10 } else if left < 2.0 { 1 } else { reserve },
             port: stream_port,
             request: &stream.request,
         });
@@ -211,6 +217,23 @@ impl Playback {
             duration: cur.total_sec,
             state: if self.paused { "PAUSED_PLAYBACK" } else { "PLAYING" },
         })
+    }
+
+    /// DSD has no volume, so another volume can need another stream. Returns where to go on.
+    pub fn volume_changed(&mut self, full: bool) -> (Vec<Action>, Option<f64>) {
+        let is_dsd = |s: &Option<Stream>| s.as_ref().is_some_and(|s| s.format.is_dsd());
+        let other = if full {
+            self.current.as_ref().is_some_and(Stream::could_be_dsd)
+        } else {
+            is_dsd(&self.current) || is_dsd(&self.next)
+        };
+        let Some(cur) = self.current.as_ref().filter(|_| other && !self.switching) else { return (Vec::new(), None) };
+        let position = self.restart_at.unwrap_or(cur.position);
+        if self.paused {
+            return (self.seek_paused(position), None);
+        }
+        // Not a moment longer at full level
+        (if full { Vec::new() } else { vec![Action::Send(protocol::stop())] }, Some(position))
     }
 
     pub fn is_sounding(&self) -> bool {
@@ -366,13 +389,14 @@ mod tests {
 
     const PORT: u16 = 39840;
 
-    fn opts() -> DspStreamOptions {
-        serde_json::from_value(serde_json::json!({ "file_path": "a.flac" })).unwrap()
+    fn source(dsd_mode: Option<&str>) -> Request {
+        let opts = serde_json::json!({ "file_path": "a.flac", "dsd_mode": dsd_mode });
+        serde_json::from_value::<roo_streamer::DspStreamOptions>(opts).unwrap().into()
     }
 
     fn track(token: &str, total: f64) -> Stream {
-        let format = PcmFormat { rate: 44_100, bits: 24 };
-        let mut s = Stream::new(Some(token.into()), format!("GET /stream/{token}/audio.wav HTTP/1.0\r\n\r\n"), format, Some(opts()));
+        let format = AudioFormat::Pcm(crate::protocol::PcmFormat { rate: 44_100, bits: 24 });
+        let mut s = Stream::new(Some(token.into()), format!("GET /stream/{token}/audio.wav HTTP/1.0\r\n\r\n"), format, Some(source(None)));
         s.total_sec = total;
         s
     }
@@ -482,6 +506,34 @@ mod tests {
         assert_eq!(starts(&out), 0);
         assert_eq!(report(&mut p, b"STMt", 0), []);
         assert_eq!(p.restart_at, Some(60.0));
+    }
+
+    #[test]
+    fn dsd_stops_when_the_volume_is_lowered_and_returns_at_full_volume() {
+        let dsd = |token: &str| {
+            let mut s = track(token, 100.0);
+            (s.format, s.source) = (AudioFormat::Dsd { rate: 2_822_400 }, Some(source(Some("dsd64"))));
+            s
+        };
+        let mut p = Playback::default();
+        p.start(dsd("a"), PORT, Instant::now());
+        report(&mut p, b"STMc", 0);
+        report(&mut p, b"STMs", 0);
+        report(&mut p, b"STMt", 30_000);
+        assert_eq!(p.volume_changed(true), (vec![], None));
+        assert_eq!(p.volume_changed(false), (vec![Action::Send(protocol::stop())], Some(30.0)));
+
+        p.current.as_mut().unwrap().format = track("a", 1.0).format;
+        assert_eq!(p.volume_changed(false), (vec![], None));
+        assert_eq!(p.volume_changed(true), (vec![], Some(30.0)));
+        p.pause();
+        assert_eq!(p.volume_changed(true).1, None);
+        assert_eq!(p.restart_at, Some(30.0));
+
+        let mut q = playing(100.0);
+        assert_eq!(q.volume_changed(true), (vec![], None), "nobody asked for DSD");
+        q.set_next(dsd("b"), PORT, Instant::now());
+        assert_eq!(q.volume_changed(false).1, Some(0.0));
     }
 
     #[test]

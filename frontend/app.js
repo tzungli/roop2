@@ -131,10 +131,41 @@ function isActiveZoneSlim() {
   return typeof state !== 'undefined' && isSlimZone(state.activeAudioZone) && !!state.activeDlnaDevice;
 }
 
-// Squeezelite 輸出只送 PCM：選擇 DSD 升頻時改用 4x PCM，與不支援 DSD 的本機裝置相同
+// Squeezelite 的 DSD 要用原生還是 DoP 由播放器自己的設定決定
 function dspForZone(cfg, zoneId) {
   if (!cfg || !isSlimZone(zoneId)) return cfg;
-  return { ...cfg, rateMode: isDsdRateMode(cfg.rateMode) ? '4x' : cfg.rateMode, dsdTransport: 'native' };
+  return { ...cfg, dsdTransport: 'native' };
+}
+
+// Squeezelite 播放器收得下的最高 DSD 位元率，0 為改送 PCM。DSD 不能調音量，所以只在 100% 時送出
+function slimMaxDsdRate(zoneId) {
+  const active = zoneId === state.activeAudioZone;
+  const z = (state.zones && state.zones[zoneId]) || {};
+  const full = active
+    ? (state.lineOut || Math.round(state.volume * 100) >= 100)
+    : (z.lineOut || Math.round((typeof z.volume === 'number' ? z.volume : getSavedZoneVolume(zoneId, 1.0)) * 100) >= 100);
+  const dev = (active && state.activeDlnaDevice) || (state.availableDevices || []).find(d => d && d.id === zoneId);
+  return full && dev && dev.takesDsd ? (Number(dev.maxSampleRate) || 0) * 32 : 0;
+}
+
+function slimSendsFileDsd(track, zoneId) {
+  return isDsdFilePath(track && track.filePath) && (Number(track.sampleRate) || 2822400) <= slimMaxDsdRate(zoneId);
+}
+
+// 即時來源在 Squeezelite 只送 PCM：選擇 DSD 升頻時改用 4x PCM，與不支援 DSD 的本機裝置相同
+function liveDspForZone(cfg, zoneId) {
+  const out = dspForZone(cfg, zoneId);
+  return out && isSlimZone(zoneId) && isDsdRateMode(out.rateMode) ? { ...out, rateMode: '4x' } : out;
+}
+
+// 顯示用：Squeezelite 播放器實際收到的升頻規格
+function shownDspForZone(cfg, zoneId) {
+  const out = dspForZone(cfg, zoneId);
+  if (!out || !isSlimZone(zoneId) || !isDsdRateMode(out.rateMode)) return out;
+  const modes = ['dsd512', 'dsd256', 'dsd128', 'dsd64'];
+  const max = slimMaxDsdRate(zoneId);
+  const wanted = modes.indexOf(String(out.rateMode).trim().toLowerCase());
+  return { ...out, rateMode: modes.find((m, i) => i >= wanted && sampleRateForMode(44100, m) <= max) || '4x' };
 }
 
 // 實際作用在這首曲目上的 DSP 設定；直通時所有處理都視為關閉，使用者的設定本身不變
@@ -17541,7 +17572,11 @@ async function playCurrentTrack() {
             probeZoneVolumeCapability(state.activeDlnaDevice, { applyToActive: false, force: true });
           }
           const dur = track.duration || 0;
-          if (res && res.fallback) {
+          if (res && res.fallbackReason === 'volume') {
+            showToast(`🔄 音量未達 100%，改以 ${formatKhz(res.fallbackRate)} PCM 播放（DSD 無法調整音量）`);
+          } else if (res && res.dsdHz) {
+            showToast(`⚡ 正在以 1-bit DSD${Math.round(res.dsdHz / 44100 / 64) * 64} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
+          } else if (res && res.fallback) {
             showToast(`🔄 ${state.activeDlnaDevice.name} 不支援原輸出格式，已自動降轉為 ${formatKhz(res.fallbackRate || 48000)} 24-bit PCM 串流`);
           } else if (dspOptions && dspOptions.dop && (dspOptions.dsdMode || (track.filePath && /\.dsf$/i.test(track.filePath)))) {
             showToast(`⚡ 正在以 DSD64 DoP (176.4kHz / 24-bit) 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
@@ -18377,7 +18412,7 @@ function updateSignalPathUI(track = null) {
 
   const ext = trkFmt;
   const isNativeDsd = ext === 'DSF' || ext === 'DFF' || ext === 'DSD' || (track.fileName && /\.(dsf|dff)$/i.test(track.fileName)) || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
-  const dspNow = effectiveDspForTrack(track);
+  const dspNow = shownDspForZone(effectiveDspForTrack(track), state.activeAudioZone);
   const isDspActive = dspNow && dspNow.enabled;
 
   if (isDspActive) {
@@ -18434,7 +18469,8 @@ function updateSignalPathUI(track = null) {
     }
   } else if (isNativeDsd) {
     const dsdRate = track.sampleRate ? `${(track.sampleRate / 1000000).toFixed(1)}MHz` : '2.8MHz';
-    const isDlna = state.activeAudioZone !== 'local' && state.activeDlnaDevice;
+    const isDlna = state.activeAudioZone !== 'local' && state.activeDlnaDevice
+      && (!isActiveZoneSlim() || slimSendsFileDsd(track, state.activeAudioZone));
     const peqOn = countActivePeqBands(dspNow) > 0;
     const convOn = !!buildConvPayload(dspNow);
     const rgInfoDsd = computeReplayGainInfo(track);
@@ -18964,7 +19000,9 @@ function updateSignalPathUI(track = null) {
     const procLabel = procParts.join(' + ');
 
     const isLocalExclusive = !!(plan && plan.exclusive);
-    const isLocalDsdPcm = isNativeDsd && (plan ? !plan.dsd && !plan.dop : isActiveZoneSlim());
+    const isLocalDsdPcm = isNativeDsd && (plan
+      ? !plan.dsd && !plan.dop
+      : (isActiveZoneSlim() && (!!procLabel || !slimSendsFileDsd(track, state.activeAudioZone))));
     const isDsp = srcOn || headroomOn || analogProcActive || crossfeedOn || peqOn || convOn || rgOnPop || isLocalDsdPcm;
 
     let qualityTitle = '訊號路徑: 高音質';
@@ -23886,7 +23924,7 @@ function updateNowPlayingModalContent() {
     ? 'SPOTIFY'
     : getAudioFormatFromPath(track.filePath || track.fileName, track.formatName || 'PCM').toUpperCase();
   const isTrkDsd = !isSpotify && (trackFmt === 'DSF' || trackFmt === 'DFF' || trackFmt === 'DSD');
-  const isDspDsd = state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode);
+  const isDspDsd = state.dsp && state.dsp.enabled && isDsdRateMode(shownDspForZone(state.dsp, state.activeAudioZone).rateMode);
   const sampleRateKhz = formatKhz(track.sampleRate || 44100);
   const bitDepth = track.bitsPerSample || (isTrkDsd ? 1 : 16);
   const formatBadge = document.getElementById('nowPlayingFormatBadge');
@@ -24803,7 +24841,9 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
   if (Math.round((state.volume || 0) * 100) === vol100) return;
 
   if (v > 0) lastVolume = v;
+  const wasFull = state.volume >= 0.995;
   state.volume = v;
+  if (isActiveZoneSlim() && wasFull !== (vol100 >= 100)) updateSignalPathUI();
   if (typeof followSpotifyVolume === 'function') followSpotifyVolume(vol100);
   const activeZ = state.activeAudioZone || 'local';
   if (typeof saveZoneVolume === 'function') saveZoneVolume(activeZ, v);
@@ -24879,7 +24919,9 @@ function sendDlnaVolumeThrottled(devId, devProto, targetVol) {
 
 function applyVolume(v) {
   if (v > 0 && !state.lineOut) lastVolume = v;
+  const wasFull = state.volume >= 0.995;
   state.volume = v;
+  if (isActiveZoneSlim() && wasFull !== (v >= 0.995)) updateSignalPathUI();
   lastUserVolumeWriteMs = Date.now();
   const activeZ = state.activeAudioZone || 'local';
   if (activeZ === 'local') {
@@ -30527,7 +30569,7 @@ function formatZoneDspSummary(dspObj, isLocalZone = false, isAirPlayZone = false
   const proto = isSlimZone(zoneId) ? 'Squeezelite' : 'DLNA';
   const protoSuffix = isLocalZone ? '' : ` • ${proto}`;
   if (!dspObj || !dspObj.enabled) return isLocalZone ? '原生直通' : proto;
-  const mode = String(dspForZone(dspObj, zoneId).rateMode || '2x').toLowerCase();
+  const mode = String(shownDspForZone(dspObj, zoneId).rateMode || '2x').toLowerCase();
   if (isDsdRateMode(mode)) {
     if (isLocalZone) return state.exclusive ? '4x PCM' : '2x PCM';
     return `${mode.toUpperCase()}${protoSuffix}`;
@@ -31047,7 +31089,7 @@ function buildDlnaRxExternalDetail(track, fallbackText = 'DLNA') {
   const targetName = (isDlna && state.activeDlnaDevice && state.activeDlnaDevice.name)
     ? state.activeDlnaDevice.name
     : 'System Output';
-  const dspCfg = dspForZone(state.dsp, state.activeAudioZone) || {};
+  const dspCfg = shownDspForZone(state.dsp, state.activeAudioZone) || {};
   const engineOn = !!dspCfg.enabled;
   const isNativeDsd = String(track.formatName || '').toUpperCase() === 'DSF'
     || /\.(dsf|dff)$/i.test(track.filePath || '');
@@ -31057,7 +31099,7 @@ function buildDlnaRxExternalDetail(track, fallbackText = 'DLNA') {
   if (dsdUpsample) {
     outLabel = String(dspCfg.rateMode || 'DSD').toUpperCase();
   } else if (isNativeDsd) {
-    outLabel = isActiveZoneSlim() ? 'PCM' : 'DSD';
+    outLabel = isActiveZoneSlim() && !slimSendsFileDsd(track, state.activeAudioZone) ? 'PCM' : 'DSD';
   } else if (engineOn && typeof calculateTargetSampleRate === 'function') {
     const outRate = calculateTargetSampleRate(srcRate, dspCfg.rateMode);
     outLabel = `${formatKhzLabel(outRate)}kHz`;
@@ -31163,7 +31205,7 @@ function buildLiveCrossfeedConfig() {
 }
 
 function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, respectAirplayZone = false } = {}) {
-  const dsp = dspForZone(state.dsp, state.activeAudioZone) || {};
+  const dsp = liveDspForZone(state.dsp, state.activeAudioZone) || {};
   const enabled = !!dsp.enabled;
   const isDlna = isActiveZoneDlnaTarget();
   const isAirplay = respectAirplayZone && isActiveZoneAirplayTarget();

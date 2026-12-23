@@ -1,5 +1,5 @@
 //! Plays to Squeezelite and other SlimProto players. The players connect to this program (TCP 3483)
-//! and fetch the audio from its stream server as raw PCM, so nothing is encoded on the way.
+//! and fetch the audio from its stream server as raw PCM or DSD, so nothing is encoded on the way.
 
 mod player;
 pub mod protocol;
@@ -23,7 +23,7 @@ use tokio::task::AbortHandle;
 
 use player::{Action, Playback, Stream};
 pub use player::{Event as PlayerEvent, NO_AUDIO_MESSAGE};
-use protocol::{Hello, PcmFormat, Stat};
+use protocol::{AudioFormat, Hello, PcmFormat, Stat};
 use volume::Volumes;
 
 pub const CONTROL_PORT: u16 = 3483;
@@ -54,8 +54,30 @@ pub struct SlimDevice {
     pub model: String,
     pub ip: String,
     pub max_sample_rate: u32,
+    pub takes_dsd: bool,
     #[serde(skip)]
     takes_32_bit: bool,
+}
+
+/// A file to play.
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// `dsd_mode` asks for DSD. `target_rate` is the PCM rate where DSD is not possible.
+    pub opts: DspStreamOptions,
+    /// A DSD file that nothing changes.
+    pub direct_dsd: bool,
+}
+
+impl Request {
+    pub fn wants_dsd(&self) -> bool {
+        self.direct_dsd || self.opts.dsd_mode.as_deref().is_some_and(|m| !m.trim().is_empty())
+    }
+}
+
+impl From<DspStreamOptions> for Request {
+    fn from(opts: DspStreamOptions) -> Self {
+        Self { opts, direct_dsd: false }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -70,6 +92,7 @@ pub struct SlimStatus {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayOutcome {
+    /// DSD has 1 bit.
     Playing { rate: u32, bits: u16 },
     /// Another request came first.
     Superseded,
@@ -128,18 +151,22 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Audio that is ready to be fetched.
 struct Prepared {
     token: String,
-    format: PcmFormat,
-    opts: DspStreamOptions,
+    format: AudioFormat,
+    source: Request,
+    start_sec: f64,
     lead_sec: f64,
     total_sec: f64,
 }
 
 impl Prepared {
     fn into_stream(self, retries: u8) -> Stream {
-        // The 44-byte WAV header would be heard as a click
-        let request = http_request(&format!("/stream/{}/audio.wav", self.token), Some("bytes=44-"));
-        let mut s = Stream::new(Some(self.token), request, self.format, Some(self.opts.clone()));
-        s.start_sec = self.opts.start_sec.max(0.0);
+        let request = match self.format {
+            // The 44-byte WAV header would be heard as a click
+            AudioFormat::Pcm(_) => http_request(&format!("/stream/{}/audio.wav", self.token), Some("bytes=44-")),
+            AudioFormat::Dsd { .. } => http_request(&format!("/stream/{}/audio.dsf", self.token), None),
+        };
+        let mut s = Stream::new(Some(self.token), request, self.format, Some(self.source));
+        s.start_sec = self.start_sec;
         s.lead_sec = self.lead_sec;
         s.total_sec = self.total_sec;
         s.retries = retries;
@@ -165,9 +192,99 @@ fn read_wav_format(path: &std::path::Path) -> Result<PcmFormat> {
     })
 }
 
-/// Starts the audio as PCM that the player can take. Slow: reads and may measure the whole track.
-fn prepare(opts: &DspStreamOptions, device: &SlimDevice, previous: Option<(&str, u32)>) -> Result<Prepared> {
+/// Rate and number of samples from the header that a DSF stream begins with.
+fn read_dsf_format(path: &std::path::Path) -> Result<(u32, u64)> {
+    let mut header = [0u8; 92];
+    std::io::Read::read_exact(&mut std::fs::File::open(path)?, &mut header)?;
+    if &header[..4] != b"DSD " || &header[80..84] != b"data" {
+        bail!("Unexpected stream header");
+    }
+    let rate = u32::from_le_bytes([header[56], header[57], header[58], header[59]]);
+    let mut samples = [0u8; 8];
+    samples.copy_from_slice(&header[64..72]);
+    Ok((rate, u64::from_le_bytes(samples)))
+}
+
+fn new_token() -> String {
+    format!("slim{:032x}", rand::random::<u128>())
+}
+
+/// Starts the audio in a format that the player can take. Slow: reads and may measure the whole track.
+/// DSD cannot be made quieter, so it is only sent at full volume.
+fn prepare(source: &Request, device: &SlimDevice, full_volume: bool, previous: Option<(&str, AudioFormat)>) -> Result<Prepared> {
+    if source.wants_dsd() && full_volume && device.takes_dsd {
+        if let Some(p) = prepare_dsd(source, device.max_sample_rate, previous)? {
+            return Ok(p);
+        }
+    }
+    prepare_pcm(source, device, previous)
+}
+
+/// `None` if the player supports none of the rates.
+fn prepare_dsd(source: &Request, max: u32, previous: Option<(&str, AudioFormat)>) -> Result<Option<Prepared>> {
+    let opts = &source.opts;
+    if source.direct_dsd {
+        let token = new_token();
+        return Ok(match roo_streamer::register_dsd_file_stream(&token, std::path::Path::new(&opts.file_path), opts.start_sec) {
+            Ok(i) if protocol::dsd_fits(i.rate, max) => {
+                let format = AudioFormat::Dsd { rate: i.rate };
+                Some(Prepared { token, format, source: source.clone(), start_sec: i.start_sec, lead_sec: 0.0, total_sec: i.total_sec })
+            }
+            Ok(_) => {
+                roo_streamer::cancel_progressive_stream(&token);
+                None
+            }
+            Err(e) => {
+                tracing::warn!("[SlimProto] {} is sent as PCM: {e}", opts.file_path);
+                None
+            }
+        });
+    }
+
+    let mode = opts.dsd_mode.as_deref().unwrap_or("").trim().to_lowercase();
+    let wanted: u32 = mode.strip_prefix("dsd").and_then(|m| m.parse().ok()).unwrap_or(64);
+    let base = |family_48k: bool| if family_48k { 48_000 } else { 44_100 };
+    let multiplier = |family_48k: bool| [512, 256, 128, 64].into_iter().find(|m| *m <= wanted && protocol::dsd_fits(base(family_48k) * m, max));
+    let mut family_48k = opts.dsd_48k == Some(true);
+    if family_48k && multiplier(true) < multiplier(false) {
+        family_48k = false;
+    }
+    let Some(multiplier) = multiplier(family_48k) else { return Ok(None) };
+    let mut opts = DspStreamOptions {
+        dsd_mode: Some(format!("dsd{multiplier}")),
+        dop: Some(false),
+        dsd_48k: Some(family_48k),
+        target_rate: base(family_48k) * multiplier,
+        ..opts.clone()
+    };
+    let mut follows = previous;
+    loop {
+        opts.gapless = Some(follows.is_some());
+        let token = new_token();
+        let session = roo_streamer::start_progressive_stream_after(&opts, &token, follows.map(|p| p.0))?;
+        let (rate, samples) = match read_dsf_format(&session.temp_file_path) {
+            Ok(f) => f,
+            Err(e) => {
+                roo_streamer::cancel_progressive_stream(&token);
+                return Err(e);
+            }
+        };
+        let format = AudioFormat::Dsd { rate };
+        if follows.is_some_and(|(_, f)| !format.follows(&f)) {
+            follows = None;
+            roo_streamer::cancel_progressive_stream(&token);
+            continue;
+        }
+        let lead_sec = if follows.is_some() { 0.0 } else { roo_streamer::stream_lead_in_sec(&opts) };
+        let start_sec = opts.start_sec.max(0.0);
+        let total_sec = start_sec + samples as f64 / rate as f64 - lead_sec;
+        return Ok(Some(Prepared { token, format, source: source.clone(), start_sec, lead_sec, total_sec }));
+    }
+}
+
+fn prepare_pcm(source: &Request, device: &SlimDevice, previous: Option<(&str, AudioFormat)>) -> Result<Prepared> {
     let max = device.max_sample_rate;
+    let opts = &source.opts;
     let mut opts = DspStreamOptions { dsd_mode: None, dop: Some(false), dsd_48k: None, ..opts.clone() };
     if opts.pcm_bits == Some(32) && !device.takes_32_bit {
         opts.pcm_bits = Some(24);
@@ -178,7 +295,7 @@ fn prepare(opts: &DspStreamOptions, device: &SlimDevice, previous: Option<(&str,
     let mut follows = previous;
     for _ in 0..3 {
         opts.gapless = Some(follows.is_some());
-        let token = format!("slim{:032x}", rand::random::<u128>());
+        let token = new_token();
         let session = roo_streamer::start_progressive_stream_after(&opts, &token, follows.map(|p| p.0))?;
         let format = match read_wav_format(&session.temp_file_path) {
             Ok(f) => f,
@@ -189,14 +306,16 @@ fn prepare(opts: &DspStreamOptions, device: &SlimDevice, previous: Option<(&str,
         };
         if format.rate > max || !format.is_supported() {
             opts.target_rate = protocol::fit_rate(format.rate, max);
-        } else if follows.is_some_and(|(_, rate)| rate != format.rate) {
+        } else if follows.is_some_and(|(_, f)| !AudioFormat::Pcm(format).follows(&f)) {
             // The converter stops while it changes the rate, so the track begins with silence
             follows = None;
         } else {
             let frame = 2 * format.bits as u64 / 8;
-            let lead_sec = if follows.is_some() { 0.0 } else { roo_streamer::pcm_lead_in_sec(&opts) };
+            let lead_sec = if follows.is_some() { 0.0 } else { roo_streamer::stream_lead_in_sec(&opts) };
             let secs = (session.total_bytes.saturating_sub(44) / frame) as f64 / format.rate as f64;
-            return Ok(Prepared { token, format, lead_sec, total_sec: opts.start_sec.max(0.0) + secs - lead_sec, opts });
+            let start_sec = opts.start_sec.max(0.0);
+            let format = AudioFormat::Pcm(format);
+            return Ok(Prepared { token, format, source: source.clone(), start_sec, lead_sec, total_sec: start_sec + secs - lead_sec });
         }
         roo_streamer::cancel_progressive_stream(&token);
     }
@@ -459,6 +578,7 @@ impl SlimManager {
                     model: hello.model.clone(),
                     ip: String::new(),
                     max_sample_rate: 0,
+                    takes_dsd: false,
                     takes_32_bit: false,
                 },
                 connection: None,
@@ -467,6 +587,7 @@ impl SlimManager {
             });
             player.device.ip = ip.to_string();
             player.device.max_sample_rate = hello.max_rate;
+            player.device.takes_dsd = hello.takes_dsd;
             player.device.takes_32_bit = hello.device_kind == SQUEEZELITE;
             if hello.reconnect && player.playback.current.is_some() {
                 player.playback.reconnected();
@@ -617,13 +738,14 @@ impl SlimManager {
     }
 
     /// Plays a file. The DSP options are the same as for the other outputs.
-    pub async fn play(&self, device_id: &str, opts: DspStreamOptions) -> Result<PlayOutcome> {
+    pub async fn play(&self, device_id: &str, source: impl Into<Request>) -> Result<PlayOutcome> {
+        let source = source.into();
         let mut job = None;
         self.control(device_id, |p| {
             p.request += 1;
-            let same_file = p.playback.current.as_ref().and_then(|c| c.opts.as_ref()).is_some_and(|o| o.file_path == opts.file_path);
+            let same_file = p.playback.current.as_ref().and_then(|c| c.source.as_ref()).is_some_and(|s| s.opts.file_path == source.opts.file_path);
             // The same file with other settings plays on until the new audio is ready
-            let actions = if same_file && opts.start_sec > 0.0 {
+            let actions = if same_file && source.opts.start_sec > 0.0 {
                 p.playback.next.take().and_then(|n| n.token).map(Action::Release).into_iter().collect()
             } else {
                 p.playback.stop()
@@ -634,7 +756,7 @@ impl SlimManager {
             Ok(actions)
         })?;
         let (request, device) = job.context("no player")?;
-        self.prepare_and_start(device_id, request, device, opts, 0).await
+        self.prepare_and_start(device_id, request, device, source, 0).await
     }
 
     async fn prepare_and_start(
@@ -642,11 +764,34 @@ impl SlimManager {
         device_id: &str,
         request: u64,
         device: SlimDevice,
-        opts: DspStreamOptions,
+        source: Request,
         retries: u8,
     ) -> Result<PlayOutcome> {
-        let prepared = tokio::task::spawn_blocking(move || prepare(&opts, &device, None)).await?;
-        let mut outcome = Ok(PlayOutcome::Superseded);
+        loop {
+            let (source, device) = (source.clone(), device.clone());
+            if let Some(outcome) = self.try_start(device_id, request, device, source, retries).await? {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    fn full_volume(&self, device_id: &str) -> bool {
+        self.inner.volumes.get(device_id) >= 100
+    }
+
+    /// `None` if the volume was changed meanwhile and the audio must be prepared again.
+    async fn try_start(
+        &self,
+        device_id: &str,
+        request: u64,
+        device: SlimDevice,
+        source: Request,
+        retries: u8,
+    ) -> Result<Option<PlayOutcome>> {
+        let full = self.full_volume(device_id);
+        let wants_dsd = source.wants_dsd();
+        let prepared = tokio::task::spawn_blocking(move || prepare(&source, &device, full, None)).await?;
+        let mut outcome = Ok(Some(PlayOutcome::Superseded));
         let mut unused = None;
         let done = self.control(device_id, |p| {
             match prepared {
@@ -655,9 +800,17 @@ impl SlimManager {
                     Ok(Vec::new())
                 }
                 Err(_) if p.request != request => Ok(Vec::new()),
+                Ok(new) if wants_dsd && full != self.full_volume(device_id) => {
+                    unused = Some(new.token);
+                    outcome = Ok(None);
+                    Ok(Vec::new())
+                }
                 Ok(new) => {
-                    let PcmFormat { rate, bits } = new.format;
-                    outcome = Ok(PlayOutcome::Playing { rate, bits });
+                    let (rate, bits) = match new.format {
+                        AudioFormat::Pcm(f) => (f.rate, f.bits),
+                        AudioFormat::Dsd { rate } => (rate, 1),
+                    };
+                    outcome = Ok(Some(PlayOutcome::Playing { rate, bits }));
                     Ok(p.playback.start(new.into_stream(retries), self.inner.stream_port, Instant::now()))
                 }
                 Err(e) => {
@@ -674,22 +827,34 @@ impl SlimManager {
     }
 
     /// Prepares the track that follows without a gap.
-    pub async fn queue_next(&self, device_id: &str, opts: DspStreamOptions) -> Result<QueueOutcome> {
+    pub async fn queue_next(&self, device_id: &str, source: impl Into<Request>) -> Result<QueueOutcome> {
+        let mut source = source.into();
+        source.opts.start_sec = 0.0;
+        loop {
+            if let Some(outcome) = self.try_queue(device_id, source.clone()).await? {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    /// `None` if the volume was changed meanwhile and the audio must be prepared again.
+    async fn try_queue(&self, device_id: &str, source: Request) -> Result<Option<QueueOutcome>> {
         let mut job = None;
         self.control(device_id, |p| {
             if p.playback.next_is_sent() {
                 return Ok(Vec::new());
             }
             let cur = p.playback.current.as_ref().filter(|c| c.token.is_some()).context("nothing is playing")?;
-            job = Some((p.request, p.device.clone(), cur.token.clone().unwrap_or_default(), cur.format.rate));
+            job = Some((p.request, p.device.clone(), cur.token.clone().unwrap_or_default(), cur.format));
             Ok(Vec::new())
         })?;
-        let Some((request, device, playing, rate)) = job else { return Ok(QueueOutcome::TooLate) };
-        let opts = DspStreamOptions { start_sec: 0.0, ..opts };
+        let Some((request, device, playing, format)) = job else { return Ok(Some(QueueOutcome::TooLate)) };
         let after = playing.clone();
-        let new = tokio::task::spawn_blocking(move || prepare(&opts, &device, Some((&after, rate)))).await??;
+        let full = self.full_volume(device_id);
+        let wants_dsd = source.wants_dsd();
+        let new = tokio::task::spawn_blocking(move || prepare(&source, &device, full, Some((&after, format)))).await??;
 
-        let mut outcome = QueueOutcome::Superseded;
+        let mut outcome = Some(QueueOutcome::Superseded);
         let mut unused = None;
         let done = self.control(device_id, |p| {
             let still_playing = p.playback.current.as_ref().and_then(|c| c.token.as_deref()) == Some(playing.as_str());
@@ -697,7 +862,12 @@ impl SlimManager {
                 unused = Some(new.token);
                 return Ok(Vec::new());
             }
-            outcome = QueueOutcome::Queued;
+            if wants_dsd && full != self.full_volume(device_id) {
+                unused = Some(new.token);
+                outcome = None;
+                return Ok(Vec::new());
+            }
+            outcome = Some(QueueOutcome::Queued);
             Ok(p.playback.set_next(new.into_stream(0), self.inner.stream_port, Instant::now()))
         });
         if let Some(token) = unused {
@@ -717,7 +887,7 @@ impl SlimManager {
             }
             p.request += 1;
             p.playback.paused = false;
-            let stream = Stream::new(None, http_request(path, None), format, None);
+            let stream = Stream::new(None, http_request(path, None), AudioFormat::Pcm(format), None);
             Ok(p.playback.start(stream, self.inner.stream_port, Instant::now()))
         })
     }
@@ -754,7 +924,7 @@ impl SlimManager {
         let mut playing = false;
         self.control(device_id, |p| {
             let cur = p.playback.current.as_ref().context("nothing is playing")?;
-            if cur.opts.is_none() {
+            if cur.source.is_none() {
                 bail!("live audio has no position");
             }
             playing = !p.playback.paused;
@@ -770,16 +940,17 @@ impl SlimManager {
     async fn restart(&self, device_id: &str, position: f64, retries: u8) -> Result<()> {
         let mut job = None;
         self.control(device_id, |p| {
-            let opts = p.playback.current.as_ref().and_then(|c| c.opts.clone()).context("nothing is playing")?;
+            let mut source = p.playback.current.as_ref().and_then(|c| c.source.clone()).context("nothing is playing")?;
+            source.opts.start_sec = position;
             p.request += 1;
             p.playback.switching = true;
             let next = p.playback.next.take();
-            let next_opts = next.as_ref().and_then(|n| n.opts.clone());
-            job = Some((p.request, p.device.clone(), DspStreamOptions { start_sec: position, ..opts }, next_opts));
+            let next_source = next.as_ref().and_then(|n| n.source.clone());
+            job = Some((p.request, p.device.clone(), source, next_source));
             Ok(next.and_then(|n| n.token).map(Action::Release).into_iter().collect())
         })?;
-        let (request, device, opts, next) = job.context("no player")?;
-        if self.prepare_and_start(device_id, request, device, opts, retries).await? == PlayOutcome::Superseded {
+        let (request, device, source, next) = job.context("no player")?;
+        if self.prepare_and_start(device_id, request, device, source, retries).await? == PlayOutcome::Superseded {
             return Ok(());
         }
         if let Some(next) = next {
@@ -799,8 +970,22 @@ impl SlimManager {
 
     pub fn set_volume(&self, device_id: &str, volume: u32) -> Result<()> {
         let volume = volume.min(100);
-        self.control(device_id, |_| Ok(vec![Action::Send(protocol::set_volume(volume))]))?;
-        self.inner.volumes.set(device_id, volume);
+        let mut restart = None;
+        self.control(device_id, |p| {
+            self.inner.volumes.set(device_id, volume);
+            let (mut actions, position) = p.playback.volume_changed(volume >= 100);
+            restart = position;
+            actions.push(Action::Send(protocol::set_volume(volume)));
+            Ok(actions)
+        })?;
+        if let Some(position) = restart {
+            let (manager, id) = (self.clone(), device_id.to_string());
+            tokio::spawn(async move {
+                if let Err(e) = manager.restart(&id, position, 0).await {
+                    manager.give_up(&id, &e.to_string());
+                }
+            });
+        }
         Ok(())
     }
 }

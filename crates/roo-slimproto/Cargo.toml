@@ -11,3 +11,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 rand = { workspace = true }
 roo-streamer = { path = "../roo-streamer" }
+
+[dev-dependencies]
+roo-decoder = { path = "../roo-decoder" }
+roo-dsp = { path = "../roo-dsp" }

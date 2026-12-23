@@ -37,9 +37,11 @@ fn compute_progressive_lead_in_sec(
     }
 }
 
-/// Silence at the start of a PCM stream with these options, unless it continues another stream.
-pub fn pcm_lead_in_sec(opts: &DspStreamOptions) -> f64 {
-    compute_progressive_lead_in_sec(opts.start_sec, opts.gapless.unwrap_or(false), false, 0)
+/// Silence at the start of a stream with these options, unless it continues another stream.
+pub fn stream_lead_in_sec(opts: &DspStreamOptions) -> f64 {
+    let mode = opts.dsd_mode.as_deref().unwrap_or("").trim().to_lowercase();
+    let multiplier = mode.strip_prefix("dsd").and_then(|m| m.parse().ok()).unwrap_or(64);
+    compute_progressive_lead_in_sec(opts.start_sec, opts.gapless.unwrap_or(false), !mode.is_empty(), multiplier)
 }
 
 /// Bounded sliding RAM window for `ProgressiveSession` so sequential HTTP/WASAPI playback
@@ -370,6 +372,7 @@ pub fn get_progressive_session(token: &str) -> Option<Arc<ProgressiveSession>> {
 }
 
 pub fn cancel_all_progressive_streams() {
+    crate::dsd_file_stream::cancel_all();
     let mut write = PROGRESSIVE_SESSIONS.write().unwrap();
     for session in write.values() {
         session.is_cancelled.store(true, Ordering::Relaxed);
@@ -382,6 +385,7 @@ pub fn cancel_all_progressive_streams() {
 }
 
 pub fn cancel_progressive_stream(token: &str) {
+    crate::dsd_file_stream::cancel(token);
     let mut write = PROGRESSIVE_SESSIONS.write().unwrap();
     if let Some(session) = write.remove(token) {
         session.is_cancelled.store(true, Ordering::Relaxed);
@@ -1500,7 +1504,8 @@ pub fn start_progressive_stream_after(
         let ratio = dsd_rate as f64 / src_rate as f64;
         let inv_ratio = 1.0 / ratio;
 
-        let total_dsd_samples = (total_src_frames as f64 * ratio).floor() as usize;
+        // Players take 32 bits at a time and would fill up an incomplete group, a tick before the next track
+        let total_dsd_samples = (total_src_frames as f64 * ratio).floor() as usize / 32 * 32;
         let samples_per_block = 32768usize;
         let num_blocks = (total_dsd_samples + samples_per_block - 1) / samples_per_block;
         let total_dop_frames = (total_dsd_samples + 15) / 16;

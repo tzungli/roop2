@@ -99,7 +99,7 @@ impl FakePlayer {
         let mut socket = TcpStream::connect(("127.0.0.1", s.control)).await.unwrap();
         let mut hello = vec![12, 0, 2, 0, 0, 0, 0, 1];
         hello.extend_from_slice(&[0; 28]);
-        hello.extend_from_slice(format!("Model=squeezelite,ModelName=SqueezeLite,MaxSampleRate={max_rate},pcm").as_bytes());
+        hello.extend_from_slice(format!("Model=squeezelite,ModelName=SqueezeLite,MaxSampleRate={max_rate},dsf,dff,pcm").as_bytes());
         socket.write_all(b"HELO").await.unwrap();
         socket.write_all(&(hello.len() as u32).to_be_bytes()).await.unwrap();
         socket.write_all(&hello).await.unwrap();
@@ -289,6 +289,110 @@ async fn track_at_another_rate_begins_with_silence() {
     let (format, got) = p.fetch().await;
     assert_eq!(format, "1p2421");
     same(&got[lead_in(48_000, 6)..], &b);
+}
+
+fn dsf_info(data: &[u8]) -> roo_decoder::DsfInfo {
+    let i = roo_decoder::parse_dsf(&mut std::io::Cursor::new(data)).unwrap();
+    assert_eq!(i.data_size as usize, data.len() - 92);
+    assert_eq!(i.sample_count % 32, 0);
+    i
+}
+
+fn dsd(f: &TempWav, mode: &str) -> DspStreamOptions {
+    DspStreamOptions { dsd_mode: Some(mode.into()), target_rate: 88_200, ..f.opts() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dsd_is_sent_as_far_as_the_player_takes_it() {
+    let s = setup().await;
+    let f = TempWav::new("d1", 48_000, 24, &samples(11, 12_000, 24));
+    let mut p = FakePlayer::connect(&s, 705_600).await;
+    s.manager.set_volume(ID, 100).unwrap();
+    p.expect(b"audg").await;
+    for (opts, rate) in [
+        (dsd(&f, "dsd512"), 22_579_200),
+        // DSD512 of the 48 kHz family needs 768 kHz
+        (DspStreamOptions { dsd_48k: Some(true), ..dsd(&f, "dsd512") }, 22_579_200),
+        (DspStreamOptions { dsd_48k: Some(true), ..dsd(&f, "dsd256") }, 12_288_000),
+    ] {
+        assert_eq!(s.manager.play(ID, opts).await.unwrap(), PlayOutcome::Playing { rate, bits: 1 });
+        let (format, got) = p.fetch().await;
+        assert_eq!(format, "1d????");
+        assert_eq!(dsf_info(&got).dsd_rate, rate);
+    }
+    drop(p);
+
+    let mut p = FakePlayer::connect(&s, 384_000).await;
+    assert_eq!(s.manager.play(ID, dsd(&f, "dsd512")).await.unwrap(), PlayOutcome::Playing { rate: 11_289_600, bits: 1 });
+    p.fetch().await;
+    drop(p);
+    let mut p = FakePlayer::connect(&s, 48_000).await;
+    assert_eq!(s.manager.play(ID, dsd(&f, "dsd64")).await.unwrap(), PlayOutcome::Playing { rate: 44_100, bits: 24 });
+    assert_eq!(p.fetch().await.0, "1p2321");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dsd_tracks_join_and_the_volume_decides_about_dsd() {
+    let mut s = setup().await;
+    let (fa, fb) = (TempWav::new("d2", 44_100, 24, &samples(12, 44_100, 24)), TempWav::new("d3", 44_100, 24, &samples(13, 44_100, 24)));
+    let mut p = FakePlayer::connect(&s, 705_600).await;
+    // A new player starts below full volume
+    assert_eq!(s.manager.play(ID, dsd(&fa, "dsd64")).await.unwrap(), PlayOutcome::Playing { rate: 88_200, bits: 24 });
+    p.fetch().await;
+    p.stat(b"STMs", 0).await;
+
+    s.manager.set_volume(ID, 100).unwrap();
+    p.expect(b"audg").await;
+    let (format, got) = p.fetch().await;
+    assert_eq!((format.as_str(), dsf_info(&got).sample_count), ("1d????", 2 * 2_822_400));
+    p.stat(b"STMs", 0).await;
+    p.stat(b"STMt", 1_400).await;
+    let PlayerEvent::Progress { position, duration, .. } = next_event(&mut s).await else { panic!() };
+    assert!((position - 0.4).abs() < 1e-3 && (duration - 1.0).abs() < 1e-3, "{position} of {duration}");
+
+    assert_eq!(s.manager.queue_next(ID, dsd(&fb, "dsd64")).await.unwrap(), QueueOutcome::Queued);
+    p.stat(b"STMd", 1_400).await;
+    let (_, got) = p.fetch().await;
+    assert_eq!(dsf_info(&got).sample_count, 2_822_400, "no silence before the next track");
+
+    s.manager.set_volume(ID, 60).unwrap();
+    assert_eq!(p.expect(b"strm").await[0], b'q', "DSD would stay at full level");
+    p.expect(b"audg").await;
+    assert_eq!(p.fetch().await.0, "1p2:21");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dsd_files_arrive_untouched_from_any_position() {
+    let s = setup().await;
+    let data = samples(14, 8192 * 200 / 2, 8);
+    let mut file = roo_dsp::build_dsf_header(92 + data.len() as u64, 2_822_400, 200 * 32_768, 4096);
+    file.extend_from_slice(&data);
+    let path = std::env::temp_dir().join(format!("roo_slim_{}_direct.dsf", std::process::id()));
+    std::fs::write(&path, &file).unwrap();
+    let f = TempWav(path);
+    let request = roo_slimproto::Request { opts: f.opts(), direct_dsd: true };
+
+    let mut p = FakePlayer::connect(&s, 705_600).await;
+    s.manager.set_volume(ID, 100).unwrap();
+    p.expect(b"audg").await;
+    assert_eq!(s.manager.play(ID, request.clone()).await.unwrap(), PlayOutcome::Playing { rate: 2_822_400, bits: 1 });
+    let (format, got) = p.fetch().await;
+    assert_eq!(format, "1d????");
+    same(&got[92..], &data);
+    p.stat(b"STMs", 0).await;
+    assert_eq!(s.manager.queue_next(ID, request).await.unwrap(), QueueOutcome::Queued);
+    p.stat(b"STMd", 1_000).await;
+    same(&p.fetch().await.1[92..], &data);
+
+    s.manager.seek(ID, 1.0).await.unwrap();
+    let (_, got) = p.fetch().await;
+    same(&got[92..], &data[2_822_400 / 32_768 * 8192..]);
+    dsf_info(&got);
+
+    s.manager.set_volume(ID, 99).unwrap();
+    assert_eq!(p.expect(b"strm").await[0], b'q');
+    p.expect(b"audg").await;
+    assert_eq!(&p.fetch().await.0[..2], "1p");
 }
 
 #[tokio::test(flavor = "multi_thread")]

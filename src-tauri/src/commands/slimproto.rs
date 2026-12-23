@@ -1,8 +1,7 @@
 //! Squeezelite players. They share the `dlna_*` commands of the other network outputs; only what
 //! differs is here.
 
-use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, SlimDevice, SlimEvent, SlimManager, SlimStatus};
-use roo_streamer::DspStreamOptions;
+use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, Request, SlimDevice, SlimEvent, SlimManager, SlimStatus};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -53,22 +52,28 @@ pub fn unified_json(dev: &SlimDevice) -> Value {
         "deviceCategory": "streamer",
         "isLocal": false,
         "maxSampleRate": dev.max_sample_rate,
+        "takesDsd": dev.takes_dsd,
     })
 }
 
-/// The DSP options of the other network outputs. This output sends PCM only, so where DSD was
-/// chosen it gets the PCM rate that a local device without DSD would get.
-fn pcm_options(mut opts: DspStreamOptions, track_rate: u32) -> DspStreamOptions {
+/// The DSP options of the other network outputs, and the PCM rate they ask for. Where DSD was chosen
+/// but cannot be sent, the player gets the PCM rate that a local device without DSD would get.
+fn request(path: &str, track: &Value, dsp: &Option<Value>, start_sec: f64) -> (Request, Option<u32>) {
+    let mut dsp = dsp.clone();
+    if let Some(d) = dsp.as_mut().and_then(|d| d.as_object_mut()) {
+        // Whether DSD travels as DoP is set at the player
+        d.insert("dop".to_string(), json!(false));
+    }
+    let plan = super::dlna::resolve_dlna_dsp_plan(path, track, &dsp, start_sec);
+    let mut opts = plan.opts;
     if opts.target_rate >= 2_822_400 {
-        opts.target_rate = match track_rate {
-            0..=48_000 => track_rate * 4,
-            48_001..=96_000 => track_rate * 2,
-            _ => track_rate,
+        opts.target_rate = match plan.track_sample_rate {
+            r @ 0..=48_000 => r * 4,
+            r @ 48_001..=96_000 => r * 2,
+            r => r,
         };
     }
-    opts.dsd_mode = None;
-    opts.dop = Some(false);
-    opts
+    (Request { opts, direct_dsd: plan.is_direct_dsd }, plan.pcm_hz.filter(|_| !plan.is_dsd))
 }
 
 fn playable_file(track: &Value) -> Result<&str, String> {
@@ -84,15 +89,19 @@ fn playable_file(track: &Value) -> Result<&str, String> {
 
 pub async fn play_track(slim: &SlimManager, device_id: &str, track: &Value, start_sec: f64, dsp: &Option<Value>) -> Result<Value, String> {
     let path = playable_file(track)?;
-    let plan = super::dlna::resolve_dlna_dsp_plan(path, track, dsp, start_sec);
-    let wanted = plan.pcm_hz.filter(|_| !plan.is_dsd);
-    let opts = pcm_options(plan.opts, plan.track_sample_rate);
-    Ok(match slim.play(device_id, opts).await {
-        Ok(PlayOutcome::Playing { rate, .. }) => {
+    let (request, wanted) = request(path, track, dsp, start_sec);
+    let wants_dsd = request.wants_dsd();
+    Ok(match slim.play(device_id, request).await {
+        Ok(PlayOutcome::Playing { rate, bits }) => {
             let mut res = json!({ "success": true, "ok": true, "protocol": "slimproto" });
-            if wanted.map_or(true, |w| rate < w) {
+            if bits == 1 {
+                res["dsdHz"] = json!(rate);
+            } else if wanted.map_or(true, |w| rate < w) {
                 res["fallback"] = json!(true);
                 res["fallbackRate"] = json!(rate);
+                if wants_dsd && slim.volume(device_id) < 100 {
+                    res["fallbackReason"] = json!("volume");
+                }
             }
             res
         }
@@ -108,9 +117,8 @@ pub async fn queue_next(slim: &SlimManager, device_id: &str, track: &Value, dsp:
     let Ok(path) = playable_file(track) else {
         return Ok(json!({ "ok": false, "reason": "no filePath" }));
     };
-    let plan = super::dlna::resolve_dlna_dsp_plan(path, track, dsp, 0.0);
-    let opts = pcm_options(plan.opts, plan.track_sample_rate);
-    Ok(match slim.queue_next(device_id, opts).await {
+    let (request, _) = request(path, track, dsp, 0.0);
+    Ok(match slim.queue_next(device_id, request).await {
         Ok(QueueOutcome::Queued) => json!({ "ok": true }),
         Ok(QueueOutcome::TooLate) => json!({ "ok": false, "alreadyQueued": true }),
         Ok(QueueOutcome::Superseded) => json!({ "ok": false }),
@@ -170,18 +178,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dsd_settings_become_pcm() {
+    fn dsd_settings_keep_a_pcm_rate_to_fall_back_to() {
         let options = |rate: u64, mode: &str, dop: bool| Some(json!({ "sampleRate": rate, "dsdMode": mode, "dop": dop, "gainDb": -4.0 }));
         let get = |path: &str, rate: u32, o: &Option<Value>| {
-            let p = super::super::dlna::resolve_dlna_dsp_plan(path, &json!({ "sampleRate": rate }), o, 0.0);
-            let o = pcm_options(p.opts, p.track_sample_rate);
-            (o.target_rate, o.dsd_mode, o.dop, o.gain_db)
+            let (r, _) = request(path, &json!({ "sampleRate": rate }), o, 0.0);
+            assert_eq!(r.opts.dop, Some(false));
+            (r.opts.target_rate, r.opts.dsd_mode, r.direct_dsd, r.opts.gain_db)
         };
-        assert_eq!(get("a.flac", 44_100, &options(11_289_600, "dsd256", false)), (176_400, None, Some(false), Some(-4.0)));
-        assert_eq!(get("a.flac", 96_000, &options(2_822_400, "dsd64", true)), (192_000, None, Some(false), Some(-4.0)));
-        assert_eq!(get("a.dsf", 2_822_400, &options(2_822_400, "", true)), (0, None, Some(false), Some(-4.0)));
-        assert_eq!(get("a.dsf", 2_822_400, &None), (0, None, Some(false), None));
-        assert_eq!(get("a.flac", 44_100, &None), (0, None, Some(false), None));
+        let mode = |m: &str| Some(m.to_string());
+        assert_eq!(get("a.flac", 44_100, &options(22_579_200, "dsd512", false)), (176_400, mode("dsd512"), false, Some(-4.0)));
+        assert_eq!(get("a.flac", 96_000, &options(11_289_600, "dsd256", true)), (192_000, mode("dsd256"), false, Some(-4.0)));
+        assert_eq!(get("a.dsf", 2_822_400, &options(2_822_400, "", true)), (0, None, false, Some(-4.0)));
+        for file in ["a.dsf", "a.dff"] {
+            assert_eq!(get(file, 2_822_400, &None), (0, None, true, None));
+            assert!(get(file, 2_822_400, &Some(json!({ "sampleRate": 2_822_400, "dop": true }))).2);
+        }
+        assert_eq!(get("a.flac", 44_100, &None), (0, None, false, None));
     }
 
     #[test]

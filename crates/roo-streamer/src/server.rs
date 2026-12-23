@@ -875,6 +875,9 @@ async fn handle_stream_for_token(token: &str, method: axum::http::Method, header
     if let Some(session) = get_progressive_session(token) {
         return serve_progressive_stream(&session, method, &headers).await;
     }
+    if let Some(file) = crate::dsd_file_stream::get(token) {
+        return crate::dsd_file_stream::serve(token, file);
+    }
 
     let stream = {
         let read = STREAM_CACHE.read().unwrap();
