@@ -1735,7 +1735,6 @@
         <div class="storage-card" style="margin-bottom: 24px;">
           <div class="storage-card-header">
             <h3>新增 SAMBA / NAS 網路共用連線</h3>
-            <p>支援標準 SMB / CIFS 協定，相容 Synology 群暉、QNAP 威聯通、Asustor 華芸、TrueNAS、Windows 共用資料夾與 Linux Samba。</p>
           </div>
           
           <div class="samba-action-row">
@@ -1774,8 +1773,8 @@
                 <input type="text" id="sambaInputHost" placeholder="例如: 192.168.1.100 或 NAS-SERVER" class="form-control samba-form-input">
               </div>
               <div>
-                <label class="samba-form-label" for="sambaInputShare">共用名稱 Share Name (必填)</label>
-                <input type="text" id="sambaInputShare" placeholder="例如: music 或 Audio" class="form-control samba-form-input">
+                <label class="samba-form-label" for="sambaInputShare">共用資料夾名稱 (選填)</label>
+                <input type="text" id="sambaInputShare" placeholder="例如: music，不知道可留空" title="NAS 上分享給其他裝置使用的資料夾" class="form-control samba-form-input">
               </div>
               <div>
                 <label class="samba-form-label" for="sambaInputSubPath">子目錄路徑 (選填)</label>
@@ -1794,10 +1793,12 @@
               </div>
             </div>
 
+            <div id="sambaShareChoices" aria-live="polite" style="display: none;"></div>
+
             <div style="display: flex; justify-content: flex-end; gap: 10px;">
               <button class="btn btn-secondary" id="btnCancelManualSamba">取消</button>
               <button class="btn btn-primary" id="btnConnectManualSamba">
-                <span>連線並掃描 SAMBA 音樂庫</span>
+                <span>列出共用資料夾</span>
               </button>
             </div>
           </div>

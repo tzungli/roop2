@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use super::file_dialog::file_dialog;
+use super::smb::{self, SmbTarget};
 use tauri::{AppHandle, Emitter, Manager, State};
 use roo_dsp::{AlbumLoudnessAccumulator, Bs1770Analyzer, ReplayGainAnalysis};
 use roo_library::{
@@ -280,21 +281,6 @@ pub async fn dialog_select_network_folder(app: AppHandle) -> Result<Option<Strin
     dialog_select_folder(app).await
 }
 
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Helper to spawn a hidden command on Windows without flashing a console window.
-fn hidden_command(program: &str) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
-
 /// Detect active local IPv4 address(es) for LAN scanning.
 fn detect_local_ipv4s() -> Vec<std::net::Ipv4Addr> {
     let mut ips = Vec::new();
@@ -361,90 +347,6 @@ async fn query_netbios_hostname(ip: std::net::Ipv4Addr) -> Option<String> {
     None
 }
 
-/// Enumerate public Disk shares on a Windows/Samba server via `net view \\<ip>` (UTF-8 codepage, hidden).
-#[cfg(target_os = "windows")]
-fn enumerate_smb_shares(ip: &str) -> Vec<serde_json::Value> {
-    let mut shares = Vec::new();
-    let out = hidden_command("cmd")
-        .args(["/C", &format!("chcp 65001 >nul && net view \\\\{}", ip)])
-        .output();
-    let Ok(output) = out else {
-        return shares;
-    };
-    if !output.status.success() {
-        return shares;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut in_table = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("-----") {
-            in_table = true;
-            continue;
-        }
-        if !in_table {
-            continue;
-        }
-        if trimmed.is_empty()
-            || trimmed.starts_with("The command completed")
-            || trimmed.starts_with("命令已經成功")
-            || trimmed.starts_with("命令成功")
-        {
-            break;
-        }
-        // Columns separated by whitespace: <ShareName>  Disk|磁碟|磁盘  [UsedAs]  [Comment...]
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        if tokens.len() >= 2 {
-            // Find the type token ("Disk", "磁碟", "磁盘")
-            if let Some(type_pos) = tokens.iter().position(|&t| t.eq_ignore_ascii_case("Disk") || t == "磁碟" || t == "磁盘") {
-                if type_pos >= 1 {
-                    let name = tokens[..type_pos].join(" ");
-                    if !name.is_empty() && !name.ends_with('$') {
-                        let comment = if type_pos + 1 < tokens.len() {
-                            tokens[type_pos + 1..].join(" ")
-                        } else {
-                            String::new()
-                        };
-                        shares.push(serde_json::json!({
-                            "name": name,
-                            "comment": comment,
-                        }));
-                    }
-                }
-            }
-        }
-    }
-    shares
-}
-
-#[cfg(not(target_os = "windows"))]
-fn enumerate_smb_shares(ip: &str) -> Vec<serde_json::Value> {
-    let mut shares = Vec::new();
-    #[cfg(target_os = "macos")]
-    if let Ok(output) = hidden_command("smbutil").args(["view", "-N", &format!("//{}", ip)]).output() {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-                if tokens.len() >= 2 {
-                    if let Some(pos) = tokens.iter().position(|&t| t.eq_ignore_ascii_case("Disk")) {
-                        if pos >= 1 {
-                            let name = tokens[..pos].join(" ");
-                            if !name.is_empty() && !name.ends_with('$') {
-                                let comment = if pos + 1 < tokens.len() { tokens[pos + 1..].join(" ") } else { String::new() };
-                                shares.push(serde_json::json!({ "name": name, "comment": comment }));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _ = ip;
-    shares
-}
-
 #[tauri::command]
 pub async fn samba_test_share(unc_path: String) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || test_samba_share(&unc_path).map_err(|e| e.to_string()))
@@ -458,45 +360,17 @@ pub async fn samba_connect_and_scan(
     _state: State<'_, LibraryState>,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let host = params
-        .get("host")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .trim_start_matches(['\\', '/'])
-        .to_string();
-    let share = params
-        .get("share")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .trim_matches(['\\', '/'])
-        .to_string();
-    let sub_path = params
-        .get("subPath")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .trim_matches(['\\', '/'])
-        .replace('/', "\\");
-    let username = params
-        .get("username")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let password = params
-        .get("password")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let field = |name: &str| params.get(name).and_then(|v| v.as_str()).unwrap_or("");
+    let target = SmbTarget::parse(field("host"), field("share"), field("subPath"));
+    let username = field("username").trim().to_string();
+    let password = field("password").to_string();
 
-    let (unc_base, unc_full) = if !host.is_empty() && !share.is_empty() {
-        let base = format!("\\\\{}\\{}", host, share);
-        let full = if sub_path.is_empty() {
+    let (unc_base, unc_full) = if !target.host.is_empty() && !target.share.is_empty() {
+        let base = format!("\\\\{}\\{}", target.host, target.share);
+        let full = if target.sub_path.is_empty() {
             base.clone()
         } else {
-            format!("{}\\{}", base, sub_path)
+            format!("{}\\{}", base, target.sub_path)
         };
         (base, full)
     } else if let Some(raw_unc) = params.get("uncPath").and_then(|v| v.as_str()) {
@@ -505,66 +379,16 @@ pub async fn samba_connect_and_scan(
     } else {
         return Ok(serde_json::json!({
             "success": false,
-            "error": "請輸入有效的伺服器 IP/主機名稱與共用名稱 (Share Name)"
+            "error": "請輸入伺服器 IP 或主機名稱，並選擇共用資料夾"
         }));
     };
 
     tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "windows")]
         {
-            // Authenticate with `net use` when credentials are provided
-            if !username.is_empty() {
-                let user_arg = format!("/user:{}", username);
-                let run_net_use = || {
-                    let mut cmd = hidden_command("net");
-                    cmd.arg("use").arg(&unc_base);
-                    if !password.is_empty() {
-                        cmd.arg(&password);
-                    } else {
-                        cmd.arg("");
-                    }
-                    cmd.arg(&user_arg).arg("/persistent:no");
-                    cmd.output()
-                };
-
-                if let Ok(out) = run_net_use() {
-                    if !out.status.success() {
-                        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-                        // Error 1219: existing session conflict -> disconnect share & retry once
-                        if stderr.contains("1219") {
-                            let _ = hidden_command("net")
-                                .args(["use", &unc_base, "/delete", "/y"])
-                                .output();
-                            if let Ok(retry_out) = run_net_use() {
-                                if !retry_out.status.success() {
-                                    let err_msg = String::from_utf8_lossy(&retry_out.stderr).trim().to_string();
-                                    return serde_json::json!({
-                                        "success": false,
-                                        "error": if err_msg.is_empty() { "Windows SMB 認證失敗，請檢查帳號密碼或先中斷既有連線。".to_string() } else { err_msg }
-                                    });
-                                }
-                            }
-                        } else {
-                            let err_msg = stderr.trim().to_string();
-                            return serde_json::json!({
-                                "success": false,
-                                "error": if err_msg.is_empty() { "Windows SMB 認證失敗，請檢查 IP、共用名稱或帳密。".to_string() } else { err_msg }
-                            });
-                        }
-                    }
-                }
-            }
-
-            // Verify directory accessibility
-            match std::fs::read_dir(&unc_full) {
-                Ok(_) => serde_json::json!({
-                    "success": true,
-                    "uncPath": unc_full
-                }),
-                Err(e) => serde_json::json!({
-                    "success": false,
-                    "error": format!("無法存取 {}（{}）", unc_full, e)
-                }),
+            match smb::open_share(&target, &unc_base, &unc_full, &username, &password) {
+                Ok(()) => serde_json::json!({ "success": true, "uncPath": unc_full }),
+                Err(error) => serde_json::json!({ "success": false, "error": error }),
             }
         }
 
@@ -577,11 +401,11 @@ pub async fn samba_connect_and_scan(
             if std::fs::read_dir(&direct_path).is_ok() {
                 return serde_json::json!({ "success": true, "uncPath": direct_path });
             }
-            if !share.is_empty() {
-                let vol_path = if sub_path.is_empty() {
-                    format!("/Volumes/{}", share)
+            if !target.share.is_empty() {
+                let vol_path = if target.sub_path.is_empty() {
+                    format!("/Volumes/{}", target.share)
                 } else {
-                    format!("/Volumes/{}/{}", share, sub_path.replace('\\', "/"))
+                    format!("/Volumes/{}/{}", target.share, target.sub_path.replace('\\', "/"))
                 };
                 if std::fs::read_dir(&vol_path).is_ok() {
                     return serde_json::json!({ "success": true, "uncPath": vol_path });
@@ -659,7 +483,7 @@ pub async fn samba_discover_servers() -> Result<serde_json::Value, String> {
             let ip_for_shares = ip_str.clone();
             let shares = tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                tokio::task::spawn_blocking(move || enumerate_smb_shares(&ip_for_shares)),
+                tokio::task::spawn_blocking(move || smb::enumerate(&ip_for_shares).unwrap_or_default()),
             )
             .await
             .ok()

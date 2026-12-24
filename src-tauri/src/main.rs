@@ -620,6 +620,7 @@ async fn main() {
             // Library & Samba commands
             dialog_select_folder,
             dialog_select_network_folder,
+            commands::smb::samba_list_shares,
             samba_test_share,
             samba_connect_and_scan,
             samba_discover_servers,

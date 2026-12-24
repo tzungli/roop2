@@ -14816,6 +14816,11 @@ button.np-info-chip:hover {
   color: #ffffff;
 }
 
+.samba-share-pill[aria-pressed="true"] {
+  background: var(--album-accent);
+  color: #ffffff;
+}
+
 .samba-share-comment {
   font-size: 11.5px;
   font-weight: 500;
@@ -14838,6 +14843,23 @@ button.np-info-chip:hover {
   display: flex;
   align-items: center;
   gap: 7px;
+}
+
+#viewNetworkStorage .storage-card-header h3:last-child {
+  margin-bottom: 16px;
+}
+
+#sambaShareChoices {
+  margin-bottom: 12px;
+}
+
+#sambaShareChoices .samba-shares-box,
+#sambaShareChoices .samba-shares-locked {
+  background: var(--overview-tonal);
+}
+
+#sambaShareChoices .samba-share-pill:not(:hover):not([aria-pressed="true"]) {
+  background: var(--overview-tonal-hover);
 }
 
 .samba-manual-form {

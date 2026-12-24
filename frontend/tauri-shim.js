@@ -292,6 +292,7 @@
     selectFolder: () => invoke('dialog_select_folder'),
     selectNetworkFolder: () => invoke('dialog_select_network_folder'),
     connectSambaShare: (params) => invoke('samba_connect_and_scan', { params }),
+    listSambaShares: (params) => invoke('samba_list_shares', params),
     testSambaShare: (uncPath) => invoke('samba_test_share', { uncPath }),
     discoverSambaServers: () => invoke('samba_discover_servers'),
     scanFolder: async (folderPath) => {

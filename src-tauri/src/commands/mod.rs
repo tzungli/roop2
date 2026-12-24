@@ -8,6 +8,7 @@ pub mod room_correction;
 pub mod room_measure;
 pub mod slimproto;
 pub mod library;
+pub mod smb;
 pub mod tidal;
 pub mod media_cache;
 pub mod http;
