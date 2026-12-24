@@ -8419,10 +8419,9 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(139, 92, 246, 0.12);
-  border: 1px solid rgba(139, 92, 246, 0.3);
+  background: var(--overview-tonal);
   padding: 10px 18px;
-  border-radius: 3px;
+  border-radius: 2px;
   margin-bottom: 24px;
 }
 
@@ -8436,17 +8435,18 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .genre-filter-badge {
-  background: var(--accent-purple);
-  color: #fff;
+  background: var(--album-accent);
+  color: var(--album-accent-fg);
   padding: 2px 8px;
   border-radius: 2px;
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .btn-clear-genre-filter {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: var(--overview-tonal-hover);
+  border: 0;
   color: var(--text-main);
   padding: 4px 12px;
   border-radius: 2px;
@@ -8456,20 +8456,7 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 }
 
 .btn-clear-genre-filter:hover {
-  background: rgba(239, 68, 68, 0.2);
-  border-color: rgba(239, 68, 68, 0.5);
-  color: #ef4444;
-}
-
-[data-theme="light"] .genre-filter-banner {
-  background: rgba(124, 58, 237, 0.08);
-  border-color: rgba(124, 58, 237, 0.25);
-}
-
-[data-theme="light"] .btn-clear-genre-filter {
-  background: #ffffff;
-  border-color: rgba(0, 0, 0, 0.15);
-  color: #0f172a;
+  color: var(--album-accent);
 }
 
 /* ----------------- Now Playing Modal (Roon-Style Atmospheric Redesign) ----------------- */
@@ -9027,10 +9014,28 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .np-info-chip {
   font-size: 12px;
   padding: 4px 10px;
-  border-radius: 6px;
+  border-radius: 2px;
+  border: 0;
+  font-family: inherit;
   background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
   color: rgba(255, 255, 255, 0.88);
+}
+
+button.np-info-chip {
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+button.np-info-chip:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.np-stage-info-artist.is-link {
+  cursor: pointer;
+}
+
+.artist-link:hover {
+  text-decoration: underline;
 }
 
 .np-stage-info-bio {
@@ -17391,20 +17396,20 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   gap: 6px;
   min-block-size: 26px;
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: 2px;
   font-size: 12px;
   font-family: inherit;
+  font-variant-numeric: tabular-nums;
   color: var(--text-main);
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--overview-tonal);
+  border: 0;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .credit-person-chip:hover {
-  background: rgba(139, 92, 246, 0.18);
-  border-color: rgba(167, 139, 250, 0.55);
-  color: #ffffff;
+  background: var(--overview-tonal-hover);
+  color: var(--album-accent);
 }
 
 .credit-person-chip:focus-visible,
@@ -17413,18 +17418,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .credit-compare-card:focus-within {
   outline: 2px solid var(--accent-purple);
   outline-offset: 2px;
-}
-
-[data-theme="light"] .credit-person-chip {
-  background: rgba(15, 23, 42, 0.05);
-  border-color: rgba(15, 23, 42, 0.14);
-  color: #0f172a;
-}
-
-[data-theme="light"] .credit-person-chip:hover {
-  background: rgba(109, 40, 217, 0.12);
-  border-color: #6d28d9;
-  color: #4c1d95;
 }
 
 .credit-role-detail {
@@ -22886,7 +22879,8 @@ body.roo-window-hidden *::after {
 }
 
 /* ----------------- 搜尋：本機端曲目 ----------------- */
-.search-local-tracks {
+.search-local-tracks,
+.search-name-block {
   margin-bottom: 28px;
 }
 

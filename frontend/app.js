@@ -899,6 +899,7 @@ const state = {
   currentArtistDetail: null,
   currentLabelDetail: null, // 目前開啟的發行公司（RECORD LABEL）頁面
   activeGenreFilter: null,
+  activeYearFilter: null,
   recentlyPlayedAlbums: [],
   activeFilter: 'all',
   sortBy: 'added',
@@ -2032,7 +2033,8 @@ async function initApp() {
     scheduleBackgroundGenreEnrichment(3000);
     // Silent zero-pain upgrade backfill for existing users' credits DB (local tags + saved TIDAL albums)
     if (window.electronAPI && window.electronAPI.onCreditsUpdated) {
-      window.electronAPI.onCreditsUpdated(() => {
+      window.electronAPI.onCreditsUpdated((payload) => {
+        refreshStoredAlbumLabel(payload && payload.albumKey);
         if (state.currentView === 'overview' && typeof renderRooOverviewHeader === 'function') {
           renderRooOverviewHeader();
         }
@@ -3000,6 +3002,50 @@ function restoreLastPlayedTrack() {
   }
 }
 
+// "A; B feat. C" -> ['A', '; ', 'B', ' feat. ', 'C']: names at even positions, separators at odd ones.
+// Commas and "&" also occur inside single names, so they only split when every part is an artist in the library.
+function splitArtistNames(artist) {
+  const known = (name) => {
+    const key = name.trim().toLowerCase();
+    return !!((state._tracksByArtistMap && state._tracksByArtistMap.has(key))
+      || (state._albumsByArtistMap && state._albumsByArtistMap.has(key)));
+  };
+  const out = [];
+  String(artist || '').split(/(\s*[;；、|｜]\s*|\s+\/\s+|\s+(?:feat\.?|ft\.?|featuring)\s+)/i).forEach((part, i) => {
+    if (i % 2) { out.push(part); return; }
+    const pieces = part.split(/(\s*,\s+|\s+&\s+)/);
+    if (pieces.length > 1 && pieces.every((x, j) => j % 2 || known(x))) out.push(...pieces);
+    else out.push(part);
+  });
+  return out;
+}
+
+function fillArtistLinks(el, artist, suffix = '') {
+  if (!el) return;
+  const nodes = splitArtistNames(artist).map((part, i) => {
+    if (i % 2) return document.createTextNode(part);
+    const span = document.createElement('span');
+    span.className = 'artist-link';
+    if (!isUnknownArtist(part)) span.setAttribute('data-i18n-skip', '1');
+    span.textContent = part;
+    return span;
+  });
+  if (suffix) nodes.push(document.createTextNode(suffix));
+  el.replaceChildren(...nodes);
+}
+
+function openArtistFromLink(e, artist, beforeOpen = null) {
+  const hit = e && e.target && e.target.closest ? e.target.closest('.artist-link') : null;
+  const name = String(hit ? hit.textContent : splitArtistNames(artist)[0]).trim();
+  if (!name) return;
+  if (beforeOpen) beforeOpen();
+  openArtistDetail(name);
+}
+
+function setPlayerArtistLine(track) {
+  fillArtistLinks(playerArtist, track.artist || '未知藝術家', ` — ${track.title || ''}`);
+}
+
 // Player-bar display for a restored (not yet played) track: mirrors the UI portion of
 // playCurrentTrack without starting audio. The queue is primed so pressing play works.
 function showRestoredTrack(track, queue, index) {
@@ -3010,7 +3056,7 @@ function showRestoredTrack(track, queue, index) {
   }
 
   playerTitle.textContent = track.title;
-  playerArtist.textContent = `${track.artist} — ${track.title}`;
+  setPlayerArtistLine(track);
   const foundAlbum = findAlbumForTrack(track);
   const formattedPlayerCover = formatCoverSrc(track.cover || (foundAlbum ? foundAlbum.cover : ''));
   const defaultPlayerCover = formattedPlayerCover ? '' : createSvgCover(track.album || '', track.artist || '', '#27272a', '#09090b');
@@ -3023,7 +3069,7 @@ function showRestoredTrack(track, queue, index) {
     playerCoverImg.src = defaultPlayerCover || createSvgCover(track.album || '', track.artist || '', '#27272a', '#09090b');
   };
   playerArtist.style.cursor = 'pointer';
-  playerArtist.onclick = () => openArtistDetail(track.artist);
+  playerArtist.onclick = (e) => openArtistFromLink(e, track.artist);
 
   const playerHeartBtn = document.getElementById('btnPlayerHeart');
   if (playerHeartBtn) {
@@ -3231,6 +3277,8 @@ async function initSqliteAppCaches() {
       try { localStorage.removeItem(k); } catch (_) {}
     }
   }
+
+  if (typeof window.electronAPI.kvCacheGetAllNative === 'function') await loadStoredAlbumLabels();
 
   // Schema v6 normalized SQLite migration + hydration (ledger, play stats, personal & external ratings, KV caches)
   if (typeof window.electronAPI.migrateLegacyFrontendStateNative === 'function') {
@@ -4957,6 +5005,7 @@ function hydrateLibraryFromRustCatalog(catalog) {
   }
 
   rebuildAlbumLookupMaps();
+  applyStoredAlbumLabels();
 
   if (state.currentView === 'kkbox') {
     try { refreshKkboxMatches(); } catch (e) {}
@@ -5199,6 +5248,7 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
   state._tracksByArtistMap = tracksByArtist;
   state.genres = Array.from(genreSet);
   rebuildAlbumLookupMaps();
+  applyStoredAlbumLabels();
 
   if (state.currentView === 'kkbox') {
     try { refreshKkboxMatches(); } catch (e) {}
@@ -9553,13 +9603,16 @@ function renderAlbumsGridList(filtered, seq) {
 
   const bannerBox = document.getElementById('genreFilterBannerBox');
   if (bannerBox) {
-    if (state.activeGenreFilter) {
-      const genreInfo = getGenreIllustrationInfo(state.activeGenreFilter);
+    if (state.activeGenreFilter || state.activeYearFilter) {
+      const caption = state.activeYearFilter ? '目前篩選發行年份：' : '🏷️ 目前篩選音樂類型：';
+      const value = state.activeYearFilter
+        || getGenreIllustrationInfo(state.activeGenreFilter).zhName
+        || state.activeGenreFilter;
       bannerBox.innerHTML = `
         <div class="genre-filter-banner">
           <div class="genre-filter-text">
-            <span>🏷️ 目前篩選音樂類型：</span>
-            <span class="genre-filter-badge">${genreInfo.zhName || state.activeGenreFilter}</span>
+            <span>${caption}</span>
+            <span class="genre-filter-badge">${escapeXml(String(value))}</span>
             <span style="color: var(--text-muted); font-size: 12px;">(共 ${filtered.length} 張專輯)</span>
           </div>
           <button class="btn-clear-genre-filter" id="btnClearGenreFilter">清除篩選 ✕</button>
@@ -9568,7 +9621,7 @@ function renderAlbumsGridList(filtered, seq) {
       const btnClear = document.getElementById('btnClearGenreFilter');
       if (btnClear) {
         btnClear.addEventListener('click', () => {
-          state.activeGenreFilter = null;
+          clearAlbumFilters();
           renderAlbums();
         });
       }
@@ -9670,6 +9723,25 @@ function applyJsAlbumSecondarySort(filtered) {
   }
 }
 
+function albumYearValue(album) {
+  return parseInt(String((album && (album.year || album.date)) || '').slice(0, 4), 10) || 0;
+}
+
+function clearAlbumFilters() {
+  state.activeGenreFilter = null;
+  state.activeYearFilter = null;
+}
+
+function openYearAlbums(year) {
+  const value = parseInt(String(year || '').slice(0, 4), 10);
+  if (!value) return;
+  if (currentSearchQuery) document.getElementById('btnClearSearch')?.click();
+  clearAlbumFilters();
+  state.activeYearFilter = value;
+  navigateTo('albums');
+  renderAlbums();
+}
+
 function renderAlbums() {
   const seq = ++state._albumsRenderSeq || (state._albumsRenderSeq = 1);
   if (
@@ -9685,7 +9757,8 @@ function renderAlbums() {
       .then((indices) => {
         if (state._albumsRenderSeq !== seq) return;
         if (!Array.isArray(indices)) return;
-        const filtered = indices.map(i => state.albums[i]).filter(Boolean);
+        const filtered = indices.map(i => state.albums[i])
+          .filter(a => a && (!state.activeYearFilter || albumYearValue(a) === state.activeYearFilter));
         if (sortArg === 'random') {
           applyJsAlbumSecondarySort(filtered);
         }
@@ -9706,7 +9779,7 @@ function renderAlbumsJsFallback(seq) {
   const sortBy = state.sortBy || 'added';
   const cacheKey = sortBy === 'random'
     ? ''
-    : `${libraryCollectionVersion}|${state.activeGenreFilter || ''}|${state.activeFilter || 'all'}|${sortBy}|${state.albums.length}`;
+    : `${libraryCollectionVersion}|${state.activeGenreFilter || ''}|${state.activeYearFilter || ''}|${state.activeFilter || 'all'}|${sortBy}|${state.albums.length}`;
   if (cacheKey && _albumsJsSortCache.key === cacheKey && Array.isArray(_albumsJsSortCache.list)) {
     renderAlbumsGridList(_albumsJsSortCache.list, seq);
     return;
@@ -9716,6 +9789,9 @@ function renderAlbumsJsFallback(seq) {
 
   if (state.activeGenreFilter) {
     filtered = filtered.filter(a => matchItemGenre(a, state.activeGenreFilter));
+  }
+  if (state.activeYearFilter) {
+    filtered = filtered.filter(a => albumYearValue(a) === state.activeYearFilter);
   }
 
   const isTidalAlbum = (a) => !!(
@@ -12764,6 +12840,7 @@ function bindGenreDetailEventsOnce() {
   }
 
   const openFilteredAlbums = () => {
+    clearAlbumFilters();
     state.activeGenreFilter = genreDetailState.genre;
     navigateTo('albums');
     renderAlbums();
@@ -13285,7 +13362,10 @@ async function resolveAlbumReviewData(album) {
             applyOnlineCoverFallbackToAlbum(album, res.coverUrl);
           }
           if (res.releaseDate) onlineMeta.releaseDate = res.releaseDate;
-          if (res.label) onlineMeta.label = res.label;
+          if (res.label) {
+            onlineMeta.label = res.label;
+            rememberAlbumLabel(album, res.label, true);
+          }
           if (res.copyright) onlineMeta.copyright = res.copyright;
           if (Array.isArray(res.tags)) mergeOnlineMetaTags(onlineMeta, res.tags);
           if (res.primaryType) onlineMeta.primaryType = res.primaryType;
@@ -13516,7 +13596,10 @@ async function fetchOnlineAlbumCredits(album) {
           trackTitles.length ? trackTitles : null
         );
         if (res) {
-          if (res.label) result.label = res.label;
+          if (res.label) {
+            result.label = res.label;
+            result.labelSource = 'service';
+          }
           if (res.releaseDate) result.releaseDate = res.releaseDate;
           if (res.copyright) result.copyright = res.copyright;
           if (res.producer) result.producer = res.producer;
@@ -13625,7 +13708,7 @@ function renderAlbumMetadata(album) {
     companyEl.textContent = label || '獨立發行 / 未標記廠牌';
     setAlbumLabelLink(companyEl, label); // 有真實廠牌時可點擊 ➔ 開啟該發行公司頁面
   }
-  if (yearEl) yearEl.textContent = year;
+  setAlbumYearLink(yearEl, year);
   if (durationEl) durationEl.textContent = tracksDurationText;
 
   // Background fetch online enrichment if label, year, or local cover is missing
@@ -13640,14 +13723,14 @@ function renderAlbumMetadata(album) {
           }
           // 線上補齊的廠牌記回記憶體中的專輯：同一廠牌頁面在本次工作階段也會收錄它
           if (state.activeAlbumDetail && state.activeAlbumDetail.title === album.title && state.activeAlbumDetail.artist === album.artist) {
-            state.activeAlbumDetail.label = label;
+            rememberAlbumLabel(state.activeAlbumDetail, label, onlineCredits.labelSource === 'service');
           }
         }
         if ((!year || year === '未載明') && onlineCredits.releaseDate) {
           const parsedYear = String(onlineCredits.releaseDate).slice(0, 4);
           if (parsedYear && !isNaN(parsedYear)) {
             year = `${parsedYear} 年`;
-            if (yearEl) yearEl.textContent = year;
+            setAlbumYearLink(yearEl, year);
           }
         }
       }
@@ -13746,6 +13829,78 @@ function setAlbumLabelLink(companyEl, label) {
   companyEl.onclick = hasLabel
     ? (e) => { e.stopPropagation(); openLabelDetail(String(label).trim()); }
     : null;
+}
+
+function setAlbumYearLink(yearEl, text) {
+  if (!yearEl) return;
+  const year = parseInt(text, 10) || 0;
+  yearEl.textContent = text;
+  yearEl.classList.toggle('label-link', year > 0);
+  yearEl.onclick = year ? () => openYearAlbums(year) : null;
+}
+
+// 線上查到的廠牌：以專輯鍵值記住，重開程式後廠牌頁與推薦仍可使用
+const albumLabelStore = new Map();
+let _storedLabelsTimer = null;
+
+function parseStoredLabel(raw) {
+  try { return String(JSON.parse(raw).label || '').trim(); } catch (_) { return ''; }
+}
+
+function rememberAlbumLabel(album, label, persist = false) {
+  const value = String(label || '').trim();
+  if (!album || !value) return;
+  if (!album.label) album.label = value;
+  const key = canonicalAlbumKeyForJs(album);
+  const isNew = albumLabelStore.get(key) !== value;
+  albumLabelStore.set(key, value);
+  if (persist && isNew && window.electronAPI && window.electronAPI.kvCacheSetNative) {
+    window.electronAPI.kvCacheSetNative('album_label', key, JSON.stringify({ label: value })).catch(() => {});
+  }
+}
+
+function applyStoredAlbumLabels() {
+  for (const album of state.albums || []) {
+    if (!album || albumLabelValue(album)) continue;
+    const stored = albumLabelStore.get(canonicalAlbumKeyForJs(album));
+    if (stored) {
+      album.label = stored;
+      continue;
+    }
+    // 舊版只把廠牌留在有筆數上限的快取裡
+    const rawKey = `${album.title}___${album.artist}`;
+    const meta = albumOnlineMetaCache.get(rawKey);
+    if (meta && meta.label) {
+      rememberAlbumLabel(album, meta.label, true);
+      continue;
+    }
+    const credits = albumCreditsCache.get(rawKey.toLowerCase()) || albumCreditsCache.get(rawKey);
+    if (credits && credits.label) album.label = credits.label;
+  }
+}
+
+async function loadStoredAlbumLabels() {
+  try {
+    const rows = await window.electronAPI.kvCacheGetAllNative('album_label');
+    for (const [key, raw] of Object.entries(rows || {})) {
+      const label = parseStoredLabel(raw);
+      if (label) albumLabelStore.set(key, label);
+    }
+  } catch (_) {}
+  applyStoredAlbumLabels();
+}
+
+async function refreshStoredAlbumLabel(albumKey) {
+  if (!albumKey || !window.electronAPI.kvCacheGetNative) return;
+  const label = parseStoredLabel(await window.electronAPI.kvCacheGetNative('album_label', albumKey).catch(() => ''));
+  if (!label || albumLabelStore.get(albumKey) === label) return;
+  albumLabelStore.set(albumKey, label);
+  if (!_storedLabelsTimer) {
+    _storedLabelsTimer = setTimeout(() => {
+      _storedLabelsTimer = null;
+      applyStoredAlbumLabels();
+    }, 3000);
+  }
 }
 
 let labelDetailRenderSeq = 0;
@@ -14109,7 +14264,47 @@ const CREDIT_ROLE_META = {
   engineer: { label: '錄音／混音工程', short: '工', order: 7 },
 };
 
+// 樂手中可再細分的四種身分；資料庫仍以 musician 儲存，由原始角色文字與名稱判斷
+const CREDIT_GROUP_LABELS = {
+  conductor: '指揮',
+  orchestra: '樂團',
+  choir: '合唱團',
+  soloist: '獨奏者',
+};
+const CHOIR_NAME_RE = /choir|chorus|chorale|\bchor\b|rundfunkchor|\bcoro\b|kantorei|singers\b|合唱團/i;
+const ORCHESTRA_NAME_RE = /orchest|orkest|philharmoni|symphony|symphoniker|sinfoni|ensemble|staatskapelle|camerata|academy of|樂團|交響/i;
+
+function getCreditGroup(role, roleRaw, personName) {
+  const raw = String(roleRaw || '').trim().toLowerCase();
+  const name = String(personName || '');
+  if (role === 'artist') {
+    if (CHOIR_NAME_RE.test(name)) return 'choir';
+    return ORCHESTRA_NAME_RE.test(name) ? 'orchestra' : role;
+  }
+  if (role !== 'musician') return role;
+  if (/\bsoloists?\b|獨奏|獨唱/.test(raw)) return 'soloist';
+  if (/member|leader|master|director|assistant|副指揮/.test(raw)) return role;
+  if (/conductor|dirigent|指揮/.test(raw)) return /choir|chor|合唱/.test(raw) ? role : 'conductor';
+  // 角色寫「choir」的多半是個別和聲歌手，名稱像團體才算合唱團
+  if (/choir|chorus|合唱/.test(raw)) return CHOIR_NAME_RE.test(name) ? 'choir' : role;
+  if (/orchestra|ensemble|樂團/.test(raw)) return CHOIR_NAME_RE.test(name) ? 'choir' : 'orchestra';
+  if (!raw || /^(associated )?performer$|^musician$/.test(raw)) {
+    if (CHOIR_NAME_RE.test(name)) return 'choir';
+    if (ORCHESTRA_NAME_RE.test(name)) return 'orchestra';
+  }
+  return role;
+}
+
+function creditRoleText(role, roleRaw, personName) {
+  const group = getCreditGroup(role, roleRaw, personName);
+  if (group !== role) return getCreditRoleLabel(group);
+  return roleRaw && roleRaw.toLowerCase() !== role
+    ? `${getCreditRoleLabel(role)} (${roleRaw})`
+    : getCreditRoleLabel(role);
+}
+
 function getCreditRoleLabel(role) {
+  if (CREDIT_GROUP_LABELS[role]) return CREDIT_GROUP_LABELS[role];
   const meta = CREDIT_ROLE_META[String(role || '').toLowerCase()];
   return meta ? meta.label : (role || '參與人員');
 }
@@ -14438,26 +14633,41 @@ function renderAlbumCreditsBody(album, credits, sourceLabelText = '') {
   if (badgeEl && sourceLabelText) badgeEl.textContent = sourceLabelText;
 
   // Group distinct people per role, preserving original instrument/role details
-  const roleOrder = ['producer', 'composer', 'lyricist', 'arranger', 'musician', 'artist', 'engineer'];
+  const roleOrder = ['producer', 'composer', 'lyricist', 'arranger', 'conductor', 'orchestra', 'choir', 'soloist', 'musician', 'artist', 'engineer'];
   const grouped = new Map();
   for (const r of roleOrder) grouped.set(r, new Map());
 
   for (const c of (credits || [])) {
     if (!c || !c.personName) continue;
-    const role = CREDIT_ROLE_META[c.role] ? c.role : 'musician';
+    const storedRole = CREDIT_ROLE_META[c.role] ? c.role : 'musician';
+    const role = getCreditGroup(storedRole, c.roleRaw, c.personName);
     const pNorm = normCreditSpaceLower(c.personName);
     const map = grouped.get(role);
     if (!map.has(pNorm)) {
       map.set(pNorm, {
         personName: c.personName,
-        role,
+        role: storedRole,
         details: new Set(),
       });
     }
     const raw = String(c.roleRaw || '').trim();
-    if (raw && raw.toLowerCase() !== role && raw.toLowerCase() !== 'artist' && raw.toLowerCase() !== 'album artist') {
+    if (raw && raw.toLowerCase() !== role && raw.toLowerCase() !== storedRole && raw.toLowerCase() !== 'artist' && raw.toLowerCase() !== 'album artist') {
       map.get(pNorm).details.add(raw);
     }
+  }
+
+  // 有指揮的專輯：同時列為演出者又有樂器的人就是獨奏者
+  if (grouped.get('conductor').size > 0) {
+    grouped.get('musician').forEach((entry, key) => {
+      if (!grouped.get('artist').has(key) || entry.details.size === 0) return;
+      if (grouped.get('conductor').has(key)) return;
+      if (!grouped.get('soloist').has(key)) grouped.get('soloist').set(key, entry);
+      grouped.get('musician').delete(key);
+    });
+  }
+  // 已列在這四組的人不在歌手列重複
+  for (const group of Object.keys(CREDIT_GROUP_LABELS)) {
+    grouped.get(group).forEach((_, key) => grouped.get('artist').delete(key));
   }
 
   bodyEl.innerHTML = '';
@@ -14488,14 +14698,14 @@ function renderAlbumCreditsBody(album, credits, sourceLabelText = '') {
       btn.type = 'button';
       btn.className = 'credit-person-chip';
       const detailList = Array.from(entry.details).slice(0, 2);
-      const detailText = (role === 'musician' || role === 'engineer') && detailList.length > 0
+      const detailText = (role === 'musician' || role === 'soloist' || role === 'engineer') && detailList.length > 0
         ? ` (${detailList.join(' / ')})`
         : '';
       btn.setAttribute('aria-label', `探索${getCreditRoleLabel(role)} ${entry.personName} 的跨專輯作品`);
       btn.innerHTML = `<span>${escapeXml(entry.personName)}</span>${detailText ? `<span class="credit-role-detail">${escapeXml(detailText)}</span>` : ''}`;
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        openCreditPerson(entry.personName, role);
+        openCreditPerson(entry.personName, entry.role);
       });
       chipsEl.appendChild(btn);
     });
@@ -14691,7 +14901,7 @@ function applyMatchedAlbumMetadata(album, hit) {
   if (!album || !hit) return false;
   let metaUpdated = false;
   if (!album.label && hit.label) {
-    album.label = hit.label;
+    rememberAlbumLabel(album, hit.label);
     metaUpdated = true;
   }
   if (!album.year && hit.year) {
@@ -15232,9 +15442,7 @@ async function loadArtistDetailCredits(artistName, { localAlbums = [], initialTa
           const durationStr = (playable && playable.duration > 0) ? formatDuration(playable.duration) : '—';
           const trackKey = trackObj.id || `${trackObj.title}___${trackObj.artist}`;
           const playCount = getTrackPlayCount(trackObj);
-          const roleText = (t.roleRaw && t.roleRaw.toLowerCase() !== t.role)
-            ? `${getCreditRoleLabel(t.role)} (${t.roleRaw})`
-            : getCreditRoleLabel(t.role);
+          const roleText = creditRoleText(t.role, t.roleRaw, cleanName);
 
           const tr = document.createElement('tr');
           if (playable) tr._track = playable;
@@ -15892,11 +16100,21 @@ function renderAlbumRecommendations(album) {
   };
 
   if (state._catalogSynced && window.electronAPI && typeof window.electronAPI.recommendSimilarAlbumsNative === 'function') {
+    const labelName = albumLabelValue(album);
+    const sameLabelIndices = [];
+    if (labelName) {
+      state.albums.forEach((cand, i) => {
+        const candLabel = albumLabelValue(cand);
+        if (candLabel && labelsMatch(candLabel, labelName)) sameLabelIndices.push(i);
+      });
+    }
     window.electronAPI.recommendSimilarAlbumsNative(
       album.id || '',
       album.title || null,
       album.artist || null,
-      8
+      8,
+      labelName || null,
+      sameLabelIndices
     ).then(hits => {
       if (seq !== albumRecommendRenderSeq) return;
       const resolved = Array.isArray(hits)
@@ -17014,13 +17232,13 @@ function openAlbumDetail(album) {
       const cachedArt = getCachedResolvedArtist(album.title);
       if (cachedArt) {
         applyResolvedArtistToAlbum(album, cachedArt);
-        detailArtist.textContent = cachedArt;
+        fillArtistLinks(detailArtist, cachedArt);
       } else {
         detailArtist.innerHTML = '<span style="color: var(--accent-purple); font-size: 14px; font-weight: normal;">🔍 正在透過專輯名稱搜尋線上音樂庫歌手...</span>';
         findArtistByAlbumTitleOnline(album.title).then(found => {
           if (found && state.activeAlbumDetail === album) {
             applyResolvedArtistToAlbum(album, found);
-            if (detailArtist) detailArtist.textContent = found;
+            if (detailArtist) fillArtistLinks(detailArtist, found);
             try { fetchAlbumBio(album); } catch (e) {}
             try { renderAlbumMetadata(album); } catch (e) {}
             try { renderDetailTracklist(album); } catch (e) {}
@@ -17037,7 +17255,7 @@ function openAlbumDetail(album) {
         });
       }
     } else {
-      detailArtist.textContent = album.artist || '未知藝術家';
+      fillArtistLinks(detailArtist, album.artist || '未知藝術家');
     }
   }
   
@@ -17155,9 +17373,7 @@ function openAlbumDetail(album) {
   // Clicking artist in detail view opens artist page
   if (detailArtist) {
     detailArtist.style.cursor = 'pointer';
-    detailArtist.onclick = () => {
-      openArtistDetail(album.artist);
-    };
+    detailArtist.onclick = (e) => openArtistFromLink(e, album.artist);
   }
 
   // 1. Fetch Album Bio (Online search + Auto Traditional Chinese Translation)
@@ -17549,7 +17765,7 @@ async function playCurrentTrack() {
 
   // Update UI Elements
   playerTitle.textContent = track.title;
-  playerArtist.textContent = `${track.artist} — ${track.title}`;
+  setPlayerArtistLine(track);
   const defaultPlayerCover = createSvgCover(track.album, track.artist, '#27272a', '#09090b');
   const resolvedPlayerCover = formatCoverSrc(track.cover || (foundAlbum ? foundAlbum.cover : null));
   playerCoverImg.src = resolvedPlayerCover || defaultPlayerCover;
@@ -17563,9 +17779,7 @@ async function playCurrentTrack() {
 
   // Clicking player artist navigates to artist page
   playerArtist.style.cursor = 'pointer';
-  playerArtist.onclick = () => {
-    openArtistDetail(track.artist);
-  };
+  playerArtist.onclick = (e) => openArtistFromLink(e, track.artist);
 
   // Update Player Favorite Heart
   const playerHeartBtn = document.getElementById('btnPlayerHeart');
@@ -17618,7 +17832,7 @@ async function playCurrentTrack() {
       playerArtist.textContent = `⏳ 正在取得 TIDAL 串流資訊...`;
       await resolveTidalCachedFile(track, localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS');
       if (state.queue[state.currentTrackIndex] !== track) return;
-      playerArtist.textContent = `${track.artist} — ${track.title}`;
+      setPlayerArtistLine(track);
 
       // No cached file = nothing the DLNA streaming server can serve; fail with a clear
       // message instead of a cryptic "path argument must be of type string" TypeError.
@@ -17724,7 +17938,7 @@ async function playCurrentTrack() {
       if (track.filePath && String(track.filePath).endsWith('.flac')) {
         playerArtist.textContent = `⚡ 正在透過 DSP 升頻引擎調變 TIDAL 音訊...`;
         await playSoxTrack(track, 0);
-        playerArtist.textContent = `${track.artist} — ${track.title}`;
+        setPlayerArtistLine(track);
         if (track.duration) totalTimeLabel.textContent = formatDuration(track.duration);
         prefetchNextTidalTracks();
         return;
@@ -17783,7 +17997,7 @@ async function playCurrentTrack() {
           track.filePath = cached;
           await playSoxTrack(track, 0);
           if (window.RooZoneGroup) window.RooZoneGroup.onPlay(track, 0);
-          playerArtist.textContent = `${track.artist} — ${track.title}`;
+          setPlayerArtistLine(track);
           if (track.duration) totalTimeLabel.textContent = formatDuration(track.duration);
           prefetchNextTidalTracks();
           return;
@@ -17797,7 +18011,7 @@ async function playCurrentTrack() {
       return nativeAudio.play().then(() => {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
-        playerArtist.textContent = `${track.artist} — ${track.title}`;
+        setPlayerArtistLine(track);
         if (track.duration) totalTimeLabel.textContent = formatDuration(track.duration);
         const qLabel = (track.bitDepth === 24 || (track.sampleRate && track.sampleRate > 48000)) ? '24-bit Hi-Res' : '16-bit Lossless';
         showToast(`🎵 正在播放 TIDAL 原生串流: 《${track.title}》 [${qLabel}]`);
@@ -17839,7 +18053,7 @@ async function playCurrentTrack() {
     }).then(() => {
       state.isPlaying = true;
       updatePlayPauseBtnUI();
-      playerArtist.textContent = `${track.artist} — ${track.title}`;
+      setPlayerArtistLine(track);
       totalTimeLabel.textContent = formatDuration(track.duration || 30);
       showToast(`🎵 正在播放 KKBOX 線上串流: 《${track.title}》`);
     }).catch(err => {
@@ -18302,7 +18516,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       nativeAudio.play().then(() => {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
-        playerArtist.textContent = `${track.artist || '未知藝術家'} — ${track.title || ''}`;
+        setPlayerArtistLine(track);
       }).catch(e => {
         console.error('Fallback error:', e);
         state.isPlaying = false;
@@ -23379,28 +23593,37 @@ async function renderNowPlayingAlbumInfo(track, foundAlbum) {
   const albumTitle = (foundAlbum && foundAlbum.title) || track.album || '未分類專輯';
   const albumArtist = (foundAlbum && foundAlbum.artist) || track.artist || '未知藝術家';
   titleEl.textContent = albumTitle;
-  artistEl.textContent = albumArtist;
+  const isSpotify = !!track.isSpotifyConnect;
+  if (isSpotify) artistEl.textContent = albumArtist;
+  else fillArtistLinks(artistEl, albumArtist);
+  artistEl.classList.toggle('is-link', !isSpotify);
+  artistEl.onclick = isSpotify ? null : (e) => openArtistFromLink(e, albumArtist, closeNowPlayingModal);
 
   const chips = [];
   const yearVal = (foundAlbum && (foundAlbum.year || (foundAlbum.date ? String(foundAlbum.date).slice(0, 4) : ''))) || track.year || '';
-  if (yearVal) chips.push(`發行年份：${yearVal}`);
+  if (yearVal) chips.push({ text: `發行年份：${yearVal}`, open: () => openYearAlbums(yearVal) });
   const genreVal = (foundAlbum && foundAlbum.genre) || track.genre || '';
-  if (genreVal && genreVal !== 'Various') chips.push(`音樂類型：${getGenreIllustrationInfo(genreVal).zhName || genreVal}`);
-  const labelVal = (foundAlbum && foundAlbum.label) || track.label || '';
-  if (labelVal) chips.push(`廠牌：${labelVal}`);
+  if (genreVal && genreVal !== 'Various') chips.push({ text: `音樂類型：${getGenreIllustrationInfo(genreVal).zhName || genreVal}`, open: () => openGenreDetail(genreVal) });
+  const labelVal = albumLabelValue(foundAlbum) || track.label || '';
+  if (labelVal) chips.push({ text: `廠牌：${labelVal}`, open: () => openLabelDetail(labelVal) });
   const trackCount = (foundAlbum && Array.isArray(foundAlbum.tracks))
     ? foundAlbum.tracks.length
     : (foundAlbum && foundAlbum.numberOfTracks) || (state.queue ? state.queue.length : 1);
-  if (trackCount > 0) chips.push(`${trackCount} 首曲目`);
+  if (trackCount > 0) chips.push({ text: `${trackCount} 首曲目` });
   const badgeText = document.getElementById('nowPlayingFormatBadge')?.textContent;
-  if (badgeText && badgeText !== '--') chips.push(`音訊規格：${badgeText}`);
+  if (badgeText && badgeText !== '--') chips.push({ text: `音訊規格：${badgeText}` });
 
   metaEl.innerHTML = '';
-  chips.forEach((label) => {
-    const span = document.createElement('span');
-    span.className = 'np-info-chip';
-    span.textContent = label;
-    metaEl.appendChild(span);
+  chips.forEach(({ text, open }) => {
+    const clickable = open && !isSpotify;
+    const chip = document.createElement(clickable ? 'button' : 'span');
+    chip.className = 'np-info-chip';
+    chip.textContent = text;
+    if (clickable) {
+      chip.type = 'button';
+      chip.onclick = () => { closeNowPlayingModal(); open(); };
+    }
+    metaEl.appendChild(chip);
   });
 
   const albumObj = foundAlbum || { title: albumTitle, artist: albumArtist, tracks: [track] };
@@ -23476,13 +23699,9 @@ function updateNowPlayingModalContent() {
 
   const artistEl = document.getElementById('nowPlayingArtistName');
   if (artistEl) {
-    artistEl.textContent = track.artist;
-    artistEl.onclick = isSpotify
-      ? null
-      : () => {
-          closeNowPlayingModal();
-          openArtistDetail(track.artist);
-        };
+    if (isSpotify) artistEl.textContent = track.artist;
+    else fillArtistLinks(artistEl, track.artist);
+    artistEl.onclick = isSpotify ? null : (e) => openArtistFromLink(e, track.artist, closeNowPlayingModal);
   }
 
   const albumEl = document.getElementById('nowPlayingAlbumName');
@@ -23673,7 +23892,7 @@ function clearDlnaPrepareUi() {
   if (playerArtist) {
     const track = state.queue && state.queue[state.currentTrackIndex];
     if (track && track.artist && track.title) {
-      playerArtist.textContent = `${track.artist} — ${track.title}`;
+      setPlayerArtistLine(track);
     } else if (dlnaArtistBackup) {
       playerArtist.textContent = dlnaArtistBackup;
     }
@@ -25356,7 +25575,7 @@ function applyExclusiveGaplessAdvanceUI() {
   recordTrackPlaybackHistory(nextTrack, foundAlbum);
 
   playerTitle.textContent = nextTrack.title;
-  playerArtist.textContent = `${nextTrack.artist} — ${nextTrack.title}`;
+  setPlayerArtistLine(nextTrack);
   const defaultPlayerCover = createSvgCover(nextTrack.album, nextTrack.artist, '#27272a', '#09090b');
   const resolvedPlayerCover = formatCoverSrc(nextTrack.cover || (foundAlbum ? foundAlbum.cover : null));
   playerCoverImg.src = resolvedPlayerCover || defaultPlayerCover;
@@ -25367,7 +25586,7 @@ function applyExclusiveGaplessAdvanceUI() {
     playerCoverImg.onerror = null;
     playerCoverImg.src = defaultPlayerCover;
   };
-  playerArtist.onclick = () => openArtistDetail(nextTrack.artist);
+  playerArtist.onclick = (e) => openArtistFromLink(e, nextTrack.artist);
 
   const playerHeartBtn = document.getElementById('btnPlayerHeart');
   if (playerHeartBtn) {
@@ -25821,8 +26040,8 @@ function setupNavigation() {
       item.classList.add('active');
 
       const viewId = item.getAttribute('data-view');
-      if (viewId === 'albums' && state.activeGenreFilter) {
-        state.activeGenreFilter = null;
+      if (viewId === 'albums' && (state.activeGenreFilter || state.activeYearFilter)) {
+        clearAlbumFilters();
         viewDirtyState.albums = true;
       }
       navigateTo(viewId);
@@ -25858,9 +26077,7 @@ function setupNavigation() {
       filterPills.forEach(p => p.classList.remove('active'));
       pill.classList.add('active');
       state.activeFilter = pill.getAttribute('data-filter');
-      if (state.activeFilter === 'all' && state.activeGenreFilter) {
-        state.activeGenreFilter = null;
-      }
+      if (state.activeFilter === 'all') clearAlbumFilters();
       renderAlbums();
     });
   });
@@ -27796,15 +28013,65 @@ function renderOnlineStreamingAlbums(albums, query) {
 let _localAlbumSearchSeq = 0;
 const LOCAL_TRACK_SEARCH_PREVIEW = 8;
 const LOCAL_TRACK_SEARCH_LIMIT = 200;
-const _localSearchCounts = { albums: null, tracks: null };
+const _localSearchCounts = { albums: null, tracks: null, people: null, labels: null };
+const LOCAL_NAME_SEARCH_LIMIT = 24;
 
 // 專輯與曲目都沒有結果時才顯示空狀態
 function syncLocalSearchEmptyState() {
-  const { albums, tracks } = _localSearchCounts;
+  const { albums, tracks, people, labels } = _localSearchCounts;
+  const others = (tracks || 0) + (people || 0) + (labels || 0);
   const box = document.getElementById('searchLocalEmptyBox');
   const albumsHeader = document.getElementById('searchLocalAlbumsHeader');
-  if (box) box.style.display = (albums === 0 && tracks === 0) ? 'block' : 'none';
-  if (albumsHeader) albumsHeader.style.display = (albums === 0 && tracks > 0) ? 'none' : '';
+  if (box) box.style.display = (albums === 0 && tracks === 0 && people !== null && !others) ? 'block' : 'none';
+  if (albumsHeader) albumsHeader.style.display = (albums === 0 && others > 0) ? 'none' : '';
+}
+
+function renderSearchNameChips(kind, items) {
+  const block = document.getElementById(kind === 'people' ? 'searchPeopleBlock' : 'searchLabelsBlock');
+  const list = document.getElementById(kind === 'people' ? 'searchPeopleList' : 'searchLabelsList');
+  if (!block || !list) return;
+  _localSearchCounts[kind] = items.length;
+  block.style.display = items.length ? '' : 'none';
+  list.replaceChildren(...items.map(({ name, detail, open }) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'credit-person-chip';
+    btn.innerHTML = `<span data-i18n-skip="1">${escapeXml(name)}</span><span class="credit-role-detail">${escapeXml(detail)}</span>`;
+    btn.onclick = open;
+    return btn;
+  }));
+  syncLocalSearchEmptyState();
+}
+
+async function runPeopleSearch(q, searchSeq) {
+  let people = [];
+  if (window.electronAPI && window.electronAPI.listCreditPeopleNative) {
+    people = await window.electronAPI.listCreditPeopleNative(null, q, LOCAL_NAME_SEARCH_LIMIT).catch(() => []);
+  }
+  if (_localAlbumSearchSeq !== searchSeq || currentSearchQuery !== q) return;
+  renderSearchNameChips('people', (people || []).map((p) => ({
+    name: p.personName,
+    detail: `${(p.roles || []).slice(0, 2).map(getCreditRoleLabel).join('、')} • ${p.albumCount} 張`,
+    open: () => openCreditPerson(p.personName),
+  })));
+}
+
+function searchLabels(q) {
+  const wanted = normalizeLabelKey(q).toLowerCase() || q.toLowerCase();
+  const byKey = new Map();
+  for (const album of state.albums) {
+    const name = albumLabelValue(album);
+    if (!name) continue;
+    const key = normalizeLabelKey(name).toLowerCase();
+    if (!key.includes(wanted) && !name.toLowerCase().includes(q.toLowerCase())) continue;
+    const entry = byKey.get(key) || { name, key, count: 0 };
+    entry.count++;
+    byKey.set(key, entry);
+  }
+  return [...byKey.values()]
+    .sort((a, b) => (b.key.startsWith(wanted) - a.key.startsWith(wanted)) || (b.count - a.count))
+    .slice(0, LOCAL_NAME_SEARCH_LIMIT)
+    .map(({ name, count }) => ({ name, detail: `${count} 張`, open: () => openLabelDetail(name) }));
 }
 
 function searchLocalTracksJs(q) {
@@ -27985,8 +28252,8 @@ function handleSearch(query) {
     navigateTo('albums');
   }
 
-  // Clear genre filter banner when typing explicit search
-  state.activeGenreFilter = null;
+  // Clear the genre or year filter banner when typing explicit search
+  clearAlbumFilters();
   const bannerBox = document.getElementById('genreFilterBannerBox');
   if (bannerBox) bannerBox.innerHTML = '';
 
@@ -28010,6 +28277,9 @@ function handleSearch(query) {
 
   _localSearchCounts.albums = null;
   _localSearchCounts.tracks = null;
+  _localSearchCounts.people = null;
+  renderSearchNameChips('labels', searchLabels(q));
+  runPeopleSearch(q, myLocalSearchSeq);
   runLocalTrackSearch(q, myLocalSearchSeq);
 
   // 1. Local Albums Filtering (Native Rust search when synced, JS fallback otherwise)
@@ -37111,7 +37381,7 @@ async function saveAlbumEditChanges() {
         state.currentTrack.cover = resolvedCoverPath;
       }
       if (playerTitle) playerTitle.textContent = state.currentTrack.title;
-      if (playerArtist) playerArtist.textContent = `${state.currentTrack.artist} — ${state.currentTrack.title}`;
+      if (playerArtist) setPlayerArtistLine(state.currentTrack);
       if (playerCoverImg) {
         const nextCover = formatCoverSrc(state.currentTrack.cover || '');
         const fallbackSvg = createSvgCover(state.currentTrack.album || '', state.currentTrack.artist || '', '#27272a', '#09090b');
@@ -37559,7 +37829,7 @@ function leaveOnlineBar(primeQueue = true) {
     return;
   }
   const track = state.queue[state.currentTrackIndex];
-  playerArtist.onclick = track ? () => openArtistDetail(track.artist) : null;
+  playerArtist.onclick = track ? (e) => openArtistFromLink(e, track.artist) : null;
   if (!track) playerCoverImg.src = 'icon.png';
   showPrimedQueue();
 }

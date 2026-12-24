@@ -711,7 +711,8 @@ class TidalService {
 
     // Exclude non-musical packaging, visual, styling, and administrative roles
     if (
-      lower.includes('hair')
+      lower.includes('publish')
+      || lower.includes('hair')
       || lower.includes('make-up')
       || lower.includes('makeup')
       || lower.includes('wardrobe')

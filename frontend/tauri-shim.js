@@ -426,8 +426,8 @@
       invoke('library_search_albums', { query: String(query || '') }),
     searchLibraryTracksNative: (query = '', limit = 200) =>
       invoke('library_search_tracks', { query: String(query || ''), limit }),
-    recommendSimilarAlbumsNative: (albumId = '', title = null, artist = null, limit = 8) =>
-      invoke('library_recommend_similar_albums', { albumId: String(albumId || ''), title, artist, limit }),
+    recommendSimilarAlbumsNative: (albumId = '', title = null, artist = null, limit = 8, label = null, sameLabelIndices = []) =>
+      invoke('library_recommend_similar_albums', { albumId: String(albumId || ''), title, artist, limit, label, sameLabelIndices }),
     getUnderExploredPoolsNative: (signals) =>
       invoke('library_get_under_explored_pools', { signals }),
     generateDailyMixesNative: (signals) =>

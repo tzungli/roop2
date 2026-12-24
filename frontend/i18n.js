@@ -802,6 +802,14 @@
     '作詞': 'Lyricist',
     '編曲': 'Arranger',
     '樂手／演奏': 'Musician',
+    '指揮': 'Conductor',
+    '樂團': 'Orchestra',
+    '合唱團': 'Choir',
+    '獨奏者': 'Soloist',
+    '人員': 'People',
+    '廠牌': 'Labels',
+    '目前篩選發行年份：': 'Filtered year:',
+    '清除篩選 ✕': 'Clear ✕',
     '歌手': 'Performer',
     '依同藝術家、相同曲目收錄、音樂類型（': 'Matched by artist, shared tracks, genre (',
     '）與相近音樂類型、發行廠牌、製作或作曲、年代與音質規格綜合判斷；關聯不足者不顯示，卡片標示原因，滑過可看完整依據。': '), related genres, label, production/composition, era, and audio format; hover for full matching details.',
@@ -1426,8 +1434,25 @@
     [/^相近年代 (\d+)$/, 'Similar era $1'],
     [/^同曲風 (.+)$/, 'Same genre $1'],
     [/^(.+) 相近曲風 (.+)$/, '$1 is close to $2'],
+    [/^同一位製作人 (.+)$/, 'Same producer $1'],
+    [/^同一位作曲家 (.+)$/, 'Same composer $1'],
+    [/^同一位編曲 (.+)$/, 'Same arranger $1'],
+    [/^同一位作詞人 (.+)$/, 'Same lyricist $1'],
+    [/^同一位錄音師 (.+)$/, 'Same engineer $1'],
+    [/^共同演出 (.+)$/, 'Both feature $1'],
+    [/^共同演奏 (.+)$/, 'Both played by $1'],
+    [/^同廠牌同時期 (.+)$/, 'Same label and era: $1'],
+    [/^同廠牌 (.+)$/, 'Same label: $1'],
   ];
+  const SIMILAR_REASON_START = /^(?:同藝術家|收錄 \d+ 首相同|同為|相近年代|同曲風|同一位|共同演|同廠牌)/;
+  const translateReasons = (text) => text.split('・').map((part) => {
+    const rule = SIMILAR_REASONS.find(([re]) => re.test(part));
+    return rule ? part.replace(rule[0], rule[1]) : part;
+  }).join(' · ');
   const I18N_PATTERNS = [
+    [new RegExp(SIMILAR_REASON_START.source + '.*$'), translateReasons],
+    [/^(.+) • (\d+) 張$/, (m, roles, n) => roles.split('、').map((r) => translateString(r) || r).join(', ') + ' • ' + n + (n === '1' ? ' album' : ' albums')],
+    [/^\(共 (\d+) 張專輯\)$/, '($1 albums)'],
     // 由已知片段組成的字串：各片段再查一次字典
     [/^(\d+) 月 (\d+) 日$/, (m, mo, d) => EN_MONTHS[mo - 1] + ' ' + d],
     [/^(\d+) 年 (\d+) 月(新增|播放|發行)$/, (m, y, mo, v) => ({ 新增: 'Added ', 播放: 'Played ', 發行: 'Released ' })[v] + EN_MONTHS[mo - 1] + ' ' + y],
