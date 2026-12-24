@@ -396,6 +396,196 @@ void main() {
       float x = p.x + p.y * .4 - R.x / R.y * .6 * sin(T * .11 + S.w * 6.);
       return c * (.72 + .45 * exp(-x * x * 6.));
     }`,
+    // Whole covers going round on a merry-go-round
+    carousel: `vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y, x = T * .08 + S.x * 8., f = x - floor(x + .5), s = f > 0. ? -1. : 1.;
+      vec3 c = base(p) * .7;
+      vec2 g = (p + vec2(0., .23)) / vec2(w * .4, .13);
+      c += mix(C0, C3, .4) * .22 * exp(-dot(g, g) * 1.1);
+      // From the farthest to the nearest
+      for (int i = 0; i < 8; i++) {
+        float n = float(i), k = (i % 2 == 1 ? s * (n + 1.) : -s * n) * .5, a = (k + f) * .7854, z = .5 - .5 * cos(a);
+        vec2 o = vec2(sin(a) * w * .37, mix(.17, -.05, z) + .012 * sin(T * .3 + n));
+        put(c, p, o, mix(.075, .27, z * z), 0., 1.6 * (1. - z), mix(.3, 1.05, z));
+      }
+      return c;
+    }`,
+    // The cover as a moon: a wandering light takes it through its phases, a small one circles it
+    moon: `void ball(inout vec3 c, vec2 q, float r, vec3 sun, float blur) {
+      float d = length(q); vec3 n = vec3(q / r, sqrt(max(1. - d * d / (r * r), 0.)));
+      float lit = smoothstep(-.12, .55, dot(n, sun));
+      c += C3 * .55 * exp(-max(d - r, 0.) * 15. / (r * 3.)) * smoothstep(-.7, 1., dot(q / max(d, 1e-4), sun.xy)) * step(r, d);
+      c = mix(c, pic(.5 + q * .5 / r, blur) * (.1 + 1.1 * lit), smoothstep(.0015, -.0015, d - r));
+    }
+    vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y, a = 1.35 * sin(T * .15 + S.x * 6.), b = T * .16 + S.y * 6.;
+      vec2 o = vec2(w * .12 * sin(T * .06 + S.z * 6.), .02 * sin(T * .17));
+      vec3 sun = normalize(vec3(sin(a), .3, cos(a))), c = base(p) * .55;
+      vec2 m = o + rot(.3) * vec2(cos(b) * w * .36, sin(b) * .13), e = rot(-.3) * (p - o) / vec2(w * .36, .13);
+      float path = abs(length(e) - 1.) * .13;
+      vec3 track = C3 * .16 * smoothstep(.004, .0, path);
+      c += track;
+      if (sin(b) > 0.) ball(c, p - m, .075, sun, 1.2);
+      ball(c, p - o, .37, sun, 0.);
+      if (e.y < 0.) c += track;
+      if (sin(b) <= 0.) ball(c, p - m, .095, sun, 1.);
+      return c;
+    }`,
+    // A hand of covers that opens and closes like a fan
+    fan: `vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y, open = .165 + .105 * sin(T * .17 + S.x * 6.), sway = .1 * sin(T * .11 + S.y * 6.);
+      vec2 pivot = vec2(w * .06 * sin(T * .07 + S.z * 6.), -.92);
+      vec3 c = base(p);
+      for (int i = 0; i < 7; i++) {
+        float n = float(i), a = (3. - n) * open + sway, near = n / 6.;
+        put(c, p, pivot + .87 * vec2(-sin(a), cos(a)), .235, a, 0., .62 + .42 * near + .16 * sin(T * .3 - n * .8));
+      }
+      return c;
+    }`,
+    // Covers hanging on threads, swinging gently past each other
+    mobile: `vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y;
+      vec3 c = base(p) * (.75 + .3 * uv.y);
+      for (int i = 0; i < 7; i++) {
+        float n = float(i), z = n / 6., h = mix(.075, .205, z), len = mix(.42, .74, fract(n * .618 + S.x));
+        float a = mix(.1, .16, fract(n * .37 + S.y)) * sin(T * mix(.5, .36, z) + n * 2.1) + .05 * sin(T * .13 + S.z * 6.);
+        vec2 pin = vec2((fract(n * .4286 + .08) - .46) * w * .95 + .05 * z * sin(T * .09 + S.w * 6.), .66);
+        vec2 q = rot(a) * (p - pin);
+        float light = mix(.45, 1.05, z), soft = mix(.003, .0012, z);
+        c = mix(c, (C3 * .6 + .15) * light, smoothstep(soft, 0., abs(q.x) - .0006) * step(-len, q.y));
+        put(c, p, pin + vec2(sin(a), -cos(a)) * (len + h), h, a, 1.6 * (1. - z), light);
+        c = mix(c, C3 * light, smoothstep(.0015, -.0015, length(q + vec2(0., len + .012)) - .006));
+      }
+      return c;
+    }`,
+    // Hot-air balloons, each carrying the whole cover, drifting over the clouds
+    balloons: `vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y, way = S.x < .5 ? -1. : 1.;
+      vec3 c = base(p) * mix(1.5, .8, uv.y);
+      for (int i = 0; i < 5; i++) {
+        float n = float(i), z = n / 4., h = mix(.05, .155, z), span = w + 4. * h, light = mix(.45, 1., z), soft = mix(.0035, .0014, z);
+        float x = (fract(way * T * mix(.006, .0155, z) + n * .382 + S.y) - .5) * span;
+        float y = mix(.05, -.17, z) + (fract(n * .618 + S.z) - .5) * mix(.35, .1, z) + .035 * sin(T * mix(.24, .17, z) + n * 2.);
+        float tilt = .05 * sin(T * .25 + n * 1.7);
+        vec2 o = vec2(x, y), q = rot(tilt) * (p - o), b = q - vec2(0., h * 2.75);
+        float r = h * 1.35, low = clamp(-b.y / (r * 1.45), 0., 1.), half_ = b.y > 0. ? sqrt(max(r * r - b.y * b.y, 0.)) : r * mix(1., .26, low * low * (1.6 - .6 * low));
+        float in_ = smoothstep(soft, -soft, abs(b.x) - half_) * smoothstep(soft, -soft, -b.y - r * 1.45);
+        float cord = smoothstep(soft, 0., abs(abs(q.x) - mix(h * .9, r * .26, clamp((q.y - h) / (h * .8), 0., 1.))) - .0005) * step(h, q.y) * step(-r * 1.45, -b.y + .0);
+        cord *= step(b.y, -r * 1.4);
+        c = mix(c, (C3 * .6 + .1) * light, cord);
+        float g = asin(clamp(b.x / max(half_, 1e-4), -1., 1.)) / 3.1416 * 6. + .5, k = mod(floor(g), 3.);
+        vec3 silk = k < .5 ? C0 : k < 1.5 ? C3 * .85 : C2;
+        silk *= (.5 + .6 * smoothstep(-1.2, .9, (b.y - b.x * .6) / r)) * (.8 + .2 * smoothstep(0., .12, .5 - abs(fract(g) - .5)));
+        c = mix(c, silk * light * .8, in_);
+        put(c, p, o, h, tilt, 1.4 * (1. - z), light);
+        float m = fbm(p * vec2(1.6, 3.6) + vec2(-way * T * mix(.012, .035, z) + n * 5., n * 3.));
+        c = mix(c, mix(C1, C3, .35) * mix(.4, .62, z), .6 * smoothstep(.42, .75, m + .35 * (-.22 - p.y)) * smoothstep(.12, -.3, p.y));
+      }
+      return c;
+    }`,
+    // The cover on upright slats that turn in a wave, with its blurred colours behind them
+    blinds: `vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y, way = S.x < .5 ? -1. : 1., num = floor(w * 7.) , x = uv.x * num, id = floor(x), f = fract(x);
+      if (way < 0.) f = 1. - f;
+      float open = .14 + .86 * smoothstep(-.75, .6, sin(T * .2 - way * id * .22 + S.y * 6.));
+      vec2 drift = vec2(sin(T * .07 + S.z * 6.), cos(T * .06 + S.w * 6.));
+      vec3 a = pic(shot(p, .94, drift * .8, 0.), .8), b = pic(shot(p, .6, -drift * .6, 0.), 3.5);
+      float e = (f - open) / num * w;
+      float shade = 1. - .7 * exp(-max(e, 0.) * 45.) * step(.001, open);
+      vec3 front = a * (.72 + .42 * smoothstep(0., 1., f / max(open, .05))) + C3 * .2 * smoothstep(.006, .0, abs(e)) * step(.01, open) * step(open, .99);
+      return mix(b * .5 * shade, front, smoothstep(.0012, -.0012, e));
+    }`,
+    // The cover afloat on a night sea, rocking between the waves
+    sea: `float wave(float x, float n) {
+      float d = n * 1.7 + S.x * 20., v = mod(n, 2.) * 2. - 1.;
+      return .034 * sin(x * 2.6 + v * T * .3 + d) + .016 * sin(x * 5.3 - v * T * .38 + d * 2.) + .006 * sin(x * 11. + v * T * .55 + d);
+    }
+    vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y; vec3 c = base(p) * mix(.6, 1.25, uv.y);
+      vec2 o = vec2(w * .2 * sin(T * .07 + S.y * 6.), 0.); float lift = wave(o.x, 2.);
+      vec2 l = p - vec2(o.x, .02);
+      c += C3 * .28 * exp(-dot(l, l) * 7.);
+      for (int i = 0; i < 6; i++) {
+        float n = float(i), z = n / 5.;
+        if (i == 2) put(c, p, vec2(o.x, .02 + lift * 1.3), .27, .09 * sin(T * .33 + S.z * 6.) + .03 * sin(T * .21), 0., 1.05);
+        float d = mix(-.07, -.4, z) + wave(p.x * mix(1.5, .8, z), n) * mix(.6, 1.35, z) - p.y;
+        vec3 water = mix(C0, C1, z) * mix(.62, .32, z) * (1. - .5 * smoothstep(0., .2, d));
+        water += C3 * (.5 * exp(-max(d, 0.) * 130.) + .16 * exp(-max(d, 0.) * 22.)) * (.55 + .45 * exp(-pow(p.x - o.x, 2.) * 5.));
+        c = mix(c, water, smoothstep(-.0015, .0015, d) * .94);
+      }
+      return c;
+    }`,
+    // The cover on lit billboards above a city passing by at night
+    city: `void block(inout vec3 c, vec2 p, float n, float cell, float top, vec3 wall, float win) {
+      float id = floor(p.x / cell); vec2 h = h2(vec2(id, n * 9. + S.z * 40.));
+      float x = (fract(p.x / cell) - .5) * cell, half_ = cell * mix(.38, .5, h.x), roof = top + (h.y - .5) * .2;
+      float m = smoothstep(.0012, -.0012, max(abs(x) - half_, p.y - roof));
+      vec2 g = vec2(x, p.y - roof) / win, k = floor(g), f = abs(fract(g) - .5); vec2 r = h2(k + id * 13. + n * 7.);
+      float on = step(.52, r.x) * smoothstep(-.3, .3, sin(T * mix(.1, .3, r.y) + r.x * 60.)) * step(k.y, -1.5) * step(abs(x), half_ - win);
+      vec3 lamp = mix(mix(C3, vec3(1., .8, .5), .5), C2, step(.8, r.y)) * on * smoothstep(.33, .27, f.x) * smoothstep(.36, .3, f.y);
+      c = mix(c, wall + lamp * mix(.35, .7, n / 2.), m);
+    }
+    vec3 scene(vec2 uv, vec2 p) {
+      float way = S.x < .5 ? -1. : 1., go = way * T * .028 + S.y * 50., cell = 1.12, h = .215;
+      vec3 c = base(p) * mix(1.5, .7, uv.y);
+      block(c, p + vec2(go * .3, 0.), 0., .13, -.03, C1 * .3, .016);
+      block(c, p + vec2(go * .6, 0.), 1., .2, -.13, C1 * .2, .021);
+      float x = p.x + go, id = floor(x / cell); vec2 q = vec2(x - (id + .5) * cell, p.y);
+      vec2 o = vec2(0., .1 + .06 * (h1(vec2(id, 5.)) - .5)), d = abs(q - o), post = abs(vec2(abs(q.x) - h * .6, q.y + .3)) - vec2(.008, .3);
+      float pulse = .85 + .15 * sin(T * .5 + id * 2.);
+      c += mix(C0, C3, .5) * .5 * pulse * exp(-length(max(d - h, 0.)) * 9.);
+      c = mix(c, vec3(.03), smoothstep(.0012, -.0012, max(post.x, post.y)));
+      put(c, q, o, h, 0., 0., 1.1);
+      float e = max(d.x, d.y) - h - .012, bulb = abs(e);
+      c = mix(c, vec3(.04), smoothstep(.0012, -.0012, e) * smoothstep(-.013, -.011, e));
+      c += C3 * pulse * (smoothstep(.003, .0008, bulb) + .4 * exp(-bulb * 90.));
+      block(c, p + vec2(go * 1.35 + 3., 0.), 2., .31, -.31, vec3(.02) + C1 * .08, .03);
+      return c;
+    }`,
+    // Magnifying glasses wandering over the dimmed cover
+    lens: `vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y; vec3 c = pic(view(p), 2.6) * .4;
+      for (int i = 0; i < 3; i++) {
+        float n = float(i), r = .3 - .075 * n, side = n * 2.1 + S.x * 6.;
+        vec2 o = vec2(w * .36 * sin(T * (.12 + .025 * n) + side), .25 * cos(T * (.1 + .03 * n) + side * 1.7)), q = p - o;
+        float d = length(q), dark = length(q + vec2(-.012, .03));
+        c *= 1. - .65 * smoothstep(r + .07, r - .03, dark);
+        vec3 k = pic(view(o + q / (1.5 + .35 * n)), 0.) * (1.05 - .3 * smoothstep(r * .7, r, d));
+        float a = atan(q.y, q.x);
+        k += C3 * .3 * smoothstep(.012, .0, abs(d - r * .9)) * pow(.5 + .5 * cos(a - 2.1 - .3 * sin(T * .2)), 6.);
+        c = mix(c, k, smoothstep(.0015, -.0015, d - r));
+        float rim = abs(d - r - .006);
+        c = mix(c, (C3 * .75 + .1) * (.45 + .55 * pow(abs(cos(a * .5 - 1.05)), 3.)), smoothstep(.0075, .006, rim));
+      }
+      return c;
+    }`,
+    // A stage: velvet curtains in the cover's colours open and close in front of the cover
+    curtain: `vec3 scene(vec2 uv, vec2 p) {
+      float w = R.x / R.y, side = sign(p.x + 1e-5), floor_ = -.36;
+      vec3 c = mix(C1, C0, .3) * .3 * (.6 + .5 * exp(-dot(p, p) * 4.));
+      float tread = smoothstep(.0015, -.0015, p.y - floor_);
+      c = mix(c, C1 * (.3 + .06 * noise(vec2(p.x / (.6 - p.y) * 30., 2.))) + C3 * .2 * exp(-pow(p.x / .4, 2.) - (floor_ - p.y) * 9.), tread);
+      put(c, p, vec2(0., .02), .335, 0., 0., .85 + .25 * sin(T * .21));
+      for (int i = 0; i < 2; i++) {
+        float n = float(i) * 2. - 1.; vec2 v = p - vec2(n * w * .3, .7);
+        float off = abs(atan(v.x, -v.y) + n * .42 - .22 * sin(T * .19 + n + S.x * 6.));
+        c *= 1. + .3 * smoothstep(.3, .05, off);
+        c += C3 * .05 * smoothstep(.3, .05, off);
+      }
+      float open = .5 + .5 * sin(T * .13 + S.y * 6.), hang = .5 - p.y;
+      float e = mix(.17, .37, open) * w + .02 * sin(T * .4 + side * 1.5 + p.y * 3.) * hang + .05 * (1. - open) * hang * hang;
+      float x = abs(p.x) - e, k = max(x, 0.) / max(w * .5 - e, .05);
+      c *= 1. - .7 * exp(-max(-x, 0.) * 14.);
+      float fold = k * 8. + .35 * sin(T * .33 + p.y * 4. + side) * hang, ridge = .5 + .5 * cos(fold * 6.283);
+      vec3 cloth = mix(C1, C0, .55) * (.16 + .85 * ridge * ridge) * (.75 + .3 * uv.y) + C3 * .12 * pow(ridge, 8.);
+      cloth = mix(cloth, C3 * (.35 + .5 * ridge), smoothstep(.011, .009, abs(x - .014)));
+      c = mix(c, cloth, smoothstep(-.0015, .0015, x));
+      float sag = abs(fract(p.x / w * 5.) - .5), drop = .43 - .05 * cos(sag * 3.1416) - .004 * sin(T * .4 + p.x * 4.), y = p.y - drop;
+      c *= 1. - .6 * exp(-max(-y, 0.) * 22.);
+      float pleat = .5 + .5 * cos(p.x / w * 5. * 6.283 * 6.);
+      c = mix(c, mix(mix(C1, C0, .4) * (.2 + .55 * pleat), C3 * (.4 + .4 * pleat), smoothstep(.012, .01, y)), smoothstep(-.0015, .0015, y));
+      return c;
+    }`,
   };
   const DRIFT = 'drift';
   const STYLES = Object.keys(SCENES);
