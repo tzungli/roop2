@@ -220,6 +220,11 @@ pub(crate) fn album_title_key(raw: &str) -> String {
     normalize_credit_match_key(&clean_album_title_for_search(raw), true, true)
 }
 
+/// How alike two titles or names read, from 0 to 1.
+pub fn name_similarity(a: &str, b: &str) -> f64 {
+    similarity(&album_title_key(a), &album_title_key(b))
+}
+
 fn best_artist_similarity(local: &str, remote: &[String]) -> f64 {
     if is_collective_artist(local) {
         return 0.0;

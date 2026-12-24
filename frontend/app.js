@@ -1736,6 +1736,11 @@ function initGlobalModalDismiss() {
       if (typeof window._resolveAppConfirm === 'function') window._resolveAppConfirm(false);
       return;
     }
+    if (isVisible(document.getElementById('rooSignalPathPopover')) && typeof window.toggleRooSignalPathPopover === 'function') {
+      e.preventDefault();
+      window.toggleRooSignalPathPopover(false);
+      return;
+    }
     const albumEditModal = document.getElementById('albumEditModal');
     if (isVisible(albumEditModal)) {
       e.preventDefault();
@@ -2091,34 +2096,7 @@ async function initApp() {
       });
     }
     if (window.electronAPI && window.electronAPI.onGenresUpdated) {
-      window.electronAPI.onGenresUpdated((payload) => {
-        const items = Array.isArray(payload?.albums) ? payload.albums : [];
-        if (items.length === 0) return;
-        let touched = false;
-        for (const item of items) {
-          const tLower = String(item.title || '').trim().toLowerCase();
-          const aLower = String(item.artist || '').trim().toLowerCase();
-          const g = String(item.genre || '').trim();
-          if (!tLower || !g) continue;
-          const alb = state.albums.find(a =>
-            String(a.title || '').trim().toLowerCase() === tLower
-            && (!aLower || String(a.artist || '').trim().toLowerCase() === aLower)
-          );
-          if (alb) {
-            alb.genre = g;
-            if (Array.isArray(alb.tracks)) {
-              alb.tracks.forEach(tr => { tr.genre = g; tr.onlineGenre = g; });
-            }
-            touched = true;
-          }
-        }
-        if (touched) {
-          ++libraryCollectionVersion;
-          if (typeof markAllViewsDirty === 'function') markAllViewsDirty();
-          if (state.currentView === 'genres' && typeof renderGenres === 'function') renderGenres();
-          else if (state.currentView === 'albums' && typeof renderAlbums === 'function') renderAlbums();
-        }
-      });
+      window.electronAPI.onGenresUpdated(() => refreshGenreClasses());
     }
     if (window.electronAPI && window.electronAPI.onArtistsResolved) {
       window.electronAPI.onArtistsResolved((payload) => {
@@ -3863,12 +3841,8 @@ const resolvedArtistCache = new Map();
 // and persists upgraded genres into SQLite via saveLibraryTracks.
 // =========================================================================
 const ONLINE_GENRE_CACHE_KEY = 'rooplayer_online_album_genres_v2';
-const ONLINE_GENRE_MISS_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 let _onlineGenreStore = null;
-let _onlineGenreEnrichRunning = false;
-let _onlineGenreEnrichPending = false;
 let _onlineGenreEnrichTimer = null;
-let _onlineGenreSaveTimer = null;
 
 function loadOnlineGenreStore() {
   if (_onlineGenreStore) return _onlineGenreStore;
@@ -3882,79 +3856,47 @@ function loadOnlineGenreStore() {
   return _onlineGenreStore;
 }
 
-function saveOnlineGenreStore() {
-  if (!_onlineGenreStore) return;
-  if (_onlineGenreSaveTimer) return;
-  _onlineGenreSaveTimer = setTimeout(() => {
-    _onlineGenreSaveTimer = null;
-    if (!_onlineGenreStore) return;
-    try {
-      writeCacheAsyncOrLocalStorage(ONLINE_GENRE_CACHE_KEY, JSON.stringify(_onlineGenreStore));
-    } catch (_) {}
-  }, 600);
-}
+// 每張專輯的曲風與子類型，由 Rust 端統一判斷（library_genre_classes），以曲目 id 對應
+let _genreClassByTrack = new Map();
 
-function makeOnlineGenreCacheKey(albumTitle, artistName) {
-  const a = cleanAlbumTitleForSearch(albumTitle || '').toLowerCase().trim();
-  const ar = isUnknownArtist(artistName) ? '' : String(artistName || '').toLowerCase().trim();
-  if (!a) return '';
-  return `${a}___${ar}`;
-}
-
-function getCachedOnlineAlbumGenreEntry(albumTitle, artistName) {
-  const key = makeOnlineGenreCacheKey(albumTitle, artistName);
-  if (!key) return null;
-  const store = loadOnlineGenreStore();
-  const entry = store[key];
-  if (!entry) return null;
-  if (!entry.genre && entry.ts && (Date.now() - entry.ts > ONLINE_GENRE_MISS_TTL_MS)) {
-    return null; // expired negative cache
+async function refreshGenreClasses() {
+  if (!window.electronAPI || typeof window.electronAPI.getGenreClassesNative !== 'function') return;
+  try {
+    const res = await window.electronAPI.getGenreClassesNative();
+    if (!res || !Array.isArray(res.albums)) return;
+    const next = new Map(res.albums.map(([id, genre, sub]) => [String(id), { genre, sub: sub || '' }]));
+    const same = next.size === _genreClassByTrack.size
+      && Array.from(next).every(([id, c]) => {
+        const old = _genreClassByTrack.get(id);
+        return old && old.genre === c.genre && old.sub === c.sub;
+      });
+    _genreClassByTrack = next;
+    applyGenreClasses();
+    if (same) return;
+    ++libraryCollectionVersion;
+    if (typeof markAllViewsDirty === 'function') markAllViewsDirty();
+    if (state.currentView === 'genres') renderGenres();
+    else if (state.currentView === 'albums') renderAlbums();
+    else if (state.currentView === 'overview') renderRooRecommendedGenres();
+  } catch (e) {
+    console.warn('[Genre] classes failed:', e);
   }
-  return entry;
 }
 
-function getCachedOnlineAlbumGenre(albumTitle, artistName) {
-  const entry = getCachedOnlineAlbumGenreEntry(albumTitle, artistName);
-  return (entry && entry.genre) ? entry.genre : null;
+function applyGenreClasses() {
+  (state.albums || []).forEach(alb => {
+    let hit = null;
+    for (const t of alb.tracks || []) if ((hit = _genreClassByTrack.get(String(t.id)))) break;
+    alb.subGenre = hit ? hit.sub : '';
+    if (!hit || alb.genre === hit.genre) return;
+    alb.genre = hit.genre;
+    alb.tracks.forEach(t => { t.genre = hit.genre; });
+  });
 }
 
-function setCachedOnlineAlbumGenre(albumTitle, artistName, genre, rawTag = '', source = '') {
-  const key = makeOnlineGenreCacheKey(albumTitle, artistName);
-  if (!key) return;
-  const store = loadOnlineGenreStore();
-  store[key] = {
-    genre: genre || null,
-    raw: rawTag || '',
-    source: source || '',
-    ts: Date.now()
-  };
-  saveOnlineGenreStore();
-}
-
-function trackNeedsOnlineGenreLookup(t) {
-  if (!t || !t.album || t.album === 'Unknown Album') return false;
-  const raw = String(t.rawGenre || t.genre || '').trim().toLowerCase();
-  const genericSet = new Set(['', 'unknown', 'various', 'other', 'music', 'none', 'test', 'pop/rock']);
-  if (genericSet.has(raw)) return true;
-  if (t.isTidal && raw === 'pop') return true;
-  return false;
-}
-
-async function fetchOnlineAlbumGenre(albumTitle, artistName) {
-  const cleanTitle = cleanAlbumTitleForSearch(albumTitle || '');
-  if (!cleanTitle || cleanTitle.length < 2) return null;
-  if (window.electronAPI && window.electronAPI.fetchOnlineGenreNative) {
-    try {
-      const res = await window.electronAPI.fetchOnlineGenreNative(cleanTitle, String(artistName || ''));
-      if (res && res.genre) return res;
-    } catch (err) {
-      const msg = String((err && err.message) || err || '');
-      if (msg.includes('RATE_LIMITED')) {
-        return { rateLimited: true };
-      }
-    }
-  }
-  return null;
+// 可以拿來比較或統計的曲風
+function isRealGenre(genre) {
+  return !!genre && !['Various', 'Unknown', 'Unclassified'].includes(genre);
 }
 
 function scheduleBackgroundGenreEnrichment(delayMs = 2800) {
@@ -3968,131 +3910,9 @@ function scheduleBackgroundGenreEnrichment(delayMs = 2800) {
 }
 
 async function runBackgroundGenreEnrichment() {
+  await refreshGenreClasses();
   if (window.electronAPI && typeof window.electronAPI.startGenreBackfillNative === 'function') {
     window.electronAPI.startGenreBackfillNative().catch(() => {});
-    return;
-  }
-  if (_onlineGenreEnrichRunning) {
-    _onlineGenreEnrichPending = true;
-    return;
-  }
-  if (!Array.isArray(state.albums) || state.albums.length === 0) return;
-
-  // Collect unique albums that lack a specific embedded file genre and aren't cached yet
-  const candidates = [];
-  const seenKeys = new Set();
-  for (const alb of state.albums) {
-    if (!alb || !alb.title || !Array.isArray(alb.tracks) || alb.tracks.length === 0) continue;
-    const key = makeOnlineGenreCacheKey(alb.title, alb.artist);
-    if (!key || seenKeys.has(key)) continue;
-    if (getCachedOnlineAlbumGenreEntry(alb.title, alb.artist)) continue;
-    if (!alb.tracks.some(trackNeedsOnlineGenreLookup)) continue;
-    seenKeys.add(key);
-    candidates.push({ title: alb.title, artist: alb.artist, key });
-  }
-
-  if (candidates.length === 0) return;
-
-  _onlineGenreEnrichRunning = true;
-  let updatedAlbumCount = 0;
-  let dirtySinceSave = 0;
-  const pendingGenreTrackRefs = new Set();
-
-  const commitBatch = async () => {
-    if (dirtySinceSave <= 0) return;
-    dirtySinceSave = 0;
-    const touchedTracks = Array.from(pendingGenreTrackRefs);
-    pendingGenreTrackRefs.clear();
-    let refreshedCatalog = null;
-    if (window.electronAPI) {
-      try {
-        if (typeof window.electronAPI.updateLibraryTracksPartial === 'function') {
-          const patches = touchedTracks
-            .filter(t => t && t.id && t.genre)
-            .map(t => ({ id: String(t.id), genre: t.genre }));
-          if (patches.length > 0) {
-            await window.electronAPI.updateLibraryTracksPartial(patches);
-          }
-          if (typeof window.electronAPI.getLibraryCatalog === 'function' && state._catalogSynced) {
-            const catRes = await window.electronAPI.getLibraryCatalog().catch(() => null);
-            if (catRes && catRes.catalog && Array.isArray(catRes.tracks) && catRes.tracks.length === state.tracks.length) {
-              state.tracks = catRes.tracks;
-              refreshedCatalog = catRes.catalog;
-            }
-          }
-        } else if (typeof window.electronAPI.saveLibraryTracks === 'function') {
-          await window.electronAPI.saveLibraryTracks(state.tracks);
-        }
-      } catch (_) {}
-    }
-    rebuildLibraryCollections(refreshedCatalog);
-    if (typeof viewDirtyState === 'object' && viewDirtyState) {
-      viewDirtyState.genres = true;
-      viewDirtyState.albums = true;
-      viewDirtyState.overview = true;
-    }
-    if (state.currentView === 'genres' && typeof renderGenres === 'function') {
-      renderGenres();
-    } else if (state.currentView === 'overview' && typeof renderRooRecommendedGenres === 'function') {
-      renderRooRecommendedGenres();
-    }
-    if (state.activeAlbumDetail && detailGenre) {
-      const refreshed = getLibraryIndex().albumsById.get(state.activeAlbumDetail.id);
-      if (refreshed) {
-        state.activeAlbumDetail.genre = refreshed.genre;
-        detailGenre.textContent = refreshed.genre || 'Various';
-      }
-    }
-  };
-
-  try {
-    console.log(`[GenreEnrich] Starting background lookup for ${candidates.length} album(s)...`);
-    for (const item of candidates) {
-      const res = await fetchOnlineAlbumGenre(item.title, item.artist);
-      if (res && res.rateLimited) {
-        console.warn('[GenreEnrich] Rate limited by upstream API; pausing background batch without writing miss cache.');
-        break;
-      }
-      if (res && res.genre) {
-        setCachedOnlineAlbumGenre(item.title, item.artist, res.genre, res.raw, res.source);
-        // Apply immediately to matching tracks in state.tracks
-        let changed = false;
-        for (const t of state.tracks) {
-          if (makeOnlineGenreCacheKey(t.album, t.artist) === item.key && trackNeedsOnlineGenreLookup(t)) {
-            t.onlineGenre = res.genre;
-            const nextGenre = canonicalizeGenre(t.rawGenre || t.genre, t);
-            pendingGenreTrackRefs.add(t);
-            if (nextGenre !== t.genre) {
-              t.genre = nextGenre;
-              changed = true;
-            }
-          }
-        }
-        if (changed) {
-          updatedAlbumCount++;
-          dirtySinceSave++;
-          if (dirtySinceSave >= 8) {
-            await commitBatch();
-          }
-        }
-      } else {
-        setCachedOnlineAlbumGenre(item.title, item.artist, null, '', 'miss');
-      }
-      // Polite rate limiting aligned with backend host limiters
-      await new Promise(r => setTimeout(r, 2600));
-    }
-    await commitBatch();
-    if (updatedAlbumCount > 0) {
-      console.log(`[GenreEnrich] Enriched ${updatedAlbumCount} album(s) via online metadata.`);
-    }
-  } catch (err) {
-    console.warn('[GenreEnrich] Background enrichment error:', err);
-  } finally {
-    _onlineGenreEnrichRunning = false;
-    if (_onlineGenreEnrichPending) {
-      _onlineGenreEnrichPending = false;
-      scheduleBackgroundGenreEnrichment(1500);
-    }
   }
 }
 
@@ -4752,10 +4572,7 @@ function getCanonicalGenreCached(item) {
 function matchItemGenre(item, genreName) {
   if (!item || !genreName) return false;
   const target = genreName.toLowerCase().trim();
-  if (getCanonicalGenreCached(item) === target) return true;
-  const rawGenre = (item.genre || '').toLowerCase().trim();
-  if (rawGenre && (rawGenre === target || rawGenre.includes(target) || target.includes(rawGenre))) return true;
-  return false;
+  return getCanonicalGenreCached(item) === target;
 }
 
 // Group Tracks into Albums, Artists, Genres
@@ -4881,18 +4698,6 @@ function hydrateLibraryFromRustCatalog(catalog) {
   state._rustTrackOrders = catalog.trackOrders || null;
   state._rustStats = catalog.stats || null;
 
-  const onlineGenreStore = typeof loadOnlineGenreStore === 'function' ? loadOnlineGenreStore() : {};
-  const hasOnlineGenreEntries = onlineGenreStore && Object.keys(onlineGenreStore).length > 0;
-  let overlayModifiedGenres = false;
-
-  for (let i = 0; i < state.tracks.length; i++) {
-    const t = state.tracks[i];
-    if (!t) continue;
-    if (t.genre && !t.rawGenre) t.rawGenre = t.genre;
-    t._cgCachedRaw = t.genre || '';
-    t._cgCachedVal = String(t.genre || '').toLowerCase();
-  }
-
   const albums = (catalog.albums || []).map(a => {
     const albTracks = Array.isArray(a.trackIndices)
       ? a.trackIndices.map(idx => state.tracks[idx]).filter(Boolean)
@@ -4906,7 +4711,7 @@ function hydrateLibraryFromRustCatalog(catalog) {
       artist: a.artist,
       year: a.year || null,
       date: null,
-      genre: a.genre || 'Pop/Rock',
+      genre: a.genre || 'Unclassified',
       cover: formatCoverSrc(a.cover),
       isLossless: a.isLossless !== undefined ? a.isLossless : true,
       formatName: a.formatName || (a.isTidal ? 'FLAC' : 'PCM'),
@@ -4937,27 +4742,6 @@ function hydrateLibraryFromRustCatalog(catalog) {
       const cachedOnlineCover = getCachedLocalOnlineCover(albObj);
       if (cachedOnlineCover) albObj.cover = formatCoverSrc(cachedOnlineCover);
     }
-    if (hasOnlineGenreEntries && albObj.tracks.some(trackNeedsOnlineGenreLookup)) {
-      const onlineG = getCachedOnlineAlbumGenre(albObj.title, albObj.artist);
-      if (onlineG && onlineG !== albObj.genre) {
-        const canonOnline = canonicalizeGenre(onlineG, { album: albObj.title, artist: albObj.artist, title: albObj.title });
-        if (canonOnline && canonOnline !== albObj.genre) {
-          albObj.genre = canonOnline;
-          albObj.tracks.forEach(tr => {
-            if (tr) {
-              tr.onlineGenre = onlineG;
-              tr.genre = canonOnline;
-              tr._cgCachedRaw = canonOnline;
-              tr._cgCachedVal = canonOnline.toLowerCase();
-            }
-          });
-          overlayModifiedGenres = true;
-        }
-      }
-    }
-
-    albObj._cgCachedRaw = albObj.genre;
-    albObj._cgCachedVal = String(albObj.genre || '').toLowerCase();
     return albObj;
   });
 
@@ -5000,27 +4784,11 @@ function hydrateLibraryFromRustCatalog(catalog) {
   const genres = Array.isArray(catalog.genres) ? catalog.genres.slice() : CANONICAL_GENRES.slice();
   state.genres = genres;
 
-  if (!overlayModifiedGenres && catalog.genreBuckets && Array.isArray(catalog.genreBuckets.genreList)) {
-    const gList = catalog.genreBuckets.genreList;
-    const rawTracksByG = catalog.genreBuckets.tracksByGenre || [];
-    const rawAlbumsByG = catalog.genreBuckets.albumsByGenre || [];
-    const trkMap = new Map();
-    const albMap = new Map();
-    for (let gi = 0; gi < gList.length; gi++) {
-      const gName = gList[gi];
-      const tIdx = Array.isArray(rawTracksByG[gi]) ? rawTracksByG[gi] : [];
-      const aIdx = Array.isArray(rawAlbumsByG[gi]) ? rawAlbumsByG[gi] : [];
-      trkMap.set(gName, tIdx.map(idx => state.tracks[idx]).filter(Boolean));
-      albMap.set(gName, aIdx.map(idx => state.albums[idx]).filter(Boolean));
-    }
-    _genreBucketsCache = { genreList: gList.slice(), tracksByGenre: trkMap, albumsByGenre: albMap };
-    _genreBucketsCacheVersion = libraryCollectionVersion;
-  } else {
-    _genreBucketsCache = null;
-  }
+  _genreBucketsCache = null;
 
   rebuildAlbumLookupMaps();
   applyStoredAlbumLabels();
+  applyGenreClasses();
 
   if (state.currentView === 'kkbox') {
     try { refreshKkboxMatches(); } catch (e) {}
@@ -5068,19 +4836,7 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
       }
     }
 
-    // Preserve original file tag before canonicalization so future rule improvements never lose it
-    if (t.genre && !t.rawGenre) {
-      t.rawGenre = t.genre;
-    }
-    // Priority 2: Attach cached online genre (iTunes / MusicBrainz) before canonicalization
-    if (!t.onlineGenre) {
-      const cachedOnlineGenre = getCachedOnlineAlbumGenre(t.album, t.artist);
-      if (cachedOnlineGenre) {
-        t.onlineGenre = cachedOnlineGenre;
-      }
-    }
-    // Canonicalize track genre (Priority 1: file tag -> Priority 2: online genre -> Priority 3: album/artist rules -> Priority 4: fallback)
-    t.genre = canonicalizeGenre(t.rawGenre || t.genre, t);
+    t.genre = canonicalizeGenre(t.genre, t);
 
     // Albums grouping:
     // - TIDAL albums group by tidalAlbumId
@@ -5264,6 +5020,7 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
   state.genres = Array.from(genreSet);
   rebuildAlbumLookupMaps();
   applyStoredAlbumLabels();
+  applyGenreClasses();
 
   if (state.currentView === 'kkbox') {
     try { refreshKkboxMatches(); } catch (e) {}
@@ -5424,9 +5181,9 @@ function updateBadgesAndStats() {
     if (state._catalogSynced && state._rustStats && _genreBucketsCache && _genreBucketsCacheVersion === libraryCollectionVersion) {
       totalGenres = state._rustStats.nonEmptyGenreCount || 0;
     } else if (state.tracks && state.tracks.length > 0 && typeof buildGenreBuckets === 'function') {
-      const { genreList, tracksByGenre, albumsByGenre } = buildGenreBuckets();
+      const { genreList, albumsByGenre } = buildGenreBuckets();
       totalGenres = genreList.filter(
-        g => (albumsByGenre.get(g) || []).length > 0 || (tracksByGenre.get(g) || []).length > 0
+        g => isRealGenre(g) && (albumsByGenre.get(g) || []).length > 0
       ).length;
     }
     genreBadge.textContent = totalGenres;
@@ -5629,8 +5386,8 @@ async function renderArtistSpotlight(forceRefresh = false) {
     genresEl.innerHTML = '';
     const artistGenres = new Set();
     const artistAlbums = state.albums.filter(a => (a.artist || '').toLowerCase().trim() === artistName.toLowerCase().trim());
-    artistAlbums.forEach(a => { if (a.genre && a.genre !== 'Various') artistGenres.add(a.genre); });
-    (chosenArt.tracks || []).forEach(t => { if (t.genre && t.genre !== 'Various') artistGenres.add(t.genre); });
+    artistAlbums.forEach(a => { if (isRealGenre(a.genre)) artistGenres.add(a.genre); });
+    (chosenArt.tracks || []).forEach(t => { if (isRealGenre(t.genre)) artistGenres.add(t.genre); });
 
     const genreList = Array.from(artistGenres).slice(0, 3);
     if (genreList.length === 0) genreList.push('流行音樂');
@@ -7059,7 +6816,7 @@ function getListeningTaste() {
     if (prev) prev.score += points;
     else artistScores.set(key, { key, name: String(name).trim(), score: points });
   };
-  const addGenre = (g, points) => { if (g && g !== 'Various' && g !== 'Unknown') add(genreScores, g, points); };
+  const addGenre = (g, points) => { if (isRealGenre(g)) add(genreScores, g, points); };
 
   allTracks.forEach(t => {
     const key = trackStatKey(t);
@@ -7153,7 +6910,7 @@ function newArtistAlbumsFor(taste, seeds) {
     const genre = String(seed.genre || '');
     const language = LANGUAGE_FREE_GENRES.has(genre) ? '' : languageOf(seed);
     const era = GENRE_ERA_TOLERANCE[genre] || 15;
-    return sortDaily(candidates.filter(alb => genre && alb.genre === genre
+    return sortDaily(candidates.filter(alb => isRealGenre(genre) && alb.genre === genre
       && (!language || !languageOf(alb) || languageOf(alb) === language)
       && (!Number(seed.year) || !Number(alb.year) || Math.abs(seed.year - alb.year) <= era)), seed.title);
   });
@@ -7559,7 +7316,7 @@ function createMixBuilder(taste) {
   const genres = (minSongs) => {
     const sizes = new Map();
     (state.tracks || []).filter(isMixSong).forEach(t => {
-      if (t.genre && t.genre !== 'Various' && t.genre !== 'Unknown') sizes.set(t.genre, (sizes.get(t.genre) || 0) + 1);
+      if (isRealGenre(t.genre)) sizes.set(t.genre, (sizes.get(t.genre) || 0) + 1);
     });
     const bySize = Array.from(sizes.entries()).sort((a, b) => b[1] - a[1]).map(([g]) => g);
     return Array.from(new Set([...taste.genres, ...bySize])).filter(g => (sizes.get(g) || 0) >= minSongs);
@@ -8544,6 +8301,7 @@ async function fetchArtistPortraitOnline(artistName) {
     try {
       // 1. Try TIDAL Artist Search first when logged in (skipped while TIDAL is actively streaming
       //    so avatars resolve immediately via Rust Deezer/Wikipedia without touching TIDAL quota)
+      let tidalRefused = false;
       const bgPaused = typeof window.tidalService?.isBackgroundPaused === 'function' && window.tidalService.isBackgroundPaused();
       if (!bgPaused && window.tidalService && window.tidalService.isLoggedIn) {
         try {
@@ -8566,7 +8324,9 @@ async function fetchArtistPortraitOnline(artistName) {
             }
             return resolveArtistAvatarUrl(pic, 320);
           }
-        } catch (_) {}
+        } catch (_) {
+          tidalRefused = true;
+        }
       }
 
       // 2. Delegate Deezer + Wikipedia lookup to native Rust engine
@@ -8585,7 +8345,7 @@ async function fetchArtistPortraitOnline(artistName) {
         }
       }
       // Remember 7-day miss only when TIDAL wasn't skipped due to playback pause
-      if (!bgPaused) markArtistAvatarMissed(key);
+      if (!bgPaused && !tidalRefused) markArtistAvatarMissed(key);
     } catch (_) {}
     finally {
       _artistPortraitPending.delete(key);
@@ -8732,7 +8492,7 @@ function renderRooRecommendedGenres() {
 
   // 與常聽類型相近、但還不常聽的類型排在前面；沒有聆聽紀錄時每天輪換
   const candidates = sortDaily(genreList
-    .filter(g => g !== 'Various' && (albumsByGenre.get(g) || []).length > 0)
+    .filter(g => isRealGenre(g) && (albumsByGenre.get(g) || []).length > 0)
     .map(g => ({
       genre: g,
       albums: albumsByGenre.get(g),
@@ -10475,11 +10235,7 @@ async function fetchArtistBioUnified(artistName, nameVariants = null) {
         ? await window.electronAPI.fetchArtistBioNative(raw, variants).catch(() => null)
         : null;
 
-      if (!nativeRes) {
-        const miss = { _miss: true, ts: Date.now() };
-        setCachedArtistBioEntry(raw, miss);
-        return miss;
-      }
+      if (!nativeRes) return { _miss: true, ts: Date.now() };
 
       const rawText = String(nativeRes.originalText || nativeRes.bioText || '').trim();
       let translated = String(nativeRes.translatedText || '').trim();
@@ -10500,7 +10256,7 @@ async function fetchArtistBioUnified(artistName, nameVariants = null) {
 
       if (!rawText && !translated && !avatarUrl) {
         const miss = { _miss: true, ts: Date.now() };
-        setCachedArtistBioEntry(raw, miss);
+        if (!nativeRes.incomplete) setCachedArtistBioEntry(raw, miss);
         return miss;
       }
 
@@ -10512,7 +10268,8 @@ async function fetchArtistBioUnified(artistName, nameVariants = null) {
         originalImageUrl,
         isFromEnWiki,
       };
-      setCachedArtistBioEntry(raw, entry);
+      // 查詢來源忙碌時沒有簡介，下次再查
+      if (!nativeRes.incomplete) setCachedArtistBioEntry(raw, entry);
       return entry;
     } catch (_) {
       return null;
@@ -11617,69 +11374,19 @@ function buildGenreBuckets() {
   if (_genreBucketsCache && _genreBucketsCacheVersion === libraryCollectionVersion) {
     return _genreBucketsCache;
   }
-
-  const genreSet = new Set();
-  (state.genres || []).forEach(g => {
-    const cg = canonicalizeGenre(g);
-    if (cg) genreSet.add(cg);
-  });
-  CANONICAL_GENRES.forEach(cg => genreSet.add(cg));
-
-  const genreList = Array.from(genreSet);
-  const genreTargets = genreList.map(g => ({ name: g, target: g.toLowerCase().trim() }));
-  const targetToName = new Map(genreTargets.map(x => [x.target, x.name]));
-
-  const tracksByGenre = new Map();
-  const albumsByGenre = new Map();
-  genreList.forEach(g => {
-    tracksByGenre.set(g, []);
-    albumsByGenre.set(g, []);
-  });
-
-  // Single O(N) pass over tracks
-  for (let i = 0; i < state.tracks.length; i++) {
-    const t = state.tracks[i];
-    const cg = getCanonicalGenreCached(t);
-    const primary = targetToName.get(cg);
-    if (primary) tracksByGenre.get(primary).push(t);
-
-    const raw = (t.genre || '').toLowerCase().trim();
-    if (raw) {
-      for (let j = 0; j < genreTargets.length; j++) {
-        const gt = genreTargets[j];
-        if (gt.name === primary) continue;
-        if (raw === gt.target || raw.includes(gt.target) || gt.target.includes(raw)) {
-          tracksByGenre.get(gt.name).push(t);
-        }
-      }
-    }
-  }
-
-  // Single O(A) pass over albums
-  for (let i = 0; i < state.albums.length; i++) {
-    const a = state.albums[i];
-    const cg = getCanonicalGenreCached(a);
-    const primary = targetToName.get(cg);
-    if (primary) albumsByGenre.get(primary).push(a);
-
-    const raw = (a.genre || '').toLowerCase().trim();
-    if (raw) {
-      for (let j = 0; j < genreTargets.length; j++) {
-        const gt = genreTargets[j];
-        if (gt.name === primary) continue;
-        if (raw === gt.target || raw.includes(gt.target) || gt.target.includes(raw)) {
-          albumsByGenre.get(gt.name).push(a);
-        }
-      }
-    }
-  }
-
-  // Sort once using precomputed O(1) counts
-  genreList.sort((a, b) => {
-    const diff = tracksByGenre.get(b).length - tracksByGenre.get(a).length;
-    if (diff !== 0) return diff;
-    return a.localeCompare(b);
-  });
+  const names = CANONICAL_GENRES.concat('Unclassified');
+  const byLower = new Map(names.map(g => [g.toLowerCase(), g]));
+  const group = (items) => {
+    const buckets = new Map(names.map(g => [g, []]));
+    (items || []).forEach(x => buckets.get(byLower.get(getCanonicalGenreCached(x)) || 'Unclassified').push(x));
+    return buckets;
+  };
+  const tracksByGenre = group(state.tracks);
+  const albumsByGenre = group(state.albums);
+  // 未分類固定排在最後，沒有未分類專輯時不列出
+  const genreList = CANONICAL_GENRES.slice()
+    .sort((a, b) => tracksByGenre.get(b).length - tracksByGenre.get(a).length || a.localeCompare(b));
+  if (albumsByGenre.get('Unclassified').length > 0) genreList.push('Unclassified');
 
   _genreBucketsCache = { genreList, tracksByGenre, albumsByGenre };
   _genreBucketsCacheVersion = libraryCollectionVersion;
@@ -11689,8 +11396,8 @@ function buildGenreBuckets() {
 // Render Genres (Roon-style 4-column alternating mosaic with real album cover backgrounds)
 let genreCoverPickSession = new Map();
 
-// Online cover cache for genres that have 0 local albums (TIDAL -> KKBOX -> iTunes web fallback)
-const GENRE_ONLINE_COVER_CACHE_KEY = 'rooplayer_genre_online_covers_v1';
+// Online cover cache for genres that have 0 local albums (iTunes chart of the genre)
+const GENRE_ONLINE_COVER_CACHE_KEY = 'rooplayer_genre_online_covers_v2';
 const GENRE_ONLINE_COVER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 let _genreOnlineCoverStore = null;
 const _genreOnlineCoverPending = new Map();
@@ -11728,73 +11435,18 @@ function setCachedOnlineGenreCover(genreName, url, title = '', source = '') {
 
 async function fetchOnlineGenreTileCover(genreName) {
   const canon = canonicalizeGenre(genreName || '');
-  if (!canon) return null;
+  if (!canon || canon === 'Unclassified') return null;
   const cached = getCachedOnlineGenreCover(canon);
   if (cached) return cached;
   if (_genreOnlineCoverPending.has(canon)) return _genreOnlineCoverPending.get(canon);
 
   const p = (async () => {
-    const queryTerm = (typeof getRoonGenreQueryTerm === 'function')
-      ? getRoonGenreQueryTerm(canon)
-      : canon;
-    const zhName = (typeof getRoonGenreZhName === 'function')
-      ? getRoonGenreZhName(canon)
-      : canon;
-
-    // 1. Try TIDAL (skipped while TIDAL is actively streaming so genre covers fall back to KKBOX/iTunes immediately)
-    const bgPaused = typeof window.tidalService?.isBackgroundPaused === 'function' && window.tidalService.isBackgroundPaused();
-    if (!bgPaused && window.tidalService && window.tidalService.isLoggedIn && typeof window.tidalService.search === 'function') {
-      try {
-        const res = typeof window.tidalService.runBackground === 'function'
-          ? await window.tidalService.runBackground(() => window.tidalService.search(queryTerm, 8, 'ALBUMS'))
-          : await window.tidalService.search(queryTerm, 8, 'ALBUMS');
-        const withCov = ((res && res.albums) || []).filter(a => a && a.cover);
-        if (withCov.length > 0) {
-          const pick = withCov[Math.floor(Math.random() * Math.min(withCov.length, 4))];
-          const title = pick.title ? `${pick.title}${pick.artist ? ' — ' + pick.artist : ''}` : '';
-          setCachedOnlineGenreCover(canon, pick.cover, title, 'tidal');
-          return { url: pick.cover, title, source: 'tidal' };
-        }
-      } catch (_) {}
-    }
-
-    // 2. Try KKBOX
-    if (window.kkboxService && typeof window.kkboxService.search === 'function' && (!window.kkboxService.isConfigured || window.kkboxService.isConfigured())) {
-      try {
-        const res = await window.kkboxService.search(zhName || queryTerm, ['album']);
-        const albums = (res && res.albums && res.albums.data) || (Array.isArray(res && res.albums) ? res.albums : []);
-        const withCov = albums.filter(a => a && ((Array.isArray(a.images) && a.images[0] && a.images[0].url) || a.cover));
-        if (withCov.length > 0) {
-          const pick = withCov[0];
-          const url = (Array.isArray(pick.images) && pick.images[0] && pick.images[0].url) || pick.cover;
-          const art = (pick.artist && pick.artist.name) || '';
-          const title = pick.name ? `${pick.name}${art ? ' — ' + art : ''}` : '';
-          setCachedOnlineGenreCover(canon, url, title, 'kkbox');
-          return { url, title, source: 'kkbox' };
-        }
-      } catch (_) {}
-    }
-
-    // 3. Fallback: iTunes Search API (always works without login)
-    try {
-      const twUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(queryTerm)}&entity=album&country=tw&limit=8`;
-      let data = await nativeFetchJson(twUrl, {}, 6500);
-      let results = ((data && data.results) || []).filter(r => r && r.artworkUrl100);
-      if (results.length === 0) {
-        const usUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(queryTerm)}&entity=album&limit=8`;
-        data = await nativeFetchJson(usUrl, {}, 6500);
-        results = ((data && data.results) || []).filter(r => r && r.artworkUrl100);
-      }
-      if (results.length > 0) {
-        const pick = results[Math.floor(Math.random() * Math.min(results.length, 4))];
-        const url = String(pick.artworkUrl100).replace(/100x100bb/i, '600x600bb');
-        const title = pick.collectionName ? `${pick.collectionName}${pick.artistName ? ' — ' + pick.artistName : ''}` : '';
-        setCachedOnlineGenreCover(canon, url, title, 'itunes');
-        return { url, title, source: 'itunes' };
-      }
-    } catch (_) {}
-
-    return null;
+    // 該類型排行榜上的專輯；用類型名稱搜尋只會找到名稱含有這個字的專輯
+    const pick = (await fetchGenreChart(canon, '', true)).find(a => a.cover);
+    if (!pick) return null;
+    const title = `${pick.title} — ${pick.artist}`;
+    setCachedOnlineGenreCover(canon, pick.cover, title, 'itunes');
+    return { url: pick.cover, title, source: 'itunes' };
   })();
 
   _genreOnlineCoverPending.set(canon, p);
@@ -11826,6 +11478,7 @@ function renderGenres() {
 
   const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
   const sortedGenres = genreList.slice().sort((a, b) => {
+    if ((a === 'Unclassified') !== (b === 'Unclassified')) return a === 'Unclassified' ? 1 : -1;
     const aAlbs = (albumsByGenre.get(a) || []).length;
     const bAlbs = (albumsByGenre.get(b) || []).length;
     const aTrks = (tracksByGenre.get(a) || []).length;
@@ -11844,13 +11497,14 @@ function renderGenres() {
     return (roonOrderIndex.get(a) ?? 99) - (roonOrderIndex.get(b) ?? 99);
   });
 
-  const nonEmptyCount = sortedGenres.filter(g => (albumsByGenre.get(g) || []).length > 0).length;
+  const namedGenres = sortedGenres.filter(g => g !== 'Unclassified');
+  const nonEmptyCount = namedGenres.filter(g => (albumsByGenre.get(g) || []).length > 0).length;
   if (headerCount) {
-    headerCount.textContent = `共 ${sortedGenres.length} 種音樂類型（${nonEmptyCount} 類有收藏專輯）`;
+    headerCount.textContent = `共 ${namedGenres.length} 種音樂類型（${nonEmptyCount} 類有收藏專輯）`;
   }
 
   const genreBadge = document.getElementById('genreCountBadge');
-  if (genreBadge) genreBadge.textContent = nonEmptyCount || sortedGenres.length;
+  if (genreBadge) genreBadge.textContent = nonEmptyCount || namedGenres.length;
 
   const frag = document.createDocumentFragment();
   sortedGenres.forEach((genreName, idx) => {
@@ -11966,7 +11620,6 @@ function renderGenres() {
 // =========================================================================
 // Genre Detail (viewGenreDetail)：主類型與子類型共用同一頁
 // =========================================================================
-const _genreDiscoveryCache = new Map();
 let genreDetailState = {
   genre: 'Pop/Rock',
   zhName: '流行 / 搖滾',
@@ -12413,195 +12066,113 @@ function formatRgdTimestampDate(ts) {
 }
 
 function buildLocalNewlyAddedForGenre(canonGenre, limit = 12) {
-  const localGenreAlbums = genreDetailState.albums
-    .filter(a => a && !a.isTidal)
-    .slice()
+  const { subGenre } = genreDetailState;
+  const albums = (buildGenreBuckets().albumsByGenre.get(canonGenre) || [])
+    .filter(a => !a.isTidal && a.title && (!subGenre || a.subGenre === subGenre))
     .sort((a, b) => (Number(b.addedAt) || 0) - (Number(a.addedAt) || 0));
-
-  const allLocalRecent = (state.albums || [])
-    .filter(a => a && !a.isTidal)
-    .slice()
-    .sort((a, b) => (Number(b.addedAt) || 0) - (Number(a.addedAt) || 0));
-
-  const out = [];
-  const seen = new Set();
-  const addAlb = (a, inGenre) => {
-    if (!a || !a.title || out.length >= limit) return;
-    const k = `${String(a.title).toLowerCase().trim()}___${String(a.artist || '').toLowerCase().trim()}`;
-    if (seen.has(k)) return;
-    seen.add(k);
-    const addedDate = formatRgdTimestampDate(a.addedAt);
-    out.push({
-      title: a.title,
-      artist: a.artist || 'Unknown Artist',
-      cover: a.cover ? formatCoverSrc(a.cover) : '',
-      releaseDate: a.date || (a.year ? `${a.year}` : '') || addedDate,
-      addedDate,
-      year: a.year || '',
-      source: 'local',
-      localAlbumRef: a,
-      inGenre
-    });
-  };
-
-  localGenreAlbums.forEach(a => addAlb(a, true));
-  if (out.length < limit) {
-    allLocalRecent.forEach(a => addAlb(a, false));
-  }
-  return out;
+  return pickVariedAlbums(albums, limit, a => a).map(localRgdItem);
 }
 
-async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
-  genreDetailState.recommendedReady = false;
-  const localRecent = buildLocalNewlyAddedForGenre(canonGenre, 12);
-  const cached = _genreDiscoveryCache.get(canonGenre);
-  if (cached && (Date.now() - cached.ts < 15 * 60 * 1000)) {
-    if (genreDetailState.sessionId !== sessionId) return;
-    genreDetailState.newReleases = cached.newReleases;
-    genreDetailState.recommended = cached.recommended;
-    genreDetailState.recommendedReady = true;
-    renderRgdNewReleases();
-    renderRgdRecommended();
-    return;
-  }
-
-  // Immediately show newly added local albums while TIDAL fetches in background (no blank/stuck state)
-  if (localRecent.length > 0 && genreDetailState.sessionId === sessionId) {
-    genreDetailState.newReleases = localRecent.slice(0, 12);
-    genreDetailState.recommended = localRecent.filter(a => a.inGenre).slice(0, 10);
-    renderRgdNewReleases();
-    renderRgdRecommended();
-  }
-
-  const queryTerm = (typeof getRoonGenreQueryTerm === 'function')
-    ? getRoonGenreQueryTerm(canonGenre)
-    : canonGenre;
-  const tidalPool = [];
-  const seenTidal = new Set();
-  const pushTidal = (norm, inGenre) => {
-    if (!norm || !norm.title) return;
-    const tidalId = norm.tidalId || String(norm.id || '').replace(/^tidal_album_/, '');
-    const k = `${String(norm.title).toLowerCase().trim()}___${String(norm.artist || '').toLowerCase().trim()}`;
-    if (seenTidal.has(k)) return;
-    seenTidal.add(k);
-    tidalPool.push({
-      title: norm.title,
-      artist: norm.artist || 'Unknown Artist',
-      cover: norm.cover || '',
-      releaseDate: norm.releaseDate || String(norm.year || ''),
-      year: norm.year || '',
-      tidalId,
-      source: 'tidal',
-      inGenre
-    });
+function localRgdItem(a) {
+  const addedDate = formatRgdTimestampDate(a.addedAt);
+  return {
+    title: a.title,
+    artist: a.artist || 'Unknown Artist',
+    cover: a.cover ? formatCoverSrc(a.cover) : '',
+    releaseDate: a.date || (a.year ? `${a.year}` : '') || addedDate,
+    addedDate,
+    year: a.year || '',
+    source: 'local',
+    localAlbumRef: a,
   };
+}
 
-  // 1. Fetch new albums from TIDAL (pauses automatically while streaming TIDAL audio, resumes when stopped or playing local)
-  if (window.tidalService && window.tidalService.isLoggedIn) {
+const _genreChartCache = new Map();
+
+// 類型或子類型的 iTunes 排行榜；沒有對應的排行榜時傳回空清單
+async function fetchGenreChart(canonGenre, subGenre = '', background = false) {
+  const key = `${canonGenre}/${subGenre}`;
+  const hit = _genreChartCache.get(key);
+  if (hit && Date.now() - hit.ts < 6 * 3600 * 1000) return hit.albums;
+  const charts = (subGenre ? ITUNES_SUB_CHARTS[subGenre] : ITUNES_CHART_GENRES[canonGenre]) || [];
+  const lists = await Promise.all(charts.map(async ([country, id]) => {
     try {
-      const runBg = typeof window.tidalService.runBackground === 'function'
-        ? (fn) => window.tidalService.runBackground(fn)
-        : (fn) => fn();
-      const [searchRes, newRelRes] = await Promise.allSettled([
-        runBg(() => window.tidalService.search(queryTerm, 20, 'ALBUMS')),
-        typeof window.tidalService.getNewReleases === 'function'
-          ? runBg(() => window.tidalService.getNewReleases(20))
-          : Promise.resolve([])
-      ]);
-      if (searchRes.status === 'fulfilled' && searchRes.value && Array.isArray(searchRes.value.albums)) {
-        searchRes.value.albums.forEach(a => pushTidal(a, true));
-      }
-      if (newRelRes.status === 'fulfilled' && Array.isArray(newRelRes.value)) {
-        // Keep new releases that match this genre first, then recent ones if pool is small
-        const matchedNew = newRelRes.value.filter(a => canonicalizeGenre(a.genre || '', a) === canonGenre);
-        matchedNew.forEach(a => pushTidal(a, true));
-        if (tidalPool.length < 8) {
-          newRelRes.value.forEach(a => pushTidal(a, false));
-        }
-      }
-    } catch (err) {
-      console.warn('[GenreDetail] TIDAL discovery failed:', err);
+      const data = await nativeFetchJson(`https://itunes.apple.com/${country}/rss/topalbums/limit=50/genre=${id}/json`, {}, 8000, background);
+      return [].concat((data && data.feed && data.feed.entry) || []);
+    } catch (_) {
+      return null;
+    }
+  }));
+  const albums = [];
+  // 兩個排行榜交錯排列
+  for (let i = 0; i < 50; i++) {
+    for (const list of lists) {
+      const e = list && list[i];
+      const title = String(e?.['im:name']?.label || '').replace(/ - (?:EP|Single)$/, '');
+      if (!title) continue;
+      const image = String([].concat(e['im:image'] || []).pop()?.label || '');
+      const releaseDate = String(e['im:releaseDate']?.label || '').slice(0, 10);
+      albums.push({
+        title,
+        artist: e['im:artist']?.label || 'Unknown Artist',
+        cover: image.replace(/\/\d+x\d+bb/, '/600x600bb'),
+        releaseDate,
+        year: releaseDate.slice(0, 4),
+        source: 'itunes',
+      });
     }
   }
+  if (albums.length > 0 && lists.every(Boolean)) _genreChartCache.set(key, { ts: Date.now(), albums });
+  return albums;
+}
 
-  // Sort TIDAL albums newest first
-  const tidalNewest = tidalPool.slice().sort((a, b) => String(b.releaseDate || '').localeCompare(String(a.releaseDate || '')));
-
-  // 2. Build exactly up to 12 "New Releases" cards:
-  //    TIDAL new albums first (up to 6 when local newly-added albums exist, or up to 12 if local has fewer),
-  //    followed by newly added local library albums to total 12!
-  const TARGET_NEW_COUNT = 12;
-  const newReleases = [];
-  const seenNew = new Set();
-  const addNewItem = (it) => {
-    if (!it || !it.title || newReleases.length >= TARGET_NEW_COUNT) return;
-    const k = `${String(it.title).toLowerCase().trim()}___${String(it.artist || '').toLowerCase().trim()}`;
-    if (seenNew.has(k)) return;
-    seenNew.add(k);
-    newReleases.push(it);
+// 新作品：排行榜上近兩年發行的專輯，加上最近加入曲庫的同類型專輯。
+// 推薦專輯：排行榜上曲庫沒有的專輯（已收藏或常聽的藝人優先），與曲庫中較少播放的同類型專輯交錯。
+async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
+  const subGenre = genreDetailState.subGenre || '';
+  const show = (newReleases, recommended, ready) => {
+    if (genreDetailState.sessionId !== sessionId) return;
+    genreDetailState.newReleases = newReleases;
+    genreDetailState.recommended = recommended;
+    genreDetailState.recommendedReady = ready;
+    renderRgdNewReleases();
+    renderRgdRecommended();
   };
+  const own = (buildGenreBuckets().albumsByGenre.get(canonGenre) || [])
+    .filter(a => a.title && (!subGenre || a.subGenre === subGenre));
+  const added = buildLocalNewlyAddedForGenre(canonGenre, 12);
+  show(added, [], false);
+  if (canonGenre === 'Unclassified') return show(added, [], true);
 
-  const localQuota = Math.min(localRecent.length, 6);
-  const tidalQuota = TARGET_NEW_COUNT - localQuota;
-  tidalNewest.slice(0, tidalQuota).forEach(addNewItem);
-  localRecent.forEach(addNewItem);
-  if (newReleases.length < TARGET_NEW_COUNT) {
-    tidalNewest.slice(tidalQuota).forEach(addNewItem);
-  }
-
-  // 3. Optional iTunes fallback ONLY if still fewer than 12 (e.g. TIDAL not logged in and small local library)
-  const itunesExtra = [];
-  if (newReleases.length < TARGET_NEW_COUNT || tidalPool.length < 5) {
-    try {
-      const twUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(queryTerm)}&entity=album&country=tw&limit=18`;
-      const data = await nativeFetchJson(twUrl, {}, 6500);
-      const results = (data && data.results) || [];
-      results.forEach(r => {
-        if (!r || !r.collectionName) return;
-        const cov = (r.artworkUrl100 || '').replace(/100x100bb/i, '600x600bb');
-        itunesExtra.push({
-          title: r.collectionName,
-          artist: r.artistName || 'Unknown Artist',
-          cover: cov,
-          releaseDate: r.releaseDate ? String(r.releaseDate).slice(0, 10) : '',
-          year: r.releaseDate ? String(r.releaseDate).slice(0, 4) : '',
-          source: 'itunes'
-        });
-      });
-      itunesExtra
-        .slice()
-        .sort((a, b) => String(b.releaseDate || '').localeCompare(String(a.releaseDate || '')))
-        .forEach(addNewItem);
-    } catch (_) {}
-  }
-
-  // 4. Recommended Albums (cobalt-blue banner): pick distinct TIDAL / iTunes / local albums
-  const usedNewKeys = new Set(newReleases.slice(0, 6).map(x => `${x.title.toLowerCase()}___${x.artist.toLowerCase()}`));
-  const recCandidates = [...tidalPool, ...itunesExtra, ...localRecent].filter(a => a.inGenre !== false);
-  const recommended = [];
-  const seenRec = new Set();
-  for (const cand of recCandidates) {
-    if (!cand || !cand.title) continue;
-    const k = `${cand.title.toLowerCase()}___${cand.artist.toLowerCase()}`;
-    if (seenRec.has(k) || usedNewKeys.has(k)) continue;
-    seenRec.add(k);
-    recommended.push(cand);
-    if (recommended.length >= 16) break;
-  }
-  const finalRec = recommended.length >= 8 ? recommended : recCandidates.slice(0, 16);
-
-  _genreDiscoveryCache.set(canonGenre, {
-    newReleases: newReleases.slice(0, TARGET_NEW_COUNT),
-    recommended: finalRec,
-    ts: Date.now()
-  });
-
+  const chart = await fetchGenreChart(canonGenre, subGenre);
   if (genreDetailState.sessionId !== sessionId) return;
-  genreDetailState.newReleases = newReleases.slice(0, TARGET_NEW_COUNT);
-  genreDetailState.recommended = finalRec;
-  genreDetailState.recommendedReady = true;
-  renderRgdNewReleases();
-  renderRgdRecommended();
+  const owned = new Set((state.albums || []).map(albumEditionKey));
+  const online = chart.filter(a => !owned.has(albumEditionKey(a)));
+
+  const recently = new Date(Date.now() - 730 * 86400000).toISOString().slice(0, 10);
+  const fresh = pickVariedAlbums(online
+    .filter(a => a.releaseDate >= recently)
+    .sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)), 12, a => a);
+  const newReleases = fresh.slice(0, 12 - Math.min(added.length, 6)).concat(added).slice(0, 12);
+
+  const taste = getListeningTaste();
+  const played = new Set(taste.artists.map(a => a.key));
+  const inLibrary = new Set((state.albums || []).map(a => tasteArtistKey(a.artist)));
+  const nearness = (a) => {
+    const key = tasteArtistKey(a.artist);
+    return played.has(key) ? 2 : (inLibrary.has(key) ? 1 : 0);
+  };
+  const shown = new Set(newReleases.map(albumEditionKey));
+  const src = `${canonGenre}/${subGenre}`;
+  const discover = pickVariedAlbums(sortDaily(online.filter(a => !shown.has(albumEditionKey(a))), src)
+    .sort((a, b) => nearness(b) - nearness(a)), 16, a => a);
+  const forgotten = pickVariedAlbums(sortDaily(own.filter(a => !shown.has(albumEditionKey(a)) && !isUnknownArtist(a.title)), src)
+    .sort((a, b) => getAlbumPlayCount(a) - getAlbumPlayCount(b)), 16, a => a).map(localRgdItem);
+  const recommended = [];
+  for (let i = 0; i < 16 && recommended.length < 16; i++) {
+    recommended.push(...[discover[i], forgotten[i]].filter(Boolean));
+  }
+  show(newReleases, recommended.slice(0, 16), true);
 }
 
 function bindGenreDetailEventsOnce() {
@@ -12981,14 +12552,15 @@ function artistNameMatches(candArtist, targetArtist, altTargetArtist = '') {
 
 const albumOnlineMetaCache = createPersistentMap('roo_cache_album_online_meta_v1', 500);
 
-async function nativeFetchText(url, headers = {}, timeoutMs = 9000) {
+async function nativeFetchText(url, headers = {}, timeoutMs = 9000, background = false) {
   try {
     if (window.electronAPI && typeof window.electronAPI.nativeHttpRequest === 'function') {
       const res = await window.electronAPI.nativeHttpRequest({
         url,
         method: 'GET',
         headers,
-        timeout_ms: timeoutMs
+        timeout_ms: timeoutMs,
+        background
       });
       if (res) {
         return {
@@ -13018,8 +12590,8 @@ async function nativeFetchText(url, headers = {}, timeoutMs = 9000) {
   }
 }
 
-async function nativeFetchJson(url, headers = {}, timeoutMs = 9000) {
-  const res = await nativeFetchText(url, headers, timeoutMs);
+async function nativeFetchJson(url, headers = {}, timeoutMs = 9000, background = false) {
+  const res = await nativeFetchText(url, headers, timeoutMs, background);
   if (!res.ok || !res.body) return null;
   try {
     return JSON.parse(res.body);
@@ -13171,7 +12743,10 @@ async function resolveAlbumReviewData(album) {
             return entry;
           }
         }
-      } catch (_) {}
+      } catch (_) {
+        // 查詢來源忙碌或離線，下次再查
+        return null;
+      }
     }
 
     albumBioCache.set(cacheKey, { _miss: true, ts: Date.now() });
@@ -13282,7 +12857,7 @@ async function fetchAlbumBio(album) {
 
     const rawTags = [
       ...(onlineMeta.tags || []),
-      ...(album.genre && album.genre !== 'Various' ? String(album.genre).split(/[,;\/、]/).map(s => s.trim()) : [])
+      ...(isRealGenre(album.genre) ? String(album.genre).split(/[,;\/、]/).map(s => s.trim()) : [])
     ].filter(Boolean);
     const mergedTags = Array.from(new Set(rawTags)).slice(0, 6);
 
@@ -13996,9 +13571,8 @@ const GENRE_AFFINITY = {
 
 // 各曲風對發行年份差距的容忍度（年）：生命週期短的曲風要求較近的時代
 const GENRE_ERA_TOLERANCE = {
-  'Hip Hop': 8, 'Electronic': 10, 'Pop': 12, 'Ambient': 15, 'Metal': 15,
-  'Rock': 20, 'Jazz': 25, 'Blues': 25, 'Folk': 25, 'Vocal': 25, 'Audiophile': 30,
-  'Soundtrack': 40, 'Classical': 60
+  'Rap': 8, 'Electronic': 10, 'Jazz': 25, 'Blues': 25, 'Folk': 25, 'Vocal': 25, 'Easy Listening': 30,
+  'Stage & Screen': 40, 'Classical': 60
 };
 
 // 以演奏為主的曲風不看語言
@@ -15528,7 +15102,7 @@ function scoreAlbumSimilarity(src, cand) {
 
   const srcGenre = String(src.genre || '').trim();
   const candGenre = String(cand.genre || '').trim();
-  if (srcGenre && candGenre && srcGenre !== 'Various' && candGenre !== 'Various') {
+  if (isRealGenre(srcGenre) && isRealGenre(candGenre)) {
     if (srcGenre.toLowerCase() === candGenre.toLowerCase()) {
       score += 60;
       signals.push({ weight: 60, label: `同曲風 ${candGenre}` });
@@ -15717,7 +15291,7 @@ async function fetchTidalRecommendationAlbums(album) {
         }
       } catch (e) { failed = true; console.warn('[recommend] TIDAL artist graph fetch failed:', e); }
     }
-    if (genreName && genreName !== 'Various') {
+    if (isRealGenre(genreName)) {
       try {
         const res = await runBg(() => window.tidalService.search(genreName, 12, 'ALBUMS'));
         entry.genreAlbums = (res && res.albums) || [];
@@ -15902,7 +15476,7 @@ function renderAlbumRecommendations(album) {
 
   const currentGenre = (album.genre || '').trim();
   if (genreTag) {
-    genreTag.textContent = currentGenre && currentGenre !== 'Various' ? currentGenre : '多元曲風';
+    genreTag.textContent = isRealGenre(currentGenre) ? currentGenre : '多元曲風';
   }
 
   const selfKey = albumIdentityKey(album);
@@ -17138,7 +16712,7 @@ function openAlbumDetail(album) {
     };
   }
   if (detailTitle) detailTitle.textContent = album.title || '未知專輯';
-  if (detailGenre) detailGenre.textContent = album.genre || 'Various';
+  if (detailGenre) detailGenre.textContent = album.genre === 'Unclassified' ? '未分類' : (album.genre || 'Various');
 
   if (detailArtist) {
     if (isUnknownArtist(album.artist)) {
@@ -17788,10 +17362,13 @@ async function playCurrentTrack() {
             probeZoneVolumeCapability(state.activeDlnaDevice, { applyToActive: false, force: true });
           }
           const dur = track.duration || 0;
-          if (res && res.fallbackReason === 'volume') {
+          const newlyRefused = noteDsd48kResult(state.activeDlnaDevice.id, res);
+          if (newlyRefused) {
+            showToast(`🔄 ${state.activeDlnaDevice.name} 不支援 48k DSD，改以 ${dsdRateName(res.dsdHz)}（${res.dsdHz / 1e6} MHz）播放`);
+          } else if (res && res.fallbackReason === 'volume') {
             showToast(`🔄 音量未達 100%，改以 ${formatKhz(res.fallbackRate)} PCM 播放（DSD 無法調整音量）`);
           } else if (res && res.dsdHz) {
-            showToast(`⚡ 正在以 1-bit DSD${Math.round(res.dsdHz / 44100 / 64) * 64} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
+            showToast(`⚡ 正在以 1-bit ${dsdRateName(res.dsdHz)} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
           } else if (res && res.fallback) {
             showToast(`🔄 ${state.activeDlnaDevice.name} 不支援原輸出格式，已自動降轉為 ${formatKhz(res.fallbackRate || 48000)} 24-bit PCM 串流`);
           } else if (dspOptions && dspOptions.dop && (dspOptions.dsdMode || (track.filePath && /\.dsf$/i.test(track.filePath)))) {
@@ -18072,8 +17649,7 @@ async function playDsdTrack(track, startSec = 0) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
-        const dsdMult = Math.max(64, Math.round(nativeDsdRate / 44100));
-        showToast(`🎚️ ${outLabel}: Native DSD${dsdMult} (${(nativeDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
+        showToast(`🎚️ ${outLabel}: Native ${dsdRateName(nativeDsdRate)} (${(nativeDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
         return;
       }
     }
@@ -18135,15 +17711,61 @@ function isDsdRateMode(mode) {
   return ['dsd64', 'dsd128', 'dsd256', 'dsd512'].includes(m);
 }
 
-function getDsdMhz(mode) {
-  const m = (mode || 'dsd64').trim().toLowerCase();
-  switch (m) {
-    case 'dsd64': return '2.8224 MHz';
-    case 'dsd128': return '5.6448 MHz';
-    case 'dsd256': return '11.2896 MHz';
-    case 'dsd512': return '22.5792 MHz';
-    default: return '2.8224 MHz';
+function dsdMultiplier(mode) {
+  return { dsd128: 128, dsd256: 256, dsd512: 512 }[String(mode || '').trim().toLowerCase()] || 64;
+}
+
+function getDsdMhz(mode, base = 44100) {
+  return `${dsdMultiplier(mode) * base / 1e6} MHz`;
+}
+
+// 44.1 與 48 kHz 系列的 DSD 取樣率都適用
+function dsdRateName(rate) {
+  const base = Number(rate) % 48000 === 0 ? 48000 : 44100;
+  return `DSD${Math.max(64, Math.round(Number(rate) / base / 64) * 64)}`;
+}
+
+function wantsDsd48k(dsp, srcRate) {
+  return !!(dsp && dsp.dsd48k) && dsp.dsdTransport !== 'dop' && (Number(srcRate) || 44100) % 48000 === 0;
+}
+
+// 拒收 48 kHz 系列、改收 44.1 kHz 系列 DSD 的網路設備
+const dsd48kRefusedZones = new Set();
+
+// 剛發現設備拒收時回傳 true
+function noteDsd48kResult(zoneId, res) {
+  if (!res || !res.dsdHz) return false;
+  if (res.dsd48kRefused) {
+    const known = dsd48kRefusedZones.has(zoneId);
+    dsd48kRefusedZones.add(zoneId);
+    if (!known) updateSignalPathUI();
+    return !known;
   }
+  if (res.dsdHz % 48000 === 0) dsd48kRefusedZones.delete(zoneId);
+  return false;
+}
+
+// 目前輸出實際使用的 DSD 系列：48000 或 44100
+function dsdFamilyBase(dsp, srcRate) {
+  if (!wantsDsd48k(dsp, srcRate)) return 44100;
+  const rate = dsdMultiplier(dsp.rateMode) * 48000;
+  const zoneId = state.activeAudioZone;
+  if (dsd48kRefusedZones.has(zoneId)) return 44100;
+  if (isActiveZoneSlim() && rate > slimMaxDsdRate(zoneId)) return 44100;
+  if (isAsioZone(zoneId)) {
+    if (exclusiveActive && exclusiveDsdNative) return exclusiveRate % 48000 === 0 ? 48000 : 44100;
+    const rates = exclusiveSupportedDsdRates();
+    if (rates.length && !rates.includes(rate)) return 44100;
+  }
+  return 48000;
+}
+
+// ASIO 裝置能播放的 DSD 升頻取樣率，依優先順序：不支援 48 kHz 系列時改用 44.1 kHz 系列
+function asioDsdRates(dsp, srcRate) {
+  const supported = exclusiveSupportedDsdRates();
+  return (wantsDsd48k(dsp, srcRate) ? [48000, 44100] : [44100])
+    .map(base => base * dsdMultiplier(dsp.rateMode))
+    .filter(rate => supported.includes(rate));
 }
 
 function calculateTargetSampleRate(sourceRate = 44100, rateMode = '4x') {
@@ -18207,7 +17829,7 @@ function resolveLocalOutputPlan(track) {
   const plan = { srcOn: srcOn && !isDsdFile, isDsdFile, exclusive: false, rate: wantRate, bits: 24, dsd: '', dop: false, reason: '' };
   const direct = dsfDirectActive(track);
   const fileDsdRate = srcRate >= 2822400 ? srcRate : 2822400;
-  const wantDsdLabel = direct ? `DSD${Math.round(fileDsdRate / 44100 / 64) * 64}` : mode.toUpperCase();
+  const wantDsdLabel = direct ? dsdRateName(fileDsdRate) : mode.toUpperCase();
   const noDsdReason = isAsio ? `ASIO 裝置不支援 ${wantDsdLabel}` : 'WASAPI 不支援原生 DSD';
 
   if (!engineBypassed && exclusiveActive && exclusiveRate) {
@@ -18215,7 +17837,7 @@ function resolveLocalOutputPlan(track) {
     plan.rate = exclusiveRate;
     plan.bits = exclusiveBits;
     if (exclusiveDsdNative) {
-      plan.dsd = `DSD${Math.max(64, Math.round(exclusiveRate / 44100 / 64) * 64)}`;
+      plan.dsd = dsdRateName(exclusiveRate);
     } else if (wantDop && (wantDsd || isDsdFile) && exclusiveRate === 176400) {
       plan.dop = true;
     }
@@ -18223,11 +17845,10 @@ function resolveLocalOutputPlan(track) {
     plan.exclusive = true;
     plan.bits = isDsdFile ? 24 : exclusiveSupportedBits();
     const dsdRates = exclusiveSupportedDsdRates();
-    const dsdMult = Number(mode.replace('dsd', '')) || 64;
-    const dsdBase = (dsp.dsd48k && srcRate % 48000 === 0) ? 48000 : 44100;
-    if (wantDsd && isAsio && !wantDop && dsdRates.includes(dsdBase * dsdMult)) {
+    const [upsampledDsdRate] = asioDsdRates(dsp, srcRate);
+    if (wantDsd && isAsio && !wantDop && upsampledDsdRate) {
       plan.dsd = mode.toUpperCase();
-      plan.rate = dsdBase * dsdMult;
+      plan.rate = upsampledDsdRate;
       plan.bits = 1;
     } else if (direct && isAsio && !wantDop && dsdRates.includes(fileDsdRate)) {
       plan.dsd = wantDsdLabel;
@@ -18251,6 +17872,7 @@ function resolveLocalOutputPlan(track) {
 
   if (plan.exclusive && !plan.reason) {
     if (wantDsd && plan.dop && mode !== 'dsd64') plan.reason = 'DoP 固定為 DSD64';
+    else if (wantDsd && plan.dsd && wantsDsd48k(dsp, srcRate) && plan.rate % 48000 !== 0) plan.reason = 'ASIO 裝置不支援 48k DSD，改用 44.1 kHz 系列';
     else if ((wantDsd || direct) && !plan.dsd && !plan.dop) plan.reason = `${noDsdReason}，改以 PCM 輸出`;
     else if (!wantDsd && !isDsdFile && plan.rate !== wantRate) plan.reason = `裝置不支援 ${formatKhz(wantRate)}`;
   }
@@ -18333,14 +17955,10 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const convJson = convPayloadJson();
     const dspExtraJson = dspExtraPayloadJson();
     if (requestedDsd && useExclusive && isAsio && !wantDop) {
-      const dsdRates = exclusiveSupportedDsdRates();
-      const dsdMult = { dsd64: 64, dsd128: 128, dsd256: 256, dsd512: 512 }[String(state.dsp.rateMode || '').toLowerCase()] || 64;
-      const dsdBase = (state.dsp && state.dsp.dsd48k && (srcRate % 48000 === 0)) ? 48000 : 44100;
-      const targetDsdRate = dsdBase * dsdMult;
-      if (dsdRates.includes(targetDsdRate)) {
+      for (const targetDsdRate of asioDsdRates(state.dsp, srcRate)) {
         const dsdUrl = await window.electronAPI.getSoxStreamUrl(
           track.filePath, startSec, 0, state.dsp.rateMode, dsdOrder, filterPhase,
-          peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          peqJson, convJson, dither, rgGainDb, false, targetDsdRate % 48000 === 0,
           null, false, true, dspExtraJson
         );
         if (dsdUrl && await exclusiveStartStream(track, startSec, dsdUrl, targetDsdRate, { dsdNative: true, pcmBits: 1 })) {
@@ -18634,7 +18252,7 @@ function updateSignalPathUI(track = null) {
     if (isDsdRateMode(dspNow.rateMode)) {
       const isDopTransport = dspNow.dsdTransport === 'dop';
       const effectiveMode = isDopTransport ? 'dsd64' : dspNow.rateMode;
-      const mhz = getDsdMhz(effectiveMode);
+      const mhz = getDsdMhz(effectiveMode, dsdFamilyBase(dspNow, srcRate));
       const modeUpper = isDopTransport ? 'DSD64 DoP' : dspNow.rateMode.toUpperCase();
 
       const orderTag = dsdOrderLabel(orderNum);
@@ -19226,7 +18844,7 @@ function updateSignalPathUI(track = null) {
       dotColor = isNativeDsd ? 'gold' : 'purple';
       if (isNativeDsd) {
         const dsdMhz = track.sampleRate ? (track.sampleRate / 1000000).toFixed(1) + 'MHz' : '2.8MHz';
-        badgeText = `DSD${Math.max(64, Math.round((Number(track.sampleRate) || 2822400) / 44100 / 64) * 64)} ${dsdMhz} 1bit`;
+        badgeText = `${dsdRateName(track.sampleRate || 2822400)} ${dsdMhz} 1bit`;
       } else {
         badgeText = `${circleFmt} ${srcKhz} ${bitDepthStr}`;
       }
@@ -19403,7 +19021,7 @@ function updateSignalPathUI(track = null) {
             if (isDsdDsp) {
               const dopOut = plan ? plan.dop : dspNow.dsdTransport === 'dop';
               const outMode = dopOut ? 'dsd64' : dspNow.rateMode;
-              const mhz = getDsdMhz(outMode);
+              const mhz = getDsdMhz(outMode, dopOut ? 44100 : dsdFamilyBase(dspNow, srcRate));
               const modeUpper = dopOut ? 'DSD64 DoP' : outMode.toUpperCase();
               const orderStr = dsdOrderLabel(dspNow.dsdOrder);
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName})`;
@@ -22263,6 +21881,7 @@ function initDspControls() {
       if (dsd48kBtn) {
         if (dsd48kBtn.disabled) return;
         state.dsp.dsd48k = !state.dsp.dsd48k;
+        dsd48kRefusedZones.delete(state.activeAudioZone);
         dsd48kBtn.classList.toggle('active', !!state.dsp.dsd48k);
         localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
         updateSignalPathUI();
@@ -22516,6 +22135,8 @@ function initDspControls() {
 // Now Playing Modal & Dynamic Online Lyrics Subsystem
 // ========================================================
 const nowPlayingLyricsCache = new Map();
+// Searches under way, so that redrawing the page does not start the same one again
+const nowPlayingLyricsPending = new Map();
 let currentSyncedLyrics = [];
 let currentActiveLyricIndex = -1;
 let nowPlayingSyncInterval = null;
@@ -22621,7 +22242,6 @@ async function fetchLyricsOnline(title, artist, album, duration, trackObj = null
   if (!title) return null;
   const cleanTitle = cleanTitleForLyrics(title);
   const cleanArt = cleanArtistForLyrics(artist);
-  const cleanAlb = album ? String(album).replace(/[\(（][^\)）]*(?:remaster|deluxe|edition|version)[^\)）]*[\)）]/gi, '').trim() : '';
   const durRounded = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? Math.round(duration) : 0;
   const filePath = trackObj ? String(trackObj.path || trackObj.filePath || '').trim() : '';
   const cacheKey = `${filePath || ''}___${cleanArt}___${cleanTitle}___${durRounded}`.toLowerCase();
@@ -22629,7 +22249,15 @@ async function fetchLyricsOnline(title, artist, album, duration, trackObj = null
   if (nowPlayingLyricsCache.has(cacheKey)) {
     return nowPlayingLyricsCache.get(cacheKey);
   }
+  if (!nowPlayingLyricsPending.has(cacheKey)) {
+    const search = searchLyrics(title, artist, album, duration, trackObj, filePath, cacheKey);
+    nowPlayingLyricsPending.set(cacheKey, search);
+    search.finally(() => nowPlayingLyricsPending.delete(cacheKey));
+  }
+  return nowPlayingLyricsPending.get(cacheKey);
+}
 
+async function searchLyrics(title, artist, album, duration, trackObj, filePath, cacheKey) {
   // 1. Check Local .lrc sidecar / embedded tag via Rust first (instant offline hit)
   if (filePath && window.electronAPI && window.electronAPI.readTrackLyrics) {
     try {
@@ -22646,22 +22274,19 @@ async function fetchLyricsOnline(title, artist, album, duration, trackObj = null
     } catch (_) {}
   }
 
-  // 2. Delegate KKBOX / LRCLIB / NetEase / QQ Music / KuGou + bilingual scoring + LRC parsing to native Rust
+  // 2. Earlier result or LRCLIB / NetEase / KuGou / QQ Music, matched and parsed in Rust (lyrics_search.rs)
   // (TIDAL lyrics intentionally excluded to prevent HTTP 429 / 503 rate limiting during playback)
   if (window.electronAPI && window.electronAPI.fetchLyrics) {
     try {
-      const kkboxId = trackObj ? (trackObj.kkboxId || (String(trackObj.id || '').startsWith('kkbox_') ? String(trackObj.id).slice(6) : null)) : null;
-      const kkboxWebUrl = trackObj && trackObj.webUrl && /kkbox\.com/i.test(trackObj.webUrl) ? trackObj.webUrl : null;
       const res = await window.electronAPI.fetchLyrics({
         title: String(title || ''),
         artist: String(artist || ''),
         album: String(album || ''),
         duration: Number(duration) || 0,
         filePath: filePath || null,
-        kkboxId: kkboxId ? String(kkboxId) : null,
-        kkboxWebUrl,
+        genre: String((trackObj && trackObj.genre) || ''),
       });
-      if (res && (res.synced || res.plain || (Array.isArray(res.lines) && res.lines.length > 0))) {
+      if (res && (res.synced || res.plain || res.instrumental)) {
         nowPlayingLyricsCache.set(cacheKey, res);
         return res;
       }
@@ -22923,6 +22548,14 @@ async function loadLyricsForNowPlaying(track) {
     if (npLyricsTranslateEnabled) {
       applyNowPlayingLyricsTranslation();
     }
+  } else if (lyricData && lyricData.instrumental) {
+    if (sourceEl) sourceEl.textContent = lyricData.source ? `純音樂 • ${lyricData.source}` : '純音樂';
+    container.innerHTML = `
+      <div class="lyrics-empty-state">
+        <div class="lyrics-empty-icon">🎶</div>
+        <div class="lyrics-empty-title">純音樂</div>
+      </div>
+    `;
   } else {
     if (sourceEl) sourceEl.textContent = '未收錄歌詞';
     const googleQuery = encodeURIComponent(`${track.title} ${track.artist} 歌詞`);
@@ -23524,7 +23157,7 @@ async function renderNowPlayingAlbumInfo(track, foundAlbum) {
   const yearVal = (foundAlbum && (foundAlbum.year || (foundAlbum.date ? String(foundAlbum.date).slice(0, 4) : ''))) || track.year || '';
   if (yearVal) chips.push({ text: `發行年份：${yearVal}`, open: () => openYearAlbums(yearVal) });
   const genreVal = (foundAlbum && foundAlbum.genre) || track.genre || '';
-  if (genreVal && genreVal !== 'Various') chips.push({ text: `音樂類型：${getGenreIllustrationInfo(genreVal).zhName || genreVal}`, open: () => openGenreDetail(genreVal) });
+  if (isRealGenre(genreVal)) chips.push({ text: `音樂類型：${getGenreIllustrationInfo(genreVal).zhName || genreVal}`, open: () => openGenreDetail(genreVal) });
   const labelVal = albumLabelValue(foundAlbum) || track.label || '';
   if (labelVal) chips.push({ text: `廠牌：${labelVal}`, open: () => openLabelDetail(labelVal) });
   const trackCount = (foundAlbum && Array.isArray(foundAlbum.tracks))
@@ -23571,7 +23204,7 @@ async function renderNowPlayingAlbumInfo(track, foundAlbum) {
   } else {
     const fallbackLines = [
       `《${albumTitle}》由 ${albumArtist} 演繹${yearVal ? `，於 ${yearVal} 年發行` : ''}。`,
-      chips.length > 0 ? `本專輯收錄 ${trackCount} 首曲目${genreVal && genreVal !== 'Various' ? `，風格屬於 ${genreVal}` : ''}。` : '',
+      chips.length > 0 ? `本專輯收錄 ${trackCount} 首曲目${isRealGenre(genreVal) ? `，風格屬於 ${genreVal}` : ''}。` : '',
       '尚無此專輯的詳細介紹資料。'
     ].filter(Boolean).join('\n');
     renderNpInfoParagraphs(bioEl, fallbackLines);
@@ -23661,7 +23294,7 @@ function updateNowPlayingModalContent() {
       formatBadge.textContent = `${trackFmt} 1b/${dsdMhz}`;
     } else if (isDspDsd) {
       const modeUpper = state.dsp.rateMode.toUpperCase();
-      const mhz = getDsdMhz(state.dsp.rateMode);
+      const mhz = getDsdMhz(state.dsp.rateMode, dsdFamilyBase(state.dsp, track.sampleRate));
       formatBadge.textContent = `${modeUpper} 1b/${mhz.replace(' MHz', 'M')}`;
     } else {
       formatBadge.textContent = `${trackFmt} ${bitDepth}/${sampleRateKhz}`;
@@ -23770,6 +23403,7 @@ function openNowPlayingModal() {
 function closeNowPlayingModal() {
   const modal = document.getElementById('nowPlayingModal');
   if (!modal) return;
+  if (typeof window.toggleRooSignalPathPopover === 'function') window.toggleRooSignalPathPopover(false);
   if (window.RooDeckVisualizer) {
     window.RooDeckVisualizer.setVisible(false);
   }
@@ -24951,8 +24585,12 @@ function initRooSignalPathControls() {
   const signalPathModal = document.getElementById('signalPathModal');
   const btnSignalPath = document.getElementById('btnSignalPath');
   const popoverBtnSignalPath = document.getElementById('popoverBtnSignalPath');
+  const btnNpSignalPath = document.getElementById('btnNpSignalPath');
 
-  function toggleRooSignalPathPopover(force) {
+  // 移出播放列的堆疊層級，才能顯示在全螢幕播放畫面之上
+  if (rooSignalPathPopover) document.body.appendChild(rooSignalPathPopover);
+
+  function toggleRooSignalPathPopover(force, anchor = btnSignalPath) {
     if (!rooSignalPathPopover) return;
     const isHidden = rooSignalPathPopover.style.display === 'none' || !rooSignalPathPopover.style.display;
     const shouldOpen = (force !== undefined) ? force : isHidden;
@@ -24968,11 +24606,12 @@ function initRooSignalPathControls() {
         if (btnRooVolumeToggle) btnRooVolumeToggle.classList.remove('active');
       }
 
-      // Position directly above btnSignalPath if available
+      // Position directly above the button that opened it
+      rooSignalPathPopover.classList.toggle('over-now-playing', !!anchor && anchor === btnNpSignalPath);
       rooSignalPathPopover.style.display = 'block';
-      if (btnSignalPath) {
-        btnSignalPath.classList.add('active');
-        const btnRect = btnSignalPath.getBoundingClientRect();
+      if (anchor) {
+        anchor.classList.add('active');
+        const btnRect = anchor.getBoundingClientRect();
         const popoverWidth = rooSignalPathPopover.offsetWidth || 410;
         let left = btnRect.left + (btnRect.width / 2) - (popoverWidth / 2);
         left = Math.max(16, Math.min(window.innerWidth - popoverWidth - 16, left));
@@ -24983,6 +24622,7 @@ function initRooSignalPathControls() {
     } else {
       rooSignalPathPopover.style.display = 'none';
       if (btnSignalPath) btnSignalPath.classList.remove('active');
+      if (btnNpSignalPath) btnNpSignalPath.classList.remove('active');
     }
   }
 
@@ -24995,6 +24635,13 @@ function initRooSignalPathControls() {
     });
   }
 
+  if (btnNpSignalPath) {
+    btnNpSignalPath.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleRooSignalPathPopover(undefined, btnNpSignalPath);
+    });
+  }
+
   if (btnCloseSignalPopover) {
     btnCloseSignalPopover.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -25004,7 +24651,7 @@ function initRooSignalPathControls() {
 
   const openDspModalHandler = (e) => {
     e.stopPropagation();
-    toggleRooSignalPathPopover(false);
+    closeNowPlayingModal();
     navigateTo('dsp');
     switchMuseTab('src');
   };
@@ -25028,7 +24675,7 @@ function initRooSignalPathControls() {
     step.style.cursor = 'pointer';
     step.addEventListener('click', (e) => {
       e.stopPropagation();
-      toggleRooSignalPathPopover(false);
+      closeNowPlayingModal();
       navigateTo('dsp');
       switchMuseTab('headroom');
     });
@@ -25039,7 +24686,7 @@ function initRooSignalPathControls() {
     timelineStepRg.style.cursor = 'pointer';
     timelineStepRg.addEventListener('click', (e) => {
       e.stopPropagation();
-      toggleRooSignalPathPopover(false);
+      closeNowPlayingModal();
       navigateTo('dsp');
       switchMuseTab('replaygain');
     });
@@ -25047,15 +24694,9 @@ function initRooSignalPathControls() {
 
   document.addEventListener('click', (e) => {
     if (rooSignalPathPopover && rooSignalPathPopover.style.display !== 'none') {
-      if (!rooSignalPathPopover.contains(e.target) && !btnSignalPath.contains(e.target) && (!popoverBtnSignalPath || !popoverBtnSignalPath.contains(e.target))) {
+      if (!rooSignalPathPopover.contains(e.target) && !btnSignalPath.contains(e.target) && (!btnNpSignalPath || !btnNpSignalPath.contains(e.target)) && (!popoverBtnSignalPath || !popoverBtnSignalPath.contains(e.target))) {
         toggleRooSignalPathPopover(false);
       }
-    }
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && rooSignalPathPopover && rooSignalPathPopover.style.display !== 'none') {
-      toggleRooSignalPathPopover(false);
     }
   });
 }
@@ -25428,12 +25069,10 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         if (nextNativeRate !== exclusiveRate || peqJson || convJson || extraActive || rgGainDb !== null) return;
         nextUrl = await window.electronAPI.getDsdStreamUrl(nextTrack.filePath, 0, '', '', null, false, true, true, '');
       } else if (engineOn && isDsdRateMode(state.dsp.rateMode)) {
-        const dsdMult = { dsd64: 64, dsd128: 128, dsd256: 256, dsd512: 512 }[String(state.dsp.rateMode || '').toLowerCase()] || 64;
-        const dsdBase = (dsd48k && (srcRate % 48000 === 0)) ? 48000 : 44100;
-        if (dsdBase * dsdMult !== exclusiveRate) return;
+        if (asioDsdRates(state.dsp, srcRate)[0] !== exclusiveRate) return;
         nextUrl = await window.electronAPI.getSoxStreamUrl(
           nextTrack.filePath, 0, 0, state.dsp.rateMode, dsdOrder, filterPhase,
-          peqJson, convJson, dither, rgGainDb, false, dsd48k, null, true, true, dspExtraJson
+          peqJson, convJson, dither, rgGainDb, false, exclusiveRate % 48000 === 0, null, true, true, dspExtraJson
         );
       }
     } else if (isDsdFile && !engineOn) {
@@ -25756,8 +25395,7 @@ updateSignalPathUI = function (track = null) {
       if (isAsioZone(state.activeAudioZone)) {
         const asioName = (state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO';
         if (exclusiveDsdNative) {
-          const dsdMult = Math.max(64, Math.round(exclusiveRate / 44100));
-          timelineOutputDesc.textContent = `ASIO Native DSD (${asioName} · DSD${dsdMult} ${(exclusiveRate / 1e6).toFixed(2)} MHz 1-bit)`;
+          timelineOutputDesc.textContent = `ASIO Native DSD (${asioName} · ${dsdRateName(exclusiveRate)} ${(exclusiveRate / 1e6).toFixed(2)} MHz 1-bit)`;
         } else {
           timelineOutputDesc.textContent = `ASIO 原生直出 (${asioName} · ${formatKhz(exclusiveRate)} ${exclusiveBits}-bit)`;
         }
@@ -25766,6 +25404,14 @@ updateSignalPathUI = function (track = null) {
       }
     }
   }
+
+  // 全螢幕播放畫面的圖示與播放列一致
+  const barDot = document.getElementById('signalLightDot');
+  const npDot = document.getElementById('npSignalLightDot');
+  if (barDot && npDot) npDot.className = barDot.className;
+  const barBtn = document.getElementById('btnSignalPath');
+  const npBtn = document.getElementById('btnNpSignalPath');
+  if (barBtn && npBtn) npBtn.title = barBtn.title;
 };
 
 let _exclusiveToggleBusy = false;
@@ -27858,6 +27504,7 @@ async function fetchOnlineStreamingAlbums(query) {
     .trim();
 
   let results = [];
+  let unanswered = false;
 
   // 1. If TIDAL is logged in, query TIDAL official catalog first!
   if (window.tidalService && window.tidalService.isLoggedIn) {
@@ -27878,14 +27525,17 @@ async function fetchOnlineStreamingAlbums(query) {
   if (results.length === 0) {
     try {
       const twUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=album&country=TW&limit=24`;
-      let res = await fetch(twUrl);
-      let data = res.ok ? await res.json() : null;
+      const search = async (url) => {
+        const data = await nativeFetchJson(url, {}, 9000);
+        if (!data) unanswered = true;
+        return data;
+      };
+      let data = await search(twUrl);
 
       // If no results or failed, attempt global US catalog
       if (!data || !data.results || data.results.length === 0) {
         const globalUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=album&limit=24`;
-        res = await fetch(globalUrl);
-        data = res.ok ? await res.json() : null;
+        data = await search(globalUrl);
       }
 
       if (data && data.results && data.results.length > 0) {
@@ -27913,7 +27563,7 @@ async function fetchOnlineStreamingAlbums(query) {
     }
   }
 
-  streamingSearchCache.set(cacheKey, results);
+  if (results.length > 0 || !unanswered) streamingSearchCache.set(cacheKey, results);
   return results;
 }
 
@@ -30490,7 +30140,7 @@ async function stepZoneInlineTrack(zoneId, direction) {
     } else if (window.electronAPI && window.electronAPI.playDlnaTrack) {
       const zoneDsp = dspForZone(getZoneDspProfile(zoneId), zoneId);
       const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track, zoneDsp) : null;
-      await window.electronAPI.playDlnaTrack(zoneId, track, 0, dspOpts);
+      noteDsd48kResult(zoneId, await window.electronAPI.playDlnaTrack(zoneId, track, 0, dspOpts));
     }
   } catch (err) {
     console.warn(`[Multi-Zone] Background ${direction < 0 ? 'prev' : 'next'} failed for ${zoneId}:`, err);
@@ -31059,7 +30709,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
       targetRate = sharedMaxRate;
     }
   }
-  const dsd48kFits = !wantsDsd || !isActiveZoneSlim() || sampleRateForMode(baseIn, dsdMode) * 48 / 44.1 <= slimMaxDsdRate(state.activeAudioZone);
+  const dsd48kFits = !wantsDsd || dsd48kRefusedZones.has(state.activeAudioZone) ? !wantsDsd : !isActiveZoneSlim() || sampleRateForMode(baseIn, dsdMode) * 48 / 44.1 <= slimMaxDsdRate(state.activeAudioZone);
   const pcmBits = (useExclusive && !wantsDsd && typeof exclusiveSupportedBits === 'function' && exclusiveSupportedBits() === 32) ? 32 : 24;
   const analogProcOn = !!dsp.analogProcessingEnabled;
   const effEnabled = !analogProcOn && enabled;
@@ -31596,7 +31246,7 @@ async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
     _dlnaRxActiveDlnaDeviceId = state.activeAudioZone;
     const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track) : null;
     const enriched = typeof getEnrichedTrack === 'function' ? getEnrichedTrack(track) : track;
-    await window.electronAPI.playDlnaTrack(state.activeAudioZone, enriched, Math.floor(startSec), dspOpts);
+    noteDsd48kResult(state.activeAudioZone, await window.electronAPI.playDlnaTrack(state.activeAudioZone, enriched, Math.floor(startSec), dspOpts));
     state.isPlaying = true;
   } else {
     _dlnaRxActiveDlnaDeviceId = null;
@@ -34082,7 +33732,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
     if (window.electronAPI && window.electronAPI.playDlnaTrack) {
       const zoneDsp = dspForZone(getZoneDspProfile(deviceId), deviceId);
       const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track, zoneDsp) : null;
-      await window.electronAPI.playDlnaTrack(deviceId, track, 0, dspOpts);
+      noteDsd48kResult(deviceId, await window.electronAPI.playDlnaTrack(deviceId, track, 0, dspOpts));
     }
   } catch (err) {
     console.warn(`[Multi-Zone] Background DLNA auto-next failed for ${deviceId}:`, err);
@@ -34542,7 +34192,7 @@ function localStreamFormatKey(track) {
   const engineOn = !isDsd && !isAnalogExclusiveMode() && !!dsp.enabled;
   return JSON.stringify([
     track.filePath, state.activeAudioZone, exclusiveShouldUse() && exclusiveZoneOk(), engineOn && dsp.rateMode,
-    (isDsd || engineOn) && dsp.dsdTransport === 'dop', engineOn && !!dsp.dsd48k
+    (isDsd || engineOn) && dsp.dsdTransport === 'dop', engineOn && isDsdRateMode(dsp.rateMode) && wantsDsd48k(dsp, track.sampleRate)
   ]);
 }
 
@@ -34598,6 +34248,7 @@ async function restartNetworkTrack(track, sec) {
   let error = '';
   try {
     const res = await window.electronAPI.playDlnaTrack(zoneId, getEnrichedTrack(track), Math.floor(sec), dspOptions);
+    noteDsd48kResult(zoneId, res);
     if (res && (res.success || res.cancelled)) return true;
     error = (res && res.error) || '未知錯誤';
   } catch (err) {
@@ -37542,7 +37193,7 @@ async function resumeBackgroundZone(id, primed) {
       await nativeAudio.play();
     } else {
       const dspOpts = buildDspOptions(primed, dspForZone(getZoneDspProfile(id), id));
-      await window.electronAPI.playDlnaTrack(id, getEnrichedTrack(primed), Math.floor(sec), dspOpts);
+      noteDsd48kResult(id, await window.electronAPI.playDlnaTrack(id, getEnrichedTrack(primed), Math.floor(sec), dspOpts));
     }
     delete primed._restoredSession;
     delete primed._resumeAtSec;

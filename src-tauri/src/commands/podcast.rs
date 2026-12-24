@@ -14,6 +14,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 use crate::commands::file_dialog::file_dialog;
+use crate::commands::metadata::{HostError, ITUNES_LIMITER};
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -528,6 +529,13 @@ pub(crate) fn build_opml(entries: &[OpmlFeedEntry]) -> String {
 // Tauri Commands
 // ============================================================================
 
+async fn itunes_send(request: reqwest::RequestBuilder, failure: &str) -> Result<reqwest::Response, String> {
+    ITUNES_LIMITER.send(request, false).await.map_err(|e| match e {
+        HostError::Busy => format!("{failure}: iTunes 忙碌，請稍後再試"),
+        HostError::Network => format!("{failure}: 無法連線"),
+    })
+}
+
 #[tauri::command]
 pub async fn podcast_search(
     query: String,
@@ -550,11 +558,7 @@ pub async fn podcast_search(
         urlencoding::encode(q)
     );
     let client = build_http_client(10)?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("搜尋 Podcast 失敗: {}", e))?;
+    let resp = itunes_send(client.get(&url), "搜尋 Podcast 失敗").await?;
     if !resp.status().is_success() {
         return Err(format!("iTunes API 回應錯誤: {}", resp.status()));
     }
@@ -676,11 +680,7 @@ pub async fn podcast_top_charts(
         ids.join(","),
         urlencoding::encode(&cc.to_ascii_uppercase())
     );
-    let lookup_resp = client
-        .get(&lookup_url)
-        .send()
-        .await
-        .map_err(|e| format!("取得 Podcast 訂閱網址失敗: {}", e))?;
+    let lookup_resp = itunes_send(client.get(&lookup_url), "取得 Podcast 訂閱網址失敗").await?;
     let lookup_json: serde_json::Value = lookup_resp
         .json()
         .await

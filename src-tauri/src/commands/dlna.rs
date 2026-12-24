@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -678,6 +678,12 @@ pub(super) struct DlnaDspPlan {
     pub(super) opts: roo_streamer::DspStreamOptions,
 }
 
+impl DlnaDspPlan {
+    fn is_dsd_48k(&self) -> bool {
+        self.is_dsd && !self.is_direct_dsd && self.opts.dsd_48k == Some(true)
+    }
+}
+
 pub(super) fn resolve_dlna_dsp_plan(
     file_path: &str,
     track: &serde_json::Value,
@@ -866,6 +872,28 @@ struct DlnaStream {
     fallback: bool,
 }
 
+/// Devices that took DSD of the 44.1 kHz family after they had refused that of the 48 kHz family
+static REFUSES_DSD_48K: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+fn with_dsd_44k(mut options: Option<serde_json::Value>) -> Option<serde_json::Value> {
+    if let Some(o) = options.as_mut().and_then(|o| o.as_object_mut()) {
+        o.insert("dsd48k".to_string(), serde_json::json!(false));
+    }
+    options
+}
+
+/// The options without what this device has refused. Switching the option off forgets the refusal.
+fn options_for_device(device_id: &str, options: &Option<serde_json::Value>) -> Option<serde_json::Value> {
+    let mut refuses = REFUSES_DSD_48K.lock().unwrap();
+    if options.as_ref().and_then(|o| o.get("dsd48k")).and_then(|v| v.as_bool()) == Some(false) {
+        refuses.remove(device_id);
+    }
+    match refuses.contains(device_id) {
+        true => with_dsd_44k(options.clone()),
+        false => options.clone(),
+    }
+}
+
 static DLNA_STREAMS: LazyLock<Mutex<HashMap<String, DlnaStream>>> = LazyLock::new(Default::default);
 
 type EmitEvent = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
@@ -1044,6 +1072,7 @@ pub async fn dlna_play_track(
     play_file(&manager, event_emitter(app), ticket, &device_id, track, start_sec.unwrap_or(0.0).max(0.0), dsp_options).await
 }
 
+/// Plays DSD of the 44.1 kHz family where the device refuses that of the 48 kHz family.
 async fn play_file(
     manager: &DlnaManager,
     emit: EmitEvent,
@@ -1054,6 +1083,37 @@ async fn play_file(
     dsp_options: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let _turn = ticket.turn().await;
+    let file_path = track.get("filePath").or_else(|| track.get("path")).and_then(|v| v.as_str()).unwrap_or("");
+    let wants_48k = resolve_dlna_dsp_plan(file_path, &track, &dsp_options, start).is_dsd_48k();
+    let options = options_for_device(device_id, &dsp_options);
+    let mut res = play_stream(manager, emit.clone(), &ticket, device_id, track.clone(), start, options.clone()).await?;
+    if res["refusedDsd48k"] == true {
+        res = play_stream(manager, emit, &ticket, device_id, track, start, with_dsd_44k(options)).await?;
+        if res["dsdHz"].is_u64() {
+            REFUSES_DSD_48K.lock().unwrap().insert(device_id.to_string());
+        }
+    }
+    if wants_48k && res["ok"] == true {
+        // Later changes are compared with what the user chose
+        if let Some(stream) = DLNA_STREAMS.lock().unwrap().get_mut(device_id) {
+            stream.dsp_options = dsp_options;
+        }
+    }
+    if wants_48k && res["dsdHz"].as_u64().is_some_and(|hz| hz % 48_000 != 0) {
+        res["dsd48kRefused"] = serde_json::json!(true);
+    }
+    Ok(res)
+}
+
+async fn play_stream(
+    manager: &DlnaManager,
+    emit: EmitEvent,
+    ticket: &PlayTicket,
+    device_id: &str,
+    track: serde_json::Value,
+    start: f64,
+    dsp_options: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
     let cancelled = || Ok(serde_json::json!({ "success": false, "ok": false, "cancelled": true }));
     if !ticket.is_latest() {
         return cancelled();
@@ -1186,7 +1246,7 @@ async fn play_file(
     let begins_at = if whole_file { 0.0 } else { start };
     let (clock, on_prog, on_end, on_gap) = make_callbacks(begins_at);
     let res = manager.play(
-        Some(&ticket),
+        Some(ticket),
         device_id,
         &stream_url,
         title,
@@ -1209,10 +1269,15 @@ async fn play_file(
             Ok(serde_json::json!({
                 "success": true,
                 "ok": true,
-                "token": stream_token
+                "token": stream_token,
+                "dsdHz": dsd_hz.filter(|_| !whole_file)
             }))
         }
         Err(_) if !ticket.is_latest() => cancelled(),
+        Err(e) if plan.is_dsd_48k() => {
+            tracing::warn!("DLNA play failed ({e}) on {device_id}; trying DSD of the 44.1 kHz family");
+            Ok(serde_json::json!({ "refusedDsd48k": true }))
+        }
         Err(orig_err) => {
             // Auto-fallback: if renderer rejected DSD or >48kHz PCM, downgrade cleanly to standard 24-bit WAV
             let mut fallback_rates: Vec<u32> = Vec::new();
@@ -1272,7 +1337,7 @@ async fn play_file(
                     let fb_url = format!("http://{}:39840/stream/{}/audio.wav", local_ip, fb_token);
                     let (fb_clock, fb_prog, fb_end, fb_gap) = make_callbacks(start);
                     if manager.play(
-                        Some(&ticket),
+                        Some(ticket),
                         device_id,
                         &fb_url,
                         title,
@@ -1322,7 +1387,7 @@ async fn change_file_effects(
 ) -> StreamChange {
     let file_path = track.get("filePath").or_else(|| track.get("path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let Some(token) = manager.device_token(device_id) else { return StreamChange::Impossible };
-    let plan = resolve_dlna_dsp_plan(&file_path, track, &dsp_options, 0.0);
+    let plan = resolve_dlna_dsp_plan(&file_path, track, &options_for_device(device_id, &dsp_options), 0.0);
     if file_path.is_empty() || plan.is_direct_dsd {
         return StreamChange::Impossible;
     }
@@ -1435,7 +1500,7 @@ pub async fn dlna_queue_next_track(
         Some(file_path.to_string()),
     );
 
-    let plan = resolve_dlna_dsp_plan(file_path, &track, &dsp_options, 0.0);
+    let plan = resolve_dlna_dsp_plan(file_path, &track, &options_for_device(&device_id, &dsp_options), 0.0);
     let dsd_hz = plan.dsd_hz;
     let pcm_hz = plan.pcm_hz;
     let stream_url = format!("http://{}:39840/stream/{}/{}", local_ip, stream_token, plan.stream_filename);
@@ -1794,6 +1859,10 @@ mod tests {
         /// Commands in the order they arrived, without the questions about state and position
         log: Mutex<Vec<String>>,
         ignores_seek: AtomicBool,
+        /// DSD rates that it does not take
+        refuses: Mutex<Vec<u32>>,
+        /// The streams it was offered, each with whether it took it
+        offers: Mutex<Vec<(String, bool)>>,
     }
 
     impl FakeDevice {
@@ -1837,6 +1906,18 @@ mod tests {
             String::new()
         }
 
+        /// The first offer names the rate. The stream is offered again with less metadata if it is refused.
+        fn takes(&self, request: &str) -> bool {
+            let Some(uri) = request.split("<CurrentURI>").nth(1).and_then(|r| r.split('<').next()) else { return true };
+            let mut offers = self.offers.lock().unwrap();
+            if let Some((_, taken)) = offers.iter().find(|(u, _)| u == uri) {
+                return *taken;
+            }
+            let taken = !self.refuses.lock().unwrap().iter().any(|r| request.contains(&format!("sampleFrequency=&quot;{r}&quot;")));
+            offers.push((uri.to_string(), taken));
+            taken
+        }
+
         fn take_log(&self) -> Vec<String> {
             std::mem::take(&mut self.log.lock().unwrap())
         }
@@ -1867,8 +1948,10 @@ mod tests {
                             _ => return,
                         }
                     }
-                    let body = served.answer(&String::from_utf8_lossy(&request));
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let request = String::from_utf8_lossy(&request);
+                    let status = if served.takes(&request) { "200 OK" } else { "500 Internal Server Error" };
+                    let body = served.answer(&request);
+                    let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                     let _ = socket.write_all((head + &body).as_bytes()).await;
                 });
             }
@@ -1883,14 +1966,18 @@ mod tests {
     }
 
     fn wav_of_30_secs(name: &str) -> String {
+        wav_at_rate(name, 44_100)
+    }
+
+    fn wav_at_rate(name: &str, rate: u32) -> String {
         let path = std::env::temp_dir().join(format!("roo-{name}-{}.wav", std::process::id()));
-        let frames = 44_100 * 30u32;
+        let frames = rate * 30;
         let mut data = Vec::new();
         data.extend_from_slice(b"RIFF");
         data.extend_from_slice(&(36 + frames * 4).to_le_bytes());
         data.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
-        data.extend_from_slice(&44_100u32.to_le_bytes());
-        data.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+        data.extend_from_slice(&rate.to_le_bytes());
+        data.extend_from_slice(&(rate * 4).to_le_bytes());
         data.extend_from_slice(b"\x04\0\x10\0data");
         data.extend_from_slice(&(frames * 4).to_le_bytes());
         for i in 0..frames {
@@ -1983,6 +2070,40 @@ mod tests {
         assert!(device.take_log().contains(&"SetAVTransportURI".to_string()));
         let options = DLNA_STREAMS.lock().unwrap()[id].dsp_options.clone();
         assert_eq!(options.unwrap()["gainDb"], -9.0);
+        manager.stop(id).await.unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dsd_of_the_other_family_comes_before_pcm() {
+        let id = "family";
+        let path = wav_at_rate(id, 48_000);
+        let (device, manager) = fake_device(id).await;
+        let track = serde_json::json!({ "sampleRate": 48_000, "duration": 30.0, "filePath": path });
+        let play = |family_48k: bool| {
+            let (_, emit) = recorder();
+            let options = serde_json::json!({ "sampleRate": 2_822_400, "dsdMode": "dsd64", "dsd48k": family_48k });
+            play_file(&manager, emit, manager.new_ticket(id), id, track.clone(), 0.0, Some(options))
+        };
+        let attempts = || std::mem::take(&mut *device.offers.lock().unwrap()).len();
+
+        let res = play(true).await.unwrap();
+        assert_eq!((&res["dsdHz"], &res["dsd48kRefused"], attempts()), (&3_072_000.into(), &serde_json::Value::Null, 1));
+
+        *device.refuses.lock().unwrap() = vec![3_072_000];
+        let res = play(true).await.unwrap();
+        assert_eq!((&res["dsdHz"], &res["dsd48kRefused"], attempts()), (&2_822_400.into(), &true.into(), 2));
+        // The next one goes the right way at once, until the option is switched off
+        let res = play(true).await.unwrap();
+        assert_eq!((&res["dsdHz"], &res["dsd48kRefused"], attempts()), (&2_822_400.into(), &true.into(), 1));
+        play(false).await.unwrap();
+        device.refuses.lock().unwrap().clear();
+        assert_eq!(play(true).await.unwrap()["dsdHz"], 3_072_000);
+
+        *device.refuses.lock().unwrap() = vec![3_072_000, 2_822_400];
+        let res = play(true).await.unwrap();
+        assert_eq!((&res["fallback"], &res["fallbackRate"]), (&true.into(), &88_200.into()));
+        assert!(!REFUSES_DSD_48K.lock().unwrap().contains(id));
         manager.stop(id).await.unwrap();
         let _ = std::fs::remove_file(path);
     }

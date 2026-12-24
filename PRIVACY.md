@@ -26,9 +26,11 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 - **Local network discovery**: SSDP and mDNS messages find audio devices on your local network.
 
 **Connections when you use a feature**
+- **Sound recognition**: only when you start it in the album editor, rooPlayer calculates audio fingerprints on your computer and sends each fingerprint and the song's length to AcoustID. The audio itself, file names and tags are not sent. If you connect an AcoustID account, its key is stored in rooPlayer's local database and sent with these requests. Covers of the albums found are loaded from Cover Art Archive.
+- **Cover comparison**: in the album editor, covers of the albums found online are downloaded and compared with your cover on your computer. Your cover is not sent.
 - **Artist discography and relationships** (off by default): when you open an artist page, the artist's name or MusicBrainz ID is sent to MusicBrainz, and covers of the listed releases are loaded from Cover Art Archive.
 - **Similar artists** (off by default): when you open an artist page, the artist is looked up on TIDAL, if you are signed in.
-- **Lyrics**: track, album and artist names are sent to LRCLIB, NetEase Cloud Music, QQ Music and KuGou.
+- **Lyrics**: track, album and artist names are sent to LRCLIB, KuGou, NetEase Cloud Music, QQ Music and KKBOX.
 - **Translation**: the text to translate, such as lyrics, a biography or a search term, is sent to Google Translate or MyMemory.
 - **Internet radio and podcasts**: searches are sent to Radio Browser and Apple; stations, podcast feeds and episodes are loaded from their own servers.
 - **TIDAL and KKBOX**: searches, browsing, playback and, for TIDAL, your sign-in and favorites are handled by these services.
@@ -75,9 +77,11 @@ https://github.com/tzungli/roop2/issues
 - **區域網路探索**：以 SSDP 與 mDNS 訊息尋找區域網路上的音訊裝置。
 
 **使用功能時的連線**
+- **聲音辨識**：只在您於專輯編輯視窗按下開始時執行。rooPlayer 在您的電腦上計算聲音指紋，再把指紋與歌曲長度傳送至 AcoustID，不會傳送音訊、檔名或標籤。若您連結 AcoustID 帳號，其金鑰會存在 rooPlayer 的本機資料庫，並隨查詢傳送。找到的專輯封面從 Cover Art Archive 載入。
+- **封面比對**：在專輯編輯視窗中，rooPlayer 會下載線上找到的專輯封面，在您的電腦上與您的封面比對，不會傳送您的封面。
 - **藝人作品年表與人物關係**（預設關閉）：開啟藝人頁時，藝人名稱或 MusicBrainz 編號會傳送至 MusicBrainz，並從 Cover Art Archive 載入所列作品的封面。
 - **相近藝人**（預設關閉）：登入 TIDAL 後，開啟藝人頁時會向 TIDAL 查詢該藝人。
-- **歌詞**：曲目、專輯與藝人名稱會傳送至 LRCLIB、網易雲音樂、QQ 音樂與酷狗音樂。
+- **歌詞**：曲目、專輯與藝人名稱會傳送至 LRCLIB、酷狗音樂、網易雲音樂、QQ 音樂與 KKBOX。
 - **翻譯**：要翻譯的文字（例如歌詞、藝人簡介或搜尋字詞）會傳送至 Google 翻譯或 MyMemory。
 - **網路電台與 Podcast**：搜尋內容會傳送至 Radio Browser 與 Apple；電台、Podcast 訂閱來源與單集由各自的伺服器載入。
 - **TIDAL 與 KKBOX**：搜尋、瀏覽與播放，以及 TIDAL 的登入與收藏，由這些服務處理。

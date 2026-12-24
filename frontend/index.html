@@ -3893,6 +3893,7 @@
                       <li><strong>rooDSP 原生核心 (Rust)</strong>：自研 PEQ 參數等化、Crossfeed、分割式頻域卷積 (IR)、64-bit 浮點多相 FIR 升頻與 1-bit Delta-Sigma DSD 調變器。</li>
                       <li><strong>Symphonia</strong>：FLAC、MP3、AAC 與 OGG 等格式的解碼。</li>
                       <li><strong>Lofty</strong>：讀取歌曲標籤與封面。</li>
+                      <li><strong>rusty-chromaprint</strong>：計算聲音指紋，向 <strong>AcoustID</strong> 查詢歌曲資料。</li>
                       <li><strong>RustFFT</strong>：濾波器與卷積使用的快速傅立葉轉換。</li>
                       <li><strong>SQLite (rusqlite)</strong>：曲庫資料庫。</li>
                     </ul>
@@ -5325,6 +5326,9 @@
 
         <div class="np-roon-bottom-center">
           <div class="now-playing-buttons np-roon-buttons">
+            <button class="signal-path-btn np-signal-path-btn" id="btnNpSignalPath" title="查看音訊路徑 (Signal Path)">
+              <span class="signal-light-dot" id="npSignalLightDot"></span>
+            </button>
             <button class="now-playing-btn" id="btnNowPlayingPrev" title="上一首">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none" style="pointer-events:none;">
                 <polygon points="19 20 9 12 19 4 19 20"/>
@@ -6085,6 +6089,7 @@
           <div class="album-edit-release" id="albumEditRelease" style="display: none;"></div>
           <div class="album-edit-tabs" id="albumEditTabs" role="tablist" aria-label="編輯專輯">
             <button type="button" role="tab" data-tab="search" id="albumEditTabSearch" aria-controls="albumEditPanelSearch" aria-selected="true">線上比對</button>
+            <button type="button" role="tab" data-tab="sound" id="albumEditTabSound" aria-controls="albumEditPanelSound" aria-selected="false" tabindex="-1">聲音辨識</button>
             <button type="button" role="tab" data-tab="tracks" id="albumEditTabTracks" aria-controls="albumEditPanelTracks" data-i18n-en="Tracks" aria-selected="false" tabindex="-1">曲目</button>
             <button type="button" role="tab" data-tab="credits" id="albumEditTabCredits" aria-controls="albumEditPanelCredits" aria-selected="false" tabindex="-1">製作人員</button>
           </div>
@@ -6095,6 +6100,18 @@
             </div>
             <div class="album-edit-sources" id="albumEditSearchStatus" role="status"></div>
             <div class="album-edit-scroll" id="albumEditSearchResults"></div>
+          </div>
+          <div class="album-edit-panel" id="albumEditPanelSound" role="tabpanel" aria-labelledby="albumEditTabSound" hidden>
+            <div class="album-edit-sound-bar">
+              <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumEditSound" title="在這台電腦計算聲音指紋，只把指紋與歌曲長度送到 AcoustID 查詢">開始辨識</button>
+              <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumEditSoundConnect" hidden>連結 AcoustID</button>
+              <div class="album-edit-sources" id="albumEditSoundStatus" role="status"></div>
+              <label class="album-edit-check" id="albumEditSoundCoverField" hidden>
+                <input type="checkbox" id="albumEditSoundCover" checked>
+                <span>更換封面</span>
+              </label>
+            </div>
+            <div class="album-edit-scroll" id="albumEditSoundList"></div>
           </div>
           <div class="album-edit-panel" id="albumEditPanelTracks" role="tabpanel" aria-labelledby="albumEditTabTracks" hidden>
             <div class="album-edit-scroll album-edit-tracks" id="albumEditTracks"></div>
@@ -6243,6 +6260,7 @@
   <script defer src="lyrics-backdrop.js"></script>
   <script defer src="app.js"></script>
   <script defer src="album-editor.js"></script>
+  <script defer src="album-sound.js"></script>
   <script defer src="spotify-connect.js"></script>
   <script defer src="zone-group.js"></script>
   <script defer src="signal-flow.js"></script>

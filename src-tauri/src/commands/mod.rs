@@ -23,6 +23,8 @@ pub mod subsonic;
 pub mod enrich;
 pub mod explore;
 pub mod album_edit;
+pub mod cover_match;
+pub mod sound_id;
 pub mod identify;
 pub mod perf_offload;
 pub mod radio;

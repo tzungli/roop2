@@ -1,5 +1,6 @@
 /// Values compiled into the program without being written in the public source.
-const BUILD_KEYS: [&str; 2] = ["KKBOX_CLIENT_ID", "KKBOX_CLIENT_SECRET"];
+const BUILD_KEYS: [(&str, &str); 3] =
+    [("KKBOX_CLIENT_ID", "KKBOX"), ("KKBOX_CLIENT_SECRET", "KKBOX"), ("ACOUSTID_APP_KEY", "Recognising songs by sound")];
 const ENV_FILE: &str = "../.env";
 
 /// Reads `name` from `.env` text (`NAME=value`, optional quotes, `#` comment lines).
@@ -16,7 +17,7 @@ fn embed_build_keys() {
     // Watched even when absent, so that creating the file later triggers a rebuild.
     println!("cargo:rerun-if-changed={ENV_FILE}");
     let env_file = std::fs::read_to_string(ENV_FILE).unwrap_or_default();
-    for name in BUILD_KEYS {
+    for (name, feature) in BUILD_KEYS {
         println!("cargo:rerun-if-env-changed={name}");
         let value = std::env::var(name)
             .ok()
@@ -24,7 +25,7 @@ fn embed_build_keys() {
             .or_else(|| env_file_value(&env_file, name).filter(|v| !v.is_empty()));
         match value {
             Some(v) => println!("cargo:rustc-env={name}={}", v.trim()),
-            None => println!("cargo:warning={name} is not set; KKBOX will be unavailable in this build"),
+            None => println!("cargo:warning={name} is not set; {feature} will be unavailable in this build"),
         }
     }
 }
@@ -48,6 +49,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../frontend/credits-matcher.js");
     println!("cargo:rerun-if-changed=../frontend/signal-flow.js");
     println!("cargo:rerun-if-changed=../frontend/identify.js");
+    println!("cargo:rerun-if-changed=../frontend/album-editor.js");
+    println!("cargo:rerun-if-changed=../frontend/album-sound.js");
     println!("cargo:rerun-if-changed=../frontend/explore.js");
     println!("cargo:rerun-if-changed=../frontend/lyrics-backdrop.js");
     println!("cargo:rerun-if-changed=../frontend/room-correction.js");

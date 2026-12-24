@@ -68,6 +68,14 @@ pub async fn metadata_fetch_online_genre(
     album_title: String,
     artist_name: String,
 ) -> Result<Option<OnlineGenreResponse>, String> {
+    fetch_online_genre(album_title, artist_name, false).await
+}
+
+pub(crate) async fn fetch_online_genre(
+    album_title: String,
+    artist_name: String,
+    background: bool,
+) -> Result<Option<OnlineGenreResponse>, String> {
     let mut pq = prepare_album_query(&album_title, &artist_name).await;
     if pq.clean_title.chars().count() < 2 {
         return Ok(None);
@@ -77,7 +85,7 @@ pub async fn metadata_fetch_online_genre(
             push_unique_variant(&mut pq.title_variants, &cached.resolved_title);
         }
         for tg in &cached.tags {
-            if let Some(mapped) = roo_library::genre::match_roon_genre_rules(tg, false) {
+            if let Some(mapped) = roo_library::genre::genre_of_tag(tg) {
                 return Ok(Some(OnlineGenreResponse {
                     genre: mapped.to_string(),
                     raw: tg.to_string(),
@@ -107,18 +115,13 @@ pub async fn metadata_fetch_online_genre(
             format!("https://itunes.apple.com/search?term={}&entity=album&country=tw&limit=6", urlencoding::encode(&query)),
             format!("https://itunes.apple.com/search?term={}&entity=album&limit=6", urlencoding::encode(&query)),
         ] {
-            if !ITUNES_LIMITER.acquire().await {
-                hit_rate_limit = true;
+            let request = client.get(&url).timeout(std::time::Duration::from_secs(6));
+            let reply = ITUNES_LIMITER.send(request, background).await;
+            hit_rate_limit |= reply.is_err();
+            if matches!(reply, Err(HostError::Busy)) {
                 break 'it_genre_loop;
             }
-            if let Ok(resp) = client.get(&url).timeout(std::time::Duration::from_secs(6)).send().await {
-                if resp.status() == reqwest::StatusCode::FORBIDDEN
-                    || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                {
-                    ITUNES_LIMITER.trigger_cooldown(60_000);
-                    hit_rate_limit = true;
-                    break 'it_genre_loop;
-                }
+            if let Ok(resp) = reply {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
                     let hit = results
@@ -147,12 +150,13 @@ pub async fn metadata_fetch_online_genre(
                         });
                     if let Some(h) = hit {
                         if let Some(raw_g) = h.get("primaryGenreName").and_then(|v| v.as_str()) {
-                            let mapped = roo_library::genre::canonicalize_genre(raw_g, raw_g, "", "", "", "", "");
-                            return Ok(Some(OnlineGenreResponse {
-                                genre: mapped.to_string(),
-                                raw: raw_g.to_string(),
-                                source: "itunes".to_string(),
-                            }));
+                            if let Some(mapped) = roo_library::genre::genre_of_tag(raw_g) {
+                                return Ok(Some(OnlineGenreResponse {
+                                    genre: mapped.to_string(),
+                                    raw: raw_g.to_string(),
+                                    source: "itunes".to_string(),
+                                }));
+                            }
                         }
                     }
                 }
@@ -177,8 +181,8 @@ pub async fn metadata_fetch_online_genre(
             .get(&mb_url)
             .timeout(std::time::Duration::from_secs(7))
             .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"));
-        let reply = mb_send(request, false).await;
-        if matches!(reply, MbReply::Busy) {
+        let reply = mb_send(request, background).await;
+        if !matches!(reply, MbReply::Response(_)) {
             hit_rate_limit = true;
         }
         if let MbReply::Response(resp) = reply {
@@ -202,7 +206,7 @@ pub async fn metadata_fetch_online_genre(
                         .collect();
                     tag_pairs.sort_by(|a, b| b.0.cmp(&a.0));
                     for (_, tg) in tag_pairs {
-                        if let Some(mapped) = roo_library::genre::match_roon_genre_rules(&tg, false) {
+                        if let Some(mapped) = roo_library::genre::genre_of_tag(&tg) {
                             return Ok(Some(OnlineGenreResponse {
                                 genre: mapped.to_string(),
                                 raw: tg,
@@ -223,6 +227,12 @@ pub async fn metadata_fetch_online_genre(
 
 #[tauri::command]
 pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option<String>, String> {
+    find_artist_by_album(album_title, false).await
+}
+
+/// An error means that a service was busy or offline, so the artist may still be found later.
+pub(crate) async fn find_artist_by_album(album_title: String, background: bool) -> Result<Option<String>, String> {
+    let unanswered = unanswered_requests();
     let clean_title = clean_album_title_for_metadata(album_title.trim());
     if clean_title.chars().count() < 2 {
         return Ok(None);
@@ -242,21 +252,17 @@ pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option
     // 2. iTunes Search API (TW -> Global)
     'it_find_loop: for tv in title_variants.iter().take(2) {
         for country_param in ["&country=tw", ""] {
-            if !ITUNES_LIMITER.acquire().await {
-                break 'it_find_loop;
-            }
             let it_url = format!(
                 "https://itunes.apple.com/search?term={}&entity=album{}&limit=5",
                 urlencoding::encode(tv),
                 country_param
             );
-            if let Ok(resp) = client.get(&it_url).timeout(std::time::Duration::from_secs(6)).send().await {
-                if resp.status() == reqwest::StatusCode::FORBIDDEN
-                    || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                {
-                    ITUNES_LIMITER.trigger_cooldown(60_000);
-                    break 'it_find_loop;
-                }
+            let request = client.get(&it_url).timeout(std::time::Duration::from_secs(6));
+            let reply = ITUNES_LIMITER.send(request, background).await;
+            if matches!(reply, Err(HostError::Busy)) {
+                break 'it_find_loop;
+            }
+            if let Ok(resp) = reply {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     for r in json.get("results").and_then(|v| v.as_array()).into_iter().flatten() {
                         let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
@@ -284,7 +290,7 @@ pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option
             .get(&mb_url)
             .timeout(std::time::Duration::from_secs(7))
             .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"));
-        if let MbReply::Response(resp) = mb_send(request, false).await {
+        if let MbReply::Response(resp) = mb_send(request, background).await {
             if let Ok(json) = resp.json::<serde_json::Value>().await {
                 for rel in json.get("releases").and_then(|v| v.as_array()).into_iter().flatten() {
                     let names: Vec<&str> = rel
@@ -303,6 +309,9 @@ pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option
         }
     }
 
+    if unanswered != unanswered_requests() {
+        return Err("RATE_LIMITED".to_string());
+    }
     Ok(None)
 }
 
@@ -703,6 +712,14 @@ pub async fn metadata_fetch_wiki_album_credits(
     title: String,
     artist: String,
 ) -> Result<WikiAlbumCreditsResponse, String> {
+    fetch_wiki_album_credits(title, artist, false).await
+}
+
+pub(crate) async fn fetch_wiki_album_credits(
+    title: String,
+    artist: String,
+    background: bool,
+) -> Result<WikiAlbumCreditsResponse, String> {
     let empty_resp = |rate_limited: bool| WikiAlbumCreditsResponse {
         found: false,
         rate_limited,
@@ -736,7 +753,6 @@ pub async fn metadata_fetch_wiki_album_credits(
     }
 
     let client = shared_http_client();
-    let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"));
     let mut tried_titles = Vec::new();
     let mut rev_fetches = 0usize;
 
@@ -744,28 +760,19 @@ pub async fn metadata_fetch_wiki_album_credits(
         if rev_fetches >= 4 {
             break;
         }
-        if !WIKI_LIMITER.acquire().await {
-            return Ok(empty_resp(true));
-        }
         let search_url = format!(
             "https://zh.wikipedia.org/w/api.php?action=query&list=search&srlimit=3&srsearch={}&format=json&origin=*",
             urlencoding::encode(&wq)
         );
-        let Ok(resp) = client
+        let request = client
             .get(&search_url)
             .timeout(std::time::Duration::from_secs(7))
-            .header("User-Agent", ua)
-            .send()
-            .await
-        else {
-            continue;
+            .header("User-Agent", APP_USER_AGENT);
+        let resp = match WIKI_LIMITER.send(request, background).await {
+            Ok(resp) => resp,
+            Err(HostError::Busy) => return Ok(empty_resp(true)),
+            Err(HostError::Network) => continue,
         };
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        {
-            WIKI_LIMITER.trigger_cooldown(60_000);
-            return Ok(empty_resp(true));
-        }
         let Ok(json) = resp.json::<serde_json::Value>().await else {
             continue;
         };
@@ -785,29 +792,20 @@ pub async fn metadata_fetch_wiki_album_credits(
                 continue;
             }
 
-            if !WIKI_LIMITER.acquire().await {
-                return Ok(empty_resp(true));
-            }
             rev_fetches += 1;
             let rev_url = format!(
                 "https://zh.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&redirects=1&titles={}&format=json&origin=*",
                 urlencoding::encode(hit_title)
             );
-            let Ok(rev_resp) = client
+            let request = client
                 .get(&rev_url)
                 .timeout(std::time::Duration::from_secs(8))
-                .header("User-Agent", ua)
-                .send()
-                .await
-            else {
-                continue;
+                .header("User-Agent", APP_USER_AGENT);
+            let rev_resp = match WIKI_LIMITER.send(request, background).await {
+                Ok(resp) => resp,
+                Err(HostError::Busy) => return Ok(empty_resp(true)),
+                Err(HostError::Network) => continue,
             };
-            if rev_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                || rev_resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-            {
-                WIKI_LIMITER.trigger_cooldown(60_000);
-                return Ok(empty_resp(true));
-            }
             let Ok(rev_json) = rev_resp.json::<serde_json::Value>().await else {
                 continue;
             };
@@ -975,12 +973,12 @@ pub(super) async fn fetch_discogs_json(
         let last_ms = DISCOGS_LAST_RESP_MS.load(Ordering::Relaxed);
         let now = limiter_now_ms();
         if last_ms > 0 && now.saturating_sub(last_ms) > 62_000 {
-            DISCOGS_LAST_REMAINING.store(60, Ordering::Relaxed);
+            DISCOGS_LAST_REMAINING.store(if has_discogs_credentials() { 60 } else { 25 }, Ordering::Relaxed);
         } else if DISCOGS_LAST_REMAINING.load(Ordering::Relaxed) <= 10 {
             return RatingFetchHttpOutcome::RateLimited;
         }
     }
-    if !DISCOGS_LIMITER.acquire().await {
+    if !DISCOGS_LIMITER.acquire_with_priority(background).await {
         return RatingFetchHttpOutcome::RateLimited;
     }
     let mut req = client
@@ -1004,17 +1002,16 @@ pub(super) async fn fetch_discogs_json(
         DISCOGS_LAST_REMAINING.store(rem, Ordering::Relaxed);
     }
     if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let retry_ms = resp
+        let asked = resp
             .headers()
             .get("retry-after")
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|sec| (sec.saturating_mul(1000)).clamp(15_000, 60_000))
-            .unwrap_or(35_000);
+            .and_then(|s| s.trim().parse::<u64>().ok());
         DISCOGS_LAST_REMAINING.store(0, Ordering::Relaxed);
-        DISCOGS_LIMITER.trigger_cooldown(retry_ms);
+        DISCOGS_LIMITER.refused(asked);
         return RatingFetchHttpOutcome::RateLimited;
     }
+    DISCOGS_LIMITER.answered();
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED
         || resp.status() == reqwest::StatusCode::FORBIDDEN
     {
@@ -1069,6 +1066,7 @@ pub(super) async fn try_fetch_musicbrainz_rating(
     client: &reqwest::Client,
     ua: &str,
     pq: &PreparedAlbumQuery,
+    background: bool,
 ) -> (RatingFetchHttpOutcome<(f64, u64)>, Option<(bool, String)>) {
     let mut discogs_hint: Option<(bool, String)> = None;
     let art_clause = if pq.primary_artist.is_empty() {
@@ -1085,7 +1083,7 @@ pub(super) async fn try_fetch_musicbrainz_rating(
         .get(&mb_search_url)
         .timeout(std::time::Duration::from_secs(8))
         .header("User-Agent", ua);
-    let resp = match mb_send(request, false).await {
+    let resp = match mb_send(request, background).await {
         MbReply::Response(r) => r,
         MbReply::Busy => return (RatingFetchHttpOutcome::RateLimited, None),
         MbReply::NetworkError => return (RatingFetchHttpOutcome::NetworkError, None),
@@ -1138,7 +1136,7 @@ pub(super) async fn try_fetch_musicbrainz_rating(
         .get(&det_url)
         .timeout(std::time::Duration::from_secs(8))
         .header("User-Agent", ua);
-    let det_resp = match mb_send(request, false).await {
+    let det_resp = match mb_send(request, background).await {
         MbReply::Response(r) => r,
         MbReply::Busy => return (RatingFetchHttpOutcome::RateLimited, None),
         MbReply::NetworkError => return (RatingFetchHttpOutcome::NetworkError, None),
@@ -1355,7 +1353,7 @@ pub async fn metadata_fetch_album_rating(
         // (~2x faster response) while preserving `prefer_discogs` priority order.
         let (dg_res, (mb_res, discogs_hint)) = tokio::join!(
             try_fetch_discogs_search_rating(client, ua, &pq, false),
-            try_fetch_musicbrainz_rating(client, ua, &pq),
+            try_fetch_musicbrainz_rating(client, ua, &pq, false),
         );
         if is_prefer_dg {
             if let RatingFetchHttpOutcome::Hit((avg, cnt)) = dg_res {
@@ -1397,7 +1395,7 @@ pub async fn metadata_fetch_album_rating(
         }
         dg_misses.push(dg_res);
 
-        let (mb_res, discogs_hint) = try_fetch_musicbrainz_rating(client, ua, &pq).await;
+        let (mb_res, discogs_hint) = try_fetch_musicbrainz_rating(client, ua, &pq, is_bg).await;
         if let Some((is_master, api_url)) = discogs_hint {
             let hint_res = fetch_discogs_rating_from_api_url(client, ua, is_master, &api_url, is_bg).await;
             if let RatingFetchHttpOutcome::Hit((avg, cnt)) = hint_res {
@@ -1411,7 +1409,7 @@ pub async fn metadata_fetch_album_rating(
         mb_miss = Some(mb_res);
     } else {
         // 1. Primary: MusicBrainz release-group community rating
-        let (mb_res, discogs_hint) = try_fetch_musicbrainz_rating(client, ua, &pq).await;
+        let (mb_res, discogs_hint) = try_fetch_musicbrainz_rating(client, ua, &pq, is_bg).await;
         if let RatingFetchHttpOutcome::Hit((avg, cnt)) = mb_res {
             return Ok(rating_hit_json(avg, cnt, "MusicBrainz"));
         }
@@ -1456,6 +1454,8 @@ pub struct CompilationTrackCreditsRequest {
     pub tracks: Vec<TrackStubForCredits>,
     #[serde(default)]
     pub max_tracks: Option<usize>,
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1766,7 +1766,7 @@ pub async fn metadata_fetch_compilation_track_credits(
                 urlencoding::encode(&mb_q)
             );
             let request = client.get(&mb_url).timeout(std::time::Duration::from_secs(7)).header("User-Agent", mb_ua);
-            let reply = mb_send(request, false).await;
+            let reply = mb_send(request, req.background).await;
             if matches!(reply, MbReply::Busy) {
                 rate_limited = true;
                 mb_lookups = 5;

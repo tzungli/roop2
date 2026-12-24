@@ -85,6 +85,9 @@ async fn get_kkbox_access_token() -> Result<String, String> {
 
 #[tauri::command]
 pub async fn kkbox_api(endpoint: String, _territory: Option<String>) -> Result<serde_json::Value, String> {
+    if crate::commands::metadata::kkbox_is_cooling_down() {
+        return Err("KKBOX 暫時限制查詢次數，請稍後再試".to_string());
+    }
     let token = get_kkbox_access_token().await?;
     let url = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
         endpoint
@@ -98,6 +101,11 @@ pub async fn kkbox_api(endpoint: String, _territory: Option<String>) -> Result<s
         .send()
         .await
         .map_err(|e| format!("KKBOX API request failed: {}", e))?;
+
+    if matches!(resp.status().as_u16(), 429 | 503) {
+        let asked = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok());
+        crate::commands::metadata::KKBOX_LIMITER.trigger_cooldown(asked.unwrap_or(60).clamp(30, 900) * 1000);
+    }
 
     if !resp.status().is_success() {
         return Err(format!("KKBOX API HTTP {}", resp.status().as_u16()));

@@ -285,7 +285,7 @@ fn song_key(t: &TrackRecord) -> (String, String) {
 }
 
 fn is_real_genre(genre: &str) -> bool {
-    !genre.is_empty() && genre != "Various" && genre != "Unknown"
+    !genre.is_empty() && !matches!(genre, "Various" | "Unknown" | crate::genre::UNCLASSIFIED)
 }
 
 /// Introductions, silence and sound effects do not belong in a playlist.
@@ -867,7 +867,7 @@ pub fn generate_daily_recommended_albums(
     let mut recent_albums = HashSet::new();
     for h in signals.history.iter().take(30) {
         let g = norm_str(&h.genre);
-        if !g.is_empty() && g != "various" {
+        if !matches!(g.as_str(), "" | "various" | "unclassified") {
             recent_genres.insert(g);
         }
         if !h.artist.trim().is_empty() && !is_unknown_artist_label(&h.artist) {
@@ -955,7 +955,7 @@ pub fn compute_discover_artists(
     };
     let mut add_genre = |g: &str, w: f64, title: &str, album: &str, artist: &str| {
         let cg = canonicalize_genre(g, "", "", title, album, artist, "");
-        if !cg.is_empty() && cg != "Various" && cg != "Unknown" {
+        if is_real_genre(cg) {
             *genre_score.entry(cg.to_string()).or_insert(0.0) += w;
         }
     };
@@ -1018,7 +1018,7 @@ pub fn compute_discover_artists(
         if let Some(&a_idx) = artist_idx_by_norm.get(sn) {
             for &tidx in &artists[a_idx].track_indices {
                 let g = &tracks[tidx as usize].genre;
-                if !g.is_empty() && g != "Various" && g != "Unknown" {
+                if is_real_genre(g) {
                     seed_genres.insert(g.clone());
                 }
             }

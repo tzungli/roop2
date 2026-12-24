@@ -20,7 +20,7 @@ use crate::commands::enrich::fetch_tidal_album_credits_internal;
 use crate::commands::http::shared_http_client;
 use crate::commands::identify::{fetch_musicbrainz, release_id_from, search_queries, Fetched, EVERYTHING};
 use crate::commands::library::LibraryState;
-use crate::commands::metadata::{mb_cooldown_remaining_ms, ITUNES_LIMITER};
+use crate::commands::metadata::{mb_cooldown_remaining_ms, HostError, ITUNES_LIMITER};
 use crate::commands::tidal::{TidalBgApiError, TidalState};
 
 const LISTING: &str = "recordings+artist-credits+labels+release-groups";
@@ -437,14 +437,11 @@ fn shop_terms(album: &EditedAlbum, typed: &str) -> Vec<String> {
 // ---------- iTunes ----------
 
 async fn itunes_get(url: String) -> Result<Value, &'static str> {
-    if !ITUNES_LIMITER.acquire().await {
-        return Err("busy");
-    }
-    let reply = shared_http_client().get(&url).timeout(Duration::from_secs(12)).send().await.map_err(|_| "failed")?;
-    if matches!(reply.status().as_u16(), 403 | 429) {
-        ITUNES_LIMITER.trigger_cooldown(60_000);
-        return Err("busy");
-    }
+    let request = shared_http_client().get(&url).timeout(Duration::from_secs(12));
+    let reply = ITUNES_LIMITER.send(request, false).await.map_err(|e| match e {
+        HostError::Busy => "busy",
+        HostError::Network => "failed",
+    })?;
     reply.json().await.map_err(|_| "failed")
 }
 
@@ -819,7 +816,7 @@ fn details_of(source: &'static str, release: &Value, album: &EditedAlbum, credit
 }
 
 /// The largest front cover the Cover Art Archive really has.
-async fn existing_cover(release: &Value) -> String {
+pub(crate) async fn front_cover_url(release: &Value) -> String {
     let mut bases = vec![format!("release/{}", any_id(release))];
     bases.extend(release.pointer("/release-group/id").and_then(Value::as_str).map(|g| format!("release-group/{g}")));
     for base in bases {
@@ -885,7 +882,7 @@ pub async fn album_edit_release(
             let id = release_id_from(&id).ok_or("NOT_FOUND")?;
             let release = full_musicbrainz_release(&id).await?;
             let mut details = details_of("musicbrainz", &release, &album, musicbrainz_credits(&release));
-            details.release.cover_url = existing_cover(&release).await;
+            details.release.cover_url = front_cover_url(&release).await;
             Ok(details)
         }
     }
@@ -1055,7 +1052,7 @@ mod tests {
         assert_eq!((best.level, best.matched), ("good", 5));
         let release = full_musicbrainz_release(&best.id).await.unwrap();
         let mut details = details_of("musicbrainz", &release, &album, musicbrainz_credits(&release));
-        details.release.cover_url = existing_cover(&release).await;
+        details.release.cover_url = front_cover_url(&release).await;
         println!("{}", serde_json::to_string_pretty(&details).unwrap());
     }
 }

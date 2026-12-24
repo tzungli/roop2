@@ -5847,18 +5847,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   position: relative;
 }
 
-.scrubber-rest::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.7);
-}
-
 /* Right Controls */
 .player-right {
   display: flex;
@@ -5906,11 +5894,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 [data-theme="light"] .scrubber-rest,
 [data-theme="light"] .np-roon-bottom-bar .scrubber-rest {
   background: rgba(15, 23, 42, 0.16);
-}
-
-[data-theme="light"] .scrubber-rest::after,
-[data-theme="light"] .np-roon-bottom-bar .scrubber-rest::after {
-  background: rgba(15, 23, 42, 0.45);
 }
 
 /* Scrollbars */
@@ -7618,6 +7601,11 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   animation: rooPopoverIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* 從全螢幕播放畫面開啟時，要在該畫面（2000）之上 */
+.roo-signal-path-popover.over-now-playing {
+  z-index: 2100;
+}
+
 [data-theme="light"] .roo-signal-path-popover {
   background: #ffffff;
   border: 1px solid rgba(0, 0, 0, 0.1);
@@ -9123,6 +9111,19 @@ button.np-info-chip:hover {
   align-items: center;
   justify-content: center;
   gap: 14px;
+}
+
+/* 不佔版面寬度，播放鍵維持在正中央 */
+.np-roon-buttons {
+  position: relative;
+}
+
+.np-signal-path-btn {
+  position: absolute;
+  right: calc(100% + 14px);
+  top: 50%;
+  transform: translateY(-50%);
+  margin-right: 0;
 }
 
 .now-playing-btn {
@@ -18107,9 +18108,118 @@ select.album-edit-input option {
   color: var(--album-accent);
 }
 
+.album-edit-same {
+  color: var(--album-accent);
+}
+
 .album-edit-more {
   flex: none;
   align-self: flex-start;
+}
+
+.album-edit-sound-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+
+.album-edit-sound-bar .album-edit-sources {
+  flex: 1;
+}
+
+.album-edit-sound-bar [hidden],
+.album-edit-check[hidden] {
+  display: none;
+}
+
+.album-edit-sound-group {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.album-edit-sound-group + .album-edit-sound-group {
+  margin-top: 14px;
+}
+
+.album-edit-sound-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 4px 8px 6px;
+}
+
+.album-edit-sound-head img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  border-radius: 2px;
+}
+
+.album-edit-sound-folder {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.album-edit-sound-folder .is-muted {
+  display: flex;
+  gap: 14px;
+}
+
+.album-edit-sound-folder .is-muted span + span {
+  color: var(--album-accent);
+}
+
+.album-edit-sound-head select.album-edit-input {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+
+.album-edit-sound-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) 76px;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 5px 8px;
+  border-radius: 2px;
+  background: var(--overview-tonal);
+  font-variant-numeric: tabular-nums;
+}
+
+.album-edit-sound-name {
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.album-edit-sound-name > div,
+.album-edit-sound-folder > div:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.album-edit-sound-group .is-muted {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.album-edit-sound-row .album-edit-level {
+  font-size: 12px;
+  text-align: right;
+}
+
+.album-edit-sound-row.is-good .album-edit-level {
+  color: var(--album-accent);
 }
 
 .album-edit-track-row {
