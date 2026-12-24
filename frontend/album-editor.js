@@ -1,0 +1,856 @@
+/* 編輯本機專輯：封面、專輯資料、曲目、製作人員，以及從線上版本整張帶入。只寫入本機資料庫。 */
+(function () {
+  'use strict';
+
+  const api = () => window.electronAPI || {};
+  const el = (id) => document.getElementById(id);
+  const text = (v) => String(v == null ? '' : v).trim();
+  const norm = (v) => text(v).replace(/\s+/g, ' ').toLowerCase();
+
+  const SOURCES = { musicbrainz: 'MusicBrainz', itunes: 'iTunes', tidal: 'TIDAL' };
+  const LEVELS = { good: '相符', maybe: '可能相符', weak: '差異較大' };
+  const FIELDS = {
+    title: 'albumEditTitleInput', artist: 'albumEditArtistInput', year: 'albumEditYearInput', genre: 'albumEditGenreInput',
+    label: 'albumEditLabelInput', catalogNumber: 'albumEditCatalogInput', barcode: 'albumEditBarcodeInput',
+  };
+  const PARTS = [
+    ['cover', '封面'], ['album', '專輯資料'], ['titles', '曲名'], ['numbers', '曲序'], ['artists', '演出者'], ['credits', '製作人員'],
+  ];
+  // 畫面上的身分 → 資料庫的角色；指揮、樂團、合唱團、獨奏者都存成 musician
+  const GROUPS = {
+    composer: ['作曲', 'composer'], lyricist: ['作詞', 'lyricist'], arranger: ['編曲', 'arranger'], producer: ['製作人', 'producer'],
+    conductor: ['指揮', 'musician', 'Conductor'], orchestra: ['樂團', 'musician', '樂團'], choir: ['合唱團', 'musician', '合唱團'],
+    soloist: ['獨奏者', 'musician', 'Soloist'], musician: ['樂手', 'musician', ''], artist: ['歌手', 'artist', ''], engineer: ['工程', 'engineer', ''],
+  };
+  // 只是重複角色名稱、不必當成說明顯示的原始文字
+  const PLAIN_DETAIL = /^(associated )?performer$|^(musician|composer|lyricist|arranger|producer|engineer|artist|album ?artist|soloists?|conductor|orchestra|performing orchestra|choir|music|lyrics|writer|獨奏者?|指揮|樂團|合唱團)$/i;
+
+  let s = null;        // 目前開啟的專輯；關閉時為 null
+  let session = 0;     // 每次開啟都不同，用來丟掉過期的回應
+  let bound = false;
+
+  const isLocalTrack = (t) => t && t.id && !t.isTidal && !String(t.filePath || t.path || '').toLowerCase().startsWith('tidal://');
+  const discOf = (t) => Number(t.discNumber || t.diskNumber) || 0;
+  const clean = (v) => (v && !isUnknownArtist(v) ? text(v) : '');
+  const copy = (v) => JSON.parse(JSON.stringify(v));
+  const mainRole = (group) => GROUPS[group][1];
+
+  function status(msg = '', isError = true) {
+    const node = el('albumEditStatusText');
+    if (!node) return;
+    node.textContent = msg;
+    node.classList.toggle('is-error', !!msg && isError);
+  }
+
+  // ---------- 製作人員：資料庫的列 ⇄ 畫面的列 ----------
+  // 畫面的一列是「一個人的一種身分」，tracks 是他參與的曲目；'' 代表整張專輯
+  function detailOf(group, raw) {
+    const value = text(raw).replace(/\s+/g, ' ');
+    if (!value || PLAIN_DETAIL.test(value)) return '';
+    if (group === 'soloist') return text(value.replace(/\b(soloists?|solo)\b|獨[奏唱]者?/gi, '').replace(/^[\s(,:-]+|[\s),:-]+$/g, ''));
+    if (['conductor', 'orchestra', 'choir'].includes(group)) return '';
+    const inner = /^(?:instrument|vocal) \((.+)\)$/i.exec(value);
+    return inner ? inner[1] : value;
+  }
+
+  function rawOf(row) {
+    if (row.raw !== undefined) return row.raw;
+    const detail = text(row.detail);
+    if (row.group === 'soloist') {
+      if (!detail) return 'Soloist';
+      if (!/[\u4e00-\u9fff]/.test(detail)) return `${detail} soloist`;
+      return `${detail}${/[音聲]$/.test(detail) ? '獨唱' : '獨奏'}`;
+    }
+    if (['conductor', 'orchestra', 'choir'].includes(row.group)) return GROUPS[row.group][2];
+    return detail;
+  }
+
+  function toRows(credits) {
+    const rows = new Map();
+    for (const c of credits) {
+      const name = text(c.name);
+      if (!name || !c.role) continue;
+      const role = Object.values(GROUPS).some((g) => g[1] === c.role) ? c.role : 'musician';
+      const group = role === 'musician' ? getCreditGroup('musician', c.roleRaw, name) : role;
+      const detail = detailOf(group, c.roleRaw);
+      const key = [group, norm(name), norm(detail)].join('|');
+      const row = rows.get(key) || { group, name, detail, raw: text(c.roleRaw), tracks: [] };
+      if (!row.tracks.includes(c.track)) row.tracks.push(c.track);
+      rows.set(key, row);
+    }
+    // 不同來源都提到同一人時，沒有說明的那一列已包含在有說明的列裡
+    const all = [...rows.values()];
+    const kept = all.filter((row) => row.detail || !all.some((o) => o !== row && o.detail && o.group === row.group
+      && norm(o.name) === norm(row.name) && row.tracks.every((t) => o.tracks.includes(t))));
+    const order = Object.keys(GROUPS);
+    return kept.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+  }
+
+  const rowKey = (row) => [row.group, norm(row.name), norm(row.detail), [...row.tracks].sort().join(',')].join('|');
+  const usable = (rows) => rows.filter((r) => text(r.name));
+
+  function changedRoles() {
+    if (!s.creditsLoaded) return [];
+    const byRole = (rows, role) => usable(rows).filter((r) => mainRole(r.group) === role).map(rowKey).sort().join('\n');
+    return [...new Set(Object.values(GROUPS).map((g) => g[1]))].filter((role) => byRole(s.credits, role) !== byRole(s.orig.credits, role));
+  }
+
+  // ---------- 目前的內容與原本的差異 ----------
+  const albumChanged = (key) => text(s.album[key]) !== text(s.orig.album[key]);
+  const trackChanged = (t, key) => text(t[key]) !== text(s.orig.tracks[t.at][key]);
+  const coverChanged = () => !!(s.cover.filePath || s.cover.dataUrl || s.cover.url || s.cover.clear);
+
+  function changeSummary() {
+    const parts = [];
+    if (coverChanged()) parts.push('封面');
+    const fields = Object.keys(FIELDS).filter(albumChanged).length;
+    if (fields) parts.push(`專輯資料 ${fields} 項`);
+    const tracks = s.tracks.filter((t) => ['title', 'artist', 'number', 'disc'].some((k) => trackChanged(t, k))).length;
+    if (tracks) parts.push(`曲目 ${tracks} 首`);
+    if (changedRoles().length) parts.push('製作人員');
+    return parts;
+  }
+
+  function refreshSummary() {
+    if (!s) return;
+    const parts = changeSummary();
+    status('');
+    if (parts.length) el('albumEditStatusText').innerHTML = `<span>將變更</span>${parts.map((p) => `<span>${p}</span>`).join('')}`;
+    el('btnAlbumEditSave').disabled = !parts.length || s.saving;
+  }
+
+  // ---------- 封面與專輯欄位 ----------
+  function renderCover() {
+    const img = el('albumEditCoverPreview');
+    const fallback = createSvgCover(s.album.title || 'Album', s.album.artist || 'Artist', '#27272a', '#18181b');
+    const { filePath, dataUrl, url, clear } = s.cover;
+    img.onerror = () => { img.onerror = null; img.src = fallback; };
+    img.src = clear ? fallback : (dataUrl || url || formatCoverSrc(filePath || s.source.cover) || fallback);
+    el('albumEditCoverDropzone').classList.toggle('is-changed', coverChanged());
+    if (document.activeElement !== el('albumEditCoverUrl')) el('albumEditCoverUrl').value = url || '';
+  }
+
+  function setCover(next) {
+    s.cover = next;
+    renderCover();
+    refreshSummary();
+  }
+
+  function markAlbumField(key) {
+    const field = el(FIELDS[key]).closest('.album-edit-field');
+    const changed = albumChanged(key);
+    field.classList.toggle('is-changed', changed);
+    field.querySelector('.album-edit-old').textContent = changed ? text(s.orig.album[key]) : '';
+  }
+
+  function renderAlbumFields() {
+    for (const [key, id] of Object.entries(FIELDS)) {
+      if (el(id).value !== s.album[key]) el(id).value = s.album[key];
+      markAlbumField(key);
+    }
+  }
+
+  // ---------- 曲目 ----------
+  function renderTracks() {
+    const release = s.release;
+    const used = new Set(s.tracks.map((t) => t.pair).filter((p) => p >= 0));
+    const manyDiscs = release && new Set(release.tracks.map((r) => r.disc)).size > 1;
+    const field = (t, key, label, extra = '') => {
+      const changed = trackChanged(t, key);
+      const old = changed ? text(s.orig.tracks[t.at][key]) : '';
+      return `<div class="album-edit-cell${changed ? ' is-changed' : ''}" data-key="${key}">
+        <input type="text" class="album-edit-input" value="${escapeXml(t[key])}" aria-label="${label}" autocomplete="off" spellcheck="false" ${extra}>
+        <span class="album-edit-old" data-i18n-skip>${escapeXml(old)}</span></div>`;
+    };
+    const options = (t) => {
+      const rows = release.tracks.map((r, i) => (used.has(i) && i !== t.pair ? '' : `<option value="${i}"${i === t.pair ? ' selected' : ''}>${escapeXml(`${manyDiscs ? `${r.disc}-` : ''}${r.number}. ${r.title}`)}</option>`));
+      return `<select class="album-edit-input" data-key="pair" aria-label="線上曲目"><option value="-1">不對應</option>${rows.join('')}</select>`;
+    };
+    el('albumEditTracks').classList.toggle('has-release', !!release);
+    el('albumEditTracks').innerHTML = `
+      <div class="album-edit-track-row is-head"><span>碟片</span><span>曲序</span><span>曲名</span><span>演出者</span>${release ? '<span>線上曲目</span>' : ''}<span class="album-edit-time">長度</span></div>
+      ${s.tracks.map((t) => `<div class="album-edit-track-row" data-at="${t.at}">
+        ${field(t, 'disc', '碟片', 'inputmode="numeric" maxlength="3"')}${field(t, 'number', '曲序', 'inputmode="numeric" maxlength="4"')}
+        ${field(t, 'title', '曲名')}${field(t, 'artist', '演出者')}${release ? options(t) : ''}
+        <span class="album-edit-time">${t.seconds ? formatDuration(t.seconds) : ''}</span></div>`).join('')}`;
+  }
+
+  function syncTrackArtists() {
+    if (!el('albumEditSyncTrackArtist').checked) return;
+    const artist = text(s.album.artist);
+    if (artist) s.tracks.forEach((t) => { t.artist = artist; });
+    renderTracks();
+  }
+
+  // ---------- 製作人員 ----------
+  const allTrackIds = () => s.tracks.map((t) => t.id);
+  const isWhole = (row) => row.tracks.includes('') || s.tracks.every((t) => row.tracks.includes(t.id));
+
+  function scopeText(row) {
+    if (isWhole(row)) return '整張專輯';
+    const picked = s.tracks.filter((t) => row.tracks.includes(t.id));
+    if (picked.length === 1) return picked[0].title;
+    return `${picked.length} 首`;
+  }
+
+  function renderCredits() {
+    const box = el('albumEditCredits');
+    if (!s.creditsLoaded) { box.innerHTML = '<div class="album-edit-empty">讀取中</div>'; return; }
+    const before = new Set(s.orig.credits.map(rowKey));
+    const now = new Set(usable(s.credits).map(rowKey));
+    const gone = s.orig.credits.filter((r) => !now.has(rowKey(r)));
+    const roles = (group) => Object.entries(GROUPS).map(([k, g]) => `<option value="${k}"${k === group ? ' selected' : ''}>${g[0]}</option>`).join('');
+    const noDetail = ['conductor', 'orchestra', 'choir'];
+    box.innerHTML = `${s.credits.map((row, i) => `
+      <div class="album-edit-credit-row${text(row.name) && !before.has(rowKey(row)) ? ' is-changed' : ''}" data-row="${i}">
+        <select class="album-edit-input" data-key="group" aria-label="身分">${roles(row.group)}</select>
+        <input type="text" class="album-edit-input" data-key="name" value="${escapeXml(row.name)}" placeholder="姓名" aria-label="姓名" autocomplete="off" spellcheck="false">
+        <input type="text" class="album-edit-input" data-key="detail" value="${escapeXml(row.detail)}" placeholder="樂器或說明" aria-label="樂器或說明" autocomplete="off" spellcheck="false"${noDetail.includes(row.group) ? ' disabled' : ''}>
+        <button type="button" class="album-edit-scope" data-key="scope" aria-expanded="${s.scopeOpen === row}"${row.tracks.length === 1 && row.tracks[0] ? ' data-i18n-skip' : ''}>${escapeXml(scopeText(row))}</button>
+        <button type="button" class="album-edit-remove" data-key="remove" title="移除" aria-label="移除">✕</button>
+        ${s.scopeOpen === row ? `<div class="album-edit-scope-list">
+          <label class="album-edit-check"><input type="checkbox" data-scope=""${isWhole(row) ? ' checked' : ''}><span>整張專輯</span></label>
+          ${s.tracks.map((t) => `<label class="album-edit-check"><input type="checkbox" data-scope="${escapeXml(t.id)}"${isWhole(row) || row.tracks.includes(t.id) ? ' checked' : ''}><span data-i18n-skip>${escapeXml(`${t.number ? `${t.number}. ` : ''}${t.title}`)}</span></label>`).join('')}
+        </div>` : ''}
+      </div>`).join('')}
+      ${gone.length ? `<div class="album-edit-gone">${gone.map((r) => `<span><span>${GROUPS[r.group][0]}</span> <s data-i18n-skip>${escapeXml(r.name)}${r.detail ? `（${escapeXml(r.detail)}）` : ''}</s></span>`).join('')}</div>` : ''}`;
+  }
+
+  async function loadCredits(mine) {
+    let rows = [];
+    try {
+      const res = await api().getAlbumCreditsNative(s.key, allTrackIds());
+      rows = (res && res.credits) || [];
+    } catch (_) {
+      return; // 讀不到就不讓人存出一份空的名單
+    }
+    if (mine !== session || !s) return;
+    const known = new Set(allTrackIds());
+    // 曲目的演出者在「曲目」分頁編輯，這裡只列另外記錄的歌手
+    const performers = new Set(rows.filter((c) => c.source === 'track_meta').map((c) => `${c.trackId}|${norm(c.personName)}`));
+    s.orig.credits = toRows(rows
+      .filter((c) => c.source !== 'track_meta' && (!c.trackId || known.has(c.trackId)))
+      .filter((c) => c.role !== 'artist' || !(performers.has(`${c.trackId}|${norm(c.personName)}`) || !c.trackId))
+      .map((c) => ({ track: c.trackId || '', name: c.personName, role: c.role, roleRaw: c.roleRaw })));
+    s.credits = copy(s.orig.credits);
+    s.creditsLoaded = true;
+    renderCredits();
+    refreshSummary();
+  }
+
+  // ---------- 線上比對 ----------
+  function albumForSearch() {
+    return {
+      albumKey: s.key, title: s.album.title, artist: s.album.artist, year: Number(s.album.year) || null,
+      catalogNumber: s.album.catalogNumber, barcode: s.album.barcode, filePath: s.filePath,
+      // 比對永遠用原本的曲目，套用過某個版本後再找也不受影響
+      tracks: s.orig.tracks.map((t) => ({
+        id: t.id, title: t.title, artist: t.artist, number: Number(t.number) || 0, disc: Number(t.disc) || 1, seconds: t.seconds || 0,
+      })),
+    };
+  }
+
+  const SOURCE_STATUS = { searching: '搜尋中', busy: '忙碌中，請稍後再試', failed: '無法連線', off: '未登入' };
+
+  function renderResults() {
+    const states = Object.entries(SOURCES).filter(([k]) => s.search[k]).map(([k, name]) => {
+      const r = s.search[k];
+      const note = SOURCE_STATUS[r.status] || `${r.releases.length} 筆`;
+      return `<span class="album-edit-source-state${r.status === 'searching' ? ' is-busy' : ''}"><span data-i18n-skip>${name}</span> <span>${note}</span></span>`;
+    });
+    el('albumEditSearchStatus').innerHTML = states.join('');
+
+    const order = Object.keys(LEVELS);
+    const all = Object.values(s.search).flatMap((r) => r.releases)
+      .sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level) || b.score - a.score);
+    const close = all.filter((r) => r.level !== 'weak');
+    const shown = s.showWeak || !close.length ? all : close;
+    const waiting = Object.values(s.search).some((r) => r.status === 'searching');
+    const box = el('albumEditSearchResults');
+    if (!all.length) {
+      box.innerHTML = waiting || !states.length ? '' : '<div class="album-edit-empty">找不到相符的專輯</div>';
+      return;
+    }
+    s.shown = shown;
+    box.innerHTML = shown.map((r, i) => {
+      const facts = [r.year, r.label, r.catalogNumber, r.country].filter(Boolean).join(' · ');
+      const current = s.release && s.release.id === r.id && s.release.source === r.source;
+      return `<div class="album-edit-result is-${r.level}${current ? ' is-current' : ''}">
+        <img src="${escapeXml(r.thumbUrl || '')}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+        <div class="album-edit-result-main">
+          <div class="album-edit-result-title" data-i18n-skip>${escapeXml(r.title)}</div>
+          <div class="album-edit-result-sub" data-i18n-skip>${escapeXml(r.artist)}</div>
+          <div class="album-edit-result-sub is-muted" data-i18n-skip>${escapeXml(facts)}</div>
+        </div>
+        <div class="album-edit-result-fit">
+          <span class="album-edit-level">${LEVELS[r.level]}</span>
+          <span title="這個版本共 ${r.trackCount} 首">符合 ${r.matched}/${r.localCount} 首</span>
+          <span data-i18n-skip>${SOURCES[r.source]}</span>
+        </div>
+        <button type="button" class="btn ${i === 0 && r.level === 'good' && !current ? 'btn-primary' : 'btn-secondary'} btn-compact" data-pick="${i}"${s.loading ? ' disabled' : ''}>${s.loading === r ? '讀取中' : (current ? '已帶入' : '帶入')}</button>
+      </div>`;
+    }).join('') + (all.length > shown.length ? `<button type="button" class="btn btn-secondary btn-compact album-edit-more" data-more>顯示其他 ${all.length - shown.length} 筆</button>` : '');
+  }
+
+  function search() {
+    const mine = session;
+    const run = ++s.searchRun;
+    const query = text(el('albumEditSearchQuery').value);
+    const album = albumForSearch();
+    s.search = {};
+    s.showWeak = !!query;
+    for (const source of Object.keys(SOURCES)) {
+      s.search[source] = { status: 'searching', releases: [] };
+      api().searchAlbumReleasesNative(source, album, query)
+        .catch(() => ({ status: 'failed', releases: [] }))
+        .then((res) => {
+          if (mine !== session || !s || run !== s.searchRun) return;
+          s.search[source] = res;
+          renderResults();
+        });
+    }
+    renderResults();
+  }
+
+  async function pick(result) {
+    const mine = session;
+    s.loading = result;
+    renderResults();
+    let release = null;
+    try {
+      release = await api().getAlbumReleaseNative(result.source, result.id, result.country || '', albumForSearch());
+    } catch (err) {
+      if (mine === session && s) {
+        const code = String((err && err.message) || err);
+        status(code === 'BUSY' ? `${SOURCES[result.source]} 忙碌中，請稍後再試` : `無法讀取《${result.title}》的資料`);
+      }
+    }
+    if (mine !== session || !s) return;
+    s.loading = null;
+    if (release) {
+      if (s.release) undoRelease(false);
+      s.before = copy({ album: s.album, tracks: s.tracks, credits: s.credits, cover: s.cover });
+      s.release = release;
+      s.parts = Object.fromEntries(PARTS.map(([k]) => [k, hasPart(release, k)]));
+      s.tracks.forEach((t) => {
+        const pair = release.pairs.find((p) => p.trackId === t.id);
+        t.pair = pair ? pair.index : -1;
+      });
+      PARTS.forEach(([k]) => applyPart(k));
+      renderForm();
+      showTab('tracks');
+    } else {
+      renderResults();
+    }
+  }
+
+  function hasPart(release, part) {
+    if (part === 'cover') return !!release.coverUrl;
+    if (part === 'credits') return release.credits.length > 0 && s.creditsLoaded;
+    return part === 'album' || release.pairs.length > 0;
+  }
+
+  /** 把線上版本的一部分填進表單；沒勾選時還原成帶入之前的內容。 */
+  function applyPart(part) {
+    const { release: r, before } = s;
+    const on = s.parts[part];
+    if (part === 'cover') {
+      s.cover = on ? { url: r.coverUrl } : copy(before.cover);
+    } else if (part === 'album') {
+      const genre = r.genre ? canonicalizeGenre(r.genre, {}) : '';
+      const remote = { title: r.title, artist: r.artist, year: r.year, genre, label: r.label, catalogNumber: r.catalogNumber, barcode: r.barcode };
+      // 重發版的年份不取代原本就正確的首發年份
+      if (r.originalYear && r.originalYear === text(before.album.year)) remote.year = '';
+      for (const key of Object.keys(FIELDS)) s.album[key] = (on && text(remote[key])) || before.album[key];
+    } else if (part === 'credits') {
+      applyRemoteCredits(on);
+    } else {
+      const keys = { titles: ['title'], numbers: ['disc', 'number'], artists: ['artist'] }[part];
+      s.tracks.forEach((t) => {
+        const remote = on && t.pair >= 0 ? r.tracks[t.pair] : null;
+        for (const key of keys) {
+          const old = before.tracks[t.at][key];
+          const value = remote ? text(remote[key]) : '';
+          t[key] = value && !(key === 'disc' && !old && value === '1') ? value : old;
+        }
+      });
+    }
+  }
+
+  function applyRemoteCredits(on) {
+    if (!s.creditsLoaded) return;
+    const rows = copy(s.before.credits);
+    s.scopeOpen = null;
+    if (!on) { s.credits = rows; return; }
+    const local = new Map(s.tracks.filter((t) => t.pair >= 0).map((t) => [t.pair, t.id]));
+    const remote = toRows(s.release.credits
+      .filter((c) => c.track == null || local.has(c.track))
+      .map((c) => ({ track: c.track == null ? '' : local.get(c.track), name: c.name, role: c.role, roleRaw: c.roleRaw })));
+    // 線上有列出的身分才換掉；沒有對應到的曲目保留原本的人
+    const replaced = new Set(remote.map((r) => r.group));
+    const paired = new Set(local.values());
+    const kept = rows.map((r) => (replaced.has(r.group) ? { ...r, tracks: r.tracks.filter((t) => t && !paired.has(t)) } : r))
+      .filter((r) => r.tracks.length);
+    for (const row of kept) {
+      const same = remote.find((r) => r.group === row.group && norm(r.name) === norm(row.name) && norm(r.detail) === norm(row.detail));
+      if (same) same.tracks = [...new Set([...same.tracks, ...row.tracks])];
+      else remote.push(row);
+    }
+    const order = Object.keys(GROUPS);
+    s.credits = remote.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+  }
+
+  function undoRelease(render = true) {
+    Object.assign(s, copy(s.before), { release: null, before: null, scopeOpen: null });
+    if (render) renderForm();
+  }
+
+  function renderRelease() {
+    const box = el('albumEditRelease');
+    box.style.display = s.release ? '' : 'none';
+    if (!s.release) { box.innerHTML = ''; return; }
+    box.innerHTML = `
+      <div class="album-edit-release-name"><span data-i18n-skip>${escapeXml(s.release.title)}</span><span class="is-muted" data-i18n-skip>${SOURCES[s.release.source]}</span></div>
+      <div class="album-edit-release-parts">${PARTS.map(([k, name]) => `<label class="album-edit-check"><input type="checkbox" data-part="${k}"${s.parts[k] ? ' checked' : ''}${hasPart(s.release, k) ? '' : ' disabled'}><span>${name}</span></label>`).join('')}</div>
+      <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumEditUndo">還原</button>`;
+  }
+
+  function renderForm() {
+    renderCover();
+    renderAlbumFields();
+    renderRelease();
+    renderTracks();
+    renderCredits();
+    renderResults();
+    refreshSummary();
+  }
+
+  function showTab(name) {
+    document.querySelectorAll('#albumEditTabs [data-tab]').forEach((tab) => {
+      const on = tab.dataset.tab === name;
+      tab.setAttribute('aria-selected', String(on));
+      tab.tabIndex = on ? 0 : -1;
+      el(tab.getAttribute('aria-controls')).hidden = !on;
+    });
+  }
+
+  // ---------- 開啟、關閉、儲存 ----------
+  function open(album) {
+    const tracks = ((album && !album.isTidal && album.tracks) || []).filter(isLocalTrack);
+    if (!tracks.length) {
+      showToast('此專輯沒有可編輯的本機曲目');
+      return;
+    }
+    bind();
+    const mine = ++session;
+    const label = text(album.label) || (isManualAlbumLabel(album) ? '' : text(albumLabelValue(album)));
+    const fields = {
+      title: text(album.title), artist: clean(album.artist), year: text(album.year), genre: text(album.genre),
+      label, catalogNumber: '', barcode: '',
+    };
+    const rows = tracks.map((t, at) => ({
+      at, id: String(t.id), title: text(t.title), artist: clean(t.artist), number: text(Number(t.trackNumber) || ''), disc: text(discOf(t) || ''),
+      seconds: Number(t.duration) || 0, pair: -1,
+    }));
+    s = {
+      source: album, key: canonicalAlbumKeyForJs(album), filePath: String(tracks[0].filePath || ''),
+      album: fields, tracks: rows, credits: [], cover: {}, creditsLoaded: false, release: null, before: null, parts: {},
+      search: {}, searchRun: 0, shown: [], showWeak: false, loading: null, scopeOpen: null, saving: false,
+      orig: copy({ album: fields, tracks: rows, credits: [] }),
+    };
+    const list = el('albumEditGenreList');
+    if (!list.children.length) list.innerHTML = CANONICAL_GENRES.map((g) => `<option value="${escapeXml(g)}"></option>`).join('');
+    el('albumEditSyncTrackArtist').checked = new Set(rows.map((t) => norm(t.artist)).filter(Boolean)).size <= 1;
+    el('albumEditSearchQuery').value = '';
+    el('albumEditSearchQuery').placeholder = [fields.title, fields.artist].filter(Boolean).join(' ');
+    renderForm();
+    showTab('search');
+    el('albumEditModal').style.display = 'flex';
+    loadCredits(mine);
+    Promise.resolve(api().kvCacheGetNative ? api().kvCacheGetNative('album_details', s.key) : null).catch(() => null).then((raw) => {
+      if (mine !== session || !s) return;
+      let details = {};
+      try { details = JSON.parse(raw) || {}; } catch (_) {}
+      for (const key of ['catalogNumber', 'barcode']) {
+        const value = text(details[key]);
+        if (!value) continue;
+        s.orig.album[key] = value;
+        if (!s.album[key]) s.album[key] = value;
+      }
+      renderAlbumFields();
+      search();
+    });
+  }
+
+  function hide() {
+    session++;
+    s = null;
+    el('albumEditModal').style.display = 'none';
+    el('albumEditCoverPreview').removeAttribute('src');
+    status('');
+  }
+
+  async function close() {
+    if (!s || s.saving) return;
+    const mine = session;
+    if (changeSummary().length) {
+      const leave = await showAppConfirm({ title: '捨棄變更', message: '尚未儲存的變更將會捨棄。', confirmText: '捨棄', cancelText: '繼續編輯', danger: true });
+      if (!leave || mine !== session) return;
+    }
+    hide();
+  }
+
+  function wholeNumber(value, max) {
+    const v = text(value);
+    if (!v) return 0;
+    return /^\d+$/.test(v) && Number(v) <= max ? Number(v) : null;
+  }
+
+  /** 只送出真的改過的欄位；格式不對時回傳 null 並指出位置。 */
+  function buildPayload() {
+    const fail = (msg, tab) => { status(msg); if (tab) showTab(tab); return null; };
+    const a = s.album;
+    if (!text(a.title)) return fail('請輸入專輯名稱');
+    if (!text(a.artist) && s.orig.album.artist) return fail('請輸入專輯藝術家');
+    const payload = { trackIds: allTrackIds(), tracks: [], credits: [] };
+    if (albumChanged('title')) payload.album = text(a.title);
+    if (albumChanged('artist')) payload.albumArtist = text(a.artist);
+    if (albumChanged('year')) {
+      const year = Number(text(a.year));
+      if (!text(a.year)) payload.clearYear = true;
+      else if (!Number.isInteger(year) || year < 1900 || year > 2100) return fail('發行年份須為 1900 至 2100 之間的整數');
+      else payload.year = year;
+    }
+    for (const key of ['genre', 'label', 'catalogNumber', 'barcode']) if (albumChanged(key)) payload[key] = text(a[key]);
+    for (const t of s.tracks) {
+      const edit = { id: t.id };
+      if (trackChanged(t, 'title')) {
+        if (!text(t.title)) return fail('曲名不可空白', 'tracks');
+        edit.title = text(t.title);
+      }
+      if (trackChanged(t, 'artist')) {
+        if (!text(t.artist)) return fail('演出者不可空白', 'tracks');
+        edit.artist = text(t.artist);
+      }
+      for (const [key, name] of [['number', 'trackNumber'], ['disc', 'diskNumber']]) {
+        if (!trackChanged(t, key)) continue;
+        const value = wholeNumber(t[key], 9999);
+        if (value === null) return fail('碟片與曲序須為數字', 'tracks');
+        edit[name] = value;
+      }
+      if (Object.keys(edit).length > 1) payload.tracks.push(edit);
+    }
+    for (const role of changedRoles()) {
+      const people = usable(s.credits).filter((r) => mainRole(r.group) === role)
+        .flatMap((r) => r.tracks.map((trackId) => ({ trackId, name: text(r.name), roleRaw: rawOf(r) })));
+      payload.credits.push({ role, people });
+    }
+    const { filePath, dataUrl, url, clear } = s.cover;
+    return Object.assign(payload, { coverFilePath: filePath || null, coverDataUrl: dataUrl || null, coverUrl: url || null, clearCover: !!clear });
+  }
+
+  /** 評分、最愛與稍後聆聽以專輯名稱和藝術家為鍵，改名時一起搬過去。 */
+  function moveAlbumMarks(before, after) {
+    const oldKey = getListenLaterKey(before);
+    const newKey = getListenLaterKey(after);
+    if (oldKey !== newKey) {
+      const stars = getAlbumRating(before);
+      if (stars) {
+        if (!getAlbumRating(after)) setAlbumRating(after, stars);
+        setAlbumRating(before, 0);
+      }
+      const later = getListenLaterAlbums();
+      if (later.some((i) => i && i.key === oldKey)) {
+        saveListenLaterAlbums(later.map((i) => (i && i.key === oldKey ? { ...i, key: newKey, title: after.title, artist: after.artist } : i)));
+      }
+    }
+    const [oldFav, newFav] = [getAlbumKey(before), getAlbumKey(after)];
+    if (oldFav !== newFav && isAlbumFavorite(before)) {
+      const others = state.favorites.albums.filter((k) => ![oldFav, newFav].includes(String(k).toLowerCase()));
+      state.favorites.albums = [...others, newFav];
+      const snapshot = favoriteAlbumSnapshots.get(oldFav);
+      favoriteAlbumSnapshots.delete(oldFav);
+      favoriteAlbumSnapshots.set(newFav, { ...(snapshot || {}), title: after.title, artist: after.artist, year: after.year || '', cover: after.cover || '', tracks: after.tracks, tracksCount: after.tracks.length });
+      saveFavorites();
+    }
+  }
+
+  function updateTrack(t, payload, edit, coverPath) {
+    if (payload.album) t.album = payload.album;
+    if (payload.albumArtist) t.albumArtist = payload.albumArtist;
+    if (payload.clearYear || payload.year) { t.year = payload.year || null; t.date = null; }
+    if (payload.genre !== undefined) { t.genre = payload.genre; t.rawGenre = payload.genre; t.onlineGenre = payload.genre; }
+    if (coverPath !== undefined) t.cover = coverPath;
+    if (edit) {
+      if (edit.title) t.title = edit.title;
+      if (edit.artist) t.artist = edit.artist;
+      if (edit.trackNumber !== undefined) t.trackNumber = edit.trackNumber || null;
+      if (edit.diskNumber !== undefined) { t.diskNumber = edit.diskNumber || null; if ('discNumber' in t) t.discNumber = t.diskNumber; }
+    }
+    // 由製作人員列推得的文字，重新開啟專輯頁時會再填一次
+    for (const { role } of payload.credits) if (['composer', 'lyricist', 'producer', 'arranger'].includes(role)) t[role] = null;
+  }
+
+  async function save() {
+    if (!s || s.saving) return;
+    const payload = buildPayload();
+    if (!payload) return;
+    const saving = s;
+    saving.saving = true;
+    el('btnAlbumEditSave').disabled = true;
+    status('正在儲存變更...', false);
+    try {
+      const res = await api().updateAlbumMetadata(payload);
+      const updated = Number((res && res.updated) || 0);
+      if (!updated) throw new Error('找不到這些曲目');
+      const coverPath = res.coverPath === null || res.coverPath === undefined ? undefined : (res.coverPath || null);
+      const ids = new Set(payload.trackIds);
+      const edits = new Map(payload.tracks.map((t) => [t.id, t]));
+      const before = { title: saving.source.title, artist: saving.source.artist };
+      const genreArtist = text(saving.album.artist) || saving.orig.album.artist;
+      if (payload.genre) setCachedOnlineAlbumGenre(text(saving.album.title), genreArtist, payload.genre, payload.genre, 'manual');
+      for (const t of state.tracks) {
+        if (t && ids.has(String(t.id)) && !t.isTidal) updateTrack(t, payload, edits.get(String(t.id)), coverPath);
+      }
+      const current = state.currentTrack;
+      if (current && ids.has(String(current.id)) && !current.isTidal) {
+        updateTrack(current, payload, edits.get(String(current.id)), coverPath);
+        refreshPlayerAfterAlbumEdit(current);
+      }
+      hide();
+      rebuildLibraryCollections();
+      const album = (state.albums || []).find((a) => a && !a.isTidal && (a.tracks || []).some((t) => ids.has(String(t.id))));
+      if (album) {
+        const key = canonicalAlbumKeyForJs(album);
+        moveAlbumMarks(before, album);
+        if (payload.label !== undefined || key !== saving.key) await reloadAlbumLabel(album, key, saving.key);
+        if (saving.release && saving.release.source === 'musicbrainz' && saving.parts.credits) await link(saving, album, key);
+        if (el('viewAlbumDetail').classList.contains('active')) openAlbumDetail(album);
+      }
+      renderAll();
+      showToast(`已更新本機專輯資料 (${updated} 首曲目)`);
+    } catch (err) {
+      if (s === saving) status(`儲存失敗：${(err && err.message) || err}`);
+      else console.warn('[AlbumEditor]', err);
+    } finally {
+      saving.saving = false;
+      if (s === saving) el('btnAlbumEditSave').disabled = false;
+    }
+  }
+
+  /** 記下這張專輯是哪個 MusicBrainz 版本，人物與作品的連結才會跟曲庫其他專輯接上。 */
+  async function link(saved, album, key) {
+    const pairs = saved.tracks.filter((t) => t.pair >= 0).map((t) => ({ trackId: t.id, index: t.pair }));
+    const local = {
+      albumKey: key, title: album.title, artist: album.artist,
+      tracks: saved.tracks.map((t) => ({ id: t.id, title: t.title, artist: t.artist, number: Number(t.number) || 0, disc: Number(t.disc) || 1, seconds: t.seconds })),
+    };
+    await api().linkAlbumReleaseNative(saved.release.id, local, pairs).catch((e) => console.warn('[AlbumEditor] link', e));
+  }
+
+  // ---------- 事件 ----------
+  function readImage(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('圖片讀取失敗'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function takeImage(blob) {
+    const mine = session;
+    try {
+      const dataUrl = await readImage(blob);
+      if (mine === session && s) setCover({ dataUrl });
+    } catch (err) {
+      status(err.message);
+    }
+  }
+
+  async function pasteImage() {
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find((t) => t.startsWith('image/'));
+        if (type) { await takeImage(await item.getType(type)); return; }
+      }
+      const link = text(await navigator.clipboard.readText());
+      if (/^https?:\/\//.test(link)) { setCover({ url: link }); return; }
+      status('剪貼簿中沒有圖片或圖片網址');
+    } catch (_) {
+      status('請按 Ctrl+V 貼上圖片');
+    }
+  }
+
+  function bindCover() {
+    const zone = el('albumEditCoverDropzone');
+    const choose = async () => {
+      const mine = session;
+      try {
+        const filePath = await api().pickCoverImage();
+        if (filePath && mine === session && s) setCover({ filePath });
+      } catch (err) {
+        status(`選取圖片失敗：${(err && err.message) || err}`);
+      }
+    };
+    zone.addEventListener('click', choose);
+    el('btnAlbumEditPickFile').addEventListener('click', choose);
+    el('btnAlbumEditPasteCover').addEventListener('click', pasteImage);
+    el('btnAlbumEditClearCover').addEventListener('click', () => setCover(s.source.cover ? { clear: true } : {}));
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('is-dragover'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('is-dragover'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('is-dragover');
+      const file = [...((e.dataTransfer && e.dataTransfer.files) || [])].find((f) => f.type.startsWith('image/'));
+      if (file) takeImage(file); else status('請拖曳 JPG、PNG 或 WebP 圖片檔案');
+    });
+    el('albumEditModal').addEventListener('paste', (e) => {
+      const item = [...((e.clipboardData && e.clipboardData.items) || [])].find((i) => i.type.startsWith('image/'));
+      if (!item || !s) return;
+      e.preventDefault();
+      takeImage(item.getAsFile());
+    });
+    el('albumEditCoverUrl').addEventListener('change', (e) => {
+      const url = text(e.target.value);
+      if (!url) { if (s.cover.url) setCover({}); return; }
+      if (/^https?:\/\//.test(url)) setCover({ url }); else status('請輸入有效的 http:// 或 https:// 圖片網址');
+    });
+  }
+
+  function bindTracks() {
+    const box = el('albumEditTracks');
+    box.addEventListener('input', (e) => {
+      const cell = e.target.closest('.album-edit-cell');
+      if (!cell) return;
+      const t = s.tracks[Number(cell.parentElement.dataset.at)];
+      const key = cell.dataset.key;
+      t[key] = e.target.value;
+      const changed = trackChanged(t, key);
+      cell.classList.toggle('is-changed', changed);
+      cell.querySelector('.album-edit-old').textContent = changed ? s.orig.tracks[t.at][key] : '';
+      refreshSummary();
+    });
+    box.addEventListener('change', (e) => {
+      if (e.target.dataset.key !== 'pair') return;
+      s.tracks[Number(e.target.closest('[data-at]').dataset.at)].pair = Number(e.target.value);
+      ['titles', 'numbers', 'artists', 'credits'].filter((k) => s.parts[k]).forEach(applyPart);
+      renderTracks();
+      renderCredits();
+      refreshSummary();
+    });
+  }
+
+  function bindCredits() {
+    const box = el('albumEditCredits');
+    const rowOf = (node) => s.credits[Number(node.closest('[data-row]').dataset.row)];
+    // 改過的列不再沿用資料庫原本的角色文字
+    const touch = (row) => { delete row.raw; };
+    box.addEventListener('input', (e) => {
+      const key = e.target.dataset.key;
+      if (key !== 'name' && key !== 'detail') return;
+      const row = rowOf(e.target);
+      row[key] = e.target.value;
+      if (key === 'detail') touch(row);
+      refreshSummary();
+    });
+    box.addEventListener('change', (e) => {
+      const row = e.target.closest('[data-row]') && rowOf(e.target);
+      if (!row) return;
+      if (e.target.dataset.key === 'group') {
+        row.group = e.target.value;
+        if (['conductor', 'orchestra', 'choir'].includes(row.group)) row.detail = '';
+        touch(row);
+      } else if (e.target.dataset.scope !== undefined) {
+        const id = e.target.dataset.scope;
+        const picked = new Set(isWhole(row) ? allTrackIds() : row.tracks);
+        if (!id) { if (e.target.checked) allTrackIds().forEach((t) => picked.add(t)); else picked.clear(); }
+        else if (e.target.checked) picked.add(id); else picked.delete(id);
+        row.tracks = [...picked].filter(Boolean);
+        const at = e.target.closest('.album-edit-scope-list').scrollTop;
+        renderCredits();
+        const list = box.querySelector('.album-edit-scope-list');
+        if (list) { list.scrollTop = at; const again = list.querySelector(`[data-scope="${CSS.escape(id)}"]`); if (again) again.focus(); }
+        refreshSummary();
+        return;
+      }
+      // 正要點的按鈕不能因為重畫而消失
+      setTimeout(() => { if (s && !box.contains(document.activeElement)) renderCredits(); }, 0);
+      if (e.target.dataset.key === 'group') renderCredits();
+      refreshSummary();
+    });
+    box.addEventListener('click', (e) => {
+      const key = e.target.dataset.key;
+      if (key !== 'scope' && key !== 'remove') return;
+      const row = rowOf(e.target);
+      if (key === 'remove') s.credits.splice(s.credits.indexOf(row), 1);
+      if (key === 'remove' || s.scopeOpen === row) s.scopeOpen = null; else s.scopeOpen = row;
+      renderCredits();
+      refreshSummary();
+    });
+    el('btnAlbumEditAddCredit').addEventListener('click', () => {
+      if (!s.creditsLoaded) return;
+      const last = s.credits[s.credits.length - 1];
+      s.credits.push({ group: last ? last.group : 'composer', name: '', detail: '', tracks: allTrackIds() });
+      renderCredits();
+      const names = box.querySelectorAll('[data-key="name"]');
+      names[names.length - 1].focus();
+      names[names.length - 1].scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function bind() {
+    if (bound) return;
+    bound = true;
+    el('btnCloseAlbumEdit').addEventListener('click', close);
+    el('btnAlbumEditCancel').addEventListener('click', close);
+    el('btnAlbumEditSave').addEventListener('click', save);
+    bindCover();
+    bindTracks();
+    bindCredits();
+    for (const [key, id] of Object.entries(FIELDS)) {
+      el(id).addEventListener('input', (e) => {
+        s.album[key] = e.target.value;
+        markAlbumField(key);
+        if (key === 'artist') syncTrackArtists();
+        refreshSummary();
+      });
+    }
+    el('albumEditSyncTrackArtist').addEventListener('change', () => { syncTrackArtists(); refreshSummary(); });
+    el('btnAlbumEditSearch').addEventListener('click', search);
+    el('albumEditSearchQuery').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); search(); }
+    });
+    el('albumEditSearchResults').addEventListener('click', (e) => {
+      if (e.target.closest('[data-more]')) { s.showWeak = true; renderResults(); return; }
+      const btn = e.target.closest('[data-pick]');
+      if (btn && !s.loading) pick(s.shown[Number(btn.dataset.pick)]);
+    });
+    el('albumEditRelease').addEventListener('change', (e) => {
+      const part = e.target.dataset.part;
+      if (!part) return;
+      s.parts[part] = e.target.checked;
+      applyPart(part);
+      renderCover();
+      renderAlbumFields();
+      renderTracks();
+      renderCredits();
+      refreshSummary();
+    });
+    el('albumEditRelease').addEventListener('click', (e) => { if (e.target.id === 'btnAlbumEditUndo') undoRelease(); });
+    const tabs = [...document.querySelectorAll('#albumEditTabs [data-tab]')];
+    tabs.forEach((tab, i) => {
+      tab.addEventListener('click', () => showTab(tab.dataset.tab));
+      tab.addEventListener('keydown', (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (!step) return;
+        const next = tabs[(i + step + tabs.length) % tabs.length];
+        showTab(next.dataset.tab);
+        next.focus();
+      });
+    });
+  }
+
+  window.openAlbumEditModal = open;
+  window.closeAlbumEditModal = close;
+})();

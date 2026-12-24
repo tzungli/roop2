@@ -22,7 +22,7 @@ use crate::commands::metadata::{mb_send, MbReply};
 
 const API: &str = "https://musicbrainz.org/ws/2/";
 const TRACKLIST: &str = "recordings+artist-credits+labels";
-const EVERYTHING: &str =
+pub(crate) const EVERYTHING: &str =
     "recordings+artist-credits+labels+release-groups+aliases+artist-rels+recording-level-rels+work-rels+work-level-rels";
 /// MusicBrainz keeps growing, so albums it did not know are looked up again after a while.
 const LOOK_AGAIN_SECS: u64 = 120 * 86_400;
@@ -58,7 +58,7 @@ pub(crate) async fn fetch_musicbrainz(path: String, background: bool) -> Fetched
     }
 }
 
-fn search_queries(album: &LocalAlbum) -> Vec<String> {
+pub(crate) fn search_queries(album: &LocalAlbum) -> Vec<String> {
     let artist = if is_collective_artist(&album.artist) { "" } else { album.artist.as_str() };
     let (title, primary_artist, _) = build_search_queries_for_album(&album.title, artist);
     let title = if title.is_empty() { clean_album_title_for_search(&album.title) } else { title };
@@ -479,7 +479,7 @@ pub async fn library_identify_album_state(lib_state: State<'_, LibraryState>, al
 }
 
 /// The release number in a MusicBrainz address, or the number on its own.
-fn release_id_from(input: &str) -> Option<String> {
+pub(crate) fn release_id_from(input: &str) -> Option<String> {
     let lower = input.trim().to_ascii_lowercase();
     if lower.contains('/') && !lower.contains("/release/") {
         return None;

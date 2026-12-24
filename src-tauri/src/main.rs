@@ -29,6 +29,7 @@ use commands::spotify_rx::*;
 use commands::subsonic::*;
 use commands::enrich::*;
 use commands::explore::*;
+use commands::album_edit::*;
 use commands::identify::*;
 use commands::perf_offload::*;
 use commands::radio::*;
@@ -685,7 +686,9 @@ async fn main() {
             metadata_fetch_album_rating,
             metadata_fetch_online_genre,
             metadata_find_artist_by_album,
-            metadata_search_album_candidates,
+            album_edit_search,
+            album_edit_release,
+            album_edit_link,
             metadata_get_discogs_credentials,
             metadata_set_discogs_credentials,
             library_parse_m3u,

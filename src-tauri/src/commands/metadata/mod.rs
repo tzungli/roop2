@@ -12,7 +12,7 @@ pub(super) fn limiter_now_ms() -> u64 {
         .as_millis() as u64
 }
 
-pub(super) struct HostRateLimiter {
+pub(crate) struct HostRateLimiter {
     min_interval_ms: u64,
     cooldown_until_ms: AtomicU64,
     last_req_ms: Mutex<u64>,
@@ -41,7 +41,7 @@ impl HostRateLimiter {
             .saturating_sub(limiter_now_ms())
     }
 
-    fn trigger_cooldown(&self, duration_ms: u64) {
+    pub(crate) fn trigger_cooldown(&self, duration_ms: u64) {
         self.cooldown_until_ms
             .store(limiter_now_ms().saturating_add(duration_ms), Ordering::Relaxed);
     }
@@ -50,7 +50,7 @@ impl HostRateLimiter {
         self.cooldown_until_ms.store(0, Ordering::Relaxed);
     }
 
-    async fn acquire(&self) -> bool {
+    pub(crate) async fn acquire(&self) -> bool {
         self.acquire_with_priority(false).await
     }
 
@@ -102,7 +102,7 @@ impl HostRateLimiter {
     }
 }
 
-pub(super) static ITUNES_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(2600));
+pub(crate) static ITUNES_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(2600));
 pub(super) static WIKI_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(500));
 pub(super) static MB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
 pub(super) static DISCOGS_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
@@ -167,6 +167,10 @@ pub(crate) async fn mb_send(request: reqwest::RequestBuilder, background: bool) 
         );
         MB_LIMITER.trigger_cooldown(wait);
     }
+}
+
+pub(crate) fn mb_cooldown_remaining_ms() -> u64 {
+    MB_LIMITER.cooldown_remaining_ms()
 }
 
 pub(crate) fn mb_is_cooling_down() -> bool {

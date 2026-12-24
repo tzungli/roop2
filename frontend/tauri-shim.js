@@ -531,7 +531,9 @@
       invoke('metadata_fetch_album_rating', { albumTitle, artistName, preferDiscogs: !!preferDiscogs, background: !!background }),
     fetchOnlineGenreNative: (albumTitle, artistName) => invoke('metadata_fetch_online_genre', { albumTitle, artistName }),
     findArtistByAlbumNative: (albumTitle) => invoke('metadata_find_artist_by_album', { albumTitle }),
-    searchAlbumCandidatesNative: (query, artist = '') => invoke('metadata_search_album_candidates', { req: { query, artist } }),
+    searchAlbumReleasesNative: (source, album, query = '') => invoke('album_edit_search', { source, album, query }),
+    getAlbumReleaseNative: (source, id, country, album) => invoke('album_edit_release', { source, id, country, album }),
+    linkAlbumReleaseNative: (id, album, pairs) => invoke('album_edit_link', { id, album, pairs }),
     getDiscogsCredentialsNative: () => invoke('metadata_get_discogs_credentials'),
     setDiscogsCredentialsNative: (token = '') =>
       invoke('metadata_set_discogs_credentials', { token }),

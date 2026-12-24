@@ -1138,20 +1138,8 @@ pub async fn library_update_album_artist(
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAlbumMetadataPayload {
-    #[serde(default)]
-    pub track_ids: Vec<String>,
-    #[serde(default)]
-    pub album: Option<String>,
-    #[serde(default)]
-    pub album_artist: Option<String>,
-    #[serde(default)]
-    pub artist: Option<String>,
-    #[serde(default)]
-    pub year: Option<u32>,
-    #[serde(default)]
-    pub clear_year: bool,
-    #[serde(default)]
-    pub genre: Option<String>,
+    #[serde(flatten)]
+    pub changes: roo_library::AlbumMetadataUpdate,
     #[serde(default)]
     pub cover_file_path: Option<String>,
     #[serde(default)]
@@ -1363,7 +1351,7 @@ pub async fn library_update_album_metadata(
     state: State<'_, LibraryState>,
     payload: UpdateAlbumMetadataPayload,
 ) -> Result<serde_json::Value, String> {
-    if payload.track_ids.is_empty() {
+    if payload.changes.track_ids.is_empty() {
         return Err("未指定任何本機曲目".to_string());
     }
 
@@ -1380,17 +1368,7 @@ pub async fn library_update_album_metadata(
     };
 
     let db = state.db.clone();
-    let cover_for_db = final_cover_path.clone();
-    let upd = roo_library::AlbumMetadataUpdate {
-        track_ids: payload.track_ids,
-        album: payload.album,
-        album_artist: payload.album_artist,
-        artist: payload.artist,
-        year: payload.year,
-        clear_year: payload.clear_year,
-        genre: payload.genre,
-        cover_path: cover_for_db,
-    };
+    let upd = roo_library::AlbumMetadataUpdate { cover_path: final_cover_path.clone(), ..payload.changes };
 
     let updated = tokio::task::spawn_blocking(move || {
         db.update_album_metadata(&upd).map_err(|e| e.to_string())
@@ -2075,6 +2053,7 @@ pub async fn library_export(
         let kv_artists = db.kv_cache_get_all("resolved_artist").unwrap_or_default();
         let kv_misses = db.kv_cache_get_all("credit_miss").unwrap_or_default();
         let kv_cover_accents = db.kv_cache_get_all("cover_accent_v1").unwrap_or_default();
+        let kv = |namespace: &str| db.kv_cache_get_all(namespace).unwrap_or_default();
 
         let mut custom_covers: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
         for cp in tracks
@@ -2166,6 +2145,10 @@ pub async fn library_export(
                 "resolved_artist": kv_artists,
                 "credit_miss": kv_misses,
                 "cover_accent_v1": kv_cover_accents,
+                "album_label": kv(roo_library::NS_LABEL),
+                "album_details": kv(roo_library::NS_DETAILS),
+                "manual_track": kv(roo_library::NS_TRACK),
+                "manual_credits": kv(roo_library::NS_CREDITS),
             },
             "extra": extra
         });
@@ -2358,6 +2341,10 @@ pub async fn library_import(
         }
     }
 
+    // What a person edited in the backup belongs to the tracks that come from it; a track that
+    // is already here keeps what this library says
+    let added_ids: std::collections::HashSet<String> = tracks_to_insert.iter().map(|t| t.id.clone()).collect();
+
     let tracks_added_count = state
         .db
         .bulk_upsert_tracks(&tracks_to_insert)
@@ -2368,7 +2355,10 @@ pub async fn library_import(
         .or_else(|| json.get("data").and_then(|d| d.get("credits")))
         .and_then(|v| v.as_array())
     {
-        let parsed_credits = parse_credit_inputs(credits_arr, "local_tag");
+        let mut parsed_credits = parse_credit_inputs(credits_arr, "local_tag");
+        parsed_credits.retain(|c| {
+            c.source != roo_library::SOURCE_MANUAL || c.track_id.is_empty() || added_ids.contains(&c.track_id)
+        });
         if !parsed_credits.is_empty() {
             let _ = state.db.upsert_credits(&parsed_credits, &[]);
         }
@@ -2476,6 +2466,14 @@ pub async fn library_import(
             if let Some(entries_obj) = val.as_object() {
                 let mut batch = Vec::with_capacity(entries_obj.len());
                 for (ek, ev) in entries_obj {
+                    let track = match ns.as_str() {
+                        roo_library::NS_TRACK => Some(ek.as_str()),
+                        roo_library::NS_CREDITS => roo_library::locked_track_id(ek),
+                        _ => None,
+                    };
+                    if track.is_some_and(|id| !added_ids.contains(id)) {
+                        continue;
+                    }
                     if let Some(s) = ev.as_str() {
                         batch.push((ek.clone(), s.to_string(), now_ms));
                     } else if let Ok(s) = serde_json::to_string(ev) {

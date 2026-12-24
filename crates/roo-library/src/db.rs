@@ -105,27 +105,6 @@ pub struct AlbumStatusInput {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AlbumMetadataUpdate {
-    #[serde(default)]
-    pub track_ids: Vec<String>,
-    #[serde(default)]
-    pub album: Option<String>,
-    #[serde(default)]
-    pub album_artist: Option<String>,
-    #[serde(default)]
-    pub artist: Option<String>,
-    #[serde(default)]
-    pub year: Option<u32>,
-    #[serde(default)]
-    pub clear_year: bool,
-    #[serde(default)]
-    pub genre: Option<String>,
-    #[serde(default)]
-    pub cover_path: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrackPatch {
     #[serde(default, deserialize_with = "de_string_or_empty")]
     pub id: String,
@@ -862,7 +841,7 @@ impl LibraryDatabase {
     }
 
     pub(crate) fn upsert_credit_with_conn(conn: &Connection, c: &CreditRecord) -> Result<()> {
-        if c.person_norm.is_empty() || c.album_key.is_empty() {
+        if c.person_norm.is_empty() || c.album_key.is_empty() || crate::album_edit::role_is_locked(conn, c)? {
             return Ok(());
         }
         let mut stmt = conn.prepare_cached(
@@ -983,6 +962,10 @@ impl LibraryDatabase {
             let _ = conn.execute("DELETE FROM tracks WHERE id = ?1", params![old_id]);
         }
         let preserve_flag: i64 = if preserve_manual { 1 } else { 0 };
+        let manual = if preserve_manual { crate::album_edit::manual_track(conn, &t.id) } else { None }.unwrap_or_default();
+        let eff_title = manual.title.as_ref().unwrap_or(&t.title);
+        let eff_track_number = manual.track_number.map_or(t.track_number, |n| (n > 0).then_some(n));
+        let eff_disk_number = manual.disk_number.map_or(t.disk_number, |n| (n > 0).then_some(n));
         let mut stmt = conn.prepare_cached(
             "INSERT INTO tracks (id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, is_tidal, tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
@@ -1013,15 +996,15 @@ impl LibraryDatabase {
                rg_source = COALESCE(NULLIF(excluded.rg_source, ''), NULLIF(tracks.rg_source, ''));",
         )?;
         stmt.execute(params![
-            t.id, eff_path, t.title, eff_artist, eff_aa, eff_album, eff_year, eff_genre,
-            t.track_number, t.disk_number, t.duration, t.sample_rate, t.bits_per_sample,
+            t.id, eff_path, eff_title, eff_artist, eff_aa, eff_album, eff_year, eff_genre,
+            eff_track_number, eff_disk_number, t.duration, t.sample_rate, t.bits_per_sample,
             t.format, eff_cover, eff_date_added, is_tidal_int, t.tidal_id, t.tidal_album_id, t.audio_quality,
             rg_tg, rg_tp, rg_ag, rg_ap, rg_src, preserve_flag
         ])?;
         Ok(())
     }
 
-    fn load_manual_edited_track_ids_conn(conn: &Connection) -> HashSet<String> {
+    pub(crate) fn load_manual_edited_track_ids_conn(conn: &Connection) -> HashSet<String> {
         conn.query_row(
             "SELECT payload FROM app_cache WHERE cache_key = 'roo_manual_edited_track_ids_v1'",
             [],
@@ -1067,8 +1050,13 @@ impl LibraryDatabase {
         for t in tracks {
             let preserve = manual_ids.contains(&t.id);
             Self::upsert_track_with_conn(&tx, t, preserve)?;
-            for c in extract_artist_credits_from_track(t) {
-                let _ = Self::upsert_credit_with_conn(&tx, &c);
+            if preserve {
+                // What the file says is not what the album is called here
+                Self::refresh_track_meta_credits_conn(&tx, &t.id)?;
+            } else {
+                for c in extract_artist_credits_from_track(t) {
+                    let _ = Self::upsert_credit_with_conn(&tx, &c);
+                }
             }
             count += 1;
         }
@@ -1298,8 +1286,16 @@ impl LibraryDatabase {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let mut saved = 0usize;
+        let manual_ids = Self::load_manual_edited_track_ids_conn(&tx);
         for c in credits {
-            if Self::upsert_credit_with_conn(&tx, c).is_ok() {
+            // A scan names the album as the file does; a renamed album keeps its people together
+            let renamed = if c.source == "local_tag" && manual_ids.contains(&c.track_id) {
+                crate::album_edit::album_key_of(&tx, &c.track_id).ok().filter(|key| *key != c.album_key)
+            } else {
+                None
+            };
+            let moved = renamed.map(|album_key| CreditRecord { album_key, ..c.clone() });
+            if Self::upsert_credit_with_conn(&tx, moved.as_ref().unwrap_or(c)).is_ok() {
                 saved += 1;
             }
         }
@@ -1709,80 +1705,6 @@ impl LibraryDatabase {
         Ok(updated)
     }
 
-    /// Batch-update local album metadata & custom cover by explicit `track_ids`.
-    /// Strictly refuses TIDAL cloud tracks (`is_tidal = 1` or `tidal://` paths) and never touches audio files.
-    pub fn update_album_metadata(&self, upd: &AlbumMetadataUpdate) -> Result<usize> {
-        let mut seen = HashSet::new();
-        let target_ids: Vec<String> = upd
-            .track_ids
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && seen.insert(s.clone()))
-            .collect();
-        if target_ids.is_empty() {
-            return Ok(0);
-        }
-
-        let alb_clean = upd.album.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        let aa_clean = upd.album_artist.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        let art_clean = upd.artist.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        let genre_clean = upd.genre.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        let clear_year_flag: i64 = if upd.clear_year { 1 } else { 0 };
-        let year_val: Option<i64> = upd.year.filter(|&y| y > 0).map(|y| y as i64);
-
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        let mut total_updated = 0usize;
-        {
-            let mut stmt = tx.prepare(
-                "UPDATE tracks
-                 SET album = COALESCE(?2, album),
-                     album_artist = COALESCE(?3, album_artist),
-                     artist = COALESCE(?4, artist),
-                     year = CASE WHEN ?5 != 0 THEN NULL WHEN ?6 IS NOT NULL THEN ?6 ELSE year END,
-                     genre = COALESCE(?7, genre),
-                     cover_path = CASE WHEN ?8 IS NOT NULL THEN NULLIF(?8, '') ELSE cover_path END
-                 WHERE id = ?1
-                   AND COALESCE(is_tidal, 0) = 0
-                   AND LOWER(COALESCE(path, '')) NOT LIKE 'tidal://%'",
-            )?;
-            for tid in &target_ids {
-                let changed = stmt.execute(params![
-                    tid,
-                    alb_clean,
-                    aa_clean,
-                    art_clean,
-                    clear_year_flag,
-                    year_val,
-                    genre_clean,
-                    upd.cover_path,
-                ])?;
-                if changed > 0 {
-                    total_updated += changed;
-                    Self::refresh_track_meta_credits_conn(&tx, tid)?;
-                }
-            }
-        }
-        if total_updated > 0 {
-            let mut manual_ids = Self::load_manual_edited_track_ids_conn(&tx);
-            for tid in &target_ids {
-                manual_ids.insert(tid.clone());
-            }
-            if let Ok(payload) = serde_json::to_string(&manual_ids.into_iter().collect::<Vec<String>>()) {
-                let _ = tx.execute(
-                    "INSERT INTO app_cache (cache_key, payload, updated_at)
-                     VALUES ('roo_manual_edited_track_ids_v1', ?1, ?2)
-                     ON CONFLICT(cache_key) DO UPDATE SET
-                       payload = excluded.payload,
-                       updated_at = excluded.updated_at",
-                    params![payload, now_unix_secs()],
-                );
-            }
-        }
-        tx.commit()?;
-        Ok(total_updated)
-    }
-
     fn row_to_track_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {
         let is_tidal_int: i64 = row.get(16)?;
         let path: String = row.get(1)?;
@@ -1815,7 +1737,7 @@ impl LibraryDatabase {
         })
     }
 
-    fn refresh_track_meta_credits_conn(conn: &Connection, track_id: &str) -> Result<()> {
+    pub(crate) fn refresh_track_meta_credits_conn(conn: &Connection, track_id: &str) -> Result<()> {
         let _ = conn.execute(
             "DELETE FROM track_credits WHERE track_id = ?1 AND source = 'track_meta'",
             params![track_id],
@@ -1843,6 +1765,8 @@ impl LibraryDatabase {
         let tx = conn.transaction()?;
         let mut updated = 0usize;
         let mut credit_refresh_ids: Vec<String> = Vec::new();
+        // These patches come from lookups; an album the person edited keeps the person's texts
+        let manual_ids = Self::load_manual_edited_track_ids_conn(&tx);
         {
             let mut stmt = tx.prepare_cached(
                 "UPDATE tracks
@@ -1869,14 +1793,15 @@ impl LibraryDatabase {
                 if id.is_empty() {
                     continue;
                 }
+                let open = !manual_ids.contains(id);
                 let changed = stmt.execute(params![
                     id,
-                    p.genre.as_deref(),
-                    p.artist.as_deref(),
-                    p.album_artist.as_deref(),
-                    p.album.as_deref(),
-                    p.title.as_deref(),
-                    p.year.filter(|&y| y > 0),
+                    p.genre.as_deref().filter(|_| open),
+                    p.artist.as_deref().filter(|_| open),
+                    p.album_artist.as_deref().filter(|_| open),
+                    p.album.as_deref().filter(|_| open),
+                    p.title.as_deref().filter(|_| open),
+                    p.year.filter(|&y| y > 0 && open),
                     p.sample_rate.filter(|&sr| sr > 0),
                     p.bits_per_sample.filter(|&bps| bps > 0),
                     p.format.as_deref(),
@@ -3543,11 +3468,15 @@ impl LibraryDatabase {
         }
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO metadata_kv_cache (namespace, entry_key, value_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(namespace, entry_key) DO UPDATE SET
-               value_json = excluded.value_json,
-               updated_at = excluded.updated_at",
+            &format!(
+                "INSERT INTO metadata_kv_cache (namespace, entry_key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(namespace, entry_key) DO UPDATE SET
+                   value_json = excluded.value_json,
+                   updated_at = excluded.updated_at
+                 {}",
+                crate::album_edit::KEEP_MANUAL_ROWS
+            ),
             params![ns, k, value_json, updated_at],
         )?;
         Ok(())
@@ -3566,13 +3495,15 @@ impl LibraryDatabase {
         let tx = conn.transaction()?;
         let mut count = 0usize;
         {
-            let mut stmt = tx.prepare_cached(
+            let mut stmt = tx.prepare_cached(&format!(
                 "INSERT INTO metadata_kv_cache (namespace, entry_key, value_json, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(namespace, entry_key) DO UPDATE SET
                    value_json = excluded.value_json,
-                   updated_at = excluded.updated_at",
-            )?;
+                   updated_at = excluded.updated_at
+                 {}",
+                crate::album_edit::KEEP_MANUAL_ROWS
+            ))?;
             for (k, val, ts) in entries {
                 let kt = k.trim();
                 if !kt.is_empty() {
@@ -5016,7 +4947,7 @@ mod tests {
         };
         db.bulk_upsert_tracks(&[local_t.clone(), tidal_t.clone()]).unwrap();
 
-        let upd = AlbumMetadataUpdate {
+        let upd = crate::AlbumMetadataUpdate {
             track_ids: vec!["loc_1".to_string(), "tidal_1".to_string()],
             album: Some("New Local Album".to_string()),
             album_artist: Some("New Artist".to_string()),
@@ -5025,6 +4956,7 @@ mod tests {
             clear_year: false,
             genre: Some("Jazz".to_string()),
             cover_path: Some("C:\\covers\\custom_1234.jpg".to_string()),
+            ..Default::default()
         };
         let updated = db.update_album_metadata(&upd).unwrap();
         assert_eq!(updated, 1, "Only local track must be updated, TIDAL track must be refused");

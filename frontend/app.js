@@ -13341,15 +13341,16 @@ function renderAlbumMetadata(album) {
     if (rawY && !isNaN(rawY)) year = `${rawY} 年`;
   }
 
+  const labelIsManual = isManualAlbumLabel(album);
   let label = album.label || null;
-  if (!label && album.copyright) {
+  if (!label && !labelIsManual && album.copyright) {
     const clean = album.copyright.replace(/^[℗©pPcC0-9\s,\.\-]+/, '').replace(/(under exclusive license to|licensed to|a division of).*$/i, '').trim();
     if (clean && clean.length > 2) label = clean;
   }
 
   (album.tracks || []).forEach(t => {
-    if (!label && t.label) label = t.label;
-    if (!label && t.copyright) {
+    if (!label && !labelIsManual && t.label) label = t.label;
+    if (!label && !labelIsManual && t.copyright) {
       const clean = t.copyright.replace(/^[℗©pPcC0-9\s,\.\-]+/, '').replace(/(under exclusive license to|licensed to|a division of).*$/i, '').trim();
       if (clean && clean.length > 2) label = clean;
     }
@@ -13373,10 +13374,10 @@ function renderAlbumMetadata(album) {
   if (durationEl) durationEl.textContent = tracksDurationText;
 
   // Background fetch online enrichment if label, year, or local cover is missing
-  if (!label || year === '未載明' || (!album.isTidal && !album.cover)) {
+  if ((!label && !labelIsManual) || year === '未載明' || (!album.isTidal && !album.cover)) {
     fetchOnlineAlbumCredits(album).then(onlineCredits => {
       if (state.activeAlbumDetail && state.activeAlbumDetail.title === album.title && state.activeAlbumDetail.artist === album.artist) {
-        if (!label && onlineCredits.label) {
+        if (!label && !labelIsManual && onlineCredits.label) {
           label = onlineCredits.label;
           if (companyEl) {
             companyEl.textContent = label;
@@ -13504,13 +13505,34 @@ function setAlbumYearLink(yearEl, text) {
 const albumLabelStore = new Map();
 let _storedLabelsTimer = null;
 
-function parseStoredLabel(raw) {
-  try { return String(JSON.parse(raw).label || '').trim(); } catch (_) { return ''; }
+// 使用者自己填的廠牌（包含刻意留空）：線上查到的與檔案標籤都不能取代
+const manualAlbumLabels = new Set();
+
+function isManualAlbumLabel(album) {
+  return manualAlbumLabels.has(canonicalAlbumKeyForJs(album));
+}
+
+function parseStoredLabel(raw, key = '') {
+  try {
+    const entry = JSON.parse(raw);
+    if (key) manualAlbumLabels[entry.manual ? 'add' : 'delete'](key);
+    return String(entry.label || '').trim();
+  } catch (_) { return ''; }
+}
+
+async function reloadAlbumLabel(album, key, oldKey) {
+  if (oldKey !== key) {
+    albumLabelStore.delete(oldKey);
+    manualAlbumLabels.delete(oldKey);
+  }
+  const label = parseStoredLabel(await window.electronAPI.kvCacheGetNative('album_label', key).catch(() => ''), key);
+  if (label) albumLabelStore.set(key, label); else albumLabelStore.delete(key);
+  if (label || manualAlbumLabels.has(key)) album.label = label;
 }
 
 function rememberAlbumLabel(album, label, persist = false) {
   const value = String(label || '').trim();
-  if (!album || !value) return;
+  if (!album || !value || isManualAlbumLabel(album)) return;
   if (!album.label) album.label = value;
   const key = canonicalAlbumKeyForJs(album);
   const isNew = albumLabelStore.get(key) !== value;
@@ -13522,7 +13544,12 @@ function rememberAlbumLabel(album, label, persist = false) {
 
 function applyStoredAlbumLabels() {
   for (const album of state.albums || []) {
-    if (!album || albumLabelValue(album)) continue;
+    if (!album) continue;
+    if (manualAlbumLabels.size && isManualAlbumLabel(album)) {
+      album.label = albumLabelStore.get(canonicalAlbumKeyForJs(album)) || '';
+      continue;
+    }
+    if (albumLabelValue(album)) continue;
     const stored = albumLabelStore.get(canonicalAlbumKeyForJs(album));
     if (stored) {
       album.label = stored;
@@ -13544,7 +13571,7 @@ async function loadStoredAlbumLabels() {
   try {
     const rows = await window.electronAPI.kvCacheGetAllNative('album_label');
     for (const [key, raw] of Object.entries(rows || {})) {
-      const label = parseStoredLabel(raw);
+      const label = parseStoredLabel(raw, key);
       if (label) albumLabelStore.set(key, label);
     }
   } catch (_) {}
@@ -13553,7 +13580,7 @@ async function loadStoredAlbumLabels() {
 
 async function refreshStoredAlbumLabel(albumKey) {
   if (!albumKey || !window.electronAPI.kvCacheGetNative) return;
-  const label = parseStoredLabel(await window.electronAPI.kvCacheGetNative('album_label', albumKey).catch(() => ''));
+  const label = parseStoredLabel(await window.electronAPI.kvCacheGetNative('album_label', albumKey).catch(() => ''), albumKey);
   if (!label || albumLabelStore.get(albumKey) === label) return;
   albumLabelStore.set(albumKey, label);
   if (!_storedLabelsTimer) {
@@ -14017,6 +14044,8 @@ const ORCHESTRA_NAME_RE = /orchest|orkest|philharmoni|symphony|symphoniker|sinfo
 function getCreditGroup(role, roleRaw, personName) {
   const raw = String(roleRaw || '').trim().toLowerCase();
   const name = String(personName || '');
+  if (role === 'musician' && raw === CREDIT_GROUP_LABELS.orchestra) return 'orchestra';
+  if (role === 'musician' && raw === CREDIT_GROUP_LABELS.choir) return 'choir';
   if (role === 'artist') {
     if (CHOIR_NAME_RE.test(name)) return 'choir';
     return ORCHESTRA_NAME_RE.test(name) ? 'orchestra' : role;
@@ -14391,7 +14420,7 @@ function renderAlbumCreditsBody(album, credits, sourceLabelText = '') {
       });
     }
     const raw = String(c.roleRaw || '').trim();
-    if (raw && raw.toLowerCase() !== role && raw.toLowerCase() !== storedRole && raw.toLowerCase() !== 'artist' && raw.toLowerCase() !== 'album artist') {
+    if (raw && raw !== CREDIT_GROUP_LABELS[role] && raw.toLowerCase() !== role && raw.toLowerCase() !== storedRole && raw.toLowerCase() !== 'artist' && raw.toLowerCase() !== 'album artist') {
       map.get(pNorm).details.add(raw);
     }
   }
@@ -14879,6 +14908,7 @@ function resolveAlbumCreditsSourceBadge(album, credits) {
   if (hasMb) sources.push('MusicBrainz');
   if (hasBaidu) sources.push('百度百科');
   if (hasNetease) sources.push('網易雲音樂');
+  if ((credits || []).some(c => c && c.source === 'manual')) sources.unshift('手動編輯');
   if (sources.length > 0) return `資料來源：本機標籤 + ${sources.join(' / ')} 資料庫比對`;
   return '資料來源：本機檔案內嵌標籤';
 }
@@ -36842,572 +36872,14 @@ function updateTidalUIStatus() {
   setTimeout(() => runUpdateCheck(false), 4500);
 })();
 
-// =========================================================================
-// Local-Only Album Metadata & Cover Editor Modal
-// =========================================================================
-const _albumEditState = {
-  bound: false,
-  album: null,
-  trackIds: [],
-  coverFilePath: null,
-  coverDataUrl: null,
-  coverUrl: null,
-  clearCover: false,
-  candidates: [],
-  searchSeq: 0,
-  saving: false,
-};
-
-function isAlbumEditReadOnlyTidal(album) {
-  if (!album || album.isTidal) return true;
-  const tracks = Array.isArray(album.tracks) ? album.tracks : [];
-  if (!tracks.length) return true;
-  return !tracks.some(
-    (tr) => tr && tr.id && !tr.isTidal && !String(tr.filePath || tr.path || '').toLowerCase().startsWith('tidal://')
-  );
-}
-
-function setAlbumEditStatus(msg = '', isError = true) {
-  const el = document.getElementById('albumEditStatusText');
-  if (!el) return;
-  el.textContent = msg;
-  el.style.color = isError ? '#f87171' : 'var(--text-sub)';
-}
-
-function updateAlbumEditCoverPreview({ filePath = null, dataUrl = null, url = null, clear = false, badge = '' } = {}) {
-  _albumEditState.coverFilePath = filePath || null;
-  _albumEditState.coverDataUrl = dataUrl || null;
-  _albumEditState.coverUrl = url || null;
-  _albumEditState.clearCover = !!clear;
-
-  const img = document.getElementById('albumEditCoverPreview');
-  const chip = document.getElementById('albumEditCoverSourceChip');
-  const alb = _albumEditState.album || {};
-  const svgFallback = createSvgCover(
-    (document.getElementById('albumEditTitleInput')?.value || alb.title || 'Album'),
-    (document.getElementById('albumEditArtistInput')?.value || alb.artist || 'Artist'),
-    '#27272a',
-    '#18181b'
-  );
-
-  if (img) {
-    let previewSrc = '';
-    if (clear) {
-      previewSrc = svgFallback;
-    } else if (dataUrl) {
-      previewSrc = dataUrl;
-    } else if (url) {
-      previewSrc = url;
-    } else if (filePath) {
-      previewSrc = formatCoverSrc(filePath) || svgFallback;
-    } else {
-      previewSrc = formatCoverSrc(alb.cover) || svgFallback;
-    }
-    img.onerror = () => {
-      img.onerror = null;
-      img.src = svgFallback;
-    };
-    img.src = previewSrc;
-  }
-
-  if (chip) {
-    if (badge) {
-      chip.textContent = badge;
-      chip.style.display = 'inline-block';
-    } else {
-      chip.textContent = '';
-      chip.style.display = 'none';
-    }
-  }
-}
-
-function readImageBlobAsDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('圖片讀取失敗'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function copyAlbumEditFieldText(text, label) {
-  const val = String(text || '').trim();
-  if (!val) return;
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(val);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = val;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
-    showToast(`已複製${label}`);
-  } catch (err) {
-    showToast(`複製失敗：${err?.message || err}`);
-  }
-}
-
-function renderAlbumEditSearchResults(candidates) {
-  const container = document.getElementById('albumEditSearchResults');
-  const statusEl = document.getElementById('albumEditSearchStatus');
-  if (!container) return;
-
-  _albumEditState.candidates = Array.isArray(candidates) ? candidates : [];
-  if (!_albumEditState.candidates.length) {
-    if (statusEl) {
-      statusEl.textContent = '找不到相符的線上專輯資料，請嘗試調整關鍵字';
-      statusEl.style.display = 'block';
-    }
-    container.innerHTML = '';
-    return;
-  }
-
-  if (statusEl) {
-    statusEl.textContent = `找到 ${_albumEditState.candidates.length} 筆結果（可複製或一鍵帶入）`;
-    statusEl.style.display = 'block';
-  }
-
-  container.innerHTML = _albumEditState.candidates.map((cand, idx) => {
-    const thumbSrc = cand.thumbUrl || cand.coverUrl || createSvgCover(cand.title || 'Album', cand.artist || '', '#27272a', '#18181b');
-    const chipsHtml = [
-      cand.year ? `<button type="button" class="album-edit-cand-chip-btn" data-cand-idx="${idx}" data-action="fill-year" title="點擊帶入年份">年份: ${escapeXml(cand.year)}</button>` : '',
-      cand.genre ? `<button type="button" class="album-edit-cand-chip-btn" data-cand-idx="${idx}" data-action="fill-genre" title="點擊帶入曲風">${escapeXml(cand.genre)}</button>` : '',
-      cand.label ? `<button type="button" class="album-edit-cand-chip-btn" data-cand-idx="${idx}" data-action="copy-label" title="點擊複製廠牌">${escapeXml(cand.label)}</button>` : '',
-    ].filter(Boolean).join('');
-
-    return `
-      <div class="album-edit-cand-card">
-        <div class="album-edit-cand-thumb">
-          <img src="${escapeXml(thumbSrc)}" alt="${escapeXml(cand.title || '')}" loading="lazy" onerror="this.onerror=null;this.style.opacity='0.25';" />
-          ${cand.resolution ? `<span class="album-edit-cand-res">${escapeXml(cand.resolution)}</span>` : ''}
-        </div>
-        <div class="album-edit-cand-info">
-          <div class="album-edit-cand-head">
-            <span class="album-edit-cand-val is-title" title="${escapeXml(cand.title || '')}">${escapeXml(cand.title || '')}</span>
-            <span class="album-edit-cand-source">${escapeXml(cand.source || '')}</span>
-          </div>
-          <div class="album-edit-cand-row">
-            <span class="album-edit-cand-val is-sub" title="${escapeXml(cand.artist || '')}">${escapeXml(cand.artist || '未知藝術家')}</span>
-            <div class="album-edit-mini-btns">
-              <button type="button" class="album-edit-mini-btn" data-cand-idx="${idx}" data-action="copy-title">複製名稱</button>
-              <button type="button" class="album-edit-mini-btn" data-cand-idx="${idx}" data-action="copy-artist">複製歌手</button>
-            </div>
-          </div>
-          ${chipsHtml ? `<div class="album-edit-cand-chips">${chipsHtml}</div>` : ''}
-          <div class="album-edit-cand-actions">
-            ${cand.coverUrl ? `<button type="button" class="album-edit-mini-btn" data-cand-idx="${idx}" data-action="fill-cover">僅帶入封面</button>` : ''}
-            ${cand.coverUrl ? `<button type="button" class="album-edit-mini-btn" data-cand-idx="${idx}" data-action="copy-cover-url">複製封面網址</button>` : ''}
-            <button type="button" class="album-edit-mini-btn" data-cand-idx="${idx}" data-action="fill-all">帶入全部</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-async function runAlbumEditSearch() {
-  const input = document.getElementById('albumEditSearchQuery');
-  const statusEl = document.getElementById('albumEditSearchStatus');
-  const container = document.getElementById('albumEditSearchResults');
-  const q = String(input?.value || '').trim();
-  if (!q) {
-    if (statusEl) {
-      statusEl.textContent = '請輸入專輯名稱或藝術家關鍵字';
-      statusEl.style.display = 'block';
-    }
-    return;
-  }
-
-  const seq = ++_albumEditState.searchSeq;
-  if (statusEl) {
-    statusEl.textContent = '正在搜尋 iTunes / MusicBrainz...';
-    statusEl.style.display = 'block';
-  }
-  if (container) container.innerHTML = '';
-
-  try {
-    const res = await window.electronAPI.searchAlbumCandidatesNative(q, '');
-    if (seq !== _albumEditState.searchSeq) return;
-    renderAlbumEditSearchResults(res);
-  } catch (err) {
-    if (seq !== _albumEditState.searchSeq) return;
-    if (statusEl) {
-      statusEl.textContent = `搜尋失敗：${err?.message || err}`;
-      statusEl.style.display = 'block';
-    }
-  }
-}
-
-function closeAlbumEditModal() {
-  const modal = document.getElementById('albumEditModal');
-  if (modal) modal.style.display = 'none';
-  _albumEditState.album = null;
-  _albumEditState.trackIds = [];
-  _albumEditState.saving = false;
-  setAlbumEditStatus('');
-}
-
-async function saveAlbumEditChanges() {
-  if (_albumEditState.saving || !_albumEditState.album) return;
-  if (isAlbumEditReadOnlyTidal(_albumEditState.album) || !_albumEditState.trackIds.length) {
-    setAlbumEditStatus('TIDAL 雲端專輯不允許編輯資料或封面');
-    return;
-  }
-
-  const titleVal = String(document.getElementById('albumEditTitleInput')?.value || '').trim();
-  if (!titleVal) {
-    setAlbumEditStatus('請輸入專輯名稱');
-    return;
-  }
-
-  const artistVal = String(document.getElementById('albumEditArtistInput')?.value || '').trim();
-  const syncArtist = !!document.getElementById('albumEditSyncTrackArtist')?.checked;
-  const yearRaw = String(document.getElementById('albumEditYearInput')?.value || '').trim();
-  let yearVal = null;
-  let clearYear = false;
-  if (yearRaw === '') {
-    clearYear = true;
-  } else {
-    const parsed = Number(yearRaw);
-    if (!Number.isInteger(parsed) || parsed < 1900 || parsed > 2100) {
-      setAlbumEditStatus('發行年份須為 1900 至 2100 之間的整數');
-      return;
-    }
-    yearVal = parsed;
-  }
-  const genreVal = String(document.getElementById('albumEditGenreInput')?.value || '').trim();
-
-  const saveBtn = document.getElementById('btnAlbumEditSave');
-  _albumEditState.saving = true;
-  if (saveBtn) saveBtn.disabled = true;
-  setAlbumEditStatus('正在儲存變更...', false);
-
-  try {
-    const res = await window.electronAPI.updateAlbumMetadata({
-      trackIds: _albumEditState.trackIds,
-      album: titleVal,
-      albumArtist: artistVal || null,
-      artist: syncArtist && artistVal ? artistVal : null,
-      year: yearVal,
-      clearYear,
-      genre: genreVal || null,
-      coverFilePath: _albumEditState.coverFilePath,
-      coverDataUrl: _albumEditState.coverDataUrl,
-      coverUrl: _albumEditState.coverUrl,
-      clearCover: _albumEditState.clearCover,
-    });
-
-    const updatedCount = Number(res?.updated || 0);
-    if (updatedCount <= 0) {
-      setAlbumEditStatus('未更新任何本機曲目（TIDAL 雲端項目受唯讀保護）');
-      return;
-    }
-
-    const editedIdSet = new Set(_albumEditState.trackIds);
-    const hasNewCover = res && Object.prototype.hasOwnProperty.call(res, 'coverPath') && res.coverPath !== null && res.coverPath !== undefined;
-    const resolvedCoverPath = hasNewCover ? (res.coverPath || null) : undefined;
-
-    for (const t of state.tracks) {
-      if (!t || !editedIdSet.has(t.id) || t.isTidal) continue;
-      t.album = titleVal;
-      if (artistVal) {
-        t.albumArtist = artistVal;
-        if (syncArtist) t.artist = artistVal;
-      }
-      t.year = clearYear ? null : yearVal;
-      if (genreVal) {
-        t.rawGenre = genreVal;
-        t.genre = genreVal;
-      }
-      if (resolvedCoverPath !== undefined) {
-        t.cover = resolvedCoverPath;
-      }
-    }
-
-    if (state.currentTrack && editedIdSet.has(state.currentTrack.id) && !state.currentTrack.isTidal) {
-      state.currentTrack.album = titleVal;
-      if (artistVal) {
-        state.currentTrack.albumArtist = artistVal;
-        if (syncArtist) state.currentTrack.artist = artistVal;
-      }
-      state.currentTrack.year = clearYear ? null : yearVal;
-      if (genreVal) {
-        state.currentTrack.rawGenre = genreVal;
-        state.currentTrack.genre = genreVal;
-      }
-      if (resolvedCoverPath !== undefined) {
-        state.currentTrack.cover = resolvedCoverPath;
-      }
-      if (playerTitle) playerTitle.textContent = state.currentTrack.title;
-      if (playerArtist) setPlayerArtistLine(state.currentTrack);
-      if (playerCoverImg) {
-        const nextCover = formatCoverSrc(state.currentTrack.cover || '');
-        const fallbackSvg = createSvgCover(state.currentTrack.album || '', state.currentTrack.artist || '', '#27272a', '#09090b');
-        playerCoverImg.src = nextCover || fallbackSvg;
-        if (typeof updateAlbumAccentFromCover === 'function') {
-          updateAlbumAccentFromCover(nextCover || '');
-        }
-      }
-    }
-
-    rebuildLibraryCollections();
-    const rebuiltAlbum = (state.albums || []).find(
-      (a) => a && !a.isTidal && Array.isArray(a.tracks) && a.tracks.some((tr) => editedIdSet.has(tr.id))
-    );
-    closeAlbumEditModal();
-    if (rebuiltAlbum && document.getElementById('viewAlbumDetail')?.classList.contains('active')) {
-      openAlbumDetail(rebuiltAlbum);
-    }
-    if (typeof renderAll === 'function') renderAll();
-    showToast(`已更新本機專輯資料 (${updatedCount} 首曲目)`);
-  } catch (err) {
-    setAlbumEditStatus(`儲存失敗：${err?.message || err}`);
-  } finally {
-    _albumEditState.saving = false;
-    if (saveBtn) saveBtn.disabled = false;
-  }
-}
-
-function bindAlbumEditModalEvents() {
-  if (_albumEditState.bound) return;
-  _albumEditState.bound = true;
-
-  document.getElementById('btnCloseAlbumEdit')?.addEventListener('click', closeAlbumEditModal);
-  document.getElementById('btnAlbumEditCancel')?.addEventListener('click', closeAlbumEditModal);
-  document.getElementById('btnAlbumEditSave')?.addEventListener('click', saveAlbumEditChanges);
-
-  document.getElementById('btnAlbumEditPickFile')?.addEventListener('click', async () => {
-    try {
-      const picked = await window.electronAPI.pickCoverImage();
-      if (picked) {
-        const urlInput = document.getElementById('albumEditCoverUrl');
-        if (urlInput) urlInput.value = '';
-        updateAlbumEditCoverPreview({ filePath: picked, badge: '本機圖片' });
-        setAlbumEditStatus('');
-      }
-    } catch (err) {
-      setAlbumEditStatus(`選取圖片失敗：${err?.message || err}`);
-    }
-  });
-
-  document.getElementById('btnAlbumEditPasteCover')?.addEventListener('click', async () => {
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
-        const items = await navigator.clipboard.read();
-        for (const item of items) {
-          const imgType = item.types.find((tp) => tp.startsWith('image/'));
-          if (imgType) {
-            const blob = await item.getType(imgType);
-            const dataUrl = await readImageBlobAsDataUrl(blob);
-            updateAlbumEditCoverPreview({ dataUrl, badge: '剪貼簿圖片' });
-            setAlbumEditStatus('');
-            return;
-          }
-        }
-      }
-      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
-        const txt = String(await navigator.clipboard.readText() || '').trim();
-        if (txt.startsWith('http://') || txt.startsWith('https://')) {
-          const urlInput = document.getElementById('albumEditCoverUrl');
-          if (urlInput) urlInput.value = txt;
-          updateAlbumEditCoverPreview({ url: txt, badge: '剪貼簿網址' });
-          setAlbumEditStatus('');
-          return;
-        }
-      }
-      setAlbumEditStatus('剪貼簿中沒有圖片或圖片網址（亦可直接按 Ctrl+V 貼上）');
-    } catch (err) {
-      setAlbumEditStatus('請按 Ctrl+V 直接貼上圖片或圖片網址');
-    }
-  });
-
-  document.getElementById('btnAlbumEditClearCover')?.addEventListener('click', () => {
-    const urlInput = document.getElementById('albumEditCoverUrl');
-    if (urlInput) urlInput.value = '';
-    updateAlbumEditCoverPreview({ clear: true, badge: '將清除封面' });
-  });
-
-  document.getElementById('btnAlbumEditApplyUrl')?.addEventListener('click', () => {
-    const url = String(document.getElementById('albumEditCoverUrl')?.value || '').trim();
-    if (!url || !(url.startsWith('http://') || url.startsWith('https://'))) {
-      setAlbumEditStatus('請輸入有效的 http:// 或 https:// 圖片網址');
-      return;
-    }
-    updateAlbumEditCoverPreview({ url, badge: '網址預覽' });
-    setAlbumEditStatus('');
-  });
-
-  const dropzone = document.getElementById('albumEditCoverDropzone');
-  if (dropzone) {
-    dropzone.addEventListener('click', () => document.getElementById('btnAlbumEditPickFile')?.click());
-    dropzone.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      dropzone.classList.add('is-dragover');
-    });
-    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('is-dragover'));
-    dropzone.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      dropzone.classList.remove('is-dragover');
-      const files = Array.from(e.dataTransfer?.files || []);
-      const imgFile = files.find((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(f.name));
-      if (!imgFile) {
-        setAlbumEditStatus('請拖曳 JPG、PNG 或 WebP 圖片檔案');
-        return;
-      }
-      try {
-        const dataUrl = await readImageBlobAsDataUrl(imgFile);
-        const urlInput = document.getElementById('albumEditCoverUrl');
-        if (urlInput) urlInput.value = '';
-        updateAlbumEditCoverPreview({ dataUrl, badge: '拖曳圖片' });
-        setAlbumEditStatus('');
-      } catch (err) {
-        setAlbumEditStatus(`讀取拖曳圖片失敗：${err?.message || err}`);
-      }
-    });
-  }
-
-  document.getElementById('albumEditModal')?.addEventListener('paste', async (e) => {
-    const modal = document.getElementById('albumEditModal');
-    if (!modal || modal.style.display === 'none') return;
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find((it) => it.type && it.type.startsWith('image/'));
-    if (imgItem) {
-      e.preventDefault();
-      const blob = imgItem.getAsFile();
-      if (blob) {
-        const dataUrl = await readImageBlobAsDataUrl(blob);
-        const urlInput = document.getElementById('albumEditCoverUrl');
-        if (urlInput) urlInput.value = '';
-        updateAlbumEditCoverPreview({ dataUrl, badge: '剪貼簿圖片' });
-        setAlbumEditStatus('');
-      }
-    }
-  });
-
-  document.getElementById('btnAlbumEditSearch')?.addEventListener('click', runAlbumEditSearch);
-  document.getElementById('albumEditSearchQuery')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      runAlbumEditSearch();
-    }
-  });
-
-  document.getElementById('albumEditSearchResults')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-cand-idx][data-action]');
-    if (!btn) return;
-    const idx = Number(btn.getAttribute('data-cand-idx'));
-    const action = btn.getAttribute('data-action');
-    const cand = _albumEditState.candidates[idx];
-    if (!cand) return;
-
-    if (action === 'copy-title') {
-      copyAlbumEditFieldText(cand.title, '專輯名稱');
-    } else if (action === 'copy-artist') {
-      copyAlbumEditFieldText(cand.artist, '藝術家名稱');
-    } else if (action === 'copy-label') {
-      copyAlbumEditFieldText(cand.label, '唱片廠牌');
-    } else if (action === 'copy-cover-url') {
-      copyAlbumEditFieldText(cand.coverUrl, '封面網址');
-    } else if (action === 'fill-year') {
-      const yr = document.getElementById('albumEditYearInput');
-      if (yr && cand.year) yr.value = cand.year;
-    } else if (action === 'fill-genre') {
-      const gr = document.getElementById('albumEditGenreInput');
-      if (gr && cand.genre) gr.value = cand.genre;
-    } else if (action === 'fill-cover') {
-      if (cand.coverUrl) {
-        const urlInput = document.getElementById('albumEditCoverUrl');
-        if (urlInput) urlInput.value = cand.coverUrl;
-        updateAlbumEditCoverPreview({ url: cand.coverUrl, badge: `${cand.source || '線上'} 封面` });
-      }
-    } else if (action === 'fill-all') {
-      const titleInput = document.getElementById('albumEditTitleInput');
-      const artistInput = document.getElementById('albumEditArtistInput');
-      const yearInput = document.getElementById('albumEditYearInput');
-      const genreInput = document.getElementById('albumEditGenreInput');
-      const urlInput = document.getElementById('albumEditCoverUrl');
-      if (titleInput && cand.title) titleInput.value = cand.title;
-      if (artistInput && cand.artist) artistInput.value = cand.artist;
-      if (yearInput && cand.year) yearInput.value = cand.year;
-      if (genreInput && cand.genre) genreInput.value = cand.genre;
-      if (cand.coverUrl) {
-        if (urlInput) urlInput.value = cand.coverUrl;
-        updateAlbumEditCoverPreview({ url: cand.coverUrl, badge: `${cand.source || '線上'} 封面` });
-      }
-      showToast('已帶入搜尋結果欄位與封面');
-    }
-  });
-}
-
-function openAlbumEditModal(album) {
-  if (!album || isAlbumEditReadOnlyTidal(album)) {
-    showToast('TIDAL 雲端專輯不允許編輯資料或封面');
-    return;
-  }
-  bindAlbumEditModalEvents();
-
-  const localTrackIds = (album.tracks || [])
-    .filter((tr) => tr && tr.id && !tr.isTidal && !String(tr.filePath || tr.path || '').toLowerCase().startsWith('tidal://'))
-    .map((tr) => tr.id);
-  if (!localTrackIds.length) {
-    showToast('此專輯沒有可編輯的本機曲目');
-    return;
-  }
-
-  _albumEditState.album = album;
-  _albumEditState.trackIds = localTrackIds;
-  _albumEditState.saving = false;
-  setAlbumEditStatus('');
-
-  const genreList = document.getElementById('albumEditGenreList');
-  if (genreList && !genreList.children.length && typeof CANONICAL_GENRES !== 'undefined') {
-    genreList.innerHTML = CANONICAL_GENRES.map((g) => `<option value="${escapeXml(g)}"></option>`).join('');
-  }
-
-  const titleInput = document.getElementById('albumEditTitleInput');
-  const artistInput = document.getElementById('albumEditArtistInput');
-  const syncCheckbox = document.getElementById('albumEditSyncTrackArtist');
-  const yearInput = document.getElementById('albumEditYearInput');
-  const genreInput = document.getElementById('albumEditGenreInput');
-  const urlInput = document.getElementById('albumEditCoverUrl');
-  const searchInput = document.getElementById('albumEditSearchQuery');
-
-  if (titleInput) titleInput.value = album.title || '';
-  if (artistInput) artistInput.value = (album.artist && !isUnknownArtist(album.artist)) ? album.artist : '';
-  if (yearInput) yearInput.value = album.year ? String(album.year) : '';
-  if (genreInput) genreInput.value = album.genre || '';
-  if (urlInput) urlInput.value = '';
-
-  if (syncCheckbox) {
-    const distinctArtists = new Set(
-      (album.tracks || [])
-        .map((t) => String(t.artist || '').trim())
-        .filter((a) => a && !isUnknownArtist(a))
-    );
-    syncCheckbox.checked = distinctArtists.size <= 1;
-  }
-
-  updateAlbumEditCoverPreview({});
-
-  const modal = document.getElementById('albumEditModal');
-  if (modal) modal.style.display = 'flex';
-
-  const rawTitle = String(album.title || '').trim();
-  const titleValid = rawTitle && rawTitle !== '未知專輯' && rawTitle.toLowerCase() !== 'unknown album';
-  const autoQuery = titleValid
-    ? rawTitle
-    : ((album.artist && !isUnknownArtist(album.artist)) ? String(album.artist).trim() : '');
-  if (searchInput) searchInput.value = autoQuery;
-  if (autoQuery) {
-    runAlbumEditSearch();
-  } else {
-    renderAlbumEditSearchResults([]);
-  }
+// 專輯編輯視窗（album-editor.js）改到正在播放的專輯時，播放列一起更新
+function refreshPlayerAfterAlbumEdit(track) {
+  if (playerTitle) playerTitle.textContent = track.title;
+  if (playerArtist) setPlayerArtistLine(track);
+  if (!playerCoverImg) return;
+  const cover = formatCoverSrc(track.cover || '');
+  playerCoverImg.src = cover || createSvgCover(track.album || '', track.artist || '', '#27272a', '#09090b');
+  updateAlbumAccentFromCover(cover || '');
 }
 
 // ============================================================================
