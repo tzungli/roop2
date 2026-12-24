@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use roo_dlna::{
     discover_dlna_devices, get_dlna_diag_logs, get_passive_listener_status,
     list_local_ipv4_interfaces, probe_device_ip, probe_known_devices, push_dlna_diag,
-    spawn_ssdp_notify_listener, DlnaDevice, DlnaManager, SsdpNotifyEvent,
+    spawn_ssdp_notify_listener, DlnaDevice, DlnaManager, PlayTicket, SsdpNotifyEvent,
 };
 use roo_airplay::{discover_airplay_devices, AirPlayDevice, AirPlayManager};
 use roo_slimproto::SlimManager;
@@ -844,6 +845,82 @@ fn airplay_dsp_options(file_path: &str, start_sec: f64, options: Option<&serde_j
     }
 }
 
+/// Where the stream of a device lies in its track. A processed stream begins at the position that was
+/// asked for, so the device counts from there.
+#[derive(Default)]
+struct StreamClock {
+    begins_at: f64,
+    /// A position before the beginning, chosen while paused. The stream is built when playback goes on.
+    resume_at: Option<f64>,
+}
+
+struct DlnaStream {
+    token: String,
+    clock: Arc<Mutex<StreamClock>>,
+    track: serde_json::Value,
+    dsp_options: Option<serde_json::Value>,
+}
+
+static DLNA_STREAMS: LazyLock<Mutex<HashMap<String, DlnaStream>>> = LazyLock::new(Default::default);
+
+type EmitEvent = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+fn event_emitter(app: AppHandle) -> EmitEvent {
+    Arc::new(move |name, payload| {
+        let _ = app.emit(name, payload);
+    })
+}
+
+/// The clock, track and options of the stream that the device plays now, unless it is a live stream or
+/// a track that followed without a gap. Those are counted from the start.
+fn playing_stream(manager: &DlnaManager, device_id: &str) -> Option<(Arc<Mutex<StreamClock>>, serde_json::Value, Option<serde_json::Value>)> {
+    let token = manager.device_token(device_id)?;
+    let streams = DLNA_STREAMS.lock().unwrap();
+    let stream = streams.get(device_id).filter(|s| s.token == token)?;
+    Some((stream.clock.clone(), stream.track.clone(), stream.dsp_options.clone()))
+}
+
+fn play_result(res: serde_json::Value) -> Result<bool, String> {
+    if res["ok"] == true || res["cancelled"] == true {
+        Ok(true)
+    } else {
+        Err(res["error"].as_str().unwrap_or("DLNA play failed").to_string())
+    }
+}
+
+async fn seek_file(manager: &DlnaManager, emit: EmitEvent, device_id: &str, seconds: f64) -> Result<bool, String> {
+    let turn = manager.current_ticket(device_id).turn().await;
+    let mut target = seconds;
+    if let Some((clock, track, dsp_options)) = playing_stream(manager, device_id) {
+        let begins_at = clock.lock().unwrap().begins_at;
+        if seconds < begins_at {
+            if manager.is_paused(device_id).await {
+                clock.lock().unwrap().resume_at = Some(seconds);
+                return Ok(true);
+            }
+            let ticket = manager.new_ticket(device_id);
+            drop(turn);
+            return play_result(play_file(manager, emit, ticket, device_id, track, seconds, dsp_options).await?);
+        }
+        clock.lock().unwrap().resume_at = None;
+        target -= begins_at;
+    }
+    manager.seek(device_id, target).await.map(|_| true).map_err(|e| e.to_string())
+}
+
+async fn resume_file(manager: &DlnaManager, emit: EmitEvent, device_id: &str) -> Result<bool, String> {
+    let turn = manager.current_ticket(device_id).turn().await;
+    if let Some((clock, track, dsp_options)) = playing_stream(manager, device_id) {
+        let resume_at = clock.lock().unwrap().resume_at;
+        if let Some(sec) = resume_at {
+            let ticket = manager.new_ticket(device_id);
+            drop(turn);
+            return play_result(play_file(manager, emit, ticket, device_id, track, sec, dsp_options).await?);
+        }
+    }
+    manager.resume(device_id).await.map(|_| true).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn dlna_play_track(
     app: AppHandle,
@@ -855,13 +932,15 @@ pub async fn dlna_play_track(
     start_sec: Option<f64>,
     dsp_options: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    let title = track.get("title").and_then(|v| v.as_str()).unwrap_or("Track");
-    let artist = track.get("artist").and_then(|v| v.as_str()).unwrap_or("Artist");
-    let album = track.get("album").and_then(|v| v.as_str()).unwrap_or("Album");
-
+    // Taken before anything else, so that the order of the calls decides which one is the latest
+    let ticket = manager.new_ticket(&device_id);
     if SlimManager::is_slim_id(&device_id) {
         return slimproto::play_track(&slim, &device_id, &track, start_sec.unwrap_or(0.0), &dsp_options).await;
     }
+
+    let title = track.get("title").and_then(|v| v.as_str()).unwrap_or("Track");
+    let artist = track.get("artist").and_then(|v| v.as_str()).unwrap_or("Artist");
+    let album = track.get("album").and_then(|v| v.as_str()).unwrap_or("Album");
 
     // Route AirPlay devices directly to native RAOP engine (44.1kHz / 16-bit ALAC lossless)
     if device_id.starts_with("airplay:") {
@@ -954,6 +1033,26 @@ pub async fn dlna_play_track(
             }
         };
     }
+    play_file(&manager, event_emitter(app), ticket, &device_id, track, start_sec.unwrap_or(0.0).max(0.0), dsp_options).await
+}
+
+async fn play_file(
+    manager: &DlnaManager,
+    emit: EmitEvent,
+    ticket: PlayTicket,
+    device_id: &str,
+    track: serde_json::Value,
+    start: f64,
+    dsp_options: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let _turn = ticket.turn().await;
+    let cancelled = || Ok(serde_json::json!({ "success": false, "ok": false, "cancelled": true }));
+    if !ticket.is_latest() {
+        return cancelled();
+    }
+    let title = track.get("title").and_then(|v| v.as_str()).unwrap_or("Track");
+    let artist = track.get("artist").and_then(|v| v.as_str()).unwrap_or("Artist");
+    let album = track.get("album").and_then(|v| v.as_str()).unwrap_or("Album");
     let file_path = track.get("filePath").or_else(|| track.get("path")).and_then(|v| v.as_str()).unwrap_or("");
     if file_path.is_empty() {
         let msg = "曲目缺少檔案路徑 (Track has no filePath)".to_string();
@@ -968,7 +1067,6 @@ pub async fn dlna_play_track(
         return Err(msg);
     }
     let raw_cover = track.get("cover").or_else(|| track.get("coverPath")).and_then(|v| v.as_str()).unwrap_or("");
-    let start = start_sec.unwrap_or(0.0);
     let duration_sec = track.get("duration").and_then(|v| v.as_f64());
 
     let dev = manager.get_devices().into_iter().find(|d| d.id == device_id);
@@ -1003,11 +1101,13 @@ pub async fn dlna_play_track(
     let pcm_hz = plan.pcm_hz;
     let stream_url = format!("http://{}:39840/stream/{}/{}", local_ip, stream_token, plan.stream_filename);
 
+    // What the device reports from here on is about a stream that ends early
+    manager.stop_watching(device_id);
     // Cancel ONLY this device's prior progressive stream & stale gapless stream (other zones keep streaming!)
-    if let Some(old_tok) = manager.replace_device_token(&device_id, stream_token.clone()) {
+    if let Some(old_tok) = manager.replace_device_token(device_id, stream_token.clone()) {
         roo_streamer::cancel_progressive_stream(&old_tok);
     }
-    if let Some(old_next) = manager.take_device_next_token(&device_id) {
+    if let Some(old_next) = manager.take_device_next_token(device_id) {
         roo_streamer::cancel_progressive_stream(&old_next);
     }
 
@@ -1033,15 +1133,23 @@ pub async fn dlna_play_track(
         }
     }
 
-    let make_callbacks = |app_h: &AppHandle, dev_id: &str| {
-        let app_c1 = app_h.clone();
-        let app_c2 = app_h.clone();
-        let app_c3 = app_h.clone();
-        let id1 = dev_id.to_string();
-        let id2 = dev_id.to_string();
-        let id3 = dev_id.to_string();
+    if !ticket.is_latest() {
+        return cancelled();
+    }
+
+    // Untouched DSD files are offered whole and the device jumps. Processed streams begin at `start`.
+    let whole_file = plan.is_direct_dsd;
+    let make_callbacks = |begins_at: f64| {
+        let clock = Arc::new(Mutex::new(StreamClock { begins_at, resume_at: None }));
+        let (emit1, emit2, emit3) = (emit.clone(), emit.clone(), emit.clone());
+        let (id1, id2, id3) = (device_id.to_string(), device_id.to_string(), device_id.to_string());
+        let (clock1, clock3) = (clock.clone(), clock.clone());
         let on_prog = move |pos: f64, dur: f64, state: &str| {
-            let _ = app_c1.emit("dlna:progress", serde_json::json!({
+            let (pos, dur) = {
+                let c = clock1.lock().unwrap();
+                (c.resume_at.unwrap_or(pos + c.begins_at), if dur > 0.0 { dur + c.begins_at } else { dur })
+            };
+            emit1("dlna:progress", serde_json::json!({
                 "deviceId": id1,
                 "currentSec": pos,
                 "positionSec": pos,
@@ -1052,22 +1160,26 @@ pub async fn dlna_play_track(
                 "state": state
             }));
         };
-        let on_end = move || {
-            let _ = app_c2.emit("dlna:trackEnded", serde_json::json!({
-                "deviceId": id2
-            }));
-        };
+        let on_end = move || emit2("dlna:trackEnded", serde_json::json!({ "deviceId": id2 }));
         let on_gap = move || {
-            let _ = app_c3.emit("dlna:gaplessAdvanced", serde_json::json!({
-                "deviceId": id3
-            }));
+            // The next track is played from its start
+            *clock3.lock().unwrap() = StreamClock::default();
+            emit3("dlna:gaplessAdvanced", serde_json::json!({ "deviceId": id3 }));
         };
-        (on_prog, on_end, on_gap)
+        (clock, on_prog, on_end, on_gap)
+    };
+    let remember = |token: &str, clock: Arc<Mutex<StreamClock>>| {
+        DLNA_STREAMS.lock().unwrap().insert(
+            device_id.to_string(),
+            DlnaStream { token: token.to_string(), clock, track: track.clone(), dsp_options: dsp_options.clone() },
+        );
     };
 
-    let (on_prog, on_end, on_gap) = make_callbacks(&app, &device_id);
+    let begins_at = if whole_file { 0.0 } else { start };
+    let (clock, on_prog, on_end, on_gap) = make_callbacks(begins_at);
     let res = manager.play(
-        &device_id,
+        Some(&ticket),
+        device_id,
         &stream_url,
         title,
         artist,
@@ -1076,19 +1188,23 @@ pub async fn dlna_play_track(
         dsd_hz,
         pcm_hz,
         plan.pcm_bits,
-        duration_sec,
-        start,
+        duration_sec.map(|d| d - begins_at),
+        if whole_file { start } else { 0.0 },
         on_prog,
         on_end,
         on_gap,
     ).await;
 
     match res {
-        Ok(_) => Ok(serde_json::json!({
-            "success": true,
-            "ok": true,
-            "token": stream_token
-        })),
+        Ok(_) => {
+            remember(&stream_token, clock);
+            Ok(serde_json::json!({
+                "success": true,
+                "ok": true,
+                "token": stream_token
+            }))
+        }
+        Err(_) if !ticket.is_latest() => cancelled(),
         Err(orig_err) => {
             // Auto-fallback: if renderer rejected DSD or >48kHz PCM, downgrade cleanly to standard 24-bit WAV
             let mut fallback_rates: Vec<u32> = Vec::new();
@@ -1107,6 +1223,9 @@ pub async fn dlna_play_track(
                     err_reason, device_id, fallback_rates
                 );
                 for fb_rate in fallback_rates {
+                    if !ticket.is_latest() {
+                        return cancelled();
+                    }
                     let fb_token = format!(
                         "{:x}{:04x}",
                         std::time::SystemTime::now()
@@ -1121,7 +1240,7 @@ pub async fn dlna_play_track(
                         if raw_cover.is_empty() { None } else { Some(raw_cover.to_string()) },
                         Some(file_path.to_string()),
                     );
-                    if let Some(old_tok) = manager.replace_device_token(&device_id, fb_token.clone()) {
+                    if let Some(old_tok) = manager.replace_device_token(device_id, fb_token.clone()) {
                         roo_streamer::cancel_progressive_stream(&old_tok);
                     }
 
@@ -1143,9 +1262,10 @@ pub async fn dlna_play_track(
                     }
 
                     let fb_url = format!("http://{}:39840/stream/{}/audio.wav", local_ip, fb_token);
-                    let (fb_prog, fb_end, fb_gap) = make_callbacks(&app, &device_id);
+                    let (fb_clock, fb_prog, fb_end, fb_gap) = make_callbacks(start);
                     if manager.play(
-                        &device_id,
+                        Some(&ticket),
+                        device_id,
                         &fb_url,
                         title,
                         artist,
@@ -1154,12 +1274,13 @@ pub async fn dlna_play_track(
                         None,
                         Some(fb_rate),
                         Some(24),
-                        duration_sec,
-                        start,
+                        duration_sec.map(|d| d - start),
+                        0.0,
                         fb_prog,
                         fb_end,
                         fb_gap,
                     ).await.is_ok() {
+                        remember(&fb_token, fb_clock);
                         return Ok(serde_json::json!({
                             "success": true,
                             "ok": true,
@@ -1202,6 +1323,7 @@ pub async fn dlna_queue_next_track(
         return Ok(serde_json::json!({ "ok": false, "reason": "no filePath" }));
     }
 
+    let ticket = manager.current_ticket(&device_id);
     let title = track.get("title").and_then(|v| v.as_str()).unwrap_or("Unknown Track");
     let artist = track.get("artist").and_then(|v| v.as_str()).unwrap_or("Unknown Artist");
     let album = track.get("album").and_then(|v| v.as_str()).unwrap_or("");
@@ -1235,6 +1357,7 @@ pub async fn dlna_queue_next_track(
     let pcm_hz = plan.pcm_hz;
     let stream_url = format!("http://{}:39840/stream/{}/{}", local_ip, stream_token, plan.stream_filename);
 
+    let next_token = stream_token.clone();
     if let Some(old_next) = manager.replace_device_next_token(&device_id, stream_token.clone()) {
         roo_streamer::cancel_progressive_stream(&old_next);
     }
@@ -1254,6 +1377,11 @@ pub async fn dlna_queue_next_track(
         }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     }
 
+    let _turn = ticket.turn().await;
+    if !ticket.is_latest() {
+        roo_streamer::cancel_progressive_stream(&next_token);
+        return Ok(serde_json::json!({ "ok": false }));
+    }
     match manager.queue_next(
         &device_id,
         &stream_url,
@@ -1290,11 +1418,13 @@ pub async fn dlna_pause(
     if SlimManager::is_slim_id(&device_id) {
         return slim.pause(&device_id).map(|_| true).map_err(|e| e.to_string());
     }
+    let _turn = manager.current_ticket(&device_id).turn().await;
     manager.pause(&device_id).await.map(|_| true).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn dlna_resume(
+    app: AppHandle,
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
@@ -1306,7 +1436,7 @@ pub async fn dlna_resume(
     if SlimManager::is_slim_id(&device_id) {
         return slim.resume(&device_id).await.map(|_| true).map_err(|e| e.to_string());
     }
-    manager.resume(&device_id).await.map(|_| true).map_err(|e| e.to_string())
+    resume_file(&manager, event_emitter(app), &device_id).await
 }
 
 #[tauri::command]
@@ -1323,6 +1453,8 @@ pub async fn dlna_stop(
     if SlimManager::is_slim_id(&device_id) {
         return slim.stop(&device_id).map(|_| true).map_err(|e| e.to_string());
     }
+    let ticket = manager.new_ticket(&device_id);
+    let _turn = ticket.turn().await;
     if let Some(old_tok) = manager.take_device_token(&device_id) {
         roo_streamer::cancel_progressive_stream(&old_tok);
     }
@@ -1334,6 +1466,7 @@ pub async fn dlna_stop(
 
 #[tauri::command]
 pub async fn dlna_seek(
+    app: AppHandle,
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
@@ -1346,7 +1479,7 @@ pub async fn dlna_seek(
     if SlimManager::is_slim_id(&device_id) {
         return slim.seek(&device_id, seconds).await.map(|_| true).map_err(|e| e.to_string());
     }
-    manager.seek(&device_id, seconds).await.map(|_| true).map_err(|e| e.to_string())
+    seek_file(&manager, event_emitter(app), &device_id, seconds).await
 }
 
 #[tauri::command]
@@ -1426,6 +1559,11 @@ pub async fn dlna_play_live_url(
     if SlimManager::is_slim_id(&device_id) {
         return slimproto::play_live(&slim, &device_id, &stream_url, sample_rate);
     }
+    let ticket = manager.new_ticket(&device_id);
+    let _turn = ticket.turn().await;
+    if !ticket.is_latest() {
+        return Ok(serde_json::json!({ "success": false, "ok": false, "cancelled": true }));
+    }
     let ts_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -1474,8 +1612,9 @@ pub async fn dlna_play_live_url(
     let (dev_prog, dev_end) = (device_id.clone(), device_id.clone());
     let (url_prog, url_end) = (stream_url.clone(), stream_url.clone());
 
-    manager
+    let played = manager
         .play(
+            Some(&ticket),
             &device_id,
             &stream_url,
             &t,
@@ -1508,8 +1647,11 @@ pub async fn dlna_play_live_url(
             },
             || {},
         )
-        .await
-        .map_err(|e| e.to_string())?;
+        .await;
+    if played.is_err() && !ticket.is_latest() {
+        return Ok(serde_json::json!({ "success": false, "ok": false, "cancelled": true }));
+    }
+    played.map_err(|e| e.to_string())?;
 
     Ok(serde_json::json!({
         "success": true,
@@ -1556,5 +1698,232 @@ mod tests {
 
         let upsampled = plan("a.dsf", 2_822_400, json!({ "sampleRate": 11_289_600, "dsdMode": "dsd256", "gainDb": -3.0 }));
         assert_eq!((upsampled.stream_filename, upsampled.dsd_hz, upsampled.pcm_hz), ("audio.dsf", Some(11_289_600), None));
+    }
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Default)]
+    struct FakeDevice {
+        uri: Mutex<String>,
+        transport: Mutex<String>,
+        position: Mutex<f64>,
+        /// Commands in the order they arrived, without the questions about state and position
+        log: Mutex<Vec<String>>,
+        ignores_seek: AtomicBool,
+    }
+
+    impl FakeDevice {
+        fn answer(&self, request: &str) -> String {
+            let action = request
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("soapaction"))
+                .and_then(|l| l.split('#').nth(1))
+                .unwrap_or("")
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_string();
+            let tag = |name: &str| request.split(&format!("<{name}>")).nth(1).and_then(|r| r.split('<').next()).unwrap_or("").to_string();
+            let hms = |sec: f64| format!("0:{:02}:{:02}", sec as u64 / 60, sec as u64 % 60);
+            match action.as_str() {
+                "SetAVTransportURI" => {
+                    *self.uri.lock().unwrap() = tag("CurrentURI");
+                    *self.position.lock().unwrap() = 0.0;
+                }
+                "Play" => *self.transport.lock().unwrap() = "PLAYING".into(),
+                "Pause" => *self.transport.lock().unwrap() = "PAUSED_PLAYBACK".into(),
+                "Stop" => *self.transport.lock().unwrap() = "STOPPED".into(),
+                "Seek" => {
+                    let target = roo_dlna::parse_duration_hhmmss(&tag("Target"));
+                    self.log.lock().unwrap().push(format!("Seek {target}"));
+                    if !self.ignores_seek.load(Ordering::Relaxed) {
+                        *self.position.lock().unwrap() = target;
+                    }
+                    return String::new();
+                }
+                "GetTransportInfo" => return format!("<CurrentTransportState>{}</CurrentTransportState>", self.transport.lock().unwrap()),
+                "GetPositionInfo" => {
+                    return format!(
+                        "<TrackDuration>0:00:30</TrackDuration><TrackURI>{}</TrackURI><RelTime>{}</RelTime>",
+                        self.uri.lock().unwrap(),
+                        hms(*self.position.lock().unwrap())
+                    )
+                }
+                _ => {}
+            }
+            self.log.lock().unwrap().push(action);
+            String::new()
+        }
+
+        fn take_log(&self) -> Vec<String> {
+            std::mem::take(&mut self.log.lock().unwrap())
+        }
+
+        /// Seconds of audio in the stream that the device was given
+        fn offered_secs(&self) -> f64 {
+            let uri = self.uri.lock().unwrap().clone();
+            let token = uri.split('/').nth(4).unwrap().to_string();
+            let bytes = roo_streamer::get_progressive_session(&token).expect("stream").total_bytes;
+            bytes as f64 / (44_100.0 * 6.0)
+        }
+    }
+
+    async fn fake_device(id: &str) -> (Arc<FakeDevice>, DlnaManager) {
+        let device = Arc::new(FakeDevice::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/control", listener.local_addr().unwrap());
+        let served = device.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let served = served.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    while !String::from_utf8_lossy(&request).contains("Envelope>") {
+                        match socket.read(&mut buf).await {
+                            Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+                            _ => return,
+                        }
+                    }
+                    let body = served.answer(&String::from_utf8_lossy(&request));
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = socket.write_all((head + &body).as_bytes()).await;
+                });
+            }
+        });
+        let manager = DlnaManager::new();
+        manager.set_devices(vec![serde_json::from_value(serde_json::json!({
+            "id": id, "name": "Fake", "model": "", "manufacturer": "", "ip": "127.0.0.1",
+            "location": url, "av_transport_url": url, "rendering_control_url": url,
+        }))
+        .unwrap()]);
+        (device, manager)
+    }
+
+    fn wav_of_30_secs(name: &str) -> String {
+        let path = std::env::temp_dir().join(format!("roo-{name}-{}.wav", std::process::id()));
+        let frames = 44_100 * 30u32;
+        let mut data = Vec::new();
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+        data.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        data.extend_from_slice(&44_100u32.to_le_bytes());
+        data.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+        data.extend_from_slice(b"\x04\0\x10\0data");
+        data.extend_from_slice(&(frames * 4).to_le_bytes());
+        for i in 0..frames {
+            let v = ((i as f64 * 0.05).sin() * 3000.0) as i16;
+            data.extend_from_slice(&v.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&path, data).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    type Events = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+
+    fn recorder() -> (Events, EmitEvent) {
+        let events = Events::default();
+        let kept = events.clone();
+        (events, Arc::new(move |name: &str, value| kept.lock().unwrap().push((name.to_string(), value))))
+    }
+
+    async fn play(m: &DlnaManager, emit: &EmitEvent, id: &str, path: &str, start: f64) -> serde_json::Value {
+        let track = serde_json::json!({ "title": "t", "sampleRate": 44_100, "duration": 30.0, "filePath": path });
+        let options = Some(serde_json::json!({ "sampleRate": 44_100, "gainDb": -3.0 }));
+        play_file(m, emit.clone(), m.new_ticket(id), id, track, start, options).await.unwrap()
+    }
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 0.05
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rebuilt_stream_goes_on_at_the_same_position() {
+        for ignores_seek in [false, true] {
+            let id = format!("resume-{ignores_seek}");
+            let path = wav_of_30_secs(&id);
+            let (device, manager) = fake_device(&id).await;
+            device.ignores_seek.store(ignores_seek, Ordering::Relaxed);
+            let (events, emit) = recorder();
+            assert_eq!(play(&manager, &emit, &id, &path, 12.0).await["ok"], true);
+            *device.position.lock().unwrap() = 1.0;
+            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+
+            assert!(near(device.offered_secs(), 18.0), "{}", device.offered_secs());
+            assert!(!device.take_log().iter().any(|c| c.starts_with("Seek")), "the stream begins at the position already");
+            let progress = events.lock().unwrap().last().unwrap().1.clone();
+            assert_eq!((progress["currentSec"].as_f64(), progress["durationSec"].as_f64()), (Some(13.0), Some(42.0)));
+
+            // Ahead: the device jumps inside its stream. Back: the stream has to be built again.
+            seek_file(&manager, emit.clone(), &id, 20.0).await.unwrap();
+            assert_eq!(device.take_log(), ["Seek 8"]);
+            seek_file(&manager, emit.clone(), &id, 5.0).await.unwrap();
+            assert!(near(device.offered_secs(), 25.0), "{}", device.offered_secs());
+            assert!(!device.take_log().iter().any(|c| c.starts_with("Seek")));
+
+            // While paused nothing may start to sound, and the chosen position is shown
+            manager.pause(&id).await.unwrap();
+            device.take_log();
+            seek_file(&manager, emit.clone(), &id, 2.0).await.unwrap();
+            assert!(device.take_log().is_empty());
+            tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+            assert_eq!(events.lock().unwrap().last().unwrap().1["currentSec"].as_f64(), Some(2.0));
+            resume_file(&manager, emit.clone(), &id).await.unwrap();
+            assert!(near(device.offered_secs(), 28.0), "{}", device.offered_secs());
+            assert_eq!(*device.transport.lock().unwrap(), "PLAYING");
+            manager.stop(&id).await.unwrap();
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn quick_changes_end_with_the_last_one() {
+        let id = "quick";
+        let path = wav_of_30_secs(id);
+        let (device, manager) = fake_device(id).await;
+        let (_, emit) = recorder();
+        let options = Some(serde_json::json!({ "sampleRate": 44_100, "gainDb": -3.0 }));
+        let track = serde_json::json!({ "sampleRate": 44_100, "duration": 30.0, "filePath": path });
+        let tickets = [3.0, 6.0, 9.0].map(|start| (manager.new_ticket(id), start));
+        let [a, b, c] = tickets.map(|(ticket, start)| play_file(&manager, emit.clone(), ticket, id, track.clone(), start, options.clone()));
+        let (c, b, a) = tokio::join!(c, b, a);
+        let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
+        assert_eq!((&a["cancelled"], &b["cancelled"], &c["ok"]), (&true.into(), &true.into(), &true.into()));
+        assert!(near(device.offered_secs(), 21.0), "{}", device.offered_secs());
+
+        // One that arrives while another is on its way to the device replaces it
+        device.take_log();
+        let first = play(&manager, &emit, id, &path, 3.0);
+        let second = async {
+            while !device.log.lock().unwrap().contains(&"SetAVTransportURI".to_string()) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            play(&manager, &emit, id, &path, 9.0).await
+        };
+        let (a, c) = tokio::join!(first, second);
+        assert_eq!((&a["cancelled"], &c["ok"]), (&true.into(), &true.into()));
+        assert!(near(device.offered_secs(), 21.0), "{}", device.offered_secs());
+        assert_eq!(device.take_log().iter().filter(|c| *c == "Play").count(), 1);
+        manager.stop(id).await.unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_untouched_dsd_file_is_offered_whole_and_the_device_jumps() {
+        let id = "dsd";
+        let path = std::env::temp_dir().join(format!("roo-dsd-{}.dsf", std::process::id()));
+        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        let (device, manager) = fake_device(id).await;
+        let (events, emit) = recorder();
+        let track = serde_json::json!({ "sampleRate": 2_822_400, "duration": 30.0, "filePath": path.to_string_lossy() });
+        let res = play_file(&manager, emit.clone(), manager.new_ticket(id), id, track, 12.0, None).await.unwrap();
+        assert_eq!(res["ok"], true);
+        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        assert!(device.take_log().contains(&"Seek 12".to_string()));
+        assert_eq!(events.lock().unwrap().last().unwrap().1["currentSec"].as_f64(), Some(12.0));
+        seek_file(&manager, emit, id, 4.0).await.unwrap();
+        assert_eq!(device.take_log(), ["Seek 4"]);
+        manager.stop(id).await.unwrap();
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -17670,6 +17670,8 @@ async function playCurrentTrack() {
       state.isPlaying = true;
       updatePlayPauseBtnUI();
       if (window.RooZoneGroup) window.RooZoneGroup.onPlay(enrichedTrack, 0);
+      dlnaGaplessQueuedByZone.delete(state.activeDlnaDevice.id);
+      rememberSentDsp(state.activeDlnaDevice.id, enrichedTrack, dspOptions);
       window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, enrichedTrack, 0, dspOptions).then(res => {
         if (res && res.success) {
           clearDlnaPrepareUi();
@@ -20799,7 +20801,7 @@ async function restartCurrentStreamWithDsp() {
   if (dsfDirectActive(track)) return;
   const curSec = getCurrentPlaybackTime();
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
-    window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(track), Math.floor(curSec), buildDspOptions(track));
+    restartNetworkTrack(track, curSec);
     return;
   }
   const ext = (track.formatName || '').toUpperCase();
@@ -22009,7 +22011,7 @@ function triggerLiveDspUpdate(options = {}) {
     if (!curTrack || curTrack.filePath !== targetTrackPath) return;
     const curSec = getCurrentPlaybackTime();
     if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
-      window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(curTrack), Math.floor(curSec), buildDspOptions(curTrack));
+      restartNetworkTrack(curTrack, curSec);
     } else if (isDsd) {
       playDsdTrack(curTrack, Math.floor(curSec));
     } else {
@@ -22056,7 +22058,7 @@ function initDspControls() {
       if (track && !track.isDemo && track.filePath && state.isPlaying && !dsfDirectActive(track)) {
         const curSec = getCurrentPlaybackTime();
         if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
-          window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, getEnrichedTrack(track), Math.floor(curSec), buildDspOptions(track));
+          restartNetworkTrack(track, curSec);
         } else {
           const ext = (track.formatName || '').toUpperCase();
           const isDsd = ext === 'DSF' || ext === 'DFF' || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
@@ -22983,7 +22985,7 @@ function seekPlaybackTo(targetSec) {
 
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     if (window.electronAPI && window.electronAPI.seekDlna) {
-      window.electronAPI.seekDlna(state.activeDlnaDevice.id, targetSec);
+      seekNetworkZone(targetSec);
     }
   } else if (exclusiveActive) {
     exclusiveSeekTo(targetSec);
@@ -23791,7 +23793,17 @@ function togglePlayPause() {
       if (window.RooZoneGroup) window.RooZoneGroup.onPause();
     } else {
       // If we were paused and have progress > 0, attempt resume first
-      if (state.dlnaCurrentSec && state.dlnaCurrentSec > 0 && window.electronAPI && window.electronAPI.resumeDlna) {
+      if (state.dlnaCurrentSec > 0 && window.electronAPI && dspChangedSinceSent(state.activeDlnaDevice.id, currentTrack)) {
+        const sec = state.dlnaCurrentSec;
+        state.isPlaying = true;
+        updatePlayPauseBtnUI();
+        if (window.RooZoneGroup) window.RooZoneGroup.onPlay(currentTrack, sec);
+        restartNetworkTrack(currentTrack, sec).then(ok => {
+          if (ok) return;
+          state.isPlaying = false;
+          updatePlayPauseBtnUI();
+        });
+      } else if (state.dlnaCurrentSec && state.dlnaCurrentSec > 0 && window.electronAPI && window.electronAPI.resumeDlna) {
         if (window.RooZoneGroup) window.RooZoneGroup.onResume(currentTrack, state.dlnaCurrentSec);
         window.electronAPI.resumeDlna(state.activeDlnaDevice.id)
           .then(() => {
@@ -24390,7 +24402,7 @@ scrubberBar.addEventListener('click', (e) => {
     const total = track.duration || state.dlnaTotalSec || 300;
     const targetSec = Math.floor(ratio * total);
     if (window.electronAPI && window.electronAPI.seekDlna) {
-      window.electronAPI.seekDlna(state.activeDlnaDevice.id, targetSec);
+      seekNetworkZone(targetSec);
     }
     if (window.RooZoneGroup) window.RooZoneGroup.onSeek(targetSec, track);
     dlnaSetAuthoritativePos(targetSec);
@@ -29828,6 +29840,7 @@ function initAudioZones() {
         const queued = dlnaGaplessQueuedByZone.get(devId);
         dlnaGaplessQueuedByZone.delete(devId);
         if (!queued || typeof queued.nextIdx !== 'number') return;
+        if (queued.sentDsp) dlnaSentDspByZone.set(devId, queued.sentDsp);
 
         if (devId === state.activeAudioZone) {
           if (queued.stale) {
@@ -34310,6 +34323,47 @@ function dlnaResetPosClock(sec) {
 
 const dlnaGaplessQueuedByZone = new Map();
 
+// 各網路設備目前這首歌送出時的 DSP 設定，用來判斷暫停期間是否改過
+const dlnaSentDspByZone = new Map();
+
+function rememberSentDsp(zoneId, track, dspOptions) {
+  dlnaSentDspByZone.set(zoneId, { filePath: track.filePath, settings: JSON.stringify(state.dsp), options: JSON.stringify(dspOptions) });
+}
+
+// 只看設定有沒有改，音量平衡因播放情境不同而算出的增益不算
+function dspChangedSinceSent(zoneId, track) {
+  const sent = dlnaSentDspByZone.get(zoneId);
+  return !!(sent && track && track.filePath && sent.filePath === track.filePath
+    && sent.settings !== JSON.stringify(state.dsp)
+    && sent.options !== JSON.stringify(buildDspOptions(track)));
+}
+
+// 以目前的 DSP 設定，從 sec 秒重建網路設備正在播放的串流
+async function restartNetworkTrack(track, sec) {
+  const zoneId = state.activeDlnaDevice.id;
+  const dspOptions = buildDspOptions(track);
+  dlnaGaplessQueuedByZone.delete(zoneId); // 已預載的下一首會取消，接近結尾時再用新設定預載
+  rememberSentDsp(zoneId, track, dspOptions);
+  let error = '';
+  try {
+    const res = await window.electronAPI.playDlnaTrack(zoneId, getEnrichedTrack(track), Math.floor(sec), dspOptions);
+    if (res && (res.success || res.cancelled)) return true;
+    error = (res && res.error) || '未知錯誤';
+  } catch (err) {
+    error = (err && err.message) || String(err);
+  }
+  dlnaSentDspByZone.set(zoneId, { filePath: track.filePath }); // 再按播放時重試
+  showToast(`❌ 串流發送失敗: ${error}`);
+  return false;
+}
+
+function seekNetworkZone(targetSec) {
+  const dev = state.activeDlnaDevice;
+  // 往回拖曳可能重建串流並取消已預載的下一首，接近結尾時再預載一次
+  if (getDeviceProtocolKey(dev) === 'dlna') dlnaGaplessQueuedByZone.delete(dev.id);
+  window.electronAPI.seekDlna(dev.id, targetSec);
+}
+
 function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
   if (!zoneId || zoneId === 'local') return;
   if (!window.electronAPI || !window.electronAPI.queueNextDlnaTrack) return;
@@ -34338,11 +34392,13 @@ function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
 
   const entry = { fromIdx: curIdx, nextIdx, track: nextTrack, supported: !!(prev && prev.supported) };
   dlnaGaplessQueuedByZone.set(zoneId, entry);
+  const settings = JSON.stringify(state.dsp);
 
   const zoneDsp = dspForZone(isActive ? state.dsp : getZoneDspProfile(zoneId), zoneId);
   const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(nextTrack, zoneDsp) : null;
   const enriched = typeof getEnrichedTrack === 'function' ? getEnrichedTrack(nextTrack) : nextTrack;
 
+  if (isActive) entry.sentDsp = { filePath: nextTrack.filePath, settings, options: JSON.stringify(dspOpts) };
   window.electronAPI.queueNextDlnaTrack(zoneId, enriched, dspOpts).then(res => {
     if (res && res.ok) {
       entry.supported = true;

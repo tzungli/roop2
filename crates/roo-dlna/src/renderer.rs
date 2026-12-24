@@ -1,10 +1,34 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::watch;
 use crate::controller::UpnpController;
 use crate::ssdp::DlnaDevice;
 use anyhow::{bail, Result};
+
+#[derive(Default)]
+struct DeviceCommands {
+    latest: AtomicU64,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// One request to play or stop on a device. A later one replaces it.
+pub struct PlayTicket {
+    commands: Arc<DeviceCommands>,
+    number: u64,
+}
+
+impl PlayTicket {
+    pub fn is_latest(&self) -> bool {
+        self.commands.latest.load(Ordering::SeqCst) == self.number
+    }
+
+    /// Commands reach a device one after another, in the order they were given.
+    pub async fn turn(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.commands.turn.clone().lock_owned().await
+    }
+}
 
 pub struct DlnaManager {
     controller: Arc<UpnpController>,
@@ -20,6 +44,7 @@ pub struct DlnaManager {
     next_tokens: Arc<RwLock<HashMap<String, String>>>,
     /// Per-zone gapless next-track URI queued via SetNextAVTransportURI
     next_uris: Arc<RwLock<HashMap<String, String>>>,
+    commands: RwLock<HashMap<String, Arc<DeviceCommands>>>,
 }
 
 impl Default for DlnaManager {
@@ -39,7 +64,37 @@ impl DlnaManager {
             active_tokens: Arc::new(RwLock::new(HashMap::new())),
             next_tokens: Arc::new(RwLock::new(HashMap::new())),
             next_uris: Arc::new(RwLock::new(HashMap::new())),
+            commands: RwLock::default(),
         }
+    }
+
+    /// Replaces every earlier request to play on this device.
+    pub fn new_ticket(&self, device_id: &str) -> PlayTicket {
+        let commands = self.commands.write().unwrap().entry(device_id.to_string()).or_default().clone();
+        let number = commands.latest.fetch_add(1, Ordering::SeqCst) + 1;
+        PlayTicket { commands, number }
+    }
+
+    /// The request that is in effect now, to notice when another one replaces it.
+    pub fn current_ticket(&self, device_id: &str) -> PlayTicket {
+        let commands = self.commands.write().unwrap().entry(device_id.to_string()).or_default().clone();
+        let number = commands.latest.load(Ordering::SeqCst);
+        PlayTicket { commands, number }
+    }
+
+    /// Stops watching what the device plays, before its stream is replaced.
+    pub fn stop_watching(&self, device_id: &str) {
+        if let Some(tx) = self.stop_txs.write().unwrap().remove(device_id) {
+            let _ = tx.send(true);
+        }
+    }
+
+    pub async fn is_paused(&self, device_id: &str) -> bool {
+        let Ok(dev) = self.get_device_by_id(device_id) else { return false };
+        self.controller
+            .get_transport_info(&dev.av_transport_url, &dev.av_transport_service_type)
+            .await
+            .is_ok_and(|state| state.to_uppercase().contains("PAUSED"))
     }
 
     /// Record the new stream token for `device_id`, returning its previous token (if any)
@@ -200,9 +255,12 @@ impl DlnaManager {
         Ok(())
     }
 
+    /// `start_sec` is for a stream that holds the whole track: the device is asked to jump there.
+    /// Gives up as soon as `ticket` is replaced.
     #[allow(clippy::too_many_arguments)]
     pub async fn play(
         &self,
+        ticket: Option<&PlayTicket>,
         device_id: &str,
         stream_url: &str,
         title: &str,
@@ -227,14 +285,17 @@ impl DlnaManager {
             .unwrap()
             .insert(device_id.to_string(), dev.clone());
 
+        let replaced = || ticket.is_some_and(|t| !t.is_latest());
+
         // Stop only THIS device's previous progress loop (leave other zones running!)
-        if let Some(tx) = self.stop_txs.write().unwrap().remove(device_id) {
-            let _ = tx.send(true);
-        }
+        self.stop_watching(device_id);
 
         // 1. Ensure transport is stopped first to avoid error 705 (Transport locked)
         let _ = self.controller.stop(&dev.av_transport_url, &dev.av_transport_service_type).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
+        if replaced() {
+            bail!("Replaced by a later request");
+        }
 
         // 2. Set AVTransport URI with proper metadata (including title, artist, album, cover art, duration, dsd_hz/pcm_hz/pcm_bits)
         let set_res = self.controller.set_av_transport_uri(
@@ -255,6 +316,9 @@ impl DlnaManager {
         // 3. Wait for transport state to finish transitioning, then trigger Play
         for _ in 0..15 {
             tokio::time::sleep(Duration::from_millis(100)).await;
+            if replaced() {
+                bail!("Replaced by a later request");
+            }
             if let Ok(state) = self.controller.get_transport_info(&dev.av_transport_url, &dev.av_transport_service_type).await {
                 let st = state.to_uppercase();
                 if st != "TRANSITIONING" {
@@ -269,6 +333,9 @@ impl DlnaManager {
         if play_res.is_err() {
             for _ in 0..3 {
                 tokio::time::sleep(Duration::from_millis(250)).await;
+                if replaced() {
+                    bail!("Replaced by a later request");
+                }
                 play_res = self.controller.play(&dev.av_transport_url, &dev.av_transport_service_type).await;
                 if play_res.is_ok() {
                     break;
@@ -277,23 +344,26 @@ impl DlnaManager {
         }
         play_res?;
 
-        // 4. Seek if starting at offset
-        if start_sec > 0.0 {
-            let ctrl = self.controller.clone();
-            let av_url = dev.av_transport_url.clone();
-            let svc_type = dev.av_transport_service_type.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                let _ = ctrl.seek(&av_url, &svc_type, start_sec).await;
-            });
-        }
-
-        // 5. Start adaptive low-chatter position & gapless transition polling loop
+        // 4. Start adaptive low-chatter position & gapless transition polling loop
         let (tx, rx) = watch::channel(false);
         self.stop_txs
             .write()
             .unwrap()
             .insert(device_id.to_string(), tx);
+
+        // 5. Seek if starting at offset
+        if start_sec > 0.0 {
+            let ctrl = self.controller.clone();
+            let av_url = dev.av_transport_url.clone();
+            let svc_type = dev.av_transport_service_type.clone();
+            let stopped = rx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if !*stopped.borrow() {
+                    let _ = ctrl.seek(&av_url, &svc_type, start_sec).await;
+                }
+            });
+        }
 
         let ctrl = self.controller.clone();
         let av_url = dev.av_transport_url.clone();
@@ -326,6 +396,11 @@ impl DlnaManager {
                 if let Ok((pos, dur, track_uri)) = ctrl.get_position_info_full(&av_url, &svc_type).await {
                     let state = ctrl.get_transport_info(&av_url, &svc_type).await
                         .unwrap_or_else(|_| "PLAYING".to_string());
+
+                    // The answer may already be about the stream that follows this one
+                    if *rx.borrow() {
+                        break;
+                    }
 
                     let state_upper = state.to_uppercase();
 
@@ -420,9 +495,7 @@ impl DlnaManager {
     }
 
     pub async fn stop(&self, device_id: &str) -> Result<()> {
-        if let Some(tx) = self.stop_txs.write().unwrap().remove(device_id) {
-            let _ = tx.send(true);
-        }
+        self.stop_watching(device_id);
         self.active_devices.write().unwrap().remove(device_id);
         let dev = self.get_device_by_id(device_id)?;
         let res = self.controller.stop(&dev.av_transport_url, &dev.av_transport_service_type).await;

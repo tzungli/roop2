@@ -335,6 +335,7 @@ impl Job {
             roo_streamer::cancel_progressive_stream(&old);
         }
         dlna.play(
+            None,
             id,
             &url,
             "Room measurement",
