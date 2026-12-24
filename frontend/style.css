@@ -22776,36 +22776,17 @@ body.roo-window-hidden *::after {
   background: var(--overview-tonal-hover);
 }
 
-/* ----------------- DSP：停用原因與切換 ----------------- */
+/* ----------------- DSP：停用原因 ----------------- */
 .muse-panel-note {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
   min-height: 42px;
   margin-bottom: 16px;
-  padding: 7px 8px 7px 14px;
+  padding: 7px 14px;
   border-radius: 2px;
   background: var(--overview-tonal);
   color: var(--text-main);
   font-size: 13px;
-}
-
-.muse-panel-note button,
-.muse-panel.is-dsp-locked .muse-panel-note button {
-  flex-shrink: 0;
-  padding: 6px 14px;
-  border: none;
-  border-radius: 2px;
-  background: var(--album-accent);
-  color: var(--album-accent-fg);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.muse-panel-note button:hover {
-  background: var(--album-accent-hover);
 }
 
 /* ----------------- 輸出選單：獨佔／DSP 捷徑 ----------------- */

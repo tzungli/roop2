@@ -21619,7 +21619,7 @@ function isAirplayOutputZone() {
   );
 }
 
-function setDspPanelNote(panelId, text, actionLabel = '', run = null) {
+function setDspPanelNote(panelId, text) {
   const panel = document.getElementById(panelId);
   const header = panel && panel.querySelector('.muse-panel-header');
   if (!header) return;
@@ -21631,22 +21631,12 @@ function setDspPanelNote(panelId, text, actionLabel = '', run = null) {
   if (!note) {
     note = document.createElement('div');
     note.className = 'muse-panel-note';
-    note.innerHTML = '<span></span><button type="button"></button>';
     header.after(note);
   }
-  const [label, btn] = note.children;
-  if (label.dataset.src !== text) {
-    label.dataset.src = text;
-    label.textContent = text;
+  if (note.dataset.src !== text) {
+    note.dataset.src = text;
+    note.textContent = text;
   }
-  if (btn.dataset.src !== actionLabel) {
-    btn.dataset.src = actionLabel;
-    btn.textContent = actionLabel;
-  }
-  btn.style.display = actionLabel ? '' : 'none';
-  btn.disabled = false;
-  btn.removeAttribute('data-pre-analog-disabled');
-  btn.onclick = run;
 }
 
 function syncDspInteractionConstraints() {
@@ -21915,10 +21905,10 @@ function syncDspInteractionConstraints() {
     linearPhaseEl.parentElement.title = _liveSourceActive ? msg('即時來源固定使用最小相位', 'Live sources always use minimum phase') : '';
   }
 
-  // 9. 面板頂端以一行文字說明目前為何停用，並可直接切換
+  // 9. 面板頂端以一行文字說明目前為何停用
   if (isAirplay) setDspPanelNote('musePanelSrc', airplaySrcReason);
   else if (analogExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '類比處理使用中，取樣率轉換已停用，DSF 直通仍有效' : '類比處理使用中，取樣率轉換已停用');
-  else if (!srcExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '取樣率轉換已停用，DSF 直通仍有效' : '目前停用', '啟用', () => document.getElementById('toggleMuseSrc').click());
+  else if (!srcExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '取樣率轉換已停用，DSF 直通仍有效' : '目前停用');
   else if (_liveSourceActive && String(state.dsp.filterPhase || '').startsWith('sinc-')) setDspPanelNote('musePanelSrc', '即時來源改用切趾・陡降濾波器');
   else setDspPanelNote('musePanelSrc', '');
   if (srcExclusive) setDspPanelNote('musePanelAnalog', '取樣率轉換使用中，類比處理已停用');
