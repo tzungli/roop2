@@ -1,10 +1,11 @@
+use super::album_match::{baidu_keys, article_of_release_group, find_article, AlbumIdentity, Fit};
 use super::*;
 
 // =========================================================================
 // 2. Native Multi-Source Album Review & Metadata Engine
 // =========================================================================
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumBioRequest {
     pub title: String,
@@ -16,6 +17,11 @@ pub struct AlbumBioRequest {
     pub track_titles: Vec<String>,
     #[serde(default)]
     pub track_count: usize,
+    #[serde(default)]
+    pub album_key: String,
+    /// The MusicBrainz release group, when the library has recognised the album.
+    #[serde(skip)]
+    pub release_group_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,6 +158,7 @@ pub(super) struct KkboxAlbumHit {
 pub(super) async fn search_kkbox_album_tw(
     title_variants: &[String],
     artist_variants: &[String],
+    album: Option<&AlbumIdentity>,
 ) -> Option<KkboxAlbumHit> {
     let mut queries = Vec::new();
     let primary_artist = artist_variants.first().map(|s| s.as_str()).unwrap_or("");
@@ -163,6 +170,7 @@ pub(super) async fn search_kkbox_album_tw(
     }
 
     for q in queries.into_iter().take(3) {
+        let mut best: Option<(u8, KkboxAlbumHit)> = None;
         if !KKBOX_LIMITER.acquire().await {
             return None;
         }
@@ -191,7 +199,10 @@ pub(super) async fn search_kkbox_album_tw(
             if alb_id.is_empty() || alb_name.is_empty() {
                 continue;
             }
-            let title_ok = title_variants.iter().any(|tv| album_title_matches(&alb_name, tv, ""));
+            let title_ok = match album {
+                Some(album) => album.title_fit(&alb_name) > Fit::No,
+                None => title_variants.iter().any(|tv| album_title_matches(&alb_name, tv, "")),
+            };
             if !title_ok {
                 continue;
             }
@@ -236,15 +247,8 @@ pub(super) async fn search_kkbox_album_tw(
                     Err(_) => {}
                 }
             }
-            let artist_ok = if artist_variants.is_empty() {
-                true
-            } else {
-                !art_name.is_empty()
-                    && artist_variants
-                        .iter()
-                        .any(|av| artist_name_matches(&art_name, av, ""))
-            };
-            if !artist_ok {
+            let score = album.map_or(1, |album| album.hit_score(&alb_name, &[&art_name], None));
+            if score == 0 || best.as_ref().is_some_and(|(s, _)| *s >= score) {
                 continue;
             }
             let release_date = item
@@ -262,13 +266,16 @@ pub(super) async fn search_kkbox_album_tw(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            return Some(KkboxAlbumHit {
+            best = Some((score, KkboxAlbumHit {
                 id: alb_id,
                 name: alb_name,
                 artist: art_name,
                 release_date,
                 cover_url,
-            });
+            }));
+        }
+        if let Some((_, hit)) = best {
+            return Some(hit);
         }
     }
     None
@@ -307,25 +314,6 @@ pub(super) fn clean_wikipedia_extract(raw: &str, max_chars: usize) -> String {
         }
     }
     trim_review_length(&kept.join("\n\n"), max_chars)
-}
-
-pub(super) fn is_genuine_album_wiki(hit_title: &str, extract: &str, title: &str, artist: &str, title_cn: &str) -> bool {
-    let lower = extract.to_lowercase();
-    if lower.contains("may refer to:") || lower.contains("可以指") {
-        return false;
-    }
-    let album_markers = ["album", "record", "studio", "soundtrack", "ep", "專輯", "专辑", "唱片", "錄音室", "发行", "發行", "アルバム"];
-    if !album_markers.iter().any(|m| lower.contains(m)) {
-        return false;
-    }
-    let title_ok = album_title_matches(hit_title, title, title_cn)
-        || lower.contains(&title.to_lowercase())
-        || lower.contains(&title_cn.to_lowercase());
-    let artist_ok = artist.is_empty()
-        || !has_cjk(artist)
-        || artist_name_matches(extract, artist, "")
-        || artist_name_matches(hit_title, artist, "");
-    title_ok && artist_ok
 }
 
 pub(super) fn merge_tags(tags: &mut Vec<String>, items: &[String]) {
@@ -539,13 +527,12 @@ pub(super) async fn reverse_lookup_kkbox_by_tracks(
     track_cands: &[String],
     track_cn: &[String],
     artist_variants: &[String],
-    local_title: &str,
+    album: &AlbumIdentity,
 ) -> Option<KkboxAlbumHit> {
     if track_cands.is_empty() {
         return None;
     }
     let primary_artist = artist_variants.first().map(|s| s.as_str()).unwrap_or("");
-    let artist_joined = artist_variants.join(" / ");
     let mut seen_albums: HashSet<String> = HashSet::new();
     let mut candidates: Vec<KkboxAlbumHit> = Vec::new();
 
@@ -582,10 +569,7 @@ pub(super) async fn reverse_lookup_kkbox_by_tracks(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            if !artist_variants.is_empty()
-                && !art_name.is_empty()
-                && !artist_name_matches(&art_name, &artist_joined, "")
-            {
+            if !art_name.is_empty() && album.artist_fit(&[&art_name]) == Some(Fit::No) {
                 continue;
             }
             let release_date = alb.get("release_date").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -608,8 +592,7 @@ pub(super) async fn reverse_lookup_kkbox_by_tracks(
         }
     }
 
-    candidates.sort_by_key(|c| std::cmp::Reverse(album_title_fuzzy_token_matches(&c.name, local_title)));
-    let min_needed = if track_cands.len() <= 2 { 1 } else { 2 };
+    candidates.sort_by_key(|c| std::cmp::Reverse(album.title_fit(&c.name)));
 
     for cand in candidates.into_iter().take(3) {
         if !KKBOX_LIMITER.acquire().await {
@@ -627,7 +610,7 @@ pub(super) async fn reverse_lookup_kkbox_by_tracks(
             .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
             .collect();
         let overlap = count_track_overlap(&remote_titles, track_cands, track_cn);
-        if overlap >= min_needed || (overlap >= 1 && album_title_fuzzy_token_matches(&cand.name, local_title)) {
+        if album.same_tracklist(&cand.name, overlap, remote_titles.len()) {
             return Some(cand);
         }
     }
@@ -639,9 +622,7 @@ pub(super) async fn reverse_lookup_itunes_by_tracks(
     track_cands: &[String],
     track_cn: &[String],
     primary_artist: &str,
-    artist_joined: &str,
-    clean_artist_cn: &str,
-    local_title: &str,
+    album: &AlbumIdentity,
 ) -> Option<serde_json::Value> {
     let tr0 = track_cands.first()?;
     let q = if primary_artist.is_empty() {
@@ -649,7 +630,7 @@ pub(super) async fn reverse_lookup_itunes_by_tracks(
     } else {
         format!("{} {}", tr0, primary_artist)
     };
-    let mut collection_ids: Vec<(i64, bool)> = Vec::new();
+    let mut collection_ids: Vec<(i64, Fit)> = Vec::new();
     let mut seen_cids: HashSet<i64> = HashSet::new();
 
     for country in ["&country=tw", ""] {
@@ -675,10 +656,10 @@ pub(super) async fn reverse_lookup_itunes_by_tracks(
             if cid == 0 || cname.is_empty() || !seen_cids.insert(cid) {
                 continue;
             }
-            let art_ok = artist_joined.is_empty() || artist_name_matches(aname, artist_joined, clean_artist_cn);
+            let art_ok = album.artist_fit(&[aname]) != Some(Fit::No);
             let track_ok = count_track_overlap(&[tname.to_string()], track_cands, track_cn) > 0;
             if art_ok && track_ok {
-                collection_ids.push((cid, album_title_fuzzy_token_matches(cname, local_title)));
+                collection_ids.push((cid, album.title_fit(cname)));
             }
         }
         if !collection_ids.is_empty() {
@@ -687,9 +668,8 @@ pub(super) async fn reverse_lookup_itunes_by_tracks(
     }
 
     collection_ids.sort_by_key(|x| std::cmp::Reverse(x.1));
-    let min_needed = if track_cands.len() <= 2 { 1 } else { 2 };
 
-    for (cid, fuzzy_title_ok) in collection_ids.into_iter().take(2) {
+    for (cid, _) in collection_ids.into_iter().take(2) {
         let lookup_url = format!("https://itunes.apple.com/lookup?id={}&entity=song", cid);
         let request = client.get(&lookup_url).timeout(std::time::Duration::from_secs(6));
         let resp = match ITUNES_LIMITER.send(request, false).await {
@@ -710,7 +690,8 @@ pub(super) async fn reverse_lookup_itunes_by_tracks(
             .filter_map(|r| r.get("trackName").and_then(|v| v.as_str()).map(|s| s.to_string()))
             .collect();
         let overlap = count_track_overlap(&remote_titles, track_cands, track_cn);
-        if overlap >= min_needed || (overlap >= 1 && fuzzy_title_ok) {
+        let name = coll.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+        if album.same_tracklist(name, overlap, remote_titles.len()) {
             return Some(coll);
         }
     }
@@ -735,9 +716,8 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
     track_cands: &[String],
     track_cn: &[String],
     primary_artist: &str,
-    artist_joined: &str,
     clean_artist_cn: &str,
-    local_title: &str,
+    album: &AlbumIdentity,
 ) -> Option<MbAlbumReverseHit> {
     if track_cands.is_empty() {
         return None;
@@ -793,7 +773,7 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
                         .join(" ")
                 })
                 .unwrap_or_default();
-            if !artist_joined.is_empty() && !rec_art.is_empty() && !artist_name_matches(&rec_art, artist_joined, clean_artist_cn) {
+            if !rec_art.is_empty() && album.artist_fit(&[&rec_art]) == Some(Fit::No) {
                 continue;
             }
             for rel in rec.get("releases").and_then(|v| v.as_array()).into_iter().flatten() {
@@ -804,7 +784,7 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
                     continue;
                 }
                 let mut pts = 30;
-                if album_title_fuzzy_token_matches(rel_title, local_title) {
+                if album.title_fit(rel_title) > Fit::No {
                     pts += 35;
                 }
                 if status.eq_ignore_ascii_case("Official") {
@@ -819,7 +799,6 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
     let mut ranked: Vec<(String, i32)> = scores.into_iter().map(|(id, (sc, _))| (id, sc)).collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1));
 
-    let min_needed = if track_cands.len() <= 2 { 1 } else { 2 };
     for (mbid, _) in ranked.into_iter().take(3) {
         let det_url = format!(
             "https://musicbrainz.org/ws/2/release/{}?inc=recordings+labels+release-groups+url-rels&fmt=json",
@@ -847,7 +826,7 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
         }
         let overlap = count_track_overlap(&remote_tracks, track_cands, track_cn);
         let rel_title = det.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if overlap < min_needed && !(overlap >= 1 && album_title_fuzzy_token_matches(&rel_title, local_title)) {
+        if !album.same_tracklist(&rel_title, overlap, remote_tracks.len()) {
             continue;
         }
         let labels: Vec<String> = det
@@ -902,9 +881,10 @@ pub(super) struct WikiArtistAlbumHit {
 pub(super) async fn fetch_wiki_artist_discography_match(
     client: &reqwest::Client,
     primary_artist: &str,
-    title_variants: &[String],
+    local_title: &str,
     track_cands: &[String],
     track_cn: &[String],
+    album: &AlbumIdentity,
 ) -> Option<WikiArtistAlbumHit> {
     if primary_artist.is_empty() {
         return None;
@@ -961,12 +941,12 @@ pub(super) async fn fetch_wiki_artist_discography_match(
             .find(|c| c.contains('《') || c.contains('》'))
             .map(|c| c.trim_matches(|ch| matches!(ch, '《' | '》' | ' ')).to_string())
             .or_else(|| cells.get(1).cloned())
+            // Left over from a template, not a title
+            .filter(|c| !c.contains(['{', '}', '=']))
             .unwrap_or_default();
-        let title_hit = !row_title.is_empty()
-            && title_variants.iter().any(|tv| album_title_fuzzy_token_matches(&row_title, tv));
+        let title_hit = album.title_fit(&row_title) > Fit::No;
         let score = overlap * 10 + if title_hit { 6 } else { 0 };
-        let min_overlap = if track_cands.len() <= 2 { 1 } else { 2 };
-        if (overlap >= min_overlap || (title_hit && overlap >= 1)) && score > best_score {
+        if album.same_tracklist(&row_title, overlap, row_tracks.len()) && score > best_score {
             let date_str = cells
                 .iter()
                 .find_map(|c| {
@@ -978,6 +958,7 @@ pub(super) async fn fetch_wiki_artist_discography_match(
                 .iter()
                 .find(|c| {
                     *c != &row_title
+                        && !c.contains(['{', '}', '=', '《'])
                         && parse_chinese_date_str(c).is_empty()
                         && (c.contains("唱片") || c.contains("音樂") || c.contains("娛樂") || c.chars().count() <= 18)
                 })
@@ -988,7 +969,10 @@ pub(super) async fn fetch_wiki_artist_discography_match(
         }
     }
 
-    let (title, release_date, label, row_tracks) = best_row?;
+    let (mut title, release_date, label, row_tracks) = best_row?;
+    if title.is_empty() {
+        title = local_title.to_string();
+    }
     let mut prose_bits = Vec::new();
     let tr0 = track_cands.first().map(|s| s.as_str()).unwrap_or("");
     for line in wikitext.lines() {
@@ -1000,8 +984,10 @@ pub(super) async fn fetch_wiki_artist_discography_match(
         if plain.chars().count() < 25 {
             continue;
         }
-        let mentions_album = !title.is_empty() && plain.contains(&title);
-        let mentions_lead = tr0.chars().count() >= 3 && plain.contains(tr0);
+        // Quoted, because a title like 世界 is also an everyday word
+        let quotes = |t: &str| [('《', '》'), ('〈', '〉'), ('「', '」')].iter().any(|(a, b)| plain.contains(&format!("{a}{t}{b}")));
+        let mentions_album = !title.is_empty() && quotes(&title);
+        let mentions_lead = tr0.chars().count() >= 3 && quotes(tr0);
         if mentions_album || mentions_lead {
             prose_bits.push(plain);
             if prose_bits.len() >= 2 {
@@ -1037,12 +1023,9 @@ pub(super) struct NetEaseAlbumHit {
 pub(super) async fn search_netease_album_fallback(
     client: &reqwest::Client,
     queries: &[String],
-    title_variants: &[String],
     track_cands: &[String],
     track_cn: &[String],
-    artist_variants: &[String],
-    artist_joined: &str,
-    clean_artist_cn: &str,
+    album: &AlbumIdentity,
     expected_year: &str,
 ) -> Option<NetEaseAlbumHit> {
     let mut best_score = 0i32;
@@ -1070,14 +1053,12 @@ pub(super) async fn search_netease_album_fallback(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim();
-            if !artist_joined.is_empty() && !artist_name_matches(art, artist_joined, clean_artist_cn) {
+            if album.artist_fit(&[art]) == Some(Fit::No) {
                 continue;
             }
             let mut sc = 0i32;
-            let fuzzy_ok = title_variants
-                .iter()
-                .any(|tv| album_title_fuzzy_token_matches_ex(name, tv, artist_variants));
-            let track_in_title = track_cands
+            let fuzzy_ok = album.title_fit(name) > Fit::No;
+            let track_in_title = album.is_single() && track_cands
                 .iter()
                 .chain(track_cn.iter())
                 .filter(|tr| tr.chars().count() >= 3)
@@ -1129,8 +1110,7 @@ pub(super) async fn fetch_baidu_track_backstory(
     client: &reqwest::Client,
     track_cands: &[String],
     track_cn: &[String],
-    artist_joined: &str,
-    clean_artist_cn: &str,
+    album: &AlbumIdentity,
 ) -> Vec<String> {
     let mut notes = Vec::new();
     for idx in 0..track_cands.len().min(3) {
@@ -1142,11 +1122,7 @@ pub(super) async fn fetch_baidu_track_backstory(
         if abs.is_empty() {
             continue;
         }
-        let desc = bd.get("desc").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let combined = format!("{} {}", desc, abs);
-        let is_song = ["歌曲", "演唱", "单曲", "专辑", "专辑《", "收录"].iter().any(|k| combined.contains(k));
-        let art_ok = artist_name_matches(&combined, artist_joined, clean_artist_cn);
-        if is_song && art_ok {
+        if album.is_baidu_track_entry(key, &bd) {
             let cleaned = strip_html_tags(abs);
             if cleaned.chars().count() >= 20 {
                 notes.push(cleaned);
@@ -1184,10 +1160,11 @@ pub(super) async fn resolve_album_meta_and_bio(req: AlbumBioRequest) -> Option<A
     let (track_cands, track_cn) = clean_track_candidates_and_cn(&req.track_titles, pq.cjk).await;
     let first_tr_key = track_cands.first().cloned().unwrap_or_default().to_lowercase();
     let cache_key = format!(
-        "{}::{}::{}",
+        "{}::{}::{}::{}",
         pq.clean_title.to_lowercase(),
         pq.primary_artist.to_lowercase(),
-        first_tr_key
+        first_tr_key,
+        req.release_group_id
     );
 
     // Check in-memory TTL cache first
@@ -1248,8 +1225,29 @@ pub(super) async fn resolve_album_meta_and_bio(req: AlbumBioRequest) -> Option<A
     result
 }
 
+/// The release group of an album that the library has recognised, or that the user has picked.
+pub(super) async fn recognised_release_group(state: &crate::commands::library::LibraryState, album_key: &str) -> String {
+    if album_key.is_empty() {
+        return String::new();
+    }
+    let (db, key) = (state.db.clone(), album_key.to_string());
+    tokio::task::spawn_blocking(move || db.album_release_group(&key).ok().flatten())
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
 #[tauri::command]
-pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<AlbumBioResponse>, String> {
+pub async fn metadata_fetch_album_bio(
+    state: tauri::State<'_, crate::commands::library::LibraryState>,
+    mut req: AlbumBioRequest,
+) -> Result<Option<AlbumBioResponse>, String> {
+    req.release_group_id = recognised_release_group(&state, &req.album_key).await;
+    fetch_album_bio(req).await
+}
+
+pub(super) async fn fetch_album_bio(req: AlbumBioRequest) -> Result<Option<AlbumBioResponse>, String> {
     let unanswered = unanswered_requests();
     match resolve_album_meta_and_bio(req).await {
         None if unanswered != unanswered_requests() => Err("RATE_LIMITED".to_string()),
@@ -1280,14 +1278,16 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
     let mut kkbox_matched = false;
     let mut itunes_matched = false;
     let mut label_needs_zh_tw = false;
-    let mut mb_rg_id_hint = String::new();
+    let mut mb_rg_id_hint = req.release_group_id.clone();
+    let track_total = req.track_count.max(req.track_titles.len());
+    let mut album = AlbumIdentity::new(&pq, &track_cands, track_total);
     let mut mb_rg_title_hint = String::new();
 
     // 1. KKBOX TW Lookup (title first, then tracklist reverse lookup if CJK)
     if pq.cjk || has_cjk(&pq.clean_title) {
-        let kb_hit = match search_kkbox_album_tw(&pq.title_variants, &pq.artist_variants).await {
+        let kb_hit = match search_kkbox_album_tw(&pq.title_variants, &pq.artist_variants, Some(&album)).await {
             Some(kb) => Some(kb),
-            None => reverse_lookup_kkbox_by_tracks(&track_cands, &track_cn, &pq.artist_variants, &pq.clean_title).await,
+            None => reverse_lookup_kkbox_by_tracks(&track_cands, &track_cn, &pq.artist_variants, &album).await,
         };
         if let Some(kb) = kb_hit {
             kkbox_matched = true;
@@ -1304,9 +1304,12 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
                 }
                 push_unique_variant(&mut pq.title_variants, &kb_clean_title);
             }
-            for av in extract_artist_variants(&kb.artist) {
-                push_unique_variant(&mut pq.artist_variants, &av);
+            if album.artist_fit(&[&kb.artist]) == Some(Fit::Exact) {
+                for av in extract_artist_variants(&kb.artist) {
+                    push_unique_variant(&mut pq.artist_variants, &av);
+                }
             }
+            album = AlbumIdentity::new(&pq, &track_cands, track_total);
         }
     }
 
@@ -1336,24 +1339,12 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
             if let Ok(resp) = reply {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                    let found = results
-                        .iter()
-                        .find(|r| {
-                            let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
-                            let aname = r.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
-                            pq.title_variants.iter().any(|tv| album_title_matches(cname, tv, &pq.clean_title_cn))
-                                && artist_name_matches(aname, &pq.artist_joined, &pq.clean_artist_cn)
-                        })
-                        .or_else(|| {
-                            if !has_cjk(&pq.primary_artist) {
-                                results.iter().find(|r| {
-                                    let cname = r.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
-                                    pq.title_variants.iter().any(|tv| album_title_matches(cname, tv, &pq.clean_title_cn))
-                                })
-                            } else {
-                                None
-                            }
-                        });
+                    let score = |r: &serde_json::Value| {
+                        let field = |name: &str| r.get(name).and_then(|v| v.as_str()).unwrap_or("");
+                        let tracks = r.get("trackCount").and_then(|v| v.as_u64()).map(|n| n as usize);
+                        album.hit_score(field("collectionName"), &[field("artistName")], tracks)
+                    };
+                    let found = results.iter().rev().max_by_key(|r| score(r)).filter(|r| score(r) > 0);
                     if let Some(h) = found {
                         it_hit_val = Some(h.clone());
                         break 'it_outer;
@@ -1368,9 +1359,7 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
             &track_cands,
             &track_cn,
             &pq.primary_artist,
-            &pq.artist_joined,
-            &pq.clean_artist_cn,
-            &pq.clean_title,
+            &album,
         )
         .await;
     }
@@ -1423,9 +1412,8 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
             &track_cands,
             &track_cn,
             &pq.primary_artist,
-            &pq.artist_joined,
             &pq.clean_artist_cn,
-            &pq.clean_title,
+            &album,
         )
         .await
         {
@@ -1463,106 +1451,17 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
         }
     }
 
-    // 4. Wikipedia (zh -> ja -> en) album article lookup
-    if raw_bio_text.is_empty() {
-        let mut wiki_plans: Vec<(&str, String, bool)> = vec![];
-        for tv in pq.title_variants.iter().take(4) {
-            if has_cjk(tv) || pq.cjk {
-                if !pq.primary_artist.is_empty() {
-                    wiki_plans.push(("zh", format!("{} {} 專輯", tv, pq.primary_artist), false));
-                }
-                wiki_plans.push(("zh", format!("{} 專輯", tv), false));
-                wiki_plans.push(("zh", tv.clone(), false));
-            }
-        }
-        if pq.kana {
-            if !pq.primary_artist.is_empty() {
-                wiki_plans.push(("ja", format!("{} {}", pq.clean_title, pq.primary_artist), true));
-            }
-            wiki_plans.push(("ja", format!("{} アルバム", pq.clean_title), true));
-        }
-        for tv in pq.title_variants.iter().take(2) {
-            if !pq.primary_artist.is_empty() {
-                wiki_plans.push(("en", format!("{} {} album", tv, pq.primary_artist), true));
-            } else {
-                wiki_plans.push(("en", format!("{} album", tv), true));
-            }
-        }
-
-        let artist_check_str = if pq.artist_joined.is_empty() {
-            pq.primary_artist.as_str()
-        } else {
-            pq.artist_joined.as_str()
-        };
-
-        'wiki_bio_loop: for (lang, wq, en_flag) in wiki_plans {
-            let search_url = format!(
-                "https://{}.wikipedia.org/w/api.php?action=query&list=search&srlimit=5&srsearch={}&format=json&origin=*",
-                lang,
-                urlencoding::encode(&wq)
-            );
-            let request = client
-                .get(&search_url)
-                .timeout(std::time::Duration::from_secs(7))
-                .header("User-Agent", APP_USER_AGENT);
-            let reply = WIKI_LIMITER.send(request, false).await;
-            if matches!(reply, Err(HostError::Busy)) {
-                break 'wiki_bio_loop;
-            }
-            if let Ok(resp) = reply {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    for h in json.pointer("/query/search").and_then(|v| v.as_array()).into_iter().flatten().take(4) {
-                        let hit_title = h.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                        if hit_title.is_empty() {
-                            continue;
-                        }
-                        if !pq.primary_artist.is_empty()
-                            && normalize_album_match(hit_title) == normalize_album_match(&pq.primary_artist)
-                            && normalize_album_match(&pq.clean_title) != normalize_album_match(&pq.primary_artist)
-                        {
-                            continue;
-                        }
-                        let variant = if lang == "zh" { "&variant=zh-tw" } else { "" };
-                        let ext_url = format!(
-                            "https://{}.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1{}&titles={}&format=json&origin=*",
-                            lang,
-                            variant,
-                            urlencoding::encode(hit_title)
-                        );
-                        let request = client
-                            .get(&ext_url)
-                            .timeout(std::time::Duration::from_secs(7))
-                            .header("User-Agent", APP_USER_AGENT);
-                        let reply = WIKI_LIMITER.send(request, false).await;
-                        if matches!(reply, Err(HostError::Busy)) {
-                            break 'wiki_bio_loop;
-                        }
-                        if let Ok(ext_resp) = reply {
-                            if let Ok(ext_json) = ext_resp.json::<serde_json::Value>().await {
-                                if let Some(pages) = ext_json.pointer("/query/pages").and_then(|v| v.as_object()) {
-                                    if let Some(raw_ext) = pages.values().next().and_then(|p| p.get("extract")).and_then(|v| v.as_str()) {
-                                        let cleaned = clean_wikipedia_extract(raw_ext, 2200);
-                                        let min_len = if lang == "en" { 80 } else { 55 };
-                                        let matches_any = pq.title_variants.iter().any(|tv| {
-                                            is_genuine_album_wiki(hit_title, &cleaned, tv, artist_check_str, &pq.clean_title_cn)
-                                        });
-                                        if cleaned.chars().count() >= min_len && matches_any {
-                                            raw_bio_text = cleaned;
-                                            is_from_en_wiki = en_flag;
-                                            source_label = "維基百科專輯資料庫".to_string();
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if !raw_bio_text.is_empty() {
-                break;
-            }
-        }
+    // 4. Wikipedia (zh -> ja -> en): the article MusicBrainz and Wikidata link to this album, or
+    // else one that is demonstrably about it
+    album = AlbumIdentity::new(&pq, &track_cands, track_total);
+    let mut article = article_of_release_group(&mb_rg_id_hint, pq.kana).await;
+    if matches!(article, Ok(None)) {
+        article = find_article(&pq, &album).await;
+    }
+    if let Ok(Some(found)) = article {
+        raw_bio_text = found.text;
+        is_from_en_wiki = found.lang != "zh";
+        source_label = "維基百科專輯資料庫".to_string();
     }
 
     // 4b. Wikipedia Artist Discography Wikitext Table Match (for compilations without standalone pages)
@@ -1571,9 +1470,10 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
         if let Some(w_art) = fetch_wiki_artist_discography_match(
             &client,
             &pq.primary_artist,
-            &pq.title_variants,
+            &pq.clean_title,
             &track_cands,
             &track_cn,
+            &album,
         )
         .await
         {
@@ -1597,14 +1497,7 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
 
     // 5. Baidu Baike OpenAPI (album entries first, then representative track lemmas)
     if raw_bio_text.is_empty() && pq.cjk {
-        let mut bk_keys = Vec::new();
-        if !pq.clean_title_cn.is_empty() {
-            push_unique_variant(&mut bk_keys, &pq.clean_title_cn);
-        }
-        for tv in &pq.title_variants {
-            push_unique_variant(&mut bk_keys, tv);
-        }
-        for bk_key in bk_keys.into_iter().take(4) {
+        for bk_key in baidu_keys(&pq) {
             let Some(bd) = fetch_baidu_lemma(&client, &bk_key, 800).await else {
                 continue;
             };
@@ -1612,12 +1505,7 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
             if abs.is_empty() {
                 continue;
             }
-            let desc = bd.get("desc").and_then(|v| v.as_str()).unwrap_or("");
-            let combined = format!("{} {}", desc, abs);
-            let is_album = ["专辑", "唱片", "大碟", "单曲", "原声", "精选", "录音室"].iter().any(|k| combined.contains(k));
-            let art_ok = artist_name_matches(&combined, &pq.artist_joined, &pq.clean_artist_cn)
-                || (!has_cjk(&pq.primary_artist) && (desc.contains("发行专辑") || desc.contains("音乐专辑")));
-            if is_album && art_ok {
+            if album.is_baidu_entry(&bd) {
                 let cleaned = strip_html_tags(abs);
                 if cleaned.chars().count() >= 45 {
                     raw_bio_text = cleaned;
@@ -1660,20 +1548,16 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
                             .and_then(|v| v.as_array())
                             .and_then(|arr| {
                                 arr.iter().find(|rg| {
-                                    let art_name = rg
+                                    let names: Vec<&str> = rg
                                         .get("artist-credit")
                                         .and_then(|v| v.as_array())
-                                        .map(|credits| {
-                                            credits
-                                                .iter()
-                                                .filter_map(|ac| ac.get("name").or_else(|| ac.pointer("/artist/name")).and_then(|v| v.as_str()))
-                                                .collect::<Vec<_>>()
-                                                .join(" ")
-                                        })
-                                        .unwrap_or_default();
+                                        .into_iter()
+                                        .flatten()
+                                        .flat_map(|ac| [ac.get("name"), ac.pointer("/artist/name")])
+                                        .filter_map(|n| n.and_then(|v| v.as_str()))
+                                        .collect();
                                     let rg_title = rg.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                                    pq.title_variants.iter().any(|tv| album_title_matches(rg_title, tv, &pq.clean_title_cn))
-                                        && artist_name_matches(&art_name, &pq.artist_joined, &pq.clean_artist_cn)
+                                    album.hit_score(rg_title, &names, None) > 0
                                 })
                             })
                         {
@@ -1748,7 +1632,10 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
                 if let Some(hit) = json
                     .get("album")
                     .and_then(|v| v.as_array())
-                    .and_then(|arr| arr.iter().find(|a| album_title_matches(a.get("strAlbum").and_then(|v| v.as_str()).unwrap_or(""), &pq.clean_title, &pq.clean_title_cn)))
+                    .and_then(|arr| arr.iter().find(|a| {
+                        let field = |name: &str| a.get(name).and_then(|v| v.as_str()).unwrap_or("");
+                        album.hit_score(field("strAlbum"), &[field("strArtist")], None) > 0
+                    }))
                 {
                     if label.is_empty() {
                         if let Some(l) = hit.get("strLabel").and_then(|v| v.as_str()) { label = l.trim().to_string(); }
@@ -1819,12 +1706,9 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
         if let Some(ne) = search_netease_album_fallback(
             &client,
             &ne_queries,
-            &pq.title_variants,
             &track_cands,
             &track_cn,
-            &pq.artist_variants,
-            &pq.artist_joined,
-            &pq.clean_artist_cn,
+            &album,
             expected_yr,
         )
         .await
@@ -1858,8 +1742,7 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
             &client,
             &track_cands,
             &track_cn,
-            &pq.artist_joined,
-            &pq.clean_artist_cn,
+            &album,
         )
         .await;
     }

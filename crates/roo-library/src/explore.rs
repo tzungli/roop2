@@ -5,7 +5,7 @@ use crate::credits::person_match_key;
 use crate::db::LibraryDatabase;
 use crate::identity::{album_title_key, artist_spellings, credit_text, is_collective_artist, is_placeholder_artist, str_of};
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -277,6 +277,18 @@ impl LibraryDatabase {
         )?;
         let groups = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(groups)
+    }
+
+    /// Release group of one recognised album.
+    pub fn album_release_group(&self, album_key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT release_group_id FROM mb_album_matches WHERE album_key = ?1 AND status = 'matched' AND release_group_id <> ''",
+                params![album_key],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 }
 
