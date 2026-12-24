@@ -2032,6 +2032,7 @@ async function initApp() {
   if (saved && saved.tracks && saved.tracks.length > 0) {
     state.tracks = saved.tracks;
     state.folders = saved.folders || [];
+    window.RooMissingFiles.setMissing(saved.missing);
   } else {
     // 第一次執行預設：專輯及曲目都是空的，等待使用者匯入
     state.tracks = [];
@@ -12452,6 +12453,7 @@ function isNetworkFolderPath(f) {
 
 // Render Scanned Local Folders
 function renderFolders() {
+  window.RooMissingFiles.refreshButtons();
   const localFolders = (state.folders || []).filter(f => !isNetworkFolderPath(f));
   const localFolderBadge = document.getElementById('localFolderCountBadge');
   if (localFolderBadge) localFolderBadge.textContent = localFolders.length;
@@ -12474,10 +12476,11 @@ function renderFolders() {
       const normTrackPath = t.filePath.toLowerCase().replace(/\\/g, '/');
       return normTrackPath.startsWith(normF);
     });
+    const missingCount = folderTracks.filter(isMissingTrack).length;
     item.innerHTML = `
       <div>
         <div style="font-weight: 600; font-size: 13px; color: var(--text-main);">${escapeXml(f)}</div>
-        <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">已收錄 ${folderTracks.length} 首歌曲</div>
+        <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">已收錄 ${folderTracks.length} 首歌曲${missingCount ? `，${missingCount} 首找不到檔案` : ''}</div>
       </div>
       <div style="display: flex; gap: 8px;">
         <button class="btn btn-secondary btn-sm btn-rescan">重新掃描</button>
@@ -12507,6 +12510,7 @@ function renderFolders() {
 
 // Render Network Folders (SAMBA / NAS)
 function renderNetworkFolders() {
+  window.RooMissingFiles.refreshButtons();
   const container = document.getElementById('networkFoldersList');
   if (!container) return;
   container.innerHTML = '';
@@ -12537,6 +12541,7 @@ function renderNetworkFolders() {
       const normTrackPath = t.filePath.toLowerCase().replace(/\\/g, '/');
       return normTrackPath.startsWith(normF);
     });
+    const missingCount = folderTracks.filter(isMissingTrack).length;
 
     item.innerHTML = `
       <div>
@@ -12545,7 +12550,7 @@ function renderNetworkFolders() {
           <div style="font-weight: 600; font-size: 13px; color: var(--text-main); font-family: monospace;">${escapeXml(f)}</div>
           <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3); font-size: 10px; padding: 2px 6px;">● 在線 (Online)</span>
         </div>
-        <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px; margin-left: 24px;">SAMBA 網路音樂庫 • 已收錄 ${folderTracks.length} 首高解析曲目</div>
+        <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px; margin-left: 24px;">SAMBA 網路音樂庫 • 已收錄 ${folderTracks.length} 首高解析曲目${missingCount ? `，${missingCount} 首找不到檔案` : ''}</div>
       </div>
       <div style="display: flex; gap: 8px;">
         <button class="btn btn-secondary btn-sm btn-rescan">重新掃描</button>
@@ -17375,6 +17380,11 @@ async function playCurrentTrack() {
   }
   const track = state.queue[state.currentTrackIndex];
   if (!track) return;
+  if (isMissingTrack(track)) {
+    showToast(`⚠️ 找不到檔案，已跳過：${track.title}`);
+    playNextTrack(true);
+    return;
+  }
   cancelPendingStartupZoneRestore();
   schedulePersistPlaybackState();
 
@@ -23489,6 +23499,8 @@ function updateNowPlayingModalContent() {
         : (t.title === track.title && (t.artist || '').toLowerCase() === (track.artist || '').toLowerCase());
       const row = document.createElement('div');
       row.className = `np-track-item ${isCurrent ? 'active' : ''}`;
+      row._track = t;
+      markMissingRow(row);
       row.innerHTML = `
         <div class="np-track-num">${isCurrent ? '🔊' : (t.trackNumber || idx + 1)}</div>
         <div class="np-track-title-wrap">
@@ -23963,53 +23975,44 @@ function playNextTrack(fromAutoEnd = false) {
   if (!fromAutoEnd && stepOnlineSource(1)) return;
   if (!state.queue.length) return;
 
-  if (state.isShuffle) {
-    if (!state.shuffleOrder.length || state.shuffleOrder.length !== state.queue.length) {
-      generateShuffleOrder(state.currentTrackIndex);
+  // 最多走完一輪，全部都找不到檔案時就停止
+  for (let i = 0; i <= state.queue.length && moveToNextInQueue(fromAutoEnd); i++) {
+    if (!isMissingTrack(state.queue[state.currentTrackIndex])) {
+      playCurrentTrack();
+      return;
     }
+  }
+  stopPlaybackAtEnd();
+}
 
-    if (state.shufflePointer < state.shuffleOrder.length - 1) {
-      state.shufflePointer++;
-      state.currentTrackIndex = state.shuffleOrder[state.shufflePointer];
-      playCurrentTrack();
-    } else {
-      // Reached the end of the shuffled list
-      if (state.repeatMode === 'all') {
-        generateShuffleOrder(-1);
-        state.shufflePointer = 0;
-        state.currentTrackIndex = state.shuffleOrder[0];
-        playCurrentTrack();
-      } else {
-        // repeatMode === 'off'
-        if (fromAutoEnd) {
-          stopPlaybackAtEnd();
-        } else {
-          state.shufflePointer = 0;
-          state.currentTrackIndex = state.shuffleOrder[0];
-          playCurrentTrack();
-        }
-      }
-    }
+// 移到佇列的下一首；自動播放到最後一首且不循環時傳回 false
+function moveToNextInQueue(fromAutoEnd) {
+  const wrap = state.repeatMode === 'all' || !fromAutoEnd;
+  if (!state.isShuffle) {
+    if (state.currentTrackIndex >= state.queue.length - 1 && !wrap) return false;
+    state.currentTrackIndex = state.currentTrackIndex < state.queue.length - 1 ? state.currentTrackIndex + 1 : 0;
+    return true;
+  }
+  if (!state.shuffleOrder.length || state.shuffleOrder.length !== state.queue.length) {
+    generateShuffleOrder(state.currentTrackIndex);
+  }
+  if (state.shufflePointer < state.shuffleOrder.length - 1) {
+    state.shufflePointer++;
   } else {
-    // Sequential mode
-    if (state.currentTrackIndex < state.queue.length - 1) {
-      state.currentTrackIndex++;
-      playCurrentTrack();
-    } else {
-      // Reached the end of the sequential list
-      if (state.repeatMode === 'all') {
-        state.currentTrackIndex = 0;
-        playCurrentTrack();
-      } else {
-        // repeatMode === 'off'
-        if (fromAutoEnd) {
-          stopPlaybackAtEnd();
-        } else {
-          state.currentTrackIndex = 0;
-          playCurrentTrack();
-        }
-      }
-    }
+    if (!wrap) return false;
+    if (state.repeatMode === 'all') generateShuffleOrder(-1);
+    state.shufflePointer = 0;
+  }
+  state.currentTrackIndex = state.shuffleOrder[state.shufflePointer];
+  return true;
+}
+
+// 移到佇列的上一首，略過找不到檔案的歌
+function moveToPreviousInQueue() {
+  const n = state.queue.length;
+  for (let i = 0; i < n; i++) {
+    state.currentTrackIndex = (state.currentTrackIndex - 1 + n) % n;
+    if (!isMissingTrack(state.queue[state.currentTrackIndex])) return;
   }
 }
 
@@ -24035,7 +24038,8 @@ function playPrevTrack() {
           generateShuffleOrder(state.currentTrackIndex);
         }
         if (state.shufflePointer > 0) {
-          state.shufflePointer--;
+          do state.shufflePointer--;
+          while (state.shufflePointer > 0 && isMissingTrack(state.queue[state.shuffleOrder[state.shufflePointer]]));
           state.currentTrackIndex = state.shuffleOrder[state.shufflePointer];
           playCurrentTrack();
         } else if (state.repeatMode === 'all') {
@@ -24046,7 +24050,7 @@ function playPrevTrack() {
           playCurrentTrack();
         }
       } else {
-        state.currentTrackIndex = (state.currentTrackIndex - 1 + state.queue.length) % state.queue.length;
+        moveToPreviousInQueue();
         playCurrentTrack();
       }
     }
@@ -24076,7 +24080,8 @@ function playPrevTrack() {
     }
 
     if (state.shufflePointer > 0) {
-      state.shufflePointer--;
+      do state.shufflePointer--;
+      while (state.shufflePointer > 0 && isMissingTrack(state.queue[state.shuffleOrder[state.shufflePointer]]));
       state.currentTrackIndex = state.shuffleOrder[state.shufflePointer];
       playCurrentTrack();
     } else {
@@ -24099,7 +24104,7 @@ function playPrevTrack() {
       }
     }
   } else {
-    state.currentTrackIndex = (state.currentTrackIndex - 1 + state.queue.length) % state.queue.length;
+    moveToPreviousInQueue();
     playCurrentTrack();
   }
 }
@@ -25247,7 +25252,13 @@ function exclusiveSeekTo(targetSec, track = soundingTrack()) {
   return true;
 }
 
+// 下一首找不到檔案時不預載，交給 playNextTrack 跳過
 function computeNextQueueIndexForGapless() {
+  const next = nextQueueIndex();
+  return next >= 0 && isMissingTrack(state.queue[next]) ? -1 : next;
+}
+
+function nextQueueIndex() {
   if (!Array.isArray(state.queue) || !state.queue.length || state.repeatMode === 'one') return -1;
   if (state.isShuffle) {
     if (Array.isArray(state.shuffleOrder) && state.shuffleOrder.length === state.queue.length) {
@@ -25880,6 +25891,7 @@ function renderQueue(force = false) {
     item.className = `queue-item ${idx === state.currentTrackIndex ? 'current' : ''}`;
     item.setAttribute('data-qidx', String(idx));
     item._track = t;
+    markMissingRow(item);
     item.innerHTML = `
       <span class="queue-item-grip" title="拖曳排序" aria-hidden="true"><svg viewBox="0 0 10 16" width="8" height="13" fill="currentColor"><rect x="1" y="2" width="2" height="2"/><rect x="7" y="2" width="2" height="2"/><rect x="1" y="7" width="2" height="2"/><rect x="7" y="7" width="2" height="2"/><rect x="1" y="12" width="2" height="2"/><rect x="7" y="12" width="2" height="2"/></svg></span>
       <div class="queue-item-index">${idx + 1}</div>
@@ -28303,6 +28315,7 @@ function setupScannerEvents() {
 
   function mergeScannedTracksIntoLibrary(result, targetFolder) {
     if (!result || !result.tracks) return;
+    window.RooMissingFiles.applyScan(result);
     // Discard demo placeholder tracks once real tracks exist
     const nonDemoExisting = (state.tracks || []).filter(t => !t.isDemo && !String(t.id).startsWith('demo_'));
     
@@ -29134,6 +29147,7 @@ window.rescanSpecificFolder = async function(folderPath) {
     }
     finishFolderScanUi(false);
     if (result && result.tracks) {
+      window.RooMissingFiles.applyScan(result);
       const nonDemoExisting = (state.tracks || []).filter(t => !t.isDemo && !String(t.id).startsWith('demo_'));
       const mergedTracks = appendMissingTracks(result.tracks, nonDemoExisting, t => t.filePath || t.path || t.id);
 
@@ -34030,14 +34044,13 @@ function nextIndexForZone(z) {
   if (!z || !z.queue || z.queue.length === 0) return -1;
   if (z.repeatMode === 'one') return z.currentTrackIndex;
   if (z.isShuffling && z.queue.length > 1) {
-    let idx = z.currentTrackIndex;
-    while (idx === z.currentTrackIndex) {
-      idx = Math.floor(Math.random() * z.queue.length);
-    }
-    return idx;
+    const others = z.queue.map((_, i) => i).filter(i => i !== z.currentTrackIndex && !isMissingTrack(z.queue[i]));
+    return others.length ? others[Math.floor(Math.random() * others.length)] : -1;
   }
-  if (z.currentTrackIndex + 1 < z.queue.length) return z.currentTrackIndex + 1;
-  if (z.repeatMode === 'all') return 0;
+  const n = z.queue.length;
+  for (let i = z.currentTrackIndex + 1; i < (z.repeatMode === 'all' ? z.currentTrackIndex + 1 + n : n); i++) {
+    if (!isMissingTrack(z.queue[i % n])) return i % n;
+  }
   return -1;
 }
 

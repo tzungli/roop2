@@ -26,7 +26,14 @@ function currentQueueTrack() {
   return state.queue[state.currentTrackIndex] || null;
 }
 
+function markMissingRow(row) {
+  const missing = isMissingTrack(row._track);
+  row.classList.toggle('missing-file', missing);
+  if (missing) row.title = '找不到檔案';
+}
+
 function syncPlayingRow(row, current = currentQueueTrack()) {
+  markMissingRow(row);
   const on = isSameTrack(row._track || row._kkboxTrack, current);
   row.classList.toggle('playing-row', on);
   if (on) row.setAttribute('aria-current', 'true');
