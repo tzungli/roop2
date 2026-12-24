@@ -1,10 +1,20 @@
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
-/// Endpoints that rooPlayer has muted, one `pid<TAB>endpoint id` per line, so that the next start
-/// can undo a mute that a killed process left behind.
+/// Changes that rooPlayer made to Windows outputs, one `pid<TAB>change` per line, so that the next
+/// start can undo what a killed process left behind.
+fn marker_file(name: &str) -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("rooPlayer").join(name))
+}
+
+/// Muted endpoint ids
 fn marker_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("rooPlayer").join("system_mute.txt"))
+    marker_file("system_mute.txt")
+}
+
+/// Formats to go back to, see `win_device_format`
+pub(crate) fn format_marker_path() -> Option<PathBuf> {
+    marker_file("output_format.txt")
 }
 
 fn read_marks(path: &Path) -> Vec<(u32, String)> {
@@ -32,14 +42,14 @@ fn write_marks(path: &Path, marks: &[(u32, String)]) {
     }
 }
 
-fn add_mark(path: &Path, id: &str) {
+pub(crate) fn add_mark(path: &Path, id: &str) {
     let mut marks = read_marks(path);
     marks.retain(|(_, m)| m != id);
     marks.push((std::process::id(), id.to_string()));
     write_marks(path, &marks);
 }
 
-fn remove_mark(path: &Path, id: &str) {
+pub(crate) fn remove_mark(path: &Path, id: &str) {
     let mut marks = read_marks(path);
     let before = marks.len();
     marks.retain(|(_, m)| m != id);
@@ -72,24 +82,36 @@ fn endpoint_volume(
     }
 }
 
-/// Unmutes the endpoints that an earlier rooPlayer process muted and could not restore. An
-/// endpoint that is absent now stays on the list for a later start.
-pub fn restore_leftover_system_mute() {
+/// Gives back the format and the sound of endpoints that an earlier rooPlayer process changed and
+/// could not restore. An endpoint that is absent now stays on the list for a later start.
+pub fn restore_leftover_system_outputs() {
     #[cfg(target_os = "windows")]
-    if let Some(path) = marker_path() {
+    {
         let own_name = std::env::current_exe()
             .ok()
             .and_then(|p| p.file_stem().map(|n| n.to_string_lossy().to_lowercase()));
-        restore_leftover_in(&path, |pid| {
+        let still_running = |pid| {
             pid != std::process::id()
                 && unsafe { crate::wasapi_capture::query_process_name(pid) }.map(|n| n.to_lowercase())
                     == own_name
-        });
+        };
+        if let Some(path) = format_marker_path() {
+            restore_leftover_in(&path, still_running, crate::win_device_format::restore_format);
+        }
+        if let Some(path) = marker_path() {
+            restore_leftover_in(&path, still_running, unmute);
+        }
     }
 }
 
 #[cfg(target_os = "windows")]
-fn restore_leftover_in(path: &Path, still_running: impl Fn(u32) -> bool) {
+fn unmute(id: &str) -> Result<()> {
+    let (_, vol) = endpoint_volume(Some(id))?;
+    Ok(unsafe { vol.SetMute(false, std::ptr::null())? })
+}
+
+#[cfg(target_os = "windows")]
+fn restore_leftover_in(path: &Path, still_running: impl Fn(u32) -> bool, restore: impl Fn(&str) -> Result<()>) {
     let mut marks = read_marks(path);
     if marks.is_empty() {
         return;
@@ -98,13 +120,12 @@ fn restore_leftover_in(path: &Path, still_running: impl Fn(u32) -> bool) {
         if still_running(*pid) {
             return true;
         }
-        let unmuted = endpoint_volume(Some(id))
-            .and_then(|(_, vol)| unsafe { Ok(vol.SetMute(false, std::ptr::null())?) });
-        match unmuted {
-            Ok(()) => tracing::info!("[SystemMute] Undid a leftover mute on {}", id),
-            Err(ref e) => tracing::warn!("[SystemMute] Could not undo a leftover mute on {}: {}", id, e),
+        let restored = restore(id);
+        match restored {
+            Ok(()) => tracing::info!("[SystemMute] Undid a leftover change: {}", id),
+            Err(ref e) => tracing::warn!("[SystemMute] Could not undo a leftover change: {}: {}", id, e),
         }
-        unmuted.is_err()
+        restored.is_err()
     });
     write_marks(path, &marks);
 }
@@ -206,9 +227,9 @@ mod tests {
     fn test_leftover_mark_is_kept_for_running_owner_and_absent_endpoint() {
         let path = std::env::temp_dir().join(format!("roo_mute_leftover_{}.txt", std::process::id()));
         write_marks(&path, &[(1, "no-such-endpoint".to_string())]);
-        restore_leftover_in(&path, |_| true);
+        restore_leftover_in(&path, |_| true, unmute);
         assert_eq!(read_marks(&path).len(), 1);
-        restore_leftover_in(&path, |_| false);
+        restore_leftover_in(&path, |_| false, unmute);
         assert_eq!(read_marks(&path).len(), 1);
         let _ = std::fs::remove_file(&path);
     }

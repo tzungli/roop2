@@ -28,12 +28,13 @@ pub fn get_default_render_device_format() -> Result<WinDeviceFormatInfo, String>
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
+    use crate::system_mute::{add_mark, format_marker_path, remove_mark};
     use std::ffi::c_void;
     use windows::core::{GUID, HRESULT, HSTRING, PCWSTR};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::{
         eConsole, eRender, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
         WAVEFORMATEXTENSIBLE_0,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
@@ -112,6 +113,25 @@ mod imp {
 
         unsafe fn vtbl(&self) -> &IPolicyConfigVtbl {
             &*(*(self.0 as *const *const IPolicyConfigVtbl))
+        }
+
+        /// Device format and mix format of an endpoint
+        unsafe fn formats(&self, id: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+            let id = HSTRING::from(id);
+            let id = PCWSTR(id.as_ptr());
+            let take = |hr: HRESULT, ptr: *mut WAVEFORMATEX| {
+                if hr.is_err() || ptr.is_null() {
+                    return Err(format!("讀取裝置格式失敗: {:?}", hr));
+                }
+                let len = 18 + (*ptr).cbSize as usize;
+                let bytes = std::slice::from_raw_parts(ptr as *const u8, len).to_vec();
+                CoTaskMemFree(Some(ptr as *const c_void));
+                Ok(bytes)
+            };
+            let (mut ep, mut mix) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let ep = take((self.vtbl().get_device_format)(self.0, id, 0, &mut ep), ep)?;
+            let mix = take((self.vtbl().get_mix_format)(self.0, id, &mut mix), mix)?;
+            Ok((ep, mix))
         }
 
         unsafe fn set_device_format(
@@ -254,16 +274,125 @@ mod imp {
         }
     }
 
+    /// Sets the default playback device to this rate until the guard is dropped. `None` when it
+    /// already has it.
+    pub fn borrow_default_render_rate(sample_rate: u32) -> Result<Option<RenderFormatGuard>, String> {
+        unsafe {
+            let dev = get_default_render_device()?;
+            if read_current_format(&dev).0 == sample_rate {
+                return Ok(None);
+            }
+            let id = device_id(&dev)?;
+            let (ep, mix) = PolicyConfigGuard::create()?.formats(&id)?;
+            let guard = RenderFormatGuard {
+                mark: format!("{id}\t{}\t{}\t{sample_rate}", to_hex(&ep), to_hex(&mix)),
+            };
+            if let Some(path) = format_marker_path() {
+                add_mark(&path, &guard.mark);
+            }
+            // On an error the guard puts back whatever was changed
+            set_device_rate(&dev, sample_rate)?;
+            match read_current_format(&dev).0 {
+                rate if rate == sample_rate => Ok(Some(guard)),
+                rate => Err(format!("裝置仍為 {} Hz", rate)),
+            }
+        }
+    }
+
+    pub struct RenderFormatGuard {
+        /// `endpoint id<TAB>device format<TAB>mix format<TAB>rate that was set`
+        mark: String,
+    }
+
+    impl Drop for RenderFormatGuard {
+        fn drop(&mut self) {
+            match restore_format(&self.mark) {
+                Ok(()) => {
+                    if let Some(path) = format_marker_path() {
+                        remove_mark(&path, &self.mark);
+                    }
+                }
+                Err(e) => tracing::warn!("[DeviceFormat] Could not restore the output format: {}", e),
+            }
+        }
+    }
+
+    pub(crate) fn restore_format(mark: &str) -> anyhow::Result<()> {
+        let fields: Vec<&str> = mark.split('\t').collect();
+        let parsed = match fields[..] {
+            [id, ep, mix, rate] => from_hex(ep).zip(from_hex(mix)).zip(rate.parse::<u32>().ok()).map(|f| (id, f)),
+            _ => None,
+        };
+        // Nothing can be done with a damaged line, so it is not kept
+        let Some((id, ((ep, mix), set_rate))) = parsed else { return Ok(()) };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let enumerator: IMMDeviceEnumerator = WinCoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let dev = enumerator.GetDevice(&HSTRING::from(id))?;
+            if dev.GetState()? != DEVICE_STATE_ACTIVE {
+                anyhow::bail!("裝置目前不可用");
+            }
+            // Another rate than ours was chosen by the user meanwhile
+            if read_current_format(&dev).0 != set_rate {
+                return Ok(());
+            }
+            PolicyConfigGuard::create()
+                .map_err(anyhow::Error::msg)?
+                .set_device_format(PCWSTR(HSTRING::from(id).as_ptr()), ep.as_ptr().cast(), mix.as_ptr().cast())
+                .ok()?;
+        }
+        Ok(())
+    }
+
+    fn to_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Bytes of a complete `WAVEFORMATEX`
+    fn from_hex(text: &str) -> Option<Vec<u8>> {
+        let bytes: Vec<u8> = (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+            .collect::<Option<_>>()?;
+        let extra = u16::from_le_bytes([*bytes.get(16)?, *bytes.get(17)?]);
+        (bytes.len() == 18 + extra as usize).then_some(bytes)
+    }
+
+    /// The same `WAVEFORMATEX` at another sample rate
+    fn at_rate(format: &[u8], sample_rate: u32) -> Vec<u8> {
+        let mut out = format.to_vec();
+        let block_align = u16::from_le_bytes([out[12], out[13]]) as u32;
+        out[4..8].copy_from_slice(&sample_rate.to_le_bytes());
+        out[8..12].copy_from_slice(&sample_rate.saturating_mul(block_align).to_le_bytes());
+        out
+    }
+
+    unsafe fn device_id(dev: &IMMDevice) -> Result<String, String> {
+        let pw = dev.GetId().map_err(|e| format!("無法取得播放裝置 ID: {}", e))?;
+        let id = pw.to_string();
+        CoTaskMemFree(Some(pw.0 as *const c_void));
+        id.map_err(|e| e.to_string())
+    }
+
     unsafe fn set_device_rate(dev: &IMMDevice, sample_rate: u32) -> Result<(), String> {
         if !(8_000..=384_000).contains(&sample_rate) {
             return Err("不支援的取樣率範圍".to_string());
         }
-        let dev_id_pw = dev
-            .GetId()
-            .map_err(|e| format!("無法取得播放裝置 ID: {}", e))?;
-        let dev_id = PCWSTR(dev_id_pw.0);
+        let id = device_id(dev)?;
+        let id_wide = HSTRING::from(id.as_str());
+        let dev_id = PCWSTR(id_wide.as_ptr());
 
         let policy = PolicyConfigGuard::create()?;
+        // Bit depth and channels stay as they are where the device allows it
+        if let Ok((ep, mix)) = policy.formats(&id) {
+            let (ep, mix) = (at_rate(&ep, sample_rate), at_rate(&mix, sample_rate));
+            if policy.set_device_format(dev_id, ep.as_ptr().cast(), mix.as_ptr().cast()).is_ok() {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                if read_current_format(dev).0 == sample_rate {
+                    return Ok(());
+                }
+            }
+        }
         let mix_fmt = make_extensible_float32(sample_rate);
         let candidates = [
             make_extensible_pcm(sample_rate, 24, 24),
@@ -288,8 +417,6 @@ mod imp {
             last_hr = hr;
         }
 
-        CoTaskMemFree(Some(dev_id_pw.0 as *const c_void));
-
         if !applied {
             return Err(format!(
                 "此裝置不支援 {} Hz 共享格式 ({:?})",
@@ -301,7 +428,39 @@ mod imp {
         std::thread::sleep(std::time::Duration::from_millis(120));
         Ok(())
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_format_survives_its_mark_and_a_change_of_rate() {
+            let bytes = |f: &WAVEFORMATEXTENSIBLE| unsafe {
+                std::slice::from_raw_parts(f as *const _ as *const u8, 40).to_vec()
+            };
+            let at_48k = bytes(&make_extensible_pcm(48_000, 24, 24));
+            assert_eq!(from_hex(&to_hex(&at_48k)), Some(at_48k.clone()));
+            assert_eq!(at_rate(&at_48k, 44_100), bytes(&make_extensible_pcm(44_100, 24, 24)));
+            assert_eq!(from_hex(&to_hex(&at_48k[..30])), None);
+            assert_eq!(from_hex("zz"), None);
+            assert!(restore_format("damaged line").is_ok());
+        }
+
+        #[test]
+        #[ignore = "reads the devices of this computer"]
+        fn print_default_formats() {
+            unsafe {
+                let dev = get_default_render_device().unwrap();
+                let (ep, mix) = PolicyConfigGuard::create().unwrap().formats(&device_id(&dev).unwrap()).unwrap();
+                println!("device {ep:?}\nmix {mix:?}\nread {:?}", read_current_format(&dev));
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{ensure_render_device_rate, get_default_render_device_format};
+pub(crate) use imp::restore_format;
+#[cfg(target_os = "windows")]
+pub use imp::{
+    borrow_default_render_rate, ensure_render_device_rate, get_default_render_device_format, RenderFormatGuard,
+};

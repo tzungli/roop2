@@ -3,7 +3,7 @@ use roo_output::{
     SystemOutputMuteGuard,
 };
 #[cfg(target_os = "windows")]
-use roo_output::{ensure_render_device_rate, is_render_device_active};
+use roo_output::{borrow_default_render_rate, ensure_render_device_rate, is_render_device_active};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -293,6 +293,28 @@ pub struct SpotifyControls {
     pub volume: Option<u8>,
 }
 
+/// The system default output while it is lent to soloist.exe. Dropping it gives back the format
+/// first and the sound after that.
+struct BorrowedDefaultOutput {
+    #[cfg(target_os = "windows")]
+    _format: Option<roo_output::RenderFormatGuard>,
+    _mute: Option<SystemOutputMuteGuard>,
+}
+
+#[cfg(target_os = "windows")]
+impl BorrowedDefaultOutput {
+    /// `set_rate` only before the capture starts, which keeps the rate it began with.
+    fn borrow(set_rate: bool) -> Self {
+        let mute = mute_output(None);
+        let format = set_rate.then(|| borrow_default_render_rate(SPOTIFY_RATE)).and_then(|res| {
+            res.map_err(|e| tracing::warn!("[SpotifyConnect] Could not set the default output to {SPOTIFY_RATE} Hz: {e}"))
+                .ok()
+                .flatten()
+        });
+        Self { _format: format, _mute: mute }
+    }
+}
+
 struct RunningSoloist {
     child: Child,
     pid: u32,
@@ -308,8 +330,8 @@ struct RunningSoloist {
     absent_output_id: Option<String>,
     /// Keeps that endpoint muted for as long as soloist.exe runs
     output_mute: Option<SystemOutputMuteGuard>,
-    /// Mutes the system default while soloist.exe plays to it
-    default_mute: Option<SystemOutputMuteGuard>,
+    /// Present while soloist.exe plays to the system default
+    default_output: Option<BorrowedDefaultOutput>,
     trace_stop: Arc<AtomicBool>,
     trace_child: Arc<Mutex<Option<Child>>>,
 }
@@ -323,7 +345,7 @@ impl RunningSoloist {
             let _ = tc.wait();
         }
         self.output_mute = None;
-        self.default_mute = None;
+        self.default_output = None;
     }
 
     /// Whether soloist.exe plays to the system default, as it may also do once its own output is gone.
@@ -504,8 +526,8 @@ impl SpotifyConnectController {
                         Ok(None) => {
                             // Without its own output soloist.exe may go on with the system default
                             #[cfg(target_os = "windows")]
-                            if r.streaming && r.default_mute.is_none() && r.uses_default_output() {
-                                r.default_mute = mute_output(None);
+                            if r.streaming && r.default_output.is_none() && r.uses_default_output() {
+                                r.default_output = Some(BorrowedDefaultOutput::borrow(false));
                             }
                             Some((r.pid, r.device_name.clone(), r.streaming))
                         }
@@ -718,7 +740,7 @@ impl SpotifyConnectController {
                     output_mute: output_id.as_deref().and_then(|id| mute_output(Some(id))),
                     output_id,
                     absent_output_id,
-                    default_mute: None,
+                    default_output: None,
                     trace_stop,
                     trace_child,
                 });
@@ -747,7 +769,7 @@ impl SpotifyConnectController {
 
         #[cfg(target_os = "windows")]
         {
-            let (pid, dev_name, cap_device_id, mute_default) = {
+            let (pid, dev_name, cap_device_id, needs_default) = {
                 let mut guard = self.inner.lock().map_err(|_| "內部鎖定錯誤".to_string())?;
                 let Some(r) = guard.as_mut() else {
                     return Err("Spotify Connect 尚未啟動監聽".to_string());
@@ -762,23 +784,24 @@ impl SpotifyConnectController {
                     r.pid,
                     r.device_name.clone(),
                     r.capture_device_id.clone(),
-                    r.default_mute.is_none() && r.uses_default_output(),
+                    r.default_output.is_none() && r.uses_default_output(),
                 )
             };
+
+            // Before the capture, which takes over the rate of the output
+            let borrowed = needs_default.then(|| BorrowedDefaultOutput::borrow(true));
 
             let cap_status = capture_ctrl
                 .start(cap_device_id.clone(), true, dsp_config)
                 .map_err(|e| format!("啟動 Windows Process Loopback 擷取失敗：{}", e))?;
-
-            let new_mute_guard = if mute_default { mute_output(None) } else { None };
 
             let mut attached = false;
             if let Ok(mut guard) = self.inner.lock() {
                 if let Some(r) = guard.as_mut() {
                     if r.pid == pid {
                         r.streaming = true;
-                        if r.default_mute.is_none() {
-                            r.default_mute = new_mute_guard;
+                        if r.default_output.is_none() {
+                            r.default_output = borrowed;
                         }
                         attached = true;
                     }
@@ -813,11 +836,12 @@ impl SpotifyConnectController {
 
         let mut expected_cap_id: Option<String> = None;
         let mut snapshot: Option<(u32, String)> = None;
+        let mut borrowed: Option<BorrowedDefaultOutput> = None;
 
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(r) = guard.as_mut() {
                 r.streaming = false;
-                r.default_mute = None;
+                borrowed = r.default_output.take();
                 expected_cap_id = Some(r.capture_device_id.clone());
                 match r.child.try_wait() {
                     Ok(None) => snapshot = Some((r.pid, r.device_name.clone())),
@@ -838,6 +862,7 @@ impl SpotifyConnectController {
                 let _ = capture_ctrl.stop();
             }
         }
+        drop(borrowed);
 
         if let Some((pid, device_name)) = snapshot {
             tracing::info!(

@@ -197,7 +197,7 @@ async fn main() {
             }
         }))
         .setup(move |app| {
-            std::thread::spawn(roo_output::restore_leftover_system_mute);
+            std::thread::spawn(roo_output::restore_leftover_system_outputs);
 
             // Wire AirPlay Receiver events to frontend
             let rx_handle = app.handle().clone();

@@ -509,6 +509,9 @@ async function startSpotifyConnectStreaming(np) {
     _spotifyConnectDlnaMetaKey = '';
     if (st && st.captureStatus) {
       _audioCaptureLastStatus = st.captureStatus;
+      if (!_spotifyOutput.id && st.captureStatus.inputRate !== 44100) {
+        showToast('系統輸出無法改為 44.1 kHz，Windows 會先轉換取樣率');
+      }
       await startAudioCapturePlayback(st.captureStatus, { skipYield: true });
     }
     if (await paused) {
