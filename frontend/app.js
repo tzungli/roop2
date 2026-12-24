@@ -3876,6 +3876,7 @@ async function refreshGenreClasses() {
     ++libraryCollectionVersion;
     if (typeof markAllViewsDirty === 'function') markAllViewsDirty();
     if (state.currentView === 'genres') renderGenres();
+    else if (state.currentView === 'genreDetail') refreshRgdSubGenres();
     else if (state.currentView === 'albums') renderAlbums();
     else if (state.currentView === 'overview') renderRooRecommendedGenres();
   } catch (e) {
@@ -12242,6 +12243,26 @@ function bindGenreDetailEventsOnce() {
   }
 }
 
+function countRgdSubGenres(genre, genreAlbums) {
+  const counts = new Map();
+  genreAlbums.forEach(alb => {
+    if (alb.subGenre) counts.set(alb.subGenre, (counts.get(alb.subGenre) || 0) + 1);
+  });
+  return getRgdSubGenreDefs(genre)
+    .map(def => ({ ...def, count: counts.get(def.key) || 0 }))
+    .filter(def => def.count > 0)
+    .sort((a, b) => b.count - a.count);
+}
+
+// 頁面開著時分類才載入或更新：只補上子類型切換列，不移動使用者正在看的內容
+function refreshRgdSubGenres() {
+  if (!genreDetailState.genre) return;
+  const genreAlbums = buildGenreBuckets().albumsByGenre.get(genreDetailState.genre) || [];
+  genreDetailState.subGenres = countRgdSubGenres(genreDetailState.genre, genreAlbums);
+  genreDetailState.genreAlbumCount = genreAlbums.length;
+  renderRgdSubGenres();
+}
+
 function refreshGenreDetailLocalizedUI() {
   const { genre, subGenre, albums, artists, tracks } = genreDetailState;
   const isEn = isRgdEnglish();
@@ -12286,14 +12307,7 @@ function openGenreDetail(genreName, subGenreKey = '') {
 
   const { tracksByGenre, albumsByGenre } = buildGenreBuckets();
   const genreAlbums = albumsByGenre.get(canon) || [];
-  const subCounts = new Map();
-  genreAlbums.forEach(alb => {
-    if (alb.subGenre) subCounts.set(alb.subGenre, (subCounts.get(alb.subGenre) || 0) + 1);
-  });
-  const subGenres = getRgdSubGenreDefs(canon)
-    .map(def => ({ ...def, count: subCounts.get(def.key) || 0 }))
-    .filter(def => def.count > 0)
-    .sort((a, b) => b.count - a.count);
+  const subGenres = countRgdSubGenres(canon, genreAlbums);
   const subGenre = subGenres.some(def => def.key === subGenreKey) ? subGenreKey : '';
 
   const matchingAlbums = genreAlbums.filter(alb => !subGenre || alb.subGenre === subGenre).sort((a, b) => {
