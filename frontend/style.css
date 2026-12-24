@@ -2794,11 +2794,12 @@ h1, h2, h3, h4, h5, h6 {
   position: relative;
 }
 
+/* 可抓範圍 15px，以欄位分隔線為中心；看得見的線只有 2px */
 .col-resizer {
   position: absolute;
   top: 0;
-  right: 0;
-  width: 9px;
+  right: -8px;
+  width: 15px;
   height: 100%;
   cursor: col-resize;
   user-select: none;
@@ -2809,22 +2810,31 @@ h1, h2, h3, h4, h5, h6 {
 .col-resizer::after {
   content: '';
   position: absolute;
-  top: 20%;
-  bottom: 20%;
-  right: 3px;
+  top: 22%;
+  bottom: 22%;
+  left: 6px;
   width: 2px;
-  border-radius: 1px;
-  background: rgba(255, 255, 255, 0.12);
-  transition: all 0.15s ease;
+  background: color-mix(in srgb, var(--text-muted) 60%, transparent);
+  transition: background-color 0.15s ease;
 }
 
 .col-resizer:hover::after,
 .col-resizer.resizing::after {
-  background: var(--accent-purple);
-  box-shadow: 0 0 6px var(--accent-purple-glow);
-  top: 10%;
-  bottom: 10%;
-  width: 3px;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 4px;
+  background: var(--album-accent);
+}
+
+/* 置中的窄欄標題（YouTube）縮小內距，文字才不會壓到分隔線 */
+.tracklist-table thead th[style*="text-align: center"] {
+  padding-inline: 4px !important;
+}
+
+/* 拖曳中即使滑鼠經過其他分隔線，也只標示正在調整的那一條 */
+body.table-col-resizing .col-resizer:not(.resizing) {
+  pointer-events: none;
 }
 
 body.table-col-resizing {
