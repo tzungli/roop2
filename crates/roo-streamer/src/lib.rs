@@ -9,6 +9,7 @@ mod live_change;
 mod online_stream;
 mod seam;
 mod track_stream;
+mod vu_follow;
 
 pub use dsd_file_stream::{register_dsd_file_stream, DsdFileInfo};
 pub use live_change::{change_stream_effects, EffectSettings, StreamChange};
@@ -18,4 +19,5 @@ pub use session::*;
 pub use server::*;
 pub use display::*;
 pub use subsonic::*;
+pub use vu_follow::vu_snapshot;
 pub use wav_id3::*;

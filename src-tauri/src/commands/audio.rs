@@ -298,8 +298,8 @@ pub fn audio_set_vu_meter_enabled(enabled: bool) {
 }
 
 #[tauri::command]
-pub fn audio_get_vu_meter(pos_ms: Option<f64>) -> roo_dsp::vu_meter::VuMeterSnapshot {
-    roo_dsp::vu_meter::snapshot_at(pos_ms)
+pub fn audio_get_vu_meter(pos_ms: Option<f64>, file_path: Option<String>) -> roo_dsp::vu_meter::VuMeterSnapshot {
+    roo_streamer::vu_snapshot(pos_ms, file_path.as_deref())
 }
 
 #[tauri::command]

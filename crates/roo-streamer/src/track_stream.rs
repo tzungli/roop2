@@ -96,7 +96,7 @@ pub(crate) fn spawn_windows(
                 let (pre, n) = (pre + cut, n - cut);
                 let (own_l, own_r) = (&l[pre..pre + n], &r[pre..pre + n]);
                 if offset == 0 {
-                    let id = roo_dsp::vu_meter::set_timeline_from_stereo(own_l, own_r, rate, opts.start_sec);
+                    let id = roo_dsp::vu_meter::set_timeline_from_stereo(&opts.file_path, own_l, own_r, rate, opts.start_sec);
                     vu_id.store(id, Ordering::Relaxed);
                 } else {
                     let at = offset as f64 / rate as f64;

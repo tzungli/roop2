@@ -1629,7 +1629,7 @@ pub fn start_progressive_stream_after(
         raw_ends = RawEnds::keep(opts, src_rate, &left, &right, long_tail.is_none());
         let headroom_gain =
             process_whole(opts, src_rate, lead_in_frames, peq_in_analog, &mut left, &mut right, |l, r| {
-                let id = roo_dsp::vu_meter::set_timeline_from_stereo(l, r, src_rate, opts.start_sec);
+                let id = roo_dsp::vu_meter::set_timeline_from_stereo(&opts.file_path, l, r, src_rate, opts.start_sec);
                 vu_id.store(id, Ordering::Relaxed);
             });
         level = headroom_gain.unwrap_or(1.0);
