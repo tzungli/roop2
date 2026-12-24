@@ -73,6 +73,24 @@ pub fn probe_pcm_frames(path: &str) -> Result<(u32, u64)> {
     }
 }
 
+/// Sample rate and bits per sample of a file with integer PCM. `None` for lossy, floating point and DSD files.
+pub fn probe_pcm_bits(path: &str) -> Option<(u32, u16)> {
+    let ext = ext_of(path);
+    let (rate, bits) = match ext.as_str() {
+        "wav" => {
+            let h = parse_wav(&mut File::open(path).ok()?).ok()?;
+            (h.sample_rate, if h.is_float { 0 } else { h.bits_per_sample })
+        }
+        "aiff" | "aif" | "aifc" => {
+            let h = parse_aiff(&mut File::open(path).ok()?).ok()?;
+            (h.sample_rate, h.bits_per_sample)
+        }
+        "dsf" | "dff" => return None,
+        _ => probe_symphonia_bits(open_symphonia_source(path, &ext).ok()?, Some(&ext))?,
+    };
+    (rate > 0 && bits > 0).then_some((rate, bits))
+}
+
 /// Like [`stream_pcm_chunks`], starting `start_sec` seconds into the track.
 pub fn stream_pcm_chunks_from<F>(path: &str, start_sec: f64, on_chunk: F) -> Result<u32>
 where

@@ -373,13 +373,8 @@
     if (!tidal || !tidal.isLoggedIn) return;
     let similar = [];
     try {
-      let id = (localAlbums.find((a) => a && a.artistId) || {}).artistId || null;
-      for (const name of p.names) {
-        if (id) break;
-        const hit = await tidal.searchArtist(name);
-        if (!isCurrent(p)) return;
-        if (hit && hit.id && artistKeysMatch(hit.name, name)) id = hit.id;
-      }
+      const id = await resolveTidalArtistForPage(p.name, localAlbums);
+      if (!isCurrent(p)) return;
       if (id) similar = await tidal.getSimilarArtists(id, 20);
     } catch (_) {}
     if (!isCurrent(p)) return;
@@ -387,7 +382,7 @@
     box.innerHTML = '';
     similar.filter((a) => a && a.name).forEach((a) => {
       const count = localAlbumCount(a.name);
-      box.appendChild(personChip(a.name, [count ? `曲庫 ${count} 張` : ''], () => openArtistDetail(a.name)));
+      box.appendChild(personChip(a.name, [count ? `曲庫 ${count} 張` : ''], () => openArtistDetail(a.name, { tidalArtistId: a.id })));
     });
     show('exploreSimilarSection', box.childElementCount > 0);
   }
