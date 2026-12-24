@@ -167,6 +167,36 @@ pub struct ProgressiveSession {
     pub(crate) change: ChangeSlot,
 }
 
+/// Bytes of audio per second, from the header of a WAV or DSF stream.
+fn bytes_per_sec(header: &[u8]) -> Option<f64> {
+    let number = |at: usize| Some(u32::from_le_bytes(header.get(at..at + 4)?.try_into().ok()?));
+    let rate = match header.get(..4)? {
+        b"DSD " => number(56)? as f64 * 2.0 / 8.0,
+        _ => number(28)? as f64,
+    };
+    (rate > 0.0).then_some(rate)
+}
+
+/// Whether a player can go to `sec` of the stream `token` without waiting for more than a second. The
+/// audio is rendered only a little ahead of what plays. `true` for streams that are not rendered here.
+pub fn stream_reaches(token: &str, sec: f64) -> bool {
+    let Some(session) = get_progressive_session(token) else { return true };
+    if session.is_completed.load(Ordering::Acquire) {
+        return true;
+    }
+    let Some((rate, start)) = session.ram_window.lock().ok().and_then(|w| Some((bytes_per_sec(&w.header)?, w.header.len()))) else {
+        return true;
+    };
+    let audio = session.bytes_written.load(Ordering::Acquire).saturating_sub(start as u64);
+    sec <= audio as f64 / rate + 1.0
+}
+
+/// [`stream_reaches`] for the stream at `url`.
+pub fn stream_url_reaches(url: &str, sec: f64) -> bool {
+    let token = url.split("/stream/").nth(1).and_then(|rest| rest.split(['/', '?']).next());
+    token.is_none_or(|token| stream_reaches(token, sec))
+}
+
 impl ProgressiveSession {
     #[allow(clippy::too_many_arguments)]
     fn build(
@@ -3091,6 +3121,7 @@ mod tests {
 
         let session = start_progressive_stream(&opts, "test_token_dop64").expect("Failed to start progressive DoP stream");
         assert_eq!(session.mime_type, "audio/wav");
+        assert_eq!(bytes_per_sec(&session.ram_window.lock().unwrap().header), Some(176_400.0 * 6.0));
 
         for _ in 0..100 {
             if session.is_completed.load(Ordering::Acquire) {

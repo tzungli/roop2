@@ -870,6 +870,19 @@ struct DlnaStream {
     dsp_options: Option<serde_json::Value>,
     /// The device refused the format that was asked for and plays another one
     fallback: bool,
+    /// Token, track and options of the stream that follows without a gap
+    next: Option<(String, serde_json::Value, Option<serde_json::Value>)>,
+}
+
+impl DlnaStream {
+    /// The device plays `token`. Goes over to the next track if that is the one.
+    fn follow(&mut self, token: &str) {
+        if self.token != token {
+            if let Some((token, track, dsp_options)) = self.next.take_if(|(next, ..)| next == token) {
+                *self = DlnaStream { token, clock: self.clock.clone(), track, dsp_options, fallback: false, next: None };
+            }
+        }
+    }
 }
 
 /// Devices that took DSD of the 44.1 kHz family after they had refused that of the 48 kHz family
@@ -904,13 +917,25 @@ fn event_emitter(app: AppHandle) -> EmitEvent {
     })
 }
 
-/// The clock, track and options of the stream that the device plays now, unless it is a live stream or
-/// a track that followed without a gap. Those are counted from the start.
-fn playing_stream(manager: &DlnaManager, device_id: &str) -> Option<(Arc<Mutex<StreamClock>>, serde_json::Value, Option<serde_json::Value>)> {
+struct Playing {
+    token: String,
+    clock: Arc<Mutex<StreamClock>>,
+    track: serde_json::Value,
+    dsp_options: Option<serde_json::Value>,
+}
+
+/// The stream of a track that the device plays now, unless it is a live one.
+fn playing_stream(manager: &DlnaManager, device_id: &str) -> Option<Playing> {
     let token = manager.device_token(device_id)?;
-    let streams = DLNA_STREAMS.lock().unwrap();
-    let stream = streams.get(device_id).filter(|s| s.token == token)?;
-    Some((stream.clock.clone(), stream.track.clone(), stream.dsp_options.clone()))
+    let mut streams = DLNA_STREAMS.lock().unwrap();
+    let stream = streams.get_mut(device_id)?;
+    stream.follow(&token);
+    (stream.token == token).then(|| Playing {
+        token,
+        clock: stream.clock.clone(),
+        track: stream.track.clone(),
+        dsp_options: stream.dsp_options.clone(),
+    })
 }
 
 fn play_result(res: serde_json::Value) -> Result<bool, String> {
@@ -924,12 +949,12 @@ fn play_result(res: serde_json::Value) -> Result<bool, String> {
 async fn seek_file(manager: &DlnaManager, emit: EmitEvent, device_id: &str, seconds: f64) -> Result<bool, String> {
     let turn = manager.current_ticket(device_id).turn().await;
     let mut target = seconds;
-    if let Some((clock, track, dsp_options)) = playing_stream(manager, device_id) {
+    if let Some(Playing { token, clock, track, dsp_options }) = playing_stream(manager, device_id) {
         let (begins_at, outdated_until) = {
             let c = clock.lock().unwrap();
             (c.begins_at, c.outdated_until)
         };
-        if seconds < begins_at.max(outdated_until) {
+        if seconds < begins_at.max(outdated_until) || !roo_streamer::stream_reaches(&token, seconds - begins_at) {
             if manager.is_paused(device_id).await {
                 clock.lock().unwrap().resume_at = Some(seconds);
                 return Ok(true);
@@ -946,7 +971,7 @@ async fn seek_file(manager: &DlnaManager, emit: EmitEvent, device_id: &str, seco
 
 async fn resume_file(manager: &DlnaManager, emit: EmitEvent, device_id: &str) -> Result<bool, String> {
     let turn = manager.current_ticket(device_id).turn().await;
-    if let Some((clock, track, dsp_options)) = playing_stream(manager, device_id) {
+    if let Some(Playing { clock, track, dsp_options, .. }) = playing_stream(manager, device_id) {
         let resume_at = clock.lock().unwrap().resume_at;
         if let Some(sec) = resume_at {
             let ticket = manager.new_ticket(device_id);
@@ -1239,7 +1264,7 @@ async fn play_stream(
     let remember = |token: &str, clock: Arc<Mutex<StreamClock>>, fallback: bool| {
         DLNA_STREAMS.lock().unwrap().insert(
             device_id.to_string(),
-            DlnaStream { token: token.to_string(), clock, track: track.clone(), dsp_options: dsp_options.clone(), fallback },
+            DlnaStream { token: token.to_string(), clock, track: track.clone(), dsp_options: dsp_options.clone(), fallback, next: None },
         );
     };
 
@@ -1415,12 +1440,11 @@ async fn change_file_effects(
     }
     // For a seek that has to build the stream again
     if let Some(s) = DLNA_STREAMS.lock().unwrap().get_mut(device_id) {
-        if s.token != token {
-            // This track followed another one without a gap
-            *s = DlnaStream { token, clock: s.clock.clone(), track: track.clone(), dsp_options: None, fallback: false };
+        s.follow(&token);
+        if s.token == token {
+            s.dsp_options = dsp_options;
+            s.clock.lock().unwrap().outdated_until = outdated_until;
         }
-        s.dsp_options = dsp_options;
-        s.clock.lock().unwrap().outdated_until = outdated_until;
     }
     change
 }
@@ -1466,6 +1490,15 @@ pub async fn dlna_queue_next_track(
     if SlimManager::is_slim_id(&device_id) {
         return slimproto::queue_next(&slim, &device_id, &track, &dsp_options).await;
     }
+    queue_file(&manager, device_id, track, dsp_options).await
+}
+
+async fn queue_file(
+    manager: &DlnaManager,
+    device_id: String,
+    track: serde_json::Value,
+    dsp_options: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
     let file_path = track.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
     if file_path.is_empty() {
         return Ok(serde_json::json!({ "ok": false, "reason": "no filePath" }));
@@ -1542,7 +1575,14 @@ pub async fn dlna_queue_next_track(
         plan.pcm_bits,
         duration_sec,
     ).await {
-        Ok(_) => Ok(serde_json::json!({ "ok": true, "streamUrl": stream_url })),
+        Ok(_) => {
+            let playing = manager.device_token(&device_id);
+            if let Some(s) = DLNA_STREAMS.lock().unwrap().get_mut(&device_id) {
+                playing.iter().for_each(|token| s.follow(token));
+                s.next = Some((next_token, track, dsp_options));
+            }
+            Ok(serde_json::json!({ "ok": true, "streamUrl": stream_url }))
+        }
         Err(e) => {
             if let Some(tok) = manager.take_device_next_token(&device_id) {
                 roo_streamer::cancel_progressive_stream(&tok);
@@ -1851,9 +1891,13 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// Only a few streams are kept at a time, for all devices together
+    static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[derive(Default)]
     struct FakeDevice {
         uri: Mutex<String>,
+        next_uri: Mutex<String>,
         transport: Mutex<String>,
         position: Mutex<f64>,
         /// Commands in the order they arrived, without the questions about state and position
@@ -1881,6 +1925,7 @@ mod tests {
                     *self.uri.lock().unwrap() = tag("CurrentURI");
                     *self.position.lock().unwrap() = 0.0;
                 }
+                "SetNextAVTransportURI" => *self.next_uri.lock().unwrap() = tag("NextURI"),
                 "Play" => *self.transport.lock().unwrap() = "PLAYING".into(),
                 "Pause" => *self.transport.lock().unwrap() = "PAUSED_PLAYBACK".into(),
                 "Stop" => *self.transport.lock().unwrap() = "STOPPED".into(),
@@ -2009,6 +2054,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_rebuilt_stream_goes_on_at_the_same_position() {
+        let _alone = ALONE.lock().await;
         for ignores_seek in [false, true] {
             let id = format!("resume-{ignores_seek}");
             let path = wav_of_30_secs(&id);
@@ -2024,9 +2070,12 @@ mod tests {
             let progress = events.lock().unwrap().last().unwrap().1.clone();
             assert_eq!((progress["currentSec"].as_f64(), progress["durationSec"].as_f64()), (Some(13.0), Some(42.0)));
 
-            // Ahead: the device jumps inside its stream. Back: the stream has to be built again.
-            seek_file(&manager, emit.clone(), &id, 20.0).await.unwrap();
-            assert_eq!(device.take_log(), ["Seek 8"]);
+            // A little ahead: the device jumps inside its stream. Far ahead, where nothing has been
+            // rendered, and back: the stream has to be built again.
+            seek_file(&manager, emit.clone(), &id, 14.0).await.unwrap();
+            assert_eq!(device.take_log(), ["Seek 2"]);
+            seek_file(&manager, emit.clone(), &id, 25.0).await.unwrap();
+            assert!(near(device.offered_secs(), 5.0), "{}", device.offered_secs());
             seek_file(&manager, emit.clone(), &id, 5.0).await.unwrap();
             assert!(near(device.offered_secs(), 25.0), "{}", device.offered_secs());
             assert!(!device.take_log().iter().any(|c| c.starts_with("Seek")));
@@ -2047,7 +2096,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_track_that_followed_without_a_gap_can_be_built_again() {
+        let _alone = ALONE.lock().await;
+        let id = "followed";
+        let (first, second) = (wav_of_30_secs("followed-1"), wav_of_30_secs("followed-2"));
+        let (device, manager) = fake_device(id).await;
+        let (events, emit) = recorder();
+        assert_eq!(play(&manager, &emit, id, &first, 20.0).await["ok"], true);
+        let track = serde_json::json!({ "sampleRate": 44_100, "duration": 30.0, "filePath": second });
+        let options = Some(serde_json::json!({ "sampleRate": 44_100, "gainDb": -6.0 }));
+        assert_eq!(queue_file(&manager, id.to_string(), track, options.clone()).await.unwrap()["ok"], true);
+
+        let next = device.next_uri.lock().unwrap().clone();
+        *device.uri.lock().unwrap() = next;
+        *device.position.lock().unwrap() = 1.0;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(events.lock().unwrap().iter().any(|(name, _)| name == "dlna:gaplessAdvanced"));
+        device.take_log();
+
+        seek_file(&manager, emit.clone(), id, 25.0).await.unwrap();
+        assert!(near(device.offered_secs(), 5.0), "{}", device.offered_secs());
+        assert!(!device.take_log().iter().any(|c| c.starts_with("Seek")));
+        let streams = DLNA_STREAMS.lock().unwrap();
+        assert_eq!((streams[id].track["filePath"].as_str(), &streams[id].dsp_options), (Some(second.as_str()), &options));
+        drop(streams);
+        manager.stop(id).await.unwrap();
+        let _ = (std::fs::remove_file(first), std::fs::remove_file(second));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn other_effects_do_not_disturb_the_device() {
+        let _alone = ALONE.lock().await;
         let id = "effects";
         let path = wav_of_30_secs(id);
         let (device, manager) = fake_device(id).await;
@@ -2064,8 +2143,12 @@ mod tests {
         assert!(device.take_log().is_empty());
 
         // What was sent before the change is not played again after a jump back
-        seek_file(&manager, emit.clone(), id, 20.0).await.unwrap();
-        assert_eq!(device.take_log(), ["Seek 15"]);
+        let ahead = at_sec.ceil() + 1.0;
+        while !roo_streamer::stream_reaches(&manager.device_token(id).unwrap(), ahead - 5.0) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        seek_file(&manager, emit.clone(), id, ahead).await.unwrap();
+        assert_eq!(device.take_log(), [format!("Seek {}", ahead - 5.0)]);
         seek_file(&manager, emit.clone(), id, 5.0).await.unwrap();
         assert!(device.take_log().contains(&"SetAVTransportURI".to_string()));
         let options = DLNA_STREAMS.lock().unwrap()[id].dsp_options.clone();
@@ -2076,6 +2159,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn dsd_of_the_other_family_comes_before_pcm() {
+        let _alone = ALONE.lock().await;
         let id = "family";
         let path = wav_at_rate(id, 48_000);
         let (device, manager) = fake_device(id).await;
@@ -2110,6 +2194,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn quick_changes_end_with_the_last_one() {
+        let _alone = ALONE.lock().await;
         let id = "quick";
         let path = wav_of_30_secs(id);
         let (device, manager) = fake_device(id).await;
@@ -2142,6 +2227,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_untouched_dsd_file_is_offered_whole_and_the_device_jumps() {
+        let _alone = ALONE.lock().await;
         let id = "dsd";
         let path = std::env::temp_dir().join(format!("roo-dsd-{}.dsf", std::process::id()));
         std::fs::write(&path, vec![0u8; 4096]).unwrap();
