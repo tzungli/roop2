@@ -1,8 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
-use crate::catalog::{is_unknown_artist_label, LibraryCatalog};
+use crate::analytics::normalize_song_key;
+use crate::catalog::{is_unknown_artist_label, LibraryCatalog, RecommendContext};
+use crate::credits::person_match_key;
 use crate::db::TrackRecord;
 use crate::genre::canonicalize_genre;
+use crate::identity::is_collective_artist;
+use crate::links::{edition_key, is_unnamed_album};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -198,19 +202,21 @@ fn track_identity_key(t: &TrackRecord) -> String {
     }
 }
 
-fn track_fav_key(t: &TrackRecord) -> String {
-    if t.is_tidal {
-        let tid = t
-            .tidal_id
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| t.id.strip_prefix("tidal_").unwrap_or(&t.id));
-        format!("tidal:{}", tid).to_lowercase()
-    } else if !t.path.trim().is_empty() {
-        t.path.trim().replace('\\', "/").to_lowercase()
-    } else {
-        format!("{}___{}", t.title, t.artist).to_lowercase()
+/// The keys are the ones the page stores: `tidal_…`, `kkbox_…`, `local_…`, or title and artist.
+fn is_track_fav(t: &TrackRecord, fav_tracks: &HashSet<String>) -> bool {
+    if fav_tracks.is_empty() {
+        return false;
     }
+    if t.is_tidal {
+        let id = t.tidal_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(&t.id).to_lowercase();
+        let id = id.strip_prefix("tidal_").unwrap_or(&id);
+        if [format!("tidal_{id}"), format!("tidal_tidal_{id}"), format!("tidal:{id}")].iter().any(|k| fav_tracks.contains(k)) {
+            return true;
+        }
+    }
+    let path = t.path.trim().replace('\\', "/").to_lowercase();
+    (!path.is_empty() && (fav_tracks.contains(&format!("local_{path}")) || fav_tracks.contains(&path)))
+        || fav_tracks.contains(&format!("{}___{}", t.title.trim(), t.artist.trim()).to_lowercase())
 }
 
 fn build_fav_sets(signals: &DiscoveryUserSignals) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
@@ -249,510 +255,441 @@ fn is_album_fav(alb: &crate::catalog::CatalogAlbum, fav_albums: &HashSet<String>
     fav_albums.contains(&k1) || fav_albums.contains(&k2) || fav_albums.contains(&alb.id.to_lowercase())
 }
 
+/// What the user listens to, worked out once for every list on the overview page.
+struct Taste {
+    plays: Vec<f64>,
+    /// Interest in each track: plays, how recent they are, and favourites.
+    weight: Vec<f64>,
+    favourite: Vec<bool>,
+    album_plays: Vec<f64>,
+    /// Match key and name, strongest first. Compilations are not an artist.
+    artists: Vec<(String, String)>,
+    genres: Vec<String>,
+    /// Albums that were really played, strongest first.
+    albums: Vec<usize>,
+    tracks_by_artist: HashMap<String, Vec<usize>>,
+}
+
+fn artist_key(name: &str) -> String {
+    if is_unknown_artist_label(name) || is_collective_artist(name) {
+        String::new()
+    } else {
+        person_match_key(name)
+    }
+}
+
+/// The same for every copy of a song: album version, best-of, remaster.
+fn song_key(t: &TrackRecord) -> (String, String) {
+    let title = normalize_song_key(&t.title);
+    (person_match_key(&t.artist), if title.is_empty() { norm_str(&t.title) } else { title })
+}
+
+fn is_real_genre(genre: &str) -> bool {
+    !genre.is_empty() && genre != "Various" && genre != "Unknown"
+}
+
+/// Introductions, silence and sound effects do not belong in a playlist.
+fn is_song(t: &TrackRecord) -> bool {
+    !t.title.trim().is_empty() && !(t.duration > 0.0 && t.duration < 60.0)
+}
+
+fn ranked<K: Ord + Clone>(scores: HashMap<K, f64>) -> Vec<K> {
+    let mut v: Vec<(K, f64)> = scores.into_iter().collect();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.into_iter().map(|(k, _)| k).collect()
+}
+
+impl Taste {
+    fn new(catalog: &LibraryCatalog, signals: &DiscoveryUserSignals) -> Self {
+        let tracks = &catalog.track_records;
+        let albums = &catalog.payload.albums;
+        let (fav_albums, fav_tracks, fav_artists) = build_fav_sets(signals);
+
+        let mut index_of: HashMap<String, usize> = HashMap::with_capacity(tracks.len() * 2);
+        let mut plays = Vec::with_capacity(tracks.len());
+        let mut favourite = Vec::with_capacity(tracks.len());
+        let mut tracks_by_artist: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, t) in tracks.iter().enumerate() {
+            index_of.entry(track_stat_key(t)).or_insert(i);
+            index_of.entry(track_identity_key(t)).or_insert(i);
+            plays.push(signals.stats_tracks.get(&track_stat_key(t)).copied().unwrap_or(0.0));
+            favourite.push(is_track_fav(t, &fav_tracks));
+            let key = artist_key(&t.artist);
+            if !key.is_empty() {
+                tracks_by_artist.entry(key).or_default().push(i);
+            }
+        }
+        let mut weight: Vec<f64> = plays
+            .iter()
+            .zip(&favourite)
+            .map(|(p, fav): (&f64, &bool)| p.min(12.0) + if *fav { 4.0 } else { 0.0 })
+            .collect();
+
+        let mut artist_scores: HashMap<String, f64> = HashMap::new();
+        let mut artist_names: HashMap<String, String> = HashMap::new();
+        let mut genre_scores: HashMap<String, f64> = HashMap::new();
+        let mut add_artist = |name: &str, points: f64| {
+            let key = artist_key(name);
+            if !key.is_empty() && points > 0.0 {
+                *artist_scores.entry(key.clone()).or_insert(0.0) += points;
+                artist_names.entry(key).or_insert_with(|| name.trim().to_string());
+            }
+        };
+        for (i, h) in signals.history.iter().take(150).enumerate() {
+            let recency = if i < 20 { 3.0 } else if i < 60 { 2.0 } else { 1.0 };
+            let found = [h.id.clone(), format!("fp:{}", h.file_path.trim()), format!("{}___{}", h.title, h.artist)]
+                .iter()
+                .find_map(|k| index_of.get(k).copied());
+            if let Some(t) = found {
+                plays[t] = plays[t].max(1.0);
+                weight[t] += recency;
+            } else {
+                // Streamed without being in the library. The history does not store a genre.
+                add_artist(&h.artist, recency);
+                if !h.genre.trim().is_empty() {
+                    let genre = canonicalize_genre(&h.genre, "", "", &h.title, &h.album, &h.artist, "");
+                    *genre_scores.entry(genre.to_string()).or_insert(0.0) += recency;
+                }
+            }
+        }
+
+        let mut album_plays = vec![0.0; albums.len()];
+        let mut album_scores: HashMap<usize, f64> = HashMap::new();
+        for (i, t) in tracks.iter().enumerate() {
+            if weight[i] <= 0.0 {
+                continue;
+            }
+            add_artist(&t.artist, weight[i]);
+            if is_real_genre(&t.genre) {
+                *genre_scores.entry(t.genre.clone()).or_insert(0.0) += weight[i];
+            }
+            if let Some(a) = catalog.track_to_album_index.get(i).map(|&a| a as usize).filter(|&a| a < albums.len()) {
+                album_plays[a] += plays[i];
+                *album_scores.entry(a).or_insert(0.0) += weight[i];
+            }
+        }
+        for (a, alb) in albums.iter().enumerate() {
+            if is_album_fav(alb, &fav_albums) {
+                add_artist(&alb.artist, 6.0);
+                *album_scores.entry(a).or_insert(0.0) += 6.0;
+                if is_real_genre(&alb.genre) {
+                    *genre_scores.entry(alb.genre.clone()).or_insert(0.0) += 6.0;
+                }
+            }
+        }
+        for name in &fav_artists {
+            add_artist(name, 8.0);
+        }
+        album_scores.retain(|&a, _| album_plays[a] > 0.0 && !is_unnamed_album(&albums[a].title));
+
+        let artists = ranked(artist_scores)
+            .into_iter()
+            .map(|key| {
+                // The library's spelling: favourites are stored in lower case
+                let name = tracks_by_artist
+                    .get(&key)
+                    .map(|own| tracks[own[0]].artist.trim().to_string())
+                    .unwrap_or_else(|| artist_names[&key].clone());
+                (key, name)
+            })
+            .collect();
+        Self {
+            plays,
+            weight,
+            favourite,
+            album_plays,
+            artists,
+            genres: ranked(genre_scores),
+            albums: ranked(album_scores),
+            tracks_by_artist,
+        }
+    }
+
+    /// Artists with enough songs for a playlist: those listened to, then the largest in the library.
+    fn mix_artists(&self, catalog: &LibraryCatalog, min_songs: usize, wanted: usize) -> Vec<(String, String)> {
+        let songs = |key: &str| -> usize {
+            self.tracks_by_artist.get(key).map_or(0, |own| {
+                own.iter()
+                    .map(|&i| &catalog.track_records[i])
+                    .filter(|t| is_song(t))
+                    .map(song_key)
+                    .collect::<HashSet<_>>()
+                    .len()
+            })
+        };
+        let mut out: Vec<(String, String)> =
+            self.artists.iter().filter(|(key, _)| songs(key) >= min_songs).take(20).cloned().collect();
+        if out.len() < wanted {
+            let sizes = self.tracks_by_artist.iter().map(|(k, own)| (k.clone(), own.len() as f64)).collect();
+            for key in ranked(sizes) {
+                if out.len() >= wanted {
+                    break;
+                }
+                if songs(&key) >= min_songs && !out.iter().any(|(k, _)| *k == key) {
+                    let name = catalog.track_records[self.tracks_by_artist[&key][0]].artist.trim().to_string();
+                    out.push((key, name));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Unplayed albums by artists the user has not listened to, close to an album they played.
+/// Pairs of the album played and the album found, taking turns between the albums played.
+fn new_artist_albums(catalog: &LibraryCatalog, taste: &Taste, seeds: &[usize], day: u32) -> Vec<(usize, usize)> {
+    let albums = &catalog.payload.albums;
+    let known: HashSet<&str> = taste.artists.iter().map(|(k, _)| k.as_str()).collect();
+    let context = RecommendContext { day, ..Default::default() };
+    let found: Vec<Vec<usize>> = seeds
+        .iter()
+        .map(|&seed| {
+            catalog
+                .recommend_similar_albums_with(seed, 30, &context)
+                .into_iter()
+                .map(|hit| hit.album_index as usize)
+                .filter(|&a| {
+                    let key = artist_key(&albums[a].artist);
+                    !key.is_empty() && !known.contains(key.as_str()) && taste.album_plays[a] <= 0.0
+                })
+                .collect()
+        })
+        .collect();
+    let longest = found.iter().map(Vec::len).max().unwrap_or(0);
+    let mut out = Vec::new();
+    let mut artists = HashSet::new();
+    for round in 0..longest {
+        for (list, &seed) in found.iter().zip(seeds) {
+            if let Some(&a) = list.get(round) {
+                if artists.insert(artist_key(&albums[a].artist)) {
+                    out.push((seed, a));
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn compute_under_explored_pools(
     catalog: &LibraryCatalog,
     signals: &DiscoveryUserSignals,
 ) -> UnderExploredPoolsOutput {
+    const POOL: usize = 15;
     let mut rng = SplitMix64::from_seed(signals.seed);
     let albums = &catalog.payload.albums;
     let tracks = &catalog.track_records;
-    if albums.is_empty() && tracks.is_empty() {
-        return UnderExploredPoolsOutput {
-            albums: Vec::new(),
-            tracks: Vec::new(),
-        };
-    }
+    let taste = Taste::new(catalog, signals);
 
-    let mut album_by_key: HashMap<String, usize> = HashMap::with_capacity(albums.len());
-    for (idx, alb) in albums.iter().enumerate() {
-        if alb.title.trim().is_empty() {
-            continue;
-        }
-        let bk = format!("{}___{}", norm_str(&alb.title), norm_str(&alb.artist));
-        album_by_key.entry(bk).or_insert(idx);
-    }
+    let mut seeds: Vec<usize> = taste.albums.iter().take(12).copied().collect();
+    rng.shuffle(&mut seeds);
+    let mut fresh: VecDeque<(usize, usize)> =
+        new_artist_albums(catalog, &taste, &seeds, signals.seed.unwrap_or(0) as u32).into();
 
-    // 1. Album signals
-    #[derive(Clone)]
-    struct SeedAlbum {
-        title: String,
-        artist_norm: String,
-        genre: String,
-        score: f64,
-    }
-    let mut album_play_counts: HashMap<String, f64> = HashMap::new();
-    let mut album_seed_map: HashMap<String, SeedAlbum> = HashMap::new();
-    let mut album_genre_affinity: HashMap<String, f64> = HashMap::new();
-    let mut album_artist_affinity: HashMap<String, f64> = HashMap::new();
-    let mut listened_years: HashSet<u32> = HashSet::new();
-
-    let mut register_album_signal =
-        |alb_title: &str, art_name: &str, genre_hint: &str, year_hint: Option<u32>, weight: f64, count_inc: f64| {
-            let at = alb_title.trim();
-            if at.is_empty() {
-                return;
-            }
-            let ar = art_name.trim();
-            let bk = format!("{}___{}", norm_str(at), norm_str(ar));
-            let matched = album_by_key.get(&bk).copied();
-            let g_src = if !genre_hint.trim().is_empty() {
-                genre_hint
-            } else if let Some(idx) = matched {
-                albums[idx].genre.as_str()
-            } else {
-                ""
-            };
-            let g = canonicalize_genre(g_src, "", "", at, at, ar, ar).to_string();
-            let yr = year_hint
-                .or_else(|| matched.and_then(|idx| albums[idx].year))
-                .unwrap_or(0);
-
-            if count_inc > 0.0 {
-                *album_play_counts.entry(bk.clone()).or_insert(0.0) += count_inc;
-            }
-            if !g.is_empty() {
-                *album_genre_affinity.entry(g.clone()).or_insert(0.0) += weight;
-            }
-            if !ar.is_empty() && !is_unknown_artist_label(ar) {
-                *album_artist_affinity.entry(norm_str(ar)).or_insert(0.0) += weight;
-            }
-            if yr > 1900 {
-                listened_years.insert(yr);
-            }
-            let title_str = matched
-                .map(|idx| albums[idx].title.clone())
-                .unwrap_or_else(|| at.to_string());
-            album_seed_map
-                .entry(bk)
-                .and_modify(|s| s.score += weight)
-                .or_insert(SeedAlbum {
-                    title: title_str,
-                    artist_norm: norm_str(ar),
-                    genre: g,
-                    score: weight,
-                });
-        };
-
-    for (idx, h) in signals.history.iter().take(150).enumerate() {
-        let w = if idx < 20 { 3.0 } else if idx < 60 { 1.8 } else { 1.0 };
-        register_album_signal(&h.album, &h.artist, &h.genre, h.year, w, 1.0);
-    }
-    for t in tracks {
-        let plays = signals.stats_tracks.get(&track_stat_key(t)).copied().unwrap_or(0.0);
-        if plays > 0.0 {
-            register_album_signal(&t.album, &t.artist, &t.genre, t.year, plays.min(12.0) * 1.4, plays);
+    let played_editions: HashSet<(String, String)> = (0..albums.len())
+        .filter(|&a| taste.album_plays[a] > 0.0)
+        .map(|a| (artist_key(&albums[a].artist), edition_key(&albums[a].title)))
+        .collect();
+    let mut known_artists: Vec<&str> = taste.artists.iter().take(20).map(|(k, _)| k.as_str()).collect();
+    rng.shuffle(&mut known_artists);
+    let mut unplayed_by_artist: HashMap<String, Vec<usize>> = HashMap::new();
+    for (a, alb) in albums.iter().enumerate() {
+        let key = artist_key(&alb.artist);
+        if !key.is_empty()
+            && taste.album_plays[a] <= 0.0
+            && !is_unnamed_album(&alb.title)
+            && !played_editions.contains(&(key.clone(), edition_key(&alb.title)))
+        {
+            unplayed_by_artist.entry(key).or_default().push(a);
         }
     }
-    for fa in &signals.fav_albums {
-        let title = if fa.title.trim().is_empty() { &fa.album } else { &fa.title };
-        register_album_signal(title, &fa.artist, &fa.genre, fa.year, 4.5, 0.0);
-    }
-
-    let mut seed_albums: Vec<SeedAlbum> = album_seed_map.into_values().collect();
-    seed_albums.sort_by(|a, b| b.score.total_cmp(&a.score));
-
-    // Pre-index top seed album per artist and per genre for O(1) lookup instead of O(N*M) scan
-    let mut best_seed_by_artist: HashMap<String, (String, Option<String>)> = HashMap::new();
-    let mut best_seed_by_genre: HashMap<String, (String, Option<String>)> = HashMap::new();
-    for s in &seed_albums {
-        let s_title_norm = norm_str(&s.title);
-        if !s.artist_norm.is_empty() {
-            best_seed_by_artist
-                .entry(s.artist_norm.clone())
-                .and_modify(|pair| {
-                    if pair.1.is_none() && pair.0 != s.title {
-                        pair.1 = Some(s.title.clone());
-                    }
-                })
-                .or_insert_with(|| (s.title.clone(), None));
-        }
-        if !s.genre.is_empty() {
-            best_seed_by_genre
-                .entry(s.genre.clone())
-                .and_modify(|pair| {
-                    if pair.1.is_none() && norm_str(&pair.0) != s_title_norm {
-                        pair.1 = Some(s.title.clone());
-                    }
-                })
-                .or_insert_with(|| (s.title.clone(), None));
-        }
-    }
-
-    let mut scored_albums: Vec<(f64, usize, String, String, Option<String>)> = Vec::with_capacity(albums.len());
-    for (idx, alb) in albums.iter().enumerate() {
-        let ak = norm_str(&alb.artist);
-        let at_norm = norm_str(&alb.title);
-        let bk = format!("{}___{}", at_norm, ak);
-        let g = if !alb.genre.is_empty() {
-            alb.genre.clone()
-        } else {
-            "Pop/Rock".to_string()
-        };
-        let yr = alb.year.unwrap_or(0);
-
-        let b_plays = album_play_counts.get(&bk).copied().unwrap_or(0.0);
-        let a_plays = album_artist_affinity.get(&ak).copied().unwrap_or(0.0);
-        let g_aff = album_genre_affinity.get(&g).copied().unwrap_or(0.0);
-
-        let mut score = if b_plays == 0.0 {
-            6.0
-        } else if b_plays <= 2.0 {
-            2.0
-        } else {
-            -12.0 - b_plays.min(15.0)
-        };
-        score += (g_aff * 2.2).min(10.0);
-        score += (a_plays * 2.5).min(9.0);
-        if yr > 1900 && listened_years.iter().any(|&sy| sy.abs_diff(yr) <= 5) {
-            score += 1.5;
-        }
-        if alb.cover.as_ref().is_some_and(|c| !c.is_empty()) {
-            score += 0.6;
-        }
-        score += rng.next_f64() * 1.4;
-
-        let mut seed_title: Option<String> = None;
-        let mut reason_type = "discovery".to_string();
-        if a_plays > 0.0 {
-            if let Some((first_t, second_t)) = best_seed_by_artist.get(&ak) {
-                seed_title = if norm_str(first_t) != at_norm {
-                    Some(first_t.clone())
-                } else {
-                    second_t.clone().or_else(|| Some(first_t.clone()))
-                };
-                reason_type = "artist".to_string();
-            }
-        }
-        if seed_title.is_none() && g_aff > 0.0 {
-            if let Some((first_t, second_t)) = best_seed_by_genre.get(&g) {
-                let picked = if norm_str(first_t) != at_norm {
-                    Some(first_t.clone())
-                } else {
-                    second_t.clone()
-                };
-                if picked.is_some() {
-                    seed_title = picked;
-                    reason_type = "genre".to_string();
-                }
-            }
-        }
-        scored_albums.push((score, idx, g, reason_type, seed_title));
-    }
-    scored_albums.sort_by(|a, b| b.0.total_cmp(&a.0));
-
-    let mut picked_albums: Vec<UnderExploredAlbumHit> = Vec::with_capacity(15);
-    let mut picked_alb_set: HashSet<usize> = HashSet::new();
-    let mut used_alb_artists: HashSet<String> = HashSet::new();
-    for (score, idx, g, reason_type, seed_album_title) in &scored_albums {
-        if picked_albums.len() >= 15 {
-            break;
-        }
-        let ak = norm_str(&albums[*idx].artist);
-        if !ak.is_empty() && used_alb_artists.contains(&ak) {
-            continue;
-        }
-        if !ak.is_empty() {
-            used_alb_artists.insert(ak);
-        }
-        picked_alb_set.insert(*idx);
-        picked_albums.push(UnderExploredAlbumHit {
-            album_index: *idx as u32,
-            genre: g.clone(),
-            reason_type: reason_type.clone(),
-            seed_album_title: seed_album_title.clone(),
-            score: *score,
-        });
-    }
-    if picked_albums.len() < 15 {
-        for (score, idx, g, reason_type, seed_album_title) in &scored_albums {
-            if picked_albums.len() >= 15 {
-                break;
-            }
-            if picked_alb_set.insert(*idx) {
-                picked_albums.push(UnderExploredAlbumHit {
-                    album_index: *idx as u32,
-                    genre: g.clone(),
-                    reason_type: reason_type.clone(),
-                    seed_album_title: seed_album_title.clone(),
-                    score: *score,
-                });
-            }
-        }
-    }
-
-    // 2. Track signals
-    #[derive(Clone)]
-    struct SeedTrack {
-        title: String,
-        artist_norm: String,
-        genre: String,
-        score: f64,
-    }
-    let mut track_artist_affinity: HashMap<String, f64> = HashMap::new();
-    let mut track_genre_affinity: HashMap<String, f64> = HashMap::new();
-    let mut played_track_keys: HashMap<String, f64> = HashMap::new();
-    let mut seed_track_map: HashMap<String, SeedTrack> = HashMap::new();
-    let mut dur_sum = 0.0f64;
-    let mut dur_cnt = 0usize;
-
-    let mut register_track_signal =
-        |tk: String, title: &str, artist: &str, genre: &str, dur: f64, weight: f64, count_inc: f64| {
-            if title.trim().is_empty() {
-                return;
-            }
-            let ar = artist.trim();
-            let ak = norm_str(ar);
-            let g = canonicalize_genre(genre, "", "", title, "", ar, "").to_string();
-            if count_inc > 0.0 {
-                *played_track_keys.entry(tk.clone()).or_insert(0.0) += count_inc;
-            }
-            if !ar.is_empty() && !is_unknown_artist_label(ar) {
-                *track_artist_affinity.entry(ak.clone()).or_insert(0.0) += weight;
-            }
-            if !g.is_empty() {
-                *track_genre_affinity.entry(g.clone()).or_insert(0.0) += weight;
-            }
-            if dur > 30.0 && dur < 1800.0 {
-                dur_sum += dur;
-                dur_cnt += 1;
-            }
-            seed_track_map
-                .entry(tk)
-                .and_modify(|s| s.score += weight)
-                .or_insert(SeedTrack {
-                    title: title.to_string(),
-                    artist_norm: ak,
-                    genre: g,
-                    score: weight,
-                });
-        };
-
-    for (idx, h) in signals.history.iter().take(150).enumerate() {
-        let w = if idx < 15 { 3.5 } else if idx < 50 { 2.0 } else { 1.0 };
-        let tk = if !h.file_path.trim().is_empty() {
-            format!("fp:{}", h.file_path.trim())
-        } else {
-            format!("{}___{}___{}", norm_str(&h.title), norm_str(&h.artist), norm_str(&h.album))
-        };
-        register_track_signal(tk, &h.title, &h.artist, &h.genre, 0.0, w, 1.0);
-    }
-    for t in tracks {
-        let plays = signals.stats_tracks.get(&track_stat_key(t)).copied().unwrap_or(0.0);
-        if plays > 0.0 {
-            register_track_signal(
-                track_identity_key(t),
-                &t.title,
-                &t.artist,
-                &t.genre,
-                t.duration,
-                plays.min(12.0) * 1.6,
-                plays,
-            );
-        }
-    }
-    for ft in &signals.fav_tracks {
-        let tk = if !ft.file_path.trim().is_empty() {
-            format!("fp:{}", ft.file_path.trim())
-        } else {
-            format!("{}___{}___{}", norm_str(&ft.title), norm_str(&ft.artist), norm_str(&ft.album))
-        };
-        register_track_signal(tk, &ft.title, &ft.artist, &ft.genre, ft.duration, 4.5, 0.0);
-    }
-
-    let mut seed_tracks: Vec<SeedTrack> = seed_track_map.into_values().collect();
-    seed_tracks.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut best_track_seed_by_artist: HashMap<String, (String, Option<String>)> = HashMap::new();
-    let mut best_track_seed_by_genre: HashMap<String, (String, Option<String>)> = HashMap::new();
-    for s in &seed_tracks {
-        let st_norm = norm_str(&s.title);
-        if !s.artist_norm.is_empty() {
-            best_track_seed_by_artist
-                .entry(s.artist_norm.clone())
-                .and_modify(|p| {
-                    if p.1.is_none() && norm_str(&p.0) != st_norm {
-                        p.1 = Some(s.title.clone());
-                    }
-                })
-                .or_insert_with(|| (s.title.clone(), None));
-        }
-        if !s.genre.is_empty() {
-            best_track_seed_by_genre
-                .entry(s.genre.clone())
-                .and_modify(|p| {
-                    if p.1.is_none() && norm_str(&p.0) != st_norm {
-                        p.1 = Some(s.title.clone());
-                    }
-                })
-                .or_insert_with(|| (s.title.clone(), None));
-        }
-    }
-
-    let avg_dur = if dur_cnt > 0 { dur_sum / (dur_cnt as f64) } else { 0.0 };
-    let top_album_keys: HashSet<String> = picked_albums
+    let mut known: VecDeque<(usize, usize)> = known_artists
         .iter()
-        .take(10)
-        .map(|e| {
-            let a = &albums[e.album_index as usize];
-            format!("{}___{}", norm_str(&a.title), norm_str(&a.artist))
+        .filter_map(|key| {
+            let seed = taste.albums.iter().copied().find(|&a| artist_key(&albums[a].artist) == *key)?;
+            let own = unplayed_by_artist.get(*key)?;
+            Some((seed, own[rng.next_u64() as usize % own.len()]))
         })
         .collect();
 
-    let mut scored_tracks: Vec<(f64, usize, usize, String, String, Option<String>)> =
-        Vec::with_capacity(tracks.len());
-    for (t_idx, t) in tracks.iter().enumerate() {
-        if t.title.trim().is_empty() {
-            continue;
-        }
-        let tk = track_identity_key(t);
-        let t_plays = signals
-            .stats_tracks
-            .get(&track_stat_key(t))
-            .copied()
-            .or_else(|| played_track_keys.get(&tk).copied())
-            .unwrap_or(0.0);
-        let ak = norm_str(&t.artist);
-        let bk = format!("{}___{}", norm_str(&t.album), ak);
-        let a_idx = catalog
-            .track_to_album_index
-            .get(t_idx)
-            .copied()
-            .filter(|&i| (i as usize) < albums.len())
-            .map(|i| i as usize)
-            .or_else(|| album_by_key.get(&bk).copied())
-            .unwrap_or(0);
-        if a_idx >= albums.len() {
-            continue;
-        }
-        let g = if !t.genre.is_empty() {
-            t.genre.clone()
-        } else {
-            albums[a_idx].genre.clone()
+    let mut picked_albums: Vec<UnderExploredAlbumHit> = Vec::with_capacity(POOL);
+    let mut shown_artists: HashSet<String> = HashSet::new();
+    let mut shown_albums: HashSet<usize> = HashSet::new();
+    while picked_albums.len() < POOL {
+        // Two of every five come from artists the user already listens to
+        let from_known = matches!(picked_albums.len() % 5, 1 | 3) && !known.is_empty() || fresh.is_empty();
+        let Some((seed, a)) = (if from_known { known.pop_front() } else { fresh.pop_front() }) else {
+            break;
         };
-        let a_aff = track_artist_affinity.get(&ak).copied().unwrap_or(0.0);
-        let g_aff = track_genre_affinity.get(&g).copied().unwrap_or(0.0);
-
-        let mut score = if t_plays == 0.0 {
-            6.5
-        } else if t_plays == 1.0 {
-            1.0
-        } else {
-            -14.0 - t_plays.min(15.0)
-        };
-        if top_album_keys.contains(&bk) {
-            score -= 15.0;
+        if shown_artists.insert(artist_key(&albums[a].artist)) && shown_albums.insert(a) {
+            picked_albums.push(UnderExploredAlbumHit {
+                album_index: a as u32,
+                genre: albums[a].genre.clone(),
+                reason_type: if from_known { "artist" } else { "genre" }.to_string(),
+                seed_album_title: Some(albums[seed].title.clone()),
+                score: (POOL - picked_albums.len()) as f64,
+            });
         }
-        score += (a_aff * 2.6).min(10.0);
-        score += (g_aff * 2.0).min(8.0);
-        if avg_dur > 0.0 && t.duration > 30.0 && (t.duration - avg_dur).abs() <= avg_dur * 0.4 {
-            score += 1.5;
-        }
-        if t.cover_path.as_ref().is_some_and(|c| !c.is_empty())
-            || albums[a_idx].cover.as_ref().is_some_and(|c| !c.is_empty())
-        {
-            score += 0.5;
-        }
-        score += rng.next_f64() * 1.6;
-
-        let t_norm = norm_str(&t.title);
-        let mut seed_title: Option<String> = None;
-        let mut reason_type = "discovery".to_string();
-        if a_aff > 0.0 {
-            if let Some((first_t, second_t)) = best_track_seed_by_artist.get(&ak) {
-                let picked = if norm_str(first_t) != t_norm {
-                    Some(first_t.clone())
-                } else {
-                    second_t.clone()
-                };
-                if picked.is_some() {
-                    seed_title = picked;
-                    reason_type = "artist".to_string();
-                }
-            }
-        }
-        if seed_title.is_none() && g_aff > 0.0 {
-            if let Some((first_t, second_t)) = best_track_seed_by_genre.get(&g) {
-                let picked = if norm_str(first_t) != t_norm {
-                    Some(first_t.clone())
-                } else {
-                    second_t.clone()
-                };
-                if picked.is_some() {
-                    seed_title = picked;
-                    reason_type = "genre".to_string();
-                }
-            }
-        }
-        scored_tracks.push((score, t_idx, a_idx, g, reason_type, seed_title));
     }
-
-    // Partial sort top 200 items instead of sorting all N tracks when N is huge
-    if scored_tracks.len() > 220 {
-        scored_tracks.select_nth_unstable_by(219, |a, b| b.0.total_cmp(&a.0));
-        scored_tracks.truncate(220);
-    }
-    scored_tracks.sort_by(|a, b| b.0.total_cmp(&a.0));
-
-    let mut picked_tracks: Vec<UnderExploredTrackHit> = Vec::with_capacity(15);
-    let mut picked_trk_set: HashSet<usize> = HashSet::new();
-    let mut used_trk_artists: HashSet<String> = HashSet::new();
-    let mut used_trk_albums: HashSet<String> = HashSet::new();
-    for (score, t_idx, a_idx, g, reason_type, seed_track_title) in &scored_tracks {
-        if picked_tracks.len() >= 15 {
+    // Nothing listened to yet, or a small library
+    let mut rest: Vec<usize> = unplayed_by_artist.values().flatten().copied().collect();
+    rest.sort_unstable();
+    rng.shuffle(&mut rest);
+    for a in rest {
+        if picked_albums.len() >= POOL {
             break;
         }
-        let tr = &tracks[*t_idx];
-        let ak = norm_str(&tr.artist);
-        let bk = format!("{}___{}", norm_str(&tr.album), ak);
-        if (!ak.is_empty() && used_trk_artists.contains(&ak))
-            || (!bk.is_empty() && used_trk_albums.contains(&bk))
-        {
-            continue;
-        }
-        if !ak.is_empty() {
-            used_trk_artists.insert(ak);
-        }
-        if !bk.is_empty() {
-            used_trk_albums.insert(bk);
-        }
-        picked_trk_set.insert(*t_idx);
-        picked_tracks.push(UnderExploredTrackHit {
-            track_index: *t_idx as u32,
-            album_index: *a_idx as u32,
-            genre: g.clone(),
-            reason_type: reason_type.clone(),
-            seed_track_title: seed_track_title.clone(),
-            score: *score,
-        });
-    }
-    if picked_tracks.len() < 15 {
-        for (score, t_idx, a_idx, g, reason_type, seed_track_title) in &scored_tracks {
-            if picked_tracks.len() >= 15 {
-                break;
-            }
-            if picked_trk_set.contains(t_idx) {
-                continue;
-            }
-            let tr = &tracks[*t_idx];
-            let bk = format!("{}___{}", norm_str(&tr.album), norm_str(&tr.artist));
-            if used_trk_albums.contains(&bk) {
-                continue;
-            }
-            used_trk_albums.insert(bk);
-            picked_trk_set.insert(*t_idx);
-            picked_tracks.push(UnderExploredTrackHit {
-                track_index: *t_idx as u32,
-                album_index: *a_idx as u32,
-                genre: g.clone(),
-                reason_type: reason_type.clone(),
-                seed_track_title: seed_track_title.clone(),
-                score: *score,
+        if shown_artists.insert(artist_key(&albums[a].artist)) {
+            shown_albums.insert(a);
+            picked_albums.push(UnderExploredAlbumHit {
+                album_index: a as u32,
+                genre: albums[a].genre.clone(),
+                reason_type: "discovery".to_string(),
+                seed_album_title: None,
+                score: 0.0,
             });
         }
     }
 
-    UnderExploredPoolsOutput {
-        albums: picked_albums,
-        tracks: picked_tracks,
+    // Songs: other albums and other artists than the ones above
+    let strongest = |own: &mut dyn Iterator<Item = usize>| -> Option<usize> {
+        own.filter(|&i| taste.plays[i] > 0.0).max_by(|&a, &b| taste.weight[a].total_cmp(&taste.weight[b]).then(b.cmp(&a)))
+    };
+    let mut known_songs: VecDeque<(Option<usize>, usize)> = VecDeque::new();
+    for key in &known_artists {
+        let Some(own) = taste.tracks_by_artist.get(*key) else { continue };
+        let heard: HashSet<_> = own.iter().filter(|&&i| taste.plays[i] > 0.0).map(|&i| song_key(&tracks[i])).collect();
+        let left: Vec<usize> = own
+            .iter()
+            .copied()
+            .filter(|&i| {
+                is_song(&tracks[i])
+                    && !heard.contains(&song_key(&tracks[i]))
+                    && !shown_albums.contains(&(catalog.track_to_album_index[i] as usize))
+            })
+            .collect();
+        let seed = strongest(&mut own.iter().copied());
+        if !left.is_empty() && seed.is_some() {
+            known_songs.push_back((seed, left[rng.next_u64() as usize % left.len()]));
+        }
+    }
+    let mut fresh_songs: VecDeque<(Option<usize>, usize)> = VecDeque::new();
+    for (seed, a) in fresh {
+        let own: Vec<usize> = albums[a].track_indices.iter().map(|&i| i as usize).filter(|&i| is_song(&tracks[i])).collect();
+        if !own.is_empty() {
+            let seed = strongest(&mut albums[seed].track_indices.iter().map(|&i| i as usize));
+            fresh_songs.push_back((seed, own[rng.next_u64() as usize % own.len()]));
+        }
+    }
+    let mut picked_tracks: Vec<UnderExploredTrackHit> = Vec::with_capacity(POOL);
+    let mut song_artists: HashSet<String> = HashSet::new();
+    let mut add_song = |seed: Option<usize>, i: usize, reason: &str, out: &mut Vec<UnderExploredTrackHit>| {
+        let album = catalog.track_to_album_index[i];
+        if (album as usize) < albums.len() && song_artists.insert(artist_key(&tracks[i].artist)) {
+            out.push(UnderExploredTrackHit {
+                track_index: i as u32,
+                album_index: album,
+                genre: tracks[i].genre.clone(),
+                reason_type: reason.to_string(),
+                seed_track_title: seed.map(|s| tracks[s].title.clone()),
+                score: POOL.saturating_sub(out.len()) as f64,
+            });
+        }
+    };
+    while picked_tracks.len() < POOL {
+        let from_known = matches!(picked_tracks.len() % 5, 1 | 3) && !known_songs.is_empty() || fresh_songs.is_empty();
+        let Some((seed, i)) = (if from_known { known_songs.pop_front() } else { fresh_songs.pop_front() }) else {
+            break;
+        };
+        add_song(seed, i, if from_known { "artist" } else { "genre" }, &mut picked_tracks);
+    }
+    if picked_tracks.len() < POOL {
+        let mut rest: Vec<usize> = (0..tracks.len())
+            .filter(|&i| taste.plays[i] <= 0.0 && is_song(&tracks[i]) && !artist_key(&tracks[i].artist).is_empty())
+            .collect();
+        rng.shuffle(&mut rest);
+        for i in rest {
+            if picked_tracks.len() >= POOL {
+                break;
+            }
+            add_song(None, i, "discovery", &mut picked_tracks);
+        }
+    }
+
+    UnderExploredPoolsOutput { albums: picked_albums, tracks: picked_tracks }
+}
+
+/// Fills playlists without repeating a song, also not between playlists of one set.
+struct MixBuilder<'a> {
+    catalog: &'a LibraryCatalog,
+    taste: &'a Taste,
+    rng: SplitMix64,
+    used: HashSet<(String, String)>,
+}
+
+impl MixBuilder<'_> {
+    /// Random order in which songs the user knows and songs they have not played take turns.
+    fn balanced(&mut self, pool: impl IntoIterator<Item = usize>) -> Vec<usize> {
+        let (mut heard, mut fresh): (Vec<usize>, Vec<usize>) = pool
+            .into_iter()
+            .filter(|&i| is_song(&self.catalog.track_records[i]))
+            .partition(|&i| self.taste.weight[i] > 0.0);
+        self.rng.shuffle(&mut heard);
+        self.rng.shuffle(&mut fresh);
+        let mut out = Vec::with_capacity(heard.len() + fresh.len());
+        let (mut heard, mut fresh) = (heard.into_iter(), fresh.into_iter());
+        loop {
+            match (heard.next(), fresh.next()) {
+                (None, None) => return out,
+                (a, b) => out.extend(a.into_iter().chain(b)),
+            }
+        }
+    }
+
+    /// Adds songs until `picked` holds `size`, with at most `per_artist` and `per_album` of each.
+    fn add(&mut self, picked: &mut Vec<u32>, pool: &[usize], size: usize, per_artist: usize, per_album: usize) {
+        let mut artists: HashMap<String, usize> = HashMap::new();
+        let mut albums: HashMap<u32, usize> = HashMap::new();
+        for &i in pool {
+            if picked.len() >= size {
+                break;
+            }
+            let t = &self.catalog.track_records[i];
+            let album = self.catalog.track_to_album_index[i];
+            let key = song_key(t);
+            if artists.get(&key.0).copied().unwrap_or(0) >= per_artist
+                || albums.get(&album).copied().unwrap_or(0) >= per_album
+                || self.used.contains(&key)
+            {
+                continue;
+            }
+            *artists.entry(key.0.clone()).or_insert(0) += 1;
+            *albums.entry(album).or_insert(0) += 1;
+            self.used.insert(key);
+            picked.push(i as u32);
+        }
+    }
+
+    fn by_artist(&mut self, key: &str, size: usize) -> Vec<u32> {
+        let taste = self.taste;
+        let pool = self.balanced(taste.tracks_by_artist.get(key).into_iter().flatten().copied());
+        let mut picked = Vec::with_capacity(size);
+        for per_album in [2, 4, usize::MAX] {
+            self.add(&mut picked, &pool, size, usize::MAX, per_album);
+        }
+        picked
+    }
+
+    fn filtered(&mut self, size: usize, per_artist: usize, keep: impl Fn(usize, &TrackRecord) -> bool) -> Vec<u32> {
+        let tracks = &self.catalog.track_records;
+        let pool = self.balanced((0..tracks.len()).filter(|&i| keep(i, &tracks[i])));
+        let mut picked = Vec::with_capacity(size);
+        for (artist, album) in [(per_artist, 1), (per_artist, 2), (4, 4), (usize::MAX, usize::MAX)] {
+            // A small pool may repeat an artist sooner than leave the list almost empty
+            if artist == per_artist || picked.len() < 8 {
+                self.add(&mut picked, &pool, size, artist, album);
+            }
+        }
+        picked
     }
 }
 
@@ -760,603 +697,158 @@ pub fn generate_daily_artist_mixes(
     catalog: &LibraryCatalog,
     signals: &DiscoveryUserSignals,
 ) -> Vec<GeneratedMixOutput> {
-    let tracks = &catalog.track_records;
-    if tracks.is_empty() {
-        return Vec::new();
-    }
-    let mut rng = SplitMix64::from_seed(signals.seed);
-    let (_, fav_tracks, fav_artists) = build_fav_sets(signals);
-
-    struct ArtistBucket {
-        name: String,
-        track_indices: Vec<u32>,
-        score: f64,
-    }
-    let mut buckets: HashMap<String, ArtistBucket> = HashMap::new();
-    for (idx, t) in tracks.iter().enumerate() {
-        if t.artist.trim().is_empty() || is_unknown_artist_label(&t.artist) {
-            continue;
-        }
-        let k = norm_str(&t.artist);
-        let plays = signals.stats_tracks.get(&track_stat_key(t)).copied().unwrap_or(0.0);
-        let is_fav = fav_tracks.contains(&track_fav_key(t));
-        let delta = plays * 3.0 + if is_fav { 2.0 } else { 0.0 } + 0.02;
-        buckets
-            .entry(k)
-            .and_modify(|b| {
-                b.track_indices.push(idx as u32);
-                b.score += delta;
-            })
-            .or_insert_with(|| ArtistBucket {
-                name: t.artist.trim().to_string(),
-                track_indices: vec![idx as u32],
-                score: delta,
-            });
-    }
-
-    for (idx, h) in signals.history.iter().take(150).enumerate() {
-        let k = norm_str(&h.artist);
-        if let Some(b) = buckets.get_mut(&k) {
-            b.score += if idx < 30 { 4.0 } else { 2.0 };
-        }
-    }
-    for ak in &fav_artists {
-        if let Some(b) = buckets.get_mut(ak) {
-            b.score += 6.0;
-        }
-    }
-
-    let mut ranked: Vec<ArtistBucket> = buckets.into_values().collect();
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
-    ranked.truncate(20);
-    if ranked.is_empty() {
-        return Vec::new();
-    }
-    rng.shuffle(&mut ranked);
-    ranked.truncate(3);
-
     const MIX_IDS: [&str; 3] = ["dailymix_01", "dailymix_02", "dailymix_03"];
-    let mut out = Vec::with_capacity(ranked.len());
-    for (m_idx, bucket) in ranked.into_iter().enumerate() {
-        let mut by_album: HashMap<String, Vec<u32>> = HashMap::new();
-        for &tidx in &bucket.track_indices {
-            let alb = tracks[tidx as usize].album.trim();
-            let ak = if alb.is_empty() {
-                "unknown".to_string()
-            } else {
-                norm_str(alb)
-            };
-            by_album.entry(ak).or_default().push(tidx);
-        }
-        let mut album_lists: Vec<Vec<u32>> = by_album.into_values().collect();
-        for list in &mut album_lists {
-            rng.shuffle(list);
-        }
-        rng.shuffle(&mut album_lists);
-
-        let mut picked = Vec::with_capacity(10);
-        let mut seen_ids = HashSet::new();
-        let mut round = 0usize;
-        while picked.len() < 10 {
-            let mut added = false;
-            for list in &album_lists {
-                if picked.len() >= 10 {
-                    break;
-                }
-                if round < list.len() {
-                    let tidx = list[round];
-                    let tk = track_stat_key(&tracks[tidx as usize]);
-                    if seen_ids.insert(tk) {
-                        picked.push(tidx);
-                        added = true;
-                    }
-                }
-            }
-            if !added {
-                break;
-            }
-            round += 1;
-        }
-
-        let mut album_names = Vec::new();
-        let mut seen_alb_names = HashSet::new();
-        for &tidx in &picked {
-            let an = tracks[tidx as usize].album.trim();
-            if !an.is_empty() && seen_alb_names.insert(norm_str(an)) {
-                album_names.push(an.to_string());
-            }
-        }
-        let subtitle = if !album_names.is_empty() {
-            let joined = album_names.iter().take(2).cloned().collect::<Vec<_>>().join("》、《");
-            format!(
-                "精選自《{}》{} • {} 首",
-                joined,
-                if album_names.len() > 2 { "等專輯" } else { "" },
-                picked.len()
-            )
-        } else {
-            format!("每日精選 • {} 首", picked.len())
-        };
-
-        out.push(GeneratedMixOutput {
-            id: MIX_IDS[m_idx].to_string(),
-            name: bucket.name.clone(),
-            artist_name: Some(bucket.name),
-            subtitle,
-            track_indices: picked,
-        });
+    const MIX_SIZE: usize = 10;
+    let taste = Taste::new(catalog, signals);
+    let mut artists = taste.mix_artists(catalog, MIX_SIZE, MIX_IDS.len());
+    if artists.len() < MIX_IDS.len() {
+        artists = taste.mix_artists(catalog, 1, MIX_IDS.len());
     }
-    out
+    let mut mixes = MixBuilder { catalog, taste: &taste, rng: SplitMix64::from_seed(signals.seed), used: HashSet::new() };
+    mixes.rng.shuffle(&mut artists);
+
+    artists
+        .into_iter()
+        .zip(MIX_IDS)
+        .map(|((key, name), id)| {
+            let picked = mixes.by_artist(&key, MIX_SIZE);
+            let mut album_names: Vec<&str> = Vec::new();
+            for &i in &picked {
+                let album = catalog.track_records[i as usize].album.trim();
+                if !album.is_empty() && !album_names.contains(&album) {
+                    album_names.push(album);
+                }
+            }
+            let subtitle = if album_names.is_empty() {
+                format!("每日精選 • {} 首", picked.len())
+            } else {
+                format!(
+                    "精選自《{}》{} • {} 首",
+                    album_names[..album_names.len().min(2)].join("》、《"),
+                    if album_names.len() > 2 { "等專輯" } else { "" },
+                    picked.len()
+                )
+            };
+            GeneratedMixOutput { id: id.to_string(), name: name.clone(), artist_name: Some(name), subtitle, track_indices: picked }
+        })
+        .collect()
 }
 
 pub fn generate_monthly_roop_mixes(
     catalog: &LibraryCatalog,
     signals: &DiscoveryUserSignals,
 ) -> Vec<GeneratedMixOutput> {
+    const MIX_SIZE: usize = 18;
+    /// Songs by the artist themselves in "… 與同風格精選".
+    const OWN_SONGS: usize = 6;
+    const ENOUGH: usize = 8;
     let tracks = &catalog.track_records;
-    let albums = &catalog.payload.albums;
     if tracks.is_empty() {
         return Vec::new();
     }
-    let mut rng = SplitMix64::from_seed(signals.seed);
-    let (fav_albums, fav_tracks, fav_artists) = build_fav_sets(signals);
+    let taste = Taste::new(catalog, signals);
+    let day = signals.seed.unwrap_or(0) as u32;
+    let mut mixes = MixBuilder { catalog, taste: &taste, rng: SplitMix64::from_seed(signals.seed), used: HashSet::new() };
 
-    let mut artist_scores: HashMap<String, (String, f64)> = HashMap::new();
-    let mut album_scores: HashMap<String, (String, String, f64)> = HashMap::new();
-    let mut genre_scores: HashMap<String, f64> = HashMap::new();
-
-    let mut add_artist = |name: &str, pts: f64| {
-        let k = norm_str(name);
-        if k.is_empty() || is_unknown_artist_label(name) {
-            return;
+    // Lists 1, 2, 6 and 7 are about one artist each, 3, 4 and 8 about one genre each
+    let artists = taste.mix_artists(catalog, ENOUGH, 4);
+    let mut genre_sizes: HashMap<String, f64> = HashMap::new();
+    for t in tracks.iter().filter(|t| is_real_genre(&t.genre) && is_song(t)) {
+        *genre_sizes.entry(t.genre.clone()).or_insert(0.0) += 1.0;
+    }
+    let large = |g: &String| genre_sizes.get(g).is_some_and(|&n| n >= ENOUGH as f64);
+    let mut genres: Vec<String> = taste.genres.iter().filter(|g| large(g)).cloned().collect();
+    for g in ranked(genre_sizes.clone()) {
+        if large(&g) && !genres.contains(&g) {
+            genres.push(g);
         }
-        artist_scores
-            .entry(k)
-            .and_modify(|e| e.1 += pts)
-            .or_insert_with(|| (name.trim().to_string(), pts));
-    };
-    let mut add_album = |alb: &str, artist: &str, pts: f64| {
-        let ka = norm_str(alb);
-        if ka.is_empty() {
-            return;
-        }
-        let key = format!("{}___{}", ka, norm_str(artist));
-        album_scores
-            .entry(key)
-            .and_modify(|e| e.2 += pts)
-            .or_insert_with(|| (alb.trim().to_string(), artist.trim().to_string(), pts));
-    };
-    let mut add_genre = |genre: &str, pts: f64| {
-        if !genre.trim().is_empty() {
-            *genre_scores.entry(genre.to_string()).or_insert(0.0) += pts;
-        }
-    };
-
-    let mut track_affinity_scores: Vec<f64> = Vec::with_capacity(tracks.len());
-    for t in tracks {
-        let plays = signals.stats_tracks.get(&track_stat_key(t)).copied().unwrap_or(0.0);
-        let is_fav = fav_tracks.contains(&track_fav_key(t));
-        let fav_boost = if is_fav { 4.0 } else { 0.0 };
-        let w = plays * 3.0 + fav_boost + 0.15;
-        add_artist(&t.artist, w);
-        add_album(&t.album, &t.artist, w);
-        add_genre(&t.genre, plays * 2.0 + fav_boost + 0.1);
-        track_affinity_scores.push(plays * 3.0 + if is_fav { 5.0 } else { 0.0 } + rng.next_f64() * 1.5);
     }
 
-    for alb in albums {
-        let k1 = if !alb.id.is_empty() {
-            alb.id.clone()
-        } else {
-            format!("{}___{}", alb.title, alb.artist)
-        };
-        let k2 = format!("{}___{}", alb.title, alb.artist);
-        let plays = signals
-            .stats_albums
-            .get(&k1)
-            .or_else(|| signals.stats_albums.get(&k2))
+    let anything = |mixes: &mut MixBuilder| ("精選綜合推薦".to_string(), mixes.filtered(MIX_SIZE, 1, |_, _| true));
+    let similar = |mixes: &mut MixBuilder, n: usize| {
+        let Some((key, name)) = artists.get(n) else { return anything(mixes) };
+        let mut own = mixes.by_artist(key, OWN_SONGS);
+        let own_albums: Vec<usize> = taste
+            .albums
+            .iter()
             .copied()
-            .unwrap_or(0.0);
-        let fav_boost = if is_album_fav(alb, &fav_albums) { 6.0 } else { 0.0 };
-        if plays > 0.0 || fav_boost > 0.0 {
-            add_artist(&alb.artist, plays * 2.0 + fav_boost);
-            add_album(&alb.title, &alb.artist, plays * 3.0 + fav_boost);
+            .chain(own.iter().map(|&i| catalog.track_to_album_index[i as usize] as usize))
+            .filter(|&a| catalog.payload.albums.get(a).is_some_and(|alb| artist_key(&alb.artist) == *key))
+            .take(3)
+            .collect();
+        let context = RecommendContext { day, ..Default::default() };
+        let mut others: Vec<usize> = own_albums
+            .iter()
+            .flat_map(|&a| catalog.recommend_similar_albums_with(a, 30, &context))
+            .map(|hit| hit.album_index as usize)
+            .filter(|&a| !artist_key(&catalog.payload.albums[a].artist).is_empty())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        others.sort_unstable();
+        let pool = mixes.balanced(
+            others.iter().flat_map(|&a| &catalog.payload.albums[a].track_indices).map(|&i| i as usize),
+        );
+        let before = own.len();
+        for most in [1, 2] {
+            mixes.add(&mut own, &pool, MIX_SIZE, most, most);
         }
-    }
-
-    for (idx, h) in signals.history.iter().take(120).enumerate() {
-        let recency = if idx < 20 { 3.0 } else if idx < 60 { 2.0 } else { 1.0 };
-        add_artist(&h.artist, recency * 2.0);
-        add_album(&h.album, &h.artist, recency * 2.0);
-        if !h.genre.trim().is_empty() {
-            let cg = canonicalize_genre(&h.genre, "", "", &h.title, &h.album, &h.artist, "");
-            add_genre(cg, recency * 1.5);
+        if own.len() == before {
+            let more = mixes.by_artist(key, MIX_SIZE - before);
+            own.extend(more);
+            return (format!("{} 焦點合輯", name), own);
         }
-    }
-    for art in &fav_artists {
-        add_artist(art, 8.0);
-    }
-
-    let mut top_artists: Vec<(String, f64)> = artist_scores.into_values().collect();
-    top_artists.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut top_albums: Vec<(String, String, f64)> = album_scores.into_values().collect();
-    top_albums.sort_by(|a, b| b.2.total_cmp(&a.2));
-    let mut top_genres: Vec<(String, f64)> = genre_scores.into_iter().collect();
-    top_genres.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-    let mut all_ranked: Vec<u32> = (0..tracks.len() as u32).collect();
-    all_ranked.sort_by(|&a, &b| track_affinity_scores[b as usize].total_cmp(&track_affinity_scores[a as usize]));
-
-    let mut all_shuffled: Vec<u32> = (0..tracks.len() as u32).collect();
-    rng.shuffle(&mut all_shuffled);
-
-    let rank_subset = |mut indices: Vec<u32>| -> Vec<u32> {
-        indices.sort_by(|&a, &b| track_affinity_scores[b as usize].total_cmp(&track_affinity_scores[a as usize]));
-        indices
+        mixes.rng.shuffle(&mut own[1..]);
+        (format!("{} 與同風格精選", name), own)
+    };
+    let focus = |mixes: &mut MixBuilder, n: usize| match artists.get(n) {
+        Some((key, name)) => (format!("{} 焦點合輯", name), mixes.by_artist(key, MIX_SIZE)),
+        None => anything(mixes),
+    };
+    let style = |mixes: &mut MixBuilder, n: usize| match genres.get(n) {
+        Some(g) => (format!("{} 精選曲風", g), mixes.filtered(MIX_SIZE, 2, |_, t| t.genre == *g)),
+        None => anything(mixes),
     };
 
-    const MIX_SIZE: usize = 18;
-    let mut global_used: HashSet<String> = HashSet::new();
-    let pick_tracks = |primary: &[u32], secondary: &[u32], global_used: &mut HashSet<String>| -> Vec<u32> {
-        let mut picked = Vec::with_capacity(MIX_SIZE);
-        let mut local_seen = HashSet::new();
-        let try_add = |pool: &[u32],
-                       allow_dup: bool,
-                       picked: &mut Vec<u32>,
-                       local_seen: &mut HashSet<String>,
-                       global_used: &mut HashSet<String>| {
-            for &tidx in pool {
-                if picked.len() >= MIX_SIZE {
-                    break;
-                }
-                let t = &tracks[tidx as usize];
-                let k = if !t.id.is_empty() {
-                    t.id.clone()
-                } else if !t.path.is_empty() {
-                    t.path.clone()
-                } else {
-                    format!("{}___{}", norm_str(&t.title), norm_str(&t.artist))
-                };
-                if local_seen.contains(&k) {
-                    continue;
-                }
-                if !allow_dup && global_used.contains(&k) {
-                    continue;
-                }
-                local_seen.insert(k.clone());
-                global_used.insert(k);
-                picked.push(tidx);
-            }
-        };
-        try_add(primary, false, &mut picked, &mut local_seen, global_used);
-        try_add(secondary, false, &mut picked, &mut local_seen, global_used);
-        if picked.len() < tracks.len().min(8) {
-            try_add(primary, true, &mut picked, &mut local_seen, global_used);
-            try_add(secondary, true, &mut picked, &mut local_seen, global_used);
-        }
-        picked
-    };
-
-    let mut out = Vec::with_capacity(10);
-
-    // roopmix_01
-    {
-        let (sub, prim, sec): (String, Vec<u32>, Vec<u32>) = if let Some((art_name, _)) = top_artists.first() {
-            let art_norm = norm_str(art_name);
-            let by_art = rank_subset(
-                tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| norm_str(&t.artist) == art_norm)
-                    .map(|(i, _)| i as u32)
-                    .collect(),
-            );
-            let art_genre = by_art
-                .first()
-                .map(|&i| tracks[i as usize].genre.as_str())
-                .or_else(|| top_genres.first().map(|(g, _)| g.as_str()))
-                .unwrap_or("Pop/Rock");
-            let mut by_genre: Vec<u32> = tracks
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.genre == art_genre)
-                .map(|(i, _)| i as u32)
-                .collect();
-            rng.shuffle(&mut by_genre);
-            (format!("{} 與同風格精選", art_name), by_art, by_genre)
-        } else {
-            ("精選綜合推薦".to_string(), all_ranked.clone(), Vec::new())
-        };
-        let picked = pick_tracks(&prim, &sec, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_01".into(),
-            name: "roopmix_01".into(),
-            artist_name: None,
-            subtitle: sub,
-            track_indices: picked,
-        });
+    let mut lists = vec![similar(&mut mixes, 0), focus(&mut mixes, 1), style(&mut mixes, 0), style(&mut mixes, 1)];
+    lists.push((
+        "發燒與收藏精選".to_string(),
+        mixes.filtered(MIX_SIZE, 2, |i, t| {
+            taste.favourite[i] || t.bits_per_sample >= 24 || t.sample_rate > 48_000
+        }),
+    ));
+    lists.push(similar(&mut mixes, 2));
+    lists.push(focus(&mut mixes, 3));
+    lists.push(style(&mut mixes, 2));
+    lists.push(("未播遺珠精選".to_string(), mixes.filtered(MIX_SIZE, 1, |i, _| taste.plays[i] <= 0.0)));
+    let mut late = Vec::with_capacity(MIX_SIZE);
+    for genre in ["Jazz", "Classical", "Vocal", "Easy Listening", "New Age", "Blues"] {
+        late.extend(mixes.filtered(MIX_SIZE / 6, 1, |_, t| t.genre == genre));
     }
-
-    // roopmix_02
-    {
-        let mut prim = Vec::new();
-        if let Some((alb_title, alb_art, _)) = top_albums.first() {
-            let at_n = norm_str(alb_title);
-            let ar_n = norm_str(alb_art);
-            for (i, t) in tracks.iter().enumerate() {
-                if norm_str(&t.album) == at_n && (ar_n.is_empty() || norm_str(&t.artist) == ar_n) {
-                    prim.push(i as u32);
-                }
-            }
-        }
-        if let Some((art2, _)) = top_artists.get(1) {
-            let a2_n = norm_str(art2);
-            let by_art2 = rank_subset(
-                tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| norm_str(&t.artist) == a2_n)
-                    .map(|(i, _)| i as u32)
-                    .collect(),
-            );
-            prim.extend(by_art2);
-        }
-        let sub = if let Some((art2, _)) = top_artists.get(1) {
-            format!("{} 焦點合輯", art2)
-        } else if let Some((alb_title, _, _)) = top_albums.first() {
-            format!("{} 延伸精選", alb_title)
-        } else {
-            "焦點專輯精選".to_string()
-        };
-        let picked = pick_tracks(&prim, &all_ranked, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_02".into(),
-            name: "roopmix_02".into(),
-            artist_name: None,
-            subtitle: sub,
-            track_indices: picked,
+    if late.len() < MIX_SIZE {
+        let more = mixes.filtered(MIX_SIZE - late.len(), 1, |_, t| {
+            matches!(t.genre.as_str(), "Jazz" | "Classical" | "Vocal" | "Easy Listening" | "New Age" | "Blues")
         });
+        late.extend(more);
     }
+    mixes.rng.shuffle(&mut late);
+    lists.push(("深夜探索精選".to_string(), late));
 
-    // roopmix_03
-    {
-        let g1 = top_genres.first().map(|(g, _)| g.as_str()).unwrap_or("Pop/Rock");
-        let by_g1 = rank_subset(
-            tracks
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.genre == g1)
-                .map(|(i, _)| i as u32)
-                .collect(),
-        );
-        let picked = pick_tracks(&by_g1, &all_shuffled, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_03".into(),
-            name: "roopmix_03".into(),
-            artist_name: None,
-            subtitle: format!("{} 精選曲風", g1),
-            track_indices: picked,
-        });
-    }
-
-    // roopmix_04
-    {
-        let g2 = top_genres
-            .get(1)
-            .or_else(|| top_genres.first())
-            .map(|(g, _)| g.as_str())
-            .unwrap_or("Jazz");
-        let art3 = top_artists.get(2).map(|(a, _)| a.as_str());
-        let mut prim = Vec::new();
-        if let Some(a3) = art3 {
-            let a3_n = norm_str(a3);
-            prim.extend(rank_subset(
-                tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| norm_str(&t.artist) == a3_n)
-                    .map(|(i, _)| i as u32)
-                    .collect(),
-            ));
-        }
-        prim.extend(rank_subset(
-            tracks
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.genre == g2)
-                .map(|(i, _)| i as u32)
-                .collect(),
-        ));
-        let sub = match art3 {
-            Some(a3) => format!("{} • {}", a3, g2),
-            None => format!("{} 精選曲風", g2),
-        };
-        let picked = pick_tracks(&prim, &all_shuffled, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_04".into(),
-            name: "roopmix_04".into(),
-            artist_name: None,
-            subtitle: sub,
-            track_indices: picked,
-        });
-    }
-
-    // roopmix_05
-    {
-        let fav_and_hires = rank_subset(
-            tracks
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| {
-                    t.is_tidal || t.bits_per_sample >= 24 || t.sample_rate > 48_000 || fav_tracks.contains(&track_fav_key(t))
-                })
-                .map(|(i, _)| i as u32)
-                .collect(),
-        );
-        let picked = pick_tracks(&fav_and_hires, &all_shuffled, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_05".into(),
-            name: "roopmix_05".into(),
-            artist_name: None,
-            subtitle: "發燒與收藏精選".to_string(),
-            track_indices: picked,
-        });
-    }
-
-    // roopmix_06: Top #4 Artist + same-genre companions
-    {
-        let (sub, prim, sec): (String, Vec<u32>, Vec<u32>) = if let Some((art_name, _)) = top_artists.get(3) {
-            let art_norm = norm_str(art_name);
-            let by_art = rank_subset(
-                tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| norm_str(&t.artist) == art_norm)
-                    .map(|(i, _)| i as u32)
-                    .collect(),
-            );
-            let art_genre = by_art
-                .first()
-                .map(|&i| tracks[i as usize].genre.as_str())
-                .or_else(|| top_genres.get(2).map(|(g, _)| g.as_str()))
-                .or_else(|| top_genres.first().map(|(g, _)| g.as_str()))
-                .unwrap_or("Pop/Rock");
-            let mut by_genre: Vec<u32> = tracks
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.genre == art_genre)
-                .map(|(i, _)| i as u32)
-                .collect();
-            rng.shuffle(&mut by_genre);
-            (format!("{} 與同風格精選", art_name), by_art, by_genre)
-        } else {
-            ("深度曲庫精選".to_string(), all_shuffled.clone(), all_ranked.clone())
-        };
-        let picked = pick_tracks(&prim, &sec, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_06".into(),
-            name: "roopmix_06".into(),
-            artist_name: None,
-            subtitle: sub,
-            track_indices: picked,
-        });
-    }
-
-    // roopmix_07: Top #2 Album / #5 Artist mix
-    {
-        let mut prim = Vec::new();
-        if let Some((alb_title, alb_art, _)) = top_albums.get(1) {
-            let at_n = norm_str(alb_title);
-            let ar_n = norm_str(alb_art);
-            for (i, t) in tracks.iter().enumerate() {
-                if norm_str(&t.album) == at_n && (ar_n.is_empty() || norm_str(&t.artist) == ar_n) {
-                    prim.push(i as u32);
-                }
-            }
-        }
-        if let Some((art5, _)) = top_artists.get(4) {
-            let a5_n = norm_str(art5);
-            let by_art5 = rank_subset(
-                tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| norm_str(&t.artist) == a5_n)
-                    .map(|(i, _)| i as u32)
-                    .collect(),
-            );
-            prim.extend(by_art5);
-        }
-        let sub = if let Some((art5, _)) = top_artists.get(4) {
-            format!("{} 焦點合輯", art5)
-        } else if let Some((alb_title, _, _)) = top_albums.get(1) {
-            format!("{} 延伸精選", alb_title)
-        } else {
-            "經典專輯精選".to_string()
-        };
-        let picked = pick_tracks(&prim, &all_shuffled, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_07".into(),
-            name: "roopmix_07".into(),
-            artist_name: None,
-            subtitle: sub,
-            track_indices: picked,
-        });
-    }
-
-    // roopmix_08: Top #3 Genre mix
-    {
-        let g3 = top_genres.get(2).map(|(g, _)| g.as_str());
-        let (sub, prim) = if let Some(g) = g3 {
-            let by_g3 = rank_subset(
-                tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.genre == g)
-                    .map(|(i, _)| i as u32)
-                    .collect(),
-            );
-            (format!("{} 精選曲風", g), by_g3)
-        } else {
-            ("多元曲風精選".to_string(), all_shuffled.clone())
-        };
-        let picked = pick_tracks(&prim, &all_shuffled, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_08".into(),
-            name: "roopmix_08".into(),
-            artist_name: None,
-            subtitle: sub,
-            track_indices: picked,
-        });
-    }
-
-    // roopmix_09: Unplayed / Deep Cuts discovery
-    {
-        let mut unplayed: Vec<u32> = tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| signals.stats_tracks.get(&track_stat_key(t)).copied().unwrap_or(0.0) <= 0.0)
-            .map(|(i, _)| i as u32)
-            .collect();
-        rng.shuffle(&mut unplayed);
-        let picked = pick_tracks(&unplayed, &all_shuffled, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_09".into(),
-            name: "roopmix_09".into(),
-            artist_name: None,
-            subtitle: "未播遺珠精選".to_string(),
-            track_indices: picked,
-        });
-    }
-
-    // roopmix_10: Late-night / Acoustic / Vocal / Jazz / Classical discovery blend
-    {
-        let mut late_night: Vec<u32> = tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                let g = t.genre.to_ascii_lowercase();
-                g.contains("jazz")
-                    || g.contains("classical")
-                    || g.contains("vocal")
-                    || g.contains("acoustic")
-                    || g.contains("ambient")
-                    || g.contains("easy")
-                    || g.contains("blues")
-            })
-            .map(|(i, _)| i as u32)
-            .collect();
-        rng.shuffle(&mut late_night);
-        let picked = pick_tracks(&late_night, &all_shuffled, &mut global_used);
-        out.push(GeneratedMixOutput {
-            id: "roopmix_10".into(),
-            name: "roopmix_10".into(),
-            artist_name: None,
-            subtitle: "深夜探索精選".to_string(),
-            track_indices: picked,
-        });
-    }
-
-    out
+    lists
+        .into_iter()
+        .enumerate()
+        .map(|(n, (subtitle, picked))| {
+            let id = format!("roopmix_{:02}", n + 1);
+            // A small library runs out of songs for a list of its own
+            let (subtitle, picked) = if picked.len() < tracks.len().min(ENOUGH) {
+                mixes.used.clear();
+                anything(&mut mixes)
+            } else {
+                (subtitle, picked)
+            };
+            GeneratedMixOutput { name: id.clone(), id, artist_name: None, subtitle, track_indices: picked }
+        })
+        .collect()
 }
 
 pub fn generate_daily_recommended_albums(
@@ -1635,13 +1127,10 @@ mod tests {
         };
 
         let pools = compute_under_explored_pools(&catalog, &signals);
-        assert_eq!(pools.albums.len(), 4);
-        assert_eq!(pools.tracks.len(), 4);
-        // Unplayed albums should beat heavily played Kind of Blue (5 plays -> -17 base vs +6 unplayed)
-        assert_ne!(
-            catalog.payload.albums[pools.albums[0].album_index as usize].title,
-            "Kind of Blue"
-        );
+        // Everything but the album that was played
+        assert_eq!(pools.albums.len(), 3);
+        assert_eq!(pools.tracks.len(), 3);
+        assert!(pools.albums.iter().all(|h| catalog.payload.albums[h.album_index as usize].title != "Kind of Blue"));
 
         let daily_mixes = generate_daily_artist_mixes(&catalog, &signals);
         assert_eq!(daily_mixes.len(), 3);
@@ -1656,5 +1145,122 @@ mod tests {
         let discover = compute_discover_artists(&catalog, &signals, 10);
         assert_eq!(discover.top_artists.first().map(String::as_str), Some("Miles Davis"));
         assert!(!discover.local_artist_indices.is_empty());
+    }
+
+    /// Twelve artists per genre with two albums of ten songs, and one large compilation.
+    fn library() -> LibraryCatalog {
+        let mut tracks = Vec::new();
+        let mut add = |artist: &str, album: &str, genre: &str, title: String, year: u32| {
+            let id = format!("t{}", tracks.len());
+            tracks.push(TrackRecord::from_json_value(&json!({
+                "id": id, "filePath": format!(r"D:\M\{artist}\{album}\{title}.flac"), "title": title, "artist": artist,
+                "album": album, "genre": genre, "year": year, "duration": 240.0, "bitsPerSample": 24
+            })));
+        };
+        for genre in ["Pop/Rock", "Jazz", "Classical"] {
+            for a in 0..12 {
+                let artist = format!("{} Artist {}", genre, ["Ada", "Ben", "Cleo", "Dan", "Eve", "Finn", "Gus", "Hal", "Ida", "Jon", "Kim", "Lou"][a]);
+                for album in ["First", "Second"] {
+                    for n in 0..10 {
+                        add(&artist, &format!("{album} of {artist}"), genre, format!("{album} song {n}"), 2000 + a as u32 % 5);
+                    }
+                }
+            }
+        }
+        for n in 0..400 {
+            add("Various Artists", "Big Box", "Pop/Rock", format!("Hit {n}"), 2001);
+        }
+        LibraryCatalog::build_from_tracks(&mut tracks)
+    }
+
+    /// One Jazz album played, as the page sends it: the history has no genre.
+    fn jazz_listener(catalog: &LibraryCatalog) -> DiscoveryUserSignals {
+        let heard: Vec<&TrackRecord> =
+            catalog.track_records.iter().filter(|t| t.album == "First of Jazz Artist Ada").collect();
+        DiscoveryUserSignals {
+            history: heard
+                .iter()
+                .map(|t| DiscoveryHistoryItem {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    artist: t.artist.clone(),
+                    album: t.album.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            stats_tracks: heard.iter().map(|t| (t.id.clone(), 1.0)).collect(),
+            seed: Some(7),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_history_without_genre_is_not_pop() {
+        let catalog = library();
+        let taste = Taste::new(&catalog, &jazz_listener(&catalog));
+        assert_eq!(taste.genres, ["Jazz"]);
+        assert_eq!(taste.artists.len(), 1);
+        // A streamed track that is not in the library and has no genre
+        let signals = DiscoveryUserSignals {
+            history: vec![DiscoveryHistoryItem { title: "X".into(), artist: "Y".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        assert!(Taste::new(&catalog, &signals).genres.is_empty());
+    }
+
+    #[test]
+    fn test_favourite_tracks_use_the_keys_of_the_page() {
+        let catalog = library();
+        let t = &catalog.track_records[0];
+        for key in [
+            format!("local_{}", t.path.to_lowercase().replace('\\', "/")),
+            format!("{}___{}", t.title, t.artist).to_lowercase(),
+        ] {
+            assert!(is_track_fav(t, &HashSet::from([key])));
+        }
+        let tidal = TrackRecord::from_json_value(&json!({"id": "tidal_12", "isTidal": true, "tidalId": "12", "title": "A", "artist": "B"}));
+        assert!(is_track_fav(&tidal, &HashSet::from(["tidal_12".to_string()])));
+        assert!(!is_track_fav(&tidal, &HashSet::from(["tidal_13".to_string()])));
+    }
+
+    #[test]
+    fn test_recommended_works_are_unheard_and_mostly_new_artists() {
+        let catalog = library();
+        let pools = compute_under_explored_pools(&catalog, &jazz_listener(&catalog));
+        let album = |h: &UnderExploredAlbumHit| &catalog.payload.albums[h.album_index as usize];
+        assert!(pools.albums.iter().all(|h| album(h).title != "First of Jazz Artist Ada" && album(h).title != "Big Box"));
+        assert!(pools.albums.iter().filter(|h| h.reason_type == "genre").all(|h| album(h).genre == "Jazz" && album(h).artist != "Jazz Artist Ada"));
+        assert_eq!(pools.albums.iter().filter(|h| h.reason_type == "artist").count(), 1);
+        let artists: HashSet<&str> = pools.albums.iter().map(|h| album(h).artist.as_str()).collect();
+        assert_eq!(artists.len(), pools.albums.len());
+        let same_day = compute_under_explored_pools(&catalog, &jazz_listener(&catalog));
+        assert!(pools.albums.iter().zip(&same_day.albums).all(|(a, b)| a.album_index == b.album_index));
+    }
+
+    #[test]
+    fn test_playlists_match_their_names() {
+        let catalog = library();
+        let mixes = generate_monthly_roop_mixes(&catalog, &jazz_listener(&catalog));
+        let songs = |n: usize| mixes[n].track_indices.iter().map(|&i| &catalog.track_records[i as usize]).collect::<Vec<_>>();
+
+        assert_eq!(mixes[0].subtitle, "Jazz Artist Ada 與同風格精選");
+        assert_eq!(songs(0).iter().filter(|t| t.artist == "Jazz Artist Ada").count(), 6);
+        assert!(songs(0).len() > 12 && songs(0).iter().all(|t| t.genre == "Jazz"));
+        for n in [1, 6] {
+            let name = mixes[n].subtitle.strip_suffix(" 焦點合輯").expect("one artist");
+            assert!(songs(n).iter().all(|t| t.artist == name));
+        }
+        assert_eq!(mixes[2].subtitle, "Jazz 精選曲風");
+        for n in [2, 3, 7] {
+            let genre = mixes[n].subtitle.strip_suffix(" 精選曲風").expect("one genre");
+            assert!(songs(n).iter().all(|t| t.genre == genre));
+        }
+        assert!(mixes.iter().all(|m| !m.subtitle.contains("Various")));
+        let all: Vec<_> = (0..mixes.len()).flat_map(songs).map(song_key).collect();
+        assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len());
+
+        let daily = generate_daily_artist_mixes(&catalog, &jazz_listener(&catalog));
+        assert!(daily.iter().any(|m| m.name == "Jazz Artist Ada"));
+        assert!(daily.iter().all(|m| m.name != "Various Artists" && m.track_indices.len() == 10));
     }
 }

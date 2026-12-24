@@ -6849,6 +6849,8 @@ function renderDailyPickCard(entry) {
   const coverUrl = formatCoverSrc(pick.cover) || createSvgCover(pick.title, pick.artist);
 
   if (seedArtistEl) seedArtistEl.textContent = seedArtist;
+  const seedLabelEl = document.getElementById('dailyPickSeedLabel');
+  if (seedLabelEl) seedLabelEl.style.display = entry.seedArtist ? '' : 'none';
   if (albumArtistEl) albumArtistEl.textContent = `${pick.title || '精選專輯'} - ${pick.artist || seedArtist}`;
   if (daysAgoEl) {
     const yr = pick.year && String(pick.year).trim();
@@ -6948,53 +6950,36 @@ function renderRooDailyPick() {
     dateEl.textContent = formatRoonChineseDate(new Date());
   }
 
-  const recent5 = getRecentlyPlayedAlbums(5);
+  // 最近聽過的五張專輯：同一位藝人還沒聽過的其他作品，每天換一次順序
+  const taste = getListeningTaste();
   const allAlbums = state.albums || [];
-  const norm = (s) => String(s || '').trim().toLowerCase();
-
-  // Build candidates: for each of the 5 most recently played albums, find OTHER albums by the same artist
-  const otherWorks = [];
-  const seenKeys = new Set();
-  recent5.forEach((seed) => {
-    const seedArtistNorm = norm(seed.artist);
-    const seedTitleNorm = norm(seed.title);
-    if (!seedArtistNorm || isUnknownArtist(seed.artist)) return;
-
-    allAlbums.forEach((alb) => {
-      if (norm(alb.artist) === seedArtistNorm && norm(alb.title) !== seedTitleNorm) {
-        const key = `${norm(alb.artist)}___${norm(alb.title)}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          otherWorks.push({ seedArtist: seed.artist, pickAlbum: alb });
-        }
-      }
-    });
+  const seeds = new Map();
+  getRecentlyPlayedAlbums(5).forEach(alb => {
+    const key = tasteArtistKey(alb.artist);
+    if (key && !seeds.has(key)) seeds.set(key, alb);
   });
-
-  // Fisher-Yates shuffle for genuine random selection
-  for (let i = otherWorks.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [otherWorks[i], otherWorks[j]] = [otherWorks[j], otherWorks[i]];
-  }
+  const otherWorks = [];
+  const editions = new Set(Array.from(seeds.values()).map(albumEditionKey));
+  sortDaily(allAlbums.filter(alb => seeds.has(tasteArtistKey(alb.artist)) && !taste.isAlbumHeard(alb)), 'pick').forEach(alb => {
+    const edition = albumEditionKey(alb);
+    if (editions.has(edition)) return;
+    editions.add(edition);
+    otherWorks.push({ seedArtist: seeds.get(tasteArtistKey(alb.artist)).artist, pickAlbum: alb });
+  });
 
   if (otherWorks.length > 0) {
     dailyPickCandidates = otherWorks;
   } else {
-    // Fallback if none of the 5 recently played artists have other albums in the library:
-    // pick random albums from the library (excluding the exact seed if possible)
-    const playedTitles = new Set(recent5.map(a => `${norm(a.artist)}___${norm(a.title)}`));
-    const fallbackPool = allAlbums.filter(a => !playedTitles.has(`${norm(a.artist)}___${norm(a.title)}`));
-    const pool = fallbackPool.length > 0 ? [...fallbackPool] : [...recent5, ...allAlbums];
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [pool[i], pool[j]] = [pool[j], pool[i]];
-    }
-    const seedArtist = (recent5[0] && recent5[0].artist) || (pool[0] && pool[0].artist) || '精選藝術家';
-    dailyPickCandidates = pool.slice(0, 10).map(alb => ({ seedArtist, pickAlbum: alb }));
+    // 沒有同一位藝人的其他作品：改推薦風格相近的專輯，再沒有才從曲庫挑選（不顯示「因為你曾播放」）
+    const similar = newArtistAlbumsFor(taste, taste.albums.slice(0, 5)).slice(0, 10)
+      .map(x => ({ seedArtist: x.seed.artist, pickAlbum: x.alb }));
+    dailyPickCandidates = similar.length > 0
+      ? similar
+      : sortDaily(allAlbums, 'pick').slice(0, 10).map(alb => ({ seedArtist: '', pickAlbum: alb }));
   }
 
   if (dailyPickCandidates.length === 0) {
-    dailyPickCandidates = [{ seedArtist: '精選藝術家', pickAlbum: { title: '尚無專輯', artist: '請匯入音樂庫' } }];
+    dailyPickCandidates = [{ seedArtist: '', pickAlbum: { title: '尚無專輯', artist: '請匯入音樂庫' } }];
   }
 
   dailyPickIndex = 0;
@@ -7010,324 +6995,268 @@ let _underExploredLoadingKey = '';
 let _underExploredNativeBypassKey = '';
 let _underExploredOpId = 0;
 
-function getUnderExploredCacheKey() {
+// 使用者聽過什麼：總覽頁各個推薦區塊共用（規則與 discovery.rs 的 Taste 相同）
+let _listeningTasteCache = { key: '', data: null };
+const _tasteAlbumLanguages = new WeakMap();
+
+const _tasteArtistKeys = new Map();
+
+function tasteArtistKey(name) {
+  let key = _tasteArtistKeys.get(name);
+  if (key === undefined) {
+    key = isUnknownArtist(name) || isVariousArtistsName(name)
+      ? ''
+      : normalizeSongKey(name) || String(name).trim().toLowerCase();
+    _tasteArtistKeys.set(name, key);
+  }
+  return key;
+}
+
+function tasteSongKey(t) {
+  return `${tasteArtistKey(t.artist)}|||${normalizeSongKey(t.title) || String(t.title || '').trim().toLowerCase()}`;
+}
+
+function trackStatKey(t) {
+  return t.id || `${t.title}___${t.artist}`;
+}
+
+function getListeningTaste() {
   const history = getPlaybackHistory() || [];
-  const favAlbums = (state.favorites && state.favorites.albums) || [];
-  const favTracks = (state.favorites && state.favorites.tracks) || [];
-  const latestHistKey = (history[0] && (history[0].playedAt || history[0].timestamp || history[0].title)) || '';
-  return `${libraryCollectionVersion}__${history.length}__${latestHistKey}__${favAlbums.length}__${favTracks.length}`;
+  const latest = history[0] || {};
+  const fav = state.favorites || {};
+  const cacheKey = [libraryCollectionVersion, history.length, latest.playedAt || latest.title || '',
+    (fav.albums || []).length, (fav.tracks || []).length, (fav.artists || []).length].join('__');
+  if (_listeningTasteCache.key === cacheKey) return _listeningTasteCache.data;
+
+  const stats = getPlayStatsRef().tracks || {};
+  const allTracks = state.tracks || [];
+  const allAlbums = state.albums || [];
+  const weight = new Map(); // trackStatKey ➔ 喜好分數
+  const played = new Set(); // trackStatKey
+  const artistScores = new Map();
+  const genreScores = new Map();
+  const albumScores = new Map();
+  const tracksByArtist = new Map();
+  const known = new Map();
+  const add = (map, key, points) => { if (key) map.set(key, (map.get(key) || 0) + points); };
+  const addArtist = (name, points) => {
+    const key = tasteArtistKey(name);
+    if (!key) return;
+    const prev = artistScores.get(key);
+    if (prev) prev.score += points;
+    else artistScores.set(key, { key, name: String(name).trim(), score: points });
+  };
+  const addGenre = (g, points) => { if (g && g !== 'Various' && g !== 'Unknown') add(genreScores, g, points); };
+
+  allTracks.forEach(t => {
+    const key = trackStatKey(t);
+    known.set(key, t);
+    if (t.filePath) known.set(`fp:${t.filePath}`, t);
+    const plays = stats[key] || 0;
+    if (plays > 0) played.add(key);
+    const points = Math.min(12, plays) + (isTrackFavorite(t) ? 4 : 0);
+    if (points > 0) weight.set(key, points);
+    const artist = tasteArtistKey(t.artist);
+    if (artist) {
+      if (!tracksByArtist.has(artist)) tracksByArtist.set(artist, []);
+      tracksByArtist.get(artist).push(t);
+    }
+  });
+  history.slice(0, 150).forEach((h, idx) => {
+    if (!h) return;
+    const recency = idx < 20 ? 3 : (idx < 60 ? 2 : 1);
+    const t = known.get(h.id) || known.get(`fp:${h.filePath}`) || known.get(`${h.title}___${h.artist}`);
+    if (t) {
+      played.add(trackStatKey(t));
+      add(weight, trackStatKey(t), recency);
+    } else {
+      // 播放紀錄不含曲風；沒有曲風的不可當成 Pop/Rock
+      addArtist(h.artist, recency);
+      if (h.genre) addGenre(canonicalizeGenre(h.genre, h), recency);
+    }
+  });
+  allTracks.forEach(t => {
+    const points = weight.get(trackStatKey(t)) || 0;
+    if (points <= 0) return;
+    addArtist(t.artist, points);
+    addGenre(t.genre, points);
+  });
+  const playedAlbums = new Set();
+  const playedEditions = new Set();
+  allAlbums.forEach(alb => {
+    let points = 0;
+    (alb.tracks || []).forEach(t => {
+      points += weight.get(trackStatKey(t)) || 0;
+      if (played.has(trackStatKey(t))) playedAlbums.add(alb);
+    });
+    if (isAlbumFavorite(alb)) {
+      points += 6;
+      addArtist(alb.artist, 6);
+      addGenre(alb.genre, 6);
+    }
+    if (playedAlbums.has(alb)) {
+      playedEditions.add(albumEditionKey(alb));
+      if (!isUnknownArtist(alb.title)) albumScores.set(alb, points);
+    }
+  });
+  (fav.artists || []).forEach(name => addArtist(name, 8));
+
+  const byScore = (map) => Array.from(map.entries()).sort((a, b) => b[1] - a[1]).map(([k]) => k);
+  const data = {
+    weight,
+    played,
+    artists: Array.from(artistScores.values()).sort((a, b) => b.score - a.score),
+    genres: byScore(genreScores),
+    genreScores,
+    albums: byScore(albumScores),
+    playedEditions,
+    tracksByArtist,
+    isAlbumHeard: (alb) => playedAlbums.has(alb) || playedEditions.has(albumEditionKey(alb)),
+  };
+  _listeningTasteCache = { key: cacheKey, data };
+  return data;
+}
+
+function sortDaily(items, src, albumOf = (x) => x) {
+  const day = localDayNumber();
+  return items
+    .map(item => ({ item, order: dailyOrder(day, { title: src }, albumOf(item)) }))
+    .sort((a, b) => a.order - b.order)
+    .map(x => x.item);
+}
+
+// 與聽過的專輯同曲風、同語言、年代相近，且使用者還沒聽過的藝人；每位藝人一張
+function newArtistAlbumsFor(taste, seeds) {
+  const heardArtists = new Set(taste.artists.map(a => a.key));
+  const languageOf = (alb) => {
+    if (!_tasteAlbumLanguages.has(alb)) _tasteAlbumLanguages.set(alb, albumTitleLanguage(alb));
+    return _tasteAlbumLanguages.get(alb);
+  };
+  const candidates = (state.albums || []).filter(alb => {
+    const key = tasteArtistKey(alb.artist);
+    return key && !heardArtists.has(key) && !isUnknownArtist(alb.title) && !taste.isAlbumHeard(alb);
+  });
+  const found = seeds.map(seed => {
+    const genre = String(seed.genre || '');
+    const language = LANGUAGE_FREE_GENRES.has(genre) ? '' : languageOf(seed);
+    const era = GENRE_ERA_TOLERANCE[genre] || 15;
+    return sortDaily(candidates.filter(alb => genre && alb.genre === genre
+      && (!language || !languageOf(alb) || languageOf(alb) === language)
+      && (!Number(seed.year) || !Number(alb.year) || Math.abs(seed.year - alb.year) <= era)), seed.title);
+  });
+  const out = [];
+  const artists = new Set();
+  const longest = Math.min(30, Math.max(0, ...found.map(list => list.length)));
+  for (let round = 0; round < longest; round++) {
+    found.forEach((list, i) => {
+      const alb = list[round];
+      const key = alb && tasteArtistKey(alb.artist);
+      if (!alb || artists.has(key)) return;
+      artists.add(key);
+      out.push({ seed: seeds[i], alb });
+    });
+  }
+  return out;
+}
+
+// 常聽藝人的其他專輯，每位藝人一張
+function unheardAlbumsByKnownArtists(taste) {
+  return sortDaily(taste.artists.slice(0, 20), 'known', a => ({ title: a.name, artist: '' })).map(({ key }) => {
+    const seed = taste.albums.find(alb => tasteArtistKey(alb.artist) === key);
+    const alb = seed && sortDaily((state.albums || []).filter(x => tasteArtistKey(x.artist) === key
+      && !isUnknownArtist(x.title) && !taste.isAlbumHeard(x)), seed.title)[0];
+    return alb ? { seed, alb } : null;
+  }).filter(Boolean);
+}
+
+// 每五個有兩個來自常聽的藝人，其餘是還沒聽過的藝人
+function mixKnownAndNew(known, fresh, limit) {
+  const out = [];
+  known = known.slice();
+  fresh = fresh.slice();
+  while (out.length < limit && (known.length || fresh.length)) {
+    const fromKnown = ([1, 3].includes(out.length % 5) && known.length > 0) || fresh.length === 0;
+    out.push(Object.assign({ fromKnown }, fromKnown ? known.shift() : fresh.shift()));
+  }
+  return out;
+}
+
+// 前奏、靜音與音效不放進播放清單
+function isMixSong(t) {
+  const seconds = Number(t && t.duration) || 0;
+  return !!(t && t.title) && !(seconds > 0 && seconds < 60);
+}
+
+// 名單每天換一次；當天播放歌曲不會重新洗牌
+function getUnderExploredCacheKey() {
+  return `${libraryCollectionVersion}__${localDayNumber()}__${(getPlaybackHistory() || []).length > 0}`;
 }
 
 function buildUnderExploredPools() {
-  const history = getPlaybackHistory() || [];
-  const stats = getPlayStatsRef();
-  const favAlbums = (state.favorites && state.favorites.albums) || [];
-  const favTracks = (state.favorites && state.favorites.tracks) || [];
-  const latestHistKey = (history[0] && (history[0].playedAt || history[0].timestamp || history[0].title)) || '';
-  const cacheKey = `${libraryCollectionVersion}__${history.length}__${latestHistKey}__${favAlbums.length}__${favTracks.length}`;
-
+  const cacheKey = getUnderExploredCacheKey();
   if (_underExploredCacheKey === cacheKey && (_underExploredAlbums.length > 0 || _underExploredTracks.length > 0)) {
     return { albums: _underExploredAlbums, tracks: _underExploredTracks };
   }
+  const LIMIT = 15;
+  const taste = getListeningTaste();
+  const fresh = newArtistAlbumsFor(taste, sortDaily(taste.albums.slice(0, 12), 'seeds'));
 
-  const norm = (s) => String(s || '').trim().toLowerCase();
-  const allAlbums = Array.isArray(state.albums) ? state.albums : [];
-  const allTracks = Array.isArray(state.tracks) ? state.tracks : [];
-  const albumByKey = new Map();
-  allAlbums.forEach(alb => {
-    if (!alb || !alb.title) return;
-    albumByKey.set(`${norm(alb.title)}___${norm(alb.artist)}`, alb);
-  });
-
-  // =========================================================================
-  // 1. ALBUM RECOMMENDATION POOL: driven by the albums the user has listened to
-  // =========================================================================
-  const albumListenScore = new Map(); // bk -> score
-  const albumPlayCounts = new Map();  // bk -> play count
-  const albumSeedMap = new Map();     // bk -> { title, artist, genre, label, year, score }
-  const albumGenreAffinity = new Map();
-  const albumArtistAffinity = new Map();
-  const albumLabelAffinity = new Map();
-  const listenedAlbumYears = [];
-
-  const bump = (map, k, n = 1) => {
-    if (!k) return;
-    map.set(k, (map.get(k) || 0) + n);
+  const albums = [];
+  const shownArtists = new Set();
+  const addAlbum = (alb, seed, reasonType) => {
+    const key = tasteArtistKey(alb.artist);
+    if (albums.length >= LIMIT || shownArtists.has(key)) return;
+    shownArtists.add(key);
+    albums.push({ alb, g: alb.genre || '', seedAlbum: seed ? { title: seed.title } : null, reasonType });
   };
+  mixKnownAndNew(unheardAlbumsByKnownArtists(taste), fresh, LIMIT)
+    .forEach(x => addAlbum(x.alb, x.seed, x.fromKnown ? 'artist' : 'genre'));
+  if (albums.length < LIMIT) {
+    sortDaily((state.albums || []).filter(alb => tasteArtistKey(alb.artist) && !taste.isAlbumHeard(alb)), 'rest')
+      .forEach(alb => addAlbum(alb, null, 'discovery'));
+  }
 
-  const registerAlbumSignal = (albTitle, artName, genreHint, labelHint, yearHint, weight, countInc = 0) => {
-    const at = String(albTitle || '').trim();
-    const ar = String(artName || '').trim();
-    if (!at) return;
-    const bk = `${norm(at)}___${norm(ar)}`;
-    const matchedAlb = albumByKey.get(bk);
-    const g = canonicalizeGenre(genreHint || (matchedAlb && matchedAlb.genre) || '', matchedAlb || { title: at, artist: ar });
-    const lbl = norm(labelHint || (matchedAlb && matchedAlb.label) || '');
-    const yr = parseInt(yearHint || (matchedAlb && (matchedAlb.year || (matchedAlb.date ? String(matchedAlb.date).slice(0, 4) : ''))) || '', 10);
+  // 單曲：與上面不同的專輯和藝人
+  const shownAlbums = new Set(albums.map(x => x.alb));
+  const albumOfTrack = new Map();
+  (state.albums || []).forEach(alb => (alb.tracks || []).forEach(t => albumOfTrack.set(trackStatKey(t), alb)));
+  const strongest = (list) => list
+    .filter(t => taste.played.has(trackStatKey(t)))
+    .sort((a, b) => (taste.weight.get(trackStatKey(b)) || 0) - (taste.weight.get(trackStatKey(a)) || 0))[0];
+  const knownSongs = sortDaily(taste.artists.slice(0, 20), 'songs', a => ({ title: a.name, artist: '' })).map(({ key }) => {
+    const own = taste.tracksByArtist.get(key) || [];
+    const heard = new Set(own.filter(t => taste.played.has(trackStatKey(t))).map(tasteSongKey));
+    const seed = strongest(own);
+    const track = seed && sortDaily(own.filter(t => isMixSong(t) && !heard.has(tasteSongKey(t))
+      && !shownAlbums.has(albumOfTrack.get(trackStatKey(t)))), seed.title)[0];
+    return track ? { seed, track } : null;
+  }).filter(Boolean);
+  const freshSongs = fresh.filter(x => !shownAlbums.has(x.alb)).map(x => {
+    const track = sortDaily((x.alb.tracks || []).filter(isMixSong), x.seed.title)[0];
+    return track ? { seed: strongest(x.seed.tracks || []), track } : null;
+  }).filter(Boolean);
 
-    if (countInc > 0) bump(albumPlayCounts, bk, countInc);
-    bump(albumListenScore, bk, weight);
-    if (g) bump(albumGenreAffinity, g, weight);
-    if (ar && !isUnknownArtist(ar)) bump(albumArtistAffinity, norm(ar), weight);
-    if (lbl) bump(albumLabelAffinity, lbl, weight);
-    if (!Number.isNaN(yr) && yr > 1900) listenedAlbumYears.push(yr);
-
-    const prev = albumSeedMap.get(bk);
-    const nextScore = (prev ? prev.score : 0) + weight;
-    albumSeedMap.set(bk, {
-      title: (matchedAlb && matchedAlb.title) || at,
-      artist: (matchedAlb && matchedAlb.artist) || ar,
-      genre: g,
-      label: lbl,
-      year: (!Number.isNaN(yr) && yr > 1900) ? yr : 0,
-      score: nextScore,
-    });
+  const tracks = [];
+  const songArtists = new Set();
+  const addSong = (track, seed, reasonType) => {
+    const key = tasteArtistKey(track.artist);
+    if (tracks.length >= LIMIT || !key || songArtists.has(key)) return;
+    songArtists.add(key);
+    const alb = albumOfTrack.get(trackStatKey(track))
+      || { title: track.album || '未分類專輯', artist: track.artist, cover: track.cover, year: track.year, genre: track.genre, tracks: [track] };
+    tracks.push({ track, alb, g: track.genre || alb.genre || '', seedTrack: seed ? { title: seed.title } : null, reasonType });
   };
-
-  history.slice(0, 150).forEach((h, idx) => {
-    if (!h) return;
-    const recencyWeight = idx < 20 ? 3.0 : (idx < 60 ? 1.8 : 1.0);
-    registerAlbumSignal(h.album, h.artist, h.genre, h.label, h.year, recencyWeight, 1);
-  });
-
-  allTracks.forEach(t => {
-    if (!t) return;
-    const tKey = t.id || `${t.title}___${t.artist}`;
-    const plays = (stats.tracks && stats.tracks[tKey]) || 0;
-    if (plays > 0) {
-      registerAlbumSignal(t.album, t.artist, t.genre, t.label, t.year, Math.min(plays, 12) * 1.4, plays);
-    }
-  });
-
-  favAlbums.forEach(fa => {
-    if (!fa) return;
-    registerAlbumSignal(fa.title || fa.album, fa.artist, fa.genre, fa.label, fa.year, 4.5, 0);
-  });
-
-  const seedAlbums = Array.from(albumSeedMap.values()).sort((a, b) => b.score - a.score);
-
-  const scoredAlbums = allAlbums.map(alb => {
-    const ak = norm(alb.artist);
-    const bk = `${norm(alb.title)}___${ak}`;
-    const g = canonicalizeGenre(alb.genre || '', alb);
-    const lbl = norm(alb.label || '');
-    const yr = parseInt(alb.year || (alb.date ? String(alb.date).slice(0, 4) : ''), 10) || 0;
-
-    const bPlays = albumPlayCounts.get(bk) || 0;
-    const aPlays = albumArtistAffinity.get(ak) || 0;
-    const gAff = albumGenreAffinity.get(g) || 0;
-    const lAff = lbl ? (albumLabelAffinity.get(lbl) || 0) : 0;
-
-    // Novelty vs familiarity balance: prioritize unplayed/lightly played albums matching listened albums
-    let score = bPlays === 0 ? 6.0 : (bPlays <= 2 ? 2.0 : -12.0 - Math.min(bPlays, 15));
-    score += Math.min(10, gAff * 2.2);
-    score += Math.min(9, aPlays * 2.5);
-    score += Math.min(3.5, lAff * 1.2);
-
-    if (yr > 1900 && listenedAlbumYears.some(sy => Math.abs(sy - yr) <= 5)) {
-      score += 1.5;
-    }
-    if (alb.cover) score += 0.6;
-    score += Math.random() * 1.4;
-
-    // Pick best matching listened album as explanation seed
-    let seedAlbum = null;
-    let reasonType = 'discovery';
-    if (aPlays > 0) {
-      seedAlbum = seedAlbums.find(s => norm(s.artist) === ak && norm(s.title) !== norm(alb.title)) || seedAlbums.find(s => norm(s.artist) === ak);
-      if (seedAlbum) reasonType = 'artist';
-    }
-    if (!seedAlbum && gAff > 0 && g) {
-      seedAlbum = seedAlbums.find(s => s.genre === g && norm(s.title) !== norm(alb.title));
-      if (seedAlbum) reasonType = 'genre';
-    }
-    if (!seedAlbum && lAff > 0 && lbl) {
-      seedAlbum = seedAlbums.find(s => s.label === lbl && norm(s.title) !== norm(alb.title));
-      if (seedAlbum) reasonType = 'label';
-    }
-
-    return {
-      alb,
-      g,
-      bPlays,
-      aPlays,
-      gPlays: gAff,
-      seedAlbum,
-      reasonType,
-      score
-    };
-  }).sort((a, b) => b.score - a.score);
-
-  const pickedAlbums = [];
-  const usedAlbumArtists = new Set();
-  for (const entry of scoredAlbums) {
-    if (pickedAlbums.length >= 15) break;
-    const ak = norm(entry.alb.artist);
-    if (ak && usedAlbumArtists.has(ak)) continue;
-    if (ak) usedAlbumArtists.add(ak);
-    pickedAlbums.push(entry);
-  }
-  if (pickedAlbums.length < 15) {
-    for (const entry of scoredAlbums) {
-      if (pickedAlbums.length >= 15) break;
-      if (!pickedAlbums.includes(entry)) pickedAlbums.push(entry);
-    }
+  mixKnownAndNew(knownSongs, freshSongs, LIMIT * 2)
+    .forEach(x => addSong(x.track, x.seed, x.fromKnown ? 'artist' : 'genre'));
+  if (tracks.length < LIMIT) {
+    sortDaily((state.tracks || []).filter(t => isMixSong(t) && !taste.played.has(trackStatKey(t))), 'rest')
+      .forEach(t => addSong(t, null, 'discovery'));
   }
 
-  // =========================================================================
-  // 2. TRACK RECOMMENDATION POOL: driven by the individual tracks the user listens to
-  // =========================================================================
-  const trackArtistAffinity = new Map();
-  const trackGenreAffinity = new Map();
-  const trackComposerAffinity = new Map();
-  const playedTrackKeys = new Map(); // tk -> play count
-  const seedTrackMap = new Map();
-  let durSum = 0;
-  let durCnt = 0;
-
-  const trackIdentityKey = (t) => t.filePath
-    ? `fp:${t.filePath}`
-    : `${norm(t.title)}___${norm(t.artist)}___${norm(t.album)}`;
-
-  const registerTrackSignal = (tObj, weight, countInc = 0) => {
-    if (!tObj || !tObj.title) return;
-    const tk = trackIdentityKey(tObj);
-    const ar = String(tObj.artist || '').trim();
-    const ak = norm(ar);
-    const g = canonicalizeGenre(tObj.genre || '', tObj);
-    const cmp = norm(tObj.composer || '');
-    const dur = Number(tObj.duration) || 0;
-
-    if (countInc > 0) bump(playedTrackKeys, tk, countInc);
-    if (ar && !isUnknownArtist(ar)) bump(trackArtistAffinity, ak, weight);
-    if (g) bump(trackGenreAffinity, g, weight);
-    if (cmp) bump(trackComposerAffinity, cmp, weight);
-    if (dur > 30 && dur < 1800) {
-      durSum += dur;
-      durCnt++;
-    }
-
-    const prev = seedTrackMap.get(tk);
-    seedTrackMap.set(tk, {
-      title: tObj.title,
-      artist: ar,
-      album: tObj.album || '',
-      genre: g,
-      composer: cmp,
-      score: (prev ? prev.score : 0) + weight,
-    });
-  };
-
-  history.slice(0, 150).forEach((h, idx) => {
-    if (!h) return;
-    const recencyWeight = idx < 15 ? 3.5 : (idx < 50 ? 2.0 : 1.0);
-    registerTrackSignal(h, recencyWeight, 1);
-  });
-
-  allTracks.forEach(t => {
-    if (!t) return;
-    const tKey = t.id || `${t.title}___${t.artist}`;
-    const plays = (stats.tracks && stats.tracks[tKey]) || 0;
-    if (plays > 0) {
-      registerTrackSignal(t, Math.min(plays, 12) * 1.6, plays);
-    }
-  });
-
-  favTracks.forEach(ft => {
-    if (!ft) return;
-    registerTrackSignal(ft, 4.5, 0);
-  });
-
-  const seedTracks = Array.from(seedTrackMap.values()).sort((a, b) => b.score - a.score);
-  const avgTrackDur = durCnt > 0 ? durSum / durCnt : 0;
-
-  // Prevent Tracks tab from duplicating the top recommended albums
-  const topAlbumKeys = new Set(
-    pickedAlbums.slice(0, 10).map(e => `${norm(e.alb.title)}___${norm(e.alb.artist)}`)
-  );
-
-  const scoredTracks = [];
-  for (let i = 0; i < allTracks.length; i++) {
-    const t = allTracks[i];
-    if (!t || !t.title) continue;
-    const tk = trackIdentityKey(t);
-    const tPlays = getTrackPlayCount(t) || playedTrackKeys.get(tk) || 0;
-    const ak = norm(t.artist);
-    const bk = `${norm(t.album)}___${ak}`;
-    const alb = albumByKey.get(bk) || { title: t.album || '未分類專輯', artist: t.artist || '未知藝術家', cover: t.cover, year: t.year, genre: t.genre, tracks: [t] };
-    const g = canonicalizeGenre(t.genre || alb.genre || '', t);
-    const cmp = norm(t.composer || '');
-    const dur = Number(t.duration) || 0;
-
-    const aAff = trackArtistAffinity.get(ak) || 0;
-    const gAff = trackGenreAffinity.get(g) || 0;
-    const cAff = cmp ? (trackComposerAffinity.get(cmp) || 0) : 0;
-
-    // Prefer unplayed tracks; strongly separate from the Albums recommendation top list
-    let score = tPlays === 0 ? 6.5 : (tPlays === 1 ? 1.0 : -14.0 - Math.min(tPlays, 15));
-    if (topAlbumKeys.has(bk)) score -= 15.0;
-
-    score += Math.min(10, aAff * 2.6);
-    score += Math.min(8, gAff * 2.0);
-    score += Math.min(4, cAff * 1.5);
-    if (avgTrackDur > 0 && dur > 30 && Math.abs(dur - avgTrackDur) <= avgTrackDur * 0.4) {
-      score += 1.5;
-    }
-    if (t.cover || alb.cover) score += 0.5;
-    score += Math.random() * 1.6;
-
-    let seedTrack = null;
-    let reasonType = 'discovery';
-    if (aAff > 0) {
-      seedTrack = seedTracks.find(s => norm(s.artist) === ak && norm(s.title) !== norm(t.title));
-      if (seedTrack) reasonType = 'artist';
-    }
-    if (!seedTrack && gAff > 0 && g) {
-      seedTrack = seedTracks.find(s => s.genre === g && norm(s.title) !== norm(t.title));
-      if (seedTrack) reasonType = 'genre';
-    }
-
-    scoredTracks.push({
-      track: t,
-      alb,
-      g,
-      bPlays: tPlays,
-      aPlays: aAff,
-      gPlays: gAff,
-      seedTrack,
-      reasonType,
-      score
-    });
-  }
-  scoredTracks.sort((a, b) => b.score - a.score);
-
-  const pickedTracks = [];
-  const usedTrackArtists = new Set();
-  const usedTrackAlbums = new Set();
-  for (const entry of scoredTracks) {
-    if (pickedTracks.length >= 15) break;
-    const ak = norm(entry.track.artist);
-    const bk = `${norm(entry.track.album)}___${ak}`;
-    if (ak && usedTrackArtists.has(ak)) continue;
-    if (bk && usedTrackAlbums.has(bk)) continue;
-    if (ak) usedTrackArtists.add(ak);
-    if (bk) usedTrackAlbums.add(bk);
-    pickedTracks.push(entry);
-  }
-  if (pickedTracks.length < 15) {
-    for (const entry of scoredTracks) {
-      if (pickedTracks.length >= 15) break;
-      const bk = `${norm(entry.track.album)}___${norm(entry.track.artist)}`;
-      if (usedTrackAlbums.has(bk) || pickedTracks.includes(entry)) continue;
-      usedTrackAlbums.add(bk);
-      pickedTracks.push(entry);
-    }
-  }
-
-  _underExploredAlbums = pickedAlbums;
-  _underExploredTracks = pickedTracks;
+  _underExploredAlbums = albums;
+  _underExploredTracks = tracks;
   _underExploredCacheKey = cacheKey;
-  return { albums: _underExploredAlbums, tracks: _underExploredTracks };
+  return { albums, tracks };
 }
 
 function renderNewReleases(tab = 'albums', page = 0) {
@@ -7355,7 +7284,7 @@ function renderNewReleases(tab = 'albums', page = 0) {
     if (_underExploredLoadingKey !== cacheKey) {
       _underExploredLoadingKey = cacheKey;
       const opId = ++_underExploredOpId;
-      window.electronAPI.getUnderExploredPoolsNative(buildDiscoverySignalsPayload())
+      window.electronAPI.getUnderExploredPoolsNative(buildDiscoverySignalsPayload(hashSeedString(`pools:${getCurrentDateKey()}`)))
         .then(res => {
           if (opId !== _underExploredOpId) return;
           _underExploredLoadingKey = '';
@@ -7465,7 +7394,7 @@ function renderNewReleases(tab = 'albums', page = 0) {
     if (featDescEl) {
       if (isTrackMode) {
         if (featuredEntry.seedTrack && featuredEntry.seedTrack.title) {
-          featDescEl.textContent = `因為你常聽〈${featuredEntry.seedTrack.title}〉，推薦聆聽 ${dispArtist} 收錄於《${alb.title}》的〈${dispTitle}〉。`;
+          featDescEl.textContent = `因為你聽過〈${featuredEntry.seedTrack.title}〉，推薦聆聽 ${dispArtist} 收錄於《${alb.title}》的〈${dispTitle}〉。`;
         } else {
           featDescEl.textContent = `推薦聆聽 ${dispArtist} 收錄於《${alb.title}》的「${gLabel}」風格單曲〈${dispTitle}〉。`;
         }
@@ -7547,6 +7476,84 @@ function getCurrentDateKey() {
 
 let _dailyMixOpId = 0;
 
+function shuffleInPlace(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+// 挑選播放清單的歌曲：同一首歌在一組清單裡只出現一次（規則與 discovery.rs 的 MixBuilder 相同）
+function createMixBuilder(taste) {
+  const used = new Set();
+  const albumKey = (t) => `${t.album || ''}`.trim().toLowerCase();
+
+  // 聽過與沒聽過的歌輪流出現
+  const balanced = (pool) => {
+    const songs = shuffleInPlace(pool.filter(isMixSong));
+    const heard = songs.filter(t => taste.weight.has(trackStatKey(t)));
+    const fresh = songs.filter(t => !taste.weight.has(trackStatKey(t)));
+    const out = [];
+    for (let i = 0; i < Math.max(heard.length, fresh.length); i++) {
+      if (heard[i]) out.push(heard[i]);
+      if (fresh[i]) out.push(fresh[i]);
+    }
+    return out;
+  };
+  const pick = (pool, size, perArtist, perAlbum) => {
+    const picked = [];
+    const artists = new Map();
+    const albums = new Map();
+    for (const t of pool) {
+      if (picked.length >= size) break;
+      const key = tasteSongKey(t);
+      const artist = tasteArtistKey(t.artist);
+      const album = albumKey(t);
+      if (used.has(key) || (artists.get(artist) || 0) >= perArtist || (albums.get(album) || 0) >= perAlbum) continue;
+      used.add(key);
+      artists.set(artist, (artists.get(artist) || 0) + 1);
+      albums.set(album, (albums.get(album) || 0) + 1);
+      picked.push(t);
+    }
+    return picked;
+  };
+  const byArtist = (key, size) => {
+    const pool = balanced(taste.tracksByArtist.get(key) || []);
+    const picked = [];
+    [2, 4, Infinity].forEach(perAlbum => picked.push(...pick(pool, size - picked.length, Infinity, perAlbum)));
+    return picked;
+  };
+  const filtered = (size, perArtist, keep) => {
+    const pool = balanced((state.tracks || []).filter(keep));
+    const picked = pick(pool, size, perArtist, 1);
+    picked.push(...pick(pool, size - picked.length, perArtist, 2));
+    if (picked.length < 8) picked.push(...pick(pool, size - picked.length, Infinity, Infinity));
+    return picked;
+  };
+  // 先列常聽的藝人；不夠時才用曲庫中歌曲最多的藝人
+  const artists = (minSongs, wanted) => {
+    const songs = (key) => new Set((taste.tracksByArtist.get(key) || []).filter(isMixSong).map(tasteSongKey)).size;
+    const out = taste.artists.filter(a => songs(a.key) >= minSongs).slice(0, 20);
+    if (out.length < wanted) {
+      Array.from(taste.tracksByArtist.entries()).sort((a, b) => b[1].length - a[1].length).forEach(([key, own]) => {
+        if (out.length >= wanted || out.some(a => a.key === key) || songs(key) < minSongs) return;
+        out.push({ key, name: String(own[0].artist).trim() });
+      });
+    }
+    return out;
+  };
+  const genres = (minSongs) => {
+    const sizes = new Map();
+    (state.tracks || []).filter(isMixSong).forEach(t => {
+      if (t.genre && t.genre !== 'Various' && t.genre !== 'Unknown') sizes.set(t.genre, (sizes.get(t.genre) || 0) + 1);
+    });
+    const bySize = Array.from(sizes.entries()).sort((a, b) => b[1] - a[1]).map(([g]) => g);
+    return Array.from(new Set([...taste.genres, ...bySize])).filter(g => (sizes.get(g) || 0) >= minSongs);
+  };
+  return { pick, byArtist, filtered, artists, genres, reset: () => used.clear() };
+}
+
 function ensureDailyArtistMixPlaylists(force = false) {
   const allTracks = Array.isArray(state.tracks) ? state.tracks : [];
   if (allTracks.length === 0) return;
@@ -7604,88 +7611,13 @@ function ensureDailyArtistMixPlaylists(force = false) {
   }
 
   const norm = (s) => String(s || '').trim().toLowerCase();
-  const stats = getPlayStatsRef();
-  const history = getPlaybackHistory() || [];
-
-  // Group all library tracks (local + TIDAL) by normalized artist name
-  const tracksByArtist = new Map(); // norm -> { name, tracks: [] }
-  for (let i = 0; i < allTracks.length; i++) {
-    const t = allTracks[i];
-    if (!t || !t.artist || isUnknownArtist(t.artist)) continue;
-    const k = norm(t.artist);
-    let bucket = tracksByArtist.get(k);
-    if (!bucket) {
-      bucket = { name: String(t.artist).trim(), tracks: [], score: 0 };
-      tracksByArtist.set(k, bucket);
-    }
-    bucket.tracks.push(t);
-    const tKey = t.id || `${t.title}___${t.artist}`;
-    const plays = (stats.tracks && stats.tracks[tKey]) || 0;
-    bucket.score += plays * 3 + (isTrackFavorite(t) ? 2 : 0) + 0.02;
-  }
-
-  // Boost score from playback history
-  history.slice(0, 150).forEach((h, idx) => {
-    if (!h || !h.artist) return;
-    const bucket = tracksByArtist.get(norm(h.artist));
-    if (bucket) bucket.score += idx < 30 ? 4 : 2;
-  });
-
-  // Boost score from favorite artists
-  ((state.favorites && state.favorites.artists) || []).forEach(art => {
-    const bucket = tracksByArtist.get(norm(art));
-    if (bucket) bucket.score += 6;
-  });
-
-  // Rank top 20 most-listened artists that exist in the library
-  const top20 = Array.from(tracksByArtist.values())
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 20);
-
-  if (top20.length === 0) return;
-
-  // Shuffle top 20 and pick 3 artists at random
-  const shuffleInPlace = (arr) => {
-    for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [arr[i], arr[j]] = [arr[j], arr[i]];
-    }
-    return arr;
-  };
-  const chosen3 = shuffleInPlace([...top20]).slice(0, Math.min(3, top20.length));
-
   const nowTs = Date.now();
-  const generatedDaily = chosen3.map((bucket, idx) => {
-    // Group this artist's tracks by album so the 10 songs are randomly drawn across their albums
-    const byAlbum = new Map();
-    bucket.tracks.forEach(t => {
-      const ak = norm(t.album || 'unknown');
-      if (!byAlbum.has(ak)) byAlbum.set(ak, []);
-      byAlbum.get(ak).push(t);
-    });
-    const albumLists = shuffleInPlace(Array.from(byAlbum.values()).map(list => shuffleInPlace([...list])));
-
-    const picked = [];
-    const seenIds = new Set();
-    let round = 0;
-    while (picked.length < 10) {
-      let addedInRound = false;
-      for (let a = 0; a < albumLists.length && picked.length < 10; a++) {
-        const list = albumLists[a];
-        if (round < list.length) {
-          const trk = list[round];
-          const tk = trk.id || trk.filePath || `${norm(trk.title)}___${norm(trk.album)}`;
-          if (!seenIds.has(tk)) {
-            seenIds.add(tk);
-            picked.push(trk);
-            addedInRound = true;
-          }
-        }
-      }
-      if (!addedInRound) break;
-      round++;
-    }
-
+  const mixes = createMixBuilder(getListeningTaste());
+  let artists = mixes.artists(10, 3);
+  if (artists.length < 3) artists = mixes.artists(1, 3);
+  if (artists.length === 0) return;
+  const generatedDaily = shuffleInPlace(artists.slice()).slice(0, 3).map((bucket, idx) => {
+    const picked = mixes.byArtist(bucket.key, 10);
     const items = picked.map(playlistTrackEntry).filter(Boolean);
     const albumNames = [];
     const seenAlbNames = new Set();
@@ -7850,7 +7782,7 @@ function ensureMonthlyRoopMixPlaylists(force = false) {
 
   if (window.electronAPI?.generateRoopMixesNative && state._catalogSynced) {
     const opId = ++_roopMixOpId;
-    window.electronAPI.generateRoopMixesNative(buildDiscoverySignalsPayload(hashSeedString(`roopmix:${monthKey}`)))
+    window.electronAPI.generateRoopMixesNative(buildDiscoverySignalsPayload(hashSeedString(`roopmix:${getCurrentDateKey()}`)))
       .then(mixes => {
         if (opId !== _roopMixOpId) return;
         if (!Array.isArray(mixes) || mixes.length === 0) return;
@@ -7891,222 +7823,57 @@ function ensureMonthlyRoopMixPlaylists(force = false) {
     return;
   }
 
-  // Score listening affinity across local & TIDAL from play stats, playback history, and favorites
-  const stats = getPlayStatsRef();
-  const history = getPlaybackHistory();
-  const norm = (s) => String(s || '').trim().toLowerCase();
-
-  const artistScores = new Map(); // normArtist -> { name, score }
-  const albumScores = new Map();  // normKey -> { album, artist, score }
-  const genreScores = new Map();  // genre -> score
-
-  const addArtistScore = (name, pts) => {
-    const k = norm(name);
-    if (!k || isUnknownArtist(name)) return;
-    const prev = artistScores.get(k);
-    if (prev) prev.score += pts;
-    else artistScores.set(k, { name: String(name).trim(), score: pts });
-  };
-  const addAlbumScore = (albTitle, artist, pts) => {
-    const ka = norm(albTitle);
-    const kr = norm(artist);
-    if (!ka) return;
-    const key = `${ka}___${kr}`;
-    const prev = albumScores.get(key);
-    if (prev) prev.score += pts;
-    else albumScores.set(key, { album: String(albTitle).trim(), artist: String(artist || '').trim(), score: pts });
-  };
-  const addGenreScore = (genre, pts) => {
-    if (!genre) return;
-    genreScores.set(genre, (genreScores.get(genre) || 0) + pts);
-  };
-
-  // 1. Score from all tracks (play counts + favorites + library baseline)
-  for (let i = 0; i < allTracks.length; i++) {
-    const t = allTracks[i];
-    const tKey = t.id || `${t.title}___${t.artist}`;
-    const plays = (stats.tracks && stats.tracks[tKey]) || 0;
-    const favBoost = isTrackFavorite(t) ? 4 : 0;
-    const g = t.genre || canonicalizeGenre(t.genre, t);
-    const weight = plays * 3 + favBoost + 0.15;
-    addArtistScore(t.artist, weight);
-    addAlbumScore(t.album, t.artist, weight);
-    addGenreScore(g, plays * 2 + favBoost + 0.1);
-  }
-
-  // 2. Score from albums (album play counts + favorite albums)
-  (state.albums || []).forEach(alb => {
-    const albKey = alb.id || `${alb.title}___${alb.artist}`;
-    const plays = (stats.albums && stats.albums[albKey]) || 0;
-    const favBoost = isAlbumFavorite(alb) ? 6 : 0;
-    if (plays > 0 || favBoost > 0) {
-      addArtistScore(alb.artist, plays * 2 + favBoost);
-      addAlbumScore(alb.title, alb.artist, plays * 3 + favBoost);
-    }
-  });
-
-  // 3. Score from playback history (includes both local & TIDAL listens)
-  (history || []).slice(0, 120).forEach((h, idx) => {
-    if (!h) return;
-    const recency = idx < 20 ? 3 : (idx < 60 ? 2 : 1);
-    addArtistScore(h.artist, recency * 2);
-    addAlbumScore(h.album, h.artist, recency * 2);
-    if (h.genre) addGenreScore(canonicalizeGenre(h.genre, h), recency * 1.5);
-  });
-
-  // 4. Score from favorite artists
-  ((state.favorites && state.favorites.artists) || []).forEach(art => {
-    addArtistScore(art, 8);
-  });
-
-  const topArtists = Array.from(artistScores.values()).sort((a, b) => b.score - a.score);
-  const topAlbums = Array.from(albumScores.values()).sort((a, b) => b.score - a.score);
-  const topGenres = Array.from(genreScores.entries()).sort((a, b) => b[1] - a[1]).map(([g]) => g);
-
   const MIX_SIZE = 18;
-  const globalUsedKeys = new Set();
-  const trackKeyOf = (t) => t.id || t.filePath || `${norm(t.title)}___${norm(t.artist)}`;
-
-  const shuffleInPlace = (arr) => {
-    for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [arr[i], arr[j]] = [arr[j], arr[i]];
+  const taste = getListeningTaste();
+  const mixes = createMixBuilder(taste);
+  const artists = mixes.artists(8, 4);
+  const genres = mixes.genres(8);
+  const anything = () => ({ subtitle: '精選綜合推薦', tracks: mixes.filtered(MIX_SIZE, 1, () => true) });
+  const focus = (n) => (artists[n]
+    ? { subtitle: `${artists[n].name} 焦點合輯`, tracks: mixes.byArtist(artists[n].key, MIX_SIZE) }
+    : anything());
+  const similar = (n) => {
+    const artist = artists[n];
+    if (!artist) return anything();
+    const own = mixes.byArtist(artist.key, 6);
+    const seeds = (state.albums || []).filter(a => tasteArtistKey(a.artist) === artist.key)
+      .sort((a, b) => Number(taste.isAlbumHeard(b)) - Number(taste.isAlbumHeard(a))).slice(0, 3);
+    const others = newArtistAlbumsFor(taste, seeds).slice(0, 30).flatMap(x => x.alb.tracks || []);
+    const more = mixes.pick(shuffleInPlace(others.filter(isMixSong)), MIX_SIZE - own.length, 2, 2);
+    if (more.length === 0) {
+      return { subtitle: `${artist.name} 焦點合輯`, tracks: own.concat(mixes.byArtist(artist.key, MIX_SIZE - own.length)) };
     }
-    return arr;
+    return { subtitle: `${artist.name} 與同風格精選`, tracks: own.slice(0, 1).concat(shuffleInPlace(own.slice(1).concat(more))) };
   };
-
-  const pickTracks = (primaryPool, secondaryPool, targetCount) => {
-    const picked = [];
-    const localSeen = new Set();
-    const tryAdd = (pool, allowGlobalDup) => {
-      for (let i = 0; i < pool.length && picked.length < targetCount; i++) {
-        const t = pool[i];
-        const k = trackKeyOf(t);
-        if (localSeen.has(k)) continue;
-        if (!allowGlobalDup && globalUsedKeys.has(k)) continue;
-        localSeen.add(k);
-        globalUsedKeys.add(k);
-        picked.push(t);
-      }
-    };
-    tryAdd(primaryPool, false);
-    tryAdd(secondaryPool, false);
-    if (picked.length < Math.min(8, allTracks.length)) {
-      tryAdd(primaryPool, true);
-      tryAdd(secondaryPool, true);
-    }
-    return picked;
-  };
-
-  const rankByAffinity = (tracks) => {
-    return [...tracks].sort((a, b) => {
-      const sa = getTrackPlayCount(a) * 3 + (isTrackFavorite(a) ? 5 : 0) + Math.random() * 1.5;
-      const sb = getTrackPlayCount(b) * 3 + (isTrackFavorite(b) ? 5 : 0) + Math.random() * 1.5;
-      return sb - sa;
-    });
-  };
+  const style = (n) => (genres[n]
+    ? { subtitle: `${genres[n]} 精選曲風`, tracks: mixes.filtered(MIX_SIZE, 2, t => t.genre === genres[n]) }
+    : anything());
+  const lateGenres = ['Jazz', 'Classical', 'Vocal', 'Easy Listening', 'New Age', 'Blues'];
 
   const mixDefs = [
-    // roopmix_01: Top #1 Artist + same-genre companions
+    () => similar(0),
+    () => focus(1),
+    () => style(0),
+    () => style(1),
+    () => ({ subtitle: '發燒與收藏精選', tracks: mixes.filtered(MIX_SIZE, 2, t => isTrackFavorite(t) || t.bitsPerSample >= 24 || t.sampleRate > 48000) }),
+    () => similar(2),
+    () => focus(3),
+    () => style(2),
+    () => ({ subtitle: '未播遺珠精選', tracks: mixes.filtered(MIX_SIZE, 1, t => !taste.played.has(trackStatKey(t))) }),
     () => {
-      const art = topArtists[0];
-      if (!art) return { subtitle: '精選綜合推薦', tracks: pickTracks(rankByAffinity(allTracks), [], MIX_SIZE) };
-      const byArt = rankByAffinity(allTracks.filter(t => norm(t.artist) === norm(art.name)));
-      const artGenre = byArt[0] ? (byArt[0].genre || canonicalizeGenre(byArt[0].genre, byArt[0])) : topGenres[0];
-      const byGenre = shuffleInPlace(allTracks.filter(t => (t.genre || canonicalizeGenre(t.genre, t)) === artGenre));
-      return { subtitle: `${art.name} 與同風格精選`, tracks: pickTracks(byArt, byGenre, MIX_SIZE) };
-    },
-    // roopmix_02: Top #1 Album / #2 Artist mix
-    () => {
-      const alb = topAlbums[0];
-      const art2 = topArtists[1];
-      const primary = [];
-      if (alb) {
-        primary.push(...allTracks.filter(t => norm(t.album) === norm(alb.album) && (!alb.artist || norm(t.artist) === norm(alb.artist))));
-      }
-      if (art2) {
-        primary.push(...rankByAffinity(allTracks.filter(t => norm(t.artist) === norm(art2.name))));
-      }
-      const secondary = rankByAffinity(allTracks);
-      const label = art2 ? `${art2.name} 焦點合輯` : (alb ? `${alb.album} 延伸精選` : '焦點專輯精選');
-      return { subtitle: label, tracks: pickTracks(primary, secondary, MIX_SIZE) };
-    },
-    // roopmix_03: Top #1 Genre mix
-    () => {
-      const g1 = topGenres[0] || 'Pop';
-      const byG1 = rankByAffinity(allTracks.filter(t => (t.genre || canonicalizeGenre(t.genre, t)) === g1));
-      const fallback = shuffleInPlace([...allTracks]);
-      return { subtitle: `${g1} 精選曲風`, tracks: pickTracks(byG1, fallback, MIX_SIZE) };
-    },
-    // roopmix_04: Top #2 Genre / #3 Artist mix
-    () => {
-      const g2 = topGenres[1] || topGenres[0] || 'Jazz';
-      const art3 = topArtists[2];
-      const primary = [
-        ...(art3 ? rankByAffinity(allTracks.filter(t => norm(t.artist) === norm(art3.name))) : []),
-        ...rankByAffinity(allTracks.filter(t => (t.genre || canonicalizeGenre(t.genre, t)) === g2))
-      ];
-      const fallback = shuffleInPlace([...allTracks]);
-      return { subtitle: art3 ? `${art3.name} • ${g2}` : `${g2} 精選曲風`, tracks: pickTracks(primary, fallback, MIX_SIZE) };
-    },
-    // roopmix_05: Favorites + Hi-Res / TIDAL discovery blend
-    () => {
-      const favAndTidal = rankByAffinity(allTracks.filter(t => isTrackFavorite(t) || t.isTidal || t.bitsPerSample >= 24 || t.sampleRate > 48000));
-      const fallback = shuffleInPlace([...allTracks]);
-      return { subtitle: '發燒與收藏精選', tracks: pickTracks(favAndTidal, fallback, MIX_SIZE) };
-    },
-    // roopmix_06: Top #4 Artist + same-genre companions
-    () => {
-      const art = topArtists[3];
-      if (!art) return { subtitle: '深度曲庫精選', tracks: pickTracks(shuffleInPlace([...allTracks]), rankByAffinity(allTracks), MIX_SIZE) };
-      const byArt = rankByAffinity(allTracks.filter(t => norm(t.artist) === norm(art.name)));
-      const artGenre = byArt[0] ? (byArt[0].genre || canonicalizeGenre(byArt[0].genre, byArt[0])) : (topGenres[2] || topGenres[0]);
-      const byGenre = shuffleInPlace(allTracks.filter(t => (t.genre || canonicalizeGenre(t.genre, t)) === artGenre));
-      return { subtitle: `${art.name} 與同風格精選`, tracks: pickTracks(byArt, byGenre, MIX_SIZE) };
-    },
-    // roopmix_07: Top #2 Album / #5 Artist mix
-    () => {
-      const alb = topAlbums[1];
-      const art5 = topArtists[4];
-      const primary = [];
-      if (alb) {
-        primary.push(...allTracks.filter(t => norm(t.album) === norm(alb.album) && (!alb.artist || norm(t.artist) === norm(alb.artist))));
-      }
-      if (art5) {
-        primary.push(...rankByAffinity(allTracks.filter(t => norm(t.artist) === norm(art5.name))));
-      }
-      const secondary = shuffleInPlace([...allTracks]);
-      const label = art5 ? `${art5.name} 焦點合輯` : (alb ? `${alb.album} 延伸精選` : '經典專輯精選');
-      return { subtitle: label, tracks: pickTracks(primary, secondary, MIX_SIZE) };
-    },
-    // roopmix_08: Top #3 Genre mix
-    () => {
-      const g3 = topGenres[2];
-      const fallback = shuffleInPlace([...allTracks]);
-      if (!g3) return { subtitle: '多元曲風精選', tracks: pickTracks(fallback, [], MIX_SIZE) };
-      const byG3 = rankByAffinity(allTracks.filter(t => (t.genre || canonicalizeGenre(t.genre, t)) === g3));
-      return { subtitle: `${g3} 精選曲風`, tracks: pickTracks(byG3, fallback, MIX_SIZE) };
-    },
-    // roopmix_09: Unplayed / Deep Cuts discovery
-    () => {
-      const unplayed = shuffleInPlace(allTracks.filter(t => getTrackPlayCount(t) <= 0));
-      const fallback = shuffleInPlace([...allTracks]);
-      return { subtitle: '未播遺珠精選', tracks: pickTracks(unplayed, fallback, MIX_SIZE) };
-    },
-    // roopmix_10: Late-night / Acoustic / Vocal / Jazz / Classical discovery blend
-    () => {
-      const lateNight = shuffleInPlace(allTracks.filter(t => {
-        const g = String(t.genre || canonicalizeGenre(t.genre, t) || '').toLowerCase();
-        return g.includes('jazz') || g.includes('classical') || g.includes('vocal') || g.includes('acoustic') || g.includes('ambient') || g.includes('easy') || g.includes('blues');
-      }));
-      const fallback = shuffleInPlace([...allTracks]);
-      return { subtitle: '深夜探索精選', tracks: pickTracks(lateNight, fallback, MIX_SIZE) };
+      const picked = lateGenres.flatMap(g => mixes.filtered(MIX_SIZE / lateGenres.length, 1, t => t.genre === g));
+      const more = mixes.filtered(MIX_SIZE - picked.length, 1, t => lateGenres.includes(t.genre));
+      return { subtitle: '深夜探索精選', tracks: shuffleInPlace(picked.concat(more)) };
     }
   ];
 
   const nowTs = Date.now();
   const generatedMixes = ROOPMIX_IDS.map((mixId, idx) => {
-    const built = mixDefs[idx]();
+    let built = mixDefs[idx]();
+    if (built.tracks.length < Math.min(8, allTracks.length)) {
+      mixes.reset();
+      built = anything();
+    }
     const items = (built.tracks || []).map(playlistTrackEntry).filter(Boolean);
     const firstCover = items.length > 0 ? (items[0].cover || resolvePlaylistFirstAlbumCover({ items })) : '';
     return {
@@ -8929,64 +8696,27 @@ function renderRooRecommendedGenres() {
   if (!grid) return;
   grid.innerHTML = '';
 
-  const history = getPlaybackHistory() || [];
-  const stats = getPlayStatsRef();
   const { genreList, albumsByGenre } = buildGenreBuckets();
+  const taste = getListeningTaste();
+  const total = Array.from(taste.genreScores.values()).reduce((a, b) => a + b, 0) || 1;
+  const share = (g) => (taste.genreScores.get(g) || 0) / total;
 
-  // Compute real listening count per canonical genre (local + TIDAL)
-  const genrePlays = new Map();
-  history.forEach(h => {
-    if (!h) return;
-    const cg = canonicalizeGenre(h.genre || '', h);
-    genrePlays.set(cg, (genrePlays.get(cg) || 0) + 1);
-  });
-  (state.tracks || []).forEach(t => {
-    const tKey = t.id || `${t.title}___${t.artist}`;
-    const plays = (stats.tracks && stats.tracks[tKey]) || 0;
-    if (plays > 0) {
-      const cg = t.genre || canonicalizeGenre(t.genre, t);
-      genrePlays.set(cg, (genrePlays.get(cg) || 0) + plays);
-    }
-  });
-
-  // Rank canonical genres that have albums in the library (local or TIDAL) by fewest plays first
-  const candidates = genreList
+  // 與常聽類型相近、但還不常聽的類型排在前面；沒有聆聽紀錄時每天輪換
+  const candidates = sortDaily(genreList
+    .filter(g => g !== 'Various' && (albumsByGenre.get(g) || []).length > 0)
     .map(g => ({
       genre: g,
-      albums: albumsByGenre.get(g) || [],
-      plays: genrePlays.get(g) || 0,
-      jitter: Math.random()
-    }))
-    .filter(x => x.albums.length > 0)
-    .sort((a, b) => {
-      if (a.plays !== b.plays) return a.plays - b.plays;
-      return a.jitter - b.jitter;
-    });
-
-  // If fewer than 6 genres have albums, top up from remaining canonical genres
-  let selected = candidates.slice(0, 6);
-  if (selected.length < 6) {
-    const used = new Set(selected.map(x => x.genre));
-    for (const g of genreList) {
-      if (selected.length >= 6) break;
-      if (used.has(g)) continue;
-      used.add(g);
-      selected.push({ genre: g, albums: state.albums || [], plays: 0 });
-    }
-  }
-
-  const allWithCover = (state.albums || []).filter(a => a && a.cover);
+      albums: albumsByGenre.get(g),
+      score: taste.genres.reduce((sum, own) => sum + ((GENRE_AFFINITY[own] || []).includes(g) ? share(own) : 0), 0) - share(g)
+    })), 'genres', x => ({ title: x.genre, artist: '' }));
+  const selected = candidates.sort((a, b) => b.score - a.score).slice(0, 6);
 
   selected.forEach((entry) => {
     const gInfo = getGenreIllustrationInfo(entry.genre);
     const zhLabel = (gInfo && gInfo.zhName ? gInfo.zhName.split(' • ')[0] : entry.genre) || entry.genre;
 
-    // Randomly pick an album (local or TIDAL) from this genre, preferring albums with real cover art
     const genreWithCover = entry.albums.filter(a => a && a.cover);
-    const pool = genreWithCover.length > 0
-      ? genreWithCover
-      : (entry.albums.length > 0 ? entry.albums : allWithCover);
-    const chosenAlb = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
+    const chosenAlb = sortDaily(genreWithCover.length > 0 ? genreWithCover : entry.albums, entry.genre)[0];
     const bgUrl = chosenAlb && chosenAlb.cover ? formatCoverSrc(chosenAlb.cover) : '';
 
     const card = document.createElement('div');
@@ -9081,130 +8811,28 @@ function renderRooRecommendedArtistsWithCues(page = 0, keepList = false) {
 function buildRecommendedArtistsWithCues() {
   const MAX_RECS = 10;
   const norm = (s) => String(s || '').trim().toLowerCase();
-
-  const history = getPlaybackHistory() || [];
-  const stats = getPlayStatsRef();
-  const allAlbums = state.albums || [];
   const allArtists = state.artists || [];
+  const taste = getListeningTaste();
+  const liveArtOf = (name) => allArtists.find(art => norm(art.name) === norm(name));
 
-  // 1. Gather user's listened artists, albums, and preferred genres (local + TIDAL)
-  const listenedArtistScores = new Map(); // norm -> { name, score }
-  const playedAlbumKeys = new Set();
-  const genreScores = new Map(); // canonical genre -> score
-
-  const addArt = (name, pts) => {
-    const clean = String(name || '').trim();
-    const k = norm(clean);
-    if (!k || isUnknownArtist(clean) || isVariousArtistsName(clean)) return;
-    const prev = listenedArtistScores.get(k);
-    if (prev) prev.score += pts;
-    else listenedArtistScores.set(k, { name: clean, score: pts });
-  };
-  const addGen = (g, pts) => {
-    if (!g) return;
-    genreScores.set(g, (genreScores.get(g) || 0) + pts);
-  };
-
-  history.slice(0, 120).forEach((h, idx) => {
-    if (!h) return;
-    const w = idx < 15 ? 3 : 1.5;
-    addArt(h.artist, w);
-    if (h.album) playedAlbumKeys.add(`${norm(h.album)}___${norm(h.artist)}`);
-    addGen(canonicalizeGenre(h.genre || '', h), w);
-  });
-
-  (state.tracks || []).forEach(t => {
-    const tKey = t.id || `${t.title}___${t.artist}`;
-    const plays = (stats.tracks && stats.tracks[tKey]) || 0;
-    const fav = isTrackFavorite(t) ? 3 : 0;
-    if (plays > 0 || fav > 0) {
-      addArt(t.artist, plays * 2 + fav);
-      if (plays > 0 && t.album) playedAlbumKeys.add(`${norm(t.album)}___${norm(t.artist)}`);
-      addGen(t.genre || canonicalizeGenre(t.genre, t), plays * 1.5 + fav);
-    }
-  });
-
-  const topListenedArtists = Array.from(listenedArtistScores.values()).sort((a, b) => b.score - a.score);
-  const topGenres = Array.from(genreScores.entries()).sort((a, b) => b[1] - a[1]).map(([g]) => g);
-  const topListenedSet = new Set(topListenedArtists.slice(0, 5).map(a => norm(a.name)));
-
-  const recommendations = [];
+  // 常聽藝人還沒聽過的專輯
+  const known = unheardAlbumsByKnownArtists(taste).slice(0, 4);
+  // 還沒聽過、但與聽過的專輯同曲風同語言的藝人
+  const seeds = sortDaily(taste.albums.filter(alb => tasteArtistKey(alb.artist)).slice(0, 12), 'artists');
   const usedKeys = new Set();
-
-  // Type A: Recommend OTHER albums from the user's frequently listened artists
-  for (const seed of topListenedArtists.slice(0, 6)) {
-    if (recommendations.length >= 4) break;
-    const seedNorm = norm(seed.name);
-    const otherAlbs = allAlbums.filter(a =>
-      norm(a.artist) === seedNorm && !playedAlbumKeys.has(`${norm(a.title)}___${seedNorm}`)
-    );
-    if (otherAlbs.length > 0) {
-      const targetAlb = otherAlbs[0];
-      const liveArt = allArtists.find(art => norm(art.name) === seedNorm);
-      const recKey = `alb_${seedNorm}_${norm(targetAlb.title)}`;
-      if (!usedKeys.has(recKey)) {
-        usedKeys.add(recKey);
-        recommendations.push({
-          name: seed.name,
-          cue: `探索其他作品《${targetAlb.title}》`,
-          liveArt,
-          targetAlbum: targetAlb
-        });
-      }
+  const recommendations = mixKnownAndNew(known, newArtistAlbumsFor(taste, seeds), MAX_RECS).map(({ fromKnown, seed, alb }) => {
+    usedKeys.add(`art_${norm(alb.artist)}`);
+    if (fromKnown) {
+      return { name: alb.artist, cue: `探索其他作品《${alb.title}》`, liveArt: liveArtOf(alb.artist), targetAlbum: alb };
     }
-  }
-
-  // Type B: Recommend OTHER artists sharing the user's top listened genres
-  const topSeeds = topListenedArtists.slice(0, 20);
-  const candidateGenres = topGenres.length > 0 ? topGenres : ['Pop', 'Vocal', 'Jazz', 'Classical'];
-
-  for (const g of candidateGenres) {
-    if (recommendations.length >= MAX_RECS) break;
-    const gInfo = getGenreIllustrationInfo(g);
-    const gLabel = (gInfo && gInfo.zhName ? gInfo.zhName.split(' • ')[0] : g) || g;
-
-    // 提示文字只提真的有這個曲風專輯的常聽藝人
-    const seed = topSeeds.find(s => allAlbums.some(a => norm(a.artist) === norm(s.name) && matchItemGenre(a, g)));
-
-    // Find artists in library with albums in this genre, excluding already top-listened artists
-    const matchingArtists = [];
-    const seenInG = new Set();
-    for (const alb of allAlbums) {
-      if (!alb.artist || isUnknownArtist(alb.artist) || isVariousArtistsAlbum(alb)) continue;
-      const ak = norm(alb.artist);
-      if (topListenedSet.has(ak) || seenInG.has(ak) || usedKeys.has(`art_${ak}`)) continue;
-      if (matchItemGenre(alb, g)) {
-        seenInG.add(ak);
-        matchingArtists.push({ name: alb.artist, album: alb });
-      }
-    }
-
-    // Light deterministic-per-session variety shuffle
-    for (let i = matchingArtists.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [matchingArtists[i], matchingArtists[j]] = [matchingArtists[j], matchingArtists[i]];
-    }
-
-    for (const ma of matchingArtists) {
-      if (recommendations.length >= MAX_RECS) break;
-      const ak = norm(ma.name);
-      usedKeys.add(`art_${ak}`);
-      const liveArt = allArtists.find(art => norm(art.name) === ak);
-      const cue = seed
-        ? `與 ${seed.name} 同屬「${gLabel}」風格`
-        : `依您偏好的「${gLabel}」音樂類型推薦`;
-      recommendations.push({
-        name: ma.name,
-        cue,
-        liveArt,
-        targetAlbum: null
-      });
-    }
-  }
+    const gInfo = getGenreIllustrationInfo(alb.genre);
+    const gLabel = (gInfo && gInfo.zhName ? gInfo.zhName.split(' • ')[0] : alb.genre) || alb.genre;
+    return { name: alb.artist, cue: `與 ${seed.artist} 同屬「${gLabel}」風格`, liveArt: liveArtOf(alb.artist), targetAlbum: null };
+  });
 
   // Fallback: fill remaining slots from library artists if library is very small
   if (recommendations.length < 5) {
-    for (const art of allArtists) {
+    for (const art of sortDaily(allArtists, 'rest', a => ({ title: a.name, artist: '' }))) {
       if (recommendations.length >= MAX_RECS) break;
       const ak = norm(art.name);
       if (!ak || isUnknownArtist(art.name) || isVariousArtistsName(art.name) || usedKeys.has(`art_${ak}`)) continue;
