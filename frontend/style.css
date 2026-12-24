@@ -5847,18 +5847,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   position: relative;
 }
 
-.scrubber-rest::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.7);
-}
-
 /* Right Controls */
 .player-right {
   display: flex;
@@ -5906,11 +5894,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 [data-theme="light"] .scrubber-rest,
 [data-theme="light"] .np-roon-bottom-bar .scrubber-rest {
   background: rgba(15, 23, 42, 0.16);
-}
-
-[data-theme="light"] .scrubber-rest::after,
-[data-theme="light"] .np-roon-bottom-bar .scrubber-rest::after {
-  background: rgba(15, 23, 42, 0.45);
 }
 
 /* Scrollbars */
