@@ -11300,58 +11300,94 @@ function setupResizableTable(tableId, storageKey) {
   const table = typeof tableId === 'string' ? document.getElementById(tableId) : tableId;
   if (!table) return;
 
-  const headers = table.querySelectorAll('thead th');
+  const headers = Array.from(table.querySelectorAll('thead th'));
   if (!headers.length) return;
 
-  // Restore saved widths on startup
-  restoreTableColWidths(table, storageKey);
+  // 還原已儲存的欄寬前，先記住 HTML 的預設欄寬，供連按兩下重設使用
+  headers.forEach((th) => {
+    if (th.dataset.defaultWidth === undefined) th.dataset.defaultWidth = th.style.width;
+  });
 
-  headers.forEach((th, idx) => {
+  // Restore saved widths on startup（拖曳途中重新繪製清單時不可蓋掉拖曳中的寬度）
+  if (!table.querySelector('.col-resizer.resizing')) restoreTableColWidths(table, storageKey);
+
+  // 曲目名稱欄吸收剩餘寬度
+  const flexTh = headers.find((th) => !th.dataset.defaultWidth || th.classList.contains('col-track-title'));
+  const minWidthOf = (idx) => (idx <= 1 ? 28 : (idx === headers.length - 1 ? 55 : 60));
+
+  // 把目前畫面上的欄寬固定下來，分隔線才會準確跟著滑鼠移動；百分比欄位維持百分比
+  function freezeWidths() {
+    const tableWidth = table.getBoundingClientRect().width;
+    const fits = tableWidth <= table.parentElement.clientWidth + 1;
+    const measured = headers.map((th) => th.getBoundingClientRect().width);
+    const apply = (th, width) => {
+      if (fits && th === flexTh) th.style.width = 'auto';
+      else if (fits && th.style.width.endsWith('%')) th.style.width = `${(width / tableWidth * 100).toFixed(3)}%`;
+      else th.style.width = `${Math.round(width * 100) / 100}px`;
+    };
+    headers.forEach((th, idx) => apply(th, measured[idx]));
+    return { measured, apply };
+  }
+
+  // 每條分隔線調整左右兩欄；表格最右緣固定不動，因此最後一欄不需要調整點
+  headers.slice(0, -1).forEach((th, idx) => {
     if (th.querySelector('.col-resizer')) return;
-
-    // Minimum width based on column type
-    const minW = idx === 0 || idx === 1 ? 28 : (idx === headers.length - 1 ? 55 : 60);
+    const nextTh = headers[idx + 1];
 
     const resizer = document.createElement('div');
     resizer.className = 'col-resizer';
     resizer.title = '拖曳調整此欄位寬度（連按兩下重設預設值）';
     th.appendChild(resizer);
 
+    resizer.addEventListener('click', (e) => e.stopPropagation());
+
     // Double-click to reset width
     resizer.addEventListener('dblclick', (e) => {
       e.stopPropagation();
       e.preventDefault();
-      th.style.width = '';
+      [th, nextTh].forEach((cell) => { cell.style.width = cell.dataset.defaultWidth; });
+      if (flexTh) flexTh.style.width = flexTh.dataset.defaultWidth;
       saveTableColWidths(table, storageKey);
       showToast('已重設欄位寬度');
     });
 
-    resizer.addEventListener('mousedown', (e) => {
+    resizer.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
 
-      const startX = e.pageX;
-      const startWidth = th.getBoundingClientRect().width;
+      const startX = e.clientX;
+      let frozen = null;
+      resizer.setPointerCapture(e.pointerId);
       resizer.classList.add('resizing');
       document.body.classList.add('table-col-resizing');
 
-      function onMouseMove(moveEvent) {
-        moveEvent.preventDefault();
-        const diff = moveEvent.pageX - startX;
-        const newWidth = Math.max(minW, Math.round(startWidth + diff));
-        th.style.width = `${newWidth}px`;
+      function onMove(moveEvent) {
+        const diff = moveEvent.clientX - startX;
+        if (!frozen) {
+          if (Math.abs(diff) < 2) return;
+          frozen = freezeWidths();
+        }
+        const left = frozen.measured[idx];
+        const right = frozen.measured[idx + 1];
+        // 已小於下限的欄位（舊設定）只能放寬，不會因為拖曳而跳動
+        const minDiff = Math.min(0, minWidthOf(idx) - left);
+        const maxDiff = Math.max(0, right - minWidthOf(idx + 1));
+        const applied = Math.max(minDiff, Math.min(maxDiff, diff));
+        frozen.apply(th, left + applied);
+        frozen.apply(nextTh, right - applied);
       }
 
-      function onMouseUp() {
-        document.removeEventListener('mousemove', onMouseMove);
-        document.removeEventListener('mouseup', onMouseUp);
+      function onEnd() {
+        resizer.removeEventListener('pointermove', onMove);
+        resizer.removeEventListener('lostpointercapture', onEnd);
         resizer.classList.remove('resizing');
         document.body.classList.remove('table-col-resizing');
-        saveTableColWidths(table, storageKey);
+        if (frozen) saveTableColWidths(table, storageKey);
       }
 
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp);
+      resizer.addEventListener('pointermove', onMove);
+      resizer.addEventListener('lostpointercapture', onEnd);
     });
   });
 }
