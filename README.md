@@ -11,7 +11,7 @@
 [![Built with](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-dea584)](#從原始碼編譯)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [下一版新增](#下一版新增) · [從原始碼編譯](#從原始碼編譯)
+[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.3.7 新增](#v037-新增) · [從原始碼編譯](#從原始碼編譯)
 
 <img src="docs/images/overview.webp" width="900" alt="rooPlayer 總覽頁：左側是曲庫與線上串流選單，中間是近期新增的專輯與稍後聆聽，下方是播放列">
 
@@ -23,7 +23,7 @@
 - **好看的播放畫面**：同步歌詞、黑膠與卡帶等音響外觀、VU 表，以及給電視或平板用的網頁顯示器。
 
 > [!NOTE]
-> 目前可下載的正式版是 **v0.3.6**。標示 **`下一版`** 的功能已經開發完成，但還沒有發布，v0.3.6 裡找不到。截圖取自下一版的開發版本，外觀與 v0.3.6 略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
+> 目前的正式版是 **v0.3.7**。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
 
 ## 下載與安裝
 
@@ -31,17 +31,17 @@
 
 | 系統 | 檔案 | 說明 |
 | --- | --- | --- |
-| Windows（推薦） | `rooPlayer_0.3.6_x64-setup.exe` | 安裝程式，支援程式內更新 |
-| Windows | `rooplayer-0.3.6-windows-x64-portable.exe` | 免安裝，下載後直接執行 |
-| Windows | `rooPlayer_0.3.6_x64_en-US.msi` | MSI 安裝程式 |
-| Windows（無網路） | `rooPlayer_0.3.6_x64-offline-installer.exe` | 內含 WebView2，安裝時不需網路 |
-| macOS（Apple 晶片） | `rooPlayer_0.3.6_macos_arm64.dmg` | 映像檔 |
-| macOS（Intel） | `rooPlayer_0.3.6_macos_x64.dmg` | 映像檔 |
+| Windows（推薦） | `rooPlayer_0.3.7_x64-setup.exe` | 安裝程式，支援程式內更新 |
+| Windows | `rooplayer-0.3.7-windows-x64-portable.exe` | 免安裝，下載後直接執行 |
+| Windows | `rooPlayer_0.3.7_x64_en-US.msi` | MSI 安裝程式 |
+| Windows（無網路） | `rooPlayer_0.3.7_x64-offline-installer.exe` | 內含 WebView2，安裝時不需網路 |
+| macOS（Apple 晶片） | `rooPlayer_0.3.7_macos_arm64.dmg` | 映像檔 |
+| macOS（Intel） | `rooPlayer_0.3.7_macos_x64.dmg` | 映像檔 |
 
 - **處理器**：Windows 版需要支援 AVX2 與 FMA 的 64 位元處理器。
 - **Windows SmartScreen 警告**：安裝檔目前沒有數位簽章，第一次執行時可能出現警告。請先用同一頁的 `SHA256SUMS.txt` 核對檔案。
-- **macOS 的差異**：WASAPI、ASIO、Spotify Connect 與系統音訊擷取只有 Windows 版提供。v0.3.6 的 macOS 變更尚未在實機上測試。
-- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留。v0.3.6 第一次啟動時，會先把資料庫備份成 `library.db.bak-v6` 再升級。
+- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.7 的 macOS 版尚未在實機上測試。
+- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留。從 v0.3.5 升級時，第一次啟動會先把資料庫備份成 `library.db.bak-v6` 再升級；v0.3.6 與 v0.3.7 的資料庫格式相同。
 
 <details>
 <summary>靜默安裝</summary>
@@ -76,7 +76,7 @@ flowchart LR
     J["系統輸出"]
     K["DLNA／OpenHome"]
     L["AirPlay"]
-    M["Squeezelite<br>下一版"]
+    M["Squeezelite"]
   end
   A & B & C & D & E --> F
   H --> I & J & K & L & M
@@ -86,7 +86,7 @@ flowchart LR
 
 | 來源 | 說明 |
 | --- | --- |
-| 音樂檔 | FLAC、WAV、AIFF、MP3、AAC、M4A、OGG；DSF 與 DFF 的曲庫掃描為 `下一版` |
+| 音樂檔 | FLAC、WAV、AIFF、MP3、AAC、M4A、OGG、DSF、DFF |
 | NAS | Windows 共用資料夾（SMB） |
 | TIDAL | 瀏覽、搜尋、收藏與播放，需要自己的 TIDAL 帳號 |
 | KKBOX | 瀏覽與搜尋，提供 30 秒試聽 |
@@ -104,7 +104,7 @@ flowchart LR
 | 系統輸出 | 有音訊處理時最高 96 kHz | 轉為 PCM |
 | DLNA／UPnP、OpenHome | 依裝置，最高 768 kHz | 依裝置，原生 DSD 或 DoP |
 | AirPlay | 44.1 kHz／16-bit 無損（ALAC） | 轉為 PCM |
-| Squeezelite `下一版` | 依播放器 | 依播放器，音量 100% 時可送 DSD |
+| Squeezelite | 依播放器 | 依播放器，音量 100% 時可送 DSD |
 
 「本機＋DLNA」或多台 DLNA 可以組成群組一起播放，並分別調整延遲與音量。
 
@@ -115,7 +115,7 @@ flowchart LR
 <img src="docs/images/lyrics.webp" width="900" alt="全螢幕同步歌詞，背景是緩慢飄動的專輯封面">
 
 - 讀取本機歌詞，或從網路尋找同步歌詞，並可對照繁體中文翻譯。
-- `下一版` 每首歌會從 20 種由專輯封面組成的動態背景中挑選一種。
+- 每首歌會從 20 種由專輯封面組成的動態背景中挑選一種。
 
 ### 音響模式
 
@@ -133,7 +133,7 @@ flowchart LR
 - **音量與保護**：ReplayGain 音量平衡、動態餘量、真峰值保護與削波修復。
 - **耳機與聆聽**：Crossfeed、ISO 226 等響度、聲道延遲、平衡與極性。
 - **類比模擬**：黑膠、盤帶與卡帶音色，以及適合低位元率電台的音質強化。
-- **DSF 直通** `下一版`：DSD 檔不經過任何音效處理。
+- **DSF 直通**：DSD 檔不經過任何音效處理。
 
 各濾波器與調變器的實測數據，收錄在程式的「設定 → 說明」。
 
@@ -142,16 +142,16 @@ flowchart LR
 <img src="docs/images/parametric-eq.webp" width="900" alt="參數等化器：上方是合成頻率曲線，下方是十個頻段的類型、頻率、增益與 Q 值">
 
 - 峰值、高低架、高通、低通等類型，可選最小相位或線性相位，並有 6 組儲存位置。
-- `下一版` 由 6 段增加為 10 段，並依合成曲線自動預降，避免過載。
+- 共 10 段，並依合成曲線自動預降，避免過載。
 
 ### 空間校正
 
 <img src="docs/images/room-correction.webp" width="900" alt="量測校正：左右聲道低頻校正前後的曲線、各共振頻率的校正量，以及 300 Hz 以上的調整建議">
 
 - 載入 WAV 格式的脈衝響應檔（IR），以卷積方式校正空間。
-- `下一版` 匯入 [REW](https://www.roomeqwizard.com/) 的量測檔，自動產生低頻校正；300 Hz 以上則建議等化器設定。
-- `下一版` Windows 版可直接用麥克風量測，不必另外安裝軟體。
-- `下一版` 校正結果可以輸出給 Roon 使用。
+- 匯入 [REW](https://www.roomeqwizard.com/) 的量測檔，自動產生低頻校正；300 Hz 以上則建議等化器設定。
+- Windows 版可直接用麥克風量測，不必另外安裝軟體。
+- 校正結果可以輸出給 Roon 使用。
 
 ### 清楚的訊號路徑
 
@@ -159,7 +159,7 @@ flowchart LR
 
 <img src="docs/images/signal-path.webp" width="400" alt="訊號路徑視窗：來源 FLAC 192 kHz，依序經過參數等化器與取樣率轉換，送到系統輸出">
 
-`下一版`「設定 → 音訊處理流程」列出每種來源的完整處理順序：
+「設定 → 音訊處理流程」列出每種來源的完整處理順序：
 
 <img src="docs/images/signal-flow.webp" width="900" alt="音訊處理流程頁：各種來源依序經過的處理項目，以及最後送往的輸出">
 
@@ -173,13 +173,11 @@ flowchart LR
 - **OpenSubsonic 伺服器**：用相容的手機 App 在外面聽家裡的曲庫，可搭配 Tailscale 使用 HTTPS。
 - 繁體中文與英文介面、深色與淺色主題。
 
-## 下一版新增
+## v0.3.7 新增
 
-這些功能**不在目前可下載的 v0.3.6 裡**：
-
-| 項目 | v0.3.6 | 下一版 |
+| 項目 | v0.3.6 | v0.3.7 |
 | --- | --- | --- |
-| Squeezelite 播放器 | 無 | 支援 PCM 與 DSD，也能播放 Podcast |
+| Squeezelite 播放器 | 無 | 支援 PCM 與 DSD，也能播放電台與 Podcast |
 | 空間校正 | 自行準備 IR 檔 | 匯入 REW 量測檔或直接用麥克風量測，自動產生校正 |
 | 參數等化器 | 6 段 | 10 段，自動預降 |
 | DSF、DFF 檔 | 掃描曲庫時會略過 | 可加入曲庫，並提供 DSF 直通 |
@@ -187,8 +185,9 @@ flowchart LR
 | 音訊處理流程頁 | 無 | 各來源的完整處理順序 |
 | 電台、Spotify、擷取與 AirPlay | 部分音效不作用 | 除 ReplayGain 音量平衡外，音效都能套用 |
 | 無縫播放 | 開啟部分音效時，換曲處可能不連續 | 等化器、卷積與升頻在換曲時保持連續 |
+| Spotify Connect（Windows） | 播放時靜音系統輸出 | 可指定專用的輸出裝置，只靜音該裝置 |
 
-<!-- 發布下一版時：移除「下一版」標示與本節，並更新下載檔名與版本號。 -->
+完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.3.7)。
 
 ## 從原始碼編譯
 
@@ -209,7 +208,7 @@ npx --yes @tauri-apps/cli@2 build -- --profile dist
 ```
 
 <details>
-<summary>KKBOX 金鑰（下一版的原始碼適用，選用）</summary>
+<summary>KKBOX 金鑰（選用）</summary>
 
 KKBOX 功能需要 [KKBOX Open API](https://developer.kkbox.com/) 的金鑰，在編譯時寫入程式。請把 `.env.example` 複製成 `.env`，填入 `KKBOX_CLIENT_ID` 與 `KKBOX_CLIENT_SECRET`，或設定同名的環境變數。`.env` 不會進入 Git。沒有金鑰仍可編譯，只是無法使用 KKBOX。
 
@@ -237,7 +236,7 @@ npx --yes @tauri-apps/cli@2 build --bundles nsis --config src-tauri/tauri.micros
 │   ├── roo-streamer/  # HTTP 音訊串流與網頁顯示器
 │   ├── roo-dlna/      # DLNA／UPnP、OpenHome 控制與接收
 │   ├── roo-airplay/   # AirPlay 輸出與接收
-│   ├── roo-slimproto/ # Squeezelite 播放器（下一版）
+│   ├── roo-slimproto/ # Squeezelite 播放器
 │   └── roo-library/   # 曲庫掃描、標籤與 SQLite 資料庫
 ├── src-tauri/         # Tauri 主程式與指令
 └── frontend/          # 介面（HTML、CSS、JavaScript）

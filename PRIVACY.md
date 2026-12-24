@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策 — rooPlayer
 
-Effective Date / 生效日期：2026-12-23  
+Effective Date / 生效日期：2026-12-24  
 Publisher / 發行者：tzungli  
 Repository / 專案網址：https://github.com/tzungli/roop2
 
@@ -15,6 +15,7 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 - Music library index, metadata, playlists, favorites, ratings and playback history. Before a database upgrade, a backup copy is saved in the same folder.
 - DSP settings, custom filters and per-zone audio profiles.
 - Discovered DLNA/UPnP and AirPlay devices, and caches of covers, artist pictures, metadata, lyrics, TIDAL and Spotify playback data, and downloaded podcast episodes.
+- Impulse responses from room measurements that you make with a microphone (`room-measurements`). They stay until you delete this folder.
 - Sign-in data that you provide: TIDAL sign-in tokens, a Discogs Personal Access Token, a Spotify Soloist API key and the password of the optional Subsonic server. These are kept in local files that are not separately encrypted by rooPlayer.
 
 ### 2. Network Connections
@@ -30,7 +31,7 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 - **Internet radio and podcasts**: searches are sent to Radio Browser and Apple; stations, podcast feeds and episodes are loaded from their own servers.
 - **TIDAL and KKBOX**: searches, browsing, playback and, for TIDAL, your sign-in and favorites are handled by these services.
 - **Spotify Connect**: runs Spotify's own program, soloist.exe, which you download from Spotify. It is not part of rooPlayer and communicates with Spotify directly.
-- **Local network streaming**: audio, covers and track information are sent to the DLNA/UPnP, OpenHome or AirPlay devices you select. If you turn them on, the Web Display and the Subsonic server are available to other devices on your network, and through Tailscale if you enable that.
+- **Local network streaming**: audio, covers and track information are sent to the DLNA/UPnP, OpenHome, AirPlay or Squeezelite devices you select. If you turn them on, the Web Display and the Subsonic server are available to other devices on your network, and through Tailscale if you enable that. The Squeezelite connection, also off by default, is available on your local network only.
 
 These services handle requests according to their own privacy policies.
 
@@ -43,7 +44,8 @@ These services handle requests according to their own privacy policies.
 ### 4. Permissions
 - **Local files and music folders**: used to read the audio files, covers and impulse response files you select. The album editor changes only the rooPlayer database, not your audio files.
 - **Audio capture**: used only when you turn on audio input, application capture or Spotify Connect. Captured audio is processed on your device and sent only to the output you select. It is not recorded.
-- **Windows audio settings**: the device format changes only when you choose a format in rooPlayer.
+- **Microphone**: used only while you run a room measurement. The recording is analysed on your device and is not kept; only the calculated impulse responses are saved.
+- **Windows audio settings**: used only by Spotify Connect. If you choose an output device for it, that device is muted while Spotify Connect is on and set to 44.1 kHz, which is not changed back. With the system default, the output is muted and set to 44.1 kHz while Spotify plays, and both are restored afterwards.
 
 ### 5. Contact
 For privacy questions or support, please open an issue at:  
@@ -60,6 +62,7 @@ https://github.com/tzungli/roop2/issues
 - 音樂庫索引、曲目資料、播放清單、我的最愛、評分與播放紀錄。升級資料庫前，會在同一個資料夾保存一份備份。
 - DSP 設定、自訂濾波器與各輸出區域的音訊設定檔。
 - 找到的 DLNA／UPnP 與 AirPlay 裝置，以及封面、藝人圖片、專輯資料、歌詞、TIDAL 與 Spotify 播放資料的快取，還有下載的 Podcast 單集。
+- 您用麥克風做空間量測所得的脈衝響應（`room-measurements`），保存到您刪除該資料夾為止。
 - 您提供的登入資料：TIDAL 登入權杖、Discogs Personal Access Token、Spotify Soloist API Key，以及選用的 Subsonic 伺服器密碼。這些資料存放在本機檔案中，rooPlayer 沒有另外加密。
 
 ### 2. 網路連線
@@ -75,7 +78,7 @@ https://github.com/tzungli/roop2/issues
 - **網路電台與 Podcast**：搜尋內容會傳送至 Radio Browser 與 Apple；電台、Podcast 訂閱來源與單集由各自的伺服器載入。
 - **TIDAL 與 KKBOX**：搜尋、瀏覽與播放，以及 TIDAL 的登入與收藏，由這些服務處理。
 - **Spotify Connect**：執行您從 Spotify 下載的 soloist.exe。它是 Spotify 自己的程式，不屬於 rooPlayer，並直接與 Spotify 連線。
-- **區域網路串流**：音訊、封面與曲目資訊會傳送至您選擇的 DLNA／UPnP、OpenHome 或 AirPlay 裝置。網頁顯示器與 Subsonic 伺服器開啟後，區域網路上的其他裝置可以連線；若您啟用 Tailscale，也可以經由 Tailscale 連線。
+- **區域網路串流**：音訊、封面與曲目資訊會傳送至您選擇的 DLNA／UPnP、OpenHome、AirPlay 或 Squeezelite 裝置。網頁顯示器與 Subsonic 伺服器開啟後，區域網路上的其他裝置可以連線；若您啟用 Tailscale，也可以經由 Tailscale 連線。Squeezelite 連線預設關閉，開啟後只供區域網路使用。
 
 這些服務依各自的隱私權政策處理請求。
 
@@ -88,7 +91,8 @@ https://github.com/tzungli/roop2/issues
 ### 4. 系統權限用途
 - **本機檔案與音樂資料夾**：用於讀取您選取的音訊檔、封面與脈衝響應檔。專輯編輯器只修改 rooPlayer 的資料庫，不會更動音訊檔。
 - **音訊擷取**：只在您開啟外部音訊輸入、應用程式音訊擷取或 Spotify Connect 時使用。擷取的音訊在您的裝置上處理，只送到您選擇的輸出裝置，不會錄音存檔。
-- **Windows 音訊設定**：只有您在 rooPlayer 中選擇格式時，才會變更裝置格式。
+- **麥克風**：只在您執行空間量測時使用。錄音在您的裝置上分析，不會保存，只儲存計算出的脈衝響應。
+- **Windows 音訊設定**：只有 Spotify Connect 會變更。若您為它指定輸出裝置，Spotify Connect 開啟期間該裝置會靜音並設為 44.1 kHz，取樣率不會改回。使用系統預設時，Spotify 播放期間會把系統輸出靜音並設為 44.1 kHz，結束後兩者都會還原。
 
 ### 5. 聯絡方式
 若有隱私疑問或技術支援需求，請透過 GitHub Issues 聯繫：  
