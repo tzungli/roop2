@@ -764,7 +764,7 @@
     '正在載入專輯資料...': 'Loading album info...',
 
     // ===== 補齊全頁面靜態文字與屬性（總覽／清單／詳情／串流／設定／DSP／編輯器） =====
-    '隨機播放': 'Shuffle',
+    '隨機播放': 'Shuffle', '加入待播清單': 'Add to Queue',
     '清除紀錄': 'Clear History',
     '依更新時間 (最新優先)': 'Updated (newest first)',
     '依建立時間 (最新優先)': 'Created (newest first)',

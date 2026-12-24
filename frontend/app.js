@@ -910,6 +910,7 @@ const state = {
   currentArtistDetail: null,
   currentLabelDetail: null, // 目前開啟的發行公司（RECORD LABEL）頁面
   activeGenreFilter: null,
+  activeSubGenreFilter: null,
   activeYearFilter: null,
   recentlyPlayedAlbums: [],
   activeFilter: 'all',
@@ -9277,6 +9278,7 @@ function renderAlbumsGridList(filtered, seq) {
     if (state.activeGenreFilter || state.activeYearFilter) {
       const caption = state.activeYearFilter ? '目前篩選發行年份：' : '🏷️ 目前篩選音樂類型：';
       const value = state.activeYearFilter
+        || (state.activeSubGenreFilter && getRgdSubGenreLabel(state.activeGenreFilter, state.activeSubGenreFilter))
         || getGenreIllustrationInfo(state.activeGenreFilter).zhName
         || state.activeGenreFilter;
       bannerBox.innerHTML = `
@@ -9400,6 +9402,7 @@ function albumYearValue(album) {
 
 function clearAlbumFilters() {
   state.activeGenreFilter = null;
+  state.activeSubGenreFilter = null;
   state.activeYearFilter = null;
 }
 
@@ -9429,7 +9432,8 @@ function renderAlbums() {
         if (state._albumsRenderSeq !== seq) return;
         if (!Array.isArray(indices)) return;
         const filtered = indices.map(i => state.albums[i])
-          .filter(a => a && (!state.activeYearFilter || albumYearValue(a) === state.activeYearFilter));
+          .filter(a => a && (!state.activeYearFilter || albumYearValue(a) === state.activeYearFilter)
+            && (!state.activeSubGenreFilter || a.subGenre === state.activeSubGenreFilter));
         if (sortArg === 'random') {
           applyJsAlbumSecondarySort(filtered);
         }
@@ -9450,7 +9454,7 @@ function renderAlbumsJsFallback(seq) {
   const sortBy = state.sortBy || 'added';
   const cacheKey = sortBy === 'random'
     ? ''
-    : `${libraryCollectionVersion}|${state.activeGenreFilter || ''}|${state.activeYearFilter || ''}|${state.activeFilter || 'all'}|${sortBy}|${state.albums.length}`;
+    : `${libraryCollectionVersion}|${state.activeGenreFilter || ''}|${state.activeSubGenreFilter || ''}|${state.activeYearFilter || ''}|${state.activeFilter || 'all'}|${sortBy}|${state.albums.length}`;
   if (cacheKey && _albumsJsSortCache.key === cacheKey && Array.isArray(_albumsJsSortCache.list)) {
     renderAlbumsGridList(_albumsJsSortCache.list, seq);
     return;
@@ -9460,6 +9464,9 @@ function renderAlbumsJsFallback(seq) {
 
   if (state.activeGenreFilter) {
     filtered = filtered.filter(a => matchItemGenre(a, state.activeGenreFilter));
+  }
+  if (state.activeSubGenreFilter) {
+    filtered = filtered.filter(a => a.subGenre === state.activeSubGenreFilter);
   }
   if (state.activeYearFilter) {
     filtered = filtered.filter(a => albumYearValue(a) === state.activeYearFilter);
@@ -11957,7 +11964,7 @@ function renderGenres() {
 }
 
 // =========================================================================
-// Roon-Style Genre Detail Landing Page (viewGenreDetail)
+// Genre Detail (viewGenreDetail)：主類型與子類型共用同一頁
 // =========================================================================
 const _genreDiscoveryCache = new Map();
 let genreDetailState = {
@@ -11968,26 +11975,58 @@ let genreDetailState = {
   artists: [],
   newReleases: [],
   recommended: [],
-  albumsPage: 0,
-  artistsPage: 0,
-  newPage: 0,
-  recPage: 0,
+  subGenre: '',
+  subGenres: [],
   sessionId: 0
 };
 let _rgdEventsBound = false;
 
+function isRgdEnglish() {
+  return !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
+}
+
+function rgdCountText(n, zhUnit, enUnit) {
+  const num = (Number(n) || 0).toLocaleString('en-US');
+  return isRgdEnglish() ? `${num} ${enUnit}${n === 1 ? '' : 's'}` : `${num} ${zhUnit}`;
+}
+
+function getRgdGenreLabel(genre) {
+  if (isRgdEnglish()) return genre;
+  return (typeof getRoonGenreZhName === 'function' && getRoonGenreZhName(genre)) || genre;
+}
+
+function getRgdSubGenreDefs(genre) {
+  return (typeof getSubGenresFor === 'function' && getSubGenresFor(genre)) || [];
+}
+
+function getRgdSubGenreLabel(genre, key) {
+  const def = getRgdSubGenreDefs(genre).find(d => d.key === key);
+  return def ? (isRgdEnglish() ? def.en : def.zh) : '';
+}
+
+// 目前頁面的名稱（子類型頁為子類型名稱）
+function getRgdPageLabel() {
+  return (genreDetailState.subGenre && getRgdSubGenreLabel(genreDetailState.genre, genreDetailState.subGenre))
+    || getRgdGenreLabel(genreDetailState.genre);
+}
+
 function formatRgdReleaseDate(rawDate) {
   if (!rawDate) return '';
   const s = String(rawDate).trim();
+  const isEn = isRgdEnglish();
   const m = s.match(/^(\d{4})-(\d{2})(?:-(\d{2}))?/);
   if (m) {
     const y = m[1];
     const mo = parseInt(m[2], 10);
     const d = m[3] ? parseInt(m[3], 10) : 0;
-    return d > 0 ? `${d} ${mo}月 ${y}` : `${mo}月 ${y}`;
+    if (isEn) {
+      const name = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][mo - 1] || '';
+      return d > 0 ? `${name} ${d}, ${y}` : `${name} ${y}`;
+    }
+    return d > 0 ? `${y} 年 ${mo} 月 ${d} 日` : `${y} 年 ${mo} 月`;
   }
   const yOnly = s.match(/(\d{4})/);
-  return yOnly ? `${yOnly[1]} 年` : s;
+  return yOnly ? (isEn ? yOnly[1] : `${yOnly[1]} 年`) : s;
 }
 
 async function openRgdExternalAlbum(item) {
@@ -12057,218 +12096,311 @@ async function openRgdExternalAlbum(item) {
   showToast(`「${item.title}」尚未匯入音樂資料庫`);
 }
 
+// 每頁顯示整數列，欄數隨視窗寬度與封面尺寸改變
+const _rgdPager = {
+  albums: { start: 0, size: 0, rows: 2, grid: 'rgdLibAlbumsGrid', btn: 'Albums' },
+  artists: { start: 0, size: 0, rows: 1, grid: 'rgdLibArtistsGrid', btn: 'Artists' },
+  newReleases: { start: 0, size: 0, rows: 2, grid: 'rgdNewReleasesGrid', btn: 'New' },
+  recommended: { start: 0, size: 0, rows: 1, grid: 'rgdRecommendedGrid', btn: 'Rec' }
+};
+
+function measureRgdPageSize(pager) {
+  const grid = document.getElementById(pager.grid);
+  const cols = grid && grid.clientWidth > 0
+    ? getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length
+    : 0;
+  return cols * pager.rows;
+}
+
+function takeRgdPage(key, list) {
+  const pager = _rgdPager[key];
+  pager.size = measureRgdPageSize(pager) || pager.size || 6 * pager.rows;
+  const lastStart = Math.max(0, Math.floor((list.length - 1) / pager.size) * pager.size);
+  pager.start = Math.min(Math.floor(pager.start / pager.size) * pager.size, lastStart);
+  const prevBtn = document.getElementById(`btnRgd${pager.btn}Prev`);
+  const nextBtn = document.getElementById(`btnRgd${pager.btn}Next`);
+  const paged = list.length > pager.size;
+  if (prevBtn) {
+    prevBtn.style.display = paged ? '' : 'none';
+    prevBtn.disabled = pager.start <= 0;
+  }
+  if (nextBtn) {
+    nextBtn.style.display = paged ? '' : 'none';
+    nextBtn.disabled = pager.start >= lastStart;
+  }
+  return list.slice(pager.start, pager.start + pager.size);
+}
+
+function setRgdSectionVisible(id, visible) {
+  const el = document.getElementById(id);
+  if (el) el.style.display = visible ? '' : 'none';
+}
+
 function renderRgdLibAlbums() {
   const grid = document.getElementById('rgdLibAlbumsGrid');
-  const prevBtn = document.getElementById('btnRgdAlbumsPrev');
-  const nextBtn = document.getElementById('btnRgdAlbumsNext');
   if (!grid) return;
   applyAlbumCoverSizeClass(grid);
-
-  const pageSize = 8;
-  const total = genreDetailState.albums.length;
-  const maxPage = Math.max(0, Math.ceil(total / pageSize) - 1);
-  genreDetailState.albumsPage = Math.min(genreDetailState.albumsPage, maxPage);
-
-  if (prevBtn) prevBtn.disabled = genreDetailState.albumsPage <= 0;
-  if (nextBtn) nextBtn.disabled = genreDetailState.albumsPage >= maxPage;
-
-  if (total === 0) {
-    const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
-    const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
-    grid.innerHTML = `<div class="rgd-empty-hint">${isEn ? `No “${escapeXml(gDisp)}” albums in your library yet` : `目前資料庫中尚無「${escapeXml(gDisp)}」專輯`}</div>`;
+  const list = genreDetailState.albums;
+  const slice = takeRgdPage('albums', list);
+  setRgdSectionVisible('rgdCoverSizeControl', list.length > 0);
+  setRgdSectionVisible('btnRgdAlbumsMore', list.length > 0);
+  if (list.length === 0) {
+    const label = escapeXml(getRgdPageLabel());
+    grid.innerHTML = `<div class="rgd-empty-hint">${isRgdEnglish() ? `No “${label}” albums in your library yet` : `目前資料庫中尚無「${label}」專輯`}</div>`;
     return;
   }
+  grid.replaceChildren(...slice.map(alb => createAlbumCard(alb)));
+}
 
-  const start = genreDetailState.albumsPage * pageSize;
-  const slice = genreDetailState.albums.slice(start, start + pageSize);
-  const frag = document.createDocumentFragment();
+function createRgdArtistCard(art) {
+  const card = document.createElement('div');
+  card.className = 'rgd-artist-card';
+  const immediateSrc = getImmediateArtistAvatarSrc(art.name, null) || art.fallbackCover || '';
+  const initial = (art.name || '?').trim().charAt(0).toUpperCase();
+  card.innerHTML = `
+    <div class="rgd-artist-circle"></div>
+    <div class="rgd-artist-name" title="${escapeXml(art.name)}">${escapeXml(art.name)}</div>
+    <div class="rgd-artist-count">${rgdCountText(art.albumCount, '張專輯', 'album')}</div>
+  `;
+  const circle = card.querySelector('.rgd-artist-circle');
+  const showInitial = () => {
+    circle.innerHTML = `<span class="rgd-artist-initial">${escapeXml(initial)}</span>`;
+  };
+  const showImage = (src) => {
+    const img = document.createElement('img');
+    img.className = 'rgd-artist-img';
+    img.alt = art.name;
+    img.decoding = 'async';
+    img.onerror = () => {
+      if (art.fallbackCover && src !== art.fallbackCover) showImage(art.fallbackCover);
+      else showInitial();
+    };
+    img.src = src;
+    circle.replaceChildren(img);
+  };
+  if (immediateSrc) showImage(immediateSrc);
+  else showInitial();
 
-  slice.forEach(alb => {
-    frag.appendChild(createAlbumCard(alb));
-  });
+  fetchArtistPortraitOnline(art.name).then(url => {
+    if (url && url !== immediateSrc && card.isConnected) showImage(url);
+  }).catch(() => {});
 
-  grid.innerHTML = '';
-  grid.appendChild(frag);
+  card.addEventListener('click', () => openArtistDetail(art.name));
+  return card;
 }
 
 function renderRgdLibArtists() {
   const grid = document.getElementById('rgdLibArtistsGrid');
-  const prevBtn = document.getElementById('btnRgdArtistsPrev');
-  const nextBtn = document.getElementById('btnRgdArtistsNext');
   if (!grid) return;
-
-  const pageSize = 8;
-  const total = genreDetailState.artists.length;
-  const maxPage = Math.max(0, Math.ceil(total / pageSize) - 1);
-  genreDetailState.artistsPage = Math.min(genreDetailState.artistsPage, maxPage);
-
-  if (prevBtn) prevBtn.disabled = genreDetailState.artistsPage <= 0;
-  if (nextBtn) nextBtn.disabled = genreDetailState.artistsPage >= maxPage;
-
-  if (total === 0) {
-    const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
-    const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
-    grid.innerHTML = `<div class="rgd-empty-hint">${isEn ? `No “${escapeXml(gDisp)}” artists in your library yet` : `目前資料庫中尚無「${escapeXml(gDisp)}」藝術家`}</div>`;
-    return;
+  const list = genreDetailState.artists;
+  setRgdSectionVisible('rgdLibArtistsSection', list.length > 0);
+  if (list.length === 0) return;
+  const pager = _rgdPager.artists;
+  const slice = takeRgdPage('artists', list);
+  const moreBtn = document.getElementById('btnRgdArtistsMore');
+  if (moreBtn) {
+    const isExpanded = pager.rows > 1;
+    moreBtn.style.display = isExpanded || list.length > pager.size ? '' : 'none';
+    moreBtn.setAttribute('aria-expanded', String(isExpanded));
+    moreBtn.textContent = isRgdEnglish() ? (isExpanded ? 'Less' : 'More') : (isExpanded ? '收合' : '更多');
   }
+  grid.replaceChildren(...slice.map(createRgdArtistCard));
+}
 
-  const start = genreDetailState.artistsPage * pageSize;
-  const slice = genreDetailState.artists.slice(start, start + pageSize);
-  const frag = document.createDocumentFragment();
+function createRgdTile({ cover, fallbackCover, title, sub, note, onOpen }) {
+  const tile = document.createElement('div');
+  tile.className = 'rgd-tile';
+  tile.innerHTML = `
+    <img class="rgd-tile-cover" alt="" loading="lazy" decoding="async">
+    <div class="rgd-tile-meta">
+      <div class="rgd-tile-title" title="${escapeXml(title)}">${escapeXml(title)}</div>
+      ${sub ? `<div class="rgd-tile-sub" title="${escapeXml(sub)}">${escapeXml(sub)}</div>` : ''}
+      ${note ? `<div class="rgd-tile-note">${escapeXml(note)}</div>` : ''}
+    </div>
+  `;
+  const img = tile.querySelector('.rgd-tile-cover');
+  img.onerror = () => {
+    img.onerror = null;
+    img.src = fallbackCover;
+  };
+  img.src = cover || fallbackCover;
+  tile.addEventListener('click', onOpen);
+  return tile;
+}
 
-  slice.forEach(art => {
-    const card = document.createElement('div');
-    card.className = 'rgd-artist-card';
-    const immediateSrc = getImmediateArtistAvatarSrc(art.name, null) || art.fallbackCover || '';
-    const initial = (art.name || '?').trim().charAt(0).toUpperCase();
+function getRgdReleaseNote(item) {
+  const addedAt = item.source === 'local' && item.localAlbumRef ? Number(item.localAlbumRef.addedAt) || 0 : 0;
+  if (addedAt) {
+    const d = new Date(addedAt < 1e12 ? addedAt * 1000 : addedAt);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return isRgdEnglish() ? `Added ${formatRgdReleaseDate(iso)}` : `${formatRgdReleaseDate(iso)}加入`;
+  }
+  return [formatRgdReleaseDate(item.releaseDate || item.year), item.source === 'tidal' ? 'TIDAL' : '']
+    .filter(Boolean).join(' • ');
+}
 
-    card.innerHTML = `
-      <div class="rgd-artist-circle">
-        ${immediateSrc
-          ? `<img class="rgd-artist-img" src="${escapeXml(immediateSrc)}" alt="${escapeXml(art.name)}" loading="lazy" decoding="async">`
-          : `<span class="rgd-artist-initial">${escapeXml(initial)}</span>`}
-      </div>
-      <div class="rgd-artist-name" title="${escapeXml(art.name)}">${escapeXml(art.name)}</div>
-    `;
-
-    const circle = card.querySelector('.rgd-artist-circle');
-    let imgEl = card.querySelector('.rgd-artist-img');
-    if (imgEl) {
-      imgEl.onerror = () => {
-        imgEl.onerror = null;
-        if (art.fallbackCover && imgEl.src !== art.fallbackCover) {
-          imgEl.src = art.fallbackCover;
-        } else {
-          circle.innerHTML = `<span class="rgd-artist-initial">${escapeXml(initial)}</span>`;
-        }
-      };
-    }
-
-    // Hydrate real artist portrait in background
-    fetchArtistPortraitOnline(art.name).then(url => {
-      if (!url || !card.isConnected) return;
-      if (circle) {
-        circle.innerHTML = `<img class="rgd-artist-img" src="${escapeXml(url)}" alt="${escapeXml(art.name)}">`;
-      }
-    }).catch(() => {});
-
-    card.addEventListener('click', () => openArtistDetail(art.name));
-    frag.appendChild(card);
-  });
-
-  grid.innerHTML = '';
-  grid.appendChild(frag);
+// 線上清單：載入中先顯示提示，確定沒有內容才隱藏整區
+function renderRgdOnlineSection(sectionId, gridId, list, loadingText) {
+  const visible = list.length > 0 || !genreDetailState.recommendedReady;
+  setRgdSectionVisible(sectionId, visible);
+  if (!visible || list.length > 0) return visible;
+  document.getElementById(gridId).innerHTML = `<div class="rgd-empty-hint">${escapeXml(loadingText)}</div>`;
+  return false;
 }
 
 function renderRgdNewReleases() {
   const grid = document.getElementById('rgdNewReleasesGrid');
-  const prevBtn = document.getElementById('btnRgdNewPrev');
-  const nextBtn = document.getElementById('btnRgdNewNext');
   if (!grid) return;
-
-  const pageSize = 6;
   const list = genreDetailState.newReleases || [];
-  const total = list.length;
-  const maxPage = Math.max(0, Math.ceil(total / pageSize) - 1);
-  genreDetailState.newPage = Math.min(genreDetailState.newPage, maxPage);
-
-  if (prevBtn) prevBtn.disabled = genreDetailState.newPage <= 0;
-  if (nextBtn) nextBtn.disabled = genreDetailState.newPage >= maxPage;
-
-  if (total === 0) {
-    const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
-    const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
-    grid.innerHTML = `<div class="rgd-empty-hint">${isEn ? `Exploring latest “${escapeXml(gDisp)}” recommendations...` : `正在探索「${escapeXml(gDisp)}」最新推薦作品...`}</div>`;
-    return;
-  }
-
-  const start = genreDetailState.newPage * pageSize;
-  const slice = list.slice(start, start + pageSize);
-  const frag = document.createDocumentFragment();
-
-  const tidalBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M5 5l3.5 3.5L5 12 1.5 8.5zM12 5l3.5 3.5L12 12 8.5 8.5zM19 5l3.5 3.5L19 12l-3.5-3.5zM12 12l3.5 3.5L12 19l-3.5-3.5z"/></svg>`;
-  const discBadgeSvg = `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>`;
-
-  slice.forEach(item => {
-    const card = document.createElement('div');
-    card.className = 'rgd-new-card';
-    const fallbackCov = createSvgCover(item.title, item.artist, '#1e293b', '#0f172a');
-    const coverSrc = item.cover || fallbackCov;
-    const dateLabel = item.source === 'local'
-      ? (item.addedDate || formatRgdReleaseDate(item.releaseDate || item.year))
-      : formatRgdReleaseDate(item.releaseDate || item.year);
-
-    card.innerHTML = `
-      <div class="rgd-new-meta">
-        <div class="rgd-new-artist" title="${escapeXml(item.artist)}">${escapeXml(item.artist)}</div>
-        <div class="rgd-new-title" title="${escapeXml(item.title)}">${escapeXml(item.title)}</div>
-        ${dateLabel ? `<div class="rgd-new-date">${escapeXml(dateLabel)}</div>` : ''}
-        <div class="rgd-new-source" title="${item.source === 'tidal' ? 'TIDAL 最新發行' : (item.source === 'local' ? '本機新加入' : '線上曲庫')}">
-          ${item.source === 'tidal' ? tidalBadgeSvg : discBadgeSvg}
-        </div>
-      </div>
-      <img class="rgd-new-cover" src="${escapeXml(coverSrc)}" alt="${escapeXml(item.title)}" loading="lazy" decoding="async">
-    `;
-
-    const img = card.querySelector('.rgd-new-cover');
-    if (img) {
-      img.onerror = () => {
-        img.onerror = null;
-        img.src = fallbackCov;
-      };
-    }
-
-    card.addEventListener('click', () => openRgdExternalAlbum(item));
-    frag.appendChild(card);
-  });
-
-  grid.innerHTML = '';
-  grid.appendChild(frag);
+  const label = getRgdPageLabel();
+  const hasItems = renderRgdOnlineSection('rgdNewReleasesSection', 'rgdNewReleasesGrid', list,
+    isRgdEnglish() ? `Exploring latest “${label}” recommendations...` : `正在探索「${label}」最新推薦作品...`);
+  const slice = takeRgdPage('newReleases', list);
+  if (!hasItems) return;
+  grid.replaceChildren(...slice.map(item => createRgdTile({
+    cover: item.cover,
+    fallbackCover: createSvgCover(item.title, item.artist, '#27272a', '#09090b'),
+    title: item.title,
+    sub: item.artist,
+    note: getRgdReleaseNote(item),
+    onOpen: () => openRgdExternalAlbum(item)
+  })));
 }
 
 function renderRgdRecommended() {
   const grid = document.getElementById('rgdRecommendedGrid');
-  const prevBtn = document.getElementById('btnRgdRecPrev');
-  const nextBtn = document.getElementById('btnRgdRecNext');
   if (!grid) return;
-
-  const pageSize = 8;
-  const list = genreDetailState.recommended || [];
-  const total = list.length;
-  const maxPage = Math.max(0, Math.ceil(total / pageSize) - 1);
-  genreDetailState.recPage = Math.min(genreDetailState.recPage, maxPage);
-
-  if (prevBtn) prevBtn.disabled = genreDetailState.recPage <= 0;
-  if (nextBtn) nextBtn.disabled = genreDetailState.recPage >= maxPage;
-
-  if (total === 0) {
-    const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
-    const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
-    grid.innerHTML = genreDetailState.recommendedReady
-      ? `<div class="rgd-rec-empty">${isEn ? 'No recommended albums' : '尚無推薦專輯'}</div>`
-      : `<div class="rgd-rec-empty">${isEn ? `Loading recommended “${escapeXml(gDisp)}” albums...` : `正在載入「${escapeXml(gDisp)}」推薦專輯...`}</div>`;
-    return;
-  }
-
-  const start = genreDetailState.recPage * pageSize;
-  const slice = list.slice(start, start + pageSize);
-  const frag = document.createDocumentFragment();
   applyAlbumCoverSizeClass(grid);
+  const list = genreDetailState.recommended || [];
+  const label = getRgdPageLabel();
+  const hasItems = renderRgdOnlineSection('rgdRecommendedSection', 'rgdRecommendedGrid', list,
+    isRgdEnglish() ? `Loading recommended “${label}” albums...` : `正在載入「${label}」推薦專輯...`);
+  const slice = takeRgdPage('recommended', list);
+  if (!hasItems) return;
+  grid.replaceChildren(...slice.map(item => createAlbumCard({
+    ...item,
+    isTidal: item.source === 'tidal' || !!item.tidalId,
+    tracks: Array.isArray(item.tracks) ? item.tracks : [],
+  }, {
+    hoverTitle: `${item.title || ''} — ${item.artist || ''}`.trim(),
+    onOpen: () => openRgdExternalAlbum(item),
+  })));
+}
 
-  slice.forEach(item => {
-    const albObj = {
-      ...item,
-      isTidal: item.source === 'tidal' || !!item.tidalId,
-      tracks: Array.isArray(item.tracks) ? item.tracks : [],
+function renderRgdSubGenres() {
+  const box = document.getElementById('rgdSubGenres');
+  if (!box) return;
+  const list = genreDetailState.subGenres || [];
+  box.style.display = list.length > 0 ? '' : 'none';
+  const makeChip = (key, label, count) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `rgd-chip${key === genreDetailState.subGenre ? ' active' : ''}`;
+    chip.setAttribute('aria-pressed', String(key === genreDetailState.subGenre));
+    chip.innerHTML = `<span>${escapeXml(label)}</span><span class="rgd-chip-count">${count.toLocaleString('en-US')}</span>`;
+    chip.addEventListener('click', () => {
+      if (key !== genreDetailState.subGenre) openGenreDetail(genreDetailState.genre, key);
+    });
+    return chip;
+  };
+  box.replaceChildren(
+    makeChip('', isRgdEnglish() ? 'All' : '全部', genreDetailState.genreAlbumCount || 0),
+    ...list.map(s => makeChip(s.key, isRgdEnglish() ? s.en : s.zh, s.count))
+  );
+}
+
+function renderRgdRelated() {
+  const grid = document.getElementById('rgdRelatedGrid');
+  if (!grid) return;
+  const names = (typeof getRelatedGenres === 'function'
+    ? getRelatedGenres(genreDetailState.genre)
+    : GENRE_AFFINITY[genreDetailState.genre]) || [];
+  const { albumsByGenre } = buildGenreBuckets();
+  const list = names
+    .map(name => ({ name, albums: albumsByGenre.get(name) || [] }))
+    .filter(g => g.albums.length > 0)
+    .slice(0, 6);
+  setRgdSectionVisible('rgdRelatedSection', list.length > 0);
+  grid.replaceChildren(...list.map(({ name, albums }) => {
+    const lead = albums.find(hasRgdRealCover);
+    const label = getRgdGenreLabel(name);
+    return createRgdTile({
+      cover: lead ? formatCoverSrc(lead.cover) : '',
+      fallbackCover: createSvgCover(label, '', '#27272a', '#09090b'),
+      title: label,
+      note: rgdCountText(albums.length, '張專輯', 'album'),
+      onOpen: () => openGenreDetail(name)
+    });
+  }));
+}
+
+function hasRgdRealCover(album) {
+  return !!(album && album.cover && !String(album.cover).startsWith('data:image/svg'));
+}
+
+// 標題旁的封面：四張以上拼成 2×2，否則只放一張
+function renderRgdHeroArt(sessionId) {
+  const box = document.getElementById('rgdHeroArt');
+  if (!box) return;
+  const seen = new Set();
+  const picks = [];
+  for (const alb of genreDetailState.albums) {
+    const key = String(alb.artist || '').trim().toLowerCase();
+    if (!hasRgdRealCover(alb) || seen.has(key)) continue;
+    seen.add(key);
+    picks.push(alb);
+    if (picks.length === 4) break;
+  }
+  const isMosaic = picks.length === 4;
+  box.classList.toggle('is-mosaic', isMosaic);
+  const addImage = (src, title, onOpen) => {
+    const img = document.createElement('img');
+    img.alt = title;
+    img.title = title;
+    img.decoding = 'async';
+    img.onerror = () => {
+      img.onerror = null;
+      img.src = createSvgCover(title, '', '#27272a', '#09090b');
     };
-    frag.appendChild(createAlbumCard(albObj, {
-      hoverTitle: `${item.title || ''} — ${item.artist || ''}`.trim(),
-      onOpen: () => openRgdExternalAlbum(item),
-    }));
+    img.src = src;
+    if (onOpen) {
+      img.classList.add('is-clickable');
+      img.addEventListener('click', onOpen);
+    }
+    box.appendChild(img);
+  };
+  box.replaceChildren();
+  picks.slice(0, isMosaic ? 4 : 1).forEach(alb => {
+    addImage(formatCoverSrc(alb.cover, isMosaic ? 256 : 480), `${alb.title} — ${alb.artist}`, () => openAlbumDetail(alb));
   });
+  if (picks.length > 0) return;
 
-  grid.innerHTML = '';
-  grid.appendChild(frag);
+  const showOnline = (res) => {
+    if (res && res.url && genreDetailState.sessionId === sessionId) addImage(res.url, res.title || getRgdPageLabel());
+  };
+  const cached = getCachedOnlineGenreCover(genreDetailState.genre);
+  if (cached && cached.url) showOnline(cached);
+  else fetchOnlineGenreTileCover(genreDetailState.genre).then(showOnline).catch(() => {});
+}
+
+function updateRgdBioToggle() {
+  const text = document.getElementById('rgdBioText');
+  const toggle = document.getElementById('btnRgdBioToggle');
+  if (!text || !toggle || text.clientHeight === 0) return;
+  const isClamped = text.classList.contains('is-clamped');
+  toggle.style.display = !isClamped || text.scrollHeight > text.clientHeight + 1 ? '' : 'none';
+  toggle.setAttribute('aria-expanded', String(!isClamped));
+  toggle.textContent = isRgdEnglish() ? (isClamped ? 'More' : 'Less') : (isClamped ? '展開' : '收合');
+}
+
+// 欄數改變時重排，讓每頁維持整數列
+function refreshRgdGridLayout() {
+  updateRgdBioToggle();
+  const renderers = { albums: renderRgdLibAlbums, artists: renderRgdLibArtists, newReleases: renderRgdNewReleases, recommended: renderRgdRecommended };
+  Object.entries(renderers).forEach(([key, render]) => {
+    const size = measureRgdPageSize(_rgdPager[key]);
+    if (size > 0 && size !== _rgdPager[key].size) render();
+  });
 }
 
 function formatRgdTimestampDate(ts) {
@@ -12476,147 +12608,132 @@ function bindGenreDetailEventsOnce() {
   if (_rgdEventsBound) return;
   _rgdEventsBound = true;
 
-  const btnPlay = document.getElementById('btnRgdPlayNow');
-  const btnCaret = document.getElementById('btnRgdPlayMenu');
-  const dropdown = document.getElementById('rgdPlayDropdown');
-  const btnMore = document.getElementById('btnRgdMore');
-  const btnBioToggle = document.getElementById('btnRgdBioToggle');
-  const bioText = document.getElementById('rgdBioText');
-
-  if (btnPlay) {
-    btnPlay.addEventListener('click', () => {
-      if (!genreDetailState.tracks.length) {
-        showToast(`「${genreDetailState.zhName}」目前尚無可播放曲目`);
-        return;
-      }
-      playTrackList(genreDetailState.tracks, 0);
-      showToast(`▶ 正在播放「${genreDetailState.zhName}」(${genreDetailState.tracks.length} 首)`);
-    });
-  }
-
-  if (btnCaret && dropdown) {
-    btnCaret.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const open = dropdown.style.display === 'block';
-      dropdown.style.display = open ? 'none' : 'block';
-    });
-    dropdown.querySelectorAll('.rgd-dropdown-item').forEach(item => {
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        dropdown.style.display = 'none';
-        const act = item.getAttribute('data-rgd-action');
-        if (!genreDetailState.tracks.length) {
-          showToast(`「${genreDetailState.zhName}」目前尚無可播放曲目`);
-          return;
-        }
-        if (act === 'play') {
-          setShuffleState(false);
-          playTrackList(genreDetailState.tracks, 0);
-        } else if (act === 'shuffle') {
-          setShuffleState(true);
-          const r = Math.floor(Math.random() * genreDetailState.tracks.length);
-          playTrackList(genreDetailState.tracks, r);
-          showToast(`🔀 隨機播放「${genreDetailState.zhName}」(${genreDetailState.tracks.length} 首)`);
-        } else if (act === 'queue') {
-          addToQueue(genreDetailState.tracks);
-          showToast(`➕ 已將 ${genreDetailState.tracks.length} 首曲目加入待播清單`);
-        }
-      });
-    });
-    document.addEventListener('click', () => {
-      if (dropdown.style.display === 'block') dropdown.style.display = 'none';
-    });
-  }
-
-  const openFilteredAlbums = () => {
-    clearAlbumFilters();
-    state.activeGenreFilter = genreDetailState.genre;
-    navigateTo('albums');
-    renderAlbums();
+  const on = (id, handler) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', handler);
   };
 
-  if (btnMore) btnMore.addEventListener('click', openFilteredAlbums);
-  const btnAlbumsMore = document.getElementById('btnRgdAlbumsMore');
-  if (btnAlbumsMore) btnAlbumsMore.addEventListener('click', openFilteredAlbums);
+  on('btnRgdPlayNow', () => {
+    playTrackList(genreDetailState.tracks, 0);
+    showToast(`▶ 正在播放「${getRgdPageLabel()}」(${genreDetailState.tracks.length} 首)`);
+  });
+  on('btnRgdShuffle', () => {
+    setShuffleState(true);
+    playTrackList(genreDetailState.tracks, Math.floor(Math.random() * genreDetailState.tracks.length));
+    showToast(`🔀 隨機播放「${getRgdPageLabel()}」(${genreDetailState.tracks.length} 首)`);
+  });
+  on('btnRgdQueue', () => {
+    addToQueue(genreDetailState.tracks);
+    showToast(`➕ 已將 ${genreDetailState.tracks.length} 首曲目加入待播清單`);
+  });
+  on('btnRgdCrumbGenres', () => navigateTo('genres'));
+  on('btnRgdCrumbParent', () => openGenreDetail(genreDetailState.genre));
+  on('btnRgdAlbumsMore', () => {
+    clearAlbumFilters();
+    state.activeGenreFilter = genreDetailState.genre;
+    state.activeSubGenreFilter = genreDetailState.subGenre || null;
+    navigateTo('albums');
+    renderAlbums();
+  });
+  on('btnRgdArtistsMore', () => {
+    _rgdPager.artists.rows = _rgdPager.artists.rows > 1 ? 1 : 4;
+    renderRgdLibArtists();
+  });
+  on('btnRgdBioToggle', () => {
+    document.getElementById('rgdBioText').classList.toggle('is-clamped');
+    updateRgdBioToggle();
+  });
 
-  const btnArtistsMore = document.getElementById('btnRgdArtistsMore');
-  if (btnArtistsMore) {
-    btnArtistsMore.addEventListener('click', () => {
-      navigateTo('artists');
-      renderArtists();
+  const bindPager = (key, renderFn) => {
+    const pager = _rgdPager[key];
+    on(`btnRgd${pager.btn}Prev`, () => {
+      pager.start = Math.max(0, pager.start - pager.size);
+      renderFn();
     });
-  }
-
-  if (btnBioToggle && bioText) {
-    btnBioToggle.addEventListener('click', () => {
-      const clamped = bioText.classList.toggle('is-clamped');
-      btnBioToggle.classList.toggle('is-expanded', !clamped);
-    });
-  }
-
-  const bindPager = (prevId, nextId, pageKey, renderFn) => {
-    const p = document.getElementById(prevId);
-    const n = document.getElementById(nextId);
-    if (p) p.addEventListener('click', () => {
-      if (genreDetailState[pageKey] > 0) {
-        genreDetailState[pageKey]--;
-        renderFn();
-      }
-    });
-    if (n) n.addEventListener('click', () => {
-      genreDetailState[pageKey]++;
+    on(`btnRgd${pager.btn}Next`, () => {
+      pager.start += pager.size;
       renderFn();
     });
   };
+  bindPager('albums', renderRgdLibAlbums);
+  bindPager('artists', renderRgdLibArtists);
+  bindPager('newReleases', renderRgdNewReleases);
+  bindPager('recommended', renderRgdRecommended);
 
-  bindPager('btnRgdAlbumsPrev', 'btnRgdAlbumsNext', 'albumsPage', renderRgdLibAlbums);
-  bindPager('btnRgdArtistsPrev', 'btnRgdArtistsNext', 'artistsPage', renderRgdLibArtists);
-  bindPager('btnRgdNewPrev', 'btnRgdNewNext', 'newPage', renderRgdNewReleases);
-  bindPager('btnRgdRecPrev', 'btnRgdRecNext', 'recPage', renderRgdRecommended);
+  const page = document.getElementById('rgdPage');
+  if (page && typeof ResizeObserver === 'function') {
+    let lastWidth = 0;
+    new ResizeObserver(() => {
+      if (!page.clientWidth || page.clientWidth === lastWidth) return;
+      lastWidth = page.clientWidth;
+      requestAnimationFrame(refreshRgdGridLayout);
+    }).observe(page);
+  }
 }
 
 function refreshGenreDetailLocalizedUI() {
-  const canon = genreDetailState.genre || 'Pop/Rock';
-  const zhName = genreDetailState.zhName || ((typeof getRoonGenreZhName === 'function') ? getRoonGenreZhName(canon) : canon);
-  const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
-  const titleEl = document.getElementById('rgdTitle');
-  const subEl = document.getElementById('rgdSubtitle');
-  const bioEl = document.getElementById('rgdBioText');
-  const newHead = document.getElementById('rgdNewReleasesHeading');
+  const { genre, subGenre, albums, artists, tracks } = genreDetailState;
+  const isEn = isRgdEnglish();
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+    return el;
+  };
 
-  if (titleEl) titleEl.textContent = isEn ? canon : zhName;
-  if (subEl) {
-    subEl.textContent = canon;
-    subEl.style.display = isEn ? 'none' : '';
-  }
-  if (newHead) {
-    newHead.textContent = isEn ? `New Releases for ${canon} Fans` : `為 ${zhName} 粉絲推薦的新作品`;
-  }
-  if (bioEl) {
-    bioEl.textContent = (typeof getRoonGenreDescription === 'function')
-      ? getRoonGenreDescription(canon, isEn ? 'en' : 'zh-TW')
-      : '';
-  }
+  setText('rgdTitle', getRgdPageLabel());
+  const subDef = getRgdSubGenreDefs(genre).find(d => d.key === subGenre);
+  const subEl = setText('rgdSubtitle', subDef ? subDef.en : genre);
+  if (subEl) subEl.style.display = isEn ? 'none' : '';
+  const parentEl = setText('btnRgdCrumbParent', getRgdGenreLabel(genre));
+  if (parentEl) parentEl.style.display = subGenre ? '' : 'none';
+  setText('rgdStats', [
+    rgdCountText(albums.length, '張專輯', 'album'),
+    rgdCountText(artists.length, '位藝術家', 'artist'),
+    rgdCountText(tracks.length, '首曲目', 'track')
+  ].join(' • '));
+  const bioLang = isEn ? 'en' : 'zh-TW';
+  const genreBio = getRoonGenreDescription(genre, bioLang);
+  const subBio = subGenre ? getRoonGenreDescription(genre, bioLang, subGenre) : '';
+  const bio = subGenre ? (subBio !== genreBio ? subBio : '') : genreBio;
+  setText('rgdBioText', bio || '');
+  setRgdSectionVisible('rgdBioWrap', !!bio);
+  updateRgdBioToggle();
+
+  renderRgdSubGenres();
   renderRgdLibAlbums();
   renderRgdLibArtists();
   renderRgdNewReleases();
   renderRgdRecommended();
+  renderRgdRelated();
 }
 
-function openGenreDetail(genreName) {
+function openGenreDetail(genreName, subGenreKey = '') {
   bindGenreDetailEventsOnce();
   const canon = canonicalizeGenre(genreName || 'Pop/Rock');
   const zhName = (typeof getRoonGenreZhName === 'function') ? getRoonGenreZhName(canon) : canon;
   const sessionId = ++genreDetailState.sessionId;
 
   const { tracksByGenre, albumsByGenre } = buildGenreBuckets();
-  const matchingTracks = (tracksByGenre.get(canon) || []).slice();
-  const matchingAlbums = (albumsByGenre.get(canon) || []).slice().sort((a, b) => {
+  const genreAlbums = albumsByGenre.get(canon) || [];
+  const subCounts = new Map();
+  genreAlbums.forEach(alb => {
+    if (alb.subGenre) subCounts.set(alb.subGenre, (subCounts.get(alb.subGenre) || 0) + 1);
+  });
+  const subGenres = getRgdSubGenreDefs(canon)
+    .map(def => ({ ...def, count: subCounts.get(def.key) || 0 }))
+    .filter(def => def.count > 0)
+    .sort((a, b) => b.count - a.count);
+  const subGenre = subGenres.some(def => def.key === subGenreKey) ? subGenreKey : '';
+
+  const matchingAlbums = genreAlbums.filter(alb => !subGenre || alb.subGenre === subGenre).sort((a, b) => {
     const pa = (typeof getAlbumPlayCount === 'function') ? getAlbumPlayCount(a) : 0;
     const pb = (typeof getAlbumPlayCount === 'function') ? getAlbumPlayCount(b) : 0;
     if (pb !== pa) return pb - pa;
     return (b.addedAt || 0) - (a.addedAt || 0);
   });
+  const matchingTracks = subGenre
+    ? matchingAlbums.flatMap(alb => alb.tracks || [])
+    : (tracksByGenre.get(canon) || []).slice();
 
   // Aggregate unique artists in this genre sorted by track/album count
   const artistAgg = new Map();
@@ -12645,53 +12762,31 @@ function openGenreDetail(genreName) {
   genreDetailState = {
     genre: canon,
     zhName,
+    subGenre,
+    subGenres,
+    genreAlbumCount: genreAlbums.length,
     albums: matchingAlbums,
     tracks: matchingTracks,
     artists: matchingArtists,
     newReleases: [],
     recommended: [],
-    albumsPage: 0,
-    artistsPage: 0,
-    newPage: 0,
-    recPage: 0,
     sessionId
   };
-
-  // Populate Hero title, subtitle, bio
+  Object.values(_rgdPager).forEach(pager => { pager.start = 0; });
+  _rgdPager.artists.rows = 1;
+  ['btnRgdPlayNow', 'btnRgdShuffle', 'btnRgdQueue'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = matchingTracks.length === 0;
+  });
   const bioEl = document.getElementById('rgdBioText');
-  const bioToggle = document.getElementById('btnRgdBioToggle');
-  const heroBg = document.getElementById('rgdHeroBg');
-
-  refreshGenreDetailLocalizedUI();
   if (bioEl) bioEl.classList.add('is-clamped');
-  if (bioToggle) bioToggle.classList.remove('is-expanded');
 
-  // Set immediate Hero background from featured artist cached portrait, album cover, or cached online genre cover
-  const leadArtist = matchingArtists[0] || null;
-  const cachedOnlineHero = getCachedOnlineGenreCover(canon);
-  const immediateHero = (leadArtist && getImmediateArtistAvatarSrc(leadArtist.name, null))
-    || (matchingAlbums.find(a => a.cover && !String(a.cover).startsWith('data:image/svg'))?.cover ? formatCoverSrc(matchingAlbums.find(a => a.cover && !String(a.cover).startsWith('data:image/svg')).cover) : '')
-    || (cachedOnlineHero ? cachedOnlineHero.url : '');
-  if (heroBg) {
-    heroBg.style.backgroundImage = immediateHero ? `url("${immediateHero}")` : 'none';
-  }
-  if (leadArtist) {
-    fetchArtistPortraitOnline(leadArtist.name).then(url => {
-      if (url && genreDetailState.sessionId === sessionId && heroBg) {
-        heroBg.style.backgroundImage = `url("${url}")`;
-      }
-    }).catch(() => {});
-  } else if (!immediateHero) {
-    fetchOnlineGenreTileCover(canon).then(res => {
-      if (res && res.url && genreDetailState.sessionId === sessionId && heroBg) {
-        heroBg.style.backgroundImage = `url("${res.url}")`;
-      }
-    }).catch(() => {});
-  }
-
+  // 先切換頁面再繪製，才量得到欄數
   navigateTo('genreDetail');
   const mainContentEl = document.getElementById('mainContent');
   if (mainContentEl) mainContentEl.scrollTop = 0;
+  refreshGenreDetailLocalizedUI();
+  renderRgdHeroArt(sessionId);
 
   fetchRgdOnlineDiscovery(canon, sessionId);
 }
@@ -27510,7 +27605,7 @@ function applyAlbumCoverSize(size) {
     localStorage.setItem('rooplayer_album_cover_size', size);
   } catch (e) {}
 
-  document.querySelectorAll('#albumCoverSizePills .size-pill').forEach(btn => {
+  document.querySelectorAll('#albumCoverSizePills .size-pill, #rgdCoverSizePills .size-pill').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-cover-size') === size);
   });
 
@@ -27534,6 +27629,7 @@ function applyAlbumCoverSize(size) {
   ];
 
   gridIds.forEach(id => applyAlbumCoverSizeClass(document.getElementById(id), size));
+  if (state.currentView === 'genreDetail') refreshRgdGridLayout();
   if (_albumsVirtualState) {
     _albumsVirtualState.cardHeight = 0;
     _albumsVirtualState.heightMeasured = false;
@@ -27668,7 +27764,7 @@ function applyKkboxCoverSize(size) {
 
 function setupCoverSizeControls() {
   // 1. Album Library Grid Size Controls
-  const gridPills = document.querySelectorAll('#albumCoverSizePills .size-pill');
+  const gridPills = document.querySelectorAll('#albumCoverSizePills .size-pill, #rgdCoverSizePills .size-pill');
   gridPills.forEach(pill => {
     pill.addEventListener('click', (e) => {
       e.stopPropagation();

@@ -15134,200 +15134,118 @@ button.np-info-chip:hover {
 }
 
 /* =========================================================================
-   Roon-Style Genre Detail Landing Page (viewGenreDetail)
+   Genre Detail (viewGenreDetail)：主類型與子類型共用，Tonal Studio
    ========================================================================= */
-#viewGenreDetail {
-  max-width: 800px;
-  width: 100%;
-  margin: 0 auto;
-}
-
 .rgd-page {
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  padding-bottom: 36px;
-  max-width: 800px;
   width: 100%;
+  max-width: 1080px;
   margin: 0 auto;
+  padding-bottom: 48px;
+  box-sizing: border-box;
 }
 
 .rgd-hero {
-  position: relative;
-  height: 310px;
-  border-radius: 8px;
+  display: flex;
+  align-items: flex-start;
+  gap: 32px;
+  margin-bottom: 32px;
+}
+
+/* 封面拼貼：每格都是正方形，封面不變形 */
+.rgd-hero-art {
+  flex: 0 0 212px;
+  width: 212px;
+  height: 212px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  border-radius: 2px;
   overflow: hidden;
-  background: linear-gradient(125deg, #5a6278 0%, #3d4457 100%);
+  background: var(--overview-tonal);
+}
+
+.rgd-hero-art.is-mosaic {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.rgd-hero-art img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  display: block;
+}
+
+.rgd-hero-art img.is-clickable {
+  cursor: pointer;
+}
+
+.rgd-hero-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.rgd-crumbs {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  font-size: 12px;
 }
 
-.rgd-hero-bg {
-  position: absolute;
-  inset: 0;
-  background-size: cover;
-  background-position: center 25%;
-  background-repeat: no-repeat;
-  transform: scale(1.02);
-  filter: brightness(1.08) saturate(1.04);
-  transition: opacity 0.35s ease;
+.rgd-crumb {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s ease;
 }
 
-.rgd-hero-scrim {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    rgba(22, 25, 34, 0.48) 0%,
-    rgba(22, 25, 34, 0.24) 36%,
-    rgba(22, 25, 34, 0.04) 64%,
-    rgba(22, 25, 34, 0.08) 100%
-  ),
-  linear-gradient(
-    180deg,
-    rgba(22, 25, 34, 0.0) 45%,
-    rgba(22, 25, 34, 0.24) 100%
-  );
+.rgd-crumb:hover {
+  color: var(--album-accent);
 }
 
-.rgd-hero-content {
-  position: relative;
-  z-index: 2;
-  padding: 32px 36px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: 68%;
+.rgd-crumb + .rgd-crumb::before {
+  content: '/';
+  margin: 0 8px;
+  color: var(--text-muted);
 }
 
 .rgd-title {
   margin: 0;
-  font-size: 46px;
-  font-weight: 700;
-  line-height: 1.12;
-  color: #ffffff;
-  letter-spacing: 0.01em;
-  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.38);
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
 }
 
 .rgd-subtitle {
-  font-size: 16px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.88);
-  margin-bottom: 14px;
-}
-
-.rgd-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.rgd-play-split {
-  position: relative;
-  display: inline-flex;
-  align-items: stretch;
-  border-radius: 999px;
-  background: #6c63ff;
-  box-shadow: 0 6px 18px rgba(108, 99, 255, 0.36);
-}
-
-.rgd-play-main {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 16px 8px 18px;
-  border: none;
-  background: transparent;
-  color: #ffffff;
+  margin-top: 2px;
   font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  border-radius: 999px 0 0 999px;
-  transition: background 0.16s ease;
+  color: var(--text-muted);
 }
 
-.rgd-play-caret {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  border: none;
-  border-left: 1px solid rgba(255, 255, 255, 0.24);
-  background: transparent;
-  color: #ffffff;
-  cursor: pointer;
-  border-radius: 0 999px 999px 0;
-  transition: background 0.16s ease;
+.rgd-stats {
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
 }
 
-.rgd-play-main:hover,
-.rgd-play-caret:hover {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.rgd-dropdown {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  min-width: 185px;
-  background: var(--bg-card, #1d202c);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  padding: 6px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
-  z-index: 30;
-}
-
-.rgd-dropdown-item {
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: none;
-  color: var(--text-main);
-  padding: 8px 10px;
-  border-radius: 6px;
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: background 0.14s ease;
-}
-
-.rgd-dropdown-item:hover {
-  background: rgba(124, 92, 255, 0.14);
-  color: var(--album-accent);
-}
-
-.rgd-more-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.42);
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background 0.16s ease, border-color 0.16s ease;
-}
-
-.rgd-more-btn:hover {
-  background: rgba(255, 255, 255, 0.24);
-  border-color: rgba(255, 255, 255, 0.72);
-}
-
-/* Editorial Genre Bio */
 .rgd-bio-wrap {
-  max-width: 920px;
-  margin: -6px auto 0;
-  width: 100%;
-  text-align: left;
+  max-width: 720px;
+  margin-top: 10px;
 }
 
 .rgd-bio-text {
   margin: 0;
-  font-size: 13.5px;
-  line-height: 1.8;
+  font-size: 13px;
+  line-height: 1.75;
   color: var(--text-sub);
 }
 
@@ -15339,214 +15257,144 @@ button.np-info-chip:hover {
 }
 
 .rgd-bio-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 6px auto 0;
-  width: 32px;
-  height: 22px;
+  margin-top: 2px;
+  padding: 0;
   border: none;
   background: transparent;
   color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: transform 0.2s ease, color 0.16s ease;
+  transition: color 0.15s ease;
 }
 
 .rgd-bio-toggle:hover {
   color: var(--text-main);
 }
 
-.rgd-bio-toggle.is-expanded {
-  transform: rotate(180deg);
+.rgd-actions {
+  margin-top: 16px;
 }
 
-/* Section Headers */
-.rgd-section {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.rgd-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.rgd-section-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text-main);
-}
-
-.rgd-section-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.rgd-nav-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text-main);
-  font-size: 16px;
-  line-height: 1;
+.rgd-actions .btn {
+  width: 30px;
+  height: 30px;
+  padding: 0 !important;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.rgd-actions .btn svg {
+  display: block;
+  pointer-events: none;
+}
+
+.rgd-actions .btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* 子類型切換列 */
+.rgd-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 32px;
+}
+
+.rgd-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: none;
+  border-radius: 2px;
+  background: var(--overview-tonal);
+  color: var(--text-sub);
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.rgd-nav-btn:hover:not(:disabled) {
-  background: rgba(124, 92, 255, 0.15);
-  border-color: rgba(124, 92, 255, 0.4);
-  color: var(--album-accent);
+.rgd-chip:hover {
+  background: var(--overview-tonal-hover);
+  color: var(--text-main);
 }
 
-.rgd-nav-btn:disabled {
+.rgd-chip.active {
+  background: var(--album-accent);
+  color: var(--album-accent-fg);
+  font-weight: 600;
+}
+
+.rgd-chip-count {
+  font-size: 11px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.rgd-section {
+  margin-bottom: 36px;
+}
+
+.rgd-section-head {
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+
+.rgd-section-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.rgd-section-controls .roo-nav-arrow-btn:disabled {
   opacity: 0.3;
   cursor: default;
 }
 
-.rgd-more-pill {
-  padding: 4px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--text-sub);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
+/* 專輯卡片有內距，往外推齊標題左緣 */
+.rgd-section .album-grid {
+  --rgd-card-pad: 10px;
+  margin: 0 calc(-1 * var(--rgd-card-pad));
 }
 
-.rgd-more-pill:hover {
-  background: rgba(124, 92, 255, 0.15);
-  border-color: rgba(124, 92, 255, 0.4);
-  color: var(--album-accent);
+.rgd-section .album-grid.cover-size-xsmall { --rgd-card-pad: 5px; }
+.rgd-section .album-grid.cover-size-small { --rgd-card-pad: 8px; }
+.rgd-section .album-grid.cover-size-large { --rgd-card-pad: 16px; }
+
+.rgd-section .album-grid > .rgd-empty-hint {
+  margin: 0 var(--rgd-card-pad);
 }
 
-/* 1. Library Albums Small-Size 8-col Row (matches cover-size-small) */
-.rgd-albums-row {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.rgd-album-card {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  cursor: pointer;
-  min-width: 0;
-}
-
-.rgd-album-cover-wrap {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  border-radius: 4px;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.05);
-  margin-bottom: 3px;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
-  transition: transform 0.18s ease, box-shadow 0.18s ease;
-}
-
-.rgd-album-card:hover .rgd-album-cover-wrap {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
-}
-
-.rgd-album-cover {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.rgd-lib-check {
-  position: absolute;
-  left: 6px;
-  bottom: 6px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: rgba(15, 23, 42, 0.85);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
-}
-
-.rgd-album-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-main);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rgd-album-artist {
-  font-size: 11px;
-  color: var(--text-sub);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rgd-album-spec {
-  font-size: 10px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 2. Library Artists Small-Size 8-col Circular Row (matches artist-size-small) */
 .rgd-artists-row {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 18px 14px;
 }
 
 .rgd-artist-card {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  cursor: pointer;
   min-width: 0;
+  cursor: pointer;
 }
 
 .rgd-artist-circle {
   width: 92px;
   height: 92px;
-  max-width: 100%;
-  aspect-ratio: 1 / 1;
+  margin-bottom: 8px;
   border-radius: 50%;
   overflow: hidden;
-  background: linear-gradient(135deg, rgba(124, 92, 255, 0.22), rgba(56, 189, 248, 0.14));
+  background: var(--overview-tonal);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.rgd-artist-card:hover .rgd-artist-circle {
-  transform: scale(1.05);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
 }
 
 .rgd-artist-img {
@@ -15559,268 +15407,116 @@ button.np-info-chip:hover {
 
 .rgd-artist-initial {
   font-size: 28px;
-  font-weight: 700;
-  color: var(--album-accent);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.rgd-artist-name,
+.rgd-artist-count {
+  max-width: 100%;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rgd-artist-name {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-main);
-  text-align: center;
-  max-width: 100%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  transition: color 0.15s ease;
 }
 
-/* 3. New Releases 3x2 Grid */
-.rgd-new-releases-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
+.rgd-artist-card:hover .rgd-artist-name {
+  color: var(--album-accent);
 }
 
-.rgd-new-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--border-color);
-  cursor: pointer;
-  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
-  min-width: 0;
-  min-height: 96px;
-}
-
-.rgd-new-card:hover {
-  background: rgba(124, 92, 255, 0.08);
-  border-color: rgba(124, 92, 255, 0.35);
-  transform: translateY(-2px);
-}
-
-.rgd-new-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
-}
-
-.rgd-new-artist {
-  font-size: 15.5px;
-  font-weight: 600;
-  line-height: 1.25;
-  color: var(--text-main);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rgd-new-title {
-  font-size: 12px;
-  color: var(--text-sub);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rgd-new-date {
+.rgd-artist-count {
+  margin-top: 1px;
   font-size: 11px;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.rgd-new-source {
-  margin-top: 3px;
-  color: var(--text-muted);
-  display: inline-flex;
+/* 橫式卡片：新作品與相關類型共用 */
+.rgd-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px 12px;
+}
+
+.rgd-tile {
+  display: flex;
   align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 2px;
+  background: var(--overview-tonal);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
 }
 
-.rgd-new-cover {
-  width: 64px;
-  height: 64px;
+.rgd-tile:hover {
+  background: var(--overview-tonal-hover);
+}
+
+.rgd-tile-cover {
+  width: 60px;
+  height: 60px;
+  flex-shrink: 0;
   border-radius: 2px;
   object-fit: cover;
-  flex-shrink: 0;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+  background: var(--overview-tonal-hover);
 }
 
-/* 4. Recommended Albums (Roon Cobalt-Blue Banner) */
-.rgd-recommended-banner {
-  background: linear-gradient(135deg, #3b4cf0 0%, #4b5cff 100%);
-  border-radius: 8px;
-  padding: 20px 22px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.rgd-rec-head {
-  border-bottom: none;
-  padding-bottom: 0;
-}
-
-.rgd-rec-title {
-  color: #ffffff;
-}
-
-.rgd-nav-btn-light {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.25);
-  color: #ffffff;
-}
-
-.rgd-nav-btn-light:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.34);
-  border-color: rgba(255, 255, 255, 0.5);
-  color: #ffffff;
-}
-
-.rgd-rec-grid {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.rgd-rec-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  cursor: pointer;
+.rgd-tile-meta {
+  flex: 1;
   min-width: 0;
 }
 
-.rgd-rec-cover-wrap {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  border-radius: 4px;
+.rgd-tile-meta > div {
+  white-space: nowrap;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.22);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26);
-  transition: transform 0.18s ease;
+  text-overflow: ellipsis;
 }
 
-.rgd-rec-card:hover .rgd-rec-cover-wrap {
-  transform: translateY(-3px);
-}
-
-.rgd-rec-cover {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.rgd-rec-badge {
-  position: absolute;
-  left: 8px;
-  bottom: 8px;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: rgba(15, 23, 42, 0.85);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.rgd-rec-album-title {
-  font-size: 12.5px;
+.rgd-tile-title {
+  font-size: 13px;
   font-weight: 600;
-  color: #ffffff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--text-main);
 }
 
-.rgd-rec-album-artist {
+.rgd-tile-sub {
+  margin-top: 2px;
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.78);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--text-sub);
+}
+
+.rgd-tile-note {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .rgd-empty-hint {
   grid-column: 1 / -1;
-  padding: 20px 12px;
+  padding: 16px 18px;
+  border-radius: 2px;
+  background: var(--overview-tonal);
   font-size: 13px;
   color: var(--text-muted);
 }
 
-.rgd-rec-empty {
-  grid-column: 1 / -1;
-  padding: 20px 12px;
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.82);
-}
-
-/* Light Theme Refinements */
-[data-theme="light"] h1.rgd-title,
-[data-theme="light"] .rgd-title,
-[data-theme="light"] h2.rgd-rec-title,
-[data-theme="light"] .rgd-rec-title {
-  color: #ffffff !important;
-}
-
-[data-theme="light"] .rgd-subtitle {
-  color: rgba(255, 255, 255, 0.9) !important;
-}
-
-[data-theme="light"] .rgd-new-card {
-  background: #f5f6fa;
-  border-color: rgba(15, 23, 42, 0.06);
-}
-
-[data-theme="light"] .rgd-new-card:hover {
-  background: #eef0fb;
-  border-color: rgba(108, 99, 255, 0.3);
-}
-
-[data-theme="light"] .rgd-nav-btn,
-[data-theme="light"] .rgd-more-pill {
-  background: #f1f5f9;
-  border-color: rgba(15, 23, 42, 0.08);
-  color: #334155;
-}
-
-[data-theme="light"] .rgd-dropdown {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.12);
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
-}
-
-@media (max-width: 1150px) {
-  .rgd-albums-row,
-  .rgd-artists-row,
-  .rgd-rec-grid {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-  .rgd-new-releases-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 780px) {
+@media (max-width: 860px) {
   .rgd-hero {
-    height: 240px;
+    gap: 22px;
   }
-  .rgd-title {
-    font-size: 32px;
-  }
-  .rgd-albums-row,
-  .rgd-artists-row,
-  .rgd-rec-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .rgd-new-releases-grid {
-    grid-template-columns: 1fr;
+  .rgd-hero-art {
+    flex-basis: 148px;
+    width: 148px;
+    height: 148px;
   }
 }
 
