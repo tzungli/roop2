@@ -717,24 +717,31 @@ pub async fn library_scan_folder(
         let p = Path::new(&scan_path);
         // Without recorded file states (e.g. database upgrade postponed) every file is read
         let known = scan_db.get_scanned_file_states().unwrap_or_default();
-        scan_directory_incremental(p, &covers, &known, &cancel_for_worker, move |prog| {
+        let mut outcome = scan_directory_incremental(p, &covers, &known, &cancel_for_worker, move |prog| {
             let _ = app_clone.emit("library:scanProgress", serde_json::json!({
                 "current": prog.current,
                 "total": prog.total,
                 "file": prog.file,
                 "currentFile": prog.file
             }));
-        })
+        })?;
+        let moved = if cancel_for_worker.load(Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            scan_db.adopt_moved_files(&mut outcome)?
+        };
+        anyhow::Ok((outcome, moved))
     })
     .await;
 
     folder_scan_ctrl.finish_scan(&cancel_token);
 
-    let outcome = scan_result
+    let (outcome, moved) = scan_result
         .map_err(|e| format!("scan task join error: {}", e))?
         .map_err(|e| e.to_string())?;
 
-    if outcome.canceled || cancel_token.load(Ordering::SeqCst) {
+    // Songs that were moved in the library have to be reported, even if the scan is stopped now
+    if outcome.canceled || (moved.is_empty() && cancel_token.load(Ordering::SeqCst)) {
         return Ok(serde_json::json!({
             "ok": false,
             "canceled": true,
@@ -778,11 +785,16 @@ pub async fn library_scan_folder(
     let _ = state.db.save_file_genres(&outcome.genres);
     let _ = state.db.add_folder(&folder_path);
 
+    let found = outcome.found;
+    let scanned_folder = folder_path.clone();
     let all_tracks = {
         let db = state.db.clone();
         let cache = state.catalog_cache.clone();
         let tracks_cache = state.tracks_cache.clone();
         tokio::task::spawn_blocking(move || -> Result<(Vec<TrackRecord>, CatalogPayload), String> {
+            if let Err(e) = db.mark_missing_files(Path::new(&scanned_folder), &found) {
+                tracing::warn!("Could not mark missing files: {}", e);
+            }
             db.refresh_genres().map_err(|e| e.to_string())?;
             let mut all_tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
             let built = Arc::new(LibraryCatalog::build_from_tracks(&mut all_tracks));
@@ -806,8 +818,39 @@ pub async fn library_scan_folder(
         "folders": all_folders,
         "catalog": all_tracks.1,
         "newCount": scanned_tracks.len(),
+        "moved": moved,
+        "missing": state.db.missing_track_ids().unwrap_or_default(),
         "folderPath": folder_path
     }))
+}
+
+/// Takes the songs whose file is gone out of the library (see `remove_missing_tracks`).
+#[tauri::command]
+pub async fn library_remove_missing(state: State<'_, LibraryState>) -> Result<serde_json::Value, String> {
+    let db = state.db.clone();
+    let cache = state.catalog_cache.clone();
+    let tracks_cache = state.tracks_cache.clone();
+    tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let removed = db.remove_missing_tracks().map_err(|e| e.to_string())?;
+        let mut tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+        let built = Arc::new(LibraryCatalog::build_from_tracks(&mut tracks));
+        let catalog = built.payload.clone();
+        if let Ok(mut guard) = cache.write() {
+            *guard = Some(built);
+        }
+        let result = serde_json::json!({
+            "removed": removed,
+            "tracks": tracks,
+            "catalog": catalog,
+            "missing": db.missing_track_ids().unwrap_or_default()
+        });
+        if let Ok(mut guard) = tracks_cache.write() {
+            *guard = Some(Arc::new(tracks));
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("remove missing join error: {}", e))?
 }
 
 fn spawn_legacy_rg_source_backfill_once(app: AppHandle, db: Arc<LibraryDatabase>) {
@@ -979,6 +1022,7 @@ pub async fn library_load_saved(
         "totalTracks": total_tracks,
         "hasMoreTracks": total_tracks > first_len,
         "folders": payload.folders,
+        "missing": state.db.missing_track_ids().unwrap_or_default(),
         "catalog": payload.catalog
     }))
 }

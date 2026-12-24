@@ -624,6 +624,7 @@ async fn main() {
             samba_connect_and_scan,
             samba_discover_servers,
             library_scan_folder,
+            library_remove_missing,
             library_cancel_scan,
             library_load_saved,
             library_load_tracks_chunk,

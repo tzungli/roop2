@@ -516,6 +516,13 @@
       }
       return res;
     },
+    removeMissingTracks: async () => {
+      const res = await invoke('library_remove_missing');
+      if (res && Array.isArray(res.tracks)) {
+        res.tracks.forEach(normalizeShimTrack);
+      }
+      return res;
+    },
     updateAlbumArtist: (albumTitle, artistName) => invoke('library_update_album_artist', { albumTitle, artistName }),
     pickCoverImage: () => invoke('library_pick_cover_image'),
     updateAlbumMetadata: (payload) => invoke('library_update_album_metadata', { payload }),

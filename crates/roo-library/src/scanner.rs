@@ -28,6 +28,8 @@ pub struct ScanDirectoryOutcome {
     pub canceled: bool,
     /// The genre text of every file that was read, by track.
     pub genres: Vec<(String, String)>,
+    /// Path of every audio file in the folder, including the ones that did not have to be read.
+    pub found: Vec<String>,
 }
 
 struct AudioFileEntry {
@@ -205,10 +207,12 @@ where
             credits: Vec::new(),
             stamps: Vec::new(),
             genres: Vec::new(),
+            found: Vec::new(),
             canceled: true,
         });
     }
 
+    let found: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().to_string()).collect();
     let total = files.len();
     if total == 0 {
         return Ok(ScanDirectoryOutcome {
@@ -216,6 +220,7 @@ where
             credits: Vec::new(),
             stamps: Vec::new(),
             genres: Vec::new(),
+            found,
             canceled: false,
         });
     }
@@ -234,6 +239,7 @@ where
             credits: Vec::new(),
             stamps: Vec::new(),
             genres: Vec::new(),
+            found,
             canceled: false,
         });
     }
@@ -308,6 +314,7 @@ where
             credits: Vec::new(),
             stamps: Vec::new(),
             genres: Vec::new(),
+            found: Vec::new(),
             canceled: true,
         });
     }
@@ -341,6 +348,7 @@ where
         credits,
         genres,
         stamps,
+        found,
         canceled: false,
     })
 }
@@ -531,7 +539,7 @@ fn read_file_metadata_with_credits_ctx(
     Ok((track, credits, raw_genre))
 }
 
-fn md5_hash(data: &[u8]) -> u128 {
+pub(crate) fn md5_hash(data: &[u8]) -> u128 {
     // Simple 128-bit FNV-1a hash
     let mut hash = 0x6c62272e07bb014262b821756295c58du128;
     for &b in data {

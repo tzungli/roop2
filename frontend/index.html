@@ -1696,6 +1696,9 @@
             <button class="btn btn-secondary" id="btnImportLibrary" title="匯入資料庫備份檔並合併（自動略過重複曲目與資料夾）">
               <span>匯入資料庫</span>
             </button>
+            <button type="button" class="btn btn-secondary" data-clear-missing style="display: none;">
+              <span>清除找不到的歌曲</span>
+            </button>
           </div>
           
           <!-- Scan Progress Indicator -->
@@ -1821,6 +1824,9 @@
             <h3>已連線的 SAMBA 網路資料夾</h3>
             <p>已成功掛載的區域網路音樂庫，曲目已全量匯總至總覽、專輯與曲目頁面。</p>
           </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-clear-missing style="display: none; margin-bottom: 12px;">
+            <span>清除找不到的歌曲</span>
+          </button>
           <div class="folder-list" id="networkFoldersList">
             <div class="empty-folder-hint">尚未加入任何 SAMBA 網路資料夾，請點擊上方按鈕瀏覽或手動輸入 NAS 共用設定。</div>
           </div>
@@ -6284,6 +6290,7 @@
   <script defer src="i18n.js"></script>
   <script defer src="device-icons.js"></script>
   <script defer src="cache-settings.js"></script>
+  <script defer src="missing-files.js"></script>
   <script defer src="track-actions.js"></script>
   <script defer src="lyrics-backdrop.js"></script>
   <script defer src="app.js"></script>
