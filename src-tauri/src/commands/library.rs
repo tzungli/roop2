@@ -2210,6 +2210,118 @@ pub async fn library_export(
     Ok(summary)
 }
 
+/// What a person changed by hand in the library a backup was made from.
+struct BackupEdits {
+    ids: std::collections::HashSet<String>,
+    /// People entered by hand, per track.
+    people: std::collections::HashMap<String, Vec<CreditRecord>>,
+    /// Credit roles a person decided on, per track.
+    roles: std::collections::HashMap<String, Vec<String>>,
+    tracks: serde_json::Value,
+    /// `None`: made by a version that did not keep chosen genres separately.
+    genres: Option<serde_json::Value>,
+}
+
+impl BackupEdits {
+    fn read(json: &serde_json::Value) -> Self {
+        let list = |name: &str| {
+            json.get(name).or_else(|| json.get("data").and_then(|d| d.get(name))).and_then(|v| v.as_array())
+        };
+        let mut people: std::collections::HashMap<String, Vec<CreditRecord>> = std::collections::HashMap::new();
+        for c in list("credits").map(|c| parse_credit_inputs(c, "local_tag")).unwrap_or_default() {
+            if c.source == roo_library::SOURCE_MANUAL && !c.track_id.is_empty() {
+                people.entry(c.track_id.clone()).or_default().push(c);
+            }
+        }
+        let mut roles: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        if let Some(locks) = json.pointer("/metadataKv/manual_credits").and_then(|v| v.as_object()) {
+            for key in locks.keys() {
+                if let (Some(id), Some((_, role))) = (roo_library::locked_track_id(key), key.rsplit_once('|')) {
+                    roles.entry(id.to_string()).or_default().push(role.to_string());
+                }
+            }
+        }
+        BackupEdits {
+            ids: list("manualEditedTrackIds")
+                .map(|ids| ids.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                .unwrap_or_default(),
+            people,
+            roles,
+            tracks: json.pointer("/metadataKv/manual_track").cloned().unwrap_or_default(),
+            genres: json.pointer("/metadataKv/manual_genre").cloned(),
+        }
+    }
+
+    /// The edits of `t` for the same file in this library, where it is called `local_id`.
+    /// `locks_here` are the roles decided on in this library; those of whole albums stay as they are.
+    fn for_track(
+        &self,
+        t: &TrackRecord,
+        local_id: &str,
+        locks_here: &std::collections::HashSet<String>,
+    ) -> roo_library::AlbumMetadataUpdate {
+        let entry = |v: &serde_json::Value| match v.get(&t.id) {
+            Some(serde_json::Value::String(s)) => serde_json::from_str(s).unwrap_or_default(),
+            Some(v) => v.clone(),
+            None => serde_json::Value::Null,
+        };
+        let kept = entry(&self.tracks);
+        let number = |name: &str| kept[name].as_u64().map(|n| n as u32);
+        let genre = match &self.genres {
+            Some(all) => {
+                let g = entry(all);
+                ["sub", "genre"].iter().find_map(|k| g[*k].as_str().filter(|s| !s.is_empty())).map(str::to_string)
+            }
+            None => Some(t.genre.trim().to_string()).filter(|g| !g.is_empty() && !g.eq_ignore_ascii_case("unknown")),
+        };
+        let people = self.people.get(&t.id).map(Vec::as_slice).unwrap_or_default();
+        let album_key = canonical_album_key_for_track(t);
+        let credits = self
+            .roles
+            .get(&t.id)
+            .into_iter()
+            .flatten()
+            .filter(|role| !locks_here.contains(&format!("album:{album_key}|{role}")))
+            .map(|role| roo_library::RoleEdit {
+                role: role.clone(),
+                people: people
+                    .iter()
+                    .filter(|c| c.role == *role)
+                    .map(|c| roo_library::PersonEdit {
+                        track_id: local_id.to_string(),
+                        name: c.person_name.clone(),
+                        role_raw: c.role_raw.clone(),
+                    })
+                    .collect(),
+            })
+            // Changing the artist of the track already covers this
+            .filter(|e| e.role != "artist" || !e.people.is_empty())
+            .collect();
+        roo_library::AlbumMetadataUpdate {
+            track_ids: vec![local_id.to_string()],
+            album: Some(t.album.clone()),
+            album_artist: Some(t.album_artist.clone()),
+            artist: Some(t.artist.clone()),
+            year: t.year,
+            clear_year: t.year.is_none(),
+            genre,
+            cover_path: t
+                .cover_path
+                .clone()
+                .filter(|c| extract_custom_cover_filename(c).is_some() && Path::new(c).exists()),
+            tracks: vec![roo_library::TrackEdit {
+                id: local_id.to_string(),
+                title: kept["title"].as_str().map(str::to_string),
+                artist: None,
+                track_number: number("trackNumber"),
+                disk_number: number("diskNumber"),
+            }],
+            credits,
+            ..Default::default()
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn library_import(
     app: AppHandle,
@@ -2240,13 +2352,18 @@ pub async fn library_import(
         .into_iter()
         .collect();
 
-    let mut existing_tracks: std::collections::HashSet<String> = state
+    let mut existing_tracks: std::collections::HashMap<String, String> = state
         .db
         .get_all_tracks()
         .unwrap_or_default()
         .into_iter()
-        .map(|t| t.path)
+        .map(|t| (t.path, t.id))
         .collect();
+    let backup_edits = BackupEdits::read(&json);
+    let edited_here = state.db.manual_edited_track_ids();
+    let locks_here: std::collections::HashSet<String> =
+        state.db.kv_cache_get_all(roo_library::NS_CREDITS).unwrap_or_default().into_keys().collect();
+    let mut edits_to_restore = Vec::new();
 
     let mut folders_added = Vec::new();
     let mut folders_skipped = Vec::new();
@@ -2358,15 +2475,20 @@ pub async fn library_import(
             if track.album_artist.is_empty() {
                 track.album_artist = track.artist.clone();
             }
-            if existing_tracks.contains(&track.path) {
+            if let Some(local_id) = existing_tracks.get(&track.path) {
+                // What was edited by hand in this library wins over the backup
+                let restore = backup_edits.ids.contains(&track.id) && !edited_here.contains(local_id);
+                if restore {
+                    edits_to_restore.push(backup_edits.for_track(&track, local_id, &locks_here));
+                }
                 tracks_skipped.push(serde_json::json!({
                     "title": track.title,
                     "artist": track.artist,
                     "path": track.path,
-                    "reason": "曲目路徑已存在，已自動略過重複"
+                    "reason": if restore { "曲目路徑已存在，已還原手動修改" } else { "曲目路徑已存在，已自動略過重複" }
                 }));
             } else {
-                existing_tracks.insert(track.path.clone());
+                existing_tracks.insert(track.path.clone(), track.id.clone());
                 tracks_to_insert.push(track);
             }
         }
@@ -2380,6 +2502,16 @@ pub async fn library_import(
         .db
         .bulk_upsert_tracks(&tracks_to_insert)
         .map_err(|e| format!("寫入曲庫資料失敗: {}", e))?;
+
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        for edit in &edits_to_restore {
+            db.update_album_metadata(edit).map_err(|e| format!("還原手動修改失敗: {}", e))?;
+        }
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|e| format!("import edits join error: {}", e))??;
 
     if let Some(credits_arr) = json
         .get("credits")
@@ -2426,20 +2558,12 @@ pub async fn library_import(
         }
     }
 
-    if let Some(ids_arr) = json
-        .get("manualEditedTrackIds")
-        .or_else(|| json.get("data").and_then(|d| d.get("manualEditedTrackIds")))
-        .and_then(|v| v.as_array())
-    {
-        let ids: Vec<String> = ids_arr
-            .iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect();
-        if !ids.is_empty() {
-            let _ = state.db.merge_manual_edited_track_ids(&ids);
-            if json.pointer("/metadataKv/manual_genre").is_none() {
-                let _ = state.db.keep_genres_as_manual(&ids);
-            }
+    // Tracks that were already here were marked together with their edits above
+    let ids: Vec<String> = backup_edits.ids.intersection(&added_ids).cloned().collect();
+    if !ids.is_empty() {
+        let _ = state.db.merge_manual_edited_track_ids(&ids);
+        if backup_edits.genres.is_none() {
+            let _ = state.db.keep_genres_as_manual(&ids);
         }
     }
 
@@ -4461,6 +4585,49 @@ pub async fn library_replaygain_scan_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_brings_back_edits_of_tracks_that_are_already_here() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let track = |id: &str, artist: &str, album: &str| {
+            TrackRecord::from_json_value(&serde_json::json!({
+                "id": id, "filePath": "D:/Music/1.flac", "title": "Track 1", "artist": artist,
+                "albumArtist": artist, "album": album, "genre": "Pop", "year": 1999, "trackNumber": 1
+            }))
+        };
+        db.bulk_upsert_tracks(&[track("here", "File Artist", "File Album")]).unwrap();
+        let file_composer: Vec<serde_json::Value> = vec![serde_json::json!({
+            "trackId": "here", "albumKey": canonical_album_key_for_track(&track("here", "File Artist", "File Album")),
+            "personName": "File Composer", "role": "composer", "source": "local_tag"
+        })];
+        assert_eq!(parse_credit_inputs(&file_composer, "local_tag").len(), 1);
+        db.upsert_credits(&parse_credit_inputs(&file_composer, "local_tag"), &[]).unwrap();
+
+        let old = track("old", "Right Artist", "Right Album");
+        let backup = serde_json::json!({
+            "manualEditedTrackIds": ["old"],
+            "credits": [{ "trackId": "old", "albumKey": canonical_album_key_for_track(&old),
+                          "personName": "Right Composer", "role": "composer", "source": "manual" }],
+            "metadataKv": {
+                "manual_track": { "old": { "title": "Right Title", "trackNumber": 7, "manual": true } },
+                "manual_genre": { "old": "{\"genre\":\"Jazz\",\"sub\":\"\",\"manual\":true}" },
+                "manual_credits": { "old|composer": {} }
+            }
+        });
+        let edit = BackupEdits::read(&backup).for_track(&old, "here", &Default::default());
+        assert_eq!(db.update_album_metadata(&edit).unwrap(), 1);
+
+        let t = db.get_all_tracks().unwrap().remove(0);
+        assert_eq!((t.id.as_str(), t.artist.as_str(), t.album.as_str()), ("here", "Right Artist", "Right Album"));
+        assert_eq!((t.title.as_str(), t.track_number, t.genre.as_str()), ("Right Title", Some(7), "Jazz"));
+        assert!(db.manual_edited_track_ids().contains("here"));
+        let composers = db.find_composer_matches("composer").unwrap().0;
+        assert_eq!(composers.get("here").map(String::as_str), Some("Right Composer"));
+
+        // A rescan of the file does not undo it
+        db.bulk_upsert_tracks(&[track("here", "File Artist", "File Album")]).unwrap();
+        assert_eq!(db.get_all_tracks().unwrap()[0].artist, "Right Artist");
+    }
 
     fn write_test_wav(path: &Path, num_frames: usize) {
         let data_bytes = (num_frames * 4) as u32;
