@@ -2478,7 +2478,8 @@ h1, h2, h3, h4, h5, h6 {
   color: var(--text-muted);
 }
 
-#allTracksTable .track-album-cell .track-album-link {
+#allTracksTable .track-album-cell .track-album-link,
+#historyTracksTable .track-album-cell .track-album-link {
   display: inline-block;
   max-width: 100%;
   overflow: hidden;

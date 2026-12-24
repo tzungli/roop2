@@ -11290,10 +11290,25 @@ function formatTrackDetailChipText(t) {
   return isTrackDsd ? 'DSD 1b' : `${trackFmt} ${t.bitsPerSample || 16}b`;
 }
 
+// v4 在第 3 欄插入專輯名稱：沿用 v3 已調整的欄寬並往後移一欄（v3 保留給舊版使用）
+function migrateHistoryColWidths() {
+  try {
+    const key = 'rooplayer_col_widths_history_tracks_';
+    const old = localStorage.getItem(key + 'v3');
+    if (!old || localStorage.getItem(key + 'v4')) return;
+    const widths = {};
+    Object.entries(JSON.parse(old) || {}).forEach(([idx, width]) => {
+      widths[Number(idx) >= 3 ? Number(idx) + 1 : idx] = width;
+    });
+    localStorage.setItem(key + 'v4', JSON.stringify(widths));
+  } catch (e) {}
+}
+
 function setupResizableTables() {
   setupResizableTable('allTracksTable', 'all_tracks_v4');
   setupResizableTable('favTracksTable', 'fav_tracks_v2');
-  setupResizableTable('historyTracksTable', 'history_tracks_v3');
+  migrateHistoryColWidths();
+  setupResizableTable('historyTracksTable', 'history_tracks_v4');
   setupResizableTable('detailTracklistTable', 'album_detail_tracks_v3');
 }
 
@@ -26694,11 +26709,12 @@ function renderPlaybackHistory() {
             <span class="track-credit-group">
               <button type="button" class="track-credit-inline-btn history-artist-link" title="前往藝術家頁面">${artistLabel}</button>
               <span class="track-credit-sep" aria-hidden="true"> • </span>
-              <button type="button" class="track-credit-inline-btn history-album-link" title="前往專輯頁面">${albumLabel}</button>
-              <span class="track-credit-sep" aria-hidden="true"> • </span>
               <span class="track-credit-role-label">${agoLabel}</span>
             </span>
           </div>
+        </td>
+        <td class="track-album-cell">
+          <button type="button" class="track-credit-inline-btn track-album-link" title="前往專輯頁面">${albumLabel}</button>
         </td>
         <td class="track-yt-cell">${onlineLinksHtml}</td>
         <td><span class="format-chip">${escapeXml(trackChipText)}</span></td>
@@ -26739,7 +26755,7 @@ function renderPlaybackHistory() {
           }
           return;
         }
-        if (e.target.closest('.history-album-link')) {
+        if (e.target.closest('.track-album-link')) {
           e.stopPropagation();
           const foundAlbum = findAlbumForTrack(track);
           if (foundAlbum) {
