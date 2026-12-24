@@ -1222,6 +1222,7 @@ pub fn normalize_musicbrainz_credit_roles(raw_type: &str, attributes: &[String])
     if t.contains("instrument")
         || t.contains("performer")
         || t.contains("conductor")
+        || t.contains("orchestra")
         || t.contains("chorus master")
         || t == "programming"
         || t == "remixer"

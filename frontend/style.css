@@ -24195,3 +24195,219 @@ html:not([data-os="mac"]) .mac-only {
     font-size: 10.5px;
   }
 }
+
+/* ===== MusicBrainz 專輯辨識（identify.js） ===== */
+.identify-controls {
+  display: flex;
+  gap: 8px;
+}
+
+#identifyModal .identify-modal-card {
+  width: min(680px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--bg-main) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.identify-modal-card .btn {
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.identify-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.identify-head h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--text-main);
+}
+
+.identify-position {
+  margin-inline-end: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.identify-local {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.identify-local img {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  border-radius: 2px;
+}
+
+.identify-local-text,
+.identify-candidate-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.identify-local-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.identify-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.identify-candidate {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 2px;
+  background: var(--overview-tonal);
+}
+
+.identify-candidate.is-current .identify-candidate-title {
+  color: var(--album-accent);
+}
+
+.identify-candidate-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.identify-candidate-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.identify-candidate-fit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.identify-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.identify-foot-gap {
+  flex: 1;
+}
+
+.identify-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 2px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text-main);
+  background: var(--overview-tonal);
+}
+
+.identify-input:focus-visible,
+.work-recording-row:focus-visible {
+  outline: 2px solid var(--album-accent);
+  outline-offset: 1px;
+}
+
+/* 同一作品的其他錄音 */
+.album-works-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin-bottom: 12px;
+}
+
+.work-group-title {
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.work-recordings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  gap: 6px;
+}
+
+.work-recording-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px 12px 8px 8px;
+  border: 0;
+  border-radius: 2px;
+  font: inherit;
+  text-align: start;
+  color: var(--text-main);
+  background: var(--overview-tonal);
+  cursor: pointer;
+}
+
+.work-recording-row:hover {
+  background: var(--overview-tonal-hover);
+}
+
+.work-recording-row img {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.work-recording-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.work-recording-who,
+.work-recording-album {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.work-recording-album,
+.work-recording-year {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.work-recording-year {
+  font-variant-numeric: tabular-nums;
+}

@@ -28,6 +28,7 @@ use commands::capture_rx::*;
 use commands::spotify_rx::*;
 use commands::subsonic::*;
 use commands::enrich::*;
+use commands::identify::*;
 use commands::perf_offload::*;
 use commands::radio::*;
 use commands::podcast::*;
@@ -531,6 +532,7 @@ async fn main() {
         .manage(media_cache)
         .manage(portrait_cache_state)
         .manage(EnrichControlState::new())
+        .manage(IdentifyControl::new())
         .manage(RadioController::new())
         .invoke_handler(tauri::generate_handler![
             // Native HTTP request command
@@ -703,6 +705,14 @@ async fn main() {
             library_fetch_and_save_tidal_credits,
             library_start_credits_backfill,
             library_stop_credits_backfill,
+            library_identify_start,
+            library_identify_stop,
+            library_identify_status,
+            library_identify_review,
+            library_identify_album_state,
+            library_identify_choose,
+            library_identify_reject,
+            library_other_recordings,
             library_start_genre_backfill,
             library_stop_genre_backfill,
             library_start_artist_resolve_backfill,
@@ -843,6 +853,9 @@ async fn main() {
                 }
                 if let Some(en) = app.try_state::<std::sync::Arc<EnrichControlState>>() {
                     en.cancel_all();
+                }
+                if let Some(id) = app.try_state::<std::sync::Arc<IdentifyControl>>() {
+                    id.cancel();
                 }
                 if let Some(pc) = app.try_state::<Arc<PortraitCacheState>>() {
                     pc.flush_if_dirty();

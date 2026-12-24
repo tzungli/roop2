@@ -11,7 +11,7 @@ use crate::credits::{
     PersonCreditsBundle, SharedCreditPerson,
 };
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 7;
+pub const CURRENT_SCHEMA_VERSION: i64 = 8;
 
 /// Bump when the scanner starts reading more (or different) metadata, so that files
 /// recorded by an earlier scanner are read again even though they did not change on disk.
@@ -541,7 +541,7 @@ impl TrackRecord {
 const REMOVED_CREDITS_COPY: (&str, &str) = ("credits_cleanup", "removed_v1");
 
 pub struct LibraryDatabase {
-    conn: std::sync::Mutex<Connection>,
+    pub(crate) conn: std::sync::Mutex<Connection>,
 }
 
 impl LibraryDatabase {
@@ -751,6 +751,8 @@ impl LibraryDatabase {
                 PRIMARY KEY (namespace, entry_key)
             );",
         )?;
+        // v8: new tables only
+        conn.execute_batch(crate::identity::IDENTITY_SCHEMA)?;
         // Safe schema migration for existing SQLite databases created before TIDAL columns existed
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN is_tidal INTEGER DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN tidal_id TEXT", []);
@@ -859,7 +861,7 @@ impl LibraryDatabase {
         Ok(())
     }
 
-    fn upsert_credit_with_conn(conn: &Connection, c: &CreditRecord) -> Result<()> {
+    pub(crate) fn upsert_credit_with_conn(conn: &Connection, c: &CreditRecord) -> Result<()> {
         if c.person_norm.is_empty() || c.album_key.is_empty() {
             return Ok(());
         }
@@ -1507,6 +1509,7 @@ impl LibraryDatabase {
             }
         }
 
+        crate::identity::drop_repeated_people(&conn, &mut rows_out)?;
         Ok(rows_out)
     }
 
@@ -2647,7 +2650,9 @@ impl LibraryDatabase {
         let rf = role_filter.unwrap_or("").trim().to_lowercase();
         let conn = self.conn.lock().unwrap();
         let p_key = person_match_key(&p_norm);
-        let names: Vec<String> = Self::person_spellings(&conn, |key| key == p_key)?
+        // The same person under other names, e.g. in another language
+        let p_keys = crate::identity::person_key_group(&conn, &p_key)?;
+        let names: Vec<String> = Self::person_spellings(&conn, |key| p_keys.contains(key))?
             .into_values()
             .flatten()
             .collect();
@@ -2734,7 +2739,7 @@ impl LibraryDatabase {
                 st_cover,
             ) = r;
 
-            if disp_name.len() > best_name.len() {
+            if disp_name.len() > best_name.len() && person_match_key(&disp_name) == p_key {
                 best_name = disp_name;
             }
 
@@ -2865,7 +2870,7 @@ impl LibraryDatabase {
                     .entry(cn)
                     .or_insert_with_key(|n| person_match_key(n))
                     .clone();
-                if key == p_key {
+                if p_keys.contains(&key) {
                     continue;
                 }
                 let entry = collab_map
@@ -5133,7 +5138,7 @@ mod tests {
     fn test_v6_to_v7_keeps_data_and_stays_usable_by_v6() {
         let (dir, db_path) = v6_test_dir("upgrade");
         let db = LibraryDatabase::open(&db_path).unwrap();
-        assert_eq!(stored_version(&db), 7);
+        assert_eq!(stored_version(&db), CURRENT_SCHEMA_VERSION);
 
         let tracks = db.get_all_tracks().unwrap();
         assert_eq!(tracks.len(), 1);
@@ -5188,7 +5193,7 @@ mod tests {
 
         std::fs::remove_dir_all(&blocker).unwrap();
         let db = LibraryDatabase::open(&db_path).unwrap();
-        assert_eq!(stored_version(&db), 7);
+        assert_eq!(stored_version(&db), CURRENT_SCHEMA_VERSION);
         assert_eq!(db.get_all_tracks().unwrap().len(), 1);
         assert!(dir.join("library.db.bak-v6").exists());
         drop(db);
@@ -5212,6 +5217,90 @@ mod tests {
         let stored = db.get_all_tracks().unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!((stored[0].id.as_str(), stored[0].date_added), ("other_id", 100));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every table and index a released v7 build creates, taken from its schema.
+    fn make_v7(db_path: &Path) {
+        drop(LibraryDatabase::open(db_path).unwrap());
+        let conn = Connection::open(db_path).unwrap();
+        let new_tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'mb\\_%' ESCAPE '\\'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(new_tables.len(), 6);
+        for t in new_tables {
+            conn.execute_batch(&format!("DROP TABLE {t};")).unwrap();
+        }
+        conn.execute_batch("PRAGMA user_version = 7;").unwrap();
+    }
+
+    fn table_counts(conn: &Connection) -> Vec<(String, i64)> {
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE 'mb\\_%' ESCAPE '\\' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        names
+            .into_iter()
+            .map(|n| {
+                let c = conn.query_row(&format!("SELECT count(*) FROM {n}"), [], |r| r.get(0)).unwrap();
+                (n, c)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_v7_to_v8_only_adds_tables_and_stays_usable_by_v7() {
+        let (dir, db_path) = v6_test_dir("v8");
+        make_v7(&db_path);
+        let schema_of = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE '%mb\\_%' ESCAPE '\\' ORDER BY name")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let (before_schema, before_rows) = {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO track_credits (track_id, album_key, person_name, person_norm, role) VALUES ('v6_t1', 'local:alb||a', 'P', 'p', 'composer');
+                 INSERT INTO listening_days VALUES ('2026-12-24', 60, 1);",
+            )
+            .unwrap();
+            (schema_of(&conn), table_counts(&conn))
+        };
+
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert_eq!(stored_version(&db), 8);
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(schema_of(&conn), before_schema, "existing tables must not change");
+            assert_eq!(table_counts(&conn), before_rows);
+        }
+        assert!(db.album_matches(None).unwrap().is_empty());
+        let bak = Connection::open(dir.join("library.db.bak-v7")).unwrap();
+        assert_eq!(bak.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        assert_eq!(table_counts(&bak), before_rows);
+        drop(bak);
+
+        // A v7 build opens this file, sees an unknown version, and runs its own statements
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(V6_UPSERT, params!["v6_t2", "D:/Music/02.flac"]).unwrap();
+            conn.execute("DELETE FROM tracks WHERE id = 'v6_t1'", []).unwrap();
+        }
+        drop(db);
+        let db = LibraryDatabase::open(&db_path).unwrap();
+        assert_eq!(stored_version(&db), 8);
+        assert_eq!(db.get_all_tracks().unwrap().len(), 1);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

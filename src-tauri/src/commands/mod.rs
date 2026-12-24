@@ -21,6 +21,7 @@ pub mod capture_rx;
 pub mod spotify_rx;
 pub mod subsonic;
 pub mod enrich;
+pub mod identify;
 pub mod perf_offload;
 pub mod radio;
 pub mod radio_aac_mft;

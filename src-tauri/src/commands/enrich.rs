@@ -250,7 +250,6 @@ impl ProviderSet {
 #[derive(Debug, Clone)]
 struct ProviderPause {
     base_secs: u64,
-    longer_pauses: [u64; 3],
     until: u64,
     hits: usize,
     net_errors: u32,
@@ -258,20 +257,16 @@ struct ProviderPause {
 
 impl ProviderPause {
     const NET_ERRORS_BEFORE_PAUSE: u32 = 3;
+    const LONGER_PAUSES: [u64; 3] = [120, 300, 600];
 
     fn new(base_secs: u64) -> Self {
-        Self { base_secs, longer_pauses: [120, 300, 600], until: 0, hits: 0, net_errors: 0 }
-    }
-
-    /// `mb_send` already waited as long as MusicBrainz asked, so its pauses stay short.
-    fn musicbrainz() -> Self {
-        Self { longer_pauses: [30, 60, 120], ..Self::new(15) }
+        Self { base_secs, until: 0, hits: 0, net_errors: 0 }
     }
 
     fn on_busy(&mut self, now: u64) {
         let secs = match self.hits {
             0 => self.base_secs,
-            n => self.longer_pauses[(n - 1).min(self.longer_pauses.len() - 1)],
+            n => Self::LONGER_PAUSES[(n - 1).min(Self::LONGER_PAUSES.len() - 1)],
         };
         self.hits += 1;
         self.until = now + secs;
@@ -1880,8 +1875,10 @@ pub(crate) async fn enrich_album_credits_core(
         }
     }
 
-    // Priority 3: MusicBrainz
+    // Priority 3: MusicBrainz, unless the album was already compared with its releases there
+    let compared = lib_state.db.album_match(&album_key).ok().flatten().is_some();
     if req.allow_musicbrainz
+        && !compared
         && (req.force_refresh || (!has_external_deep && !is_single_miss_fresh(miss_entry.as_ref(), "mb", now)))
     {
         if req.interactive {
@@ -2082,7 +2079,8 @@ fn build_credit_lookup_queue(
         let needs = ProviderSet {
             tidal: tidal_enabled && !is_miss_fresh(&misses, &album_key, "tidal", now),
             wiki: is_cjk && !is_miss_fresh(&misses, &album_key, "wiki", now),
-            mb: !is_miss_fresh(&misses, &album_key, "mb", now),
+            // identify.rs asks MusicBrainz, one album at a time and with a stricter comparison
+            mb: false,
         };
         if !needs.any() || !seen_keys.insert(album_key.clone()) {
             continue;
@@ -2118,7 +2116,7 @@ fn build_credit_lookup_queue(
                 force_refresh: false,
                 allow_tidal: true,
                 allow_wiki: true,
-                allow_musicbrainz: true,
+                allow_musicbrainz: false,
                 allow_track_fallback: false,
                 skip_album_level_tidal: false,
                 interactive: false,
@@ -2236,10 +2234,8 @@ pub async fn library_start_credits_backfill(
         let mut tidal_albums_done = 0usize;
         let mut local_tidal_done = 0usize;
         let mut local_wiki_done = 0usize;
-        let mut local_mb_done = 0usize;
         let mut tidal_pause = ProviderPause::new(45);
         let mut wiki_pause = ProviderPause::new(62);
-        let mut mb_pause = ProviderPause::musicbrainz();
         let rescan_requested = || enrich_ctrl.credits_rescan_requested.load(Ordering::SeqCst);
 
         // Runs again from the top when new albums arrive during the scan.
@@ -2371,11 +2367,10 @@ pub async fn library_start_credits_backfill(
                         // A cooldown started by another feature counts as unavailable too.
                         let tidal_until = tidal_pause.until;
                         let wiki_until = wiki_pause.until.max(if wiki_is_cooling_down() { cur_now + 5 } else { 0 });
-                        let mb_until = mb_pause.until.max(if mb_is_cooling_down() { cur_now + 5 } else { 0 });
                         let ready = ProviderSet {
                             tidal: cur_now >= tidal_until,
                             wiki: cur_now >= wiki_until,
-                            mb: cur_now >= mb_until,
+                            mb: false,
                         };
 
                         let Some((idx, eff)) = queue.next(ready) else {
@@ -2384,7 +2379,6 @@ pub async fn library_start_credits_backfill(
                             let next_ready = [
                                 (needed.tidal, tidal_until),
                                 (needed.wiki, wiki_until),
-                                (needed.mb, mb_until),
                             ]
                             .into_iter()
                             .filter(|(need, _)| *need)
@@ -2411,7 +2405,6 @@ pub async fn library_start_credits_backfill(
                         let mut req = queue.items[idx].req.clone();
                         req.allow_tidal = eff.tidal;
                         req.allow_wiki = eff.wiki;
-                        req.allow_musicbrainz = eff.mb;
                         emit_progress(
                             true,
                             &lookup_progress_message(queue.count_ready(ready), queue.len()),
@@ -2446,7 +2439,6 @@ pub async fn library_start_credits_backfill(
                         match res.source.as_deref() {
                             Some("tidal") if found => local_tidal_done += 1,
                             Some("wikipedia") if found => local_wiki_done += 1,
-                            Some("musicbrainz") if found => local_mb_done += 1,
                             _ => {}
                         }
 
@@ -2456,12 +2448,9 @@ pub async fn library_start_credits_backfill(
                             wiki: res.wiki_rate_limited,
                             mb: res.mb_rate_limited,
                         };
-                        // MusicBrainz is skipped when TIDAL or Wikipedia already had a match
-                        let mb_asked = eff.mb && (!found || res.source.as_deref() == Some("musicbrainz"));
                         for (used, is_busy, failed, pause) in [
                             (eff.tidal, busy.tidal, res.network_failed.tidal, &mut tidal_pause),
                             (eff.wiki, busy.wiki, res.network_failed.wiki, &mut wiki_pause),
-                            (mb_asked, busy.mb, res.network_failed.mb, &mut mb_pause),
                         ] {
                             if is_busy {
                                 pause.on_busy(after_now);
@@ -2488,8 +2477,7 @@ pub async fn library_start_credits_backfill(
             && (total_local_albums > 0
                 || tidal_albums_done > 0
                 || local_tidal_done > 0
-                || local_wiki_done > 0
-                || local_mb_done > 0)
+                || local_wiki_done > 0)
         {
             let mut parts = vec![
                 format!("處理 {} 張本機專輯（寫入 {} 筆）", total_local_albums, total_saved_credits),
@@ -2500,9 +2488,6 @@ pub async fn library_start_credits_backfill(
             }
             if local_wiki_done > 0 {
                 parts.push(format!("{} 張本機由維基百科補齊", local_wiki_done));
-            }
-            if local_mb_done > 0 {
-                parts.push(format!("{} 張本機由 MusicBrainz 補齊", local_mb_done));
             }
             Some(format!("✅ 製作人員掃描完成：{}", parts.join(" / ")))
         } else {
@@ -3138,7 +3123,7 @@ mod tests {
     }
 
     const ALL: ProviderSet = ProviderSet { tidal: true, wiki: true, mb: true };
-    const MB: ProviderSet = ProviderSet { tidal: false, wiki: false, mb: true };
+    const WIKI: ProviderSet = ProviderSet { tidal: false, wiki: true, mb: false };
 
     fn queue_from_db(db: &LibraryDatabase, tidal_on: bool, now: u64) -> CreditLookupQueue {
         let mut tracks = db.get_all_tracks().unwrap();
@@ -3156,7 +3141,7 @@ mod tests {
                     "title": format!("Song {i}"),
                     "artist": format!("Artist {i}"),
                     "albumArtist": format!("Artist {i}"),
-                    "album": format!("Album {i}")
+                    "album": format!("專輯 {i}")
                 }))
             })
             .collect();
@@ -3199,17 +3184,17 @@ mod tests {
         let now = 2_000_000_000u64;
         let db = library_with_albums(200);
         let mut queue = queue_from_db(&db, true, now);
-        let mb_busy = ProviderSet { mb: false, ..ALL };
-        answer_no_match(&db, &mut queue, mb_busy, usize::MAX, now);
+        let wiki_busy = ProviderSet { wiki: false, ..ALL };
+        answer_no_match(&db, &mut queue, wiki_busy, usize::MAX, now);
 
-        // TIDAL was asked for every album; all of them still wait for MusicBrainz only
+        // TIDAL was asked for every album; all of them still wait for Wikipedia only
         assert_eq!(queue.len(), 200);
-        assert_eq!(queue.needed(), MB);
-        assert!(queue.next(mb_busy).is_none());
-        assert_eq!((queue.count_ready(mb_busy), queue.count_ready(ALL)), (0, 200));
+        assert_eq!(queue.needed(), WIKI);
+        assert!(queue.next(wiki_busy).is_none());
+        assert_eq!((queue.count_ready(wiki_busy), queue.count_ready(ALL)), (0, 200));
         let restarted = queue_from_db(&db, true, now + 60);
         assert_eq!(restarted.len(), 200);
-        assert_eq!(restarted.needed(), MB);
+        assert_eq!(restarted.needed(), WIKI);
     }
 
     #[test]
@@ -3224,7 +3209,7 @@ mod tests {
         queue.settle(0, ProviderSet { tidal: true, ..Default::default() }, true);
         assert_eq!(queue.len(), 2);
         queue.drop_tidal();
-        assert_eq!(queue.needed(), MB);
+        assert_eq!(queue.needed(), WIKI);
     }
 
     #[test]
@@ -3252,7 +3237,7 @@ mod tests {
         let now = now_unix_secs();
         upsert_single_miss_entry(&db, "local:a||b", "tidal", now);
         let failed = back_off_unanswered_providers(&db, "local:a||b", ProviderSet { wiki: false, ..ALL });
-        assert_eq!(failed, MB);
+        assert_eq!(failed, ProviderSet { mb: true, ..Default::default() });
         let misses = load_json_cache_map(&db, CREDIT_MISS_CACHE_KEY);
         assert!(is_miss_fresh(&misses, "local:a||b", "tidal", now + 7 * 3600));
         assert!(is_miss_fresh(&misses, "local:a||b", "mb", now));

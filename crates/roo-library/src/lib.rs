@@ -10,6 +10,7 @@ pub mod credits;
 pub mod catalog;
 pub mod matching;
 pub mod discovery;
+pub mod identity;
 
 pub use scanner::*;
 pub use tagged::*;
@@ -22,3 +23,4 @@ pub use credits::*;
 pub use catalog::*;
 pub use matching::*;
 pub use discovery::*;
+pub use identity::*;

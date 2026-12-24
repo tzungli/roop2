@@ -1124,6 +1124,7 @@
                   <h3>製作團隊 Credits</h3>
                   <span class="data-source-badge" id="albumCreditsSourceBadge">讀取中...</span>
                 </div>
+                <button type="button" class="btn btn-secondary btn-compact" id="btnIdentifyCorrect" title="選擇正確的 MusicBrainz 版本" style="display: none;">更正</button>
               </div>
               <div class="album-credits-body" id="albumCreditsBody">
                 <div class="empty-hint" id="albumCreditsEmptyHint" style="display: none;">尚無製作人員與詞曲詳細標籤。</div>
@@ -1146,6 +1147,15 @@
                 <!-- Injected via JS -->
               </div>
             </div>
+          </div>
+
+          <!-- 同一作品的其他錄音（identify.js） -->
+          <div class="album-recommendations-section" id="albumWorksSection" style="display: none;">
+            <div class="section-header" style="margin-bottom: 12px;">
+              <h3 style="font-size: 16px;">同一作品的其他錄音</h3>
+            </div>
+            <div class="album-works-list" id="albumWorksList"></div>
+            <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumWorksAll" style="display: none;">顯示全部</button>
           </div>
 
           <!-- 相關專輯（跨專輯製作與詞曲班底互相比對：歌手 / 製作人 / 作詞 / 作曲 / 編曲 / 樂手） -->
@@ -2539,6 +2549,16 @@
                     <span class="roo-switch-slider"></span>
                     <span class="roo-switch-state" id="toggleCreditsAutoScanLabel">是</span>
                   </label>
+                </div>
+                <div class="roo-settings-row roo-settings-row-no-divider">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">MusicBrainz 專輯辨識</div>
+                    <div class="roo-settings-row-desc" id="identifyProgressText" style="display: none;"></div>
+                  </div>
+                  <div class="identify-controls">
+                    <button type="button" class="btn btn-secondary btn-compact" id="btnIdentifyReview" style="display: none;"></button>
+                    <button type="button" class="btn btn-secondary btn-compact" id="btnIdentifyPause" style="display: none;">暫停</button>
+                  </div>
                 </div>
                 <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
@@ -6010,6 +6030,33 @@
     </div>
   </div>
 
+  <!-- MusicBrainz 專輯辨識的確認與更正（identify.js） -->
+  <div id="identifyModal" class="modal-overlay album-edit-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="identifyModalTitle">
+    <div class="modal-card identify-modal-card">
+      <div class="identify-head">
+        <h3 id="identifyModalTitle">選擇正確的版本</h3>
+        <span class="identify-position" id="identifyPosition"></span>
+        <button type="button" class="icon-btn playlist-modal-close" id="btnCloseIdentify" title="關閉" aria-label="關閉">✕</button>
+      </div>
+      <div class="identify-local">
+        <img id="identifyCover" src="" alt="">
+        <div class="identify-local-text">
+          <div class="identify-local-title" id="identifyLocalTitle" data-i18n-skip></div>
+          <div class="identify-candidate-sub" id="identifyLocalArtist" data-i18n-skip></div>
+          <div class="identify-candidate-sub" id="identifyLocalCount"></div>
+        </div>
+      </div>
+      <div class="identify-candidates" id="identifyCandidates"></div>
+      <div class="identify-foot">
+        <input type="text" id="identifyReleaseInput" class="identify-input" placeholder="貼上 MusicBrainz 版本網址" aria-label="貼上 MusicBrainz 版本網址" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn btn-secondary btn-compact" id="btnIdentifyUse">套用網址</button>
+        <span class="identify-foot-gap"></span>
+        <button type="button" class="btn btn-secondary btn-compact" id="btnIdentifySkip">略過</button>
+        <button type="button" class="btn btn-secondary btn-compact" id="btnIdentifyNone">都不是</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 自訂確認／訊息彈窗（取代原生 blocking confirm/alert） -->
   <div id="appConfirmModal" class="modal-overlay app-confirm-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="appConfirmTitle">
     <div class="modal-card playlist-name-modal-card app-confirm-modal-card">
@@ -6114,6 +6161,7 @@
   <script defer src="spotify-connect.js"></script>
   <script defer src="zone-group.js"></script>
   <script defer src="signal-flow.js"></script>
+  <script defer src="identify.js"></script>
   <script defer src="room-correction.js"></script>
   <script defer src="room-measure.js"></script>
   <script defer src="deck-visualizer.js"></script>

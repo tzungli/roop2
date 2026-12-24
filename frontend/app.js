@@ -2038,7 +2038,9 @@ async function initApp() {
         if (state.currentView === 'overview' && typeof renderRooOverviewHeader === 'function') {
           renderRooOverviewHeader();
         }
-        if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof loadAndRenderAlbumCredits === 'function') {
+        const changedKey = payload && payload.albumKey;
+        if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof loadAndRenderAlbumCredits === 'function'
+          && (!changedKey || changedKey === canonicalAlbumKeyForJs(state.activeAlbumDetail))) {
           loadAndRenderAlbumCredits(state.activeAlbumDetail, { skipAutoFetch: true });
         }
       });
@@ -15135,6 +15137,7 @@ async function loadAndRenderAlbumCredits(album, options = {}) {
   if (!album || !window.electronAPI || !window.electronAPI.getAlbumCreditsNative) return;
   const seq = ++albumCreditsRenderSeq;
   const badgeEl = document.getElementById('albumCreditsSourceBadge');
+  if (window.RooIdentify) window.RooIdentify.renderAlbumWorks(album);
 
   const albumKey = canonicalAlbumKeyForJs(album);
   const trackIds = Array.isArray(album.tracks) ? album.tracks.map(t => String(t.id || '')).filter(Boolean) : [];
@@ -32561,6 +32564,7 @@ function sleepCreditsStep(ms, seq) {
 
 function stopCreditsBackfillScan() {
   _creditsBackfillState.seq++;
+  if (window.RooIdentify) window.RooIdentify.stop();
   if (typeof _creditsBackfillState.sleepWake === 'function') {
     _creditsBackfillState.sleepWake();
   }
@@ -32581,6 +32585,7 @@ function stopCreditsBackfillScan() {
 async function startCreditsBackfillScan(options = {}) {
   const silent = !!(options && options.silent);
   if (!getCreditsAutoScanPref()) return;
+  if (window.RooIdentify) window.RooIdentify.start();
   if (window.electronAPI && typeof window.electronAPI.startCreditsBackfillNative === 'function') {
     const res = await window.electronAPI.startCreditsBackfillNative(silent).catch(() => null);
     if (res && (res.started || res.alreadyRunning)) {
@@ -32767,6 +32772,7 @@ function setCreditsAutoScanPref(enabled, startIfEnabled = true) {
   } else if (startIfEnabled) {
     startCreditsBackfillScan({ silent: false }).catch(() => {});
   }
+  if (window.RooIdentify) window.RooIdentify.renderStatus();
 }
 
 function triggerCreditsAutoScanIfEnabled() {

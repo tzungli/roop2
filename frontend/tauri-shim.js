@@ -572,6 +572,15 @@
       invoke('library_start_credits_backfill', { silent: !!silent }),
     stopCreditsBackfillNative: () =>
       invoke('library_stop_credits_backfill'),
+    startIdentifyNative: () => invoke('library_identify_start'),
+    stopIdentifyNative: () => invoke('library_identify_stop'),
+    getIdentifyStatusNative: () => invoke('library_identify_status'),
+    getIdentifyReviewNative: () => invoke('library_identify_review'),
+    getIdentifyAlbumNative: (albumKey) => invoke('library_identify_album_state', { albumKey }),
+    chooseIdentifyNative: (albumKey, release) => invoke('library_identify_choose', { albumKey, release }),
+    rejectIdentifyNative: (albumKey) => invoke('library_identify_reject', { albumKey }),
+    getOtherRecordingsNative: (albumKey) => invoke('library_other_recordings', { albumKey }),
+    onIdentifyProgress: (callback) => listen('library:identifyProgress', callback),
     startGenreBackfillNative: () =>
       invoke('library_start_genre_backfill'),
     stopGenreBackfillNative: () =>
