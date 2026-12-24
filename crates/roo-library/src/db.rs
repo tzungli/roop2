@@ -537,6 +537,9 @@ impl TrackRecord {
     }
 }
 
+/// Namespace and key in `metadata_kv_cache` of the rows that `remove_misread_credits` took out.
+const REMOVED_CREDITS_COPY: (&str, &str) = ("credits_cleanup", "removed_v1");
+
 pub struct LibraryDatabase {
     conn: std::sync::Mutex<Connection>,
 }
@@ -1292,30 +1295,60 @@ impl LibraryDatabase {
 
     /// Removes credit rows that earlier versions misread as people: lyrics text, sort names and
     /// music publishers. Only touches this derived table, never the audio files or their tags.
+    ///
+    /// Runs once. The removed rows are kept as JSON in the same transaction, and that copy is also
+    /// the mark that it ran, so an interrupted start leaves everything as it was.
     pub fn remove_misread_credits(&self) -> Result<usize> {
         let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let done: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata_kv_cache WHERE namespace = ?1 AND entry_key = ?2)",
+            params![REMOVED_CREDITS_COPY.0, REMOVED_CREDITS_COPY.1],
+            |r| r.get(0),
+        )?;
+        if done {
+            return Ok(0);
+        }
         let mut ids: Vec<i64> = Vec::new();
+        let mut copy: Vec<serde_json::Value> = Vec::new();
         {
-            let mut stmt = conn.prepare(
-                "SELECT rowid, role_raw FROM track_credits
+            let mut stmt = tx.prepare(
+                "SELECT id, track_id, album_key, person_name, person_norm, role, role_raw, source, updated_at
+                 FROM track_credits
                  WHERE role_raw LIKE '%lyric%' OR role_raw LIKE '%sort%'
                     OR role_raw LIKE '%publish%' OR role_raw LIKE '%出版%'",
             )?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-            for (id, raw) in rows.flatten() {
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let raw: String = r.get(6)?;
                 // Tag names are stored in capitals; ordinary role labels such as "Lyrics" stay
                 let is_tag_name = !raw.chars().any(char::is_lowercase);
                 if is_publisher_only_role(&raw) || (is_tag_name && is_lyrics_text_or_sort_key(&raw)) {
-                    ids.push(id);
+                    ids.push(r.get(0)?);
+                    copy.push(serde_json::json!({
+                        "trackId": r.get::<_, String>(1)?,
+                        "albumKey": r.get::<_, String>(2)?,
+                        "personName": r.get::<_, String>(3)?,
+                        "personNorm": r.get::<_, String>(4)?,
+                        "role": r.get::<_, String>(5)?,
+                        "roleRaw": raw,
+                        "source": r.get::<_, String>(7)?,
+                        "updatedAt": r.get::<_, i64>(8)?,
+                    }));
                 }
             }
         }
-        if ids.is_empty() {
-            return Ok(0);
-        }
-        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO metadata_kv_cache (namespace, entry_key, value_json, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                REMOVED_CREDITS_COPY.0,
+                REMOVED_CREDITS_COPY.1,
+                serde_json::to_string(&copy)?,
+                now_unix_secs() as i64
+            ],
+        )?;
         {
-            let mut stmt = tx.prepare_cached("DELETE FROM track_credits WHERE rowid = ?1")?;
+            let mut stmt = tx.prepare("DELETE FROM track_credits WHERE id = ?1")?;
             for id in &ids {
                 stmt.execute(params![id])?;
             }
@@ -4405,11 +4438,35 @@ mod tests {
             &[],
         )
         .unwrap();
+        let all = |db: &LibraryDatabase| {
+            let mut v: Vec<_> = db.get_all_credits().unwrap().into_iter()
+                .map(|c| (c.person_name, c.role, c.role_raw, c.source, c.updated_at)).collect();
+            v.sort();
+            v
+        };
+        let before = all(&db);
+
+        // A failure halfway leaves the rows and no mark, so the next start tries again
+        db.conn.lock().unwrap().execute_batch(
+            "CREATE TRIGGER stop_it BEFORE DELETE ON track_credits WHEN OLD.role = 'musician'
+             BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        ).unwrap();
+        assert!(db.remove_misread_credits().is_err());
+        assert_eq!(all(&db), before);
+        assert!(db.kv_cache_get(REMOVED_CREDITS_COPY.0, REMOVED_CREDITS_COPY.1).unwrap().is_none());
+        db.conn.lock().unwrap().execute_batch("DROP TRIGGER stop_it").unwrap();
+
         assert_eq!(db.remove_misread_credits().unwrap(), 3);
-        assert_eq!(db.remove_misread_credits().unwrap(), 0);
-        let mut left: Vec<String> = db.get_all_credits().unwrap().into_iter().map(|c| c.person_name).collect();
-        left.sort();
+        let left: Vec<String> = all(&db).into_iter().map(|c| c.0).collect();
         assert_eq!(left, vec!["Ann", "Bob", "Eve", "林夕"]);
+
+        // The copy brings every removed row back, and the clean-up does not run a second time
+        let copy = db.kv_cache_get(REMOVED_CREDITS_COPY.0, REMOVED_CREDITS_COPY.1).unwrap().unwrap();
+        let removed: Vec<CreditRecord> = serde_json::from_str(&copy).unwrap();
+        db.upsert_credits(&removed, &[]).unwrap();
+        assert_eq!(all(&db), before);
+        assert_eq!(db.remove_misread_credits().unwrap(), 0);
+        assert_eq!(all(&db), before);
     }
 
     #[test]
