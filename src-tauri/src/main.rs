@@ -766,7 +766,6 @@ async fn main() {
             audio_capture_update_dsp,
             audio_capture_route_airplay,
             audio_get_win_device_format,
-            audio_set_win_device_format,
             // Spotify Connect (Soloist + Process Loopback) commands
             spotify_connect_get_config,
             spotify_connect_set_config,

@@ -1,6 +1,6 @@
 use roo_airplay::AirPlayManager;
 use roo_output::{
-    get_default_render_device_format, list_capture_devices, set_default_render_device_format,
+    get_default_render_device_format, list_capture_devices,
     AudioCaptureController, AudioCaptureDspConfig, AudioCaptureStatus, CaptureAudioDevice,
     WinDeviceFormatInfo,
 };
@@ -71,13 +71,6 @@ pub fn audio_capture_route_airplay(
 #[tauri::command]
 pub async fn audio_get_win_device_format() -> Result<WinDeviceFormatInfo, String> {
     tokio::task::spawn_blocking(get_default_render_device_format)
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn audio_set_win_device_format(sample_rate: u32) -> Result<WinDeviceFormatInfo, String> {
-    tokio::task::spawn_blocking(move || set_default_render_device_format(sample_rate))
         .await
         .map_err(|e| e.to_string())?
 }

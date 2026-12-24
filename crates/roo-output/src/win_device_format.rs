@@ -1,8 +1,7 @@
-//! Windows Default Render Device Shared Format Query & Quick Switcher
+//! Shared format of Windows playback devices
 //!
-//! Uses `IMMDeviceEnumerator` + Windows `IPolicyConfig::SetDeviceFormat` to read and
-//! switch the default render endpoint's shared sample rate (e.g. 44.1 / 48 / 96 / 192 kHz)
-//! without DLL injection or administrator privileges.
+//! Reads the format of the default device and sets the rate of a chosen one through
+//! `IPolicyConfig::SetDeviceFormat`, which needs no administrator privileges.
 //! On non-Windows platforms, exposes clean no-op stubs.
 
 use serde::{Deserialize, Serialize};
@@ -14,10 +13,7 @@ pub struct WinDeviceFormatInfo {
     pub device_name: String,
     pub sample_rate: u32,
     pub bits_per_sample: u16,
-    pub supported_rates: Vec<u32>,
 }
-
-const QUICK_RATES: [u32; 4] = [44_100, 48_000, 96_000, 192_000];
 
 #[cfg(not(target_os = "windows"))]
 pub fn get_default_render_device_format() -> Result<WinDeviceFormatInfo, String> {
@@ -26,13 +22,7 @@ pub fn get_default_render_device_format() -> Result<WinDeviceFormatInfo, String>
         device_name: String::new(),
         sample_rate: 0,
         bits_per_sample: 0,
-        supported_rates: Vec::new(),
     })
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn set_default_render_device_format(_sample_rate: u32) -> Result<WinDeviceFormatInfo, String> {
-    Err("Windows 裝置格式切換僅支援 Windows 系統".to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -43,7 +33,7 @@ mod imp {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::{
         eConsole, eRender, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        AUDCLNT_SHAREMODE_EXCLUSIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
         WAVEFORMATEXTENSIBLE_0,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
@@ -229,58 +219,18 @@ mod imp {
         (sr, bits)
     }
 
-    unsafe fn probe_supported_quick_rates(dev: &IMMDevice) -> Vec<u32> {
-        let Ok(client) = dev.Activate::<IAudioClient>(CLSCTX_ALL, None) else {
-            return QUICK_RATES.to_vec();
-        };
-        let mut supported = Vec::new();
-        for &rate in &QUICK_RATES {
-            let candidates = [
-                make_extensible_pcm(rate, 24, 24),
-                make_extensible_pcm(rate, 32, 24),
-                make_extensible_pcm(rate, 32, 32),
-                make_extensible_pcm(rate, 16, 16),
-                make_extensible_float32(rate),
-            ];
-            let ok = candidates.iter().any(|c| {
-                client
-                    .IsFormatSupported(
-                        AUDCLNT_SHAREMODE_EXCLUSIVE,
-                        &c.Format as *const WAVEFORMATEX,
-                        None,
-                    )
-                    .is_ok()
-            });
-            if ok {
-                supported.push(rate);
-            }
-        }
-        if supported.is_empty() {
-            QUICK_RATES.to_vec()
-        } else {
-            supported
-        }
-    }
-
     pub fn get_default_render_device_format() -> Result<WinDeviceFormatInfo, String> {
         unsafe {
             let dev = get_default_render_device()?;
             let device_name = read_friendly_name(&dev);
             let (sample_rate, bits_per_sample) = read_current_format(&dev);
-            let supported_rates = probe_supported_quick_rates(&dev);
             Ok(WinDeviceFormatInfo {
                 supported: true,
                 device_name,
                 sample_rate,
                 bits_per_sample,
-                supported_rates,
             })
         }
-    }
-
-    pub fn set_default_render_device_format(sample_rate: u32) -> Result<WinDeviceFormatInfo, String> {
-        unsafe { set_device_rate(&get_default_render_device()?, sample_rate)? };
-        get_default_render_device_format()
     }
 
     /// Sets the shared rate of one playback device; a device that already has it is left alone.
@@ -354,4 +304,4 @@ mod imp {
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{ensure_render_device_rate, get_default_render_device_format, set_default_render_device_format};
+pub use imp::{ensure_render_device_rate, get_default_render_device_format};

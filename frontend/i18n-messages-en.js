@@ -64,8 +64,6 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['匯出 OPML 失敗：‖', 'OPML export failed: ‖'],
   ['已啟用 Podcast 人聲清晰與音量平衡', 'Podcast voice clarity and loudness leveling on'],
   ['已停用 Podcast 人聲強化', 'Podcast voice boost off'],
-  ['已切換 Windows 裝置格式：‖', 'Windows device format set to ‖'],
-  ['切換 Windows 裝置格式失敗：‖', 'Could not change the Windows device format: ‖'],
   // ---------------- 播放與佇列 ----------------
   ['▶ 正在播放：‖', '▶ Playing: ‖'],
   ['▶ 正在播放專輯《‖》', '▶ Playing album ‖'],

@@ -108,7 +108,6 @@
     '載入單集清單中...': 'Loading episodes...',
     '載入 Podcast 排行榜中...': 'Loading podcast charts...',
     '← 返回': '← Back',
-    'Windows 裝置格式快捷切換': 'Windows device format',
     '預設播放裝置': 'Default playback device',
     '最大化': 'Maximize',
     '下一首': 'Next',
