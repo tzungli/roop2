@@ -980,8 +980,6 @@ const state = {
   activeFilter: 'all',
   sortBy: 'added',
   trackSortBy: 'default',
-  history: ['overview'],
-  historyIndex: 0,
   activeAudioZone: 'local',
   activeDlnaDevice: null,
   activeAsioDevice: null,
@@ -1913,17 +1911,17 @@ function showAppAlert({ title = '提示訊息', message = '', okText = '確定' 
   return showAppConfirm({ title, message, confirmText: okText, alertOnly: true }).then(() => undefined);
 }
 
+function isDialogBlocking() {
+  for (const id of ['appConfirmModal', 'albumEditModal', 'playlistNameModal', 'kkboxLoginModal', 'tidalLoginModal']) {
+    const el = document.getElementById(id);
+    if (el && el.style.display !== 'none' && getComputedStyle(el).display !== 'none') return true;
+  }
+  return false;
+}
+
 function initGlobalPlaybackShortcuts() {
   if (window._rooGlobalShortcutsBound) return;
   window._rooGlobalShortcutsBound = true;
-
-  const isOverlayBlocking = () => {
-    for (const id of ['appConfirmModal', 'albumEditModal', 'playlistNameModal', 'kkboxLoginModal', 'tidalLoginModal']) {
-      const el = document.getElementById(id);
-      if (el && el.style.display !== 'none' && getComputedStyle(el).display !== 'none') return true;
-    }
-    return false;
-  };
 
   document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented) return;
@@ -1942,7 +1940,7 @@ function initGlobalPlaybackShortcuts() {
       return;
     }
 
-    if (isTyping || e.ctrlKey || e.metaKey || e.altKey || isOverlayBlocking()) return;
+    if (isTyping || e.ctrlKey || e.metaKey || e.altKey || isDialogBlocking()) return;
 
     if (e.code === 'Space') {
       e.preventDefault();
@@ -7563,7 +7561,6 @@ function renderRooDailyMixes(page = 0) {
     `;
 
     card.onclick = () => {
-      navigateTo('playlists');
       openPlaylistDetail(pl.id);
     };
 
@@ -7825,7 +7822,6 @@ function renderRooCuratedPlaylists(page = 0) {
     `;
 
     card.onclick = () => {
-      navigateTo('playlists');
       openPlaylistDetail(pl.id);
     };
 
@@ -9258,10 +9254,10 @@ function clearAlbumFilters() {
 function openYearAlbums(year) {
   const value = parseInt(String(year || '').slice(0, 4), 10);
   if (!value) return;
-  if (currentSearchQuery) document.getElementById('btnClearSearch')?.click();
-  clearAlbumFilters();
+  RooNav.leave();
+  RooNav.goHome('albums');
   state.activeYearFilter = value;
-  navigateTo('albums');
+  navigateTo('albums', { keep: true });
   renderAlbums();
 }
 
@@ -9979,6 +9975,7 @@ async function openArtistDetail(artistInput, options = {}) {
 
   const { initialTab = 'auto', initialRole = 'all', tidalArtistId = null } = options || {};
 
+  RooNav.leave();
   state.currentArtistDetail = artistName;
   state.artistDetailSource = { tidalId: tidalArtistId, fromCredits: initialTab === 'credits' };
   state.currentCreditPerson = artistName;
@@ -11780,6 +11777,7 @@ function formatRgdReleaseDate(rawDate) {
 
 async function openRgdExternalAlbum(item) {
   if (!item) return;
+  const movedOn = RooNav.watch();
   // 1. Check if matching album already exists in local/TIDAL library
   const localHit = state.albums.find(a =>
     albumTitleMatches(a.title, item.title) &&
@@ -11794,6 +11792,7 @@ async function openRgdExternalAlbum(item) {
     try {
       showToast(`正在載入 TIDAL 專輯「${item.title}」...`);
       const res = await window.tidalService.getAlbum(item.tidalId);
+      if (movedOn()) return;
       if (res && res.album) {
         const albObj = {
           ...res.album,
@@ -11824,6 +11823,7 @@ async function openRgdExternalAlbum(item) {
       const hitTidalId = hit && (hit.tidalId || String(hit.id || '').replace(/^tidal_album_/, ''));
       if (hit && hitTidalId) {
         const full = await window.tidalService.getAlbum(hitTidalId);
+        if (movedOn()) return;
         if (full && full.album) {
           openAlbumDetail({
             ...full.album,
@@ -11842,7 +11842,7 @@ async function openRgdExternalAlbum(item) {
       }
     } catch (_) {}
   }
-  showToast(`「${item.title}」尚未匯入音樂資料庫`);
+  if (!movedOn()) showToast(`「${item.title}」尚未匯入音樂資料庫`);
 }
 
 // 每頁顯示整數列，欄數隨視窗寬度與封面尺寸改變
@@ -12296,10 +12296,11 @@ function bindGenreDetailEventsOnce() {
   on('btnRgdCrumbGenres', () => navigateTo('genres'));
   on('btnRgdCrumbParent', () => openGenreDetail(genreDetailState.genre));
   on('btnRgdAlbumsMore', () => {
-    clearAlbumFilters();
+    RooNav.leave();
+    RooNav.goHome('albums');
     state.activeGenreFilter = genreDetailState.genre;
     state.activeSubGenreFilter = genreDetailState.subGenre || null;
-    navigateTo('albums');
+    navigateTo('albums', { keep: true });
     renderAlbums();
   });
   on('btnRgdArtistsMore', () => {
@@ -12395,6 +12396,7 @@ function refreshGenreDetailLocalizedUI() {
 }
 
 function openGenreDetail(genreName, subGenreKey = '') {
+  RooNav.leave();
   bindGenreDetailEventsOnce();
   const canon = canonicalizeGenre(genreName || 'Pop/Rock');
   const zhName = (typeof getRoonGenreZhName === 'function') ? getRoonGenreZhName(canon) : canon;
@@ -12903,6 +12905,7 @@ async function fetchAlbumBio(album) {
   if (btnToggleBioLang) btnToggleBioLang.style.display = 'none';
 
   const resolved = await resolveAlbumReviewData(album);
+  if (state.activeAlbumDetail !== album) return;
   const rawBioText = resolved ? resolved.originalText : '';
   const translatedBioText = resolved ? (resolved.translatedText || resolved.originalText) : '';
   const sourceLabel = (resolved && resolved.sourceLabel) || '維基百科專輯資料庫';
@@ -13586,6 +13589,7 @@ async function fetchLabelTidalAlbums(labelName, localMatched) {
 async function openLabelDetail(labelName) {
   const label = String(labelName || '').trim();
   if (!label) return;
+  RooNav.leave();
   state.currentLabelDetail = label;
   navigateTo('labelDetail');
 
@@ -16890,8 +16894,9 @@ async function renderAlbumVersions(album, { forceOnline = false } = {}) {
   }
 }
 
-function openAlbumDetail(album) {
+function openAlbumDetail(album, { replace = false } = {}) {
   if (!album) return;
+  RooNav.leave();
   state.activeAlbumDetail = album;
   applyDetailCoverSize(state.detailCoverSize || 'small');
   const defaultDetailCover = createSvgCover(album.title || 'Album', album.artist || 'Artist', '#27272a', '#09090b');
@@ -17112,7 +17117,7 @@ function openAlbumDetail(album) {
     }
   }
 
-  navigateTo('albumDetail');
+  navigateTo('albumDetail', { replace });
   const mainContentEl = document.getElementById('mainContent');
   if (mainContentEl) mainContentEl.scrollTop = 0;
 }
@@ -19909,12 +19914,7 @@ function initMuseControls() {
   const btnMuseBack = document.getElementById('btnMuseBack');
   if (btnMuseBack) {
     btnMuseBack.addEventListener('click', () => {
-      if (state.historyIndex > 0) {
-        state.historyIndex--;
-        applyView(state.history[state.historyIndex], false);
-      } else {
-        navigateTo('overview');
-      }
+      if (!RooNav.back()) navigateTo('overview');
     });
   }
 
@@ -23626,6 +23626,7 @@ function openNowPlayingModal() {
 function closeNowPlayingModal() {
   const modal = document.getElementById('nowPlayingModal');
   if (!modal) return;
+  if (modal.style.display !== 'none') RooNav.playerClosed();
   if (typeof window.toggleRooSignalPathPopover === 'function') window.toggleRooSignalPathPopover(false);
   if (window.RooDeckVisualizer) {
     window.RooDeckVisualizer.setVisible(false);
@@ -25985,43 +25986,10 @@ function updateQueueActiveItem() {
 
 // ----------------- Navigation & Filters -----------------
 function setupNavigation() {
-  const navItems = document.querySelectorAll('.nav-item');
-  navItems.forEach(item => {
-    item.addEventListener('click', () => {
-      navItems.forEach(n => n.classList.remove('active'));
-      item.classList.add('active');
-
-      const viewId = item.getAttribute('data-view');
-      if (viewId === 'albums' && (state.activeGenreFilter || state.activeYearFilter)) {
-        clearAlbumFilters();
-        viewDirtyState.albums = true;
-      }
-      navigateTo(viewId);
-    });
+  document.querySelectorAll('.nav-item').forEach(item => {
+    item.addEventListener('click', () => navigateTo(item.getAttribute('data-view')));
   });
-
-  const btnNavBack = document.getElementById('btnNavBack');
-  if (btnNavBack) {
-    btnNavBack.addEventListener('click', () => {
-      if (state.historyIndex > 0) {
-        saveCurrentViewScrollPosition();
-        state.historyIndex--;
-        applyView(state.history[state.historyIndex], true, { restoreScroll: true });
-      }
-    });
-  }
-
-  const btnNavForward = document.getElementById('btnNavForward');
-  if (btnNavForward) {
-    btnNavForward.addEventListener('click', () => {
-      if (state.historyIndex < state.history.length - 1) {
-        saveCurrentViewScrollPosition();
-        state.historyIndex++;
-        applyView(state.history[state.historyIndex], true, { restoreScroll: true });
-      }
-    });
-  }
-  updateHistoryNavState();
+  RooNav.bind();
 
   const filterPills = document.querySelectorAll('#albumFilters .pill');
   filterPills.forEach(pill => {
@@ -26055,44 +26023,14 @@ function setupNavigation() {
   }
 }
 
-function updateHistoryNavState() {
-  const btnBack = document.getElementById('btnNavBack');
-  const btnForward = document.getElementById('btnNavForward');
-  if (btnBack) {
-    btnBack.disabled = (state.historyIndex <= 0);
-  }
-  if (btnForward) {
-    btnForward.disabled = (state.historyIndex >= state.history.length - 1);
-  }
-}
-
-const viewScrollPositions = new Map();
-const historyScrollPositions = [];
-
-function saveCurrentViewScrollPosition() {
-  const mainContentEl = document.getElementById('mainContent');
-  if (!mainContentEl) return;
-  const top = mainContentEl.scrollTop || 0;
-  if (state.currentView) {
-    viewScrollPositions.set(state.currentView, top);
-  }
-  if (typeof state.historyIndex === 'number' && state.historyIndex >= 0) {
-    historyScrollPositions[state.historyIndex] = top;
-  }
-}
-
-function navigateTo(viewId) {
-  if (state.currentView !== viewId) {
-    saveCurrentViewScrollPosition();
-    if (state.historyIndex < state.history.length - 1) {
-      state.history = state.history.slice(0, state.historyIndex + 1);
-      historyScrollPositions.length = state.history.length;
-    }
-    state.history.push(viewId);
-    state.historyIndex = state.history.length - 1;
-    historyScrollPositions[state.historyIndex] = 0;
-  }
-  applyView(viewId, true, { restoreScroll: false });
+// keep：保留該區目前的內容（篩選、搜尋、開啟中的清單），預設回到該區的首頁
+// replace：更新目前這一筆記錄，不多記一步
+function navigateTo(viewId, { keep = false, replace = false } = {}) {
+  RooNav.leave();
+  if (!keep) RooNav.goHome(viewId);
+  const isNew = RooNav.enter(viewId, replace);
+  applyView(viewId);
+  if (isNew) RooNav.toTop();
 }
 
 function yieldToMain() {
@@ -26103,10 +26041,22 @@ function yieldToMain() {
 }
 
 let _activeContentViewEl = null;
-let _activeNavBtnEl = null;
 let _applyViewSeq = 0;
 
-function applyView(viewId, updateNav = true, options = {}) {
+function setActiveNavItem(viewId) {
+  document.querySelectorAll('.nav-item').forEach(btn => {
+    btn.classList.toggle('active', !!viewId && btn.getAttribute('data-view') === viewId);
+  });
+}
+
+function refreshVirtualRows(viewId) {
+  if (viewId === 'tracks') renderTracksVirtualWindow(true);
+  else if (viewId === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(true);
+  else if (viewId === 'artists' && _artistsVirtualState.active) renderArtistsVirtualWindow(true);
+}
+
+// 只切換顯示的頁面；上一頁／下一頁的記錄與捲動位置由 nav-history.js 處理
+function applyView(viewId) {
   const myApplySeq = ++_applyViewSeq;
   state.currentView = viewId;
   if (_activeContentViewEl && _activeContentViewEl.classList.contains('active')) {
@@ -26126,63 +26076,15 @@ function applyView(viewId, updateNav = true, options = {}) {
     contentNav.style.display = (viewId === 'dsp') ? 'none' : 'flex';
   }
 
-  if (updateNav) {
-    const matchingNav = document.querySelector(`.nav-item[data-view="${viewId}"]`);
-    if (matchingNav) {
-      if (_activeNavBtnEl && _activeNavBtnEl !== matchingNav) {
-        _activeNavBtnEl.classList.remove('active');
-      } else if (!_activeNavBtnEl) {
-        document.querySelectorAll('.nav-item.active').forEach(btn => {
-          if (btn !== matchingNav) btn.classList.remove('active');
-        });
-      }
-      matchingNav.classList.add('active');
-      _activeNavBtnEl = matchingNav;
-    } else if (viewId === 'settings' || viewId === 'dsp') {
-      document.querySelectorAll('.nav-item.active').forEach(btn => btn.classList.remove('active'));
-      _activeNavBtnEl = null;
-    }
-    const settingsBtn = document.getElementById('btnOpenSettings');
-    if (settingsBtn) {
-      settingsBtn.classList.toggle('active', viewId === 'settings');
-    }
-  }
+  // 專輯、藝人等內頁沿用進來時的選單項目
+  if (viewId === 'settings' || viewId === 'dsp') setActiveNavItem('');
+  else if (document.querySelector(`.nav-item[data-view="${viewId}"]`)) setActiveNavItem(viewId);
+  const settingsBtn = document.getElementById('btnOpenSettings');
+  if (settingsBtn) settingsBtn.classList.toggle('active', viewId === 'settings');
 
-  updateHistoryNavState();
-
-  const finishRenderAndScroll = () => {
+  const finishRender = () => {
     if (_applyViewSeq !== myApplySeq || state.currentView !== viewId) return;
-    const didRender = renderViewIfNeeded(viewId);
-
-    const mainContentEl = document.getElementById('mainContent');
-    if (mainContentEl) {
-      if (options && options.restoreScroll) {
-        const savedByHistory = historyScrollPositions[state.historyIndex];
-        const savedTop = (typeof savedByHistory === 'number')
-          ? savedByHistory
-          : (viewScrollPositions.get(viewId) || 0);
-        mainContentEl.scrollTop = savedTop;
-        if (!didRender) {
-          if (viewId === 'tracks') renderTracksVirtualWindow(true);
-          else if (viewId === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(true);
-          else if (viewId === 'artists' && _artistsVirtualState.active) renderArtistsVirtualWindow(true);
-        }
-        requestAnimationFrame(() => {
-          if (state.currentView === viewId && mainContentEl.scrollTop !== savedTop) {
-            mainContentEl.scrollTop = savedTop;
-            if (viewId === 'tracks') renderTracksVirtualWindow(true);
-            else if (viewId === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(true);
-            else if (viewId === 'artists' && _artistsVirtualState.active) renderArtistsVirtualWindow(true);
-          }
-        });
-      } else if (viewId === 'albumDetail' || viewId === 'genreDetail' || viewId === 'artistDetail') {
-        mainContentEl.scrollTop = 0;
-      } else if (!didRender) {
-        if (viewId === 'tracks') renderTracksVirtualWindow(true);
-        else if (viewId === 'albums' && _albumsVirtualState.active) renderAlbumsVirtualWindow(true);
-        else if (viewId === 'artists' && _artistsVirtualState.active) renderArtistsVirtualWindow(true);
-      }
-    }
+    if (!renderViewIfNeeded(viewId)) refreshVirtualRows(viewId);
   };
 
   // Paint the active nav highlight & view container immediately on click;
@@ -26196,9 +26098,9 @@ function applyView(viewId, updateNav = true, options = {}) {
     || viewId === 'tidal'
   );
   if (needsHeavyRender && typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(finishRenderAndScroll);
+    requestAnimationFrame(finishRender);
   } else {
-    finishRenderAndScroll();
+    finishRender();
   }
 }
 
@@ -26311,8 +26213,9 @@ function updatePlaylist(id, patch) {
 
 function deletePlaylist(id) {
   const list = getPlaylists().filter(p => p && p.id !== id);
-  persistPlaylists(list);
   if (activePlaylistId === id) activePlaylistId = null;
+  persistPlaylists(list);
+  RooNav.forget('playlists', id);
 }
 
 function playlistNameExists(name, exceptId) {
@@ -26419,13 +26322,11 @@ function confirmPlaylistNameModal() {
   // create / saveQueue
   const sourceItems = mode === 'saveQueue' ? queueAsPlaylistItems() : (items || []);
   const created = createPlaylist(name, sourceItems);
-  activePlaylistId = created.id;
   closePlaylistNameModal();
   showToast(mode === 'saveQueue'
     ? `💾 已儲存播放清單「${created.name}」（${created.items.length} 首）`
     : `➕ 已建立播放清單「${created.name}」`);
-  if (state.currentView !== 'playlists') navigateTo('playlists');
-  else renderPlaylists();
+  openPlaylistDetail(created.id);
 }
 
 // ----------------- 播放清單頁面渲染 -----------------
@@ -26545,7 +26446,9 @@ function renderPlaylistsList() {
 function openPlaylistDetail(id) {
   const pl = findPlaylist(id);
   if (!pl) { showToast('找不到這個播放清單'); return; }
+  RooNav.leave();
   activePlaylistId = id;
+  navigateTo('playlists', { keep: true });
   renderPlaylistDetail(id);
 }
 
@@ -26870,7 +26773,8 @@ async function importPlaylistFile() {
       added++;
     }
     showToast(added ? `📥 已匯入 ${added} 個播放清單（來自 ${fileName}）` : '❌ 檔案裡的清單都是空的。');
-    if (state.currentView !== 'playlists') navigateTo('playlists'); else renderPlaylists();
+    viewDirtyState.playlists = true;
+    navigateTo('playlists');
     return;
   }
 
@@ -26879,9 +26783,8 @@ async function importPlaylistFile() {
   await fillMissingPlaylistDurations(items);
 
   const created = createPlaylist(parsed && parsed.name ? parsed.name : baseName, items);
-  activePlaylistId = created.id;
   showToast(`📥 已匯入播放清單「${created.name}」（${created.items.length} 首）`);
-  if (state.currentView !== 'playlists') navigateTo('playlists'); else renderPlaylists();
+  openPlaylistDetail(created.id);
 }
 
 function playlistToM3u(playlist) {
@@ -26930,7 +26833,7 @@ function setupPlaylistEvents() {
   if (btnImport) btnImport.addEventListener('click', () => { importPlaylistFile(); });
 
   const btnBack = document.getElementById('btnPlaylistBack');
-  if (btnBack) btnBack.addEventListener('click', () => { activePlaylistId = null; renderPlaylistsList(); });
+  if (btnBack) btnBack.addEventListener('click', () => RooNav.up('playlists'));
 
   const btnRename = document.getElementById('btnPlaylistRename');
   if (btnRename) btnRename.addEventListener('click', () => {
@@ -27480,6 +27383,16 @@ let searchDebounceTimer = null;
 let currentSearchQuery = '';
 
 let _globalSearchInputTimer = null;
+
+function cancelPendingSearch() {
+  if (_globalSearchInputTimer) clearTimeout(_globalSearchInputTimer);
+  _globalSearchInputTimer = null;
+}
+
+function setSearchBox(text) {
+  document.getElementById('globalSearch').value = text;
+  document.getElementById('btnClearSearch').style.display = text ? 'block' : 'none';
+}
 
 function setupSearch() {
   const searchInput = document.getElementById('globalSearch');
@@ -28189,8 +28102,43 @@ function renderLocalSearchAlbumsGrid(matchedAlbums, q, searchSeq, searchStatText
   }
 }
 
+// 專輯頁從搜尋結果換回專輯清單
+function showAlbumList() {
+  currentSearchQuery = '';
+  ++_localAlbumSearchSeq;
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = null;
+  const show = (id, display) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = display;
+  };
+  show('searchResultsContainer', 'none');
+  show('allAlbumsGrid', 'grid');
+  show('albumsFilterBar', 'flex');
+  show('streamingTracksBlock', 'none');
+  const title = document.getElementById('albumsPageTitle');
+  if (title) title.textContent = '專輯';
+  const count = document.getElementById('albumsHeaderCount');
+  if (count) count.textContent = `共 ${state.albums.length} 張專輯`;
+  lastTidalSearchTracks = [];
+  viewDirtyState.albums = true;
+}
+
 function handleSearch(query) {
   const q = query.trim();
+  RooNav.leave();
+  const refining = !!currentSearchQuery && state.currentView === 'albums';
+  if (!q) {
+    showAlbumList();
+    if (refining && RooNav.dropSearch()) return;
+    if (state.currentView === 'albums') {
+      RooNav.enter('albums', true);
+      renderAlbums();
+    } else if (state.currentView === 'tracks') {
+      renderTracks();
+    }
+    return;
+  }
   currentSearchQuery = q;
   const myLocalSearchSeq = ++_localAlbumSearchSeq;
 
@@ -28210,35 +28158,13 @@ function handleSearch(query) {
     searchDebounceTimer = null;
   }
 
-  // If query is empty: restore normal album & track view
-  if (!q) {
-    if (searchResultsContainer) searchResultsContainer.style.display = 'none';
-    if (allAlbumsGrid) allAlbumsGrid.style.display = 'grid';
-    if (albumsFilterBar) albumsFilterBar.style.display = 'flex';
-    if (albumsPageTitle) albumsPageTitle.textContent = '專輯';
-    if (albumsHeaderCount) albumsHeaderCount.textContent = `共 ${state.albums.length} 張專輯`;
-
-    const streamingTracksBlock = document.getElementById('streamingTracksBlock');
-    if (streamingTracksBlock) streamingTracksBlock.style.display = 'none';
-    lastTidalSearchTracks = [];
-
-    if (state.currentView === 'albums') {
-      renderAlbums();
-    } else if (state.currentView === 'tracks') {
-      renderTracks();
-    }
-    return;
-  }
-
-  // Active search: navigate to albums view if not already there (preserve history stack)
-  if (state.currentView !== 'albums') {
-    navigateTo('albums');
-  }
-
   // Clear the genre or year filter banner when typing explicit search
   clearAlbumFilters();
   const bannerBox = document.getElementById('genreFilterBannerBox');
   if (bannerBox) bannerBox.innerHTML = '';
+  // 繼續輸入只更新同一筆搜尋記錄
+  if (state.currentView === 'albums') RooNav.enterInPage('albums', refining);
+  else navigateTo('albums', { keep: true });
 
   // Show search container, hide normal album grid and filter bar
   if (searchResultsContainer) searchResultsContainer.style.display = 'block';
@@ -29276,7 +29202,7 @@ function setupPlayerControls() {
     playerCoverBox.addEventListener('click', () => {
       const online = onlineBarMode();
       if (online) {
-        navigateTo(online);
+        navigateTo(online, { keep: true });
         return;
       }
       openNowPlayingModal();
@@ -35149,8 +35075,10 @@ async function openMatchedSongAlbum(hit) {
     return;
   }
   if (hit.tidal && window.tidalService && window.tidalService.isLoggedIn) {
+    const movedOn = RooNav.watch();
     try {
       const data = await window.tidalService.getAlbum(hit.tidal.albumId);
+      if (movedOn()) return;
       if (data && data.album) {
         openAlbumDetail(data.album);
         showToast(`已開啟 TIDAL 專輯《${data.album.title}》`);
@@ -35371,6 +35299,8 @@ function kkboxPlaylistCoverHtml(pl) {
 }
 
 let kkboxStreamingEventsBound = false;
+// 目前的分頁、搜尋關鍵字與開啟中的歌單，供上一頁／下一頁還原；函式由 initKkboxStreaming 填入
+const kkboxNav = { tab: 'charts', query: '', detail: null };
 let loadKkboxChartsFn = null;
 let refreshKkboxMatchesFn = null;
 
@@ -35481,6 +35411,8 @@ function initKkboxStreaming() {
 
   // Switch tabs
   function switchTab(targetTab) {
+    kkboxNav.tab = targetTab;
+    kkboxNav.detail = null;
     if (detailView) detailView.style.display = 'none';
     if (explorerContainer) explorerContainer.style.display = 'block';
 
@@ -35523,18 +35455,28 @@ function initKkboxStreaming() {
     }
   }
 
-  if (tabCharts) tabCharts.addEventListener('click', () => switchTab('charts'));
-  if (tabFeatured) tabFeatured.addEventListener('click', () => switchTab('featured'));
-  if (tabNewHits) tabNewHits.addEventListener('click', () => switchTab('newhits'));
-  if (btnBackFromSearch) btnBackFromSearch.addEventListener('click', () => switchTab('charts'));
+  const openTab = (tab) => {
+    RooNav.leave();
+    switchTab(tab);
+    RooNav.enterInPage('kkbox');
+  };
+  if (tabCharts) tabCharts.addEventListener('click', () => openTab('charts'));
+  if (tabFeatured) tabFeatured.addEventListener('click', () => openTab('featured'));
+  if (tabNewHits) tabNewHits.addEventListener('click', () => openTab('newhits'));
+  if (btnBackFromSearch) btnBackFromSearch.addEventListener('click', () => RooNav.up('kkbox'));
+  if (btnBackToList) btnBackToList.addEventListener('click', () => RooNav.up('kkbox'));
 
-  if (btnBackToList && detailView && explorerContainer) {
-    btnBackToList.addEventListener('click', () => {
-      detailView.style.display = 'none';
-      explorerContainer.style.display = 'block';
-      showCoverSizeControl(true);
-    });
-  }
+  Object.assign(kkboxNav, {
+    switchTab,
+    openDetail: openKkboxPlaylistDetail,
+    search: loadKkboxSearch,
+    showExplorer: () => {
+      kkboxNav.detail = null;
+      if (detailView) detailView.style.display = 'none';
+      if (explorerContainer) explorerContainer.style.display = 'block';
+      showCoverSizeControl(kkboxNav.tab === 'featured' || kkboxNav.tab === 'newhits');
+    }
+  });
 
   // Refresh buttons
   if (btnRefreshCharts) {
@@ -35563,8 +35505,10 @@ function initKkboxStreaming() {
       showToast('請輸入欲搜尋的歌曲、藝術家或專輯關鍵字');
       return;
     }
+    RooNav.leave();
     switchTab('search');
     loadKkboxSearch(q);
+    RooNav.enterInPage('kkbox');
   }
 
   if (btnSearch) btnSearch.addEventListener('click', doSearch);
@@ -35667,6 +35611,7 @@ function initKkboxStreaming() {
 
     try {
       const rawTracks = await kkboxService.getChartTracks(chart.id);
+      if (currentLoadedChartId !== chart.id) return;
       if (!rawTracks || rawTracks.length === 0) {
         tracksContainer.innerHTML = '<div class="empty-hint">此榜單暫無曲目資料</div>';
         return;
@@ -35795,9 +35740,13 @@ function initKkboxStreaming() {
   async function openKkboxPlaylistDetail(pl, type = 'featured') {
     if (!detailView || !explorerContainer) return;
 
+    RooNav.leave();
+    const detail = { pl, type };
+    kkboxNav.detail = detail;
     explorerContainer.style.display = 'none';
     detailView.style.display = 'block';
     showCoverSizeControl(false);
+    RooNav.enterInPage('kkbox');
 
     const detailCover = document.getElementById('kkboxDetailCover');
     const detailTitle = document.getElementById('kkboxDetailTitle');
@@ -35824,6 +35773,7 @@ function initKkboxStreaming() {
       } else {
         rawTracks = await kkboxService.getFeaturedPlaylistTracks(pl.id);
       }
+      if (kkboxNav.detail !== detail) return;
 
       const formattedTracks = rawTracks.map(t => kkboxService.formatTrack(t));
       if (detailMeta) detailMeta.textContent = `共 ${formattedTracks.length} 首歌曲 • 更新於 ${pl.updated_at ? pl.updated_at.slice(0, 10) : '近期'}`;
@@ -35852,6 +35802,7 @@ function initKkboxStreaming() {
       renderKkboxTrackList(detailTracksList, formattedTracks);
     } catch (err) {
       console.error('Failed to load playlist detail:', err);
+      if (kkboxNav.detail !== detail) return;
       if (detailTracksList) {
         detailTracksList.innerHTML = `<div class="empty-hint" style="color:#ef4444;">載入歌單失敗：${escapeXml(err.message)}</div>`;
       }
@@ -35862,6 +35813,7 @@ function initKkboxStreaming() {
   async function loadKkboxSearch(query) {
     const summary = document.getElementById('kkboxSearchSummary');
     const tracksContainer = document.getElementById('kkboxSearchTracksList');
+    kkboxNav.query = query;
     if (!tracksContainer) return;
 
     if (summary) summary.textContent = `關鍵字：「${query}」正在檢索中...`;
@@ -35869,6 +35821,7 @@ function initKkboxStreaming() {
 
     try {
       const res = await kkboxService.search(query, ['track']);
+      if (kkboxNav.query !== query) return;
       const rawTracks = (res && res.tracks && res.tracks.data) ? res.tracks.data : [];
       if (!rawTracks || rawTracks.length === 0) {
         if (summary) summary.textContent = `關鍵字：「${query}」未找到相符歌曲`;
@@ -35882,6 +35835,7 @@ function initKkboxStreaming() {
       renderKkboxTrackList(tracksContainer, formattedTracks);
     } catch (err) {
       console.error('KKBOX Search error:', err);
+      if (kkboxNav.query !== query) return;
       tracksContainer.innerHTML = `<div class="empty-hint" style="color:#ef4444;">搜尋發生錯誤：${escapeXml(err.message)}</div>`;
     }
   }
@@ -36295,6 +36249,7 @@ let currentTidalCuratedChip = 'audiophile';
 let currentTidalOfficialPlaylistChip = 'audiophile';
 let tidalCachedFavorites = null;
 let currentTidalPlaylistDetail = null;
+let currentTidalQuery = '';
 
 function setupTidalExplorerUI() {
   const tabFeatured = document.getElementById('btnTidalTabFeatured');
@@ -36326,10 +36281,15 @@ function setupTidalExplorerUI() {
   const btnPlaylistBack = document.getElementById('btnTidalPlaylistBackToList');
 
   // Tab Switching
-  if (tabFeatured) tabFeatured.addEventListener('click', () => switchTidalTab('featured'));
-  if (tabNewReleases) tabNewReleases.addEventListener('click', () => switchTidalTab('newReleases'));
-  if (tabOfficialPlaylists) tabOfficialPlaylists.addEventListener('click', () => switchTidalTab('officialPlaylists'));
-  if (tabCollection) tabCollection.addEventListener('click', () => switchTidalTab('collection'));
+  const openTidalTab = (tab) => {
+    RooNav.leave();
+    switchTidalTab(tab);
+    RooNav.enterInPage('tidal');
+  };
+  if (tabFeatured) tabFeatured.addEventListener('click', () => openTidalTab('featured'));
+  if (tabNewReleases) tabNewReleases.addEventListener('click', () => openTidalTab('newReleases'));
+  if (tabOfficialPlaylists) tabOfficialPlaylists.addEventListener('click', () => openTidalTab('officialPlaylists'));
+  if (tabCollection) tabCollection.addEventListener('click', () => openTidalTab('collection'));
 
   // Search
   function doTidalSearch() {
@@ -36338,8 +36298,10 @@ function setupTidalExplorerUI() {
       showToast('請輸入欲搜尋的 TIDAL 歌曲、藝術家或專輯關鍵字');
       return;
     }
+    RooNav.leave();
     switchTidalTab('search');
     loadTidalSearch(q);
+    RooNav.enterInPage('tidal');
   }
   if (btnSearch) btnSearch.addEventListener('click', doTidalSearch);
   if (searchInput) {
@@ -36347,7 +36309,7 @@ function setupTidalExplorerUI() {
       if (e.key === 'Enter') doTidalSearch();
     });
   }
-  if (btnBackFromSearch) btnBackFromSearch.addEventListener('click', () => switchTidalTab('featured'));
+  if (btnBackFromSearch) btnBackFromSearch.addEventListener('click', () => RooNav.up('tidal'));
 
   // Account / Login triggers (Direct login if logged out; Account settings if logged in)
   if (btnAccount) {
@@ -36472,13 +36434,16 @@ function setupTidalExplorerUI() {
 
   // Playlist detail back button
   if (btnPlaylistBack) {
-    btnPlaylistBack.addEventListener('click', () => {
-      const detailView = document.getElementById('tidalPlaylistDetailView');
-      const explorerContainer = document.getElementById('tidalExplorerContainer');
-      if (detailView) detailView.style.display = 'none';
-      if (explorerContainer) explorerContainer.style.display = 'block';
-    });
+    btnPlaylistBack.addEventListener('click', () => RooNav.up('tidal'));
   }
+}
+
+function showTidalExplorer() {
+  const detailView = document.getElementById('tidalPlaylistDetailView');
+  const explorerContainer = document.getElementById('tidalExplorerContainer');
+  if (!detailView || detailView.style.display === 'none') return;
+  detailView.style.display = 'none';
+  if (explorerContainer) explorerContainer.style.display = 'block';
 }
 
 function onOpenTidalView() {
@@ -36504,6 +36469,8 @@ function onOpenTidalView() {
   }
 
   if (notConnectedBanner) notConnectedBanner.style.display = 'none';
+  const playlistDetail = document.getElementById('tidalPlaylistDetailView');
+  if (playlistDetail && playlistDetail.style.display !== 'none') return;
   if (explorerContainer) explorerContainer.style.display = 'block';
 
   // Load active tab content if empty
@@ -36777,6 +36744,7 @@ async function loadTidalFeatured(curatedTag = 'audiophile', force = false) {
 
   try {
     const albums = await window.tidalService.getHiResPicks(curatedTag, 30);
+    if (currentTidalCuratedChip !== curatedTag) return;
     grid.innerHTML = '';
     if (!albums || albums.length === 0) {
       grid.innerHTML = '<div class="empty-hint" style="grid-column: 1/-1;">暫無此分類推薦專輯</div>';
@@ -36828,6 +36796,7 @@ async function loadTidalOfficialPlaylists(category = 'audiophile', force = false
 
   try {
     const playlists = await window.tidalService.getOfficialPlaylists(category, 30);
+    if (currentTidalOfficialPlaylistChip !== category) return;
     grid.innerHTML = '';
     if (!playlists || playlists.length === 0) {
       grid.innerHTML = '<div class="empty-hint" style="grid-column: 1/-1;">暫無此分類官方歌單</div>';
@@ -36950,6 +36919,7 @@ async function loadTidalCollection(force = false) {
 }
 
 async function loadTidalSearch(query) {
+  currentTidalQuery = query;
   const summary = document.getElementById('tidalSearchSummary');
   const albumsGrid = document.getElementById('tidalSearchAlbumsGrid');
 
@@ -36958,6 +36928,7 @@ async function loadTidalSearch(query) {
 
   try {
     const res = await window.tidalService.search(query, 24, 'ALBUMS');
+    if (currentTidalQuery !== query) return;
     const albums = res.albums || [];
 
     if (summary) summary.textContent = `關鍵字「${query}」：共找到 ${albums.length} 張專輯`;
@@ -36977,6 +36948,7 @@ async function loadTidalSearch(query) {
 }
 
 async function openTidalPlaylistDetail(playlist) {
+  RooNav.leave();
   currentTidalPlaylistDetail = playlist;
   const explorerContainer = document.getElementById('tidalExplorerContainer');
   const detailView = document.getElementById('tidalPlaylistDetailView');
@@ -36988,6 +36960,7 @@ async function openTidalPlaylistDetail(playlist) {
 
   if (explorerContainer) explorerContainer.style.display = 'none';
   if (detailView) detailView.style.display = 'block';
+  RooNav.enterInPage('tidal');
 
   if (titleEl) titleEl.textContent = playlist.title || '歌單';
   if (descEl) descEl.textContent = playlist.description || 'TIDAL 精選歌單';
@@ -37000,6 +36973,7 @@ async function openTidalPlaylistDetail(playlist) {
 
   try {
     const tracks = await window.tidalService.getPlaylistTracks(playlist.uuid);
+    if (currentTidalPlaylistDetail !== playlist) return;
     if (tracksContainer) {
       tracksContainer.innerHTML = '';
       if (tracks.length === 0) {
@@ -37045,6 +37019,7 @@ async function openTidalPlaylistDetail(playlist) {
     }
   } catch (err) {
     console.error('Failed to load playlist tracks:', err);
+    if (currentTidalPlaylistDetail !== playlist) return;
     if (tracksContainer) {
       tracksContainer.innerHTML = `<div class="empty-hint" style="color:#ef4444;">載入歌單失敗: ${escapeXml(err.message)}</div>`;
     }
@@ -37507,7 +37482,7 @@ function renderOnlineBar() {
   const view = mode === 'podcast' ? podcastBarView() : radioBarView();
   playerTitle.textContent = view.title;
   playerArtist.textContent = view.detail;
-  playerArtist.onclick = () => navigateTo(mode);
+  playerArtist.onclick = () => navigateTo(mode, { keep: true });
   const cover = view.cover || 'icon.png';
   if (playerCoverImg.getAttribute('src') !== cover) {
     playerCoverImg.onerror = () => {
@@ -37793,6 +37768,8 @@ let _radioLastStation = null;
 let _radioPausedStation = null;
 let _radioCurrentCategory = 'audiophile';
 let _radioCurrentStations = [];
+let _radioQuery = '';
+let _radioListSeq = 0;
 let _radioUsingExclusive = false;
 let _radioActiveDlnaDeviceId = null;
 let _radioAirplayId = '';
@@ -38285,6 +38262,7 @@ function syncRadioDsp() {
 }
 
 async function loadRadioCategory(cat) {
+  const seq = ++_radioListSeq;
   _radioCurrentCategory = cat || 'featured';
   document.querySelectorAll('#radioCategoryTabs .radio-tab').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-radio-cat') === _radioCurrentCategory);
@@ -38312,24 +38290,35 @@ async function loadRadioCategory(cat) {
 
   try {
     const stations = await window.electronAPI.radioTopStations(_radioCurrentCategory, 60);
+    if (seq !== _radioListSeq) return;
     _radioCurrentStations = Array.isArray(stations) ? stations : [];
     renderRadioStationsGrid(_radioCurrentStations);
   } catch (err) {
-    if (statusLine) {
+    if (statusLine && seq === _radioListSeq) {
       statusLine.style.display = 'block';
       statusLine.textContent = `載入電台失敗：${err?.message || err}`;
     }
   }
 }
 
+function openRadioCategory(cat) {
+  RooNav.leave();
+  loadRadioCategory(cat);
+  RooNav.enterInPage('radio');
+}
+
 async function runRadioSearch() {
   const input = document.getElementById('radioSearchInput');
   const q = String(input ? input.value : '').trim();
   if (!q) {
-    loadRadioCategory(_radioCurrentCategory === 'search' ? 'featured' : _radioCurrentCategory);
+    openRadioCategory(_radioCurrentCategory === 'search' ? 'featured' : _radioCurrentCategory);
     return;
   }
+  const seq = ++_radioListSeq;
+  RooNav.leave();
   _radioCurrentCategory = 'search';
+  _radioQuery = q;
+  RooNav.enterInPage('radio');
   document.querySelectorAll('#radioCategoryTabs .radio-tab').forEach(btn => btn.classList.remove('active'));
 
   const statusLine = document.getElementById('radioStatusLine');
@@ -38343,6 +38332,7 @@ async function runRadioSearch() {
   if (!window.electronAPI || typeof window.electronAPI.radioSearchStations !== 'function') return;
   try {
     const stations = await window.electronAPI.radioSearchStations({ query: q, limit: 60 });
+    if (seq !== _radioListSeq) return;
     _radioCurrentStations = Array.isArray(stations) ? stations : [];
     renderRadioStationsGrid(_radioCurrentStations);
   } catch (err) {
@@ -38382,7 +38372,7 @@ function bindRadioViewUIOnce() {
     tabs.addEventListener('click', (e) => {
       const btn = e.target.closest('.radio-tab[data-radio-cat]');
       if (!btn) return;
-      loadRadioCategory(btn.getAttribute('data-radio-cat'));
+      openRadioCategory(btn.getAttribute('data-radio-cat'));
     });
   }
 
@@ -38633,6 +38623,8 @@ let _podcastUiBound = false;
 let _podcastEventsBound = false;
 let _podcastCurrentTab = 'tw';
 let _podcastCurrentShows = [];
+let _podcastQuery = '';
+let _podcastListSeq = 0;
 let _podcastActiveShow = null;
 let _podcastActiveEpisodes = [];
 let _podcastDownloadsMap = {}; // episodeKey -> { filePath, fileSize }
@@ -38949,6 +38941,7 @@ function renderPodcastEpisodesList() {
 
 async function openPodcastShowDetail(show, forceRefresh = false) {
   if (!show || !show.feedUrl) return;
+  RooNav.leave();
   _podcastActiveShow = show;
   _podcastActiveEpisodes = [];
 
@@ -38956,6 +38949,7 @@ async function openPodcastShowDetail(show, forceRefresh = false) {
   const detailWrap = document.getElementById('podcastDetailWrap');
   if (browseWrap) browseWrap.style.display = 'none';
   if (detailWrap) detailWrap.style.display = 'block';
+  RooNav.enterInPage('podcast');
 
   const artEl = document.getElementById('podcastDetailArt');
   const titleEl = document.getElementById('podcastDetailTitle');
@@ -39008,8 +39002,9 @@ async function openPodcastShowDetail(show, forceRefresh = false) {
 
   try {
     const feed = await window.electronAPI.podcastFetchFeed(show.feedUrl);
+    if (feed) _podcastFeedCache.set(show.feedUrl, { ts: Date.now(), feed });
+    if (_podcastActiveShow.feedUrl !== show.feedUrl) return;
     if (feed) {
-      _podcastFeedCache.set(show.feedUrl, { ts: Date.now(), feed });
       _podcastActiveShow = Object.assign({}, show, {
         title: feed.title || show.title,
         author: feed.author || show.author,
@@ -39027,7 +39022,7 @@ async function openPodcastShowDetail(show, forceRefresh = false) {
     if (statusEl) statusEl.style.display = 'none';
     renderPodcastEpisodesList();
   } catch (err) {
-    if (statusEl) {
+    if (statusEl && _podcastActiveShow.feedUrl === show.feedUrl) {
       statusEl.style.display = 'block';
       statusEl.textContent = `載入 RSS 失敗：${err?.message || err}`;
     }
@@ -39658,7 +39653,27 @@ async function deletePodcastDownload(epKey) {
   if (_podcastCurrentTab === 'downloads') renderPodcastDownloadsList();
 }
 
+function openPodcastTab(tab) {
+  RooNav.leave();
+  loadPodcastTab(tab);
+  RooNav.enterInPage('podcast');
+}
+
+// 從節目頁回到清單
+function showPodcastBrowse() {
+  const browseWrap = document.getElementById('podcastBrowseWrap');
+  const detailWrap = document.getElementById('podcastDetailWrap');
+  if (!detailWrap || detailWrap.style.display === 'none') return;
+  if (browseWrap) browseWrap.style.display = 'block';
+  detailWrap.style.display = 'none';
+  if (_podcastCurrentTab === 'subscriptions') {
+    _podcastCurrentShows = loadPodcastSubs();
+    renderPodcastShowGrid(_podcastCurrentShows);
+  }
+}
+
 async function loadPodcastTab(tab) {
+  const seq = ++_podcastListSeq;
   _podcastCurrentTab = tab || 'tw';
   const browseWrap = document.getElementById('podcastBrowseWrap');
   const detailWrap = document.getElementById('podcastDetailWrap');
@@ -39676,7 +39691,7 @@ async function loadPodcastTab(tab) {
   }
   if (_podcastCurrentTab === 'downloads') {
     await refreshPodcastDownloadsIndex();
-    renderPodcastDownloadsList();
+    if (seq === _podcastListSeq) renderPodcastDownloadsList();
     return;
   }
 
@@ -39694,6 +39709,7 @@ async function loadPodcastTab(tab) {
   }
   try {
     const shows = await window.electronAPI.podcastTopCharts(_podcastCurrentTab, 30);
+    if (seq !== _podcastListSeq) return;
     _podcastCurrentShows = Array.isArray(shows) ? shows : [];
     renderPodcastShowGrid(_podcastCurrentShows);
   } catch (err) {
@@ -39708,15 +39724,19 @@ async function runPodcastSearch() {
   const input = document.getElementById('podcastSearchInput');
   const q = String(input ? input.value : '').trim();
   if (!q) {
-    loadPodcastTab(_podcastCurrentTab === 'search' ? 'tw' : _podcastCurrentTab);
+    openPodcastTab(_podcastCurrentTab === 'search' ? 'tw' : _podcastCurrentTab);
     return;
   }
+  const seq = ++_podcastListSeq;
+  RooNav.leave();
   _podcastCurrentTab = 'search';
+  _podcastQuery = q;
   const browseWrap = document.getElementById('podcastBrowseWrap');
   const detailWrap = document.getElementById('podcastDetailWrap');
   if (browseWrap) browseWrap.style.display = 'block';
   if (detailWrap) detailWrap.style.display = 'none';
   document.querySelectorAll('#podcastCategoryTabs .radio-tab').forEach(btn => btn.classList.remove('active'));
+  RooNav.enterInPage('podcast');
 
   const statusLine = document.getElementById('podcastStatusLine');
   const grid = document.getElementById('podcastShowGrid');
@@ -39729,6 +39749,7 @@ async function runPodcastSearch() {
   if (!window.electronAPI || typeof window.electronAPI.podcastSearch !== 'function') return;
   try {
     const shows = await window.electronAPI.podcastSearch(q, 'TW', 30);
+    if (seq !== _podcastListSeq) return;
     _podcastCurrentShows = Array.isArray(shows) ? shows : [];
     renderPodcastShowGrid(_podcastCurrentShows);
   } catch (err) {
@@ -39776,7 +39797,7 @@ function bindPodcastViewUIOnce() {
     tabs.addEventListener('click', (e) => {
       const btn = e.target.closest('.radio-tab[data-pod-cat]');
       if (!btn) return;
-      loadPodcastTab(btn.getAttribute('data-pod-cat'));
+      openPodcastTab(btn.getAttribute('data-pod-cat'));
     });
   }
 
@@ -39900,7 +39921,7 @@ function bindPodcastViewUIOnce() {
       if (inp) inp.value = '';
       const customShow = { id: url, title: url, author: '', feedUrl: url, artworkUrl: '', genre: '', description: '' };
       await openPodcastShowDetail(customShow);
-      if (_podcastActiveShow && !isPodcastSubscribed(_podcastActiveShow.feedUrl)) {
+      if (_podcastActiveShow && _podcastActiveShow.feedUrl === url && !isPodcastSubscribed(_podcastActiveShow.feedUrl)) {
         togglePodcastSubscription(_podcastActiveShow);
         showToast(`已訂閱：${_podcastActiveShow.title}`);
       }
@@ -39935,7 +39956,7 @@ function bindPodcastViewUIOnce() {
         }
         savePodcastSubs(subs);
         showToast(`已匯入 ${added} 個 Podcast 訂閱（共讀取 ${entries.length} 筆）`);
-        loadPodcastTab('subscriptions');
+        openPodcastTab('subscriptions');
       } catch (err) {
         showToast(`匯入 OPML 失敗：${err?.message || err}`);
       }
@@ -39968,16 +39989,7 @@ function bindPodcastViewUIOnce() {
   // Detail controls
   const backBtn = document.getElementById('btnPodcastBack');
   if (backBtn) {
-    backBtn.addEventListener('click', () => {
-      const browseWrap = document.getElementById('podcastBrowseWrap');
-      const detailWrap = document.getElementById('podcastDetailWrap');
-      if (browseWrap) browseWrap.style.display = 'block';
-      if (detailWrap) detailWrap.style.display = 'none';
-      if (_podcastCurrentTab === 'subscriptions') {
-        _podcastCurrentShows = loadPodcastSubs();
-        renderPodcastShowGrid(_podcastCurrentShows);
-      }
-    });
+    backBtn.addEventListener('click', () => RooNav.up('podcast'));
   }
   const subBtn = document.getElementById('btnPodcastToggleSub');
   if (subBtn) {
