@@ -1828,8 +1828,9 @@ impl LibraryDatabase {
         Ok(updated)
     }
 
-    /// Persist a resolved artist name onto local tracks belonging to `album_title`
-    /// where `album_artist` or `artist` is missing/unknown, without rewriting the full library.
+    /// Persist a resolved artist name onto the local tracks of the album `album_title` whose artist is
+    /// not known, without rewriting the full library. Other albums may have the same title: only folders
+    /// with a track of that title that says nothing about its artist count. What a person edited stays.
     pub fn update_album_artist(&self, album_title: &str, artist_name: &str) -> Result<usize> {
         let alb = album_title.trim();
         let art = artist_name.trim();
@@ -1838,39 +1839,33 @@ impl LibraryDatabase {
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let affected_ids: Vec<String> = {
+        let manual_ids = Self::load_manual_edited_track_ids_conn(&tx);
+        // id, folder, whether the artist is unknown; the album artist of all of them is unknown
+        let open: Vec<(String, String, bool)> = {
             let mut stmt = tx.prepare(
-                "SELECT id
+                "SELECT id, COALESCE(path, ''), COALESCE(album_artist, ''), COALESCE(artist, '')
                  FROM tracks
-                 WHERE LOWER(TRIM(album)) = LOWER(TRIM(?1))
-                   AND (
-                     TRIM(COALESCE(album_artist, '')) = ''
-                     OR LOWER(TRIM(album_artist)) IN ('unknown', 'unknown artist', 'various', 'various artists', '未知藝術家')
-                     OR TRIM(COALESCE(artist, '')) = ''
-                     OR LOWER(TRIM(artist)) IN ('unknown', 'unknown artist', '未知藝術家')
-                   )",
+                 WHERE LOWER(TRIM(album)) = LOWER(TRIM(?1))",
             )?;
-            let rows = stmt.query_map(params![alb], |row| row.get::<_, String>(0))?;
-            rows.filter_map(|r| r.ok()).collect()
+            let rows = stmt.query_map(params![alb], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+            })?;
+            rows.filter_map(|r| r.ok())
+                .filter(|(id, _, album_artist, _)| crate::catalog::is_unknown_artist_label(album_artist) && !manual_ids.contains(id))
+                .map(|(id, path, _, artist)| {
+                    let folder = path.rfind(['/', '\\']).map_or("", |i| &path[..i]).to_string();
+                    (id, folder, crate::catalog::is_unknown_artist_label(&artist))
+                })
+                .collect()
         };
-        if affected_ids.is_empty() {
-            return Ok(0);
-        }
-        let updated = tx.execute(
-            "UPDATE tracks
-             SET album_artist = CASE
-                     WHEN TRIM(COALESCE(album_artist, '')) = ''
-                       OR LOWER(TRIM(album_artist)) IN ('unknown', 'unknown artist', 'various', 'various artists', '未知藝術家')
-                     THEN ?2 ELSE album_artist END,
-                 artist = CASE
-                     WHEN TRIM(COALESCE(artist, '')) = ''
-                       OR LOWER(TRIM(artist)) IN ('unknown', 'unknown artist', '未知藝術家')
-                     THEN ?2 ELSE artist END
-             WHERE LOWER(TRIM(album)) = LOWER(TRIM(?1))",
-            params![alb, art],
-        )?;
-        for tid in affected_ids {
-            Self::refresh_track_meta_credits_conn(&tx, &tid)?;
+        let folders: HashSet<&str> = open.iter().filter(|(_, _, unknown)| *unknown).map(|(_, f, _)| f.as_str()).collect();
+        let mut updated = 0;
+        for (id, _, unknown) in open.iter().filter(|(_, f, _)| folders.contains(f.as_str())) {
+            updated += tx.execute(
+                "UPDATE tracks SET album_artist = ?2, artist = CASE WHEN ?3 THEN ?2 ELSE artist END WHERE id = ?1",
+                params![id, art, unknown],
+            )?;
+            Self::refresh_track_meta_credits_conn(&tx, id)?;
         }
         tx.commit()?;
         Ok(updated)
@@ -4353,6 +4348,39 @@ mod tests {
         assert_eq!(p1_after.album_artist, "A-Mei");
         assert_eq!(p2_after.artist, "Guest Vocal");
         assert_eq!(p2_after.album_artist, "A-Mei");
+    }
+
+    #[test]
+    fn an_artist_that_was_looked_up_stays_with_its_album() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        let track = |id: &str, folder: &str, artist: &str, album_artist: &str| {
+            TrackRecord::from_json_value(&serde_json::json!({
+                "id": id, "filePath": format!("D:\\Music\\{folder}\\{id}.flac"), "title": id,
+                "artist": artist, "albumArtist": album_artist, "album": "Greatest Hits"
+            }))
+        };
+        db.bulk_upsert_tracks(&[
+            track("u1", "Unknown", "Unknown Artist", ""),
+            track("u2", "Unknown", "Unknown Artist", "Unknown Artist"),
+            track("edited", "Unknown", "Unknown Artist", ""),
+            track("queen", "Queen", "Queen", "Queen"),
+            track("abba", "ABBA", "ABBA", ""),
+            track("va", "Mix", "Someone", "Various Artists"),
+            track("va2", "Mix", "Unknown Artist", "Various Artists"),
+        ])
+        .unwrap();
+        db.merge_manual_edited_track_ids(&["edited".into()]).unwrap();
+        let before = db.get_all_tracks().unwrap();
+
+        assert_eq!(db.update_album_artist("Greatest Hits", "Bee Gees").unwrap(), 2);
+        for t in db.get_all_tracks().unwrap() {
+            if t.id == "u1" || t.id == "u2" {
+                assert_eq!((t.artist.as_str(), t.album_artist.as_str()), ("Bee Gees", "Bee Gees"));
+            } else {
+                let old = before.iter().find(|b| b.id == t.id).unwrap();
+                assert_eq!((&t.artist, &t.album_artist), (&old.artist, &old.album_artist), "{}", t.id);
+            }
+        }
     }
 
     #[test]
