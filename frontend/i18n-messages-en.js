@@ -40,6 +40,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['已停止網路電台', 'Internet radio stopped'],
   ['載入電台失敗：‖', 'Could not load stations: ‖'],
   ['搜尋「‖」中...', 'Searching for “‖”...'],
+  ['🎚️ 約 ‖ 秒後套用新設定', '🎚️ New settings in about ‖ s'],
   ['電台播放中斷：‖', 'Radio playback interrupted: ‖'],
   ['請輸入有效的 http:// 或 https:// 串流網址', 'Enter a valid http:// or https:// stream URL'],
   ['人聲清晰與音量平衡：已啟用', 'Voice clarity and loudness leveling: on'],

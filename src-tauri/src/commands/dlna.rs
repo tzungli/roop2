@@ -9,6 +9,7 @@ use roo_dlna::{
 };
 use roo_airplay::{discover_airplay_devices, AirPlayDevice, AirPlayManager};
 use roo_slimproto::SlimManager;
+use roo_streamer::StreamChange;
 use super::slimproto;
 
 fn dlna_device_to_unified_json(dev: &DlnaDevice) -> Option<serde_json::Value> {
@@ -850,7 +851,9 @@ fn airplay_dsp_options(file_path: &str, start_sec: f64, options: Option<&serde_j
 #[derive(Default)]
 struct StreamClock {
     begins_at: f64,
-    /// A position before the beginning, chosen while paused. The stream is built when playback goes on.
+    /// Up to here the stream still has the DSP settings of before the last change.
+    outdated_until: f64,
+    /// A position that the stream does not have, chosen while paused. It is built when playback goes on.
     resume_at: Option<f64>,
 }
 
@@ -859,6 +862,8 @@ struct DlnaStream {
     clock: Arc<Mutex<StreamClock>>,
     track: serde_json::Value,
     dsp_options: Option<serde_json::Value>,
+    /// The device refused the format that was asked for and plays another one
+    fallback: bool,
 }
 
 static DLNA_STREAMS: LazyLock<Mutex<HashMap<String, DlnaStream>>> = LazyLock::new(Default::default);
@@ -892,8 +897,11 @@ async fn seek_file(manager: &DlnaManager, emit: EmitEvent, device_id: &str, seco
     let turn = manager.current_ticket(device_id).turn().await;
     let mut target = seconds;
     if let Some((clock, track, dsp_options)) = playing_stream(manager, device_id) {
-        let begins_at = clock.lock().unwrap().begins_at;
-        if seconds < begins_at {
+        let (begins_at, outdated_until) = {
+            let c = clock.lock().unwrap();
+            (c.begins_at, c.outdated_until)
+        };
+        if seconds < begins_at.max(outdated_until) {
             if manager.is_paused(device_id).await {
                 clock.lock().unwrap().resume_at = Some(seconds);
                 return Ok(true);
@@ -1140,7 +1148,7 @@ async fn play_file(
     // Untouched DSD files are offered whole and the device jumps. Processed streams begin at `start`.
     let whole_file = plan.is_direct_dsd;
     let make_callbacks = |begins_at: f64| {
-        let clock = Arc::new(Mutex::new(StreamClock { begins_at, resume_at: None }));
+        let clock = Arc::new(Mutex::new(StreamClock { begins_at, ..StreamClock::default() }));
         let (emit1, emit2, emit3) = (emit.clone(), emit.clone(), emit.clone());
         let (id1, id2, id3) = (device_id.to_string(), device_id.to_string(), device_id.to_string());
         let (clock1, clock3) = (clock.clone(), clock.clone());
@@ -1168,10 +1176,10 @@ async fn play_file(
         };
         (clock, on_prog, on_end, on_gap)
     };
-    let remember = |token: &str, clock: Arc<Mutex<StreamClock>>| {
+    let remember = |token: &str, clock: Arc<Mutex<StreamClock>>, fallback: bool| {
         DLNA_STREAMS.lock().unwrap().insert(
             device_id.to_string(),
-            DlnaStream { token: token.to_string(), clock, track: track.clone(), dsp_options: dsp_options.clone() },
+            DlnaStream { token: token.to_string(), clock, track: track.clone(), dsp_options: dsp_options.clone(), fallback },
         );
     };
 
@@ -1197,7 +1205,7 @@ async fn play_file(
 
     match res {
         Ok(_) => {
-            remember(&stream_token, clock);
+            remember(&stream_token, clock, false);
             Ok(serde_json::json!({
                 "success": true,
                 "ok": true,
@@ -1280,7 +1288,7 @@ async fn play_file(
                         fb_end,
                         fb_gap,
                     ).await.is_ok() {
-                        remember(&fb_token, fb_clock);
+                        remember(&fb_token, fb_clock, true);
                         return Ok(serde_json::json!({
                             "success": true,
                             "ok": true,
@@ -1302,6 +1310,81 @@ async fn play_file(
             }))
         }
     }
+}
+
+/// Goes over to other DSP settings without interrupting the track that the device plays, if the format
+/// of the stream stays the same.
+async fn change_file_effects(
+    manager: &DlnaManager,
+    device_id: &str,
+    track: &serde_json::Value,
+    dsp_options: Option<serde_json::Value>,
+) -> StreamChange {
+    let file_path = track.get("filePath").or_else(|| track.get("path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let Some(token) = manager.device_token(device_id) else { return StreamChange::Impossible };
+    let plan = resolve_dlna_dsp_plan(&file_path, track, &dsp_options, 0.0);
+    if file_path.is_empty() || plan.is_direct_dsd {
+        return StreamChange::Impossible;
+    }
+    let refused = {
+        let streams = DLNA_STREAMS.lock().unwrap();
+        streams.get(device_id).filter(|s| s.token == token && s.fallback).map(|s| s.dsp_options.clone())
+    };
+    let same_as_refused = refused.is_some_and(|options| {
+        resolve_dlna_dsp_plan(&file_path, track, &options, 0.0).opts.asks_for_format_of(&plan.opts)
+    });
+    let stream = token.clone();
+    let change = tokio::task::spawn_blocking(move || {
+        let format = (!same_as_refused).then_some(&plan.opts);
+        roo_streamer::change_stream_effects(&stream, &file_path, &(&plan.opts).into(), format)
+    })
+    .await
+    .unwrap_or(StreamChange::Impossible);
+    let outdated_until = match change {
+        StreamChange::Changed { at_sec } => at_sec + 0.5,
+        StreamChange::TooLate => f64::INFINITY,
+        _ => return change,
+    };
+    if manager.device_token(device_id).as_deref() != Some(&token) {
+        return StreamChange::Impossible;
+    }
+    // For a seek that has to build the stream again
+    if let Some(s) = DLNA_STREAMS.lock().unwrap().get_mut(device_id) {
+        if s.token != token {
+            // This track followed another one without a gap
+            *s = DlnaStream { token, clock: s.clock.clone(), track: track.clone(), dsp_options: None, fallback: false };
+        }
+        s.dsp_options = dsp_options;
+        s.clock.lock().unwrap().outdated_until = outdated_until;
+    }
+    change
+}
+
+pub fn change_result(change: StreamChange) -> serde_json::Value {
+    match change {
+        StreamChange::Changed { at_sec } => serde_json::json!({ "ok": true, "atSec": at_sec }),
+        StreamChange::TooLate => serde_json::json!({ "ok": true, "tooLate": true }),
+        StreamChange::Superseded => serde_json::json!({ "ok": true, "superseded": true }),
+        StreamChange::Impossible => serde_json::json!({ "ok": false }),
+    }
+}
+
+#[tauri::command]
+pub async fn dlna_change_dsp(
+    manager: State<'_, DlnaManager>,
+    slim: State<'_, SlimManager>,
+    device_id: String,
+    track: serde_json::Value,
+    dsp_options: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let change = if device_id.starts_with("airplay:") {
+        StreamChange::Impossible
+    } else if SlimManager::is_slim_id(&device_id) {
+        slimproto::change_effects(&slim, &device_id, &track, &dsp_options).await?
+    } else {
+        change_file_effects(&manager, &device_id, &track, dsp_options).await
+    };
+    Ok(change_result(change))
 }
 
 #[tauri::command]
@@ -1874,6 +1957,34 @@ mod tests {
             manager.stop(&id).await.unwrap();
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn other_effects_do_not_disturb_the_device() {
+        let id = "effects";
+        let path = wav_of_30_secs(id);
+        let (device, manager) = fake_device(id).await;
+        let (_, emit) = recorder();
+        assert_eq!(play(&manager, &emit, id, &path, 5.0).await["ok"], true);
+        device.take_log();
+        let track = serde_json::json!({ "sampleRate": 44_100, "duration": 30.0, "filePath": path });
+        let change = |options: serde_json::Value| change_file_effects(&manager, id, &track, Some(options));
+
+        let to = change(serde_json::json!({ "sampleRate": 44_100, "gainDb": -9.0 })).await;
+        let StreamChange::Changed { at_sec } = to else { panic!("{to:?}") };
+        assert!(at_sec > 5.0 && at_sec < 15.0, "{at_sec}");
+        assert_eq!(change(serde_json::json!({ "sampleRate": 88_200, "gainDb": -9.0 })).await, StreamChange::Impossible);
+        assert!(device.take_log().is_empty());
+
+        // What was sent before the change is not played again after a jump back
+        seek_file(&manager, emit.clone(), id, 20.0).await.unwrap();
+        assert_eq!(device.take_log(), ["Seek 15"]);
+        seek_file(&manager, emit.clone(), id, 5.0).await.unwrap();
+        assert!(device.take_log().contains(&"SetAVTransportURI".to_string()));
+        let options = DLNA_STREAMS.lock().unwrap()[id].dsp_options.clone();
+        assert_eq!(options.unwrap()["gainDb"], -9.0);
+        manager.stop(id).await.unwrap();
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

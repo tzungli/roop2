@@ -3,7 +3,7 @@
 
 use roo_slimproto::protocol::{AudioFormat, PcmFormat};
 use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, Request, SlimDevice, SlimEvent, SlimManager, SlimStatus};
-use roo_streamer::{OnlineAudio, OnlineSource};
+use roo_streamer::{OnlineAudio, OnlineSource, StreamChange};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -138,6 +138,11 @@ pub async fn play_track(slim: &SlimManager, device_id: &str, track: &Value, star
             json!({ "success": false, "ok": false, "error": e.to_string(), "msg": e.to_string() })
         }
     })
+}
+
+pub async fn change_effects(slim: &SlimManager, device_id: &str, track: &Value, dsp: &Option<Value>) -> Result<StreamChange, String> {
+    let (request, _) = request(playable_file(track)?, track, dsp, 0.0);
+    slim.change_effects(device_id, request).await.map_err(|e| e.to_string())
 }
 
 pub async fn queue_next(slim: &SlimManager, device_id: &str, track: &Value, dsp: &Option<Value>) -> Result<Value, String> {

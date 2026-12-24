@@ -5,13 +5,15 @@ pub mod display;
 pub mod subsonic;
 pub mod wav_id3;
 mod dsd_file_stream;
+mod live_change;
 mod online_stream;
 mod seam;
 mod track_stream;
 
 pub use dsd_file_stream::{register_dsd_file_stream, DsdFileInfo};
+pub use live_change::{change_stream_effects, EffectSettings, StreamChange};
 pub use online_stream::{register_online_stream, OnlineAudio, OnlineSource, OnlineStreamInfo};
-pub use seam::{drop_queued_local_stream, register_local_stream};
+pub use seam::{drop_queued_local_stream, register_local_stream, change_local_stream_effects};
 pub use session::*;
 pub use server::*;
 pub use display::*;

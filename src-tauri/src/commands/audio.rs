@@ -217,6 +217,35 @@ pub async fn audio_get_sox_stream_url(
     Ok(format!("http://127.0.0.1:39840/stream/{}/audio.{}", token, ext))
 }
 
+/// Goes over to other DSP settings in the local stream that plays `file_path` without interrupting it.
+/// The caller knows that the output format stays the same.
+#[tauri::command]
+pub async fn audio_change_dsp(
+    file_path: String,
+    dsd_order: Option<u8>,
+    filter_phase: Option<String>,
+    dither: Option<String>,
+    peq_json: Option<String>,
+    conv_json: Option<String>,
+    gain_db: Option<f64>,
+    dsp_extra_json: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let json = |s: Option<String>| s.filter(|s| !s.trim().is_empty() && s.trim() != "null");
+    let effects = roo_streamer::EffectSettings {
+        dsd_order,
+        filter_phase,
+        dither,
+        peq_json: json(peq_json),
+        conv_json: json(conv_json),
+        gain_db,
+        dsp_extra_json: json(dsp_extra_json),
+    };
+    let change = tokio::task::spawn_blocking(move || roo_streamer::change_local_stream_effects(&file_path, &effects))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(super::dlna::change_result(change))
+}
+
 #[tauri::command]
 pub async fn audio_get_duration(file_path: String) -> Result<f64, String> {
     let p = Path::new(&file_path);

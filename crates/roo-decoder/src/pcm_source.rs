@@ -110,6 +110,36 @@ impl PcmSource {
         frames as usize
     }
 
+    /// Where to start decoding to leave out at most the first `frames` of a decode from `start_sec`:
+    /// the new start, and how many frames are left out. The rest is the same audio, apart from the
+    /// first moments of DSD.
+    pub fn skip_frames(&self, start_sec: f64, frames: usize) -> (f64, usize) {
+        let start = start_sec.max(0.0);
+        let frames = frames as u64;
+        // Aim at the middle of a DSD block, so that rounding cannot end up in the one before
+        let (sec, skipped) = match self.length {
+            Length::Pcm(_) => {
+                let first = (start * self.sample_rate as f64).round() as u64;
+                ((first + frames) as f64 / self.sample_rate as f64, frames)
+            }
+            Length::Dsf { block_bits, dsd_rate, decimation, .. } => {
+                let per_block = block_bits / decimation;
+                if per_block == 0 || block_bits % decimation != 0 {
+                    return (start_sec, 0);
+                }
+                let blocks = frames / per_block;
+                let first = ((start * dsd_rate as f64) / block_bits as f64).floor() as u64;
+                (((first + blocks) as f64 + 0.5) * block_bits as f64 / dsd_rate as f64, blocks * per_block)
+            }
+            Length::Dff { dsd_rate, decimation, .. } => {
+                let first = ((start * dsd_rate as f64) / 8.0).floor() as u64;
+                let frames = frames / 8 * 8;
+                (((first + frames * decimation / 8) as f64 + 0.5) * 8.0 / dsd_rate as f64, frames)
+            }
+        };
+        if skipped == 0 { (start_sec, 0) } else { (sec, skipped as usize) }
+    }
+
     /// Decode from `start_sec` to the end, or until `on_chunk(left, right)` returns `false`.
     pub fn stream_from<F>(&self, start_sec: f64, mut on_chunk: F) -> Result<()>
     where
@@ -223,6 +253,19 @@ mod tests {
             })
             .unwrap();
             assert!(wl == l && wr == r, "{name} samples from {start}");
+
+            let (later, skipped) = src.skip_frames(start, l.len() / 2 + 1);
+            assert!(skipped + 2000 > l.len() / 2 && skipped <= l.len() / 2 + 1, "{name} skipped {skipped}");
+            assert_eq!(src.frames_from(later), l.len() - skipped, "{name} length after skipping from {start}");
+            let mut rest = Vec::new();
+            src.stream_from(later, |a, _| {
+                rest.extend_from_slice(a);
+                true
+            })
+            .unwrap();
+            let settle = if name.ends_with(".wav") { 0 } else { 4000 }; // the DSD filter starts anew
+            let worst = rest[settle..].iter().zip(&l[skipped + settle..]).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+            assert!(worst < 1e-9, "{name} differs by {worst} after skipping from {start}");
         }
         assert_eq!(src.frames_from(1e5), 0);
         let _ = std::fs::remove_file(&tmp);

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use roo_decoder::PcmSource;
 use roo_dsp::convolution::resample_ir_to_rate;
 
+use crate::live_change::{change_stream_effects, EffectSettings, StreamChange};
 use crate::session::{
     apply_declipper_if_enabled, apply_gain_db_stereo, apply_pre_upsample_dsp, cancel_progressive_stream,
     get_progressive_session, has_active_dsp_or_gain, parse_dsp_extra, total_gain_db, DspExtraConfig, DspStreamOptions,
@@ -95,6 +96,13 @@ impl Overlay {
         }
     }
 
+    /// Other audio takes the place of the buffers from frame `base` of the stream on.
+    fn add_again(&mut self, l: &mut [f64], r: &mut [f64], base: usize) {
+        let kept = base.saturating_sub(self.start).max(self.fade.map_or(0, |(from, _)| from));
+        self.used = self.used.min(kept);
+        self.add_to(l, r, base);
+    }
+
     /// Add everything that falls into the buffers, whose first frame is frame `base` of the stream.
     /// Buffers only grow at the end between calls.
     fn add_to(&mut self, l: &mut [f64], r: &mut [f64], base: usize) {
@@ -147,9 +155,9 @@ impl SeamSlot {
 }
 
 /// (DSD rate or 0, PCM rate or 0, bits)
-type OutputFormat = (u32, u32, u16);
+pub(crate) type OutputFormat = (u32, u32, u16);
 
-fn output_format(opts: &DspStreamOptions, src_rate: u32) -> OutputFormat {
+pub(crate) fn output_format(opts: &DspStreamOptions, src_rate: u32) -> OutputFormat {
     let dop = opts.dop.unwrap_or(false);
     match opts.dsd_mode.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         Some(_) if dop => (2_822_400, 176_400, 24),
@@ -217,7 +225,7 @@ pub(crate) fn continued_stream(
 /// Untouched audio from both ends of a track that was read into RAM.
 pub(crate) struct RawEnds {
     head: StereoWindow,
-    tail: Option<StereoWindow>,
+    pub(crate) tail: Option<StereoWindow>,
 }
 
 impl RawEnds {
@@ -351,6 +359,30 @@ impl Seams {
         session.seam.lock().ending = self.ending.take();
     }
 
+    /// The stream goes on with other settings: `l` / `r` take the place of its audio from frame `base` on.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn change(
+        &mut self,
+        session: &ProgressiveSession,
+        opts: &DspStreamOptions,
+        src_rate: u32,
+        total_frames: usize,
+        gain: f64,
+        raw_tail: Option<StereoWindow>,
+        l: &mut [f64],
+        r: &mut [f64],
+        base: usize,
+    ) {
+        for o in [&mut self.start, &mut self.end].into_iter().flatten() {
+            o.add_again(l, r, base);
+        }
+        self.total_frames = total_frames;
+        session.seam.lock().ending = continues(opts, src_rate).then(|| {
+            let (format, out_rate) = (output_format(opts, src_rate), resampled_rate(opts, src_rate));
+            Arc::new(Ending { opts: opts.clone(), src_rate, format, gain, out_rate, total_frames, raw_tail })
+        });
+    }
+
     /// Call whenever the buffers have been extended, before they are read. `done` is the first frame
     /// that still has to be rendered, at the source rate and behind the resampler, and `need_end` the
     /// end of the coming batch.
@@ -365,7 +397,7 @@ impl Seams {
     ) {
         if let Some(o) = self.start.as_mut() {
             o.add_to(l, r, base);
-            if o.used >= o.l.len() {
+            if done.0 > o.start + o.l.len() {
                 self.start = None;
             }
         }
@@ -607,6 +639,18 @@ pub fn register_local_stream(token: &str, follows_playing: bool) -> Option<Strin
     previous
 }
 
+/// [`change_stream_effects`] for the local stream that plays `file_path`.
+pub fn change_local_stream_effects(file_path: &str, effects: &EffectSettings) -> StreamChange {
+    let (playing, queued) = LOCAL_STREAMS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // The output has moved on to the queued stream once it reads from it, or is about to
+    [queued.filter(|t| is_being_read(t)), playing]
+        .into_iter()
+        .flatten()
+        .map(|token| change_stream_effects(&token, file_path, effects, None))
+        .find(|change| *change != StreamChange::Impossible)
+        .unwrap_or(StreamChange::Impossible)
+}
+
 /// The queued local stream at `url` will not be played. Another one queued since then stays.
 pub fn drop_queued_local_stream(url: &str) {
     let mut streams = LOCAL_STREAMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -622,7 +666,7 @@ fn is_being_read(token: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::session::{start_progressive_stream, start_progressive_stream_after};
     use std::f64::consts::PI;
@@ -630,17 +674,17 @@ mod tests {
     /// Only a few streams may exist at the same time.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-    struct Files(std::path::PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    pub(crate) struct Files(std::path::PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
     impl Files {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("roo_seam_{name}_{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir, ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()))
         }
 
         /// 32-bit float stereo WAV
-        fn wav(&self, name: &str, rate: u32, l: &[f64], r: &[f64]) -> String {
+        pub(crate) fn wav(&self, name: &str, rate: u32, l: &[f64], r: &[f64]) -> String {
             let bytes = (l.len() * 8) as u32;
             let mut out = b"RIFF".to_vec();
             out.extend((36 + bytes).to_le_bytes());
@@ -665,7 +709,7 @@ mod tests {
         }
     }
 
-    fn opts(path: &str, ir: Option<&str>, rate: u32, extra: serde_json::Value) -> DspStreamOptions {
+    pub(crate) fn opts(path: &str, ir: Option<&str>, rate: u32, extra: serde_json::Value) -> DspStreamOptions {
         let mut v = serde_json::json!({
             "file_path": path, "target_rate": rate, "bits": 32, "dither": "none",
             "conv_json": ir.map(|p| serde_json::json!({ "enabled": true, "irPath": p }).to_string()),
@@ -674,7 +718,7 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
-    fn samples(s: &Arc<ProgressiveSession>) -> Vec<f64> {
+    pub(crate) fn samples(s: &Arc<ProgressiveSession>) -> Vec<f64> {
         while !s.is_completed.load(Ordering::Acquire) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -682,7 +726,7 @@ mod tests {
         bytes[44..].chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 2f64.powi(31)).collect()
     }
 
-    fn tones(from: usize, n: usize, rate: u32, level: f64) -> Vec<f64> {
+    pub(crate) fn tones(from: usize, n: usize, rate: u32, level: f64) -> Vec<f64> {
         (from..from + n)
             .map(|i| i as f64 / rate as f64)
             .map(|t| level * ((2.0 * PI * 97.0 * t).sin() + 0.5 * (2.0 * PI * 1511.0 * t).cos()))
@@ -690,14 +734,14 @@ mod tests {
     }
 
     /// Main impulse in the middle, ringing on both sides. Never amplifies, so no rate attenuates it.
-    fn linear_ir() -> Vec<f64> {
+    pub(crate) fn linear_ir() -> Vec<f64> {
         (0..16_384i32)
             .map(|i| i - 8192)
             .map(|i| if i == 0 { 0.3 } else { 0.0004 * (i as f64 * 0.014).cos() * (-(i.abs() as f64) / 1500.0).exp() })
             .collect()
     }
 
-    fn worst(a: &[f64], b: &[f64]) -> f64 {
+    pub(crate) fn worst(a: &[f64], b: &[f64]) -> f64 {
         a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max)
     }
 

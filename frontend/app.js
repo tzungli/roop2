@@ -17928,6 +17928,7 @@ let currentDsdOffset = 0;
 async function playDsdTrack(track, startSec = 0) {
   isCurrentDsd = true;
   currentDsdOffset = startSec;
+  rememberLocalStreamFormat(track);
 
   try {
     if ((!track.duration || track.duration === 0) && window.electronAPI && window.electronAPI.getAudioDuration) {
@@ -18181,6 +18182,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
   isCurrentSox = true;
   isCurrentDsd = false;
   currentSoxOffset = startSec;
+  rememberLocalStreamFormat(track);
 
   try {
     if ((!track.duration || track.duration === 0) && window.electronAPI && window.electronAPI.getAudioDuration) {
@@ -20799,11 +20801,12 @@ async function restartCurrentStreamWithDsp() {
   if (!track || track.isDemo || !state.isPlaying) return;
   if (!track.filePath && !track.isTidal) return;
   if (dsfDirectActive(track)) return;
-  const curSec = getCurrentPlaybackTime();
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
-    restartNetworkTrack(track, curSec);
+    applyDspToNetworkTrack(track);
     return;
   }
+  if (await applyDspToLocalTrack(track)) return;
+  const curSec = getCurrentPlaybackTime();
   const ext = (track.formatName || '').toUpperCase();
   const isDsd = ext === 'DSF' || ext === 'DFF' || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
   if (isDsd) { playDsdTrack(track, Math.floor(curSec)); return; }
@@ -22004,15 +22007,18 @@ function triggerLiveDspUpdate(options = {}) {
   if (_liveDspRestartTimer) clearTimeout(_liveDspRestartTimer);
   const gen = ++_liveDspRestartGen;
   const targetTrackPath = track.filePath;
-  _liveDspRestartTimer = setTimeout(() => {
+  _liveDspRestartTimer = setTimeout(async () => {
     _liveDspRestartTimer = null;
     if (gen !== _liveDspRestartGen || !state.isPlaying) return;
     const curTrack = state.queue[state.currentTrackIndex];
     if (!curTrack || curTrack.filePath !== targetTrackPath) return;
-    const curSec = getCurrentPlaybackTime();
     if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
-      restartNetworkTrack(curTrack, curSec);
-    } else if (isDsd) {
+      applyDspToNetworkTrack(curTrack);
+      return;
+    }
+    if (await applyDspToLocalTrack(curTrack)) return;
+    const curSec = getCurrentPlaybackTime();
+    if (isDsd) {
       playDsdTrack(curTrack, Math.floor(curSec));
     } else {
       playSoxTrack(curTrack, Math.floor(curSec));
@@ -22058,7 +22064,7 @@ function initDspControls() {
       if (track && !track.isDemo && track.filePath && state.isPlaying && !dsfDirectActive(track)) {
         const curSec = getCurrentPlaybackTime();
         if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
-          restartNetworkTrack(track, curSec);
+          applyDspToNetworkTrack(track);
         } else {
           const ext = (track.formatName || '').toUpperCase();
           const isDsd = ext === 'DSF' || ext === 'DFF' || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
@@ -24960,6 +24966,7 @@ let exclusiveActive = false;       // helper 目前驅動輸出裝置
 let exclusiveRate = 0;             // helper 目前使用的取樣率
 let exclusiveDsdNative = false;    // 目前是否正在以 ASIO Native DSD (1-bit) 輸出
 let exclusiveBits = 24;            // 目前獨佔輸出位元深度 (24 或 32)
+let exclusiveOldUntilSec = 0;      // 這一秒之前的串流內容仍是更改前的 DSP 設定
 let exclusiveStreamStartSec = 0;   // 目前串流的起點（絕對秒）
 let exclusivePosSec = 0;           // helper 位置事件換算出的絕對播放位置（秒）
 let exclusiveEndedFired = false;
@@ -25148,6 +25155,7 @@ async function exclusiveStartStream(track, startSec, streamUrl, rate, extra = {}
   exclusiveDsdNative = dsdNative;
   exclusiveBits = pcmBits;
   exclusiveStreamStartSec = startSec;
+  exclusiveOldUntilSec = 0;
   exclusiveSetAuthoritativePos(startSec);
   exclusiveEndedFired = false;
   updateExclusiveBtnState();
@@ -25234,6 +25242,13 @@ function exclusiveHandleEnded() {
 
 function exclusiveSeekTo(targetSec) {
   if (!exclusiveActive || !exclusiveApiOk()) return false;
+  const track = state.queue[state.currentTrackIndex];
+  if (state.isPlaying && track && track.filePath && targetSec < Math.max(exclusiveStreamStartSec, exclusiveOldUntilSec)) {
+    // 串流裡沒有這個位置，或仍是更改前的設定
+    if (isDsdFilePath(track.filePath)) playDsdTrack(track, targetSec);
+    else playSoxTrack(track, targetSec);
+    return true;
+  }
   const rel = Math.max(0, targetSec - exclusiveStreamStartSec);
   exclusiveSetAuthoritativePos(targetSec);
   exclusiveEndedFired = false;
@@ -25266,7 +25281,7 @@ function computeNextQueueIndexForGapless() {
 async function maybeQueueExclusiveGapless(currentSec, totalSec) {
   if (!exclusiveActive || !exclusiveRate) return;
   if (!window.electronAPI || !window.electronAPI.exclusiveQueueNext) return;
-  if (exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
+  if (dspChangesPending || exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
   // 音效與升頻要讓下一首的前振鈴接進目前曲目的結尾，必須在結尾算好之前備妥下一首
   const processed = (state.dsp && state.dsp.enabled) || peqPayloadJson() || convPayloadJson() || hasActiveDspExtra();
   const leadSec = processed ? 20.0 : 10.0;
@@ -25383,6 +25398,8 @@ function applyExclusiveGaplessAdvanceUI() {
     state.shufflePointer++;
   }
   exclusiveStreamStartSec = 0;
+  exclusiveOldUntilSec = 0;
+  rememberLocalStreamFormat(nextTrack);
   exclusiveEndedFired = false;
   exclusiveSetAuthoritativePos(0);
   schedulePersistPlaybackState();
@@ -29865,6 +29882,7 @@ function initAudioZones() {
             try { recordTrackPlay(nextTrk); } catch (_) {}
           }
           syncPlayerBarForActiveZone();
+          if (queued.oldDsp && nextTrk && !dsfDirectActive(nextTrk)) applyDspToNetworkTrack(nextTrk);
           if (typeof updateQueueActiveItem === 'function') updateQueueActiveItem();
           if (typeof syncWebDisplayState === 'function') {
             try { syncWebDisplayState(true); } catch (_) {}
@@ -34338,8 +34356,102 @@ function dspChangedSinceSent(zoneId, track) {
     && sent.options !== JSON.stringify(buildDspOptions(track)));
 }
 
+// 新設定要等已送出的音訊播完才聽得到，超過這個秒數就改為重建串流
+const DSP_CHANGE_MAX_WAIT_SEC = { network: 30, local: 6 };
+let dspChangeSeq = 0;
+let dspChangesPending = 0; // 大於 0 時不預載下一首，結尾換成新設定後才能接上
+
+// 不中斷播放，把正在播放的串流換成新的 DSP 設定；需要重建串流時回傳 false
+// onChanged 收到的秒數之前仍是舊設定的聲音
+async function changeStreamDsp(track, request, maxWaitSec, onChanged) {
+  const seq = ++dspChangeSeq;
+  const zoneId = state.activeAudioZone;
+  let res = null;
+  dspChangesPending++;
+  try { res = await request(); } catch (err) { console.warn('DSP change:', err); }
+  dspChangesPending--;
+  const superseded = seq !== dspChangeSeq || state.activeAudioZone !== zoneId || state.queue[state.currentTrackIndex] !== track;
+  if (superseded || (res && res.superseded) || !state.isPlaying) return true;
+  if (!res || !res.ok) return false;
+  onChanged(res.tooLate ? Infinity : res.atSec + 0.5);
+  const now = getCurrentPlaybackTime();
+  // 整首都已送出：快結束時不再重建
+  if (res.tooLate) return !!track.duration && track.duration - now <= maxWaitSec;
+  const wait = res.atSec - now;
+  if (wait > maxWaitSec) return false;
+  if (wait >= 5) showToast(`🎚️ 約 ${Math.round(wait)} 秒後套用新設定`);
+  return true;
+}
+
+async function applyDspToNetworkTrack(track) {
+  const zoneId = state.activeDlnaDevice.id;
+  const dspOptions = buildDspOptions(track);
+  const settings = JSON.stringify(state.dsp);
+  const queued = dlnaGaplessQueuedByZone.get(zoneId);
+  if (queued) queued.oldDsp = true; // 已預載的下一首仍是舊設定，要重新預載
+  const changed = await changeStreamDsp(track,
+    () => window.electronAPI.changeDlnaDsp(zoneId, getEnrichedTrack(track), dspOptions),
+    DSP_CHANGE_MAX_WAIT_SEC.network,
+    () => dlnaSentDspByZone.set(zoneId, { filePath: track.filePath, settings, options: JSON.stringify(dspOptions) }));
+  if (!changed) restartNetworkTrack(track, getCurrentPlaybackTime());
+}
+
+// 決定本機串流輸出格式的設定。相同時才能不中斷地更改其他設定
+function localStreamFormatKey(track) {
+  const isDsd = isDsdFilePath(track.filePath);
+  const dsp = isDsd ? effectiveDspForTrack(track) : state.dsp;
+  const engineOn = !isDsd && !isAnalogExclusiveMode() && !!dsp.enabled;
+  return JSON.stringify([
+    track.filePath, state.activeAudioZone, exclusiveShouldUse() && exclusiveZoneOk(), engineOn && dsp.rateMode,
+    (isDsd || engineOn) && dsp.dsdTransport === 'dop', engineOn && !!dsp.dsd48k
+  ]);
+}
+
+let localStreamFormat = null;
+
+function rememberLocalStreamFormat(track) {
+  localStreamFormat = localStreamFormatKey(track);
+  dspChangeSeq++; // 等待中的更改屬於前一個串流
+}
+
+// 正在播放的本機串流換成目前的 DSP 設定；需要重新開始播放時回傳 false
+async function applyDspToLocalTrack(track) {
+  if (!(isCurrentSox || isCurrentDsd || exclusiveActive) || !track.filePath) return false;
+  if (localStreamFormat !== localStreamFormatKey(track)) return false;
+  const isDsd = isDsdFilePath(track.filePath);
+  const dsp = isDsd ? effectiveDspForTrack(track) : state.dsp;
+  const rgInfo = computeReplayGainInfo(track);
+  const done = await changeStreamDsp(track,
+    () => window.electronAPI.changeLocalDsp({
+      filePath: track.filePath,
+      dsdOrder: isDsd ? null : (dsp.dsdOrder || 5),
+      filterPhase: isDsd ? null : (dsp.filterPhase || 'precise-linear'),
+      dither: isDsd ? null : (dsp.dither || 'tpdf'),
+      peqJson: peqPayloadJson(dsp),
+      convJson: convPayloadJson(dsp),
+      gainDb: (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null,
+      dspExtraJson: dspExtraPayloadJson(dsp)
+    }),
+    DSP_CHANGE_MAX_WAIT_SEC.local,
+    (oldUntilSec) => {
+      if (!exclusiveActive) return;
+      exclusiveOldUntilSec = oldUntilSec;
+      // 撤回已預掛的下一首，接近結尾時再用新設定預掛
+      _queueEditEpoch++;
+      if (exclusiveGaplessNextIdx >= 0) window.electronAPI.exclusiveClearNext().catch(() => {});
+      exclusiveGaplessQueuedFor = -1;
+      exclusiveGaplessNextIdx = -1;
+      exclusiveGaplessNextTrack = null;
+    });
+  // 等待期間已接到下一首，它仍是舊設定
+  const current = state.queue[state.currentTrackIndex];
+  if (exclusiveActive && state.isPlaying && current && current !== track) await applyDspToLocalTrack(current);
+  return done;
+}
+
 // 以目前的 DSP 設定，從 sec 秒重建網路設備正在播放的串流
 async function restartNetworkTrack(track, sec) {
+  dspChangeSeq++;
   const zoneId = state.activeDlnaDevice.id;
   const dspOptions = buildDspOptions(track);
   dlnaGaplessQueuedByZone.delete(zoneId); // 已預載的下一首會取消，接近結尾時再用新設定預載
@@ -34375,7 +34487,8 @@ function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
 
   const curIdx = z.currentTrackIndex;
   const prev = dlnaGaplessQueuedByZone.get(zoneId);
-  if (prev && (!prev.stale || prev.sent) && prev.fromIdx === curIdx) return;
+  if (isActive && dspChangesPending) return;
+  if (prev && (!(prev.stale || prev.oldDsp) || prev.sent) && prev.fromIdx === curIdx) return;
 
   const nextIdx = (isActive && state.isShuffle)
     ? computeNextQueueIndexForGapless()
@@ -34403,9 +34516,10 @@ function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
     if (res && res.ok) {
       entry.supported = true;
     } else if (res && res.alreadyQueued) {
-      // 編輯佇列前的下一首已經送出，換曲時再改播正確的歌
+      // 編輯佇列前的下一首已經送出，換曲時再改播正確的歌；只是設定改過時，換曲後再套用
       entry.supported = true;
-      entry.stale = true;
+      if (prev && prev.oldDsp && !prev.stale) entry.oldDsp = true;
+      else entry.stale = true;
       entry.sent = true;
     }
   }).catch(() => {});

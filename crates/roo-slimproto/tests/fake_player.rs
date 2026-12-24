@@ -268,6 +268,54 @@ async fn jump_starts_at_the_position_also_after_a_pause() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn other_effects_reach_the_player_in_the_same_stream() {
+    let s = setup().await;
+    // Quiet enough for the limiter to leave it alone
+    let mut a = samples(9, 96_000 * 60, 24);
+    a.chunks_mut(3).for_each(|s| s[2] = ((s[2] as i8) >> 3) as u8);
+    let f = TempWav::new("effects", 96_000, 24, &a);
+    let mut p = FakePlayer::connect(&s, 192_000).await;
+    s.manager.play(ID, f.opts()).await.unwrap();
+    let strm = loop {
+        let d = p.expect(b"strm").await;
+        if d[0] == b's' {
+            break d;
+        }
+    };
+    let mut http = TcpStream::connect(("127.0.0.1", p.stream_port)).await.unwrap();
+    http.write_all(&strm[24..]).await.unwrap();
+    let mut got = vec![0u8; 100_000];
+    http.read_exact(&mut got).await.unwrap();
+    p.stat(b"STMc", 0).await;
+    p.stat(b"STMs", 0).await;
+
+    let mut quiet = f.opts();
+    quiet.gain_db = Some(-20.0);
+    let change = s.manager.change_effects(ID, quiet.clone().into()).await.unwrap();
+    let roo_streamer::StreamChange::Changed { at_sec } = change else { panic!("{change:?}") };
+    let mut other_rate = quiet;
+    other_rate.target_rate = 192_000;
+    assert_eq!(s.manager.change_effects(ID, other_rate.into()).await.unwrap(), roo_streamer::StreamChange::Impossible);
+    http.read_to_end(&mut got).await.unwrap();
+
+    let body = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let got = &got[body..];
+    let lead = got.len() - a.len();
+    let at = (at_sec * 96_000.0) as usize * 6;
+    same(&got[lead..][..96_000 * 6], &a[..96_000 * 6]);
+    let value = |b: &[u8]| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f64;
+    for (g, w) in got[lead..][..at].chunks(3).zip(a.chunks(3)) {
+        assert!((value(g) - value(w)).abs() < 4.0, "{} {}", value(g), value(w));
+    }
+    let after = at + 96_000 / 2 * 6;
+    for (g, w) in got[lead + after..].chunks(3).zip(a[after..].chunks(3)) {
+        assert!((value(g) - value(w) * 0.1).abs() < 4.0, "{} {}", value(g), value(w));
+    }
+    s.manager.stop(ID).unwrap();
+    assert_eq!(p.expect(b"strm").await[0], b'q');
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rate_stays_within_what_the_player_supports() {
     let s = setup().await;
     let f = TempWav::new("hi", 192_000, 24, &samples(6, 192_000, 24));

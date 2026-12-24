@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use roo_streamer::{DspStreamOptions, OnlineAudio};
+use roo_streamer::{change_stream_effects, DspStreamOptions, EffectSettings, OnlineAudio, StreamChange};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedReadHalf;
@@ -788,6 +788,35 @@ impl SlimManager {
         })?;
         let (request, device) = job.context("no player")?;
         self.prepare_and_start(device_id, request, device, source, 0).await
+    }
+
+    /// Goes over to other effects without interrupting the file that plays, if the format stays.
+    pub async fn change_effects(&self, device_id: &str, source: Request) -> Result<StreamChange> {
+        let mut token = None;
+        self.control(device_id, |p| {
+            token = p.playback.current.as_ref().and_then(|c| {
+                let old = c.source.as_ref().filter(|s| s.episode.is_none() && !s.direct_dsd && !source.direct_dsd)?;
+                let same = old.opts.file_path == source.opts.file_path && old.opts.asks_for_format_of(&source.opts);
+                c.token.clone().filter(|_| same)
+            });
+            Ok(Vec::new())
+        })?;
+        let Some(token) = token else { return Ok(StreamChange::Impossible) };
+        let (stream, mut opts) = (token.clone(), source.opts);
+        let effects = EffectSettings::from(&opts);
+        let path = opts.file_path.clone();
+        // The player may get another format than was asked for, but the same one as before
+        let change = tokio::task::spawn_blocking(move || change_stream_effects(&stream, &path, &effects, None)).await?;
+        if matches!(change, StreamChange::Changed { .. } | StreamChange::TooLate) {
+            self.control(device_id, |p| {
+                if let Some(old) = p.playback.current.as_mut().filter(|c| c.token.as_deref() == Some(&token)).and_then(|c| c.source.as_mut()) {
+                    opts.start_sec = old.opts.start_sec;
+                    old.opts = opts;
+                }
+                Ok(Vec::new())
+            })?;
+        }
+        Ok(change)
     }
 
     async fn prepare_and_start(

@@ -2,9 +2,9 @@
 //! nor memory use grows with the length of the track.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use anyhow::{Context, Result};
 use roo_decoder::PcmSource;
 
@@ -55,12 +55,17 @@ fn process_for_measuring(opts: &DspStreamOptions, src_rate: u32, l: &mut Vec<f64
 
 /// Start decoding at `opts.start_sec`. The first window begins with `lead_in` frames of silence. Windows arrive ready for the resampler, scaled by `gain`;
 /// the sender stops when the receiver is dropped. Returns once the first window is ready.
+///
+/// A stream that already plays leaves out the first `skip` frames of its track instead. The level
+/// meter `vu_id` then goes on.
 pub(crate) fn spawn_windows(
     src: PcmSource,
     opts: &DspStreamOptions,
     lead_in: usize,
+    skip: usize,
     skip_peq: bool,
     gain: f64,
+    vu_id: Arc<AtomicU64>,
 ) -> Result<(StereoWindow, Receiver<StereoWindow>)> {
     let (tx, rx) = sync_channel(1);
     let opts = opts.clone();
@@ -70,11 +75,15 @@ pub(crate) fn spawn_windows(
         let sr = rate as usize;
         let (pre_secs, post_secs) = context_secs(&opts, rate, SETTLE_SECS);
         let chunk = WINDOW_SECS.max(pre_secs) * sr;
-        let mut offset = 0usize;
-        let mut vu_id = 0u64;
+        let (start_sec, mut offset) = match skip {
+            0 => (opts.start_sec, 0),
+            // Filters settle in the audio ahead
+            _ => src.skip_frames(opts.start_sec, skip.saturating_sub(pre_secs.max(1) * sr)),
+        };
+        let mut settling = skip - offset;
         let result = src.stream_windows(
-            opts.start_sec,
-            FIRST_WINDOW_SECS * sr,
+            start_sec,
+            settling + FIRST_WINDOW_SECS * sr,
             chunk,
             pre_secs * sr,
             post_secs * sr,
@@ -82,12 +91,16 @@ pub(crate) fn spawn_windows(
                 let (mut l, mut r) = (raw_l.to_vec(), raw_r.to_vec());
                 apply_declipper_if_enabled(&opts, &mut l, &mut r);
                 apply_gain_db_stereo(&mut l, &mut r, total_gain_db(&opts));
+                let cut = std::mem::take(&mut settling).min(n);
+                offset += cut;
+                let (pre, n) = (pre + cut, n - cut);
                 let (own_l, own_r) = (&l[pre..pre + n], &r[pre..pre + n]);
                 if offset == 0 {
-                    vu_id = roo_dsp::vu_meter::set_timeline_from_stereo(own_l, own_r, rate, opts.start_sec);
+                    let id = roo_dsp::vu_meter::set_timeline_from_stereo(own_l, own_r, rate, opts.start_sec);
+                    vu_id.store(id, Ordering::Relaxed);
                 } else {
                     let at = offset as f64 / rate as f64;
-                    roo_dsp::vu_meter::extend_timeline_from_stereo(own_l, own_r, rate, vu_id, at);
+                    roo_dsp::vu_meter::extend_timeline_from_stereo(own_l, own_r, rate, vu_id.load(Ordering::Relaxed), at);
                 }
                 let mut len = n;
                 if offset == 0 && lead_in > 0 {
@@ -118,8 +131,14 @@ pub(crate) fn spawn_windows(
 }
 
 /// True peak of the whole track as it reaches the resampler. Measuring all of it, wherever playback
-/// starts, keeps the level the same after seeking. Known tracks are answered from memory.
-pub(crate) fn whole_track_true_peak(src: &PcmSource, opts: &DspStreamOptions) -> Option<f64> {
+/// starts, keeps the level the same after seeking. Known tracks are answered from memory. `while_playing`
+/// leaves most of the processor to other work, and `stop` ends the measurement without a result.
+pub(crate) fn whole_track_true_peak(
+    src: &PcmSource,
+    opts: &DspStreamOptions,
+    while_playing: bool,
+    stop: &AtomicBool,
+) -> Option<f64> {
     static KNOWN: LazyLock<Mutex<HashMap<String, f64>>> = LazyLock::new(Default::default);
 
     let gain = total_gain_db(opts)
@@ -137,7 +156,7 @@ pub(crate) fn whole_track_true_peak(src: &PcmSource, opts: &DspStreamOptions) ->
     if let Some(peak) = KNOWN.lock().ok()?.get(&key) {
         return Some(peak * after_scan);
     }
-    let peak = scan_true_peak(src, measured.as_ref(), opts.gapless.unwrap_or(false))?;
+    let peak = scan_true_peak(src, measured.as_ref(), while_playing || opts.gapless.unwrap_or(false), stop)?;
     let mut known = KNOWN.lock().ok()?;
     if known.len() >= 4096 {
         known.clear();
@@ -146,7 +165,12 @@ pub(crate) fn whole_track_true_peak(src: &PcmSource, opts: &DspStreamOptions) ->
     Some(peak * after_scan)
 }
 
-fn scan_true_peak(src: &PcmSource, dsp: Option<&DspStreamOptions>, in_background: bool) -> Option<f64> {
+fn scan_true_peak(
+    src: &PcmSource,
+    dsp: Option<&DspStreamOptions>,
+    in_background: bool,
+    stop: &AtomicBool,
+) -> Option<f64> {
     const MEMORY_BUDGET: usize = 512 << 20;
     /// Extra seconds decoded around a section: decoders settle in it, and sections overlap.
     const LEAD: f64 = 0.25;
@@ -174,6 +198,9 @@ fn scan_true_peak(src: &PcmSource, dsp: Option<&DspStreamOptions>, in_background
         let mut peak = 0.0f64;
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
+            if stop.load(Ordering::Relaxed) {
+                failed.store(true, Ordering::Relaxed);
+            }
             if i >= sections || failed.load(Ordering::Relaxed) {
                 return peak;
             }
