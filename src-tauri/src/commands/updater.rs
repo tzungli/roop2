@@ -64,6 +64,20 @@ pub fn parse_sha256_for_asset(checksums_text: &str, asset_name: &str) -> Option<
     None
 }
 
+/// `checksums` is the text of the official checksum file, if it could be read. An installer that it
+/// does not list is refused as well.
+fn check_installer(checksums: Option<&str>, asset_name: &str, actual_sha256: &str) -> Result<(), String> {
+    match checksums.and_then(|text| parse_sha256_for_asset(text, asset_name)) {
+        Some(expected) if expected == actual_sha256 => Ok(()),
+        Some(expected) => Err(format!(
+            "SHA-256 校驗失敗，已中止安裝並刪除檔案（預期 {}，實際 {}）",
+            &expected[..12],
+            &actual_sha256[..12]
+        )),
+        None => Err("找不到這個安裝檔的 SHA-256 校驗碼，已中止安裝並刪除檔案".to_string()),
+    }
+}
+
 /// (name, download URL, size) of a release asset.
 type ReleaseAsset = (String, String, u64);
 
@@ -294,52 +308,39 @@ pub async fn updater_download_and_install(
 
     let actual_sha256 = format!("{:x}", hasher.finalize());
 
-    // Verify SHA-256 against official SHA256SUMS.txt if present
-    let mut verified = false;
-    if let Some(cs_url) = checksums_url.filter(|u| !u.trim().is_empty()) {
-        if !is_allowed_release_url(&cs_url) {
-            let _ = std::fs::remove_file(&dest_path);
-            return Err("校驗檔網址不在允許的 GitHub 官方網域內".to_string());
-        }
-        let _ = app.emit("updater:progress", serde_json::json!({
-            "stage": "verifying",
-            "downloaded": downloaded,
-            "total": total_bytes,
-            "percent": 100u32
-        }));
-        let cs_resp = client
-            .get(&cs_url)
-            .header("User-Agent", format!("rooPlayer/{}", env!("CARGO_PKG_VERSION")))
-            .send()
-            .await
-            .map_err(|e| format!("無法下載 SHA256SUMS.txt: {}", e))?;
-        if cs_resp.status().is_success() {
-            let cs_text = cs_resp.text().await.unwrap_or_default();
-            if let Some(expected) = parse_sha256_for_asset(&cs_text, &safe_name) {
-                if expected != actual_sha256 {
-                    let _ = std::fs::remove_file(&dest_path);
-                    return Err(format!(
-                        "SHA-256 校驗失敗，已中止安裝並刪除檔案（預期 {}，實際 {}）",
-                        &expected[..12],
-                        &actual_sha256[..12]
-                    ));
-                }
-                verified = true;
+    // Never run an installer that the official SHA256SUMS file does not confirm
+    let checksums = match checksums_url.filter(|u| is_allowed_release_url(u)) {
+        Some(cs_url) => {
+            let _ = app.emit("updater:progress", serde_json::json!({
+                "stage": "verifying",
+                "downloaded": downloaded,
+                "total": total_bytes,
+                "percent": 100u32
+            }));
+            let resp = client
+                .get(&cs_url)
+                .timeout(std::time::Duration::from_secs(30))
+                .header("User-Agent", format!("rooPlayer/{}", env!("CARGO_PKG_VERSION")))
+                .send()
+                .await
+                .and_then(|r| r.error_for_status());
+            match resp {
+                Ok(r) => r.text().await.ok(),
+                Err(_) => None,
             }
         }
-    }
-
-    if cfg!(target_os = "macos") && !verified {
+        None => None,
+    };
+    if let Err(e) = check_installer(checksums.as_deref(), &safe_name, &actual_sha256) {
         let _ = std::fs::remove_file(&dest_path);
-        return Err("找不到這個安裝檔的 SHA-256 校驗碼，已中止安裝並刪除檔案".to_string());
+        return Err(e);
     }
 
     let _ = app.emit("updater:progress", serde_json::json!({
         "stage": "launching",
         "downloaded": downloaded,
         "total": total_bytes,
-        "percent": 100u32,
-        "verified": verified
+        "percent": 100u32
     }));
 
     // Launch installer detached
@@ -367,7 +368,6 @@ pub async fn updater_download_and_install(
 
     Ok(serde_json::json!({
         "ok": true,
-        "verified": verified,
         "sha256": actual_sha256,
         "installerPath": dest_path.to_string_lossy()
     }))
@@ -384,6 +384,18 @@ mod tests {
         assert!(is_newer_version("0.2.3", "1.0.0"));
         assert!(!is_newer_version("0.2.3", "0.2.3"));
         assert!(!is_newer_version("0.2.3", "v0.2.2"));
+    }
+
+    #[test]
+    fn an_installer_without_its_checksum_is_refused() {
+        let name = "rooPlayer_0.3.7_x64-setup.exe";
+        let (hash, other) = ("a".repeat(64), "b".repeat(64));
+        let list = format!("{hash}  {name}\n");
+        assert!(check_installer(Some(&list), name, &hash).is_ok());
+        assert!(check_installer(Some(&list), name, &other).is_err());
+        assert!(check_installer(Some(&list), "rooPlayer_0.3.8_x64-setup.exe", &hash).is_err());
+        assert!(check_installer(Some("Not Found"), name, &hash).is_err());
+        assert!(check_installer(None, name, &hash).is_err());
     }
 
     #[test]

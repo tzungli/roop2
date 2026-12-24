@@ -536,6 +536,7 @@ function syncAnalogCharacterUI() {
   syncSlider('dspAnalogWowSlider', 'dspAnalogWowVal', state.dsp.analogWow !== undefined ? state.dsp.analogWow : legacyTex, 0.0, 0, 100);
 }
 
+// 不含 DAC 位元深度：它只決定 PCM 的量化，不能單獨讓 DSD 檔改以 PCM 輸出
 function hasActiveDspExtra(dspOverride = null) {
   const e = buildDspExtraPayload(dspOverride);
   return e.declip
@@ -547,18 +548,65 @@ function hasActiveDspExtra(dspOverride = null) {
     || e.invertR
     || (e.loudnessEnabled && e.loudnessAttenuationDb < -0.5)
     || e.crossfeedEnabled
-    || e.dacBits >= 8
     || (e.radioEnhance && e.radioEnhance !== 'off')
     || (e.analogMode && e.analogMode !== 'off' && e.analogAmount > 1e-4);
 }
 
 function dspExtraPayloadJson(dspOverride = null) {
   const e = buildDspExtraPayload(dspOverride);
-  if (!hasActiveDspExtra(dspOverride) && e.dsdHeadroomDb === DEFAULT_DSD_HEADROOM_DB) return '';
+  if (!hasActiveDspExtra(dspOverride) && !e.dacBits && e.dsdHeadroomDb === DEFAULT_DSD_HEADROOM_DB) return '';
   return JSON.stringify(e);
 }
 
-// 訊號路徑上沒有獨立變數的處理：削波修復、等響度與聲道調整
+// 來源 PCM 的位元數；有損、DSD 或不明時當作 32
+function sourcePcmBits(track) {
+  if (!track || isDsdFilePath(track.filePath)) return 32;
+  const lossless = track.isTidal || ['FLAC', 'WAV', 'AIFF', 'ALAC'].includes(getAudioFormatFromPath(track.filePath || track.fileName, track.formatName || '').toUpperCase());
+  return (lossless && Number(track.bitDepth || track.bitsPerSample)) || 32;
+}
+
+// 「DAC 位元深度」實際減少到的位元數，0 為沒有作用：輸出格式或未經處理的來源本來就不超過這個位元數
+function reducedDacBits(track, dsp, outBits, processed) {
+  const { dacBits } = buildDspExtraPayload(dsp);
+  return dacBits >= 8 && dacBits < outBits && (processed || dacBits < sourcePcmBits(track)) ? dacBits : 0;
+}
+
+// 送往網路設備的 PCM 格式位元數
+function networkPcmBits(track) {
+  return Number(track && (track.bitDepth || track.bitsPerSample)) === 32 ? 32 : 24;
+}
+
+// 目前輸出裝置上，這首曲目實際減少到的位元數，0 為沒有作用
+function activeDacBits(track) {
+  if (!track || track.isKkbox || track.isDemo || isAirplayOutputZone()) return 0;
+  const zoneId = state.activeAudioZone;
+  const dsp = shownDspForZone(effectiveDspForTrack(track), zoneId);
+  const rg = computeReplayGainInfo(track);
+  const isDsdFile = isDsdFilePath(track.filePath);
+  const plan = isActiveZoneDlnaTarget() ? null : resolveLocalOutputPlan(track);
+  const srcOn = plan ? plan.srcOn : !isAnalogExclusiveMode(dsp) && !!dsp.enabled;
+  const processed = srcOn || hasActiveDspExtra(dsp) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || !!(rg.active && rg.hasGainOffset);
+  const sendsDsd = plan
+    ? !!(plan.dsd || plan.dop)
+    : (srcOn && isDsdRateMode(dsp.rateMode))
+      || (isDsdFile && (dsp.dsdTransport === 'dop' || (!processed && (!isSlimZone(zoneId) || slimSendsFileDsd(track, zoneId)))));
+  if (sendsDsd) return 0;
+  return reducedDacBits(track, dsp, plan ? plan.bits : networkPcmBits(track), processed);
+}
+
+// DSD 升頻是否真的以 DSD 送出；不行時改送 PCM，位元深度與量化抖動仍有作用
+function dsdUpsamplingReachesOutput() {
+  const zoneId = state.activeAudioZone;
+  const dsp = shownDspForZone(state.dsp, zoneId);
+  if (!dsp.enabled || isAnalogExclusiveMode(dsp) || !isDsdRateMode(dsp.rateMode)) return false;
+  if (isActiveZoneDlnaTarget()) return true;
+  if (_liveSourceActive || !exclusiveShouldUse() || !exclusiveZoneOk()) return false;
+  if (dsp.dsdTransport === 'dop') return exclusiveSupportedRates().includes(176400);
+  const track = soundingTrack();
+  return isAsioZone(zoneId) && asioDsdRates(dsp, track && track.sampleRate).length > 0;
+}
+
+// 訊號路徑上沒有獨立變數的處理：削波修復、等響度、聲道調整與 DAC 位元深度（outBits 為實際減少到的位元數）
 function extraTimelineSteps(fx) {
   const signed = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
   const channel = [
@@ -569,7 +617,12 @@ function extraTimelineSteps(fx) {
   return [
     { id: 'timelineStepDeclip', label: '削波修復', desc: fx.declip ? '重建被切平的峰值' : '' },
     { id: 'timelineStepLoudness', label: '等響度', desc: fx.loudnessDb < -0.5 ? `ISO 226 ${fx.loudnessDb.toFixed(0)} dB` : '' },
-    { id: 'timelineStepChannel', label: '聲道調整', desc: channel.join(' • ') }
+    { id: 'timelineStepChannel', label: '聲道調整', desc: channel.join(' • ') },
+    {
+      id: 'timelineStepBits',
+      label: 'DAC 位元深度',
+      desc: fx.outBits ? [`${fx.outBits}-bit`, { tpdf: 'TPDF', 'hp-tpdf': 'HP-TPDF', shaped: 'NS-15' }[normalizeDither(state.dsp.dither)]].filter(Boolean).join(' • ') : ''
+    }
   ];
 }
 
@@ -757,7 +810,8 @@ function localDspActive(track = null, dspOverride = null, zone = null) {
   const dsp = effectiveDspForTrack(track, dspOverride);
   const analogLock = isAnalogExclusiveMode(dsp);
   const rg = computeReplayGainInfo(track, dspOverride, zone);
-  return (!analogLock && !!dsp.enabled) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || hasActiveDspExtra(dsp) || (rg.active && rg.hasGainOffset);
+  return (!analogLock && !!dsp.enabled) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || hasActiveDspExtra(dsp) || (rg.active && rg.hasGainOffset)
+    || (!isDsdFilePath(track && track.filePath) && reducedDacBits(track, dsp, 24, false) > 0);
 }
 
 // ----------------- Filter plugin registry UI -----------------
@@ -871,7 +925,9 @@ function buildDspOptions(track, dspOverride = null) {
   const isNativeDsfTrack = !!(track && track.filePath && /\.dsf$/i.test(track.filePath));
   const extraPayload = buildDspExtraPayload(dspCfg);
   const extraActive = hasActiveDspExtra(dspCfg);
-  if (!engineOn && !peqPayload && !convPayload && !extraActive && gainDb === null && !(dopMode && isNativeDsfTrack)) return null;
+  // 設備不收 DSD 而改送 PCM 時仍要套用位元深度，所以 DSD 檔一律帶上
+  const bitsActive = extraPayload.dacBits >= 8 && (isDsdFilePath(track && track.filePath) || reducedDacBits(track, dspCfg, networkPcmBits(track), false) > 0);
+  if (!engineOn && !peqPayload && !convPayload && !extraActive && !bitsActive && gainDb === null && !(dopMode && isNativeDsfTrack)) return null;
   const srcRate = (track && track.sampleRate) || 44100;
   return {
     enabled: engineOn,
@@ -910,6 +966,7 @@ const state = {
   currentView: 'overview',
   activeAlbumDetail: null,
   currentArtistDetail: null,
+  artistDetailSource: {}, // 藝人頁從哪裡打開：{ tidalId, fromCredits }
   currentLabelDetail: null, // 目前開啟的發行公司（RECORD LABEL）頁面
   activeGenreFilter: null,
   activeSubGenreFilter: null,
@@ -1963,8 +2020,13 @@ async function initApp() {
   void bgAppCachePromise;
 
   // 4. Critical path awaits ONLY the pre-warmed library DB load
+  let libraryError = '';
   const saved = (window.electronAPI && window.electronAPI.loadSavedLibrary)
-    ? await window.electronAPI.loadSavedLibrary().catch(e => { console.warn('Could not load saved library:', e); return null; })
+    ? await window.electronAPI.loadSavedLibrary().catch(e => {
+      console.warn('Could not load saved library:', e);
+      libraryError = String((e && e.message) || e || 'library.db');
+      return null;
+    })
     : null;
 
   if (saved && saved.tracks && saved.tracks.length > 0) {
@@ -2047,8 +2109,17 @@ async function initApp() {
       }
     } catch (_) {}
 
-    // Startup default: restore saved per-zone queues and last reachable audio zone (display only, not playing)
-    restoreLastPlayedSession();
+    if (libraryError) {
+      // 不還原也不儲存佇列，曲庫恢復後仍是原來的內容
+      showAppConfirm({
+        title: '無法開啟曲庫',
+        message: `曲庫檔案 library.db 無法開啟，所以現在顯示的是空的曲庫。這個檔案沒有被刪除。\n\n請先不要匯入音樂，關閉 rooPlayer 後再重新開啟。\n\n${libraryError}`,
+        alertOnly: true
+      });
+    } else {
+      // Startup default: restore saved per-zone queues and last reachable audio zone (display only, not playing)
+      restoreLastPlayedSession();
+    }
     // Kick off silent background online genre enrichment (iTunes -> MusicBrainz) for untagged albums
     scheduleBackgroundGenreEnrichment(3000);
     // Silent zero-pain upgrade backfill for existing users' credits DB (local tags + saved TIDAL albums)
@@ -3575,7 +3646,7 @@ function tickListeningTimeLedger() {
   let anyPlaying = false;
 
   // 1. Active audio zone
-  if (state.isPlaying && !onlineBarMode() && state.queue && state.currentTrackIndex >= 0) {
+  if (state.isPlaying && !onlineBarMode() && _dlnaRxActiveSessionId === 0 && state.queue && state.currentTrackIndex >= 0) {
     const activeTrack = state.queue[state.currentTrackIndex];
     if (activeTrack && !activeTrack.isDemo) {
       anyPlaying = true;
@@ -9881,9 +9952,10 @@ async function openArtistDetail(artistInput, options = {}) {
     : String((artistInput && artistInput.name) || '').trim();
   if (!artistName) return;
 
-  const { initialTab = 'auto', initialRole = 'all' } = options || {};
+  const { initialTab = 'auto', initialRole = 'all', tidalArtistId = null } = options || {};
 
   state.currentArtistDetail = artistName;
+  state.artistDetailSource = { tidalId: tidalArtistId, fromCredits: initialTab === 'credits' };
   state.currentCreditPerson = artistName;
   navigateTo('artistDetail');
   const mainContentEl = document.getElementById('mainContent');
@@ -10667,20 +10739,6 @@ function renderArtistLocalAlbums(localAlbums) {
   });
 }
 
-// TIDAL 搜尋到的藝人是否就是要找的這一位
-function isPlausibleArtistMatch(artistName, candName) {
-  if (!candName) return false;
-  const fold = (s) => (window.RooCreditsMatcher && typeof window.RooCreditsMatcher.foldTraditionalToSimplified === 'function')
-    ? window.RooCreditsMatcher.foldTraditionalToSimplified(String(s || ''))
-    : String(s || '');
-  const hasCjk = (s) => /[\u3040-\u30ff\u3400-\u9fff]/.test(String(s || ''));
-  const variants = extractArtistNameVariants(artistName);
-  const foldedCand = fold(candName);
-  if (variants.some(v => artistNameMatches(foldedCand, fold(v)))) return true;
-  // Allow cross-script translation (e.g. CJK artist name matching romanized TIDAL artist)
-  return variants.some(hasCjk) !== hasCjk(candName);
-}
-
 let artistMissingAlbumsSeq = 0;
 
 // 完成後傳回尚未收藏的 TIDAL 專輯，讓作品年表合併顯示
@@ -10745,25 +10803,14 @@ async function fetchArtistMissingAlbums(artistName, localAlbums) {
     return stripped || normalizeStrict(s);
   };
 
-  const variants = extractArtistNameVariants(artistName);
-
   try {
-    let tidalArtistId = (localAlbums || []).find(a => a && a.artistId)?.artistId || null;
-    if (!tidalArtistId) {
-      for (const query of variants.slice(0, 3)) {
-        const cand = await window.tidalService.searchArtist(query);
-        if (isStale()) return;
-        if (cand && cand.id && isPlausibleArtistMatch(artistName, cand.name)) {
-          tidalArtistId = cand.id;
-          break;
-        }
-      }
-    }
+    const tidalArtistId = await resolveTidalArtistForPage(artistName, localAlbums);
+    if (isStale()) return;
 
     if (!tidalArtistId) {
       if (loadingEl) loadingEl.style.display = 'none';
       if (countBadge) countBadge.textContent = '0 張未收藏';
-      container.innerHTML = '<div class="empty-hint" style="grid-column: 1 / -1;">TIDAL 目前查無此藝術家的發行專輯。</div>';
+      container.innerHTML = '<div class="empty-hint" style="grid-column: 1 / -1;">TIDAL 上沒有能確認屬於此藝術家的專輯。</div>';
       return;
     }
 
@@ -13704,7 +13751,82 @@ function updateRecommendCount() {
 }
 
 let albumRecommendRenderSeq = 0;
-const tidalRecommendCache = createPersistentMap('roo_cache_tidal_recommend_v1', 120); // 藝術家名稱 ➔ { discography, similarAlbums, genreAlbums, _ts }
+const tidalRecommendCache = createPersistentMap('roo_cache_tidal_recommend_v1', 120); // 藝術家名稱 ➔ { artistId, similarAlbums, genreAlbums, _ts }
+const tidalArtistIdCache = createPersistentMap('roo_cache_tidal_artist_id_v1', 1000); // 演出者與專輯 ➔ { id, _ts }，id 為 null 表示無法確認
+const tidalArtistIdPending = new Map();
+
+function runTidalBackground(fn) {
+  return typeof window.tidalService.runBackground === 'function' ? window.tidalService.runBackground(fn) : fn();
+}
+
+// 這張專輯的演出者在 TIDAL 上的編號；同名而無法確認是誰時傳回 null（規則見 tidal-artist.js）
+async function resolveTidalArtistId(album, run = runTidalBackground) {
+  if (album.artistId) return album.artistId;
+  const firstArtist = Array.isArray(album.artists) && album.artists[0];
+  if (firstArtist && firstArtist.id) return firstArtist.id;
+
+  const key = `${album.isTidal ? `tidal:${album.tidalId || ''}` : ''}${album.artist}|||${album.title}`;
+  const cached = tidalArtistIdCache.get(key);
+  if (cached && Date.now() - cached._ts < (cached.id ? 30 : 3) * 86400 * 1000) return cached.id;
+  // 背景查詢在播放 TIDAL 時會暫停，使用者正在等的查詢不可跟著等
+  const pendingKey = run === runTidalBackground ? key : `now:${key}`;
+  if (tidalArtistIdPending.has(pendingKey)) return tidalArtistIdPending.get(pendingKey);
+  const pending = findTidalArtistId(album, run)
+    .then(id => {
+      tidalArtistIdCache.set(key, { id: id || null, _ts: Date.now() });
+      return id || null;
+    })
+    .finally(() => tidalArtistIdPending.delete(pendingKey));
+  tidalArtistIdPending.set(pendingKey, pending);
+  return pending;
+}
+
+// 藝人頁沒有指定專輯：依序用幾張曲庫專輯確認，本機檔案優先
+async function resolveTidalArtistForPage(artistName, albums) {
+  const { tidalId, fromCredits } = state.artistDetailSource;
+  if (tidalId) return tidalId;
+  const own = (albums || []).filter(a => a && a.title && a.artist);
+  const tries = [...own.filter(a => !a.isTidal).slice(0, 2), ...own.filter(a => a.isTidal).slice(0, 1)];
+  const tracks = tries.length ? [] : getArtistDetailLocalItems(artistName).localTracks;
+  if (!tries.length) tries.push({ title: '', artist: artistName, tracks });
+  for (const album of tries) {
+    const id = await resolveTidalArtistId(album, fn => fn());
+    if (id) return id;
+  }
+  // 曲庫裡沒有這位藝人的音樂，不會和曲庫的人混淆：採用 TIDAL 排在最前面的同名藝人。製作人員則仍要能確認
+  if (own.length || tracks.length || fromCredits) return null;
+  const hits = (await window.tidalService.search(artistName, 10, 'ARTISTS')).artists || [];
+  const first = hits.find(a => a && a.id && window.RooTidalArtist.sameName(artistName, a.name));
+  return first ? first.id : null;
+}
+
+async function findTidalArtistId(album, run) {
+  const tidal = window.tidalService;
+  if (album.isTidal && album.tidalId) {
+    const own = await run(() => tidal.api(`/albums/${album.tidalId}`));
+    const artist = own && ((own.artists && own.artists[0]) || own.artist);
+    if (artist && artist.id) return artist.id;
+  }
+  let aliasKeys = [];
+  try {
+    if (window.electronAPI.getArtistNamesNative) aliasKeys = await window.electronAPI.getArtistNamesNative(album.artist);
+  } catch (_) {}
+  const artistLower = String(album.artist).toLowerCase().trim();
+  return window.RooTidalArtist.find({
+    album,
+    ownAlbums: (state.albums || []).filter(a => a && !a.isTidal && String(a.artist || '').toLowerCase().trim() === artistLower),
+    aliasKeys,
+    lookup: {
+      artists: async (name) => (await run(() => tidal.search(name, 10, 'ARTISTS'))).artists || [],
+      discography: async (id) => (await run(() => tidal.getArtistAlbums(id, 50))) || [],
+      albums: (title, artist) => run(() => tidal.searchAlbumVersions(title, artist)),
+      tracks: async (title, artist) => {
+        const res = await run(() => tidal.api('/search', { query: `${title} ${artist}`, limit: 10, types: 'TRACKS' }));
+        return (res && res.tracks && res.tracks.items) || [];
+      }
+    }
+  });
+}
 
 function albumIdentityKey(alb) {
   if (!alb) return '';
@@ -15310,25 +15432,23 @@ async function fetchTidalRecommendationAlbums(album) {
   const hasArtist = !!artistName && !isUnknownArtist(artistName) && !isVariousArtistsAlbum(album);
   const cacheKey = hasArtist ? artistName : `__genre__${genreName}`;
   let entry = tidalRecommendCache.get(cacheKey);
-  // 同一位藝人的專輯可能屬於不同曲風，舊紀錄沒有記下曲風，一律重新查詢
-  if (entry && (entry.genre !== genreName || Date.now() - (entry._ts || 0) > 7 * 86400 * 1000)) {
+  let failed = false;
+  let tidArtistId = null;
+  if (hasArtist) {
+    try {
+      tidArtistId = await resolveTidalArtistId(album);
+    } catch (e) { failed = true; console.warn('[recommend] TIDAL artist lookup failed:', e); }
+  }
+  // 同一位藝人的專輯可能屬於不同曲風，同一個名字也可能是不同的人；舊紀錄沒有記下這些，一律重新查詢
+  if (entry && (entry.genre !== genreName || entry.artistId !== tidArtistId || Date.now() - (entry._ts || 0) > 7 * 86400 * 1000)) {
     entry = null;
   }
   if (!entry) {
-    const runBg = typeof window.tidalService.runBackground === 'function'
-      ? (fn) => window.tidalService.runBackground(fn)
-      : (fn) => fn();
-    entry = { discography: [], similarAlbums: [], genreAlbums: [], genre: genreName, _ts: Date.now() };
-    let failed = false;
+    const runBg = runTidalBackground;
+    entry = { artistId: tidArtistId, similarAlbums: [], genreAlbums: [], genre: genreName, _ts: Date.now() };
     if (hasArtist) {
       try {
-        let tidArtistId = album.artistId || (Array.isArray(album.artists) && album.artists[0] && album.artists[0].id) || null;
-        if (!tidArtistId) {
-          const artistObj = await runBg(() => window.tidalService.searchArtist(artistName));
-          if (artistObj && artistObj.id && isPlausibleArtistMatch(artistName, artistObj.name)) tidArtistId = artistObj.id;
-        }
         if (tidArtistId) {
-          entry.discography = (await runBg(() => window.tidalService.getArtistAlbums(tidArtistId, 25))) || [];
           const similar = (await runBg(() => window.tidalService.getSimilarArtists(tidArtistId, 4))) || [];
           const perArtist = [];
           for (const sa of similar.slice(0, 3)) {
@@ -15468,25 +15588,13 @@ function renderAlbumArtistOtherWorks(album) {
   const seq = ++albumOtherWorksRenderSeq;
   (async () => {
     let discography = [];
-    const cached = tidalRecommendCache.get(artistName);
-    if (cached && Array.isArray(cached.discography) && cached.discography.length > 0) {
-      discography = cached.discography;
-    } else {
-      try {
-        const runBg = typeof window.tidalService.runBackground === 'function'
-          ? (fn) => window.tidalService.runBackground(fn)
-          : (fn) => fn();
-        let tidalArtistId = album.artistId || (Array.isArray(album.artists) && album.artists[0] && album.artists[0].id) || null;
-        if (!tidalArtistId) {
-          const artistObj = await runBg(() => window.tidalService.searchArtist(artistName));
-          if (artistObj && artistObj.id && isPlausibleArtistMatch(artistName, artistObj.name)) tidalArtistId = artistObj.id;
-        }
-        if (tidalArtistId) {
-          discography = (await runBg(() => window.tidalService.getArtistAlbums(tidalArtistId, 30))) || [];
-        }
-      } catch (e) {
-        console.warn('[otherWorks] TIDAL artist discography fetch failed:', e);
+    try {
+      const tidalArtistId = await resolveTidalArtistId(album);
+      if (tidalArtistId) {
+        discography = (await runTidalBackground(() => window.tidalService.getArtistAlbums(tidalArtistId, 30))) || [];
       }
+    } catch (e) {
+      console.warn('[otherWorks] TIDAL artist discography fetch failed:', e);
     }
 
     if (seq !== albumOtherWorksRenderSeq || state.activeAlbumDetail !== album) return;
@@ -18586,7 +18694,7 @@ function updateSignalPathUI(track = null) {
       const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
       const softVolume = getSpotifySoftwareVolume();
-      const extraSteps = syncExtraTimelineSteps(liveCfg.extra);
+      const extraSteps = syncExtraTimelineSteps({ ...liveCfg.extra, outBits: isDsdOut || isAirplayOutputZone() ? 0 : reducedDacBits(null, null, liveCfg.pcmBits, true) });
       const hasDsp = !!(analogModePop || extraSteps.length || peqOn || convOn || headroomOn || crossfeedOn || srcChanged || softVolume < 100);
       const dotColor = hasDsp ? 'blue' : 'purple';
       const inKhz = `${(inRate / 1000).toFixed(inRate % 1000 === 0 ? 0 : 1)}kHz`;
@@ -18763,7 +18871,7 @@ function updateSignalPathUI(track = null) {
       const headroomOn = headroomDb < 0;
       const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
-      const extraSteps = syncExtraTimelineSteps(liveCfg.extra);
+      const extraSteps = syncExtraTimelineSteps({ ...liveCfg.extra, outBits: isDsdOut || isAirplayOutputZone() ? 0 : reducedDacBits(null, null, liveCfg.pcmBits, true) });
       const isEnhanced = !isLosslessRadio || !!analogModePop || extraSteps.length > 0 || peqOn || convOn || headroomOn || crossfeedOn || srcChanged;
       const dotColor = isEnhanced ? 'blue' : (isLosslessRadio ? 'purple' : 'green');
       const qualityTitle = isEnhanced
@@ -18920,7 +19028,8 @@ function updateSignalPathUI(track = null) {
     if (peqOn) procParts.push('PEQ');
     if (crossfeedOn) procParts.push('Crossfeed');
     if (convOn) procParts.push('卷積 IR');
-    procParts.push(...syncExtraTimelineSteps({ ...dspExtraPop, loudnessDb: dspExtraPop.loudnessEnabled ? dspExtraPop.loudnessAttenuationDb : 0 }));
+    const outBits = activeDacBits(track);
+    procParts.push(...syncExtraTimelineSteps({ ...dspExtraPop, outBits, loudnessDb: dspExtraPop.loudnessEnabled ? dspExtraPop.loudnessAttenuationDb : 0 }));
     const procLabel = procParts.join(' + ');
     const extraOn = hasActiveDspExtra(dspNow);
 
@@ -18928,7 +19037,7 @@ function updateSignalPathUI(track = null) {
     const isLocalDsdPcm = isNativeDsd && (plan
       ? !plan.dsd && !plan.dop
       : (isActiveZoneSlim() && (!!procLabel || extraOn || !slimSendsFileDsd(track, state.activeAudioZone))));
-    const isDsp = srcOn || extraOn || peqOn || convOn || rgOnPop || isLocalDsdPcm;
+    const isDsp = srcOn || extraOn || outBits > 0 || peqOn || convOn || rgOnPop || isLocalDsdPcm;
 
     let qualityTitle = '訊號路徑: 高音質';
     let dotColor = 'green';
@@ -19214,42 +19323,6 @@ function peqStageSummary() {
     return `${PEQ_TYPE_LABELS[b.type]} ${g}@ ${peqFormatFreq(b.freq)}`;
   });
   return `參數化等化器：${parts.join(' ・ ')}（自動預降 ${peqHeadroomDb().toFixed(1)} dB）`;
-}
-
-// Seamless live re-apply: restart the active stream from the current position with the new DSP / ReplayGain settings
-function scheduleLiveAnalogUpdate() {
-  if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
-  else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-  updateSignalPathUI();
-
-  if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
-  if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
-
-  const extra = buildDspExtraPayload();
-  const mode = extra.analogMode || 'off';
-  const amount = Number.isFinite(Number(extra.analogAmount)) ? Number(extra.analogAmount) : 0.65;
-  const texture = !!extra.analogTexture;
-  const core = Number.isFinite(Number(extra.analogCore)) ? Number(extra.analogCore) : 0.65;
-  const harmonics = Number.isFinite(Number(extra.analogHarmonics)) ? Number(extra.analogHarmonics) : 0.65;
-  const noise = Number.isFinite(Number(extra.analogNoise)) ? Number(extra.analogNoise) : 0.0;
-  const wow = Number.isFinite(Number(extra.analogWow)) ? Number(extra.analogWow) : 0.0;
-  const warmth = Number.isFinite(Number(extra.analogWarmth)) ? Number(extra.analogWarmth) : 0.65;
-  const air = Number.isFinite(Number(extra.analogAir)) ? Number(extra.analogAir) : 0.0;
-
-  if (window.electronAPI && typeof window.electronAPI.updateLiveAnalog === 'function') {
-    window.electronAPI.updateLiveAnalog(mode, amount, texture, core, harmonics, noise, wow, warmth, air)
-      .then((handledLive) => {
-        // Zero-pause hot-swap succeeded inside active Progressive PCM/DSD session!
-        if (handledLive) return;
-        // Fallback only when no Progressive session is active (e.g., direct local Bit-Perfect <audio>)
-        if (state.isPlaying) peqScheduleReapply();
-      })
-      .catch(() => {
-        if (state.isPlaying) peqScheduleReapply();
-      });
-    return;
-  }
-  peqScheduleReapply();
 }
 
 function setRgSlider(id, value) {
@@ -19944,14 +20017,6 @@ function initMuseControls() {
   const toggleMuseAnalog = document.getElementById('toggleMuseAnalog');
   if (toggleMuseAnalog) {
     toggleMuseAnalog.addEventListener('change', () => {
-      const hadOtherBlocks = !!(
-        (state.dsp && state.dsp.enabled)
-        || isHeadroomPageOn(state.dsp)
-        || (state.dsp && state.dsp.crossfeedEnabled)
-        || (state.dsp && state.dsp.peq && state.dsp.peq.enabled)
-        || (state.dsp && state.dsp.conv && state.dsp.conv.enabled)
-        || (state.dsp && state.dsp.replayGain && normalizeReplayGainSettings(state.dsp.replayGain).mode !== 'off')
-      );
       state.dsp.analogProcessingEnabled = toggleMuseAnalog.checked;
       if (state.dsp.analogProcessingEnabled) {
         state.dsp.enabled = false;
@@ -19961,9 +20026,7 @@ function initMuseControls() {
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
       updateSignalPathUI();
-      const radioSelected = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase());
-      if (hadOtherBlocks || radioSelected) peqScheduleReapply();
-      else scheduleLiveAnalogUpdate();
+      peqScheduleReapply();
     });
   }
 
@@ -20632,7 +20695,7 @@ function renderConvInfo(info) {
 // Falls back to bit-perfect passthrough when nothing is active anymore.
 async function restartCurrentStreamWithDsp() {
   if (onlineBarMode()) return;
-  const track = state.queue[state.currentTrackIndex];
+  const track = soundingTrack();
   if (!track || track.isDemo || !state.isPlaying) return;
   if (!track.filePath && !track.isTidal) return;
   if (dsfDirectActive(track)) return;
@@ -21608,20 +21671,20 @@ function syncDspInteractionConstraints() {
     if (typeof updateLocalDsdNotice === 'function') updateLocalDsdNotice();
   }
 
-  // 3. DAC Bit Depth (PCM R2R quantization) disabled in 1-bit DSD mode
+  // 3. DAC Bit Depth (PCM R2R quantization) disabled while the output is 1-bit DSD
   const dacBitsGroup = document.getElementById('dspDacBitsGroup');
-  if (dacBitsGroup) dacBitsGroup.classList.toggle('is-dsp-locked', isDsd);
+  const dsdOut = dsdUpsamplingReachesOutput();
+  if (dacBitsGroup) dacBitsGroup.classList.toggle('is-dsp-locked', dsdOut);
   document.querySelectorAll('#dspDacBitsSelector .dsp-pill[data-dac-bits]').forEach(p => {
-    setDspPillDisabled(p, isDsd, msg('DSD 為 1-bit 串流，不適用 PCM 位元深度量化', 'DSD is 1-bit; PCM bit-depth quantization does not apply'));
+    setDspPillDisabled(p, dsdOut, msg('DSD 為 1-bit 串流，不適用 PCM 位元深度量化', 'DSD is 1-bit; PCM bit-depth quantization does not apply'));
   });
 
   // 4. Quantization dither applies to PCM output; the DSD modulators have their own.
   // The saved choice stays, so it is back when DSD upsampling is turned off.
-  const ditherLocked = isDsd && !!state.dsp.enabled && !state.dsp.analogProcessingEnabled;
   const ditherGroup = document.getElementById('dspDitherGroup');
-  if (ditherGroup) ditherGroup.classList.toggle('is-dsp-locked', ditherLocked);
+  if (ditherGroup) ditherGroup.classList.toggle('is-dsp-locked', dsdOut);
   document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
-    setDspPillDisabled(p, ditherLocked, msg('DSD 升頻使用內建抖動，此選項僅適用 PCM 輸出', 'DSD upsampling uses its own dither; this option applies to PCM output only'));
+    setDspPillDisabled(p, dsdOut, msg('DSD 升頻使用內建抖動，此選項僅適用 PCM 輸出', 'DSD upsampling uses its own dither; this option applies to PCM output only'));
   });
   document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dither') === String(state.dsp.dither || 'tpdf'));
@@ -21836,7 +21899,7 @@ function triggerLiveDspUpdate(options = {}) {
   const ext = (track.formatName || '').toUpperCase();
   const isDsd = ext === 'DSF' || ext === 'DFF' || /\.(dsf|dff)$/i.test(track.filePath);
   const shouldRestart = (!!state.dsp.enabled && !dsfDirectActive(track)) || (!!options.forceNativeDsdRestart && isDsd);
-  if (!shouldRestart) return;
+  if (!shouldRestart || options.keepStream) return;
 
   // Debounce rapid DSP clicks/slider drags (250ms) to avoid back-to-back stream restarts
   if (_liveDspRestartTimer) clearTimeout(_liveDspRestartTimer);
@@ -22066,14 +22129,6 @@ function initDspControls() {
       if (nextMode !== 'off') {
         loadAnalogModeParams(state.dsp, nextMode);
       }
-      const hadOtherBlocks = !!(
-        (state.dsp && state.dsp.enabled)
-        || isHeadroomPageOn(state.dsp)
-        || (state.dsp && state.dsp.crossfeedEnabled)
-        || (state.dsp && state.dsp.peq && state.dsp.peq.enabled)
-        || (state.dsp && state.dsp.conv && state.dsp.conv.enabled)
-        || (state.dsp && state.dsp.replayGain && normalizeReplayGainSettings(state.dsp.replayGain).mode !== 'off')
-      );
       if (state.dsp.analogMode !== 'off') {
         state.dsp.radioEnhance = 'off';
         state.dsp.analogProcessingEnabled = true;
@@ -22087,8 +22142,7 @@ function initDspControls() {
       if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
-      if (state.dsp.analogMode !== 'off' && hadOtherBlocks) peqScheduleReapply();
-      else scheduleLiveAnalogUpdate();
+      peqScheduleReapply();
     });
   }
   const bindAnalogSlider = (sliderId, valId, stateKey, minPct, maxPct, fbPct, signed = false) => {
@@ -22119,7 +22173,7 @@ function initDspControls() {
       updateVisual(pct);
       if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      scheduleLiveAnalogUpdate();
+      peqScheduleReapply();
     });
   };
   bindAnalogSlider('dspAnalogAmountSlider', 'dspAnalogAmountVal', 'analogAmount', 10, 100, 65);
@@ -22145,7 +22199,7 @@ function initDspControls() {
       syncAnalogCharacterUI();
       if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      scheduleLiveAnalogUpdate();
+      peqScheduleReapply();
     });
   }
 
@@ -22204,10 +22258,14 @@ function initDspControls() {
       const bitsVal = parseInt(btn.getAttribute('data-dac-bits') || '0', 10);
       dspDacBitsSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
+      const track = soundingTrack();
+      const before = activeDacBits(track);
       state.dsp.dacBits = [0, 16, 18, 20, 24, 32].includes(bitsVal) ? bitsVal : 0;
-      syncDspInteractionConstraints();
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      triggerLiveDspUpdate();
+      // 輸出沒有不同時不動正在播放的串流
+      const changed = activeDacBits(track) !== before;
+      triggerLiveDspUpdate({ keepStream: !changed });
+      if (changed && !state.dsp.enabled) restartCurrentStreamWithDsp();
     });
   }
 
@@ -22834,7 +22892,7 @@ function seekPlaybackTo(targetSec) {
     if (online === 'podcast') podcastSeek(targetSec);
     return;
   }
-  const track = state.queue[state.currentTrackIndex];
+  const track = soundingTrack();
   if (!track) return;
   const total = track.duration || (nativeAudio.duration || 300);
   targetSec = Math.max(0, Math.min(total, targetSec));
@@ -24065,12 +24123,27 @@ function stopPlaybackAtEnd() {
   currentTimeLabel.textContent = totalTimeLabel.textContent;
 }
 
+// 其他裝置推送過來、正在播放的歌
+function pushedTrack() {
+  return _dlnaRxActiveSessionId !== 0 ? _dlnaRxCurrentTrack : null;
+}
+
+// 正在發出聲音的歌：推送過來的歌不在佇列裡
+function soundingTrack() {
+  return pushedTrack() || state.queue[state.currentTrackIndex];
+}
+
 let isTrackEndingHandled = false;
 
 function onTrackEnded() {
   if (isTrackEndingHandled || onlineBarMode()) return;
   isTrackEndingHandled = true;
   setTimeout(() => { isTrackEndingHandled = false; }, 600);
+
+  if (_dlnaRxActiveSessionId !== 0) {
+    if (pushedTrack()) finishPushedTrack();
+    return;
+  }
 
   if (state.repeatMode === 'one') {
     const track = state.queue[state.currentTrackIndex];
@@ -24107,7 +24180,7 @@ let timeUpdateRaf = null;
 
 nativeAudio.addEventListener('timeupdate', () => {
   if (!isLocalOrAsioZone(state.activeAudioZone) || onlineBarMode()) return;
-  const track = state.queue[state.currentTrackIndex];
+  const track = soundingTrack();
   if (!track) return;
 
   if (isCurrentDsd) {
@@ -24247,6 +24320,10 @@ scrubberBar.addEventListener('click', (e) => {
   const online = onlineBarMode();
   if (online) {
     if (online === 'podcast' && podcastDur() > 0) podcastSeek(ratio * podcastDur());
+    return;
+  }
+  if (pushedTrack()) {
+    seekPlaybackTo(ratio * (pushedTrack().duration || 0));
     return;
   }
 
@@ -24777,6 +24854,12 @@ function initRooSignalPathControls() {
     timelineStepDsp.addEventListener('click', openDspModalHandler);
   }
 
+  const timelineStepBits = document.getElementById('timelineStepBits');
+  if (timelineStepBits) {
+    timelineStepBits.style.cursor = 'pointer';
+    timelineStepBits.addEventListener('click', openDspModalHandler);
+  }
+
   ['timelineStepLoudness', 'timelineStepChannel'].forEach(id => {
     const step = document.getElementById(id);
     if (!step) return;
@@ -25133,7 +25216,7 @@ function exclusiveResumePlayback() {
   return window.electronAPI.exclusiveResume().catch(() => {});
 }
 
-function exclusiveSeekTo(targetSec, track = state.queue[state.currentTrackIndex]) {
+function exclusiveSeekTo(targetSec, track = soundingTrack()) {
   if (!exclusiveActive || !exclusiveApiOk()) return false;
   const seekSeq = ++exclusiveSeekSeq;
   exclusiveResumeAt = null;
@@ -25186,7 +25269,7 @@ function computeNextQueueIndexForGapless() {
 async function maybeQueueExclusiveGapless(currentSec, totalSec) {
   if (!exclusiveActive || !exclusiveRate) return;
   if (!window.electronAPI || !window.electronAPI.exclusiveQueueNext) return;
-  if (dspChangesPending || exclusiveGaplessQueuedFor === state.currentTrackIndex) return;
+  if (dspChangesPending || exclusiveGaplessQueuedFor === state.currentTrackIndex || _dlnaRxActiveSessionId !== 0) return;
   // 音效與升頻要讓下一首的前振鈴接進目前曲目的結尾，必須在結尾算好之前備妥下一首
   const processed = (state.dsp && state.dsp.enabled) || peqPayloadJson() || convPayloadJson() || hasActiveDspExtra();
   const leadSec = processed ? 20.0 : 10.0;
@@ -25404,7 +25487,7 @@ function setScrubberFillPercent(pct, fromDrag = false) {
 
 function renderExclusiveProgress() {
   if (document.hidden || onlineBarMode()) return;
-  const track = state.queue[state.currentTrackIndex];
+  const track = soundingTrack();
   if (!track) return;
   const total = (track.duration && track.duration > 0) ? track.duration : 0;
   const current = Math.max(0, exclusiveSmoothedPosSec());
@@ -25433,7 +25516,7 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       exclusiveSetAuthoritativePos(curSec);
       if (!isLocalOrAsioZone(state.activeAudioZone) || onlineBarMode()) return;
       renderExclusiveProgress();
-      const track = state.queue[state.currentTrackIndex];
+      const track = soundingTrack();
       const total = (track && track.duration) ? track.duration : 0;
       if (total > 0) maybeQueueExclusiveGapless(curSec, total);
       if (total > 0 && exclusivePosSec >= total && exclusiveGaplessNextIdx < 0) exclusiveHandleEnded();
@@ -25467,6 +25550,12 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
           failInternetRadio(`⚠️ ${ev.msg}，已暫停播放`);
           return;
         }
+        if (_dlnaRxActiveSessionId !== 0) {
+          exclusiveCapChecked = false;
+          finishPushedTrack();
+          showToast(`⚠️ ${ev.msg}，已暫停播放`);
+          return;
+        }
       }
       if (!isLocalOrAsioZone(state.activeAudioZone)) {
         // 播放列顯示的是其他裝置：改以共享模式從同一位置繼續背景的播放
@@ -25479,7 +25568,7 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       }
       const isViewingLocalOrAsio = isLocalOrAsioZone(state.activeAudioZone);
       const resumeSec = exclusivePosSec;
-      const track = state.queue[state.currentTrackIndex];
+      const track = soundingTrack();
       const wasPlaying = state.isPlaying;
       const wasAsio = isAsioZone(state.activeAudioZone);
       const wasRadio = _radioUsingExclusive;
@@ -25552,6 +25641,7 @@ function syncLocalZoneCardExclusive() {
 
 function updateExclusiveBtnState() {
   if (!btnExclusive) return;
+  queueMicrotask(syncDspInteractionConstraints); // 哪些選項有作用取決於裝置能力
   const rates = exclusiveSupportedRates();
   const dsdRates = exclusiveSupportedDsdRates();
   const bits = exclusiveSupportedBits();
@@ -25592,7 +25682,7 @@ updateSignalPathUI = function (track = null) {
   if (exclusiveActive && exclusiveRate) {
     const curTrk = track || ((state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) || null);
     const isRadio = !!onlineBarMode();
-    const dspActive = localDspActive(curTrk);
+    const dspActive = localDspActive(curTrk) || activeDacBits(curTrk) > 0;
     const isBitPerfect = !dspActive && exclusiveOutputMatchesSource(curTrk);
     const signalLightDot = document.getElementById('signalLightDot');
     const signalPopoverQualityTitle = document.getElementById('signalPopoverQualityTitle');
@@ -29879,9 +29969,11 @@ function initAudioZones() {
           dlnaSetAuthoritativePos(0);
           const nextTrk = state.queue[queued.nextIdx];
           state.dlnaTotalSec = (nextTrk && nextTrk.duration) || 0;
-          if (typeof recordTrackPlay === 'function' && nextTrk) {
-            try { recordTrackPlay(nextTrk); } catch (_) {}
-          }
+          const foundAlbum = findAlbumForTrack(nextTrk);
+          if (foundAlbum) recordRecentlyPlayed(foundAlbum);
+          beginTrackListeningSession(nextTrk, foundAlbum);
+          recordTrackPlaybackHistory(nextTrk, foundAlbum);
+          schedulePersistPlaybackState();
           syncPlayerBarForActiveZone();
           if (nextTrk && window.RooZoneGroup) window.RooZoneGroup.onPlay(nextTrk, 0);
           if (queued.oldDsp && nextTrk && !dsfDirectActive(nextTrk)) applyDspToNetworkTrack(nextTrk);
@@ -31412,27 +31504,23 @@ function updateDlnaReceiverStatusUI(status) {
 }
 
 function stopDlnaReceiverPlayback(restorePlayerUi = true) {
+  const wasSounding = !!pushedTrack();
   _dlnaRxActiveSessionId = 0;
   _dlnaRxCurrentTrack = null;
   if (_dlnaRxPosTimer) {
     clearInterval(_dlnaRxPosTimer);
     _dlnaRxPosTimer = null;
   }
+  // 播放器裡只剩推送來的歌，之後按播放要從佇列重新開始
   if (_dlnaRxActiveDlnaDeviceId) {
     const dlnaId = _dlnaRxActiveDlnaDeviceId;
     _dlnaRxActiveDlnaDeviceId = null;
+    if (dlnaId === state.activeAudioZone) dlnaResetPosClock(0);
     if (window.electronAPI && typeof window.electronAPI.stopDlna === 'function') {
       window.electronAPI.stopDlna(dlnaId).catch(() => {});
     }
-  } else {
-    try {
-      if (typeof exclusiveActive !== 'undefined' && exclusiveActive && window.electronAPI && window.electronAPI.exclusiveStop) {
-        window.electronAPI.exclusiveStop().catch(() => {});
-      }
-      if (nativeAudio && !nativeAudio.paused) {
-        nativeAudio.pause();
-      }
-    } catch (_) {}
+  } else if (wasSounding && isLocalOrAsioZone(state.activeAudioZone)) {
+    stopLocalQueueAudio();
   }
 
   state.isPlaying = false;
@@ -31447,6 +31535,17 @@ function stopDlnaReceiverPlayback(restorePlayerUi = true) {
   if (typeof syncReplayGainPlaybackPauseState === 'function') {
     syncReplayGainPlaybackPauseState();
   }
+}
+
+// 推送來的歌播完：告訴控制端已停止，由它決定下一首
+function finishPushedTrack() {
+  const dur = Number(_dlnaRxCurrentTrack && _dlnaRxCurrentTrack.duration) || 0;
+  stopDlnaReceiverPlayback(true);
+  if (!window.electronAPI || typeof window.electronAPI.dlnaReceiverUpdatePlaybackState !== 'function') return;
+  window.electronAPI.dlnaReceiverUpdatePlaybackState(dur, dur, 'STOPPED', null)
+    .then(() => window.electronAPI.dlnaReceiverStatus())
+    .then(updateDlnaReceiverStatusUI)
+    .catch(() => {});
 }
 
 async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
@@ -31466,10 +31565,18 @@ async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
   }
 
   if (isDlna && window.electronAPI && typeof window.electronAPI.playDlnaTrack === 'function') {
-    _dlnaRxActiveDlnaDeviceId = state.activeAudioZone;
+    const zoneId = state.activeAudioZone;
+    _dlnaRxActiveDlnaDeviceId = zoneId;
     const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track) : null;
     const enriched = typeof getEnrichedTrack === 'function' ? getEnrichedTrack(track) : track;
-    noteDsd48kResult(state.activeAudioZone, await window.electronAPI.playDlnaTrack(state.activeAudioZone, enriched, Math.floor(startSec), dspOpts));
+    // 佇列裡的歌留下的進度與預載，不可用來判斷這首歌是否播完
+    dlnaGaplessQueuedByZone.delete(zoneId);
+    dlnaResetPosClock(startSec);
+    state.dlnaTotalSec = track.duration || 0;
+    state.dlnaTrackStartTime = Date.now();
+    state.dlnaHasStartedPlaying = false;
+    noteDsd48kResult(zoneId, await window.electronAPI.playDlnaTrack(zoneId, enriched, Math.floor(startSec), dspOpts));
+    if (_dlnaRxCurrentTrack !== track || state.activeAudioZone !== zoneId) return;
     state.isPlaying = true;
   } else {
     _dlnaRxActiveDlnaDeviceId = null;
@@ -31481,6 +31588,7 @@ async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
     } else if (typeof playSoxTrack === 'function') {
       await playSoxTrack(track, startSec);
     }
+    if (_dlnaRxCurrentTrack !== track) return;
     state.isPlaying = true;
   }
 
@@ -31494,6 +31602,10 @@ async function startDlnaReceiverPlayback(loadInfo, startSec = 0) {
 
   captureExternalSourcePlayerSnapshot();
   pauseAppPlaybackForExternalSource();
+  if (pushedTrack()) {
+    _dlnaRxCurrentTrack = null; // 上一首推送來的歌結束，不可當成新的這首播完
+    if (isLocalOrAsioZone(state.activeAudioZone)) stopLocalQueueAudio();
+  }
 
   const sid = Number(loadInfo.sessionId) || 1;
   _dlnaRxActiveSessionId = sid;
@@ -31520,6 +31632,7 @@ async function startDlnaReceiverPlayback(loadInfo, startSec = 0) {
     };
     _dlnaRxCurrentTrack = track;
     await routeDlnaRxTrackToActiveZone(track, startSec);
+    if (_dlnaRxActiveSessionId !== sid) return;
 
     if (window.electronAPI && typeof window.electronAPI.dlnaReceiverUpdatePlaybackState === 'function') {
       window.electronAPI.dlnaReceiverUpdatePlaybackState(startSec, track.duration || 0, 'PLAYING', null).catch(() => {});
@@ -33741,7 +33854,8 @@ function saveActiveZoneSnapshot() {
   const z = ensureZoneState(zId, state.activeDlnaDevice);
   z.queue = Array.isArray(state.queue) ? state.queue.slice() : [];
   z.currentTrackIndex = state.currentTrackIndex;
-  z.isPlaying = !!state.isPlaying && !onlineBarMode();
+  const queueSilent = !!onlineBarMode() || _dlnaRxActiveSessionId !== 0;
+  z.isPlaying = !!state.isPlaying && !queueSilent;
   z.volume = state.volume;
   z.lineOut = !!state.lineOut;
   z.lineOutRestoreVolume = (lineOutRestoreVolume !== null)
@@ -33755,7 +33869,7 @@ function saveActiveZoneSnapshot() {
   z.filterBypass = Object.fromEntries(FILTER_BYPASS_KEYS.filter(k => k in state.dsp).map(k => [k, state.dsp[k]]));
   saveZoneDspProfile(zId, z.dsp, null, { skipReceiverSync: true });
   schedulePersistPlaybackState();
-  if (onlineBarMode()) {
+  if (queueSilent) {
     z.currentSec = 0;
     z.durationSec = 0;
     z.dlnaPosEstSec = 0;
@@ -33884,8 +33998,7 @@ function restoreZoneSnapshot(zoneId, deviceObj = null) {
     else if (typeof renderDspView === 'function') renderDspView();
   }
   if (!isLocalOrAsioZone(zoneId)) {
-    dlnaPosEstSec = z.dlnaPosEstSec || z.currentSec || 0;
-    dlnaPosEstMs = z.dlnaPosEstMs || performance.now();
+    dlnaResetPosClock(z.currentSec);
     dlnaPosRate = typeof z.dlnaPosRate === 'number' ? z.dlnaPosRate : 1.0;
     state.dlnaTotalSec = z.durationSec || 0;
     state.dlnaTrackStartTime = z.dlnaTrackStartTime || 0;
@@ -33934,6 +34047,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
   const nextIdx = nextIndexForZone(z);
   if (nextIdx < 0 || !z.queue[nextIdx]) {
     z.isPlaying = false;
+    z.currentSec = 0; // 整個佇列已播完，再按播放要從頭開始
     syncReplayGainPlaybackPauseState();
     renderAudioDevicesList();
     return;
@@ -34103,6 +34217,7 @@ async function switchAudioZone(target, options = {}) {
   }
   const myZoneSwitchSeq = ++_zoneSwitchSeq;
   const zoneBeforeSwitch = state.activeAudioZone;
+  const pushedAtSec = pushedTrack() ? Number(getCurrentPlaybackTime()) || 0 : 0;
   if (onlineBarMode()) primeQueueBeforeOnline();
   if (!isAutoRestore) {
     cancelPendingStartupZoneRestore();
@@ -34347,8 +34462,8 @@ async function switchAudioZone(target, options = {}) {
 
   // Seamlessly route active DLNA RX track to newly selected zone using its DSP config
   if (!isAutoRestore && _dlnaRxActiveSessionId !== 0 && _dlnaRxCurrentTrack) {
-    const pos = typeof getCurrentPlaybackTime === 'function' ? Number(getCurrentPlaybackTime()) || 0 : 0;
-    routeDlnaRxTrackToActiveZone(_dlnaRxCurrentTrack, pos).catch(() => {});
+    if (isLocalOrAsioZone(zoneBeforeSwitch) && !isLocalOrAsioZone(state.activeAudioZone)) stopLocalQueueAudio();
+    routeDlnaRxTrackToActiveZone(_dlnaRxCurrentTrack, pushedAtSec).catch(() => {});
     updateDlnaReceiverStatusUI({ running: true, streaming: true, title: _dlnaRxCurrentTrack.title });
   }
 
@@ -34486,7 +34601,7 @@ async function changeStreamDsp(track, request, maxWaitSec, onChanged) {
   dspChangesPending++;
   try { res = await request(); } catch (err) { console.warn('DSP change:', err); }
   dspChangesPending--;
-  const superseded = seq !== dspChangeSeq || state.activeAudioZone !== zoneId || state.queue[state.currentTrackIndex] !== track;
+  const superseded = seq !== dspChangeSeq || state.activeAudioZone !== zoneId || soundingTrack() !== track;
   if (superseded || (res && res.superseded) || !state.isPlaying) return true;
   if (!res || !res.ok) return false;
   onChanged(res.tooLate ? Infinity : res.atSec + 0.5);
@@ -34560,7 +34675,7 @@ async function applyDspToLocalTrack(track) {
       exclusiveGaplessNextTrack = null;
     });
   // 等待期間已接到下一首，它仍是舊設定
-  const current = state.queue[state.currentTrackIndex];
+  const current = soundingTrack();
   if (exclusiveActive && state.isPlaying && current && current !== track) await applyDspToLocalTrack(current);
   return done;
 }
@@ -34599,6 +34714,7 @@ function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
   if (!(totalSec > 18 && currentSec > 5 && (totalSec - currentSec) <= 15)) return;
 
   const isActive = zoneId === state.activeAudioZone;
+  if (isActive && _dlnaRxActiveSessionId !== 0) return;
   const z = isActive ? state : (state.zones && state.zones[zoneId]);
   if (!z || !Array.isArray(z.queue) || z.queue.length === 0) return;
 
@@ -34672,7 +34788,7 @@ function handleDlnaProgress(prog) {
   }
 
   const currentSec = prog.currentSec || 0;
-  const track = state.queue[state.currentTrackIndex];
+  const track = soundingTrack();
   const totalSec = prog.durationSec > 0 ? prog.durationSec : (track ? track.duration : 0);
   const elapsedSinceStart = Date.now() - (state.dlnaTrackStartTime || 0);
   const stateUpper = String(prog.state || '').toUpperCase();

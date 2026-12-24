@@ -158,6 +158,9 @@ pub struct BootPreloadedLibrary {
     pub catalog: roo_library::CatalogPayload,
 }
 
+/// Why library.db could not be opened. The player then runs on an empty library that is not saved.
+pub static OPEN_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 pub struct LibraryState {
     pub db: Arc<LibraryDatabase>,
     pub covers_dir: PathBuf,
@@ -941,6 +944,9 @@ pub async fn library_load_saved(
     app: AppHandle,
     state: State<'_, LibraryState>,
 ) -> Result<serde_json::Value, String> {
+    if let Some(error) = OPEN_ERROR.get() {
+        return Err(error.clone());
+    }
     let preloaded_handle = state.boot_preload.lock().await.take();
     let payload = if let Some(handle) = preloaded_handle {
         match handle.await {

@@ -284,6 +284,26 @@ where
 
 /// Sample rate and total frame count of a Symphonia-decodable source. FLAC/ALAC/PCM report an exact
 /// count in their headers; other codecs are counted packet by packet (no decoding).
+/// Sample rate and bits per sample of FLAC and ALAC.
+pub(crate) fn probe_symphonia_bits(mss: MediaSourceStream, ext: Option<&str>) -> Option<(u32, u16)> {
+    use symphonia::core::codecs::{CODEC_TYPE_ALAC, CODEC_TYPE_FLAC};
+    let mut hint = Hint::new();
+    if let Some(ext) = ext {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .ok()?;
+    let params = &probed.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?.codec_params;
+    let bits = match params.codec {
+        CODEC_TYPE_FLAC => params.bits_per_sample? as u16,
+        // Only the decoder configuration tells
+        CODEC_TYPE_ALAC => params.extra_data.as_ref()?.get(5).copied().filter(|b| matches!(b, 16 | 20 | 24 | 32))? as u16,
+        _ => return None,
+    };
+    Some((params.sample_rate?, bits))
+}
+
 pub(crate) fn probe_symphonia_frames(mss: MediaSourceStream, ext: Option<&str>) -> Result<(u32, u64)> {
     use symphonia::core::codecs::{CODEC_TYPE_ALAC, CODEC_TYPE_FLAC};
     let mut hint = Hint::new();

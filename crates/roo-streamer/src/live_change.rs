@@ -14,7 +14,7 @@ use roo_dsp::PeqBand;
 use crate::seam::{output_format, resampled_rate, RawEnds, Seams};
 use crate::session::{
     analog_peq, get_progressive_session, headroom_scale, parse_dsp_extra, process_whole, read_pcm_samples_cached,
-    true_peak_headroom_target, DspStreamOptions, LiveAnalogCursor, LongTrackFeeder, ProgressiveSession, StageResampler,
+    true_peak_headroom_target, without_idle_dac_bits, DspStreamOptions, AnalogCursor, LongTrackFeeder, ProgressiveSession, StageResampler,
 };
 use crate::track_stream::{spawn_windows, whole_track_true_peak, StereoWindow};
 
@@ -119,7 +119,7 @@ pub fn change_stream_effects(
         {
             return StreamChange::Impossible;
         }
-        *opts = effects.apply_to(opts);
+        *opts = without_idle_dac_bits(&effects.apply_to(opts)).into_owned();
         let (reply, answer) = sync_channel(1);
         let request = Request { opts: opts.clone(), reply };
         if let Some(old) = slot.request.replace(request) {
@@ -221,7 +221,7 @@ pub(crate) struct Source {
     pub left: Vec<f64>,
     pub right: Vec<f64>,
     pub feeder: Option<LongTrackFeeder>,
-    pub analog: LiveAnalogCursor,
+    pub analog: AnalogCursor,
     pub seams: Seams,
 }
 
@@ -522,6 +522,24 @@ mod tests {
             let calm = steepest(&old).max(steepest(&new)) * 1.1;
             assert!(steepest(&got[a..b]) < calm, "{name}");
         }
+    }
+
+    #[test]
+    fn test_analog_character_of_another_stream_does_not_reach_this_one() {
+        let files = Files::new("chg_zones");
+        let rate = 44_100u32;
+        let n = rate as usize * 20;
+        let path = files.wav("a.wav", rate, &tones(0, n, rate, 0.3), &tones(9000, n, rate, 0.25));
+        let to = |mode: &str| opts(&path, None, rate, json!({ "dsp_extra_json": extra(json!({ "analogMode": mode, "analogAmount": 0.6 })) }));
+        let expected = whole(&to("vinyl"));
+        let kitchen = play(&to("vinyl"), "chg_zone1");
+        let study = play(&to("cassette"), "chg_zone2");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(matches!(change("chg_zone2", &to("tape")), StreamChange::Changed { .. }));
+        assert_eq!(samples(&kitchen), expected);
+        drop(study);
+        cancel_progressive_stream("chg_zone1");
+        cancel_progressive_stream("chg_zone2");
     }
 
     #[test]

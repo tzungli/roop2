@@ -3792,7 +3792,7 @@
                     <li><strong>卷積濾波 (IR)</strong>：44.1、48、96、192 kHz 的 IR 檔在 44.1 kHz 音樂上音量一致（誤差低於 0.01 dB）。IR 會自動調整增益，使最大增益為 0 dB，因此含增益的 IR 會降低整體音量而不會過載。線性相位 IR 的前置延遲會自動扣除（65,536 階 IR 為 0.00 ms），左右聲道間的時間差會保留。IR 使用前 10 秒。</li>
                     <li><strong>時間對齊、平衡與極性</strong>：0.01–20 ms 的延遲誤差低於 0.0001 ms，20 kHz 內音量不變；平衡只降低另一側聲道，設定 3 dB 即為 3.00 dB。</li>
                     <li><strong>音量增益與真峰值保護</strong>：增益誤差低於 0.001 dB；增益會造成過載時自動降低，輸出峰值停在 -0.5 dBFS。取樣間峰值為 +3 dB 的訊號在 8x 升頻後停在 -0.50 dBFS，切趾・均衡與百萬階 Sinc 為 -1.00 dBFS。</li>
-                    <li><strong>DAC 位元深度</strong>：選擇 16、18、20、24 bit 時，輸出的有效位元數與設定相同。</li>
+                    <li><strong>DAC 位元深度</strong>：選擇 16、18、20、24 bit 時，輸出的有效位元數與設定相同。輸出格式或未經處理的檔案本來就不超過所選位元數時，輸出與「自動」完全相同。只選擇位元深度不會讓 DSD 檔改以 PCM 輸出。</li>
                     <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復只用於無損來源，會增加約 52 ms 延遲，並預留至少 4 dB 餘裕，已開啟預設動態餘量時改用其設定（升頻為 DSD 時仍至少 4 dB）；有損電台會自動略過<span class="win-only">，Spotify 只在無損音質且 Windows 輸出格式為 44.1 kHz 時修復</span>。高斯・極致長階與切趾・陡降則增加約 46–70 ms。百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
                     <li><strong>輸出到 AirPlay</strong>：音效與類比處理都會套用。格式固定為 44.1 kHz / 16-bit，因此取樣率轉換、量化抖動與 DAC 位元深度的設定不作用。</li>
                   </ul>
@@ -4509,11 +4509,11 @@
                     </div>
                     <div class="dsp-pill-selector" id="dspDacBitsSelector">
                       <button class="dsp-pill active" data-dac-bits="0" title="自動依輸出裝置與串流協定決定原生位元深度">自動</button>
-                      <button class="dsp-pill" data-dac-bits="16" title="鎖定 16-bit 量化搭配高階噪聲整形 (適用經典 16-bit R2R DAC)">16-bit</button>
-                      <button class="dsp-pill" data-dac-bits="18" title="鎖定 18-bit 量化搭配高階噪聲整形 (適用 R2R 18-bit DAC)">18-bit</button>
-                      <button class="dsp-pill" data-dac-bits="20" title="鎖定 20-bit 量化搭配高階噪聲整形 (適用高精度 R2R 20-bit DAC)">20-bit</button>
-                      <button class="dsp-pill" data-dac-bits="24" title="鎖定 24-bit 量化輸出">24-bit</button>
-                      <button class="dsp-pill" data-dac-bits="32" title="依 32-bit 串流原生輸出 (不額外截斷)">32-bit</button>
+                      <button class="dsp-pill" data-dac-bits="16" title="以 16-bit 輸出，抖動依「量化抖動」的設定（適用 16-bit R2R DAC）">16-bit</button>
+                      <button class="dsp-pill" data-dac-bits="18" title="以 18-bit 輸出，抖動依「量化抖動」的設定（適用 18-bit R2R DAC）">18-bit</button>
+                      <button class="dsp-pill" data-dac-bits="20" title="以 20-bit 輸出，抖動依「量化抖動」的設定（適用 20-bit R2R DAC）">20-bit</button>
+                      <button class="dsp-pill" data-dac-bits="24" title="最多以 24-bit 輸出">24-bit</button>
+                      <button class="dsp-pill" data-dac-bits="32" title="不減少位元數，與「自動」相同">32-bit</button>
                     </div>
                   </div>
 
@@ -5935,6 +5935,23 @@
           </div>
         </div>
 
+        <!-- Optional DSP: DAC 位元深度 -->
+        <div class="timeline-step" id="timelineStepBits" style="display: none;">
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle">BIT</div>
+            <div class="timeline-node-line"></div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">
+              <span>DAC 位元深度</span>
+              <svg class="timeline-sparkle-svg" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7">
+                <path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/>
+              </svg>
+            </div>
+            <div class="timeline-step-desc" id="timelineStepBitsDesc"></div>
+          </div>
+        </div>
+
         <!-- Node 3: 此 電腦 (Transport / Core) -->
         <div class="timeline-step" id="timelineStepTransport">
           <div class="timeline-node-col">
@@ -6263,6 +6280,7 @@
   <script defer src="genre-utils.js"></script>
   <script defer src="credits-matcher.js"></script>
   <script defer src="tidal-service.js"></script>
+  <script defer src="tidal-artist.js"></script>
   <script defer src="i18n.js"></script>
   <script defer src="device-icons.js"></script>
   <script defer src="cache-settings.js"></script>

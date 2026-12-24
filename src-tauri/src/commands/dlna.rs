@@ -728,7 +728,7 @@ pub(super) fn resolve_dlna_dsp_plan(
     let has_extra_active = dsp_extra_json
         .as_deref()
         .and_then(|s| serde_json::from_str::<roo_streamer::DspExtraConfig>(s).ok())
-        .map(|c| c.is_active())
+        .map(|c| c.has_effects())
         .unwrap_or(false);
     let pcm_bits: Option<u16> = dsp_options
         .as_ref()
@@ -1880,6 +1880,12 @@ mod tests {
         let direct = resolve_dlna_dsp_plan("a.dff", &json!({ "sampleRate": 5_644_800 }), &None, 0.0);
         assert!(direct.is_direct_dsd);
         assert_eq!((direct.stream_filename, direct.dsd_hz, direct.pcm_hz), ("audio.dff", Some(5_644_800), None));
+
+        for (extra, is_direct) in [(json!({ "dacBits": 16 }), true), (json!({ "dacBits": 16, "invertL": true }), false)] {
+            let p = plan("a.dsf", 2_822_400, json!({ "sampleRate": 2_822_400, "dsdMode": "", "dspExtra": extra }));
+            assert_eq!(p.is_direct_dsd, is_direct);
+            assert!(p.opts.dsp_extra_json.unwrap().contains("16"), "kept for a device that takes PCM only");
+        }
 
         let dop = plan("a.dsf", 2_822_400, json!({ "sampleRate": 2_822_400, "dsdMode": "", "dop": true, "gainDb": -3.0 }));
         assert_eq!((dop.stream_filename, dop.dsd_hz, dop.pcm_hz), ("audio.wav", None, Some(176_400)));

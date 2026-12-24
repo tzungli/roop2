@@ -110,7 +110,8 @@ async fn main() {
     let db = match LibraryDatabase::open(&db_path) {
         Ok(d) => Arc::new(d),
         Err(e) => {
-            tracing::warn!("Failed to open library.db at {:?}: {}, fallback to in-memory", db_path, e);
+            tracing::error!("Failed to open library.db at {:?}: {:#}, fallback to in-memory", db_path, e);
+            let _ = commands::library::OPEN_ERROR.set(format!("{e:#}"));
             Arc::new(LibraryDatabase::in_memory().unwrap())
         }
     };
@@ -560,7 +561,6 @@ async fn main() {
             audio_get_duration,
             audio_set_vu_meter_enabled,
             audio_get_vu_meter,
-            audio_update_live_analog,
             audio_change_dsp,
             conv_get_ir_info,
             conv_pick_ir_file,
@@ -720,6 +720,7 @@ async fn main() {
             library_fetch_and_save_tidal_credits,
             library_start_credits_backfill,
             library_stop_credits_backfill,
+            library_artist_names,
             library_explore_artist,
             library_explore_choices,
             library_explore_choose,

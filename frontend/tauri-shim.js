@@ -588,6 +588,7 @@
     chooseIdentifyNative: (albumKey, release) => invoke('library_identify_choose', { albumKey, release }),
     rejectIdentifyNative: (albumKey) => invoke('library_identify_reject', { albumKey }),
     getOtherRecordingsNative: (albumKey) => invoke('library_other_recordings', { albumKey }),
+    getArtistNamesNative: (artist) => invoke('library_artist_names', { artist }),
     findExploreArtistNative: (names) => invoke('library_explore_artist', { names }),
     getExploreChoicesNative: (names) => invoke('library_explore_choices', { names }),
     chooseExploreArtistNative: (name, artist) => invoke('library_explore_choose', { name, artist }),
@@ -657,18 +658,6 @@
     deleteFilterSlot: (slotId) => invoke('filters_delete_slot', { slotId }),
     previewFilterSpec: (spec, srcRate, targetRate) => invoke('filters_preview', { spec, srcRate, targetRate }),
     getAudioDuration: (filePath) => invoke('audio_get_duration', { filePath }),
-    updateLiveAnalog: (analogMode, analogAmount, analogTexture, analogCore = null, analogHarmonics = null, analogNoise = null, analogWow = null, analogWarmth = null, analogAir = null) =>
-      invoke('audio_update_live_analog', {
-        analogMode,
-        analogAmount,
-        analogTexture,
-        analogCore,
-        analogHarmonics,
-        analogNoise,
-        analogWow,
-        analogWarmth,
-        analogAir,
-      }),
     translateToZhTw: (text) => invoke('util_translate_to_zh_tw', { text }),
 
     // TIDAL Streaming Subsystem
