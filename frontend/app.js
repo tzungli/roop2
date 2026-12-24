@@ -257,6 +257,17 @@ function updateSavedDspSettings(change) {
   }
 }
 
+// The app always starts on System Output, before the last used device is found again.
+// The main settings are those of the last used device, so System Output has to load its own,
+// or the other device's settings are shown for it and then saved over its own.
+function loadStartupDspSettings() {
+  const read = (key) => {
+    try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) { return null; }
+  };
+  const own = (read('rooplayer_zone_dsp_profiles') || {}).local;
+  return (own && typeof own === 'object' ? own : read('rooplayer_dsp_settings')) || {};
+}
+
 function normalizeHeadroomDb(db) {
   const n = Number(db ?? -3);
   return Number.isFinite(n) ? Math.max(-12, Math.min(0, Math.round(n * 10) / 10)) : -3;
@@ -930,7 +941,7 @@ const state = {
       migrateForcedDitherOff();
     } catch (_) {}
     try {
-      const saved = JSON.parse(localStorage.getItem('rooplayer_dsp_settings') || '{}');
+      const saved = loadStartupDspSettings();
       const parsedDsdOrder = normalizeDsdOrder(saved.dsdOrder);
       const loadedAnalogOn = saved.analogProcessingEnabled !== undefined
         ? saved.analogProcessingEnabled === true
@@ -25084,6 +25095,7 @@ async function exclusiveEnsureCapability(force = false) {
       exclusiveCap = result;
       exclusiveCapChecked = true;
       updateExclusiveBtnState();
+      updateSignalPathUI(); // until now it showed what the previous device supports
     }
     return result;
   })().finally(() => {
@@ -33726,6 +33738,9 @@ function ensureZoneState(zoneId, deviceObj = null) {
   return state.zones[zoneId];
 }
 
+// 「略過所有濾波器」開啟前的狀態，每個裝置各自記住
+const FILTER_BYPASS_KEYS = ['_savedCrossfeedEnabled', '_savedPeqEnabled', '_savedConvEnabled'];
+
 function saveActiveZoneSnapshot() {
   const zId = state.activeAudioZone || 'local';
   const z = ensureZoneState(zId, state.activeDlnaDevice);
@@ -33742,6 +33757,7 @@ function saveActiveZoneSnapshot() {
   z.isShuffling = !!(state.isShuffle || state.isShuffling);
   // Save per-zone independent rooDSP profile (skip receiver DSP sync during zone snapshot)
   z.dsp = cloneDspConfig(state.dsp);
+  z.filterBypass = Object.fromEntries(FILTER_BYPASS_KEYS.filter(k => k in state.dsp).map(k => [k, state.dsp[k]]));
   saveZoneDspProfile(zId, z.dsp, null, { skipReceiverSync: true });
   schedulePersistPlaybackState();
   if (onlineBarMode()) {
@@ -33865,7 +33881,8 @@ function restoreZoneSnapshot(zoneId, deviceObj = null) {
   // Restore per-zone independent rooDSP profile (matches UDN, device name, or IP)
   const zoneDsp = z.dsp || findSavedZoneDspProfile(zoneId, deviceObj);
   if (zoneDsp && state.dsp) {
-    Object.assign(state.dsp, cloneDspConfig(zoneDsp));
+    FILTER_BYPASS_KEYS.forEach(k => { delete state.dsp[k]; });
+    Object.assign(state.dsp, cloneDspConfig(zoneDsp), z.filterBypass);
     z.dsp = cloneDspConfig(state.dsp);
     try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (_) {}
     if (typeof syncDspControlsFromState === 'function') syncDspControlsFromState();
