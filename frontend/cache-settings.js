@@ -33,8 +33,7 @@ async function applySpotifyCacheChange() {
     return;
   }
   if (!_spotifyConnectListening) return;
-  await setSpotifyConnectEnabled(false, false, true, { persistPref: false });
-  await setSpotifyConnectEnabled(true, false, true, { persistPref: false });
+  await restartSpotifyConnect();
   await refreshCacheSettings();
 }
 

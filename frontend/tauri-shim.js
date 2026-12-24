@@ -855,6 +855,9 @@
         apiKey: apiKey || '',
         enabled: enabled === undefined ? null : !!enabled,
       }),
+    spotifyConnectListOutputs: () => invoke('spotify_connect_list_outputs'),
+    spotifyConnectSetOutput: (deviceId, deviceName) =>
+      invoke('spotify_connect_set_output', { deviceId: deviceId || '', deviceName: deviceName || '' }),
     spotifyConnectPickBinary: (currentPath) =>
       invoke('spotify_connect_pick_binary', { currentPath: currentPath || null }),
     spotifyConnectStart: (soloistPath, apiKey, deviceName, initialVolume) =>

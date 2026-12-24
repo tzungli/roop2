@@ -1,6 +1,9 @@
 use roo_output::{
-    AudioCaptureController, AudioCaptureDspConfig, AudioCaptureStatus, SystemOutputMuteGuard,
+    list_render_devices, AudioCaptureController, AudioCaptureDspConfig, AudioCaptureStatus, CaptureAudioDevice,
+    SystemOutputMuteGuard,
 };
+#[cfg(target_os = "windows")]
+use roo_output::is_render_device_active;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -143,6 +146,7 @@ struct SoloistInfo {
     volume_normalization: bool,
     volume_passthrough: bool,
     setup_api_key: bool,
+    audio_device: bool,
 }
 
 const SOLOIST_BUILD_LIFETIME_SECS: u64 = 90 * 24 * 3600;
@@ -168,6 +172,7 @@ fn parse_soloist_info(version_out: &str, help_out: &str) -> SoloistInfo {
         volume_normalization: help_out.contains("--volume-normalization"),
         volume_passthrough: help_out.contains("--volume-passthrough"),
         setup_api_key: help_out.contains("setup-api-key"),
+        audio_device: help_out.contains("--audio-device"),
     }
 }
 
@@ -231,6 +236,12 @@ pub struct SpotifyConnectConfig {
     pub api_key: String,
     #[serde(default)]
     pub enabled: bool,
+    /// Endpoint that soloist.exe plays to and that is muted meanwhile; empty for the system default
+    #[serde(default)]
+    pub output_device_id: String,
+    /// Shown while that endpoint is absent
+    #[serde(default)]
+    pub output_device_name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -248,6 +259,10 @@ pub struct SpotifyConnectStatus {
     pub soloist_expires_at_ms: Option<u64>,
     /// soloist.exe leaves the volume to rooPlayer
     pub volume_passthrough: bool,
+    /// soloist.exe can play to a chosen output
+    pub audio_device_option: bool,
+    /// The chosen output is back; soloist.exe takes it at the next start
+    pub output_returned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -287,7 +302,13 @@ struct RunningSoloist {
     capture_device_id: String,
     recent_stderr: Arc<Mutex<Vec<String>>>,
     streaming: bool,
-    mute_guard: Option<SystemOutputMuteGuard>,
+    /// Endpoint of its own that soloist.exe was started with; `None` for the system default
+    output_id: Option<String>,
+    /// The chosen output when it was absent at the start
+    absent_output_id: Option<String>,
+    /// The first belongs to the output in use; a second one mutes the system default after that
+    /// output went away
+    mute_guards: Vec<SystemOutputMuteGuard>,
     trace_stop: Arc<AtomicBool>,
     trace_child: Arc<Mutex<Option<Child>>>,
 }
@@ -300,10 +321,15 @@ impl RunningSoloist {
             let _ = tc.kill();
             let _ = tc.wait();
         }
-        if let Some(mut guard) = self.mute_guard.take() {
-            guard.restore();
-        }
+        self.mute_guards.clear();
     }
+}
+
+#[cfg(target_os = "windows")]
+fn mute_output(endpoint: Option<&str>) -> Option<SystemOutputMuteGuard> {
+    SystemOutputMuteGuard::mute(endpoint)
+        .map_err(|e| tracing::warn!("[SpotifyConnect] Failed to mute output {endpoint:?}: {e}"))
+        .ok()
 }
 
 type SoloistError = (&'static str, String);
@@ -389,6 +415,8 @@ impl SpotifyConnectController {
             soloist_version: info.version,
             soloist_expires_at_ms: info.expires_at_ms,
             volume_passthrough: info.volume_passthrough,
+            audio_device_option: info.audio_device,
+            output_returned: false,
         }
     }
 
@@ -439,9 +467,14 @@ impl SpotifyConnectController {
         let mut exited_err: Option<SoloistError> = None;
         let mut should_stop_cap_id: Option<String> = None;
 
+        let mut output_returned = false;
         let snapshot = {
             if let Ok(mut guard) = self.inner.lock() {
                 if let Some(r) = guard.as_mut() {
+                    #[cfg(target_os = "windows")]
+                    {
+                        output_returned = r.absent_output_id.as_deref().is_some_and(is_render_device_active);
+                    }
                     match r.child.try_wait() {
                         Ok(Some(exit_status)) => {
                             exited_err = Some(describe_soloist_exit(exit_status, &r.recent_stderr));
@@ -450,7 +483,17 @@ impl SpotifyConnectController {
                             *guard = None;
                             None
                         }
-                        Ok(None) => Some((r.pid, r.device_name.clone(), r.streaming)),
+                        Ok(None) => {
+                            // Without its own output soloist.exe may go on with the system default
+                            #[cfg(target_os = "windows")]
+                            if r.streaming
+                                && r.mute_guards.len() < 2
+                                && r.output_id.as_deref().is_some_and(|id| !is_render_device_active(id))
+                            {
+                                r.mute_guards.extend(mute_output(None));
+                            }
+                            Some((r.pid, r.device_name.clone(), r.streaming))
+                        }
                         Err(e) => {
                             exited_err = Some(("exited", format!("檢查 soloist.exe 狀態失敗：{}", e)));
                             r.release();
@@ -480,7 +523,10 @@ impl SpotifyConnectController {
         match snapshot {
             Some((pid, device_name, streaming)) => {
                 let cap_status = streaming.then(|| capture_ctrl.status());
-                self.make_status(Some((pid, device_name)), cap_status, streaming)
+                SpotifyConnectStatus {
+                    output_returned,
+                    ..self.make_status(Some((pid, device_name)), cap_status, streaming)
+                }
             }
             None => self.make_status(None, None, false),
         }
@@ -494,11 +540,12 @@ impl SpotifyConnectController {
         api_key: String,
         device_name: Option<String>,
         initial_volume: u8,
+        output_device_id: String,
         app_handle: Option<tauri::AppHandle>,
     ) -> Result<SpotifyConnectStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (capture_ctrl, media_cache, soloist_path, api_key, device_name, initial_volume, app_handle);
+            let _ = (capture_ctrl, media_cache, soloist_path, api_key, device_name, initial_volume, output_device_id, app_handle);
             return Err("Spotify Connect (Soloist + Process Loopback) 目前僅支援 Windows".to_string());
         }
 
@@ -542,6 +589,12 @@ impl SpotifyConnectController {
             // With passthrough the phone starts at the volume that the output device already has
             let initial_volume = if info.volume_passthrough { initial_volume.min(100) } else { 100 };
 
+            let wanted_output = Some(output_device_id).filter(|id| !id.is_empty() && info.audio_device);
+            let (mut output_id, absent_output_id) = match wanted_output {
+                Some(id) if is_render_device_active(&id) => (Some(id), None),
+                absent => (None, absent),
+            };
+
             let (child, recent_stderr) = loop {
                 let mut cmd = Command::new(&exe_path);
                 cmd.arg("-n").arg(&dev_name);
@@ -568,6 +621,9 @@ impl SpotifyConnectController {
                 }
                 if info.volume_passthrough {
                     cmd.arg("--volume-passthrough");
+                }
+                if let Some(id) = &output_id {
+                    cmd.arg("--audio-device").arg(id);
                 }
                 if let Some(parent) = exe_path.parent().filter(|p| p.is_dir()) {
                     cmd.current_dir(parent);
@@ -596,11 +652,18 @@ impl SpotifyConnectController {
                     key_on_command_line = true;
                     continue;
                 }
+                if kind == "exited" && output_id.take().is_some() {
+                    tracing::warn!("[SpotifyConnect] soloist did not start with its own output: {msg}");
+                    continue;
+                }
                 return Err(self.fail(kind, msg));
             };
             let pid = child.id();
 
-            let cap_device_id = format!("process:{}", pid);
+            let cap_device_id = match &output_id {
+                Some(id) => format!("process:{pid}@{id}"),
+                None => format!("process:{pid}"),
+            };
             let trace_stop = Arc::new(AtomicBool::new(false));
             let trace_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
@@ -633,7 +696,9 @@ impl SpotifyConnectController {
                     capture_device_id: cap_device_id,
                     recent_stderr,
                     streaming: false,
-                    mute_guard: None,
+                    output_id,
+                    absent_output_id,
+                    mute_guards: Vec::new(),
                     trace_stop,
                     trace_child,
                 });
@@ -662,7 +727,7 @@ impl SpotifyConnectController {
 
         #[cfg(target_os = "windows")]
         {
-            let (pid, dev_name, cap_device_id, already_muted) = {
+            let (pid, dev_name, cap_device_id, output_id, already_muted) = {
                 let mut guard = self.inner.lock().map_err(|_| "內部鎖定錯誤".to_string())?;
                 let Some(r) = guard.as_mut() else {
                     return Err("Spotify Connect 尚未啟動監聽".to_string());
@@ -677,7 +742,9 @@ impl SpotifyConnectController {
                     r.pid,
                     r.device_name.clone(),
                     r.capture_device_id.clone(),
-                    r.mute_guard.is_some(),
+                    // An output that is gone leaves soloist.exe with the system default at most
+                    r.output_id.clone().filter(|id| is_render_device_active(id)),
+                    !r.mute_guards.is_empty(),
                 )
             };
 
@@ -688,13 +755,7 @@ impl SpotifyConnectController {
             let new_mute_guard = if already_muted {
                 None
             } else {
-                match SystemOutputMuteGuard::mute_default() {
-                    Ok(g) => Some(g),
-                    Err(e) => {
-                        tracing::warn!("[SpotifyConnect] Failed to mute System Output: {}", e);
-                        None
-                    }
-                }
+                mute_output(output_id.as_deref())
             };
 
             let mut attached = false;
@@ -702,10 +763,8 @@ impl SpotifyConnectController {
                 if let Some(r) = guard.as_mut() {
                     if r.pid == pid {
                         r.streaming = true;
-                        if r.mute_guard.is_none() {
-                            r.mute_guard = new_mute_guard;
-                        } else if let Some(mut extra) = new_mute_guard {
-                            extra.restore();
+                        if r.mute_guards.is_empty() {
+                            r.mute_guards.extend(new_mute_guard);
                         }
                         attached = true;
                     }
@@ -744,9 +803,7 @@ impl SpotifyConnectController {
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(r) = guard.as_mut() {
                 r.streaming = false;
-                if let Some(mut mg) = r.mute_guard.take() {
-                    mg.restore();
-                }
+                r.mute_guards.clear();
                 expected_cap_id = Some(r.capture_device_id.clone());
                 match r.child.try_wait() {
                     Ok(None) => snapshot = Some((r.pid, r.device_name.clone())),
@@ -893,6 +950,18 @@ fn normalize_config(soloist_path: String, api_key: String, enabled: bool) -> Spo
         soloist_path: soloist_path.trim().trim_matches('"').to_string(),
         api_key: api_key.trim().to_string(),
         enabled,
+        ..Default::default()
+    }
+}
+
+impl SpotifyConnectConfig {
+    /// The output is chosen apart from the other settings, which must not reset it.
+    fn with_output_of(self, prev: SpotifyConnectConfig) -> Self {
+        Self {
+            output_device_id: prev.output_device_id,
+            output_device_name: prev.output_device_name,
+            ..self
+        }
     }
 }
 
@@ -916,9 +985,36 @@ pub async fn spotify_connect_set_config(
     let db = lib_state.db.clone();
     tokio::task::spawn_blocking(move || {
         let prev = load_config_from_db(&db);
-        let cfg = normalize_config(soloist_path, api_key, enabled.unwrap_or(prev.enabled));
+        let cfg = normalize_config(soloist_path, api_key, enabled.unwrap_or(prev.enabled))
+            .with_output_of(prev);
         save_config_to_db(&db, &cfg)?;
         Ok(cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Playback endpoints that soloist.exe can be sent to.
+#[tauri::command]
+pub async fn spotify_connect_list_outputs() -> Result<Vec<CaptureAudioDevice>, String> {
+    tokio::task::spawn_blocking(list_render_devices).await.map_err(|e| e.to_string())
+}
+
+/// Takes effect at the next start of soloist.exe.
+#[tauri::command]
+pub async fn spotify_connect_set_output(
+    lib_state: State<'_, crate::commands::library::LibraryState>,
+    device_id: String,
+    device_name: String,
+) -> Result<(), String> {
+    let db = lib_state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let cfg = SpotifyConnectConfig {
+            output_device_id: device_id,
+            output_device_name: device_name,
+            ..load_config_from_db(&db)
+        };
+        save_config_to_db(&db, &cfg)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -957,10 +1053,14 @@ pub async fn spotify_connect_start(
     device_name: Option<String>,
     initial_volume: Option<u8>,
 ) -> Result<SpotifyConnectStatus, String> {
-    let cfg = normalize_config(soloist_path, api_key, true);
     let db = lib_state.db.clone();
-    let cfg_save = cfg.clone();
-    let _ = tokio::task::spawn_blocking(move || save_config_to_db(&db, &cfg_save)).await;
+    let cfg = tokio::task::spawn_blocking(move || {
+        let cfg = normalize_config(soloist_path, api_key, true).with_output_of(load_config_from_db(&db));
+        let _ = save_config_to_db(&db, &cfg);
+        cfg
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     let ctrl = ctrl.inner().clone();
     let cap = capture_ctrl.inner().clone();
@@ -973,6 +1073,7 @@ pub async fn spotify_connect_start(
             cfg.api_key,
             device_name,
             initial_volume.unwrap_or(100),
+            cfg.output_device_id,
             Some(app),
         )
     })
@@ -1827,6 +1928,18 @@ mod tests {
         assert_eq!(legacy.soloist_path, "C:\\a\\soloist.exe");
         assert_eq!(legacy.api_key, "k");
         assert!(!legacy.enabled);
+        assert_eq!(legacy.output_device_id, "");
+    }
+
+    #[test]
+    fn test_other_settings_keep_the_chosen_output() {
+        let prev: SpotifyConnectConfig = serde_json::from_str(
+            r#"{"soloistPath":"a","apiKey":"k","enabled":true,"outputDeviceId":"{id}","outputDeviceName":"SPDIF"}"#,
+        )
+        .unwrap();
+        let cfg = normalize_config("b".into(), "k2".into(), false).with_output_of(prev);
+        assert_eq!((cfg.soloist_path.as_str(), cfg.api_key.as_str(), cfg.enabled), ("b", "k2", false));
+        assert_eq!((cfg.output_device_id.as_str(), cfg.output_device_name.as_str()), ("{id}", "SPDIF"));
     }
 
     #[test]
@@ -1986,12 +2099,13 @@ mod tests {
         assert_eq!(old.version, "2.0.0.24");
         assert_eq!(old.expires_at_ms, Some(1_804_788_125_000));
         assert!(old.cache_size && old.setup_api_key);
-        assert!(!old.volume_normalization && !old.volume_passthrough);
+        assert!(!old.volume_normalization && !old.volume_passthrough && !old.audio_device);
 
         let new = parse_soloist_info(
             "soloist 2.1.0.1 build 1798000000",
-            "--cache-size --volume-normalization <mode> --volume-passthrough setup-api-key",
+            "--audio-device <device> --cache-size --volume-normalization <mode> --volume-passthrough setup-api-key",
         );
+        assert!(new.audio_device);
         assert!(new.volume_normalization && new.volume_passthrough);
 
         // No answer: only the options that were always used

@@ -31650,6 +31650,9 @@ let _spotifyExpiryWarned = false;
 let _spotifySoloistExpiresAt = 0;
 let _spotifyDlnaStreamStartedAt = 0;
 let _spotifyVolumePassthrough = false;
+let _spotifyOutputs = [];
+let _spotifyOutput = { id: '', name: '' }; // the chosen output of soloist.exe; an empty id is the system default
+let _spotifyOutputUnsupported = false;
 let _spotifyVolumeZone = null; // the DLNA zone whose own volume the phone controls
 let _spotifyControls = { shuffle: null, repeat: null, volume: null };
 let _spotifyVolumeSyncUntil = 0; // phone volumes reported before this are older than ours
@@ -33493,6 +33496,7 @@ function switchSettingsTab(tabName) {
 function openAdvancedSettings(tabName = 'general') {
   initAdvancedSettingsUI();
   refreshCacheSettings().catch(() => {});
+  refreshSpotifyOutputs().catch(() => {});
   switchSettingsTab(tabName);
   navigateTo('settings');
   const mainContentEl = document.getElementById('mainContent');

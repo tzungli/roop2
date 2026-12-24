@@ -83,13 +83,22 @@ pub struct CaptureAudioDevice {
     pub bits: u16,
 }
 
+/// `process:<pid>`, or `process:<pid>@<endpoint id>` for a process that plays to another endpoint
+/// than the default one.
 fn parse_process_loopback_pid(device_id: &str) -> Option<u32> {
-    device_id
-        .strip_prefix("process:")?
+    let rest = device_id.strip_prefix("process:")?;
+    rest.split_once('@')
+        .map_or(rest, |(pid, _)| pid)
         .trim()
         .parse::<u32>()
         .ok()
         .filter(|&pid| pid > 0)
+}
+
+#[cfg(target_os = "windows")]
+fn parse_process_loopback_endpoint(device_id: &str) -> Option<&str> {
+    let (_, endpoint) = device_id.strip_prefix("process:")?.split_once('@')?;
+    Some(endpoint).filter(|id| !id.is_empty())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -413,6 +422,90 @@ unsafe fn read_device_mix_format_info(dev: &IMMDevice) -> (u32, u16, u16) {
     (sr, ch, bits)
 }
 
+/// Active playback endpoints
+#[cfg(target_os = "windows")]
+unsafe fn list_render_endpoints(enumerator: &IMMDeviceEnumerator) -> Vec<CaptureAudioDevice> {
+    let mut devices = Vec::new();
+    let default_render_id = enumerator
+        .GetDefaultAudioEndpoint(eRender, eConsole)
+        .ok()
+        .and_then(|d| d.GetId().ok())
+        .and_then(|p| p.to_string().ok())
+        .unwrap_or_default();
+    if let Ok(col) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+        let count = col.GetCount().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(dev) = col.Item(i) {
+                let id = dev
+                    .GetId()
+                    .ok()
+                    .and_then(|p| p.to_string().ok())
+                    .unwrap_or_default();
+                if id.is_empty() {
+                    continue;
+                }
+                let name = read_device_friendly_name(&dev, &id);
+                let (sample_rate, channels, bits) = read_device_mix_format_info(&dev);
+                devices.push(CaptureAudioDevice {
+                    is_default: id == default_render_id,
+                    id,
+                    name,
+                    is_loopback: true,
+                    is_process_loopback: false,
+                    process_id: None,
+                    is_active: false,
+                    sample_rate,
+                    channels,
+                    bits,
+                });
+            }
+        }
+    }
+    devices
+}
+
+#[cfg(target_os = "windows")]
+pub fn list_render_devices() -> Vec<CaptureAudioDevice> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .map(|enumerator| list_render_endpoints(&enumerator))
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn list_render_devices() -> Vec<CaptureAudioDevice> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn active_render_device(enumerator: &IMMDeviceEnumerator, id: &str) -> Option<IMMDevice> {
+    let dev = enumerator.GetDevice(&windows::core::HSTRING::from(id)).ok()?;
+    (dev.GetState().ok()? == DEVICE_STATE_ACTIVE).then_some(dev)
+}
+
+/// Whether this playback endpoint is present and enabled.
+#[cfg(target_os = "windows")]
+pub fn is_render_device_active(id: &str) -> bool {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .is_ok_and(|enumerator: IMMDeviceEnumerator| active_render_device(&enumerator, id).is_some())
+    }
+}
+
+/// Rate at which the audio engine runs the process: that of the endpoint it plays to.
+#[cfg(target_os = "windows")]
+unsafe fn process_loopback_rate(enumerator: &IMMDeviceEnumerator, device_id: &str) -> u32 {
+    parse_process_loopback_endpoint(device_id)
+        .and_then(|id| active_render_device(enumerator, id))
+        .or_else(|| enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok())
+        .map(|dev| read_device_mix_format_info(&dev).0)
+        .unwrap_or(48000)
+        .max(8000)
+}
+
 #[cfg(target_os = "windows")]
 pub fn list_capture_devices() -> Vec<CaptureAudioDevice> {
     let mut devices = Vec::new();
@@ -426,13 +519,6 @@ pub fn list_capture_devices() -> Vec<CaptureAudioDevice> {
 
         let default_capture_id = enumerator
             .GetDefaultAudioEndpoint(eCapture, eConsole)
-            .ok()
-            .and_then(|d| d.GetId().ok())
-            .and_then(|p| p.to_string().ok())
-            .unwrap_or_default();
-
-        let default_render_id = enumerator
-            .GetDefaultAudioEndpoint(eRender, eConsole)
             .ok()
             .and_then(|d| d.GetId().ok())
             .and_then(|p| p.to_string().ok())
@@ -470,35 +556,7 @@ pub fn list_capture_devices() -> Vec<CaptureAudioDevice> {
         }
 
         // 2. Enumerate render endpoints usable as WASAPI loopback sources
-        if let Ok(col) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
-            let count = col.GetCount().unwrap_or(0);
-            for i in 0..count {
-                if let Ok(dev) = col.Item(i) {
-                    let id = dev
-                        .GetId()
-                        .ok()
-                        .and_then(|p| p.to_string().ok())
-                        .unwrap_or_default();
-                    if id.is_empty() {
-                        continue;
-                    }
-                    let name = read_device_friendly_name(&dev, &id);
-                    let (sample_rate, channels, bits) = read_device_mix_format_info(&dev);
-                    devices.push(CaptureAudioDevice {
-                        is_default: id == default_render_id,
-                        id,
-                        name,
-                        is_loopback: true,
-                        is_process_loopback: false,
-                        process_id: None,
-                        is_active: false,
-                        sample_rate,
-                        channels,
-                        bits,
-                    });
-                }
-            }
-        }
+        devices.extend(list_render_endpoints(&enumerator));
 
         // 3. Enumerate capturable audio processes (Windows 10 21H2+ / 11 Process Loopback)
         let default_render_rate = enumerator
@@ -1009,12 +1067,7 @@ fn probe_capture_endpoint(device_id: &str, is_loopback: bool) -> Result<(String,
                 .ok_or_else(|| anyhow::anyhow!("找不到目標應用程式 (PID {})，可能已關閉", pid))?;
             // Verify Windows supports process loopback activation for this PID right away
             let _test_client = activate_process_loopback_client(pid)?;
-            let rate = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .ok()
-                .map(|dev| read_device_mix_format_info(&dev).0)
-                .unwrap_or(48000)
-                .max(8000);
+            let rate = process_loopback_rate(&enumerator, device_id);
             return Ok((
                 device_id.to_string(),
                 format!("{} (PID {})", proc_name, pid),
@@ -1316,12 +1369,7 @@ fn run_wasapi_capture_loop(
 
         let (client, in_rate, channels, block_align, sample_fmt, init_res) =
             if let Some(pid) = parse_process_loopback_pid(device_id) {
-                let rate = enumerator
-                    .GetDefaultAudioEndpoint(eRender, eConsole)
-                    .ok()
-                    .map(|dev| read_device_mix_format_info(&dev).0)
-                    .unwrap_or(48000)
-                    .max(8000);
+                let rate = process_loopback_rate(&enumerator, device_id);
                 let mut wf = WAVEFORMATEX::default();
                 wf.wFormatTag = 3; // WAVE_FORMAT_IEEE_FLOAT
                 wf.nChannels = 2;
@@ -2075,6 +2123,13 @@ mod tests {
         assert_eq!(parse_process_loopback_pid("process:1234"), Some(1234));
         assert_eq!(parse_process_loopback_pid("process: 42 "), Some(42));
         assert_eq!(parse_process_loopback_pid("process:0"), None);
+        let elsewhere = "process:1234@{0.0.0.00000000}.{guid}";
+        assert_eq!(parse_process_loopback_pid(elsewhere), Some(1234));
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(parse_process_loopback_endpoint(elsewhere), Some("{0.0.0.00000000}.{guid}"));
+            assert_eq!(parse_process_loopback_endpoint("process:1234"), None);
+        }
         assert_eq!(parse_process_loopback_pid("process:abc"), None);
         assert_eq!(parse_process_loopback_pid("{0.0.1.00000000}.{guid}"), None);
     }

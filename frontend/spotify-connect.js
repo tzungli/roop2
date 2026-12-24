@@ -501,6 +501,9 @@ async function startSpotifyConnectStreaming(np) {
       return;
     }
     _spotifyConnectStreaming = true;
+    refreshSpotifyOutputs()
+      .then(() => { const issue = getSpotifyOutputIssue(); if (issue) showToast(issue); })
+      .catch(() => {});
     _spotifyConnectNowPlaying = np;
     _spotifySongUri = np.uri;
     _spotifyConnectDlnaMetaKey = '';
@@ -608,6 +611,11 @@ async function pollSpotifyNowPlaying(checkStatus = false) {
       if (!st || !st.running) {
         await setSpotifyConnectEnabled(false, false, true, { persistPref: false, keepWanted: true });
         handleSpotifyConnectFailure(st && st.lastError, st && st.errorKind);
+        return;
+      }
+      if (st.outputReturned && !_spotifyConnectStreaming && !_spotifyConnectStreamBusy) {
+        await restartSpotifyConnect();
+        await refreshSpotifyOutputs();
         return;
       }
       if (Date.now() - _spotifyStartedAt > 120000) _spotifyRestartCount = 0;
@@ -777,6 +785,75 @@ function getSpotifySoloistExpiryText() {
   return `soloist.exe 將於 ${new Date(_spotifySoloistExpiresAt).toLocaleDateString('zh-TW')} 到期，請下載新版`;
 }
 
+// Names are all there is to compare: an ASIO driver does not tell which Windows device it belongs to.
+function looksLikeSameAudioDevice(a, b) {
+  const generic = /^(asio|audio|usb|driver|device|devices|output|digital|speakers?|headphones?|high|definition|optical|spdif|virtual|cable|for|the|and)$/;
+  const words = (s) => String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => /[a-z]/.test(w) && w.length > 2 && !generic.test(w));
+  const other = new Set(words(b));
+  return words(a).some((w) => other.has(w));
+}
+
+// Why the chosen output does not work as intended; empty when all is well.
+function getSpotifyOutputIssue() {
+  if (!_spotifyOutput.id) return '';
+  if (_spotifyOutputUnsupported) return '這個版本的 soloist.exe 不能指定輸出裝置，改用系統預設輸出並在播放時靜音';
+  const dev = _spotifyOutputs.find((d) => d.id === _spotifyOutput.id);
+  if (!dev) return `找不到「${_spotifyOutput.name}」，改用系統預設輸出並在播放時靜音`;
+  if (isAsioZone(state.activeAudioZone) && state.activeAsioDevice && looksLikeSameAudioDevice(state.activeAsioDevice.name, dev.name)) {
+    return `「${dev.name}」和目前的 ASIO 設備可能是同一台，靜音後可能沒有聲音，請改選其他裝置`;
+  }
+  if (dev.sampleRate !== 44100) {
+    return `「${dev.name}」目前是 ${dev.sampleRate / 1000} kHz，Windows 會先轉換取樣率。請在 Windows 的聲音設定改為 44.1 kHz`;
+  }
+  return '';
+}
+
+function renderSpotifyOutputs() {
+  const select = document.getElementById('spotifyOutputDevice');
+  if (!select) return;
+  const { id, name } = _spotifyOutput;
+  // The system default has its own entry
+  const items = _spotifyOutputs.filter((d) => !d.isDefault || d.id === id).map((d) => [d.id, d.name]);
+  if (id && !items.some(([itemId]) => itemId === id)) items.push([id, `${name}（未連接）`]);
+  select.replaceChildren(select.options[0], ...items.map(([value, label]) => new Option(label, value)));
+  select.value = id;
+  const issueEl = document.getElementById('spotifyOutputIssue');
+  issueEl.textContent = getSpotifyOutputIssue();
+  issueEl.style.display = issueEl.textContent ? 'block' : 'none';
+}
+
+async function refreshSpotifyOutputs() {
+  if (window.rooIsMac) return;
+  _spotifyOutputs = (await window.electronAPI.spotifyConnectListOutputs()) || [];
+  renderSpotifyOutputs();
+}
+
+async function changeSpotifyOutput(id) {
+  const dev = _spotifyOutputs.find((d) => d.id === id);
+  const previous = _spotifyOutput;
+  _spotifyOutput = { id, name: dev ? dev.name : '' };
+  try {
+    await window.electronAPI.spotifyConnectSetOutput(_spotifyOutput.id, _spotifyOutput.name);
+  } catch (err) {
+    _spotifyOutput = previous;
+    renderSpotifyOutputs();
+    showToast(`Spotify 輸出裝置設定失敗：${err?.message || err}`);
+    return;
+  }
+  renderSpotifyOutputs();
+  // soloist.exe takes its output only at startup
+  if (_spotifyConnectStreaming || _spotifyConnectStreamBusy) {
+    showToast('新的 Spotify 輸出裝置會在下次啟動 Spotify Connect 時套用');
+  } else if (_spotifyConnectListening) {
+    await restartSpotifyConnect();
+  }
+}
+
+async function restartSpotifyConnect() {
+  await setSpotifyConnectEnabled(false, false, true, { persistPref: false });
+  await setSpotifyConnectEnabled(true, false, true, { persistPref: false });
+}
+
 function cancelSpotifyRestart() {
   if (_spotifyRestartTimer) clearTimeout(_spotifyRestartTimer);
   _spotifyRestartTimer = null;
@@ -878,6 +955,8 @@ async function loadSpotifyConnectConfig() {
         const k = String(keyEl ? keyEl.value : (cfg.apiKey || '')).trim();
         _spotifyLastSavedConfigKey = `${p}\0${k}`;
         persistSpotifyConnectConfigLocal(p, k);
+        _spotifyOutput = { id: cfg.outputDeviceId || '', name: cfg.outputDeviceName || '' };
+        refreshSpotifyOutputs().catch(() => {});
         if (typeof cfg.enabled === 'boolean') {
           savedEnabled = cfg.enabled;
           try { localStorage.setItem(SPOTIFY_CONNECT_ENABLED_KEY, savedEnabled ? '1' : '0'); } catch (_) {}
@@ -986,6 +1065,8 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
         _spotifyConnectError = '';
         _spotifyStartedAt = Date.now();
         _spotifyVolumePassthrough = !!(st && st.volumePassthrough);
+        _spotifyOutputUnsupported = !(st && st.audioDeviceOption);
+        renderSpotifyOutputs();
         _spotifyControls = { shuffle: null, repeat: null, volume: initialVolume };
         _spotifySoloistExpiresAt = Number(st && st.soloistExpiresAtMs) || 0;
         _spotifyConnectStreaming = false;
@@ -1046,6 +1127,9 @@ function bindSpotifyConnectEvents() {
       showSeamless();
     });
   }
+
+  const outputSelect = document.getElementById('spotifyOutputDevice');
+  if (outputSelect) outputSelect.addEventListener('change', () => changeSpotifyOutput(outputSelect.value).catch(() => {}));
 
   const cb = document.getElementById('toggleSpotifyConnect');
   if (cb) {

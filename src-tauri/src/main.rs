@@ -771,6 +771,8 @@ async fn main() {
             spotify_connect_get_config,
             spotify_connect_set_config,
             spotify_connect_pick_binary,
+            spotify_connect_list_outputs,
+            spotify_connect_set_output,
             spotify_connect_start,
             spotify_connect_stop,
             spotify_connect_begin_stream,

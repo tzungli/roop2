@@ -109,7 +109,7 @@ fn restore_leftover_in(path: &Path, still_running: impl Fn(u32) -> bool) {
     write_marks(path, &marks);
 }
 
-/// RAII guard that mutes the Windows default System Output render endpoint
+/// RAII guard that mutes a Windows render endpoint, the default System Output unless told otherwise
 /// (via `IAudioEndpointVolume`) while active and automatically restores its
 /// previous mute state when restored or dropped.
 ///
@@ -125,10 +125,10 @@ pub struct SystemOutputMuteGuard {
 
 impl SystemOutputMuteGuard {
     #[cfg(target_os = "windows")]
-    pub fn mute_default() -> Result<Self> {
-        let (endpoint_id, vol) = endpoint_volume(None)?;
+    pub fn mute(endpoint: Option<&str>) -> Result<Self> {
+        let (endpoint_id, vol) = endpoint_volume(endpoint)?;
         if unsafe { vol.GetMute()? }.as_bool() {
-            tracing::info!("[SystemMute] Default System Output was already muted; preserving state");
+            tracing::info!("[SystemMute] {:?} was already muted; preserving state", endpoint_id);
             return Ok(Self { endpoint_id, muted_by_us: false });
         }
         let mark = marker_path().zip(endpoint_id.as_deref());
@@ -141,12 +141,12 @@ impl SystemOutputMuteGuard {
             }
             return Err(e.into());
         }
-        tracing::info!("[SystemMute] Muted default System Output endpoint ({:?})", endpoint_id);
+        tracing::info!("[SystemMute] Muted output endpoint ({:?})", endpoint_id);
         Ok(Self { endpoint_id, muted_by_us: true })
     }
 
     #[cfg(not(target_os = "windows"))]
-    pub fn mute_default() -> Result<Self> {
+    pub fn mute(_endpoint: Option<&str>) -> Result<Self> {
         Ok(Self { muted_by_us: false })
     }
 
