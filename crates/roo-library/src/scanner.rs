@@ -493,6 +493,7 @@ fn read_file_metadata_with_credits_ctx(
         rg_album_gain: None,
         rg_album_peak: None,
         rg_source: None,
+        merge_id: None,
     };
     let rg = extract_replaygain_from_tagged_file(&tagged_file);
     let rg_source = if rg.track_gain.is_some() || rg.album_gain.is_some() {

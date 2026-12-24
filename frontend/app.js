@@ -4922,6 +4922,8 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
     let albumKey;
     if (t.isTidal) {
       albumKey = `tidal_album_${t.tidalAlbumId || t.albumId || (t.album + '___' + t.artist)}`;
+    } else if (t.mergeId) {
+      albumKey = `merged::${t.mergeId}`;
     } else {
       const normAlbTitle = String(t.album || '').trim().toLowerCase();
       const albumDir = getLocalTrackAlbumDir(t);
@@ -9366,6 +9368,7 @@ function createAlbumCard(album, options = {}) {
   const card = document.createElement('div');
   card.className = 'album-card';
   card._album = album;
+  if (window.RooAlbumMerge && window.RooAlbumMerge.isPicked(album)) card.classList.add('is-picked');
   if (options && options.hoverTitle) {
     card.title = options.hoverTitle;
   }
@@ -15842,7 +15845,15 @@ function renderDetailTracklist(album) {
   if (!album || !Array.isArray(album.tracks) || !album.tracks.length) {
     return;
   }
+  const discOf = (t) => Number(t.discNumber || t.diskNumber) || 1;
+  const hasDiscs = album.tracks.some((t) => discOf(t) !== discOf(album.tracks[0]));
   album.tracks.forEach((t, idx) => {
+    if (hasDiscs && (idx === 0 || discOf(t) !== discOf(album.tracks[idx - 1]))) {
+      const divider = document.createElement('tr');
+      divider.className = 'disc-divider';
+      divider.innerHTML = `<td colspan="7">CD ${discOf(t)}</td>`;
+      detailTracklistTbody.appendChild(divider);
+    }
     const tr = document.createElement('tr');
     tr._track = t;
     syncPlayingRow(tr);
@@ -17039,6 +17050,8 @@ function openAlbumDetail(album) {
         }
       : null;
   }
+
+  document.getElementById('btnSplitAlbumDetail').style.display = window.RooAlbumMerge.mergeIdOf(album) ? 'inline-flex' : 'none';
 
   // 5-Star Album Rating in Album Detail
   renderDetailAlbumRating(album);

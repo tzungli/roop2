@@ -52,6 +52,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../frontend/signal-flow.js");
     println!("cargo:rerun-if-changed=../frontend/identify.js");
     println!("cargo:rerun-if-changed=../frontend/album-editor.js");
+    println!("cargo:rerun-if-changed=../frontend/album-merge.js");
     println!("cargo:rerun-if-changed=../frontend/album-sound.js");
     println!("cargo:rerun-if-changed=../frontend/explore.js");
     println!("cargo:rerun-if-changed=../frontend/lyrics-backdrop.js");

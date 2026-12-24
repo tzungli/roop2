@@ -30,6 +30,7 @@ use commands::subsonic::*;
 use commands::enrich::*;
 use commands::explore::*;
 use commands::album_edit::*;
+use commands::album_merge::*;
 use commands::cover_match::*;
 use commands::sound_id::*;
 use commands::identify::*;
@@ -695,6 +696,11 @@ async fn main() {
             album_edit_search,
             album_edit_release,
             album_edit_link,
+            album_merge_suggestions,
+            album_merge_disc_marks,
+            album_merge_dismiss,
+            album_merge_apply,
+            album_merge_split,
             cover_match_compare,
             sound_id_track,
             sound_id_albums,

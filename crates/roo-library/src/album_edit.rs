@@ -24,7 +24,7 @@ pub const SOURCE_MANUAL: &str = "manual";
 pub(crate) const KEEP_MANUAL_ROWS: &str = "WHERE NOT (metadata_kv_cache.namespace IN ('album_label', 'album_details', 'manual_track', 'manual_genre')
     AND metadata_kv_cache.value_json LIKE '%\"manual\":true%')";
 
-const ROLES: [&str; 7] = ["artist", "producer", "composer", "lyricist", "arranger", "musician", "engineer"];
+pub(crate) const ROLES: [&str; 7] = ["artist", "producer", "composer", "lyricist", "arranger", "musician", "engineer"];
 
 /// Only the fields that are present change.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -96,7 +96,7 @@ pub(crate) struct ManualTrack {
     pub manual: bool,
 }
 
-fn lock_key(track_id: &str, album_key: &str, role: &str) -> String {
+pub(crate) fn lock_key(track_id: &str, album_key: &str, role: &str) -> String {
     if track_id.is_empty() {
         format!("album:{album_key}|{role}")
     } else {
@@ -122,14 +122,14 @@ pub(crate) fn role_is_locked(conn: &Connection, c: &CreditRecord) -> Result<bool
     Ok(stmt.exists(params![lock_key(&c.track_id, &c.album_key, &c.role)])?)
 }
 
-fn read_kv(conn: &Connection, namespace: &str, key: &str) -> Result<Option<String>> {
+pub(crate) fn read_kv(conn: &Connection, namespace: &str, key: &str) -> Result<Option<String>> {
     Ok(conn
         .prepare_cached("SELECT value_json FROM metadata_kv_cache WHERE namespace = ?1 AND entry_key = ?2")?
         .query_row(params![namespace, key], |r| r.get(0))
         .optional()?)
 }
 
-fn write_kv(conn: &Connection, namespace: &str, key: &str, value: &str) -> Result<()> {
+pub(crate) fn write_kv(conn: &Connection, namespace: &str, key: &str, value: &str) -> Result<()> {
     conn.prepare_cached("INSERT OR REPLACE INTO metadata_kv_cache (namespace, entry_key, value_json, updated_at) VALUES (?1, ?2, ?3, ?4)")?
         .execute(params![namespace, key, value, now_unix_secs() as i64])?;
     Ok(())
@@ -139,7 +139,7 @@ pub(crate) fn manual_track(conn: &Connection, track_id: &str) -> Option<ManualTr
     read_kv(conn, NS_TRACK, track_id).ok().flatten().and_then(|v| serde_json::from_str(&v).ok())
 }
 
-fn local_track_ids(conn: &Connection, wanted: &[String]) -> Result<Vec<String>> {
+pub(crate) fn local_track_ids(conn: &Connection, wanted: &[String]) -> Result<Vec<String>> {
     let mut seen = HashSet::new();
     let mut stmt = conn.prepare_cached(
         "SELECT 1 FROM tracks WHERE id = ?1 AND COALESCE(is_tidal, 0) = 0 AND LOWER(COALESCE(path, '')) NOT LIKE 'tidal://%'",
@@ -160,20 +160,68 @@ pub(crate) fn album_key_of(conn: &Connection, track_id: &str) -> Result<String> 
     })?)
 }
 
-/// Whether any local track still belongs to this album.
-fn album_key_in_use(conn: &Connection, album_key: &str) -> Result<bool> {
+/// The albums that local tracks belong to.
+pub(crate) fn album_keys_in_use(conn: &Connection) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare(
         "SELECT DISTINCT album, COALESCE(NULLIF(TRIM(album_artist), ''), artist) FROM tracks
          WHERE COALESCE(is_tidal, 0) = 0 AND LOWER(COALESCE(path, '')) NOT LIKE 'tidal://%'",
     )?;
     let mut rows = stmt.query([])?;
+    let mut keys = HashSet::new();
     while let Some(r) = rows.next()? {
         let (album, artist): (String, String) = (r.get(0)?, r.get(1)?);
-        if canonical_album_key(false, None, &album, &artist) == album_key {
-            return Ok(true);
+        keys.insert(canonical_album_key(false, None, &album, &artist));
+    }
+    Ok(keys)
+}
+
+/// Per track rows that name the album; `old` becomes `new`.
+pub(crate) fn move_track_rows(conn: &Connection, id: &str, old: &str, new: &str) -> Result<()> {
+    for table in ["track_credits", "mb_track_artists", "mb_track_works"] {
+        conn.execute(
+            &format!("UPDATE OR IGNORE {table} SET album_key = ?3 WHERE track_id = ?1 AND album_key = ?2"),
+            params![id, old, new],
+        )?;
+        conn.execute(&format!("DELETE FROM {table} WHERE track_id = ?1 AND album_key = ?2"), params![id, old])?;
+    }
+    Ok(())
+}
+
+/// After the album names of these tracks changed: takes along what is stored under the old names.
+/// Returns the album each track belongs to now.
+pub(crate) fn follow_new_names(conn: &Connection, ids: &[String], old_keys: &[String]) -> Result<Vec<String>> {
+    let new_keys: Vec<String> = ids.iter().map(|id| album_key_of(conn, id)).collect::<Result<_>>()?;
+    if new_keys == old_keys {
+        return Ok(new_keys);
+    }
+    let in_use = album_keys_in_use(conn)?;
+    let mut moved: HashSet<&str> = HashSet::new();
+    for (i, id) in ids.iter().enumerate() {
+        let (old, new) = (old_keys[i].as_str(), new_keys[i].as_str());
+        if old == new {
+            continue;
+        }
+        move_track_rows(conn, id, old, new)?;
+        if moved.insert(old) && !in_use.contains(old) {
+            let (title, artist): (String, String) = conn.query_row(
+                "SELECT album, COALESCE(NULLIF(TRIM(album_artist), ''), artist) FROM tracks WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            move_album(conn, old, new, &title, &artist)?;
         }
     }
-    Ok(false)
+    Ok(new_keys)
+}
+
+pub(crate) fn save_manual_ids(conn: &Connection, ids: HashSet<String>) -> Result<()> {
+    let sorted: std::collections::BTreeSet<String> = ids.into_iter().collect();
+    conn.execute(
+        "INSERT INTO app_cache (cache_key, payload, updated_at) VALUES ('roo_manual_edited_track_ids_v1', ?1, ?2)
+         ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
+        params![serde_json::to_string(&sorted)?, now_unix_secs()],
+    )?;
+    Ok(())
 }
 
 /// Lets everything stored for an album follow it to its new name.
@@ -289,29 +337,7 @@ impl LibraryDatabase {
             }
         }
 
-        let new_keys: Vec<String> = ids.iter().map(|id| album_key_of(&tx, id)).collect::<Result<_>>()?;
-        let mut moved: HashSet<&str> = HashSet::new();
-        for (i, id) in ids.iter().enumerate() {
-            let (old, new) = (old_keys[i].as_str(), new_keys[i].as_str());
-            if old == new {
-                continue;
-            }
-            for table in ["track_credits", "mb_track_artists", "mb_track_works"] {
-                tx.execute(
-                    &format!("UPDATE OR IGNORE {table} SET album_key = ?3 WHERE track_id = ?1 AND album_key = ?2"),
-                    params![id, old, new],
-                )?;
-                tx.execute(&format!("DELETE FROM {table} WHERE track_id = ?1 AND album_key = ?2"), params![id, old])?;
-            }
-            if moved.insert(old) && !album_key_in_use(&tx, old)? {
-                let (title, artist): (String, String) = tx.query_row(
-                    "SELECT album, COALESCE(NULLIF(TRIM(album_artist), ''), artist) FROM tracks WHERE id = ?1",
-                    params![id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?;
-                move_album(&tx, old, new, &title, &artist)?;
-            }
-        }
+        let new_keys = follow_new_names(&tx, &ids, &old_keys)?;
         for id in &ids {
             Self::refresh_track_meta_credits_conn(&tx, id)?;
         }
@@ -352,11 +378,8 @@ impl LibraryDatabase {
 
         let mut manual_ids = Self::load_manual_edited_track_ids_conn(&tx);
         manual_ids.extend(ids.iter().cloned());
-        tx.execute(
-            "INSERT INTO app_cache (cache_key, payload, updated_at) VALUES ('roo_manual_edited_track_ids_v1', ?1, ?2)
-             ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
-            params![serde_json::to_string(&manual_ids.into_iter().collect::<Vec<_>>())?, now_unix_secs()],
-        )?;
+        save_manual_ids(&tx, manual_ids)?;
+        crate::album_merge::follow_edit(&tx, &ids)?;
         tx.commit()?;
         Ok(ids.len())
     }

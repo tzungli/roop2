@@ -844,6 +844,7 @@
               <button class="pill" data-filter="local">本機</button>
               <button class="pill" data-filter="tidal">TIDAL</button>
             </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnOpenAlbumMerge">合併專輯</button>
             <select id="albumSortSelect" class="select-dropdown">
               <option value="added" selected>依新增順序排列</option>
               <option value="title">依專輯名稱 A-Z</option>
@@ -864,6 +865,11 @@
               </div>
             </div>
           </div>
+        </div>
+        <div class="album-pick-bar">
+          <span id="albumPickCount"></span>
+          <button type="button" class="btn btn-primary btn-compact" id="btnAlbumPickMerge">合併</button>
+          <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumPickCancel">取消</button>
         </div>
         <div id="genreFilterBannerBox"></div>
 
@@ -1049,6 +1055,13 @@
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
                     <path d="M12 20h9"/>
                     <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                  </svg>
+                </button>
+                <button type="button" class="btn btn-secondary" id="btnSplitAlbumDetail" style="display: none;" title="拆開專輯" aria-label="拆開專輯">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
+                    <path d="M12 4v16"/>
+                    <path d="M8 8l-4 4 4 4"/>
+                    <path d="M16 8l4 4-4 4"/>
                   </svg>
                 </button>
               </div>
@@ -1831,6 +1844,21 @@
             <div class="empty-folder-hint">尚未加入任何 SAMBA 網路資料夾，請點擊上方按鈕瀏覽或手動輸入 NAS 共用設定。</div>
           </div>
         </div>
+      </section>
+
+      <!-- 合併專輯（album-merge.js） -->
+      <section id="viewAlbumMerge" class="content-view">
+        <div class="view-header">
+          <div>
+            <h1 class="page-title">合併專輯</h1>
+            <span class="page-subtitle" id="albumMergeCount"></span>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btnAlbumMergeAll" style="display: none;"></button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnAlbumMergePick">手動選取專輯</button>
+          </div>
+        </div>
+        <div id="albumMergeList"></div>
       </section>
 
       <!-- 7. FAVORITE ALBUMS VIEW -->
@@ -6164,6 +6192,32 @@
     </div>
   </div>
 
+  <!-- 合併專輯的預覽（album-merge.js） -->
+  <div id="albumMergeModal" class="modal-overlay album-edit-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="albumMergeModalTitle">
+    <div class="modal-card album-merge-card">
+      <div class="album-merge-head">
+        <h3 id="albumMergeModalTitle">合併專輯</h3>
+        <button type="button" class="icon-btn playlist-modal-close" id="btnCloseAlbumMerge" title="關閉" aria-label="關閉">✕</button>
+      </div>
+      <div class="album-merge-form">
+        <img id="albumMergeCover" src="" alt="">
+        <div class="album-merge-fields">
+          <label class="album-edit-field"><span class="album-edit-label">專輯名稱</span><input type="text" class="album-edit-input" id="albumMergeTitle" autocomplete="off" spellcheck="false"></label>
+          <label class="album-edit-field"><span class="album-edit-label">專輯藝術家</span><input type="text" class="album-edit-input" id="albumMergeArtist" autocomplete="off" spellcheck="false"></label>
+          <div class="album-edit-pair">
+            <label class="album-edit-field"><span class="album-edit-label">發行年份</span><input type="text" class="album-edit-input" id="albumMergeYear" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+            <div class="album-edit-field" id="albumMergeRating"><span class="album-edit-label">評分</span><div class="album-merge-ratings" id="albumMergeRatingChoices"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="album-merge-discs" id="albumMergeDiscs"></div>
+      <div class="album-merge-foot">
+        <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumMergeCancel">取消</button>
+        <button type="button" class="btn btn-primary btn-compact" id="btnAlbumMergeSave">合併</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MusicBrainz 專輯辨識的確認與更正（identify.js） -->
   <div id="identifyModal" class="modal-overlay album-edit-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="identifyModalTitle">
     <div class="modal-card identify-modal-card">
@@ -6295,6 +6349,7 @@
   <script defer src="lyrics-backdrop.js"></script>
   <script defer src="app.js"></script>
   <script defer src="album-editor.js"></script>
+  <script defer src="album-merge.js"></script>
   <script defer src="album-sound.js"></script>
   <script defer src="spotify-connect.js"></script>
   <script defer src="zone-group.js"></script>

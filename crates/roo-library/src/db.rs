@@ -342,6 +342,9 @@ pub struct TrackRecord {
     pub rg_album_peak: Option<f64>,
     #[serde(rename = "rgSource", alias = "rg_source", default)]
     pub rg_source: Option<String>,
+    /// The merged album this track belongs to (see `album_merge`). Only read, never stored with the track.
+    #[serde(rename = "mergeId", default, skip_serializing_if = "Option::is_none")]
+    pub merge_id: Option<String>,
 }
 
 impl TrackRecord {
@@ -498,6 +501,7 @@ impl TrackRecord {
             rg_album_gain,
             rg_album_peak,
             rg_source,
+            merge_id: None,
         }
     }
 
@@ -790,6 +794,7 @@ impl LibraryDatabase {
                         rg_album_gain: row.get(22)?,
                         rg_album_peak: row.get(23)?,
                         rg_source: row.get(24)?,
+                        merge_id: None,
                     })
                 })?;
                 rows.filter_map(|r| r.ok()).collect()
@@ -1034,7 +1039,8 @@ impl LibraryDatabase {
     pub fn insert_or_update_track(&self, t: &TrackRecord) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let manual_ids = Self::load_manual_edited_track_ids_conn(&conn);
-        Self::upsert_track_with_conn(&conn, t, manual_ids.contains(&t.id))
+        Self::upsert_track_with_conn(&conn, t, manual_ids.contains(&t.id))?;
+        crate::album_merge::join_new_files(&conn, std::slice::from_ref(&t.id))
     }
 
     /// Insert or update a batch of tracks inside a single SQLite transaction
@@ -1060,6 +1066,8 @@ impl LibraryDatabase {
             }
             count += 1;
         }
+        let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+        crate::album_merge::join_new_files(&tx, &ids)?;
         tx.commit()?;
         Ok(count)
     }
@@ -1217,6 +1225,7 @@ impl LibraryDatabase {
                 rg_album_gain: row.get(22)?,
                 rg_album_peak: row.get(23)?,
                 rg_source: row.get(24)?,
+                merge_id: None,
             })
         })?;
 
@@ -1224,6 +1233,7 @@ impl LibraryDatabase {
         for r in rows {
             list.push(r?);
         }
+        crate::album_merge::mark_merged(&conn, &mut list)?;
         Ok(list)
     }
 
@@ -1734,6 +1744,7 @@ impl LibraryDatabase {
             rg_album_gain: row.get(22)?,
             rg_album_peak: row.get(23)?,
             rg_source: row.get(24)?,
+            merge_id: None,
         })
     }
 
@@ -2109,6 +2120,7 @@ impl LibraryDatabase {
                 rg_album_gain: row.get(22)?,
                 rg_album_peak: row.get(23)?,
                 rg_source: row.get(24)?,
+                merge_id: None,
             })
         })?;
 
@@ -4909,6 +4921,7 @@ mod tests {
                 rg_album_gain: None,
                 rg_album_peak: None,
                 rg_source: Some("tag".to_string()),
+                merge_id: None,
             }])
             .unwrap();
             db1.add_folder("D:\\Music").unwrap();
@@ -4960,6 +4973,7 @@ mod tests {
             rg_album_gain: None,
             rg_album_peak: None,
             rg_source: None,
+            merge_id: None,
         };
         let tidal_t = TrackRecord {
             id: "tidal_1".to_string(),
@@ -4987,6 +5001,7 @@ mod tests {
             rg_album_gain: None,
             rg_album_peak: None,
             rg_source: None,
+            merge_id: None,
         };
         db.bulk_upsert_tracks(&[local_t.clone(), tidal_t.clone()]).unwrap();
 

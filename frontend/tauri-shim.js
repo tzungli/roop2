@@ -349,6 +349,8 @@
           rgSource: rgs,
         };
         if (isTidal && tidalAlbumId) t.albumId = tidalAlbumId;
+        const mergeId = s(r[25]);
+        if (mergeId) t.mergeId = mergeId;
         const tg = r[20];
         const tp = r[21];
         const ag = r[22];
@@ -525,6 +527,11 @@
     },
     updateAlbumArtist: (albumTitle, artistName) => invoke('library_update_album_artist', { albumTitle, artistName }),
     pickCoverImage: () => invoke('library_pick_cover_image'),
+    getMergeSuggestionsNative: () => invoke('album_merge_suggestions'),
+    getDiscMarksNative: (titles) => invoke('album_merge_disc_marks', { titles }),
+    dismissMergeNative: (key) => invoke('album_merge_dismiss', { key }),
+    mergeAlbumsNative: (requests) => invoke('album_merge_apply', { requests }),
+    splitAlbumNative: (id) => invoke('album_merge_split', { id }),
     updateAlbumMetadata: (payload) => invoke('library_update_album_metadata', { payload }),
     readTrackLyrics: (filePath) => invoke('library_read_track_lyrics', { filePath }),
     fetchLyrics: (req) => invoke('metadata_fetch_lyrics', { req }),

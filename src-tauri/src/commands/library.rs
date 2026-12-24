@@ -933,6 +933,7 @@ pub(crate) fn encode_tracks_columnar_v2(tracks: &[TrackRecord]) -> (Vec<String>,
         let cover_i = intern(t.cover_path.as_deref().unwrap_or(""));
         let aq_i = intern(t.audio_quality.as_deref().unwrap_or(""));
         let rgs_i = intern(t.rg_source.as_deref().unwrap_or(""));
+        let merge_i = intern(t.merge_id.as_deref().unwrap_or(""));
 
         let mut arr: Vec<serde_json::Value> = vec![
             serde_json::json!(t.id),
@@ -960,15 +961,16 @@ pub(crate) fn encode_tracks_columnar_v2(tracks: &[TrackRecord]) -> (Vec<String>,
             serde_json::json!(t.rg_album_gain),
             serde_json::json!(t.rg_album_peak),
             serde_json::json!(rgs_i),
+            serde_json::json!(merge_i),
         ];
 
-        // Trim trailing empty optional columns (indices 16..25)
+        // Trim trailing empty optional columns (indices 16..26)
         while arr.len() > 16 {
             let idx = arr.len() - 1;
             let is_empty = match &arr[idx] {
                 serde_json::Value::Null => true,
                 serde_json::Value::Bool(false) if idx == 16 => true,
-                serde_json::Value::Number(n) if (idx == 19 || idx == 24) && n.as_u64() == Some(0) => true,
+                serde_json::Value::Number(n) if (idx == 19 || idx >= 24) && n.as_u64() == Some(0) => true,
                 _ => false,
             };
             if is_empty {
@@ -2135,11 +2137,13 @@ pub async fn library_export(
         let kv_cover_accents = db.kv_cache_get_all("cover_accent_v1").unwrap_or_default();
         let kv = |namespace: &str| db.kv_cache_get_all(namespace).unwrap_or_default();
 
+        let merge_covers = db.merge_covers().unwrap_or_default();
         let mut custom_covers: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
         for cp in tracks
             .iter()
             .filter_map(|t| t.cover_path.as_deref())
             .chain(album_credit_statuses.iter().filter_map(|s| s.cover_path.as_deref()))
+            .chain(merge_covers.iter().map(String::as_str))
         {
             let Some(fname) = extract_custom_cover_filename(cp) else {
                 continue;
@@ -2230,6 +2234,9 @@ pub async fn library_export(
                 "manual_track": kv(roo_library::NS_TRACK),
                 "manual_credits": kv(roo_library::NS_CREDITS),
                 "manual_genre": kv(roo_library::NS_MANUAL_GENRE),
+                "album_merge": kv(roo_library::NS_MERGE),
+                "album_merge_track": kv(roo_library::NS_MERGE_TRACK),
+                "album_merge_dismissed": kv(roo_library::NS_MERGE_DISMISSED),
             },
             "extra": extra
         });
@@ -2414,6 +2421,8 @@ pub async fn library_import(
     let locks_here: std::collections::HashSet<String> =
         state.db.kv_cache_get_all(roo_library::NS_CREDITS).unwrap_or_default().into_keys().collect();
     let mut edits_to_restore = Vec::new();
+    // Tracks that take over what the backup says: their id there -> here
+    let mut from_backup: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     let mut folders_added = Vec::new();
     let mut folders_skipped = Vec::new();
@@ -2529,6 +2538,7 @@ pub async fn library_import(
                 // What was edited by hand in this library wins over the backup
                 let restore = backup_edits.ids.contains(&track.id) && !edited_here.contains(local_id);
                 if restore {
+                    from_backup.insert(track.id.clone(), local_id.clone());
                     edits_to_restore.push(backup_edits.for_track(&track, local_id, &locks_here));
                 }
                 tracks_skipped.push(serde_json::json!({
@@ -2539,6 +2549,7 @@ pub async fn library_import(
                 }));
             } else {
                 existing_tracks.insert(track.path.clone(), track.id.clone());
+                from_backup.insert(track.id.clone(), track.id.clone());
                 tracks_to_insert.push(track);
             }
         }
@@ -2670,7 +2681,13 @@ pub async fn library_import(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        for (ns, val) in kv_obj {
+        if let (Some(groups), Some(members)) = (kv_obj.get(roo_library::NS_MERGE), kv_obj.get(roo_library::NS_MERGE_TRACK)) {
+            let cover = |path: &str| {
+                extract_custom_cover_filename(path).and_then(|f| restored_covers.get(&f).cloned()).unwrap_or_else(|| path.to_string())
+            };
+            state.db.import_merges(groups, members, &from_backup, &cover).map_err(|e| format!("還原合併專輯失敗: {}", e))?;
+        }
+        for (ns, val) in kv_obj.iter().filter(|(ns, _)| ![roo_library::NS_MERGE, roo_library::NS_MERGE_TRACK].contains(&ns.as_str())) {
             if let Some(entries_obj) = val.as_object() {
                 let mut batch = Vec::with_capacity(entries_obj.len());
                 for (ek, ev) in entries_obj {
@@ -4907,6 +4924,7 @@ mod tests {
             rg_album_gain: None,
             rg_album_peak: None,
             rg_source: None,
+            merge_id: None,
         };
         let mut full_tidal = local_sparse.clone();
         full_tidal.id = "tr_tidal".into();
@@ -4917,8 +4935,9 @@ mod tests {
         full_tidal.rg_track_gain = Some(-5.5);
         full_tidal.rg_source = Some("tag".into());
 
-        let (pool, rows) = encode_tracks_columnar_v2(&[local_sparse, full_tidal]);
-        assert_eq!(rows.len(), 2);
+        let merged = TrackRecord { merge_id: Some("m1".into()), ..local_sparse.clone() };
+        let (pool, rows) = encode_tracks_columnar_v2(&[local_sparse, full_tidal, merged]);
+        assert_eq!(rows.len(), 3);
         assert_eq!(pool[0], "");
 
         // Local sparse track trims all 9 trailing empty optional fields -> 16 columns
@@ -4941,6 +4960,10 @@ mod tests {
         assert_eq!(pool[r1[19].as_u64().unwrap() as usize], "HI_RES_LOSSLESS");
         assert!((r1[20].as_f64().unwrap() - (-5.5)).abs() < 1e-6);
         assert_eq!(pool[r1[24].as_u64().unwrap() as usize], "tag");
+
+        let r2 = rows[2].as_array().unwrap();
+        assert_eq!(r2.len(), 26);
+        assert_eq!(pool[r2[25].as_u64().unwrap() as usize], "m1");
     }
 
     #[test]

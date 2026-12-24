@@ -3445,7 +3445,8 @@ tr.missing-file > td,
 .detail-actions #btnFavAlbumDetail,
 .detail-actions #btnListenLaterAlbumDetail,
 .detail-actions #btnTidalLibraryToggle,
-.detail-actions #btnEditAlbumDetail {
+.detail-actions #btnEditAlbumDetail,
+.detail-actions #btnSplitAlbumDetail {
   width: 30px;
   height: 30px;
   min-width: 30px;
@@ -3468,7 +3469,8 @@ tr.missing-file > td,
 .detail-actions #btnFavAlbumDetail svg,
 .detail-actions #btnListenLaterAlbumDetail svg,
 .detail-actions #btnTidalLibraryToggle svg,
-.detail-actions #btnEditAlbumDetail svg {
+.detail-actions #btnEditAlbumDetail svg,
+.detail-actions #btnSplitAlbumDetail svg {
   display: block;
   pointer-events: none;
   flex-shrink: 0;
@@ -24256,4 +24258,258 @@ html:not([data-os="mac"]) .mac-only {
 
 #viewArtistDetail :is(#btnExploreCorrect, .explore-more .btn, .explore-hint .btn) {
   border-radius: 2px;
+}
+
+/* ===== 合併專輯（album-merge.js） ===== */
+.album-merge-section {
+  margin: 24px 0 10px;
+  font-size: 15px;
+  color: var(--text-main);
+}
+
+.album-merge-section:first-child {
+  margin-top: 0;
+}
+
+.album-merge-loading {
+  padding: 48px;
+  text-align: center;
+}
+
+.album-merge-row,
+.album-merge-disc {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 6px;
+  padding: 12px 14px;
+  border-radius: 2px;
+  background: var(--overview-tonal);
+}
+
+.album-merge-check input {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--album-accent);
+  cursor: pointer;
+}
+
+.album-merge-covers {
+  display: grid;
+  grid-template-columns: repeat(2, 44px);
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.album-merge-covers img,
+.album-merge-pick img {
+  display: block;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  border-radius: 2px;
+}
+
+.album-merge-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.album-merge-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.album-merge-sub {
+  display: flex;
+  gap: 12px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.album-merge-names {
+  flex: 1.2;
+  min-width: 0;
+  max-height: 104px;
+  overflow-y: auto;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.album-merge-names > div {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.album-merge-number {
+  flex-shrink: 0;
+  min-width: 18px;
+  text-align: right;
+  font-weight: 600;
+  color: var(--album-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.album-merge-actions,
+.album-merge-ratings,
+.album-merge-foot {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.album-merge-row .btn,
+.album-merge-card .btn,
+.album-pick-bar .btn,
+#btnOpenAlbumMerge,
+#btnAlbumMergeAll,
+#btnAlbumMergePick {
+  border-radius: 2px;
+}
+
+.album-merge-card .btn:disabled,
+.album-pick-bar .btn:disabled,
+#btnAlbumMergeAll:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#albumMergeModal .album-merge-card {
+  width: min(720px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--bg-main) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.album-merge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.album-merge-head h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--text-main);
+}
+
+.album-merge-form {
+  display: flex;
+  gap: 18px;
+}
+
+#albumMergeCover {
+  width: 168px;
+  height: 168px;
+  flex-shrink: 0;
+  object-fit: contain;
+  border-radius: 2px;
+}
+
+.album-merge-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.album-merge-discs {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.album-merge-disc {
+  gap: 10px;
+  padding: 8px 12px;
+}
+
+.album-merge-pick {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  cursor: pointer;
+}
+
+.album-merge-pick.is-chosen {
+  outline: 2px solid var(--album-accent);
+}
+
+.album-merge-pick:focus-visible,
+.album-merge-check input:focus-visible {
+  outline: 2px solid var(--album-accent);
+  outline-offset: 2px;
+}
+
+.album-merge-foot {
+  justify-content: flex-end;
+}
+
+/* 手動選取 */
+.album-pick-bar {
+  display: none;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 2px;
+  background: var(--bg-main);
+  box-shadow: inset 0 0 0 999px var(--overview-tonal-hover);
+  font-size: 13px;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.album-picking .album-pick-bar {
+  display: flex;
+}
+
+.album-pick-bar span {
+  margin-inline-end: auto;
+}
+
+.album-picking .card-play-btn,
+.album-picking .card-fav-btn {
+  display: none;
+}
+
+.album-card.is-picked .album-art-wrap {
+  outline: 3px solid var(--album-accent);
+}
+
+/* 專輯頁的碟片分隔 */
+.tracklist-table tbody tr.disc-divider,
+.tracklist-table tbody tr.disc-divider:hover {
+  background: transparent;
+  cursor: default;
+}
+
+.tracklist-table tbody tr.disc-divider td {
+  padding-top: 18px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--album-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.tracklist-table tbody tr.disc-divider:first-child td {
+  padding-top: 8px;
 }
