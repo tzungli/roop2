@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
 use roo_library::{
-    build_search_queries_for_album, canonical_album_key, canonicalize_genre,
+    build_search_queries_for_album, canonical_album_key,
     clean_album_title_for_search, compute_tracklist_overlap_count, escape_lucene_term,
     extract_core_work_title, extract_musicbrainz_release_credits, fold_traditional_to_simplified,
     has_deep_credit_role, is_generic_or_unknown_artist, is_unknown_artist_label,
@@ -22,7 +22,7 @@ use crate::commands::metadata::{
     discogs_is_cooling_down, mb_is_cooling_down, mb_send, MbReply,
     metadata_fetch_album_rating, metadata_fetch_compilation_track_credits,
     metadata_fetch_online_genre, metadata_fetch_wiki_album_credits, metadata_find_artist_by_album,
-    wiki_is_cooling_down, CompilationTrackCreditsRequest, TrackStubForCredits,
+    artist_name_matches, wiki_is_cooling_down, CompilationTrackCreditsRequest, TrackStubForCredits, ITUNES_LIMITER,
 };
 use crate::commands::tidal::{TidalBgApiError, TidalState};
 
@@ -31,6 +31,7 @@ const CREDIT_MISS_TTL_SECS: u64 = 14 * 86_400;
 const TIDAL_ALBUM_CACHE_SECS: u64 = 14 * 86_400;
 const ONLINE_GENRE_CACHE_KEY: &str = "rooplayer_online_album_genres_v2";
 const ONLINE_GENRE_MISS_TTL_SECS: u64 = 30 * 86_400;
+const GENRE_MISS: &str = "miss2";
 const RESOLVED_ARTISTS_CACHE_KEY: &str = "rooplayer_resolved_artists";
 const EXT_RATING_HIT_TTL_SECS: u64 = 30 * 86_400;
 const EXT_RATING_MISS_TTL_SECS: u64 = 7 * 86_400;
@@ -2501,6 +2502,28 @@ pub async fn library_start_credits_backfill(
     Ok(serde_json::json!({ "started": true, "scanGen": scan_gen }))
 }
 
+/// What iTunes calls the usual genre of an artist. An error means that the question was not answered.
+async fn fetch_artist_genre(artist: &str) -> Result<Option<String>, String> {
+    let name = artist.trim();
+    if is_unknown_artist_label(name) || matches!(name.to_lowercase().as_str(), "various artists" | "various" | "群星") {
+        return Ok(None);
+    }
+    if !ITUNES_LIMITER.acquire().await {
+        return Err("RATE_LIMITED".to_string());
+    }
+    let url = format!("https://itunes.apple.com/search?term={}&entity=musicArtist&country=tw&limit=5", urlencoding::encode(name));
+    let resp = shared_http_client().get(&url).timeout(Duration::from_secs(6)).send().await.map_err(|e| e.to_string())?;
+    if matches!(resp.status().as_u16(), 403 | 429) {
+        ITUNES_LIMITER.trigger_cooldown(60_000);
+        return Err("RATE_LIMITED".to_string());
+    }
+    let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(json["results"].as_array().into_iter().flatten().find_map(|r| {
+        let same = artist_name_matches(r["artistName"].as_str()?, name, "");
+        r["primaryGenreName"].as_str().filter(|g| same && !g.is_empty()).map(str::to_string)
+    }))
+}
+
 #[tauri::command]
 pub async fn library_stop_genre_backfill(
     enrich_state: State<'_, Arc<EnrichControlState>>,
@@ -2536,6 +2559,7 @@ pub async fn library_start_genre_backfill(
     let rg_scan = lib_state.rg_scan.clone();
     let cred_gen = lib_state.credits_scan_generation.clone();
     let covers_dir = lib_state.covers_dir.clone();
+    let tracks_cache = lib_state.tracks_cache.clone();
     let enrich_ctrl = enrich_state.inner().clone();
 
     tokio::spawn(async move {
@@ -2549,223 +2573,120 @@ pub async fn library_start_genre_backfill(
             credits_scan_generation: cred_gen,
             folder_scan: crate::commands::library::FolderScanControl::new(),
             catalog_cache,
-            tracks_cache: Arc::new(std::sync::RwLock::new(None)),
+            tracks_cache,
             boot_preload: Arc::new(tokio::sync::Mutex::new(None)),
         };
+        // Tells the page to ask for the genres again, when something changed
+        let refresh = || async {
+            let db = db.clone();
+            let changed = tokio::task::spawn_blocking(move || db.refresh_genres().map(|c| c.changed)).await;
+            if matches!(changed, Ok(Ok(n)) if n > 0) {
+                lib_snap.invalidate_catalog();
+                let _ = app_h.emit("library:genresUpdated", serde_json::json!({ "refresh": true }));
+            }
+        };
+        refresh().await;
+
+        // 1. The genre text of files that were added before it was kept
+        let db_files = db.clone();
+        let unread = tokio::task::spawn_blocking(move || db_files.albums_without_file_genre().unwrap_or_default())
+            .await
+            .unwrap_or_default();
+        let mut failed = 0;
+        for (n, albums) in unread.chunks(2).enumerate() {
+            // A drive that is switched off fails for every file; it is tried again at the next start
+            if cancel.load(Ordering::SeqCst) || failed >= 12 {
+                break;
+            }
+            let reads: Vec<_> = albums
+                .iter()
+                .cloned()
+                .map(|(path, ids)| {
+                    tokio::task::spawn_blocking(move || {
+                        let raw = roo_library::read_file_genre(std::path::Path::new(&path)).ok()?;
+                        Some(ids.into_iter().map(|id| (id, raw.clone())).collect::<Vec<_>>())
+                    })
+                })
+                .collect();
+            for read in reads {
+                match read.await {
+                    Ok(Some(rows)) => {
+                        failed = 0;
+                        let db = db.clone();
+                        let _ = tokio::task::spawn_blocking(move || db.save_file_genres(&rows)).await;
+                    }
+                    _ => failed += 1,
+                }
+            }
+            if n % 200 == 199 {
+                refresh().await;
+            }
+        }
+        refresh().await;
+
+        // 2. Online sources, for albums nothing else tells about
+        let mut store = load_json_cache_map(&db, ONLINE_GENRE_CACHE_KEY);
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let Ok(catalog) = lib_snap.get_or_build_catalog().await else {
             return;
         };
-
-        let mut store = load_json_cache_map(&db, ONLINE_GENRE_CACHE_KEY);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-
-        let make_key = |title: &str, artist: &str| -> String {
-            let ct = clean_album_title_for_search(title).trim().to_lowercase();
-            if ct.is_empty() {
-                return String::new();
-            }
-            let ca = if is_unknown_artist_label(artist) {
-                String::new()
-            } else {
-                artist.trim().to_lowercase()
-            };
-            format!("{}___{}", ct, ca)
-        };
-
-        let mut immediate_patches: Vec<TrackPatch> = Vec::new();
-        let mut updated_albums_batch: Vec<serde_json::Value> = Vec::new();
-        let mut to_fetch: Vec<(usize, String, String, String, Vec<String>)> = Vec::new();
-
-        // A genre the user chose stays, also when it is a broad one
-        let edited = db.manual_edited_track_ids();
-        let chosen_by_user = |tr: &roo_library::TrackRecord| -> bool {
-            let genre = tr.genre.trim();
-            !genre.is_empty() && !genre.eq_ignore_ascii_case("unknown") && edited.contains(&tr.id)
-        };
-        let track_needs_genre_lookup = |tr: &roo_library::TrackRecord| -> bool {
-            if chosen_by_user(tr) {
-                return false;
-            }
-            let raw = tr.genre.trim().to_ascii_lowercase();
-            matches!(
-                raw.as_str(),
-                "" | "unknown" | "various" | "other" | "music" | "none" | "test" | "pop/rock"
-            ) || (tr.is_tidal && raw == "pop")
-        };
-
-        for (a_idx, alb) in catalog.payload.albums.iter().enumerate() {
-            let needs = alb
-                .track_indices
-                .iter()
-                .filter_map(|&ti| catalog.track_records.get(ti as usize))
-                .any(track_needs_genre_lookup);
-            if !needs && !alb.genre.trim().is_empty() && !alb.genre.eq_ignore_ascii_case("unknown") {
-                continue;
-            }
-            let ct = clean_album_title_for_search(&alb.title);
-            if ct.chars().count() < 2 {
-                continue;
-            }
-            let key = make_key(&alb.title, &alb.artist);
-            if key.is_empty() {
-                continue;
-            }
-            let t_ids: Vec<String> = alb
-                .track_indices
-                .iter()
-                .filter_map(|&ti| catalog.track_records.get(ti as usize))
-                .filter(|tr| !chosen_by_user(tr))
-                .map(|tr| tr.id.clone())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if t_ids.is_empty() {
-                continue;
-            }
-
-            if let Some(entry) = store.get(&key) {
-                let g = entry.get("genre").and_then(|v| v.as_str()).unwrap_or("");
-                let ts = entry.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
-                if !g.is_empty() {
-                    let canon = canonicalize_genre(g, "", "", &alb.title, &alb.title, &alb.artist, &alb.artist);
-                    if !canon.is_empty() {
-                        for id in &t_ids {
-                            immediate_patches.push(TrackPatch {
-                                id: id.clone(),
-                                genre: Some(canon.to_string()),
-                                artist: None,
-                                album_artist: None,
-                                album: None,
-                                title: None,
-                                year: None,
-                                sample_rate: None,
-                                bits_per_sample: None,
-                                format: None,
-                                cover_path: None,
-                                audio_quality: None,
-                                rg_track_gain: None,
-                                rg_track_peak: None,
-                                rg_album_gain: None,
-                                rg_album_peak: None,
-                                rg_source: None,
-                            });
-                        }
-                        updated_albums_batch.push(serde_json::json!({
-                            "albumId": alb.id,
-                            "title": alb.title,
-                            "artist": alb.artist,
-                            "genre": canon,
-                        }));
-                        continue;
-                    }
-                } else if now_ms.saturating_sub(ts) < ONLINE_GENRE_MISS_TTL_SECS * 1000 {
-                    continue;
-                }
-            }
-            to_fetch.push((a_idx, key, alb.title.clone(), alb.artist.clone(), t_ids));
-        }
-
-        if !immediate_patches.is_empty() {
-            let db_p = db.clone();
-            let _ = tokio::task::spawn_blocking(move || db_p.update_tracks_partial(&immediate_patches)).await;
-            lib_snap.invalidate_catalog();
-            let _ = app_h.emit("library:genresUpdated", serde_json::json!({ "albums": updated_albums_batch }));
-        }
-
-        let mut net_patches: Vec<TrackPatch> = Vec::new();
-        let mut net_albums: Vec<serde_json::Value> = Vec::new();
-        let mut store_dirty = false;
-
-        for (_, key, title, artist, t_ids) in to_fetch.into_iter().take(120) {
+        let mut artists: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+        let (mut found, mut refused) = (0, 0);
+        for alb in catalog.payload.albums.iter().filter(|a| a.genre == roo_library::UNCLASSIFIED) {
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
-            if let Ok(Some(res)) = metadata_fetch_online_genre(title.clone(), artist.clone()).await {
-                let canon = canonicalize_genre(&res.genre, &res.raw, "", &title, &title, &artist, &artist);
-                let now_step = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                if !canon.is_empty() {
-                    store.insert(
-                        key.clone(),
-                        serde_json::json!({ "genre": canon, "raw": res.raw, "source": res.source, "ts": now_step }),
-                    );
-                    store_dirty = true;
-                    for id in t_ids {
-                        net_patches.push(TrackPatch {
-                            id,
-                            genre: Some(canon.to_string()),
-                            artist: None,
-                            album_artist: None,
-                            album: None,
-                            title: None,
-                            year: None,
-                            sample_rate: None,
-                            bits_per_sample: None,
-                            format: None,
-                            cover_path: None,
-                            audio_quality: None,
-                            rg_track_gain: None,
-                            rg_track_peak: None,
-                            rg_album_gain: None,
-                            rg_album_peak: None,
-                            rg_source: None,
-                        });
+            let key = roo_library::online_genre_key(&alb.title, &alb.artist);
+            if key.is_empty() || clean_album_title_for_search(&alb.title).chars().count() < 2 {
+                continue;
+            }
+            // Misses of earlier versions also contain searches that were only refused, so they do not count
+            let known = store.get(&key).is_some_and(|e| {
+                let hit = e.get("genre").and_then(|v| v.as_str()).is_some_and(|g| !g.is_empty());
+                let age = now().saturating_sub(e.get("ts").and_then(|v| v.as_u64()).unwrap_or(0));
+                hit || (e.get("source").and_then(|v| v.as_str()) == Some(GENRE_MISS) && age < ONLINE_GENRE_MISS_TTL_SECS * 1000)
+            });
+            if known {
+                continue;
+            }
+            // One answer for an artist is enough for all of the albums without their own
+            let artist = alb.artist.trim().to_lowercase();
+            let mut answer = Ok(None);
+            if !matches!(artists.get(&artist), Some(Some(_))) {
+                answer = metadata_fetch_online_genre(alb.title.clone(), alb.artist.clone()).await;
+                if matches!(answer, Ok(None)) && !artists.contains_key(&artist) {
+                    match fetch_artist_genre(&alb.artist).await {
+                        Ok(genre) => drop(artists.insert(artist.clone(), genre)),
+                        Err(e) => answer = Err(e),
                     }
-                    net_albums.push(serde_json::json!({
-                        "title": title,
-                        "artist": artist,
-                        "genre": canon,
-                    }));
-                } else {
-                    store.insert(key.clone(), serde_json::json!({ "genre": null, "raw": "", "source": "", "ts": now_step }));
-                    store_dirty = true;
                 }
-            } else {
-                let now_step = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                store.insert(key.clone(), serde_json::json!({ "genre": null, "raw": "", "source": "", "ts": now_step }));
-                store_dirty = true;
             }
-
-            if net_patches.len() >= 25 {
-                let batch = std::mem::take(&mut net_patches);
-                let albs = std::mem::take(&mut net_albums);
-                let db_p = db.clone();
-                let _ = tokio::task::spawn_blocking(move || db_p.update_tracks_partial(&batch)).await;
-                lib_snap.invalidate_catalog();
-                if store_dirty {
-                    let ts_batch = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as i64;
-                    kv_upsert_batch_map(&db, ONLINE_GENRE_CACHE_KEY, &store, ts_batch);
-                    store_dirty = false;
+            let entry = match answer {
+                Ok(Some(res)) => serde_json::json!({ "genre": res.genre, "raw": res.raw, "source": res.source, "ts": now() }),
+                Ok(None) => match artists.get(&artist).and_then(|g| g.as_deref()).and_then(|raw| Some((roo_library::genre_of_tag(raw)?, raw))) {
+                    Some((genre, raw)) => serde_json::json!({ "genre": genre, "raw": raw, "source": "itunes_artist", "ts": now() }),
+                    None => serde_json::json!({ "genre": null, "raw": "", "source": GENRE_MISS, "ts": now() }),
+                },
+                // Busy or offline: ask again another time instead of remembering it as unknown
+                Err(_) => {
+                    refused += 1;
+                    if refused >= 3 {
+                        break;
+                    }
+                    continue;
                 }
-                let _ = app_h.emit("library:genresUpdated", serde_json::json!({ "albums": albs }));
+            };
+            refused = 0;
+            found += usize::from(!entry["genre"].is_null());
+            let _ = db.kv_cache_set(kv_ns_for_cache_key(ONLINE_GENRE_CACHE_KEY), &key, &entry.to_string(), now() as i64);
+            store.insert(key, entry);
+            if found >= 20 {
+                found = 0;
+                refresh().await;
             }
-
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-
-        if !net_patches.is_empty() {
-            let db_p = db.clone();
-            let _ = tokio::task::spawn_blocking(move || db_p.update_tracks_partial(&net_patches)).await;
-            lib_snap.invalidate_catalog();
-            let _ = app_h.emit("library:genresUpdated", serde_json::json!({ "albums": net_albums }));
-        }
-        if store_dirty {
-            let ts_batch = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64;
-            kv_upsert_batch_map(&db, ONLINE_GENRE_CACHE_KEY, &store, ts_batch);
-        }
+        refresh().await;
     });
 
     Ok(serde_json::json!({ "started": true }))

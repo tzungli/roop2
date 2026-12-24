@@ -96,7 +96,7 @@ pub(super) fn album_title_fuzzy_token_matches(cand: &str, local_title: &str) -> 
     album_title_fuzzy_token_matches_ex(cand, local_title, &[])
 }
 
-pub(super) fn artist_name_matches(cand: &str, a1: &str, a2: &str) -> bool {
+pub(crate) fn artist_name_matches(cand: &str, a1: &str, a2: &str) -> bool {
     if a1.trim().is_empty() && a2.trim().is_empty() {
         return true;
     }

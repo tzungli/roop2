@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use crate::analytics::{artist_keys_match, normalize_song_key, SongMatchHit, SongMatchQuery};
 use crate::credits::{canonical_album_key, person_match_key};
@@ -7,7 +7,7 @@ use crate::links::{
     daily_order, edition_key, genre_ignores_language, is_same_artist, is_unnamed_album, AlbumLanguage, LanguageFit,
     TitleScripts,
 };
-use crate::genre::{canonicalize_genre, get_roon_genre_zh_name, CANONICAL_GENRES};
+use crate::genre::{canonicalize_genre, get_roon_genre_zh_name, CANONICAL_GENRES, UNCLASSIFIED};
 use crate::playlist::{build_unmatched_m3u_entry, normalize_track_path_key, parse_m3u_text, ResolvedM3uEntry};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -576,20 +576,25 @@ fn is_genre_affinity_neighbor(src_genre: &str, cand_genre: &str) -> bool {
 #[inline]
 fn genre_era_tolerance(src_genre: &str) -> u32 {
     match src_genre {
-        "Hip Hop" => 8,
+        "Rap" => 8,
         "Electronic" => 10,
-        "Pop" => 12,
-        "Ambient" | "Metal" => 15,
-        "Rock" => 20,
         "Jazz" | "Blues" | "Folk" | "Vocal" => 25,
-        "Audiophile" => 30,
-        "Soundtrack" => 40,
+        "Easy Listening" => 30,
+        "Stage & Screen" => 40,
         "Classical" => 60,
         _ => 15,
     }
 }
 
 impl LibraryCatalog {
+    pub(crate) fn album_language(&self, album: usize) -> AlbumLanguage {
+        self.album_sim_meta[album].language
+    }
+
+    pub(crate) fn is_various_artists(&self, album: usize) -> bool {
+        self.album_sim_meta[album].is_various
+    }
+
     /// Build complete normalized albums, artists, canonical genres, pre-sorted index permutations,
     /// and search structures from `tracks`, mutating `tracks` in place so their genres reflect
     /// canonicalized Roon genres and album majority votes.
@@ -762,7 +767,7 @@ impl LibraryCatalog {
             }
 
             // Majority genre vote across album's tracks
-            let mut genre_votes: HashMap<&str, usize> = HashMap::new();
+            let mut genre_votes: BTreeMap<&str, usize> = BTreeMap::new();
             for &tidx in &alb.track_indices {
                 let g = tracks[tidx as usize].genre.as_str();
                 if !g.is_empty() {
@@ -1332,7 +1337,7 @@ impl LibraryCatalog {
         }
 
         let any_language = genre_ignores_language(src_genre);
-        let src_has_genre = !src_genre.is_empty() && src_genre != "Various";
+        let src_has_genre = !matches!(src_genre, "" | "Various" | UNCLASSIFIED);
         let mut scored: Vec<(i32, usize, usize, Vec<(i32, String)>, bool)> = Vec::new();
 
         for (c_idx, cand) in self.payload.albums.iter().enumerate() {
@@ -1360,7 +1365,7 @@ impl LibraryCatalog {
                 signals.push((-30, "部分語言不同".to_string()));
             }
 
-            if src_has_genre && !cand_genre.is_empty() && cand_genre != "Various" {
+            if src_has_genre && !matches!(cand_genre, "" | "Various" | UNCLASSIFIED) {
                 if src_meta.genre_lower == cand_meta.genre_lower {
                     score += 60;
                     signals.push((60, format!("同曲風 {}", cand_genre)));

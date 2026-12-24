@@ -601,6 +601,7 @@
     onCreditsUpdated: (callback) => listen('library:creditsUpdated', callback),
     onCreditsScanProgress: (callback) => listen('library:creditsScanProgress', callback),
     onAlbumEnrichStage: (callback) => listen('library:albumEnrichStage', callback),
+    getGenreClassesNative: () => invoke('library_genre_classes'),
     onGenresUpdated: (callback) => listen('library:genresUpdated', callback),
     onArtistsResolved: (callback) => listen('library:artistsResolved', callback),
     onRatingsUpdated: (callback) => listen('library:ratingsUpdated', callback),

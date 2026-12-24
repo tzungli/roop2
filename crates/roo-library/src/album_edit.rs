@@ -2,7 +2,7 @@
 //! neither rescans nor online lookups overwrite what is stored here.
 //!
 //! Uses rows of the existing `metadata_kv_cache` table, so no database upgrade is needed:
-//! `manual_track` (title and numbers per track), `manual_credits` (which credit roles of a track or
+//! `manual_track` (title and numbers per track), `manual_genre`, `manual_credits` (which credit roles of a track or
 //! album are the person's own), `album_label` and `album_details`.
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +21,7 @@ pub const NS_LABEL: &str = "album_label";
 pub const SOURCE_MANUAL: &str = "manual";
 
 /// Condition for `ON CONFLICT DO UPDATE` on `metadata_kv_cache`: rows a person wrote stay.
-pub(crate) const KEEP_MANUAL_ROWS: &str = "WHERE NOT (metadata_kv_cache.namespace IN ('album_label', 'album_details', 'manual_track')
+pub(crate) const KEEP_MANUAL_ROWS: &str = "WHERE NOT (metadata_kv_cache.namespace IN ('album_label', 'album_details', 'manual_track', 'manual_genre')
     AND metadata_kv_cache.value_json LIKE '%\"manual\":true%')";
 
 const ROLES: [&str; 7] = ["artist", "producer", "composer", "lyricist", "arranger", "musician", "engineer"];
@@ -261,6 +261,10 @@ impl LibraryDatabase {
                     new_artists.push(id);
                 }
                 let title = edit.and_then(|e| trimmed(&e.title));
+                let chosen_genre = upd.genre.as_deref().map(|g| crate::genre_class::parse_genre_choice(g).0);
+                if let Some(g) = &upd.genre {
+                    crate::genre_class::save_manual_genre(&tx, id, g)?;
+                }
                 stmt.execute(params![
                     id,
                     trimmed(&upd.album),
@@ -268,7 +272,7 @@ impl LibraryDatabase {
                     artist,
                     upd.clear_year,
                     upd.year.filter(|&y| y > 0),
-                    upd.genre.as_deref().map(str::trim),
+                    chosen_genre,
                     upd.cover_path,
                     title,
                     edit.and_then(|e| e.track_number),

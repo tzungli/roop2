@@ -77,7 +77,7 @@ pub async fn metadata_fetch_online_genre(
             push_unique_variant(&mut pq.title_variants, &cached.resolved_title);
         }
         for tg in &cached.tags {
-            if let Some(mapped) = roo_library::genre::match_roon_genre_rules(tg, false) {
+            if let Some(mapped) = roo_library::genre::genre_of_tag(tg) {
                 return Ok(Some(OnlineGenreResponse {
                     genre: mapped.to_string(),
                     raw: tg.to_string(),
@@ -111,7 +111,9 @@ pub async fn metadata_fetch_online_genre(
                 hit_rate_limit = true;
                 break 'it_genre_loop;
             }
-            if let Ok(resp) = client.get(&url).timeout(std::time::Duration::from_secs(6)).send().await {
+            let reply = client.get(&url).timeout(std::time::Duration::from_secs(6)).send().await;
+            hit_rate_limit |= reply.is_err();
+            if let Ok(resp) = reply {
                 if resp.status() == reqwest::StatusCode::FORBIDDEN
                     || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
                 {
@@ -147,12 +149,13 @@ pub async fn metadata_fetch_online_genre(
                         });
                     if let Some(h) = hit {
                         if let Some(raw_g) = h.get("primaryGenreName").and_then(|v| v.as_str()) {
-                            let mapped = roo_library::genre::canonicalize_genre(raw_g, raw_g, "", "", "", "", "");
-                            return Ok(Some(OnlineGenreResponse {
-                                genre: mapped.to_string(),
-                                raw: raw_g.to_string(),
-                                source: "itunes".to_string(),
-                            }));
+                            if let Some(mapped) = roo_library::genre::genre_of_tag(raw_g) {
+                                return Ok(Some(OnlineGenreResponse {
+                                    genre: mapped.to_string(),
+                                    raw: raw_g.to_string(),
+                                    source: "itunes".to_string(),
+                                }));
+                            }
                         }
                     }
                 }
@@ -202,7 +205,7 @@ pub async fn metadata_fetch_online_genre(
                         .collect();
                     tag_pairs.sort_by(|a, b| b.0.cmp(&a.0));
                     for (_, tg) in tag_pairs {
-                        if let Some(mapped) = roo_library::genre::match_roon_genre_rules(&tg, false) {
+                        if let Some(mapped) = roo_library::genre::genre_of_tag(&tg) {
                             return Ok(Some(OnlineGenreResponse {
                                 genre: mapped.to_string(),
                                 raw: tg,

@@ -26,6 +26,8 @@ pub struct ScanDirectoryOutcome {
     /// Size and modification time of every file in `tracks`, to be stored once the tracks are.
     pub stamps: Vec<ScannedFileStamp>,
     pub canceled: bool,
+    /// The genre text of every file that was read, by track.
+    pub genres: Vec<(String, String)>,
 }
 
 struct AudioFileEntry {
@@ -202,6 +204,7 @@ where
             tracks: Vec::new(),
             credits: Vec::new(),
             stamps: Vec::new(),
+            genres: Vec::new(),
             canceled: true,
         });
     }
@@ -212,6 +215,7 @@ where
             tracks: Vec::new(),
             credits: Vec::new(),
             stamps: Vec::new(),
+            genres: Vec::new(),
             canceled: false,
         });
     }
@@ -229,6 +233,7 @@ where
             tracks: Vec::new(),
             credits: Vec::new(),
             stamps: Vec::new(),
+            genres: Vec::new(),
             canceled: false,
         });
     }
@@ -246,7 +251,7 @@ where
     let ctx_ref = &ctx;
     let on_progress_ref = &on_progress;
 
-    let worker_batches: Vec<Vec<(usize, TrackRecord, Vec<CreditRecord>)>> = std::thread::scope(|s| {
+    let worker_batches: Vec<Vec<(usize, TrackRecord, Vec<CreditRecord>, String)>> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             handles.push(s.spawn(|| {
@@ -260,10 +265,10 @@ where
                         break;
                     }
                     let file_path = &files_ref[idx].path;
-                    if let Ok((track, track_credits)) =
+                    if let Ok((track, track_credits, raw_genre)) =
                         read_file_metadata_with_credits_ctx(file_path, covers_dir, Some(ctx_ref))
                     {
-                        local.push((idx, track, track_credits));
+                        local.push((idx, track, track_credits, raw_genre));
                     }
 
                     let done = completed.fetch_add(1, Ordering::AcqRel) + 1;
@@ -302,21 +307,24 @@ where
             tracks: Vec::new(),
             credits: Vec::new(),
             stamps: Vec::new(),
+            genres: Vec::new(),
             canceled: true,
         });
     }
 
-    let mut indexed_results: Vec<(usize, TrackRecord, Vec<CreditRecord>)> =
+    let mut indexed_results: Vec<(usize, TrackRecord, Vec<CreditRecord>, String)> =
         Vec::with_capacity(total);
     for batch in worker_batches {
         indexed_results.extend(batch);
     }
-    indexed_results.sort_unstable_by_key(|(idx, _, _)| *idx);
+    indexed_results.sort_unstable_by_key(|(idx, ..)| *idx);
 
     let mut tracks = Vec::with_capacity(indexed_results.len());
     let mut credits = Vec::with_capacity(indexed_results.len() * 3);
     let mut stamps = Vec::with_capacity(indexed_results.len());
-    for (idx, track, mut track_credits) in indexed_results {
+    let mut genres = Vec::with_capacity(indexed_results.len());
+    for (idx, track, mut track_credits, raw_genre) in indexed_results {
+        genres.push((track.id.clone(), raw_genre));
         if let Some((file_size, file_mtime_ms)) = files[idx].stamp {
             stamps.push(ScannedFileStamp {
                 track_id: track.id.clone(),
@@ -331,6 +339,7 @@ where
     Ok(ScanDirectoryOutcome {
         tracks,
         credits,
+        genres,
         stamps,
         canceled: false,
     })
@@ -401,14 +410,14 @@ pub fn read_file_metadata_with_credits(
     file_path: &Path,
     covers_dir: &Path,
 ) -> Result<(TrackRecord, Vec<CreditRecord>)> {
-    read_file_metadata_with_credits_ctx(file_path, covers_dir, None)
+    read_file_metadata_with_credits_ctx(file_path, covers_dir, None).map(|(track, credits, _)| (track, credits))
 }
 
 fn read_file_metadata_with_credits_ctx(
     file_path: &Path,
     covers_dir: &Path,
     ctx: Option<&ScanContext>,
-) -> Result<(TrackRecord, Vec<CreditRecord>)> {
+) -> Result<(TrackRecord, Vec<CreditRecord>, String)> {
     let tagged_file = read_tagged_file(file_path)?;
     let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
     let properties = tagged_file.properties();
@@ -426,8 +435,7 @@ fn read_file_metadata_with_credits_ctx(
         .unwrap_or_else(|| "Unknown Album".to_string());
 
     let year = tag.and_then(|t| t.year());
-    let raw_genre = tag.and_then(|t| t.genre().map(|s| s.to_string()))
-        .unwrap_or_else(|| "Unknown".to_string());
+    let raw_genre = tag.and_then(|t| t.genre().map(|s| s.to_string())).unwrap_or_default();
     let genre = crate::genre::canonicalize_genre(&raw_genre, &raw_genre, "", &title, &album, &artist, &album_artist).to_string();
 
     let track_number = tag.and_then(|t| t.track());
@@ -520,7 +528,7 @@ fn read_file_metadata_with_credits_ctx(
         }
     }
 
-    Ok((track, credits))
+    Ok((track, credits, raw_genre))
 }
 
 fn md5_hash(data: &[u8]) -> u128 {

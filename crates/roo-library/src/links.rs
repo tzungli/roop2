@@ -120,6 +120,22 @@ impl TitleScripts {
 }
 
 impl AlbumLanguage {
+    pub(crate) fn is_chinese(self) -> bool {
+        self.main == ZH
+    }
+
+    pub(crate) fn is_japanese(self) -> bool {
+        self.main == JA
+    }
+
+    pub(crate) fn is_korean(self) -> bool {
+        self.main == KO
+    }
+
+    pub(crate) fn is_western(self) -> bool {
+        self.main == WESTERN
+    }
+
     /// Albums whose language is not known fit everywhere.
     pub(crate) fn fit(self, other: AlbumLanguage) -> LanguageFit {
         if self.main == 0 || other.main == 0 {

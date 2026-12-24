@@ -357,7 +357,7 @@
     if (part === 'cover') {
       s.cover = on ? { url: r.coverUrl } : copy(before.cover);
     } else if (part === 'album') {
-      const genre = r.genre ? canonicalizeGenre(r.genre, {}) : '';
+      const genre = (r.genre && genreOfTag(r.genre)) || '';
       const remote = { title: r.title, artist: r.artist, year: r.year, genre, label: r.label, catalogNumber: r.catalogNumber, barcode: r.barcode };
       // 重發版的年份不取代原本就正確的首發年份
       if (r.originalYear && r.originalYear === text(before.album.year)) remote.year = '';
@@ -445,7 +445,7 @@
     const mine = ++session;
     const label = text(album.label) || (isManualAlbumLabel(album) ? '' : text(albumLabelValue(album)));
     const fields = {
-      title: text(album.title), artist: clean(album.artist), year: text(album.year), genre: text(album.genre),
+      title: text(album.title), artist: clean(album.artist), year: text(album.year), genre: album.genre === 'Unclassified' ? '' : (getSubGenreName(album.subGenre) || text(album.genre)),
       label, catalogNumber: '', barcode: '',
     };
     const rows = tracks.map((t, at) => ({
@@ -459,7 +459,8 @@
       orig: copy({ album: fields, tracks: rows, credits: [] }),
     };
     const list = el('albumEditGenreList');
-    if (!list.children.length) list.innerHTML = CANONICAL_GENRES.map((g) => `<option value="${escapeXml(g)}"></option>`).join('');
+    list.innerHTML = CANONICAL_GENRES.flatMap((g) => [g, ...getSubGenresFor(g).map((x) => getSubGenreName(x.key))])
+      .map((g) => `<option value="${escapeXml(g)}"></option>`).join('');
     el('albumEditSyncTrackArtist').checked = new Set(rows.map((t) => norm(t.artist)).filter(Boolean)).size <= 1;
     el('albumEditSearchQuery').value = '';
     el('albumEditSearchQuery').placeholder = [fields.title, fields.artist].filter(Boolean).join(' ');
@@ -575,11 +576,18 @@
     }
   }
 
+  /** 輸入的可以是曲風或子類型的名稱；清空時等重新判斷。 */
+  function mainGenreOf(name) {
+    const same = (x) => text(x).toLowerCase() === text(name).toLowerCase();
+    return CANONICAL_GENRES.find((g) => getSubGenresFor(g).some((x) => same(x.key) || same(x.zh) || same(x.en)))
+      || canonicalizeGenre(name, {});
+  }
+
   function updateTrack(t, payload, edit, coverPath) {
     if (payload.album) t.album = payload.album;
     if (payload.albumArtist) t.albumArtist = payload.albumArtist;
     if (payload.clearYear || payload.year) { t.year = payload.year || null; t.date = null; }
-    if (payload.genre !== undefined) { t.genre = payload.genre; t.rawGenre = payload.genre; t.onlineGenre = payload.genre; }
+    if (payload.genre !== undefined) t.genre = mainGenreOf(payload.genre);
     if (coverPath !== undefined) t.cover = coverPath;
     if (edit) {
       if (edit.title) t.title = edit.title;
@@ -607,8 +615,6 @@
       const ids = new Set(payload.trackIds);
       const edits = new Map(payload.tracks.map((t) => [t.id, t]));
       const before = { title: saving.source.title, artist: saving.source.artist };
-      const genreArtist = text(saving.album.artist) || saving.orig.album.artist;
-      if (payload.genre) setCachedOnlineAlbumGenre(text(saving.album.title), genreArtist, payload.genre, payload.genre, 'manual');
       for (const t of state.tracks) {
         if (t && ids.has(String(t.id)) && !t.isTidal) updateTrack(t, payload, edits.get(String(t.id)), coverPath);
       }
@@ -619,6 +625,7 @@
       }
       hide();
       rebuildLibraryCollections();
+      if (payload.genre !== undefined || payload.albumArtist || payload.album) await refreshGenreClasses();
       const album = (state.albums || []).find((a) => a && !a.isTidal && (a.tracks || []).some((t) => ids.has(String(t.id))));
       if (album) {
         const key = canonicalAlbumKeyForJs(album);

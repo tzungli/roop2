@@ -423,6 +423,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['‖ 是深受當代樂迷喜愛與推崇的經典音樂創作者，在發燒音響與高解析錄音領域擁有豐富代表作。本機音樂庫中已完整收錄多張珍貴母帶與熱門曲目，點擊「查看藝術家主頁」即可探索其專屬生平介紹、發行專輯與完整串流曲庫。', '‖ is a celebrated classic artist with a rich body of audiophile and hi-res recordings. Your library already holds several of these masters and popular tracks; open the artist page for the biography, releases and the full streaming catalogue.'],
   ['未知專輯', 'Unknown album'],
   ['未知藝術家', 'Unknown artist'],
+  ['未分類', 'Unclassified'],
   ['未分類專輯', 'Unclassified album'],
   ['獨立發行 / 未標記廠牌', 'Self-released / no label'],
   ['地區: ‖ | 會員規格: 24-bit/192kHz Hi-Res FLAC | 帳號: ‖', 'Region: ‖ | membership: 24-bit/192kHz Hi-Res FLAC | account: ‖'],

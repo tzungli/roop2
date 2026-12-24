@@ -772,6 +772,7 @@ pub async fn library_scan_folder(
     if stored {
         let _ = state.db.set_scanned_file_stamps(&outcome.stamps);
     }
+    let _ = state.db.save_file_genres(&outcome.genres);
     let _ = state.db.add_folder(&folder_path);
 
     let all_tracks = {
@@ -779,6 +780,7 @@ pub async fn library_scan_folder(
         let cache = state.catalog_cache.clone();
         let tracks_cache = state.tracks_cache.clone();
         tokio::task::spawn_blocking(move || -> Result<(Vec<TrackRecord>, CatalogPayload), String> {
+            db.refresh_genres().map_err(|e| e.to_string())?;
             let mut all_tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
             let built = Arc::new(LibraryCatalog::build_from_tracks(&mut all_tracks));
             let payload = built.payload.clone();
@@ -1118,6 +1120,19 @@ pub async fn library_update_tracks_partial(
     Ok(updated)
 }
 
+/// Genre and sub-genre of every album, after bringing the library up to date with what is known.
+#[tauri::command]
+pub async fn library_genre_classes(state: State<'_, LibraryState>) -> Result<roo_library::GenreClasses, String> {
+    let db = state.db.clone();
+    let classes = tokio::task::spawn_blocking(move || db.refresh_genres().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("genre classes join error: {}", e))??;
+    if classes.changed > 0 {
+        state.invalidate_catalog();
+    }
+    Ok(classes)
+}
+
 #[tauri::command]
 pub async fn library_update_album_artist(
     state: State<'_, LibraryState>,
@@ -1371,7 +1386,12 @@ pub async fn library_update_album_metadata(
     let upd = roo_library::AlbumMetadataUpdate { cover_path: final_cover_path.clone(), ..payload.changes };
 
     let updated = tokio::task::spawn_blocking(move || {
-        db.update_album_metadata(&upd).map_err(|e| e.to_string())
+        let updated = db.update_album_metadata(&upd).map_err(|e| e.to_string())?;
+        // An emptied genre goes back to the automatic answer
+        if upd.genre.as_deref().is_some_and(|g| g.trim().is_empty()) {
+            db.refresh_genres().map_err(|e| e.to_string())?;
+        }
+        Ok::<usize, String>(updated)
     })
     .await
     .map_err(|e| format!("update album metadata join error: {}", e))??;
@@ -2149,6 +2169,7 @@ pub async fn library_export(
                 "album_details": kv(roo_library::NS_DETAILS),
                 "manual_track": kv(roo_library::NS_TRACK),
                 "manual_credits": kv(roo_library::NS_CREDITS),
+                "manual_genre": kv(roo_library::NS_MANUAL_GENRE),
             },
             "extra": extra
         });
@@ -2406,6 +2427,9 @@ pub async fn library_import(
             .collect();
         if !ids.is_empty() {
             let _ = state.db.merge_manual_edited_track_ids(&ids);
+            if json.pointer("/metadataKv/manual_genre").is_none() {
+                let _ = state.db.keep_genres_as_manual(&ids);
+            }
         }
     }
 
@@ -2467,7 +2491,7 @@ pub async fn library_import(
                 let mut batch = Vec::with_capacity(entries_obj.len());
                 for (ek, ev) in entries_obj {
                     let track = match ns.as_str() {
-                        roo_library::NS_TRACK => Some(ek.as_str()),
+                        roo_library::NS_TRACK | roo_library::NS_MANUAL_GENRE => Some(ek.as_str()),
                         roo_library::NS_CREDITS => roo_library::locked_track_id(ek),
                         _ => None,
                     };
