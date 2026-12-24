@@ -19199,42 +19199,6 @@ function peqStageSummary() {
   return `參數化等化器：${parts.join(' ・ ')}（自動預降 ${peqHeadroomDb().toFixed(1)} dB）`;
 }
 
-// Seamless live re-apply: restart the active stream from the current position with the new DSP / ReplayGain settings
-function scheduleLiveAnalogUpdate() {
-  if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
-  else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-  updateSignalPathUI();
-
-  if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
-  if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
-
-  const extra = buildDspExtraPayload();
-  const mode = extra.analogMode || 'off';
-  const amount = Number.isFinite(Number(extra.analogAmount)) ? Number(extra.analogAmount) : 0.65;
-  const texture = !!extra.analogTexture;
-  const core = Number.isFinite(Number(extra.analogCore)) ? Number(extra.analogCore) : 0.65;
-  const harmonics = Number.isFinite(Number(extra.analogHarmonics)) ? Number(extra.analogHarmonics) : 0.65;
-  const noise = Number.isFinite(Number(extra.analogNoise)) ? Number(extra.analogNoise) : 0.0;
-  const wow = Number.isFinite(Number(extra.analogWow)) ? Number(extra.analogWow) : 0.0;
-  const warmth = Number.isFinite(Number(extra.analogWarmth)) ? Number(extra.analogWarmth) : 0.65;
-  const air = Number.isFinite(Number(extra.analogAir)) ? Number(extra.analogAir) : 0.0;
-
-  if (window.electronAPI && typeof window.electronAPI.updateLiveAnalog === 'function') {
-    window.electronAPI.updateLiveAnalog(mode, amount, texture, core, harmonics, noise, wow, warmth, air)
-      .then((handledLive) => {
-        // Zero-pause hot-swap succeeded inside active Progressive PCM/DSD session!
-        if (handledLive) return;
-        // Fallback only when no Progressive session is active (e.g., direct local Bit-Perfect <audio>)
-        if (state.isPlaying) peqScheduleReapply();
-      })
-      .catch(() => {
-        if (state.isPlaying) peqScheduleReapply();
-      });
-    return;
-  }
-  peqScheduleReapply();
-}
-
 function setRgSlider(id, value) {
   const slider = document.getElementById(id);
   if (!slider) return;
@@ -19927,14 +19891,6 @@ function initMuseControls() {
   const toggleMuseAnalog = document.getElementById('toggleMuseAnalog');
   if (toggleMuseAnalog) {
     toggleMuseAnalog.addEventListener('change', () => {
-      const hadOtherBlocks = !!(
-        (state.dsp && state.dsp.enabled)
-        || isHeadroomPageOn(state.dsp)
-        || (state.dsp && state.dsp.crossfeedEnabled)
-        || (state.dsp && state.dsp.peq && state.dsp.peq.enabled)
-        || (state.dsp && state.dsp.conv && state.dsp.conv.enabled)
-        || (state.dsp && state.dsp.replayGain && normalizeReplayGainSettings(state.dsp.replayGain).mode !== 'off')
-      );
       state.dsp.analogProcessingEnabled = toggleMuseAnalog.checked;
       if (state.dsp.analogProcessingEnabled) {
         state.dsp.enabled = false;
@@ -19944,9 +19900,7 @@ function initMuseControls() {
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
       updateSignalPathUI();
-      const radioSelected = ['light', 'medium', 'strong'].includes(String(state.dsp.radioEnhance || '').toLowerCase());
-      if (hadOtherBlocks || radioSelected) peqScheduleReapply();
-      else scheduleLiveAnalogUpdate();
+      peqScheduleReapply();
     });
   }
 
@@ -22049,14 +22003,6 @@ function initDspControls() {
       if (nextMode !== 'off') {
         loadAnalogModeParams(state.dsp, nextMode);
       }
-      const hadOtherBlocks = !!(
-        (state.dsp && state.dsp.enabled)
-        || isHeadroomPageOn(state.dsp)
-        || (state.dsp && state.dsp.crossfeedEnabled)
-        || (state.dsp && state.dsp.peq && state.dsp.peq.enabled)
-        || (state.dsp && state.dsp.conv && state.dsp.conv.enabled)
-        || (state.dsp && state.dsp.replayGain && normalizeReplayGainSettings(state.dsp.replayGain).mode !== 'off')
-      );
       if (state.dsp.analogMode !== 'off') {
         state.dsp.radioEnhance = 'off';
         state.dsp.analogProcessingEnabled = true;
@@ -22070,8 +22016,7 @@ function initDspControls() {
       if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
-      if (state.dsp.analogMode !== 'off' && hadOtherBlocks) peqScheduleReapply();
-      else scheduleLiveAnalogUpdate();
+      peqScheduleReapply();
     });
   }
   const bindAnalogSlider = (sliderId, valId, stateKey, minPct, maxPct, fbPct, signed = false) => {
@@ -22102,7 +22047,7 @@ function initDspControls() {
       updateVisual(pct);
       if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      scheduleLiveAnalogUpdate();
+      peqScheduleReapply();
     });
   };
   bindAnalogSlider('dspAnalogAmountSlider', 'dspAnalogAmountVal', 'analogAmount', 10, 100, 65);
@@ -22128,7 +22073,7 @@ function initDspControls() {
       syncAnalogCharacterUI();
       if (typeof persistActiveZoneDsp === 'function') persistActiveZoneDsp();
       else localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      scheduleLiveAnalogUpdate();
+      peqScheduleReapply();
     });
   }
 
