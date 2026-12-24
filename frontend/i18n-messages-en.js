@@ -718,6 +718,8 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['新的 Spotify 快取設定會在下次啟動 Spotify Connect 時套用', 'The new Spotify cache settings apply the next time Spotify Connect starts'],
   ['快取設定失敗：‖', 'Could not change cache settings: ‖'],
   ['Spotify 輸出裝置', 'Spotify output device'],
+  ['請選平常不會用來聽聲音的裝置，例如沒有接喇叭的數位輸出，或沒有其他程式在用的虛擬音效卡。播放 Spotify 時，這個裝置會靜音。', 'Choose a device you never listen to, such as a digital output with no speakers connected or a virtual sound card that no other program uses. It is muted while Spotify plays.'],
+  ['不要選您正在聽的喇叭、耳機或 DAC。沒有合適的裝置時，請維持「系統預設」。', 'Do not choose the speakers, headphones or DAC you listen with. If no device fits, keep the system default.'],
   ['系統預設（播放時靜音）', 'System default (muted during playback)'],
   ['‖（未連接）', '‖ (not connected)'],
   ['找不到「‖」，改用系統預設輸出並在播放時靜音', '“‖” was not found; the system default output is used and muted during playback'],
