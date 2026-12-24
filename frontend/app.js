@@ -3864,7 +3864,7 @@ async function refreshGenreClasses() {
   try {
     const res = await window.electronAPI.getGenreClassesNative();
     if (!res || !Array.isArray(res.albums)) return;
-    const next = new Map(res.albums.map(([id, genre, sub]) => [String(id), { genre, sub: sub || '' }]));
+    const next = new Map(res.albums.map(([id, genre, sub, source]) => [String(id), { genre, sub: sub || '', source: source || '' }]));
     const same = next.size === _genreClassByTrack.size
       && Array.from(next).every(([id, c]) => {
         const old = _genreClassByTrack.get(id);
@@ -3889,6 +3889,7 @@ function applyGenreClasses() {
     let hit = null;
     for (const t of alb.tracks || []) if ((hit = _genreClassByTrack.get(String(t.id)))) break;
     alb.subGenre = hit ? hit.sub : '';
+    alb.genreSource = hit ? hit.source : '';
     if (!hit || alb.genre === hit.genre) return;
     alb.genre = hit.genre;
     alb.tracks.forEach(t => { t.genre = hit.genre; });
@@ -11394,9 +11395,6 @@ function buildGenreBuckets() {
   return _genreBucketsCache;
 }
 
-// Render Genres (Roon-style 4-column alternating mosaic with real album cover backgrounds)
-let genreCoverPickSession = new Map();
-
 // Online cover cache for genres that have 0 local albums (iTunes chart of the genre)
 const GENRE_ONLINE_COVER_CACHE_KEY = 'rooplayer_genre_online_covers_v2';
 const GENRE_ONLINE_COVER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -11458,164 +11456,169 @@ async function fetchOnlineGenreTileCover(genreName) {
   }
 }
 
-function renderGenres() {
-  if (!genresGrid) return;
-  genresGrid.innerHTML = '';
-
-  const headerCount = document.getElementById('genresHeaderCount');
-  const sortSelect = document.getElementById('genreSortSelect');
-  if (sortSelect && !sortSelect.dataset.bound) {
-    sortSelect.dataset.bound = '1';
-    sortSelect.value = state.genreSortBy || 'albums';
-    sortSelect.addEventListener('change', () => {
-      state.genreSortBy = sortSelect.value;
-      renderGenres();
-    });
-  }
-
-  const { genreList, tracksByGenre, albumsByGenre } = buildGenreBuckets();
-  const sortMode = state.genreSortBy || 'albums';
-  const roonOrderIndex = new Map(CANONICAL_GENRES.map((g, i) => [g, i]));
-
-  const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
-  const sortedGenres = genreList.slice().sort((a, b) => {
-    if ((a === 'Unclassified') !== (b === 'Unclassified')) return a === 'Unclassified' ? 1 : -1;
-    const aAlbs = (albumsByGenre.get(a) || []).length;
-    const bAlbs = (albumsByGenre.get(b) || []).length;
-    const aTrks = (tracksByGenre.get(a) || []).length;
-    const bTrks = (tracksByGenre.get(b) || []).length;
-    if (sortMode === 'name') {
-      if (isEn) return a.localeCompare(b, 'en');
-      return getGenreIllustrationInfo(a).zhName.localeCompare(getGenreIllustrationInfo(b).zhName, 'zh-Hant');
+// 能代表這個類型的封面：先從主要的子類型（佔一成以上）各取一張，再補其他藝術家。
+// 類型有明確來源（手動、檔案標籤、線上）的優先，其次是常聽的，再來是這個類型裡專輯較多的藝術家。
+function pickGenreCovers(albums, subGenres, limit = 4) {
+  const known = (alb) => (['manual', 'file', 'online'].includes(alb.genreSource) ? 1 : 0);
+  const plays = (alb) => ((typeof getAlbumPlayCount === 'function' && getAlbumPlayCount(alb)) || 0);
+  const artistKey = (alb) => String(alb.artist || '').trim().toLowerCase();
+  const albumsOf = new Map();
+  albums.forEach(alb => albumsOf.set(artistKey(alb), (albumsOf.get(artistKey(alb)) || 0) + 1));
+  const typical = (alb) => {
+    const key = artistKey(alb);
+    return !key || isCompilationAlbum(alb) || isUnknownArtist(alb.artist) ? 0 : albumsOf.get(key);
+  };
+  const pool = albums.filter(hasRgdRealCover)
+    .map(alb => ({ alb, known: known(alb), plays: plays(alb), typical: typical(alb), artist: artistKey(alb) }))
+    .sort((a, b) => b.known - a.known || b.plays - a.plays || b.typical - a.typical || (b.alb.addedAt || 0) - (a.alb.addedAt || 0));
+  const picks = [];
+  const artists = new Set();
+  const covers = new Set();
+  const take = (fits, count) => {
+    for (const p of pool) {
+      if (count <= 0 || picks.length >= limit) return;
+      if (covers.has(p.alb.cover) || !fits(p)) continue;
+      covers.add(p.alb.cover);
+      artists.add(p.artist);
+      picks.push(p.alb);
+      count--;
     }
-    if (sortMode === 'tracks') {
-      if (bTrks !== aTrks) return bTrks - aTrks;
-      if (bAlbs !== aAlbs) return bAlbs - aAlbs;
-    } else {
-      if (bAlbs !== aAlbs) return bAlbs - aAlbs;
-      if (bTrks !== aTrks) return bTrks - aTrks;
-    }
-    return (roonOrderIndex.get(a) ?? 99) - (roonOrderIndex.get(b) ?? 99);
-  });
+  };
+  subGenres.filter(def => def.count >= albums.length * 0.1).slice(0, limit).forEach(def => take(p => p.alb.subGenre === def.key && !artists.has(p.artist), 1));
+  take(p => !artists.has(p.artist), limit);
+  take(() => true, limit);
+  return picks;
+}
 
-  const namedGenres = sortedGenres.filter(g => g !== 'Unclassified');
-  const nonEmptyCount = namedGenres.filter(g => (albumsByGenre.get(g) || []).length > 0).length;
-  if (headerCount) {
-    headerCount.textContent = `共 ${namedGenres.length} 種音樂類型（${nonEmptyCount} 類有收藏專輯）`;
-  }
+function createGenreCard(genre, albums, tracks) {
+  const label = getRgdGenreLabel(genre);
+  const subGenres = countRgdSubGenres(genre, albums);
+  const card = document.createElement('div');
+  card.className = 'gov-card';
+  card.innerHTML = `
+    <div class="gov-art"></div>
+    <div class="gov-info">
+      <button type="button" class="gov-name">${escapeXml(label)}</button>
+      <div class="gov-stats">${rgdCountText(albums.length, '張專輯', 'album')} • ${rgdCountText(tracks.length, '首曲目', 'track')}</div>
+    </div>
+  `;
+  // 名稱按鈕的點擊會往上傳到卡片
+  card.addEventListener('click', () => openGenreDetail(genre));
 
-  const genreBadge = document.getElementById('genreCountBadge');
-  if (genreBadge) genreBadge.textContent = nonEmptyCount || namedGenres.length;
-
-  const frag = document.createDocumentFragment();
-  sortedGenres.forEach((genreName, idx) => {
-    const info = getGenreIllustrationInfo(genreName);
-    const matchingTracks = tracksByGenre.get(genreName) || [];
-    const matchingAlbums = albumsByGenre.get(genreName) || [];
-    const trackCount = matchingTracks.length;
-    const albumCount = matchingAlbums.length;
-
-    // Roon 9-tile repeating mosaic pattern: [wide, 1, 1] / [1, wide, 1] / [1, 1, wide]
-    const posInBlock = idx % 9;
-    const isWide = (posInBlock === 0 || posInBlock === 4 || posInBlock === 8);
-
-    // Pick a random album with a cover from THIS genre (cached per session so re-sorts don't flicker)
-    const albumsWithCover = matchingAlbums.filter(a => a && a.cover && !String(a.cover).startsWith('data:image/svg'));
-    const fallbackPool = matchingAlbums.filter(a => a && a.cover);
-    const coverPool = albumsWithCover.length > 0 ? albumsWithCover : fallbackPool;
-    let chosenCover = '';
-    let chosenTitle = '';
-    let needsOnlineCover = false;
-    if (coverPool.length > 0) {
-      let cached = genreCoverPickSession.get(genreName);
-      if (!cached || !coverPool.some(a => a.cover === cached.cover)) {
-        const pick = coverPool[Math.floor(Math.random() * coverPool.length)];
-        cached = { cover: pick.cover, title: pick.title || '', artist: pick.artist || '' };
-        genreCoverPickSession.set(genreName, cached);
-      }
-      chosenCover = formatCoverSrc(cached.cover) || '';
-      chosenTitle = cached.title ? `${cached.title}${cached.artist ? ' — ' + cached.artist : ''}` : '';
-    } else {
-      const onlineCached = getCachedOnlineGenreCover(genreName);
-      if (onlineCached && onlineCached.url) {
-        chosenCover = onlineCached.url;
-        chosenTitle = onlineCached.title || '';
-      } else {
-        needsOnlineCover = true;
-      }
-    }
-
-    const dispName = isEn ? genreName : info.zhName;
-    const tile = document.createElement('div');
-    tile.className = `roon-genre-tile${isWide ? ' is-wide' : ''}${albumCount === 0 ? ' is-empty' : ''}`;
-    tile.title = isEn
-      ? (chosenTitle
-        ? `${dispName} (${albumCount} albums • ${trackCount} tracks)\nCover: ${chosenTitle}`
-        : `${dispName} (${albumCount} albums • ${trackCount} tracks)`)
-      : (chosenTitle
-        ? `${dispName}（${albumCount} 張專輯 • ${trackCount} 首曲目）\n封面：${chosenTitle}`
-        : `${dispName}（${albumCount} 張專輯 • ${trackCount} 首曲目）`);
-
-    tile.innerHTML = `
-      ${chosenCover
-        ? `<img class="roon-genre-tile-bg" src="${escapeXml(chosenCover)}" alt="${escapeXml(dispName)}" loading="lazy" decoding="async">`
-        : `<div class="roon-genre-tile-placeholder"></div>`}
-      <div class="roon-genre-tile-scrim"></div>
-      <div class="roon-genre-tile-label">${escapeXml(dispName)}</div>
-      <div class="roon-genre-tile-meta">${isEn ? `${albumCount} ${albumCount === 1 ? 'album' : 'albums'}` : `${albumCount} 張專輯`}</div>
-      ${trackCount > 0 ? `<button type="button" class="roon-genre-tile-play" title="${isEn ? `Play “${escapeXml(dispName)}” Radio` : `播放「${escapeXml(dispName)}」電台`}">▶</button>` : ''}
-    `;
-
-    const bgImg = tile.querySelector('.roon-genre-tile-bg');
-    if (bgImg) {
-      bgImg.onerror = () => {
-        bgImg.onerror = null;
-        bgImg.style.display = 'none';
+  const art = card.querySelector('.gov-art');
+  const placeholder = createSvgCover(label, '', '#27272a', '#09090b');
+  const picks = pickGenreCovers(albums, subGenres);
+  const isMosaic = picks.length === 4;
+  art.classList.toggle('is-mosaic', isMosaic);
+  const shown = isMosaic ? picks : picks.slice(0, 1);
+  (shown.length > 0 ? shown : [null]).forEach(alb => {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    if (alb) {
+      img.title = `${alb.title || ''}${alb.artist ? ' — ' + alb.artist : ''}`;
+      img.onerror = () => {
+        img.onerror = null;
+        img.src = placeholder;
       };
     }
-
-    if (needsOnlineCover) {
-      fetchOnlineGenreTileCover(genreName).then(onlineRes => {
-        if (!onlineRes || !onlineRes.url || !tile.isConnected) return;
-        const ph = tile.querySelector('.roon-genre-tile-placeholder');
-        if (ph) {
-          const img = document.createElement('img');
-          img.className = 'roon-genre-tile-bg';
-          img.src = onlineRes.url;
-          img.alt = info.zhName;
-          img.loading = 'lazy';
-          img.decoding = 'async';
-          img.onerror = () => {
-            img.onerror = null;
-            img.style.display = 'none';
-          };
-          ph.replaceWith(img);
-        }
-        if (onlineRes.title) {
-          tile.title = isEn
-            ? `${dispName} (${albumCount} albums • ${trackCount} tracks)\nCover: ${onlineRes.title}`
-            : `${dispName}（${albumCount} 張專輯 • ${trackCount} 首曲目）\n封面：${onlineRes.title}`;
-        }
-      }).catch(() => {});
-    }
-
-    const playBtn = tile.querySelector('.roon-genre-tile-play');
-    if (playBtn) {
-      playBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        showToast(`正在播放「${info.zhName}」電台 (${matchingTracks.length} 首)`);
-        playTrackList(matchingTracks, 0);
-      });
-    }
-
-    tile.addEventListener('click', () => {
-      openGenreDetail(genreName);
-    });
-
-    frag.appendChild(tile);
+    img.src = alb ? formatCoverSrc(alb.cover, 256) : placeholder;
+    art.appendChild(img);
   });
 
-  genresGrid.appendChild(frag);
+  if (tracks.length > 0) {
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.className = 'gov-play';
+    play.title = isRgdEnglish() ? `Play “${label}”` : `播放「${label}」`;
+    play.setAttribute('aria-label', play.title);
+    play.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+    play.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showToast(`正在播放「${label}」電台 (${tracks.length} 首)`);
+      playTrackList(tracks, 0);
+    });
+    art.appendChild(play);
+  }
+
+  if (subGenres.length > 0) {
+    const row = document.createElement('div');
+    row.className = 'gov-subs';
+    subGenres.slice(0, 4).forEach(def => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gov-sub';
+      btn.textContent = getRgdSubGenreLabel(genre, def.key);
+      btn.title = `${btn.textContent} • ${rgdCountText(def.count, '張專輯', 'album')}`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openGenreDetail(genre, def.key);
+      });
+      row.appendChild(btn);
+    });
+    card.querySelector('.gov-info').appendChild(row);
+  }
+  return card;
+}
+
+// 沒有專輯的類型：頁面裡仍有新作品與推薦，所以留在最下方
+function createEmptyGenreTile(genre) {
+  const label = getRgdGenreLabel(genre);
+  const cached = getCachedOnlineGenreCover(genre);
+  const tile = createRgdTile({
+    cover: cached ? cached.url : '',
+    fallbackCover: createSvgCover(label, '', '#27272a', '#09090b'),
+    title: label,
+    onOpen: () => openGenreDetail(genre)
+  });
+  if (!cached) {
+    fetchOnlineGenreTileCover(genre).then(res => {
+      if (res && res.url && tile.isConnected) tile.querySelector('.rgd-tile-cover').src = res.url;
+    }).catch(() => {});
+  }
+  return tile;
+}
+
+function renderGenres() {
+  if (!genresGrid) return;
+  const sortMode = state.genreSortBy || 'albums';
+  document.querySelectorAll('#genreSortPills [data-genre-sort]').forEach(btn => {
+    const mode = btn.dataset.genreSort;
+    btn.classList.toggle('active', mode === sortMode);
+    btn.setAttribute('aria-pressed', String(mode === sortMode));
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', () => {
+      state.genreSortBy = mode;
+      renderGenres();
+    });
+  });
+
+  const { tracksByGenre, albumsByGenre } = buildGenreBuckets();
+  const albumCount = (g) => (albumsByGenre.get(g) || []).length;
+  const trackCount = (g) => (tracksByGenre.get(g) || []).length;
+  const byName = (a, b) => getRgdGenreLabel(a).localeCompare(getRgdGenreLabel(b), isRgdEnglish() ? 'en' : 'zh-Hant');
+  const sorted = CANONICAL_GENRES.slice().sort((a, b) => {
+    if (sortMode === 'name') return byName(a, b);
+    const albums = albumCount(b) - albumCount(a);
+    const tracks = trackCount(b) - trackCount(a);
+    return (sortMode === 'tracks' ? tracks || albums : albums || tracks) || byName(a, b);
+  });
+  const filled = sorted.filter(g => albumCount(g) > 0);
+  const empty = sorted.filter(g => albumCount(g) === 0);
+
+  const headerCount = document.getElementById('genresHeaderCount');
+  if (headerCount) headerCount.textContent = `共 ${sorted.length} 種音樂類型（${filled.length} 類有收藏專輯）`;
+  const genreBadge = document.getElementById('genreCountBadge');
+  if (genreBadge) genreBadge.textContent = filled.length || sorted.length;
+
+  // 未分類固定排在最後
+  const cards = albumCount('Unclassified') > 0 ? filled.concat('Unclassified') : filled;
+  genresGrid.replaceChildren(...cards.map(g => createGenreCard(g, albumsByGenre.get(g) || [], tracksByGenre.get(g) || [])));
+  const emptyGrid = document.getElementById('genresEmptyGrid');
+  if (emptyGrid) emptyGrid.replaceChildren(...empty.map(createEmptyGenreTile));
+  setRgdSectionVisible('genresEmptySection', empty.length > 0);
 }
 
 // =========================================================================
