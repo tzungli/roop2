@@ -16,7 +16,7 @@
   const KIND_LABELS = { album: '專輯', ep: 'EP', live: '現場', compilation: '合輯', other: '其他' };
 
   let seq = 0;
-  let page = null; // { seq, name, names, artist, pages, list, kind, all }
+  let page = null; // { seq, name, names, artist, pages, list, kind, all, tidal, missingOnly }
   // 從人物關係點進來時已經知道是哪一位，不必再用名字辨認
   const exactArtists = new Map();
 
@@ -100,6 +100,7 @@
     show('btnExploreCorrect', false);
     show('exploreReleaseKinds', false);
     show('exploreReleasesMore', false);
+    show('artistMissingAlbumsSection', true);
     el('exploreReleasesCount').textContent = '';
     el('exploreArtistNote').textContent = '';
     const box = el('exploreReleasesList');
@@ -161,7 +162,32 @@
   }
 
   // ---------- 作品年表 ----------
+  // 年表與 TIDAL 尚未收藏的專輯合成一份：同一張只出現一次，年表沒有的接在後面
+  function mergedReleases(p) {
+    const byTitle = new Map();
+    p.tidal.forEach((a) => byTitle.set(normalizeAlbumMatch(a.title), a));
+    const matched = new Set();
+    const rows = p.list.releases.map((r) => {
+      const title = normalizeAlbumMatch(r.title);
+      const tidal = byTitle.get(title);
+      if (!tidal) return r;
+      matched.add(title);
+      return r.ownedAlbum ? r : { ...r, tidal };
+    });
+    p.tidal.forEach((a) => {
+      if (matched.has(normalizeAlbumMatch(a.title))) return;
+      const type = String(a.type || '').toUpperCase();
+      const kind = type === 'EP' ? 'ep' : type === 'SINGLE' ? 'other' : type === 'COMPILATION' ? 'compilation' : 'album';
+      rows.push({ title: a.title, artist: a.artist, date: String(a.releaseDate || a.year || ''), kind, tidal: a });
+    });
+    return rows.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  }
+
   async function openRelease(p, release, row) {
+    if (release.tidal) {
+      openAlbumDetail(release.tidal);
+      return;
+    }
     if (release.ownedAlbum) {
       const album = resolveLibraryOrVirtualAlbum(release.ownedAlbum);
       if (album) {
@@ -199,6 +225,7 @@
     const fallback = createSvgCover(release.title, release.artist, '#27272a', '#09090b');
     const own = release.ownedAlbum;
     const cover = (own && formatCoverSrc(own.coverPath, 128))
+      || (release.tidal && formatCoverSrc(release.tidal.cover, 128))
       || `https://coverartarchive.org/release-group/${encodeURIComponent(release.groupId)}/front-250`;
     row.innerHTML = `
       <img src="${escapeXml(cover)}" alt="" loading="lazy" decoding="async">
@@ -206,17 +233,18 @@
         <span class="work-recording-who" data-i18n-skip title="${escapeXml(release.title)}">${escapeXml(release.title)}</span>
         <span class="work-recording-year">${escapeXml(String(release.date).slice(0, 4))}</span>
       </span>
-      ${own ? '<span class="explore-owned">已在曲庫</span>' : ''}`;
+      ${own ? '<span class="explore-owned">已在曲庫</span>' : ''}
+      ${release.tidal ? '<span class="platform-tag tidal">TIDAL</span>' : ''}`;
     const img = row.querySelector('img');
     img.addEventListener('error', () => { img.src = fallback; }, { once: true });
     row.addEventListener('click', () => openRelease(p, release, row));
     return row;
   }
 
-  function renderKinds(p) {
+  function renderKinds(p, releases, canFilter) {
     const box = el('exploreReleaseKinds');
     const counts = {};
-    p.list.releases.forEach((r) => { counts[r.kind] = (counts[r.kind] || 0) + 1; });
+    releases.forEach((r) => { counts[r.kind] = (counts[r.kind] || 0) + 1; });
     const kinds = Object.keys(KIND_LABELS).filter((k) => counts[k]);
     if (!kinds.includes(p.kind)) p.kind = kinds[0] || 'album';
     box.innerHTML = '';
@@ -230,14 +258,27 @@
       tab.setAttribute('aria-selected', kind === p.kind ? 'true' : 'false');
       box.appendChild(tab);
     });
-    show('exploreReleaseKinds', kinds.length > 1);
+    if (canFilter) {
+      const filter = button('btn btn-secondary btn-compact explore-missing-only', '只看未收藏', () => {
+        p.missingOnly = !p.missingOnly;
+        p.all = false;
+        renderReleases(p);
+      });
+      filter.setAttribute('aria-pressed', p.missingOnly ? 'true' : 'false');
+      box.appendChild(filter);
+    }
+    show('exploreReleaseKinds', kinds.length > 1 || canFilter);
   }
 
   function renderReleases(p, note = null) {
-    const { releases, loaded, total } = p.list;
-    renderKinds(p);
-    const owned = releases.filter((r) => r.ownedAlbum).length;
-    el('exploreReleasesCount').textContent = owned ? `共 ${total} 張・曲庫有 ${owned} 張` : `共 ${total} 張`;
+    const { loaded, total } = p.list;
+    const merged = mergedReleases(p);
+    const owned = merged.filter((r) => r.ownedAlbum).length;
+    const releases = p.missingOnly ? merged.filter((r) => !r.ownedAlbum) : merged;
+    renderKinds(p, releases, owned > 0 && owned < merged.length);
+    show('artistMissingAlbumsSection', false);
+    const all = total + merged.length - p.list.releases.length;
+    el('exploreReleasesCount').textContent = owned ? `共 ${all} 張・曲庫有 ${owned} 張` : `共 ${all} 張`;
     const box = el('exploreReleasesList');
     box.className = 'work-recordings';
     box.innerHTML = '';
@@ -276,7 +317,10 @@
       if (list.loaded >= list.total) break;
     }
     if (p.list.total) renderReleases(p);
-    else show('exploreReleasesSection', false);
+    else {
+      show('exploreReleasesSection', false);
+      show('artistMissingAlbumsSection', true);
+    }
   }
 
   async function startArtist(p) {
@@ -284,6 +328,7 @@
     p.list = null;
     p.pages = 0;
     show('exploreRelationsSection', false);
+    show('artistMissingAlbumsSection', true);
     show('exploreReleasesSection', true);
     show('exploreReleaseKinds', false);
     show('exploreReleasesMore', false);
@@ -347,11 +392,18 @@
     show('exploreSimilarSection', box.childElementCount > 0);
   }
 
-  function renderArtist(name, localAlbums) {
+  function renderArtist(name, localAlbums, missingAlbums) {
     seq += 1;
+    show('artistMissingAlbumsSection', true);
     ['exploreRelationsSection', 'exploreSimilarSection', 'exploreReleasesSection'].forEach((id) => show(id, false));
     if (!name || isUnknownArtist(name) || !el('exploreReleasesSection')) return;
-    page = { seq, name, names: extractArtistNameVariants(name), kind: 'album', all: false };
+    page = { seq, name, names: extractArtistNameVariants(name), kind: 'album', all: false, tidal: [], missingOnly: false };
+    const p = page;
+    Promise.resolve(missingAlbums).then((albums) => {
+      if (!isCurrent(p) || !albums || !albums.length) return;
+      p.tidal = albums;
+      if (p.list && p.list.total) renderReleases(p);
+    });
     if (isOn(ARTISTS_KEY) && api().findExploreArtistNative) startArtist(page);
     if (isOn(SIMILAR_KEY)) loadSimilar(page, localAlbums || []);
   }
@@ -368,7 +420,10 @@
     box.addEventListener('change', () => {
       try { localStorage.setItem(key, box.checked ? '1' : '0'); } catch (_) {}
       sync();
-      if (state.currentArtistDetail) renderArtist(state.currentArtistDetail, getArtistDetailLocalItems(state.currentArtistDetail).localAlbums);
+      if (state.currentArtistDetail) {
+        const { localAlbums } = getArtistDetailLocalItems(state.currentArtistDetail);
+        renderArtist(state.currentArtistDetail, localAlbums, page && page.name === state.currentArtistDetail ? page.tidal : []);
+      }
     });
     sync();
   }

@@ -24423,6 +24423,14 @@ html:not([data-os="mac"]) .mac-only {
   color: var(--album-accent);
 }
 
+.explore-missing-only {
+  margin-inline-start: auto;
+}
+
+.explore-missing-only[aria-pressed="true"] {
+  color: var(--album-accent);
+}
+
 .explore-question {
   align-self: center;
   margin-inline-end: 4px;

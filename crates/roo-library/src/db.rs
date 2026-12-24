@@ -1033,6 +1033,16 @@ impl LibraryDatabase {
         .unwrap_or_default()
     }
 
+    /// Match keys of every name that is known for this artist.
+    pub fn artist_names(&self, artist: &str) -> HashSet<String> {
+        let key = person_match_key(artist);
+        if key.is_empty() || crate::identity::is_collective_artist(artist) {
+            return HashSet::new();
+        }
+        let conn = self.conn.lock().unwrap();
+        crate::identity::person_key_group(&conn, &key).unwrap_or_else(|_| HashSet::from([key]))
+    }
+
     /// Tracks whose details the user edited by hand.
     pub fn manual_edited_track_ids(&self) -> HashSet<String> {
         Self::load_manual_edited_track_ids_conn(&self.conn.lock().unwrap())

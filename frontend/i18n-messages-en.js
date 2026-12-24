@@ -412,7 +412,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['無法連線 TIDAL 取得該藝術家的專輯資料，請稍後再試。', 'Unable to reach TIDAL for this artist’s discography. Please try again later.'],
   ['暫無其他 ‖ 藝術家推薦。', 'No other ‖ artist recommendations yet.'],
   ['目前本機音樂庫中暫無其他 ‖ 藝術家，匯入更多藝術家作品即可自動擴充風格比對推薦！', 'No other ‖ artists in your local library yet — import more albums to widen the style-matched recommendations!'],
-  ['目前本機音樂庫中沒有與《‖》足夠相關的專輯（同藝術家、同曲風或相近曲風、同廠牌、相同曲目收錄）。在「資料夾」加入更多音樂目錄即可擴充推薦。', 'Your local library has no albums closely related to “‖” (same artist, same or similar genre, same label, shared tracks). Add more music folders to widen the recommendations.'],
+  ['目前本機音樂庫中沒有與《‖》足夠相關的其他藝人專輯（同曲風或相近曲風、同廠牌、相同曲目收錄）。在「資料夾」加入更多音樂目錄即可擴充推薦。', 'Your local library has no albums by other artists closely related to “‖” (same or similar genre, same label, shared tracks). Add more music folders to widen the recommendations.'],
   ['本機與 TIDAL 端目前都沒有與《‖》足夠相關的專輯推薦。', 'No albums related to “‖” were found locally or on TIDAL.'],
   ['最近播放的 ‖ 首歌曲 (依時間由最近到最久排序)', 'Your last ‖ tracks (newest first)'],
 

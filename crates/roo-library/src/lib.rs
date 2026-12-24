@@ -12,6 +12,7 @@ pub mod matching;
 pub mod discovery;
 pub mod identity;
 pub mod explore;
+pub mod links;
 
 pub use scanner::*;
 pub use tagged::*;
@@ -26,3 +27,4 @@ pub use matching::*;
 pub use discovery::*;
 pub use identity::*;
 pub use explore::*;
+pub use links::LinkSource;

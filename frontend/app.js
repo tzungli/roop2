@@ -10603,12 +10603,14 @@ async function openArtistDetail(artistInput, options = {}) {
   renderArtistLocalAlbums(localAlbums);
 
   // 2-4: Fetch Missing Online Albums (Tidal / Qobuz / KKBOX)
-  fetchArtistMissingAlbums(artistName, localAlbums);
+  const missingSection = document.getElementById('artistMissingAlbumsSection');
+  if (missingSection) missingSection.style.display = '';
+  const missingAlbums = fetchArtistMissingAlbums(artistName, localAlbums);
 
   // 2-5: Load Credits & Collaborators (Producer / Composer / Lyricist / Arranger / Musician)
   loadArtistDetailCredits(artistName, { localAlbums, initialTab, initialRole });
 
-  if (window.RooExplore) window.RooExplore.renderArtist(artistName, localAlbums);
+  if (window.RooExplore) window.RooExplore.renderArtist(artistName, localAlbums, missingAlbums);
 }
 
 // ----------------- Persistent Metadata / Cover / Portrait Cache Engine -----------------
@@ -11257,6 +11259,7 @@ function isPlausibleArtistMatch(artistName, candName) {
 
 let artistMissingAlbumsSeq = 0;
 
+// 完成後傳回尚未收藏的 TIDAL 專輯，讓作品年表合併顯示
 async function fetchArtistMissingAlbums(artistName, localAlbums) {
   const loadingEl = document.getElementById('missingAlbumsLoading');
   const container = document.getElementById('artistMissingAlbumsGrid');
@@ -11399,6 +11402,7 @@ async function fetchArtistMissingAlbums(artistName, localAlbums) {
       frag.appendChild(createTidalAlbumCard(alb));
     });
     container.appendChild(frag);
+    return uncollectedAlbums;
   } catch (err) {
     if (isStale()) return;
     console.warn('TIDAL artist uncollected albums fetch error:', err);
@@ -14178,10 +14182,12 @@ function createRecommendAlbumCard(alb, reason, detail) {
 
 // ----------------- Album Recommendations Engine（多訊號加權評分 + TIDAL 真實關聯） -----------------
 // 目標：讓「同類型推薦專輯」與正在瀏覽的專輯真正相關，而不是只靠曲風字串相同。
+// 只推薦其他藝人的專輯：同一位藝人看「其他音樂作品」，有共同人員的看「相關專輯」。
+// 規則與 crates/roo-library 的 catalog.rs、links.rs 相同，這裡是原生端無法使用時的備援。
 // 本機訊號與權重（可互相抵銷）：
-//   同藝術家 70｜收錄相同曲目 每首 15（上限 45）｜同曲風 60｜相近曲風 26｜同廠牌 25
+//   收錄相同曲目 每首 15（上限 45）｜同曲風 60｜相近曲風 26｜同廠牌 25
 //   同製作或作曲 18｜年代相近 18/10/4（容忍度依曲風生命週期調整）｜同為 Hi-Res 或 DSD 12
-//   扣分：不同曲風 -25｜合輯或精選 -35、Various Artists 再 -25｜單曲 -18、EP -12｜藝術家不明 -30｜曲目過少 -20
+//   扣分：部分語言不同 -30｜不同曲風 -25｜合輯或精選 -35、Various Artists 再 -25｜單曲 -18、EP -12｜藝術家不明 -30｜曲目過少 -20
 // 低於 RECOMMEND_MIN_SCORE 的候選不顯示，避免「湊數」的推薦；每張卡片列出實際命中的訊號。
 const RECOMMEND_MIN_SCORE = 40;
 
@@ -14216,6 +14222,83 @@ const GENRE_ERA_TOLERANCE = {
   'Rock': 20, 'Jazz': 25, 'Blues': 25, 'Folk': 25, 'Vocal': 25, 'Audiophile': 30,
   'Soundtrack': 40, 'Classical': 60
 };
+
+// 以演奏為主的曲風不看語言
+const LANGUAGE_FREE_GENRES = new Set(['Classical', 'Jazz', 'New Age', 'Electronic', 'Avant-Garde', 'Stage & Screen']);
+
+function albumTitleLanguage(alb) {
+  const texts = [alb.title, ...(alb.tracks || []).map(t => t.title)].map(t => String(t || ''));
+  if (/[\u3041-\u30fa]/.test(texts.join('') + (alb.artist || ''))) return 'ja';
+  const count = (re) => texts.filter(t => re.test(t)).length;
+  const han = count(/[\u3400-\u9fff]/);
+  const hangul = count(/[\uac00-\ud7af]/);
+  const latin = texts.filter(t => /\p{L}{2}/u.test(t) && !/[\u3400-\u9fff\uac00-\ud7af]/.test(t)).length;
+  if (!han && !hangul && !latin) return '';
+  if (hangul >= han && hangul >= latin) return 'ko';
+  return han >= latin ? 'zh' : 'western';
+}
+
+function albumEditionKey(alb) {
+  const base = normalizeAlbumMatch(alb && alb.title)
+    .replace(/\s*\b(?:cd|disc|disk|vol|volume)\s*[\divx]+$/, '')
+    .replace(/\s+(?:remaster(?:ed)?|sacd|mfsl|xrcd|k2hd|hqcd|shm)$/, '')
+    .trim();
+  return `${base || normalizeSongKey(alb && alb.title)}|||${normalizeSongKey(alb && alb.artist)}`;
+}
+
+function localDayNumber() {
+  const d = new Date();
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+}
+
+// 同分的專輯每天輪換，同一天內順序不變
+function dailyOrder(day, src, cand) {
+  let h = 2166136261;
+  for (const ch of `${day}|${src.title}|${cand.title}|${cand.artist}`) h = Math.imul(h ^ ch.codePointAt(0), 16777619);
+  h = Math.imul(h ^ (h >>> 15), 2246822507);
+  return (h ^ (h >>> 13)) >>> 0;
+}
+
+// 先每位藝人一張，還有空位才放第二張；同一張專輯只留一個版本
+function pickVariedAlbums(items, limit, albumOf) {
+  const picked = [];
+  const perArtist = new Map();
+  const editions = new Set();
+  for (const most of [1, 2]) {
+    for (const item of items) {
+      if (picked.length >= limit) return picked;
+      const alb = albumOf(item);
+      const artist = isVariousArtistsAlbum(alb) ? '' : normalizeSongKey(alb.artist);
+      const edition = albumEditionKey(alb);
+      const shown = perArtist.get(artist) || 0;
+      if ((artist && shown >= most) || editions.has(edition)) continue;
+      editions.add(edition);
+      perArtist.set(artist, shown + 1);
+      picked.push(item);
+    }
+  }
+  return picked;
+}
+
+function isSameAlbumArtist(a, b) {
+  const x = String((a && a.artist) || '').trim();
+  const y = String((b && b.artist) || '').trim();
+  return !!x && !!y && !isUnknownArtist(x) && !isVariousArtistsName(x)
+    && (x.toLowerCase() === y.toLowerCase() || artistKeysMatch(x, y));
+}
+
+// 「相關專輯」已經列出的專輯，不在「同類型推薦專輯」重複
+let relatedAlbumsShown = { album: null, keys: new Set() };
+
+function isShownAsRelated(album, cand) {
+  return relatedAlbumsShown.album === album && relatedAlbumsShown.keys.has(albumEditionKey(cand));
+}
+
+function updateRecommendCount() {
+  const badge = document.getElementById('recommendCountBadge');
+  const cards = [...document.querySelectorAll('#albumRecommendationsGrid .recommend-card')];
+  if (badge) badge.textContent = `${cards.length} 張推薦${cards.some(c => c.dataset.fromTidal) ? ' (含 TIDAL)' : ''}`;
+}
 
 let albumRecommendRenderSeq = 0;
 const tidalRecommendCache = createPersistentMap('roo_cache_tidal_recommend_v1', 120); // 藝術家名稱 ➔ { discography, similarAlbums, genreAlbums, _ts }
@@ -14784,13 +14867,25 @@ async function renderAlbumCreditComparison(album, roleFilter = 'all', inlineCred
       trackIds,
       inlineCredits && inlineCredits.length ? inlineCredits : null,
       roleFilter === 'all' ? null : roleFilter,
-      24
+      24,
+      album.title || null,
+      album.artist || null
     );
     if (seq !== albumCreditCompareSeq || state.activeAlbumDetail !== album) return;
 
     grid.innerHTML = '';
     applyAlbumCoverSizeClass(grid);
     const list = Array.isArray(matches) ? matches : [];
+    if (roleFilter === 'all') {
+      relatedAlbumsShown = {
+        album,
+        keys: new Set(list.map(m => albumEditionKey({ title: m.albumTitle, artist: m.albumArtist }))),
+      };
+      // 剛查到的製作人員可能讓推薦中的專輯改列在這裡，重新挑選以補滿空位
+      const repeated = [...document.querySelectorAll('#albumRecommendationsGrid .recommend-card')]
+        .some(card => isShownAsRelated(album, card._album));
+      if (repeated) renderAlbumRecommendations(album);
+    }
     section.style.display = (list.length > 0 || roleFilter !== 'all') ? '' : 'none';
     if (countBadge) countBadge.textContent = `${list.length} 張關聯`;
 
@@ -15647,15 +15742,8 @@ function scoreAlbumSimilarity(src, cand) {
   const signals = [];
   let score = 0;
 
-  const srcArtist = String(src.artist || '').trim();
   const candArtist = String(cand.artist || '').trim();
   const srcVarious = isVariousArtistsAlbum(src);
-  const sameArtist = !!srcArtist && !!candArtist && !isUnknownArtist(srcArtist) && !isUnknownArtist(candArtist) && !srcVarious
-    && (srcArtist.toLowerCase() === candArtist.toLowerCase() || artistKeysMatch(srcArtist, candArtist));
-  if (sameArtist) {
-    score += 70;
-    signals.push({ weight: 70, label: `同藝術家 ${candArtist}` });
-  }
 
   const srcGenre = String(src.genre || '').trim();
   const candGenre = String(cand.genre || '').trim();
@@ -15730,7 +15818,7 @@ function scoreAlbumSimilarity(src, cand) {
   } else if (candTrackCount === 2) {
     score -= 12;
     signals.push({ weight: -12, label: 'EP／少量曲目' });
-  } else if (candTrackCount <= 3 && !sameArtist) {
+  } else if (candTrackCount <= 3) {
     score -= 20;
     signals.push({ weight: -20, label: '曲目過少' });
   }
@@ -15760,14 +15848,8 @@ function scoreTidalRecommendation(src, item) {
   let score = 0;
 
   const srcArtist = String(src.artist || '').trim();
-  const candArtist = String(alb.artist || '').trim();
-  const sameArtist = srcArtist && candArtist && !isUnknownArtist(srcArtist) && !isVariousArtistsAlbum(src)
-    && (srcArtist.toLowerCase() === candArtist.toLowerCase() || artistKeysMatch(srcArtist, candArtist));
 
-  if (kind === 'discography' || sameArtist) {
-    score += 70;
-    signals.push({ weight: 70, label: `同藝術家 ${candArtist || srcArtist} (TIDAL)` });
-  } else if (kind === 'similar') {
+  if (kind === 'similar') {
     score += 45;
     signals.push({ weight: 45, label: `與 ${srcArtist || '本專輯'} 風格相近 (TIDAL)` });
   } else if (kind === 'genre') {
@@ -15863,7 +15945,6 @@ async function fetchTidalRecommendationAlbums(album) {
     if (!failed) tidalRecommendCache.set(cacheKey, entry);
   }
 
-  entry.discography.forEach(alb => out.push({ alb, kind: 'discography' }));
   entry.similarAlbums.forEach(alb => out.push({ alb, kind: 'similar' }));
   entry.genreAlbums.forEach(alb => out.push({ alb, kind: 'genre' }));
   return out;
@@ -16052,6 +16133,7 @@ function renderAlbumRecommendations(album) {
   const finalizeWithLocalItems = (localItems) => {
     if (seq !== albumRecommendRenderSeq || (state.activeAlbumDetail && state.activeAlbumDetail !== album)) return;
 
+    localItems = localItems.filter(item => !isShownAsRelated(album, item.cand));
     localItems.forEach(item => {
       displayedKeys.add(albumIdentityKey(item.cand));
       displayedTitleKeys.add(titleArtistKey(item.cand));
@@ -16065,7 +16147,7 @@ function renderAlbumRecommendations(album) {
     if (localItems.length === 0 && !isTidalLoggedIn) {
       const empty = document.createElement('div');
       empty.className = 'recommend-empty-hint';
-      empty.textContent = `目前本機音樂庫中沒有與《${album.title}》足夠相關的專輯（同藝術家、同曲風或相近曲風、同廠牌、相同曲目收錄）。在「資料夾」加入更多音樂目錄即可擴充推薦。`;
+      empty.textContent = `目前本機音樂庫中沒有與《${album.title}》足夠相關的其他藝人專輯（同曲風或相近曲風、同廠牌、相同曲目收錄）。在「資料夾」加入更多音樂目錄即可擴充推薦。`;
       container.appendChild(empty);
     } else if (countBadge) {
       countBadge.textContent = `${localItems.length} 張推薦`;
@@ -16077,12 +16159,16 @@ function renderAlbumRecommendations(album) {
       if (seq !== albumRecommendRenderSeq || state.activeAlbumDetail !== album) return;
 
       const tidalScored = [];
+      const language = LANGUAGE_FREE_GENRES.has(currentGenre) ? '' : albumTitleLanguage(album);
       list.forEach(item => {
         const alb = item.alb;
         if (!alb || !alb.title) return;
         const key = albumIdentityKey(alb);
         const titleKey = titleArtistKey(alb);
         if (displayedKeys.has(key) || displayedTitleKeys.has(titleKey)) return;
+        if (isSameAlbumArtist(album, alb) || isShownAsRelated(album, alb)) return;
+        // TIDAL 的曲風搜尋不分語言，專輯名稱的語言不同就不推薦
+        if (item.kind === 'genre' && language && albumTitleLanguage(alb) && albumTitleLanguage(alb) !== language) return;
         const scoredTidal = scoreTidalRecommendation(album, item);
         if (scoredTidal.score < RECOMMEND_MIN_SCORE) return;
         displayedKeys.add(key);
@@ -16091,26 +16177,24 @@ function renderAlbumRecommendations(album) {
       });
 
       tidalScored.sort((a, b) => b.score - a.score);
-      const selectedTidal = tidalScored.slice(0, 8);
+      const selectedTidal = pickVariedAlbums(tidalScored, 8, item => item.alb);
 
       if (selectedTidal.length > 0) {
         const emptyHint = container.querySelector('.recommend-empty-hint');
         if (emptyHint) emptyHint.remove();
         selectedTidal.forEach(item => {
-          container.appendChild(createRecommendAlbumCard(
+          const card = createRecommendAlbumCard(
             item.alb,
             recommendReasonLabel(item.signals),
             recommendReasonDetail(item.signals, item.score)
-          ));
+          );
+          card.dataset.fromTidal = '1';
+          container.appendChild(card);
         });
       }
 
       const totalCount = container.querySelectorAll('.recommend-card').length;
-      if (countBadge) {
-        countBadge.textContent = selectedTidal.length > 0
-          ? `${totalCount} 張推薦 (含 TIDAL)`
-          : `${totalCount} 張推薦`;
-      }
+      updateRecommendCount();
 
       if (totalCount === 0) {
         const empty = document.createElement('div');
@@ -16124,14 +16208,22 @@ function renderAlbumRecommendations(album) {
   };
 
   const runJsFallback = () => {
+    const day = localDayNumber();
+    const language = LANGUAGE_FREE_GENRES.has(currentGenre) ? '' : albumTitleLanguage(album);
+    const speaks = (cand) => !language || !albumTitleLanguage(cand) || albumTitleLanguage(cand) === language;
     const scored = (state.albums || [])
-      .filter(cand => albumIdentityKey(cand) !== selfKey)
+      .filter(cand => albumIdentityKey(cand) !== selfKey && !isSameAlbumArtist(album, cand)
+        && albumEditionKey(cand) !== albumEditionKey(album) && !isUnknownArtist(cand.title) && !isShownAsRelated(album, cand))
       .map(cand => Object.assign({ cand }, scoreAlbumSimilarity(album, cand)))
       .filter(item => item.score >= RECOMMEND_MIN_SCORE)
       .sort((a, b) => (b.score - a.score)
         || (b.shared - a.shared)
-        || ((b.cand.tracks || []).length - (a.cand.tracks || []).length));
-    finalizeWithLocalItems(scored.slice(0, 8).map(item => ({
+        || (dailyOrder(day, album, a.cand) - dailyOrder(day, album, b.cand)));
+    let best = pickVariedAlbums(scored.filter(item => speaks(item.cand)), 8, item => item.cand);
+    if (best.length < 4) {
+      best = best.concat(pickVariedAlbums(scored.filter(item => !speaks(item.cand)), 4 - best.length, item => item.cand));
+    }
+    finalizeWithLocalItems(best.map(item => ({
       cand: item.cand,
       label: recommendReasonLabel(item.signals),
       detail: recommendReasonDetail(item.signals, item.score)
@@ -16153,7 +16245,8 @@ function renderAlbumRecommendations(album) {
       album.artist || null,
       8,
       labelName || null,
-      sameLabelIndices
+      sameLabelIndices,
+      localDayNumber()
     ).then(hits => {
       if (seq !== albumRecommendRenderSeq) return;
       const resolved = Array.isArray(hits)

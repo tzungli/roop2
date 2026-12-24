@@ -1167,7 +1167,7 @@
               </div>
             </div>
             <p class="section-desc" style="margin-bottom: 12px; font-size: 12px; color: var(--text-muted);">
-              與本專輯共有相同「歌手、製作人、作曲人、作詞人、編曲人或樂手」的館藏專輯（混合比對本機無損庫與 TIDAL 曲庫；滑過封面可檢視共同人員，點擊開啟專輯）。
+              由其他藝人演出，且與本專輯共有製作人、作曲人、作詞人、編曲人、樂手或演出者的專輯（混合比對本機無損庫與 TIDAL 曲庫；滑過封面可檢視共同人員，點擊開啟專輯）。
             </p>
             <div class="credit-role-tablist" id="creditCompareTabs" role="tablist" aria-label="依製作與詞曲角色篩選相關專輯">
               <button type="button" class="credit-role-tab" role="tab" data-credit-role="all" aria-selected="true" tabindex="0">全部共同人員</button>
@@ -1190,7 +1190,7 @@
               <span class="section-count-badge" id="recommendCountBadge">0 張推薦</span>
             </div>
             <p class="section-desc" id="recommendDesc" style="margin-bottom: 16px; font-size: 12px; color: var(--text-muted);">
-              依同藝術家、相同曲目收錄、音樂類型（<span id="recommendGenreTag" style="color: var(--accent-purple); font-weight: 600;">Genre</span>）與相近音樂類型、發行廠牌、製作或作曲、年代與音質規格綜合判斷；關聯不足者不顯示，卡片標示原因，滑過可看完整依據。
+              其他藝人的專輯，依相同曲目收錄、音樂類型（<span id="recommendGenreTag" style="color: var(--accent-purple); font-weight: 600;">Genre</span>）、語言、年代、發行廠牌與音質規格綜合判斷；關聯不足者不顯示，卡片標示原因，滑過可看完整依據。
             </p>
             <div class="album-grid" id="albumRecommendationsGrid">
               <!-- Injected via JS -->
@@ -1322,8 +1322,8 @@
           </div>
         </div>
 
-        <!-- 2-4. TIDAL 未收藏專輯探索 -->
-        <div class="artist-section-block">
+        <!-- 2-4. TIDAL 未收藏專輯探索（有作品年表時併入年表） -->
+        <div class="artist-section-block" id="artistMissingAlbumsSection">
           <div class="section-header">
             <div class="header-with-tag">
               <h2 id="artistOnlineSectionTitle">尚未收藏的專輯</h2>

@@ -426,8 +426,8 @@
       invoke('library_search_albums', { query: String(query || '') }),
     searchLibraryTracksNative: (query = '', limit = 200) =>
       invoke('library_search_tracks', { query: String(query || ''), limit }),
-    recommendSimilarAlbumsNative: (albumId = '', title = null, artist = null, limit = 8, label = null, sameLabelIndices = []) =>
-      invoke('library_recommend_similar_albums', { albumId: String(albumId || ''), title, artist, limit, label, sameLabelIndices }),
+    recommendSimilarAlbumsNative: (albumId = '', title = null, artist = null, limit = 8, label = null, sameLabelIndices = [], day = 0) =>
+      invoke('library_recommend_similar_albums', { albumId: String(albumId || ''), title, artist, limit, label, sameLabelIndices, day }),
     getUnderExploredPoolsNative: (signals) =>
       invoke('library_get_under_explored_pools', { signals }),
     generateDailyMixesNative: (signals) =>
@@ -544,8 +544,8 @@
       invoke('library_get_batch_album_credit_flags', { queries: Array.isArray(queries) ? queries : [] }),
     saveCreditsNative: (credits, statuses = []) =>
       invoke('library_save_credits', { credits, statuses }),
-    compareAlbumCreditsNative: (albumKey, trackIds = [], inlineCredits = null, roleFilter = null, limit = 24) =>
-      invoke('library_compare_album_credits', { albumKey, trackIds, inlineCredits, roleFilter, limit }),
+    compareAlbumCreditsNative: (albumKey, trackIds = [], inlineCredits = null, roleFilter = null, limit = 24, title = null, artist = null) =>
+      invoke('library_compare_album_credits', { albumKey, trackIds, inlineCredits, roleFilter, limit, title, artist }),
     queryPersonCreditsNative: (personName, roleFilter = null) =>
       invoke('library_query_person_credits', { personName, roleFilter }),
     listCreditPeopleNative: (roleFilter = null, query = null, limit = 200) =>

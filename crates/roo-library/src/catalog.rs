@@ -1,8 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use crate::analytics::{artist_keys_match, normalize_song_key, SongMatchHit, SongMatchQuery};
-use crate::credits::canonical_album_key;
+use crate::credits::{canonical_album_key, person_match_key};
 use crate::db::TrackRecord;
+use crate::links::{
+    daily_order, edition_key, genre_ignores_language, is_same_artist, is_unnamed_album, AlbumLanguage, LanguageFit,
+    TitleScripts,
+};
 use crate::genre::{canonicalize_genre, get_roon_genre_zh_name, CANONICAL_GENRES};
 use crate::playlist::{build_unmatched_m3u_entry, normalize_track_path_key, parse_m3u_text, ResolvedM3uEntry};
 
@@ -103,6 +107,9 @@ struct AlbumSimilarityMeta {
     is_hires: bool,
     is_various: bool,
     is_compilation: bool,
+    language: AlbumLanguage,
+    edition: String,
+    artist_key: String,
     recordings: HashMap<String, Vec<String>>,
 }
 
@@ -114,6 +121,21 @@ pub struct RecommendedAlbumHit {
     pub shared: usize,
     pub reason_label: String,
     pub reason_detail: String,
+}
+
+/// What `recommend_similar_albums_with` knows besides the catalog itself.
+#[derive(Debug, Clone, Default)]
+pub struct RecommendContext {
+    /// From `shared_people_signals`.
+    pub shared_people: HashMap<usize, Vec<(i32, String)>>,
+    pub same_label: HashSet<usize>,
+    pub label_name: String,
+    /// Every name of the source artist, from `LibraryDatabase::artist_names`.
+    pub own_names: HashSet<String>,
+    /// Albums that another list on the same page already shows.
+    pub shown_elsewhere: HashSet<usize>,
+    /// Changes once a day, so that equally good albums take turns.
+    pub day: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1062,6 +1084,21 @@ impl LibraryCatalog {
             }
         }
 
+        let album_scripts: Vec<TitleScripts> = payload
+            .albums
+            .iter()
+            .map(|a| {
+                let mut scripts = TitleScripts::default();
+                scripts.add_title(&a.title);
+                a.track_indices.iter().for_each(|&t| scripts.add_title(&tracks[t as usize].title));
+                scripts
+            })
+            .collect();
+        let mut artist_scripts: HashMap<&str, TitleScripts> = HashMap::new();
+        for (meta, scripts) in album_meta.iter().zip(&album_scripts) {
+            artist_scripts.entry(meta.artist_lower.as_str()).or_default().merge(scripts);
+        }
+
         for (alb_idx, a) in payload.albums.iter().enumerate() {
             let meta = &album_meta[alb_idx];
             let fmt_upper = a.format_name.trim().to_ascii_uppercase();
@@ -1113,6 +1150,14 @@ impl LibraryCatalog {
                 is_hires: is_hires_rec,
                 is_various,
                 is_compilation,
+                language: album_scripts[alb_idx].language(
+                    &a.artist,
+                    artist_scripts
+                        .get(meta.artist_lower.as_str())
+                        .filter(|_| !is_various && !is_unknown_artist_label(&a.artist)),
+                ),
+                edition: edition_key(&a.title),
+                artist_key: if is_various { String::new() } else { person_match_key(&a.artist) },
                 recordings,
             });
         }
@@ -1237,20 +1282,23 @@ impl LibraryCatalog {
     }
 
     pub fn recommend_similar_albums(&self, src_idx: usize, limit: usize) -> Vec<RecommendedAlbumHit> {
-        self.recommend_similar_albums_with(src_idx, limit, &HashMap::new(), &HashSet::new(), "")
+        self.recommend_similar_albums_with(src_idx, limit, &RecommendContext::default())
     }
 
+    /// Albums by other artists in the same style and, for songs, the same language. The artist's
+    /// own albums and those with the same people have lists of their own.
     pub fn recommend_similar_albums_with(
         &self,
         src_idx: usize,
         limit: usize,
-        shared_people: &HashMap<usize, Vec<(i32, String)>>,
-        same_label: &HashSet<usize>,
-        label_name: &str,
+        context: &RecommendContext,
     ) -> Vec<RecommendedAlbumHit> {
+        let RecommendContext { shared_people, same_label, label_name, .. } = context;
         // A company with hundreds of albums in the library is a weaker link than a small label
         let label_weight = if same_label.len() > 60 { 12 } else { 25 };
         const MIN_SCORE: i32 = 40;
+        // Below this many, albums in another language are better than an almost empty list
+        const ENOUGH: usize = 4;
         let Some(src) = self.payload.albums.get(src_idx) else {
             return Vec::new();
         };
@@ -1283,9 +1331,9 @@ impl LibraryCatalog {
             }
         }
 
-        let src_has_artist = !src_artist.is_empty() && !is_unknown_artist_label(src_artist);
+        let any_language = genre_ignores_language(src_genre);
         let src_has_genre = !src_genre.is_empty() && src_genre != "Various";
-        let mut scored: Vec<(i32, usize, usize, Vec<(i32, String)>)> = Vec::new();
+        let mut scored: Vec<(i32, usize, usize, Vec<(i32, String)>, bool)> = Vec::new();
 
         for (c_idx, cand) in self.payload.albums.iter().enumerate() {
             if c_idx == src_idx {
@@ -1299,16 +1347,17 @@ impl LibraryCatalog {
             let mut score: i32 = 0;
             let mut signals: Vec<(i32, String)> = Vec::new();
 
-            // "Various Artists" on two albums does not mean that the same people are on them
-            let same_artist = src_has_artist
-                && !src_sim.is_various
-                && !cand_artist.is_empty()
-                && !is_unknown_artist_label(cand_artist)
-                && (src_meta.artist_lower == cand_meta.artist_lower
-                    || artist_keys_match(src_artist, cand_artist));
-            if same_artist {
-                score += 70;
-                signals.push((70, format!("同藝術家 {}", cand_artist)));
+            if is_same_artist(src_artist, cand_artist, &context.own_names)
+                || context.shown_elsewhere.contains(&c_idx)
+                || (src_sim.is_various && cand_sim.is_various && src_sim.edition == cand_sim.edition)
+                || is_unnamed_album(&cand.title)
+            {
+                continue;
+            }
+            let language = if any_language { LanguageFit::Same } else { src_sim.language.fit(cand_sim.language) };
+            if language == LanguageFit::Partly {
+                score -= 30;
+                signals.push((-30, "部分語言不同".to_string()));
             }
 
             if src_has_genre && !cand_genre.is_empty() && cand_genre != "Various" {
@@ -1323,11 +1372,9 @@ impl LibraryCatalog {
                 }
             }
 
-            if !same_artist {
-                for (w, label) in shared_people.get(&c_idx).into_iter().flatten() {
-                    score += w;
-                    signals.push((*w, label.clone()));
-                }
+            for (w, label) in shared_people.get(&c_idx).into_iter().flatten() {
+                score += w;
+                signals.push((*w, label.clone()));
             }
 
             let shared = shared_counts.get(&c_idx).copied().unwrap_or(0);
@@ -1388,7 +1435,7 @@ impl LibraryCatalog {
             } else if cand_track_count == 2 {
                 score -= 12;
                 signals.push((-12, "EP／少量曲目".to_string()));
-            } else if cand_track_count <= 3 && !same_artist {
+            } else if cand_track_count <= 3 {
                 score -= 20;
                 signals.push((-20, "曲目過少".to_string()));
             }
@@ -1398,25 +1445,47 @@ impl LibraryCatalog {
             }
 
             if score >= MIN_SCORE {
-                scored.push((score, shared, c_idx, signals));
+                scored.push((score, shared, c_idx, signals, language != LanguageFit::Different));
             }
         }
 
-        scored.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| b.1.cmp(&a.1))
-                .then_with(|| {
-                    self.payload.albums[b.2]
-                        .track_indices
-                        .len()
-                        .cmp(&self.payload.albums[a.2].track_indices.len())
-                })
+        scored.sort_by_cached_key(|(score, shared, c_idx, ..)| {
+            let cand = &self.payload.albums[*c_idx];
+            (
+                std::cmp::Reverse((*score, *shared)),
+                daily_order(context.day, &src.title, &cand.title, &cand.artist),
+            )
         });
 
-        scored
+        // One album per artist first, a second one when there is room
+        let mut picked: Vec<usize> = Vec::new();
+        let mut per_artist: HashMap<&str, usize> = HashMap::new();
+        let mut editions: HashSet<(&str, &str)> = HashSet::new();
+        for (most, other_languages) in [(1, false), (2, false), (1, true)] {
+            let room = if other_languages { limit.min(ENOUGH) } else { limit };
+            for (i, (_, _, c_idx, _, language_fits)) in scored.iter().enumerate() {
+                if picked.len() >= room {
+                    break;
+                }
+                let sim = &self.album_sim_meta[*c_idx];
+                let artist = sim.artist_key.as_str();
+                let shown = per_artist.get(artist).copied().unwrap_or(0);
+                if *language_fits == other_languages
+                    || (!artist.is_empty() && shown >= most)
+                    || !editions.insert((artist, sim.edition.as_str()))
+                {
+                    continue;
+                }
+                *per_artist.entry(artist).or_insert(0) += 1;
+                picked.push(i);
+            }
+        }
+        let mut scored: Vec<Option<_>> = scored.into_iter().map(Some).collect();
+
+        picked
             .into_iter()
-            .take(limit)
-            .map(|(score, shared, c_idx, mut signals)| {
+            .filter_map(|i| scored[i].take())
+            .map(|(score, shared, c_idx, mut signals, _)| {
                 let detail_parts: Vec<String> = signals
                     .iter()
                     .map(|(w, lbl)| format!("{}（{}{}）", lbl, if *w > 0 { "+" } else { "" }, w))
@@ -1868,20 +1937,99 @@ mod tests {
             .iter()
             .map(|r| catalog.payload.albums[r.album_index as usize].title.as_str())
             .collect();
-        // Same artist + same genre + shared song + era + hires ranks highest; anthology penalized (-35) but beats non-artist;
-        // Fifth Field Session (-25) and Various Artists Sampler (78 - 35 - 25 = 18 < 40) are filtered out.
-        assert_eq!(
-            rec_titles,
+        // The artist's own albums have a list of their own; Electronic (-25) and the sampler
+        // (78 - 35 - 25 = 18 < 40) do not fit.
+        assert_eq!(rec_titles, vec!["Third Field Session", "Fourth Field Session"]);
+        assert_eq!(recs[0].score, 78); // 60 genre + 18 year
+        assert!(recs[0].reason_label.contains("同曲風 Jazz"));
+    }
+
+    #[test]
+    fn test_recommend_keeps_language_editions_and_artists_apart() {
+        let mut tracks = Vec::new();
+        let mut add = |album: &str, artist: &str, titles: [&str; 4]| {
+            for (n, title) in titles.iter().enumerate() {
+                tracks.push(TrackRecord::from_json_value(&json!({
+                    "id": format!("{album}-{artist}-{n}"),
+                    "path": format!("D:/Music/{artist}/{album}/{n}.flac"),
+                    "title": title, "artist": artist, "albumArtist": artist,
+                    "album": album, "genre": "Pop/Rock", "year": 2000, "duration": 200.0
+                })));
+            }
+        };
+        let zh = ["天黑黑", "遇見", "我懷念的", "雨天"];
+        let en = ["Yellow", "Trouble", "Shiver", "Sparks"];
+        add("來源", "甲歌手", zh);
+        add("來源二", "甲歌手", zh);
+        for i in 0..12 {
+            add(&format!("專輯{i}"), &format!("歌手{i}"), ["一", "二", "三", "四"]);
+        }
+        add("專輯0 CD2", "歌手0", ["五", "六", "七", "八"]);
+        add("Parachutes", "Coldplay", en);
+        add("Lonely", "Solo", ["하나", "둘", "셋", "넷"]);
+        let catalog = LibraryCatalog::build_from_tracks(&mut tracks);
+        let title = |i: u32| catalog.payload.albums[i as usize].title.clone();
+        let index = |t: &str| catalog.payload.albums.iter().position(|a| a.title == t).unwrap();
+        let list = |src: &str, day: u32| -> Vec<String> {
+            let context = RecommendContext { day, ..Default::default() };
+            let hits = catalog.recommend_similar_albums_with(index(src), 8, &context);
+            hits.iter().map(|h| title(h.album_index)).collect()
+        };
+
+        let today = list("來源", 1);
+        assert_eq!(today.len(), 8);
+        assert!(today.iter().all(|t| t.starts_with("專輯")), "{today:?}");
+        assert!(!(today.contains(&"專輯0".to_string()) && today.contains(&"專輯0 CD2".to_string())));
+        assert_eq!(today, list("來源", 1));
+        assert!((2..6).any(|day| list("來源", day) != today));
+        // Nothing else is Korean, so a few others stand in
+        assert_eq!(list("Lonely", 1).len(), 4);
+    }
+
+    #[test]
+    fn test_related_albums_leave_the_artist_out() {
+        let person = |name: &str, role: &str| crate::credits::SharedCreditPerson {
+            person_name: name.into(),
+            person_norm: name.to_lowercase(),
+            src_roles: vec![role.into()],
+            cand_roles: vec![role.into()],
+        };
+        let album = |title: &str, artist: &str, people: Vec<crate::credits::SharedCreditPerson>| {
+            crate::credits::AlbumComparisonMatch {
+                album_key: format!("local:{title}"),
+                album_title: title.into(),
+                album_artist: artist.into(),
+                is_tidal: false,
+                tidal_album_id: None,
+                year: None,
+                cover_path: None,
+                track_ids: Vec::new(),
+                shared_count: people.len(),
+                score: 0,
+                shared_people: people,
+            }
+        };
+        let catalog = LibraryCatalog::build_from_tracks(&mut []);
+        let source = crate::links::LinkSource {
+            title: "Source".into(),
+            artist: "Ann".into(),
+            own_names: HashSet::from(["安".to_string()]),
+        };
+        let found = catalog.related_albums(
+            &source,
             vec![
-                "Second Field Session",
-                "Field Session Anthology",
-                "Third Field Session",
-                "Fourth Field Session",
-            ]
+                album("Own", "Ann", vec![person("Ann", "artist")]),
+                album("Own in Chinese", "安", vec![person("Ann", "artist")]),
+                album("Folk Tunes", "Bob", vec![person("Traditional", "composer")]),
+                album("Test CD", "Cid", vec![person("Hifi CD 100", "artist")]),
+                album("Mixed", "Dan", vec![person("Eve", "engineer")]),
+                album("Produced", "Fay", vec![person("Gus", "producer")]),
+                album("Produced (Deluxe)", "Fay", vec![person("Gus", "producer")]),
+            ],
+            24,
         );
-        assert_eq!(recs[0].score, 171); // 70 artist + 60 genre + 15 shared + 18 year + 8 hires
-        assert_eq!(recs[1].score, 158); // 70 artist + 60 genre + 45 shared + 18 year - 35 compilation
-        assert!(recs[0].reason_label.contains("同藝術家 Miles Test"));
+        let titles: Vec<&str> = found.iter().map(|m| m.album_title.as_str()).collect();
+        assert_eq!(titles, ["Produced", "Mixed"]);
     }
 
     #[test]
@@ -1951,7 +2099,16 @@ mod tests {
         assert_eq!(people.keys().copied().collect::<Vec<_>>(), vec![index("By Producer")]);
 
         let labels = HashSet::from([index("By Label")]);
-        let hits = catalog.recommend_similar_albums_with(index("Source"), 8, &people, &labels, "Blue Note");
+        let hits = catalog.recommend_similar_albums_with(
+            index("Source"),
+            8,
+            &RecommendContext {
+                shared_people: people,
+                same_label: labels,
+                label_name: "Blue Note".into(),
+                ..Default::default()
+            },
+        );
         let reason = |title: &str| {
             hits.iter().find(|h| h.album_index as usize == index(title)).map(|h| h.reason_label.clone())
         };

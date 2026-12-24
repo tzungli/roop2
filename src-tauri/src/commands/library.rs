@@ -1576,6 +1576,8 @@ pub async fn library_search_tracks(
     Ok(catalog.search_tracks(&query, &by_track, &by_album, limit.unwrap_or(200)))
 }
 
+const RELATED_ALBUMS_SHOWN: usize = 24;
+
 #[tauri::command]
 pub async fn library_recommend_similar_albums(
     album_id: String,
@@ -1584,6 +1586,7 @@ pub async fn library_recommend_similar_albums(
     limit: Option<usize>,
     label: Option<String>,
     same_label_indices: Option<Vec<usize>>,
+    day: Option<u32>,
     state: State<'_, LibraryState>,
 ) -> Result<Vec<RecommendedAlbumHit>, String> {
     let catalog = state.get_or_build_catalog().await?;
@@ -1596,15 +1599,23 @@ pub async fn library_recommend_similar_albums(
         let matches = db
             .compare_album_credits(&album_key, &track_ids, &[], None, usize::MAX)
             .unwrap_or_default();
-        let people = catalog.shared_people_signals(&matches);
-        let same_label = same_label_indices.unwrap_or_default().into_iter().collect();
-        catalog.recommend_similar_albums_with(
-            idx,
-            limit.unwrap_or(8),
-            &people,
-            &same_label,
-            label.as_deref().unwrap_or(""),
-        )
+        let album = &catalog.payload.albums[idx];
+        let source = roo_library::LinkSource {
+            title: album.title.clone(),
+            artist: album.artist.clone(),
+            own_names: db.artist_names(&album.artist),
+        };
+        let shared_people = catalog.shared_people_signals(&matches);
+        let related = catalog.related_albums(&source, matches, RELATED_ALBUMS_SHOWN);
+        let context = roo_library::RecommendContext {
+            shared_people,
+            same_label: same_label_indices.unwrap_or_default().into_iter().collect(),
+            label_name: label.unwrap_or_default(),
+            own_names: source.own_names,
+            shown_elsewhere: catalog.album_indices_of(&related),
+            day: day.unwrap_or(0),
+        };
+        catalog.recommend_similar_albums_with(idx, limit.unwrap_or(8), &context)
     })
     .await
     .map_err(|e| format!("recommend join error: {}", e))
@@ -3049,22 +3060,30 @@ pub async fn library_compare_album_credits(
     inline_credits: Option<Vec<serde_json::Value>>,
     role_filter: Option<String>,
     limit: Option<usize>,
+    title: Option<String>,
+    artist: Option<String>,
     state: State<'_, LibraryState>,
 ) -> Result<Vec<roo_library::AlbumComparisonMatch>, String> {
     let inline_parsed = inline_credits
         .as_deref()
         .map(|items| parse_credit_inputs(items, "tidal"))
         .unwrap_or_default();
-    state
-        .db
-        .compare_album_credits(
-            &album_key,
-            &track_ids,
-            &inline_parsed,
-            role_filter.as_deref(),
-            limit.unwrap_or(24),
-        )
-        .map_err(|e| e.to_string())
+    let catalog = state.get_or_build_catalog().await?;
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let matches = db
+            .compare_album_credits(&album_key, &track_ids, &inline_parsed, role_filter.as_deref(), usize::MAX)
+            .map_err(|e| e.to_string())?;
+        let artist = artist.unwrap_or_default();
+        let source = roo_library::LinkSource {
+            title: title.unwrap_or_default(),
+            own_names: db.artist_names(&artist),
+            artist,
+        };
+        Ok(catalog.related_albums(&source, matches, limit.unwrap_or(RELATED_ALBUMS_SHOWN)))
+    })
+    .await
+    .map_err(|e| format!("related albums join error: {}", e))?
 }
 
 #[tauri::command]
