@@ -318,7 +318,31 @@ pub fn genre_of_tag(raw: &str) -> Option<&'static str> {
     lower.split('/').find_map(genre_of_tag).or(whole)
 }
 
+/// Names in the Taiwanese iTunes shop that the general rules do not know or read as something else.
+const SHOP_NAMES: [(&str, &[&str]); 12] = [
+    ("Stage & Screen", &["外國電影", "電子遊戲"]),
+    ("Holiday", &["復活節", "萬聖節", "感恩節", "光明節"]),
+    ("Religious", &["詩歌敬拜", "聖詠", "伊斯蘭"]),
+    ("Jazz", &["搖擺樂", "大樂團", "波普", "狄克西蘭", "拉格泰姆"]),
+    ("Latin", &["曼波", "騷莎", "瓜希拉", "廷巴", "佛朗明哥", "波麗露", "森巴", "探戈"]),
+    ("Country", &["藍草", "鄉村搖滾"]),
+    ("R&B", &["迪斯可", "嘟哇", "放克", "摩城", "寧靜風暴"]),
+    ("Pop/Rock", &["前衛搖滾", "龐克", "新浪潮", "英倫入侵", "金屬", "迷幻搖滾", "成人當代", "日本歌謠曲", "韓國音樂", "獨立音樂", "情感核", "衝浪音樂"]),
+    ("Electronic", &["碎拍", "車庫音樂", "鼓打貝斯", "緩拍", "迴響貝斯", "工業音樂"]),
+    ("Easy Listening", &["沙發"]),
+    ("Classical", &["巴洛克", "清唱劇", "大提琴曲", "小提琴曲", "鋼琴曲", "文藝復興", "浪漫主義", "浪漫樂派", "印象派", "中世紀", "現代樂派", "藝術歌曲"]),
+    ("International", &[
+        "非洲", "阿拉伯", "印度", "中國笛簫", "中國弦樂", "中國古典音樂", "國劇", "藏族", "巴西", "土耳其", "法朵", "塞爾特", "波斯",
+        "夏威夷", "卡里普索", "克列茲姆", "波卡", "以色列", "韓國傳統", "南美洲",
+    ]),
+];
+
 fn one_tag(lower: &str) -> Option<&'static str> {
+    let is_pop = lower.contains("流行") || lower.contains("嘻哈") || lower.contains("饒舌") || lower.contains("雷鬼");
+    let shop = SHOP_NAMES.iter().find(|(_, names)| any_substr(lower, names)).map(|(genre, _)| *genre);
+    if let Some(genre) = shop.filter(|_| !is_pop) {
+        return Some(genre);
+    }
     if any_ascii_word(lower, &["free jazz", "free improvisation"]) {
         return Some("Avant-Garde");
     }
@@ -345,7 +369,7 @@ fn map_legacy_genre(lower: &str) -> Option<&'static str> {
         "pop" | "rock" | "metal" => Some("Pop/Rock"),
         "soundtrack" => Some("Stage & Screen"),
         "soul / r&b" => Some("R&B"),
-        "ambient" => Some("New Age"),
+        "ambient" | "新世紀" => Some("New Age"),
         "hip hop" => Some("Rap"),
         "audiophile" => Some("Easy Listening"),
         _ => None,
@@ -500,6 +524,8 @@ mod tests {
             ("Instrumental Rock", "Pop/Rock"), ("Folk-Rock", "Folk"), ("Free Jazz", "Avant-Garde"), ("Jazz/Vocal/Classical", "Jazz"),
             ("J-Pop/Anime", "Stage & Screen"), ("Singer/Songwriter", "Folk"), ("Hip-Hop/Rap", "Rap"), ("R&B/Soul", "R&B"),
             ("Christian & Gospel", "Religious"), ("Pop", "Pop/Rock"), ("Progressive Metal", "Pop/Rock"), ("Contemporary R&B", "R&B"),
+            ("前衛搖滾/藝術搖滾", "Pop/Rock"), ("中國古典音樂", "International"), ("電子遊戲", "Stage & Screen"), ("韓國音樂", "Pop/Rock"),
+            ("巴洛克音樂", "Classical"), ("日本歌謠曲", "Pop/Rock"), ("騷莎與熱帶舞曲", "Latin"), ("放克", "R&B"), ("新世紀", "New Age"),
         ] {
             assert_eq!(genre_of_tag(raw), Some(genre), "{raw}");
         }

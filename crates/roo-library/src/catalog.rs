@@ -900,6 +900,7 @@ impl LibraryCatalog {
         let non_empty_genre_count = sorted_genre_list
             .iter()
             .enumerate()
+            .filter(|(_, g)| *g != crate::genre::UNCLASSIFIED)
             .filter(|(i, _)| !sorted_albums_by_genre[*i].is_empty() || !sorted_tracks_by_genre[*i].is_empty())
             .count();
 

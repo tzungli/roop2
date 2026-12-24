@@ -5175,9 +5175,9 @@ function updateBadgesAndStats() {
     if (state._catalogSynced && state._rustStats && _genreBucketsCache && _genreBucketsCacheVersion === libraryCollectionVersion) {
       totalGenres = state._rustStats.nonEmptyGenreCount || 0;
     } else if (state.tracks && state.tracks.length > 0 && typeof buildGenreBuckets === 'function') {
-      const { genreList, tracksByGenre, albumsByGenre } = buildGenreBuckets();
+      const { genreList, albumsByGenre } = buildGenreBuckets();
       totalGenres = genreList.filter(
-        g => (albumsByGenre.get(g) || []).length > 0 || (tracksByGenre.get(g) || []).length > 0
+        g => isRealGenre(g) && (albumsByGenre.get(g) || []).length > 0
       ).length;
     }
     genreBadge.textContent = totalGenres;
