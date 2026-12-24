@@ -3,8 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use crate::fir::{
-    build_hq_poly_sinc_gauss_hires_lp_filter, build_hq_poly_sinc_gauss_long_filter,
-    build_hq_poly_sinc_gauss_xla_filter, build_poly_ext2_filter, build_poly_ext3_filter,
+    build_hq_poly_sinc_gauss_long_filter, build_poly_ext2_filter, build_poly_ext3_filter,
     build_precise_linear_filter, build_precise_min_filter, build_smooth_linear_filter,
     build_smooth_min_filter, windowed_sinc_fir_ext, FirFilter,
 };
@@ -111,27 +110,6 @@ impl FilterRegistry {
                 dsd_safe: true,
             },
             FilterDescriptor {
-                id: "gauss-xla".to_string(),
-                label: "高斯・極致長階".to_string(),
-                sound: "Gauss-XL：超長階切趾高斯窗線性相位濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 內零衰減、21.7kHz 提前深壓 -195dB，自然平滑響鈴並消除老 CD 母帶殘留毛躁".to_string(),
-                kind: "fir".to_string(),
-                dsd_safe: true,
-            },
-            FilterDescriptor {
-                id: "gauss-hires-lp".to_string(),
-                label: "高斯・短階".to_string(),
-                sound: "Gauss-S：短暫態純高斯窗多相線性相位濾波，專為高解析母帶調校，極短自然響鈴與寬鬆空氣感".to_string(),
-                kind: "fir".to_string(),
-                dsd_safe: true,
-            },
-            FilterDescriptor {
-                id: "poly-ext2".to_string(),
-                label: "切趾・均衡".to_string(),
-                sound: "Apod-2：溫和切趾均衡濾波，1,281 階超陡峭磚牆，通帶延伸至 21kHz 零衰減、奈奎斯特 -170dB 徹底抑鏡，通透高密度微細節".to_string(),
-                kind: "fir".to_string(),
-                dsd_safe: true,
-            },
-            FilterDescriptor {
                 id: "poly-ext3".to_string(),
                 label: "切趾・陡降".to_string(),
                 sound: "Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁".to_string(),
@@ -166,15 +144,12 @@ impl FilterRegistry {
     }
 
     pub fn list(&self) -> Vec<FilterDescriptor> {
-        const CORE_ORDER: [&str; 10] = [
+        const CORE_ORDER: [&str; 7] = [
             "precise-linear",
             "precise-min",
             "smooth-linear",
             "smooth-min",
             "gauss-long",
-            "gauss-xla",
-            "gauss-hires-lp",
-            "poly-ext2",
             "poly-ext3",
             "sinc-m",
         ];
@@ -220,11 +195,8 @@ impl FilterRegistry {
             "precise-linear" => Some(build_precise_linear_filter(fs_out, src_rate)),
             "precise-min" => Some(build_precise_min_filter(fs_out, src_rate)),
             "gauss-long" | "poly-sinc-gauss-long" => Some(build_hq_poly_sinc_gauss_long_filter(fs_out, src_rate)),
-            "gauss-xla" | "poly-sinc-gauss-xla" | "hqp-gauss-xla" => Some(build_hq_poly_sinc_gauss_xla_filter(fs_out, src_rate)),
-            "gauss-hires-lp" | "poly-sinc-gauss-hires-lp" | "hqp-gauss-hires-lp" => Some(build_hq_poly_sinc_gauss_hires_lp_filter(fs_out, src_rate)),
-            "poly-ext2" | "hqp-ps-ext2" => Some(build_poly_ext2_filter(fs_out, src_rate)),
-            "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3" => Some(build_poly_ext3_filter(fs_out, src_rate)),
-            // The removed sinc-L still occurs in saved settings
+            // Removed filters still occur in saved settings; gauss-hires-lp gets precise-linear below
+            id if crate::is_poly_ext3_phase(id) => Some(build_poly_ext3_filter(fs_out, src_rate)),
             id if crate::is_sinc_m_phase(id) => Some(build_poly_ext2_filter(fs_out, src_rate)),
             "smooth-linear" => Some(build_smooth_linear_filter(fs_out, src_rate)),
             "smooth-min" => Some(build_smooth_min_filter(fs_out, src_rate)),

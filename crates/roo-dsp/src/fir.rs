@@ -964,6 +964,8 @@ pub fn build_smooth_min_filter(fs_out: f64, src_rate: f64) -> FirFilter {
 
 /// 延伸磚牆，線性相位 (poly-ext2, Linear Phase)
 ///
+/// 已不在濾波器選單中，仍供 sinc-M 在 FFT 引擎不適用時（例如降頻）使用。
+///
 /// 演算法特點：
 /// - 超高階 Kaiser 窗多相 Sinc 濾波器（單側 640 輸入取樣點，總跨度 1,281 階，As = 175 dB）
 /// - 截止頻率 0.4875 * fs_in（44.1kHz 下約 21.50 kHz），0–20.8 kHz 通帶延伸極致平坦（< ±0.0001 dB）
@@ -1022,10 +1024,6 @@ pub fn build_poly_ext2_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     filter.poly_phases = build_fir_phases_exact(fs_out, src_rate, -l, l, &tap_fn)
         .or_else(|| build_fir_phases(&filter));
     filter
-}
-
-pub fn build_hqp_ps_ext2_filter(fs_out: f64, src_rate: f64) -> FirFilter {
-    build_poly_ext2_filter(fs_out, src_rate)
 }
 
 /// 切趾延伸磚牆，線性相位 (poly-ext3, Apodizing Extended Brickwall)
@@ -1157,26 +1155,6 @@ fn build_pure_gaussian_poly_sinc_filter(
 /// - 嚴格線性相位對稱，時域衝激響應呈平滑高斯包絡、無硬切邊震盪，兼顧高解析、寬鬆音場與自然瞬態
 pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 224, 0.476, 0.17)
-}
-
-/// 高斯超長階切趾，線性相位 (gauss-xla, Linear Phase Apodizing)
-///
-/// 演算法特點：
-/// - 純高斯窗（Pure Gaussian Window）加權超長階切趾多相 Sinc 濾波器（單側 2,048 輸入取樣點，總跨度 4,097 輸入階；4x 為 16,385 階、16x 為 65,537 階）
-/// - sigma = 0.148 * L，窗邊緣自然衰減 ≈ -198.3 dB，幾乎零截斷旁瓣洩漏
-/// - 切趾截止頻率 fc = 0.4830 * fs_in（44.1kHz 下為 21.300 kHz）：21.0 kHz 內完全平坦（0.0000 dB），21.7 kHz 提前深壓至 -195 dB 以下（奈奎斯特 22.05 kHz < -195 dB）
-/// - 嚴格線性相位對稱並兼具純高斯平滑時域包絡，在消除早期 CD 母帶 ADC 殘留響鈴與數碼毛躁的同時，保留極致自然的音色與寬鬆立體音場
-pub fn build_hq_poly_sinc_gauss_xla_filter(fs_out: f64, src_rate: f64) -> FirFilter {
-    build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 2048, 0.4830, 0.148)
-}
-
-/// 高解析專用短階純高斯線性相位 (gauss-hires-lp)
-///
-/// 演算法特點：
-/// - 專為 `Nx` 高解析母帶（88.2 / 96 / 192 kHz）設計之純高斯窗短階多相 Sinc（單側 96 輸入取樣點，總跨度 193 輸入階）
-/// - sigma = 0.19 * L，窗邊緣衰減 < -120 dB，截止頻率 fc = 0.455 * fs_in，保持極短平滑時域響鈴與通透寬鬆空氣感
-pub fn build_hq_poly_sinc_gauss_hires_lp_filter(fs_out: f64, src_rate: f64) -> FirFilter {
-    build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 96, 0.455, 0.19)
 }
 
 pub fn build_gauss_filter(fs_out: f64, src_rate: f64, minimum_phase: bool) -> FirFilter {

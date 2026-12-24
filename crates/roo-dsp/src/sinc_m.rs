@@ -164,18 +164,8 @@ pub const POLY_EXT3_FFT_SIZE: usize = 16384; // 2 * 8192 > 4096 + 8192
 const POLY_EXT3_AS_DB: f64 = 195.0;
 const POLY_EXT3_FC_RATIO: f64 = 0.4820; // Apodizing cutoff: flat to 21.00 kHz, -210.4 dB at 21.60 kHz (-229.1 dB at 22.05 kHz)
 
-/// Half-length of each polyphase branch in input-rate samples for `gauss-xla`.
-/// Total taps per phase = 2 * 2048 + 1 = 4,097 (16,385 taps at 4x, 65,537 taps at 16x).
-pub const GAUSS_XLA_HALF_IN: i32 = 2048;
-pub const GAUSS_XLA_TAPS_PER_PHASE: usize = (2 * GAUSS_XLA_HALF_IN + 1) as usize;
-pub const GAUSS_XLA_BLOCK_IN: usize = 8192;
-pub const GAUSS_XLA_FFT_SIZE: usize = 16384; // 2 * 8192 > 4096 + 8192
-const GAUSS_XLA_SIGMA_RATIO: f64 = 0.148; // Pure Gaussian sigma = 0.148 * L (~ -198.3 dB edge attenuation)
-const GAUSS_XLA_FC_RATIO: f64 = 0.4830; // Apodizing cutoff: 21.300 kHz @ 44.1 kHz
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SincLongPreset {
-    GaussXla,
     PolyExt3,
     SincM,
 }
@@ -184,7 +174,6 @@ impl SincLongPreset {
     #[inline]
     pub fn half_in(self) -> i32 {
         match self {
-            Self::GaussXla => GAUSS_XLA_HALF_IN,
             Self::PolyExt3 => POLY_EXT3_HALF_IN,
             Self::SincM => SINC_M_HALF_IN,
         }
@@ -193,7 +182,6 @@ impl SincLongPreset {
     #[inline]
     pub fn taps_per_phase(self) -> usize {
         match self {
-            Self::GaussXla => GAUSS_XLA_TAPS_PER_PHASE,
             Self::PolyExt3 => POLY_EXT3_TAPS_PER_PHASE,
             Self::SincM => SINC_M_TAPS_PER_PHASE,
         }
@@ -202,7 +190,6 @@ impl SincLongPreset {
     #[inline]
     pub fn block_in(self) -> usize {
         match self {
-            Self::GaussXla => GAUSS_XLA_BLOCK_IN,
             Self::PolyExt3 => POLY_EXT3_BLOCK_IN,
             Self::SincM => SINC_M_BLOCK_IN,
         }
@@ -211,7 +198,6 @@ impl SincLongPreset {
     #[inline]
     pub fn fft_size(self) -> usize {
         match self {
-            Self::GaussXla => GAUSS_XLA_FFT_SIZE,
             Self::PolyExt3 => POLY_EXT3_FFT_SIZE,
             Self::SincM => SINC_M_FFT_SIZE,
         }
@@ -220,7 +206,6 @@ impl SincLongPreset {
     #[inline]
     pub fn as_db(self) -> f64 {
         match self {
-            Self::GaussXla => 198.0,
             Self::PolyExt3 => POLY_EXT3_AS_DB,
             Self::SincM => SINC_M_AS_DB,
         }
@@ -229,17 +214,8 @@ impl SincLongPreset {
     #[inline]
     pub fn fc_ratio(self) -> f64 {
         match self {
-            Self::GaussXla => GAUSS_XLA_FC_RATIO,
             Self::PolyExt3 => POLY_EXT3_FC_RATIO,
             Self::SincM => SINC_M_FC_RATIO,
-        }
-    }
-
-    #[inline]
-    pub fn gauss_sigma_ratio(self) -> Option<f64> {
-        match self {
-            Self::GaussXla => Some(GAUSS_XLA_SIGMA_RATIO),
-            _ => None,
         }
     }
 }
@@ -281,7 +257,7 @@ const SINC_DISK_CACHE_MAGIC: &[u8; 8] = b"ROOSINC1";
 fn sinc_disk_cache_path(preset: SincLongPreset, p: usize) -> Option<std::path::PathBuf> {
     let tag = match preset {
         SincLongPreset::SincM => "sinc_m",
-        // Ext3 / GaussXla are fast (<50ms) to build in RAM; only persist million-tap SincM
+        // Ext3 is fast (<50ms) to build in RAM; only persist million-tap SincM
         _ => return None,
     };
     Some(
@@ -401,7 +377,6 @@ impl SincMIntegerStage {
         } else {
             let as_db = preset.as_db();
             let fc_ratio = preset.fc_ratio();
-            let gauss_sigma_ratio = preset.gauss_sigma_ratio();
             let beta = 0.1102 * (as_db - 8.7);
             let i0_beta = bessel_i0(beta);
             let l = half_in as f64 * p as f64;
@@ -434,20 +409,10 @@ impl SincMIntegerStage {
                                 let k = r as i32 - half_in;
                                 let t = (k * p as i32 + phi as i32) as f64;
                                 let u = t / l;
-                                let in_support = if gauss_sigma_ratio.is_some() {
-                                    u.abs() <= 1.0
-                                } else {
-                                    u.abs() < 1.0
-                                };
-                                if in_support {
+                                if u.abs() < 1.0 {
                                     let x = 2.0 * fc_ratio * t / p as f64;
                                     let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
-                                    let w = if let Some(sigma_ratio) = gauss_sigma_ratio {
-                                        let g_u = t / (sigma_ratio * l);
-                                        (-0.5 * g_u * g_u).exp()
-                                    } else {
-                                        bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
-                                    };
+                                    let w = bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
                                     let v = (2.0 * fc_ratio) * sinc * w;
                                     taps[r] = v;
                                     sum += v;
@@ -681,7 +646,7 @@ impl LiveFftUpsampler {
 
     /// `None` for sinc-M, which would delay live audio by 0.7 seconds.
     pub(crate) fn new(p: usize, preset: SincLongPreset) -> Option<Self> {
-        if !(2..=32).contains(&p) || !matches!(preset, SincLongPreset::GaussXla | SincLongPreset::PolyExt3) {
+        if !(2..=32).contains(&p) || preset != SincLongPreset::PolyExt3 {
             return None;
         }
         let stage = SincMIntegerStage::new_with_preset(p, preset);
@@ -933,16 +898,16 @@ pub fn is_sinc_m_phase(phase_id: &str) -> bool {
     matches!(phase_id, "sinc-m" | "sinc-M" | "hqp-sinc-m" | "sinc-l" | "sinc-L" | "hqp-sinc-l")
 }
 
-/// Check whether a filter phase ID selects the Partitioned FFT `poly-ext3` engine.
+/// Check whether a filter phase ID selects the Partitioned FFT `poly-ext3` engine. Saved settings
+/// may still name the removed poly-ext2 and gauss-xla; poly-ext3 takes their place.
 #[inline]
 pub fn is_poly_ext3_phase(phase_id: &str) -> bool {
-    matches!(phase_id, "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3")
-}
-
-/// Check whether a filter phase ID selects the Partitioned FFT `gauss-xla` engine.
-#[inline]
-pub fn is_gauss_xla_phase(phase_id: &str) -> bool {
-    matches!(phase_id, "gauss-xla" | "poly-sinc-gauss-xla" | "hqp-gauss-xla")
+    matches!(
+        phase_id,
+        "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3"
+            | "poly-ext2" | "hqp-ps-ext2"
+            | "gauss-xla" | "poly-sinc-gauss-xla" | "hqp-gauss-xla"
+    )
 }
 
 /// Resolve the Partitioned FFT long-sinc preset for a filter phase ID, if applicable.
@@ -952,8 +917,6 @@ pub fn sinc_long_preset_for_phase(phase_id: &str) -> Option<SincLongPreset> {
         Some(SincLongPreset::SincM)
     } else if is_poly_ext3_phase(phase_id) {
         Some(SincLongPreset::PolyExt3)
-    } else if is_gauss_xla_phase(phase_id) {
-        Some(SincLongPreset::GaussXla)
     } else {
         None
     }

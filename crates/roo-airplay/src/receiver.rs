@@ -137,7 +137,7 @@ pub struct AirPlayReceiverDspConfig {
     pub enabled: bool,
     /// Target output sample rate (snapped to 44100 * {1, 2, 4, 8} for phase-coherent upsampling).
     pub target_rate: u32,
-    /// Filter profile: `"gauss"`, `"smooth-min"`, `"precise-linear"`, `"poly-ext2"`.
+    /// Filter profile: `"gauss"`, `"smooth-min"`, `"precise-linear"`, `"poly-ext3"`.
     pub filter_name: String,
     /// Headroom attenuation in dB (typically -3.0 dB when upsampling).
     pub headroom_db: f64,

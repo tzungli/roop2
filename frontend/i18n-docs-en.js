@@ -146,7 +146,7 @@
                 <span class="spec-value">FLAC (24/192), WAV (32-bit Float), AIFF, DSF (DSD64/128/256/512), DFF, MP3, M4A, AAC, OGG</span>`,
 
     'about.tech.s2': `<span class="spec-label">PCM Upsampling Engine</span>
-                <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 10 filters including Sinc-1M, Apod-3, Gauss-XL, and Gauss-L (residue above 22.05 kHz as low as -255 dB)</span>`,
+                <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 7 filters including Sinc-1M, Apod-3, and Gauss-L (residue above 22.05 kHz as low as -214 dB)</span>`,
 
     'about.tech.s3': `<span class="spec-label">DSD Modulator</span>
                 <span class="spec-value">4 rooUpscaler 1-bit modulators: SDM-5/7 and EC-5/7 Ultra (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
@@ -174,18 +174,15 @@
                 <br>• <strong>Second Line of Defense (Sigma-Delta Modulator)</strong>: Utilizes 5th-order (CRFB) or 7th-order (CLANS) multi-feedback noise shaping to push 1-bit quantization noise into ultra-high frequencies.
               </p>
 
-              <!-- Section 1: 10 Core rooUpscaler SRC Filters: Principles, Sonic Character & Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">1. rooUpscaler 10 Core Sample Rate Conversion (SRC) Filters: Principles, Sonic Character &amp; Benchmarks</h4>
+              <!-- Section 1: 7 Core rooUpscaler SRC Filters: Principles, Sonic Character & Benchmarks -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">1. rooUpscaler 7 Core Sample Rate Conversion (SRC) Filters: Principles, Sonic Character &amp; Benchmarks</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                <code>rooUpscaler</code> combines four foundational orthogonal profiles (<strong>Frequency Roll-off</strong> &times; <strong>Phase Profile</strong>) with six flagship long-tap linear-phase filters, each tuned with a distinct sonic signature:
+                <code>rooUpscaler</code> combines four foundational orthogonal profiles (<strong>Frequency Roll-off</strong> &times; <strong>Phase Profile</strong>) with three long-tap linear-phase filters, each tuned with a distinct sonic signature:
                 <br>• <strong>Kaiser-Lin</strong>: Kaiser-window linear-phase FIR (&beta; &approx; 14.47, A<sub>s</sub> &ge; 140 dB), dead-flat 0–20 kHz with absolute zero phase distortion. <strong>Sonic Character</strong>: Neutral, transparent, wide soundstage with surgical imaging—ideal for reference monitoring and orchestral works.
                 <br>• <strong>Kaiser-Min</strong>: Kaiser-window minimum-phase FIR with only 0.08 ms of pre-ringing. <strong>Sonic Character</strong>: Explosive transient snap on drums and plucked strings, tight punchy bass, and focused front-to-back impact.
                 <br>• <strong>Spline-Lin</strong>: Smooth Gaussian-roll-off linear-phase FIR cutting ringing duration by about 55%. <strong>Sonic Character</strong>: Silky treble, relaxed natural harmonics, zero digital glare, and an airy, effortless hall presence.
                 <br>• <strong>Spline-Min</strong>: Very short pre-ringing (0.06 ms) plus short post-ringing aligned with psychoacoustic masking. <strong>Sonic Character</strong>: Warm, organic, fatigue-free analog character reminiscent of classic vinyl—superb for vocals and jazz.
-                <br>• <strong>Gauss-S</strong>: Short-transient pure Gaussian polyphase linear-phase filter tailored for 88.2/96/192 kHz hi-res masters. <strong>Sonic Character</strong>: Ultra-short natural ringing, agile micro-dynamics, and light, open airiness.
                 <br>• <strong>Gauss-L</strong>: Pure Gaussian window (&sigma; = 0.17L) with 449 input taps, flat through 20 kHz, -166.6 dB at Nyquist, and smooth ringing envelope with no sharp truncation edges. <strong>Sonic Character</strong>: Versatile all-rounder balancing high resolution with lush vocals and a spacious 3D stage.
-                <br>• <strong>Gauss-XL</strong>: Ultra-long apodizing Gaussian linear-phase filter (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x), flat to 21 kHz and -253.5 dB by 21.6 kHz. <strong>Sonic Character</strong>: Pairs Gaussian smoothness with deep apodizing cleanup of early-CD harshness for a refined, velvety presentation.
-                <br>• <strong>Apod-2</strong>: 1,281-tap extended apodizing brickwall (A<sub>s</sub> = 175 dB), flat to 20.8 kHz (0.000 dB) and -183.0 dB right at Nyquist. <strong>Sonic Character</strong>: High micro-detail density, crisp articulation, and crystal-clear spatial layering.
                 <br>• <strong>Apod-3</strong>: Ultra-long steep apodizing brickwall (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x, A<sub>s</sub> = 195 dB) via 16k-pt Partitioned FFT (<strong>7.65 ms/s at 4x</strong>). Flat to <strong>21.00 kHz</strong>, plunging to <strong>-210.2 dB by 21.60 kHz</strong> (-227.3 dB at 22.05 kHz). <strong>Sonic Character</strong>: Rescues 1980s/1990s CD masters by erasing legacy ADC pre-ringing and digital grain for a silky, pitch-black background.
                 <br>• <strong>Sinc-1M</strong>: <strong>Partitioned FFT Polyphase Convolution</strong> with 65,535 taps/phase. The total grows with the upsampling ratio: about 262,000 at 4x, 524,000 at 8x (the first stage of DSD128 to DSD512), and <strong>1,048,545 taps</strong> at 16x. Flat to 22.02 kHz and -191.0 dB at 22.05 kHz (17.0 ms/s at 4x). <strong>Character</strong>: The widest bandwidth, keeping everything below 22 kHz. It differs from the other linear-phase filters that are flat to 20 kHz only above that frequency, which is hard to tell apart in normal listening.
               </p>
@@ -248,16 +245,6 @@
                       <td style="padding: 8px 10px;">-70.4 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-S</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-4.919 dB</td>
-                      <td style="padding: 8px 10px;">-42.4 dB</td>
-                      <td style="padding: 8px 10px;">-137.9 dB</td>
-                      <td style="padding: 8px 10px;">-166.1 dB</td>
-                      <td style="padding: 8px 10px;">-180.1 dB</td>
-                      <td style="padding: 8px 10px;">-137.9 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-L</td>
                       <td style="padding: 8px 10px;">0.000 dB</td>
                       <td style="padding: 8px 10px;">0.000 dB</td>
@@ -266,26 +253,6 @@
                       <td style="padding: 8px 10px;">-210.8 dB</td>
                       <td style="padding: 8px 10px;">-217.8 dB</td>
                       <td style="padding: 8px 10px;">-166.6 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-XL</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-268.3 dB</td>
-                      <td style="padding: 8px 10px;">-267.3 dB</td>
-                      <td style="padding: 8px 10px;">-281.1 dB</td>
-                      <td style="padding: 8px 10px;">-255.1 dB</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-2</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-183.0 dB</td>
-                      <td style="padding: 8px 10px;">-204.9 dB</td>
-                      <td style="padding: 8px 10px;">-209.0 dB</td>
-                      <td style="padding: 8px 10px;">-182.6 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-3</td>
@@ -363,39 +330,12 @@
                       <td style="padding: 8px 10px;">Minimum phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-S</td>
-                      <td style="padding: 8px 10px;">19,190 Hz</td>
-                      <td style="padding: 8px 10px;">19,855 Hz</td>
-                      <td style="padding: 8px 10px;">21,707 Hz</td>
-                      <td style="padding: 8px 10px;">0.862 ms</td>
-                      <td style="padding: 8px 10px;">0.862 ms</td>
-                      <td style="padding: 8px 10px;">Linear phase</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-L</td>
                       <td style="padding: 8px 10px;">20,572 Hz</td>
                       <td style="padding: 8px 10px;">20,891 Hz</td>
                       <td style="padding: 8px 10px;">21,778 Hz</td>
                       <td style="padding: 8px 10px;">1.536 ms</td>
                       <td style="padding: 8px 10px;">1.536 ms</td>
-                      <td style="padding: 8px 10px;">Linear phase</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-XL</td>
-                      <td style="padding: 8px 10px;">21,248 Hz</td>
-                      <td style="padding: 8px 10px;">21,288 Hz</td>
-                      <td style="padding: 8px 10px;">21,399 Hz</td>
-                      <td style="padding: 8px 10px;">5.363 ms</td>
-                      <td style="padding: 8px 10px;">5.363 ms</td>
-                      <td style="padding: 8px 10px;">Linear phase</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-2</td>
-                      <td style="padding: 8px 10px;">21,395 Hz</td>
-                      <td style="padding: 8px 10px;">21,473 Hz</td>
-                      <td style="padding: 8px 10px;">21,673 Hz</td>
-                      <td style="padding: 8px 10px;">3.872 ms</td>
-                      <td style="padding: 8px 10px;">3.872 ms</td>
                       <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
@@ -422,10 +362,11 @@
 
               <!-- Choosing a filter -->
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                <strong>Which to choose</strong>: with 44.1 kHz sources, every filter except the two Spline filters and Gauss-S is flat to 20 kHz. The others differ only above 20 kHz and in ringing length, which is hard to tell apart in normal listening.
+                <strong>Which to choose</strong>: with 44.1 kHz sources, every filter except the two Spline filters is flat to 20 kHz. The others differ only above 20 kHz and in ringing length, which is hard to tell apart in normal listening.
                 <br>• <strong>General listening</strong>: Kaiser-Lin (the default). Flat to about 20.5 kHz with short ringing.
                 <br>• <strong>Deeper image rejection</strong>: Gauss-L. Residue above 22.05 kHz is -166.6 dB, with only slightly longer ringing.
-                <br>• <strong>A steeper cut-off</strong>: Apod-2. Flat to about 21.4 kHz, with ringing about 2.5 to 3 times as long as the two above.
+                <br>• <strong>A steeper cut-off</strong>: Apod-3. Flat to about 21.2 kHz and fully cut from 21.3 kHz, which suits early CDs. Ringing is about 4 to 5 times as long as with the two above.
+                <br>• <strong>The full bandwidth</strong>: Sinc-1M. Flat to about 22 kHz, with the longest ringing.
                 <br>• <strong>The shortest pre-ringing</strong>: the two minimum-phase filters, Kaiser-Min and Spline-Min. Spline-Min rolls off the treble early.
                 <br>• <strong>Softer treble</strong>: the two Spline filters. They start to roll off at about 18.4 kHz and reach -7.9 dB at 20 kHz.
               </p>
@@ -692,8 +633,8 @@
                 <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD128 / DSD256</code>. Velvety treble and natural harmonics without digital hardness.</li>
                 <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD64 / DSD128</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
                 <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
-                <li><strong>High-Linearity Warm Balance</strong>: <code>Apod-2</code> &rarr; <code>EC-5 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Transparent, natural vocals and micro-detail with less ultrasonic noise than SDM-5.</li>
-                <li><strong>Early CD Master Rescue</strong>: <code>Apod-3 / Gauss-XL</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
+                <li><strong>High-Linearity Warm Balance</strong>: <code>Gauss-L</code> &rarr; <code>EC-5 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Transparent, natural vocals and micro-detail with less ultrasonic noise than SDM-5.</li>
+                <li><strong>Early CD Master Rescue</strong>: <code>Apod-3</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
                 <li><strong>Million-Tap Full Bandwidth</strong>: <code>Sinc-1M</code> &rarr; <code>8x / 16x PCM</code> &rarr; <code>NS-15</code>. The passband is flat to 22.02 kHz and keeps the full bandwidth of the recording.</li>
               </ul>
 
@@ -811,9 +752,9 @@
                 <li><strong>Loudness</strong>: At -15 dB, 1 kHz drops by 6.0 dB and 20 Hz rises by 1.9 dB. Relative to 1 kHz the compensation is 7.9 dB at 20 Hz, 4.6 dB at 100 Hz and 3.5 dB at 16 kHz. At 0 dB the sound is unchanged.</li>
                 <li><strong>Convolution (IR)</strong>: IR files at 44.1, 48, 96 and 192 kHz give the same level on 44.1 kHz music (within 0.01 dB). IR gain is adjusted so that the highest gain is 0 dB, so an IR with boost lowers the overall level instead of overloading. The lead-in delay of a linear-phase IR is removed (0.00 ms for a 65,536-tap IR), and the time difference between left and right is kept. The first 10 seconds of an IR are used.</li>
                 <li><strong>Time alignment, balance and polarity</strong>: Delays of 0.01–20 ms are accurate to within 0.0001 ms with no level change up to 20 kHz. Balance only lowers the other channel; a 3 dB setting gives 3.00 dB.</li>
-                <li><strong>Gain and true-peak protection</strong>: Gain is accurate to within 0.001 dB. When gain would overload, it is reduced and the output peak stops at -0.5 dBFS. A signal with +3 dB inter-sample peaks stops at -0.50 dBFS after 8x upsampling, or -1.00 dBFS with Apod-2 and Sinc-1M.</li>
+                <li><strong>Gain and true-peak protection</strong>: Gain is accurate to within 0.001 dB. When gain would overload, it is reduced and the output peak stops at -0.5 dBFS. A signal with +3 dB inter-sample peaks stops at -0.50 dBFS after 8x upsampling, or -1.00 dBFS with Apod-3 and Sinc-1M.</li>
                 <li><strong>DAC bit depth</strong>: With 16, 18, 20 or 24 bit selected, the number of effective output bits equals the setting. If the output format or an unprocessed file has no more bits than that anyway, the output is identical to Auto. A bit depth alone never turns DSD files into PCM.</li>
-                <li><strong>Live sources (radio, <span class="win-only">Spotify, audio capture, </span>AirPlay Receiver)</strong>: Everything above applies except ReplayGain, and PEQ always uses minimum phase. With full-scale music and the Radio Enhancer on Strong, the peak drops from 0.5 dB over full scale to -0.5 dBTP, and quieter passages keep their level. De-Clip only runs on lossless sources, where it adds about 52 ms of delay and keeps at least 4 dB of headroom, or the Default Headroom setting when that is on (still at least 4 dB when upsampling to DSD); lossy stations skip it<span class="win-only">, and Spotify is repaired only at lossless quality with the Windows output format set to 44.1 kHz</span>. Gauss-XL and Apod-3 add about 46–70 ms. Sinc-1M would add over 0.7 s, so Apod-3 is used instead.</li>
+                <li><strong>Live sources (radio, <span class="win-only">Spotify, audio capture, </span>AirPlay Receiver)</strong>: Everything above applies except ReplayGain, and PEQ always uses minimum phase. With full-scale music and the Radio Enhancer on Strong, the peak drops from 0.5 dB over full scale to -0.5 dBTP, and quieter passages keep their level. De-Clip only runs on lossless sources, where it adds about 52 ms of delay and keeps at least 4 dB of headroom, or the Default Headroom setting when that is on (still at least 4 dB when upsampling to DSD); lossy stations skip it<span class="win-only">, and Spotify is repaired only at lossless quality with the Windows output format set to 44.1 kHz</span>. Apod-3 adds about 46–70 ms. Sinc-1M would add over 0.7 s, so Apod-3 is used instead.</li>
                 <li><strong>AirPlay output</strong>: All effects and Analog Processing apply. The format is fixed at 44.1 kHz / 16-bit, so the sample rate conversion, dither and DAC bit depth settings have no effect.</li>
               </ul>
 

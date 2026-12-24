@@ -565,16 +565,14 @@ pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
         return trimmed;
     }
     match trimmed.to_ascii_lowercase().as_str() {
-        "precise-linear" | "linear" | "pure-flat" => "precise-linear",
+        // gauss-hires-lp was removed and still occurs in saved settings
+        "precise-linear" | "linear" | "pure-flat" | "gauss-hires-lp" | "poly-sinc-gauss-hires-lp"
+        | "hqp-gauss-hires-lp" => "precise-linear",
         "precise-min" | "minimum" => "precise-min",
         "smooth-linear" | "intermediate" => "smooth-linear",
         "smooth-min" | "gauss-min" => "smooth-min",
-        "gauss-hires-lp" | "poly-sinc-gauss-hires-lp" | "hqp-gauss-hires-lp" => "gauss-hires-lp",
         "gauss-long" | "poly-sinc-gauss-long" => "gauss-long",
-        "poly-ext2" | "hqp-ps-ext2" => "poly-ext2",
         "gauss" | "" => "gauss",
-        s if s.contains("ext2") => "poly-ext2",
-        s if s.contains("gauss-hires") => "gauss-hires-lp",
         s if s.contains("gauss-long") => "gauss-long",
         s if s.contains("smooth") && s.contains("linear") => "smooth-linear",
         s if s.contains("smooth") => "smooth-min",
@@ -585,14 +583,13 @@ pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
 }
 
 /// Long filters that live sources run by FFT. sinc-M would delay live audio by 0.7 seconds;
-/// poly-ext3 is the nearest filter without that. sinc-L only occurs in older settings.
+/// poly-ext3 is the nearest filter without that. sinc-L, poly-ext2 and gauss-xla only occur in
+/// older settings.
 fn live_long_preset(filter_name: &str) -> Option<SincLongPreset> {
     let name = filter_name.trim().to_ascii_lowercase();
     if name.starts_with("uf-") {
         None
-    } else if name.contains("gauss-xla") {
-        Some(SincLongPreset::GaussXla)
-    } else if ["ext3", "sinc-m", "sinc-l"].iter().any(|s| name.contains(s)) {
+    } else if ["ext3", "sinc-m", "sinc-l", "ext2", "gauss-xla"].iter().any(|s| name.contains(s)) {
         Some(SincLongPreset::PolyExt3)
     } else {
         None
@@ -2075,10 +2072,11 @@ mod tests {
         let mix: Vec<f64> = loud_mix(30_000).iter().map(|v| v * 0.5).collect();
         let neg: Vec<f64> = mix.iter().map(|v| -0.5 * v).collect();
         for (name, preset) in [
-            ("gauss-xla", SincLongPreset::GaussXla),
             ("poly-ext3", SincLongPreset::PolyExt3),
             ("sinc-m", SincLongPreset::PolyExt3),
             ("sinc-l", SincLongPreset::PolyExt3),
+            ("poly-ext2", SincLongPreset::PolyExt3),
+            ("gauss-xla", SincLongPreset::PolyExt3),
         ] {
             let cfg = RealtimeDspConfig {
                 enabled: true,
@@ -2113,8 +2111,8 @@ mod tests {
         assert_eq!(resolve_realtime_filter_id("precise-linear"), "precise-linear");
         assert_eq!(resolve_realtime_filter_id("gauss-long"), "gauss-long");
         assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-long"), "gauss-long");
-        assert_eq!(resolve_realtime_filter_id("gauss-hires-lp"), "gauss-hires-lp");
-        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-hires-lp"), "gauss-hires-lp");
+        assert_eq!(resolve_realtime_filter_id("gauss-hires-lp"), "precise-linear");
+        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-hires-lp"), "precise-linear");
         assert_eq!(resolve_realtime_filter_id("uf-slot1"), "uf-slot1");
         assert_eq!(resolve_realtime_filter_id("gauss"), "gauss");
     }
@@ -2124,7 +2122,7 @@ mod tests {
         let cfg = RealtimeDspConfig {
             enabled: true,
             target_rate: 176_400,
-            filter_name: "poly-ext2".to_string(),
+            filter_name: "gauss-long".to_string(),
             headroom_db: -3.0,
             dsd_mode: String::new(),
             dsd_order: 5,
