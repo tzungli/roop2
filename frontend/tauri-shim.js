@@ -744,7 +744,7 @@
     exclusiveStart: (options) => invoke('exclusive_start', { options }),
     exclusivePause: () => invoke('exclusive_pause'),
     exclusiveResume: () => invoke('exclusive_resume'),
-    exclusiveSeek: (streamSeconds) => invoke('exclusive_seek', { streamSeconds }),
+    exclusiveSeek: (streamSeconds, url = null) => invoke('exclusive_seek', { streamSeconds, url }),
     exclusiveStop: () => invoke('exclusive_stop'),
     exclusiveQueueNext: (next) => invoke('exclusive_queue_next', { next }),
     exclusiveClearNext: (url = null) => invoke('exclusive_clear_next', { url }),

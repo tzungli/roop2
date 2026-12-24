@@ -271,7 +271,7 @@ impl ExclusiveController {
                 if let Err(e) = res {
                     gen_emit(serde_json::json!({
                         "ev": "fail",
-                        "code": "RP-WASAPI-ERR",
+                        "code": if e == DEVICE_LOST { "RP-DEVICE-LOST" } else { "RP-WASAPI-ERR" },
                         "msg": e
                     }));
                 }
@@ -279,6 +279,35 @@ impl ExclusiveController {
         });
 
         Ok(())
+    }
+}
+
+/// Error of a playback loop whose device has gone away.
+pub(crate) const DEVICE_LOST: &str = "輸出裝置已中斷連線";
+
+/// Tells a device that has gone away from a hiccup.
+#[derive(Default)]
+struct LostDevice {
+    timeouts: u32,
+    refusals: u32,
+}
+
+impl LostDevice {
+    /// The device did not ask for audio within two seconds.
+    fn timed_out(&mut self, state: windows::core::Result<u32>) -> bool {
+        self.timeouts += 1;
+        state.is_err() || self.timeouts >= 3
+    }
+
+    /// The device asked for audio but takes none.
+    fn refused(&mut self, code: HRESULT) -> bool {
+        self.refusals += 1;
+        // AUDCLNT_E_DEVICE_INVALIDATED, _SERVICE_NOT_RUNNING, _RESOURCES_INVALIDATED
+        matches!(code.0 as u32, 0x8889_0004 | 0x8889_0010 | 0x8889_0026) || self.refusals >= 40
+    }
+
+    fn works(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -773,9 +802,9 @@ where
 
         let device = if !opts.device_id.is_empty() {
             let h_id: windows::core::HSTRING = opts.device_id.as_str().into();
-            enumerator.GetDevice(&h_id).unwrap_or_else(|_| {
-                enumerator.GetDefaultAudioEndpoint(eRender, eConsole).unwrap()
-            })
+            enumerator.GetDevice(&h_id)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole))
+                .map_err(|e| format!("GetDefaultAudioEndpoint failed: {}", e))?
         } else {
             enumerator.GetDefaultAudioEndpoint(eRender, eConsole)
                 .map_err(|e| format!("GetDefaultAudioEndpoint failed: {}", e))?
@@ -989,6 +1018,8 @@ where
         let mut underruns: u64 = 0;
         let mut repriming = false;
         let mut exited_on_eof = false;
+        let mut lost = LostDevice::default();
+        let mut device_lost = false;
 
         while !stop_signal.load(Ordering::SeqCst) {
             // Check if seek requested
@@ -1011,13 +1042,25 @@ where
 
             let wait_res = WaitForSingleObject(audio_event, 2000);
             if wait_res.0 != 0 {
+                if lost.timed_out(client.GetCurrentPadding()) {
+                    device_lost = true;
+                    break;
+                }
                 continue;
             }
 
             let dest_buf_ptr = match render_client.GetBuffer(buffer_frame_count) {
                 Ok(ptr) => ptr,
-                Err(_) => continue,
+                Err(e) => {
+                    if lost.refused(e.code()) {
+                        tracing::warn!("WASAPI exclusive device lost: {}", e);
+                        device_lost = true;
+                        break;
+                    }
+                    continue;
+                }
             };
+            lost.works();
 
             if paused.load(Ordering::SeqCst) {
                 ring.ack_flush_if_pending();
@@ -1150,7 +1193,7 @@ where
         }
 
         // Graceful double-buffer silence mute before halting WASAPI clock to avoid click/pop
-        if !exited_on_eof {
+        if !exited_on_eof && !device_lost {
             if WaitForSingleObject(audio_event, 60).0 == 0 {
                 if render_client.GetBuffer(buffer_frame_count).is_ok() {
                     let _ = render_client.ReleaseBuffer(buffer_frame_count, 0x2);
@@ -1165,6 +1208,9 @@ where
         let _ = client.Stop();
         let _ = client.Reset();
         let _ = CloseHandle(audio_event);
+        if device_lost {
+            return Err(DEVICE_LOST.to_string());
+        }
     }
 
     Ok(())
@@ -1189,6 +1235,22 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn a_device_that_went_away_is_told_from_a_hiccup() {
+        use super::{LostDevice, HRESULT};
+        let refused = HRESULT(0x8889_0006u32 as i32);
+        let mut d = LostDevice::default();
+        assert!(!d.timed_out(Ok(0)) && !d.refused(refused));
+        d.works();
+        assert!(!d.timed_out(Ok(0)) && !d.timed_out(Ok(0)));
+        assert!(d.timed_out(Ok(0)));
+        assert!(LostDevice::default().refused(HRESULT(0x8889_0004u32 as i32)));
+        assert!(LostDevice::default().timed_out(Err(HRESULT(0x8889_0004u32 as i32).into())));
+        let mut d = LostDevice::default();
+        assert!((0..39).all(|_| !d.refused(refused)) && d.refused(refused));
+    }
+
     use super::*;
     use std::io::Cursor;
 

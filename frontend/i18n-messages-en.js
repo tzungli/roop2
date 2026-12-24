@@ -601,6 +601,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['SAMBA 連線失敗', 'SAMBA connection failed'],
   ['資料庫匯出成功', 'Library exported successfully'],
   ['⏸️ 已暫停所有播放區域', '⏸️ Paused all playback zones'],
+  ['⚠️ 輸出裝置已中斷連線，已暫停播放', '⚠️ The output device was disconnected. Playback is paused'],
   ['點擊直接連線 ‖', 'Click to connect to ‖'],
   ['無法讀取診斷日誌: ‖', 'Failed to read diagnostic log: ‖'],
   ['已複製 DLNA 診斷日誌', 'Copied DLNA diagnostic log'],

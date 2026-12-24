@@ -1644,6 +1644,8 @@ struct AsioCallbackCtx {
     reset_requested: AtomicBool,
     driver_muting: AtomicBool,
     repriming: AtomicBool,
+    /// Times the driver has asked for audio
+    switches: AtomicU64,
     frames_played: AtomicU64,
     bytes_played: AtomicU64,
     underruns: AtomicU64,
@@ -1663,6 +1665,7 @@ static ACTIVE_ASIO_CTX: AtomicPtr<AsioCallbackCtx> = AtomicPtr::new(std::ptr::nu
 #[cfg(target_os = "windows")]
 impl AsioCallbackCtx {
     unsafe fn on_buffer_switch(&self, double_buf_idx: i32) {
+        self.switches.fetch_add(1, Ordering::Relaxed);
         if !self.mmcss_promoted.swap(true, Ordering::Relaxed) {
             ensure_current_thread_pro_audio();
             let _ = pin_current_thread_off_core0(0);
@@ -2205,6 +2208,7 @@ where
                     reset_requested: AtomicBool::new(false),
                     driver_muting: AtomicBool::new(false),
                     repriming: AtomicBool::new(false),
+                    switches: AtomicU64::new(0),
                     frames_played: AtomicU64::new(resume_frames_played),
                     bytes_played: AtomicU64::new(initial_stream_pos),
                     underruns: AtomicU64::new(0),
@@ -2240,6 +2244,9 @@ where
                 let capture_session = (!is_dsd && opts.url.contains("/capture-rx/"))
                     .then(crate::drift::new_output_session);
                 let mut reset_triggered = false;
+                let mut last_switches = 0;
+                let mut idle_turns = 0u32;
+                let mut device_lost = false;
                 while !stop_signal.load(Ordering::SeqCst) {
                     let req_seek = seek_byte.swap(0, Ordering::SeqCst);
                     if req_seek > 0 {
@@ -2277,6 +2284,16 @@ where
 
                     if (*ctx_ptr).reset_requested.load(Ordering::Acquire) {
                         reset_triggered = true;
+                        break;
+                    }
+
+                    // A driver whose device has gone away asks for no more audio. Counted in turns of
+                    // this loop, so that the computer may sleep in between.
+                    let switches = (*ctx_ptr).switches.load(Ordering::Relaxed);
+                    idle_turns = if switches == last_switches { idle_turns + 1 } else { 0 };
+                    last_switches = switches;
+                    if idle_turns >= 250 {
+                        device_lost = true;
                         break;
                     }
 
@@ -2366,7 +2383,11 @@ where
                             "ev": "asio_reset",
                             "recovering": false
                         }));
+                        device_lost = true;
                     }
+                }
+                if device_lost && !stop_signal.load(Ordering::SeqCst) {
+                    return Err(crate::wasapi_exclusive::DEVICE_LOST.to_string());
                 }
                 break;
             }

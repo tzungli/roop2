@@ -82,8 +82,12 @@ pub async fn exclusive_resume(controller: State<'_, ExclusiveController>) -> Res
 pub async fn exclusive_seek(
     controller: State<'_, ExclusiveController>,
     stream_seconds: Option<f64>,
+    url: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let sec = stream_seconds.unwrap_or(0.0);
+    if url.is_some_and(|url| !roo_streamer::stream_url_reaches(&url, sec)) {
+        return Ok(serde_json::json!({ "ok": false, "notReady": true }));
+    }
     Ok(serde_json::json!({ "ok": controller.seek(sec) }))
 }
 

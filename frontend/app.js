@@ -645,7 +645,8 @@ function sameReplayGainAlbum(a, b) {
   return !artA || !artB || artA === artB;
 }
 
-function computeReplayGainInfo(track = null, dspOverride = null) {
+// zone：不在播放列上的裝置，它的佇列決定自動模式用專輯或單曲增益
+function computeReplayGainInfo(track = null, dspOverride = null, zone = null) {
   const trk = track || ((typeof state !== 'undefined' && state.currentTrackIndex >= 0 && state.queue && state.queue[state.currentTrackIndex]) || null);
   const dspCfg = effectiveDspForTrack(trk, dspOverride);
   const rg = normalizeReplayGainSettings(dspCfg.replayGain);
@@ -672,11 +673,12 @@ function computeReplayGainInfo(track = null, dspOverride = null) {
 
   let effectiveMode = rg.mode;
   if (effectiveMode === 'auto') {
-    const queue = (typeof state !== 'undefined' && Array.isArray(state.queue)) ? state.queue : [];
-    const idx = (typeof state !== 'undefined' && state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex] === trk)
-      ? state.currentTrackIndex
+    const from = zone || (typeof state !== 'undefined' ? state : {});
+    const queue = Array.isArray(from.queue) ? from.queue : [];
+    const idx = (from.currentTrackIndex >= 0 && queue[from.currentTrackIndex] === trk)
+      ? from.currentTrackIndex
       : queue.indexOf(trk);
-    const isShuffling = (typeof state !== 'undefined') && !!state.isShuffle;
+    const isShuffling = zone ? !!zone.isShuffling : !!from.isShuffle;
     if (!isShuffling && idx >= 0 && queue.length > 1) {
       const prev = idx > 0 ? queue[idx - 1] : null;
       const next = idx + 1 < queue.length ? queue[idx + 1] : null;
@@ -751,10 +753,10 @@ function computeReplayGainInfo(track = null, dspOverride = null) {
 }
 
 // True when any native-DSP processing must run: upsampling engine on, PEQ active, convolution active, extra acoustics active, or non-zero ReplayGain.
-function localDspActive(track = null) {
-  const dsp = effectiveDspForTrack(track);
+function localDspActive(track = null, dspOverride = null, zone = null) {
+  const dsp = effectiveDspForTrack(track, dspOverride);
   const analogLock = isAnalogExclusiveMode(dsp);
-  const rg = computeReplayGainInfo(track);
+  const rg = computeReplayGainInfo(track, dspOverride, zone);
   return (!analogLock && !!dsp.enabled) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || hasActiveDspExtra(dsp) || (rg.active && rg.hasGainOffset);
 }
 
@@ -17281,6 +17283,8 @@ async function playCurrentTrack() {
     nativeAudio.pause();
     exclusiveStopStream();
   }
+  const playGen = localPlayGen;
+  const replaced = () => playGen !== localPlayGen || state.queue[state.currentTrackIndex] !== track;
 
   // Update UI Elements
   playerTitle.textContent = track.title;
@@ -17453,15 +17457,17 @@ async function playCurrentTrack() {
     const needSoxOrExclusiveFast = localDspActive(track) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
     if (!needSoxOrExclusiveFast && window.electronAPI && window.electronAPI.tidalCacheLookup) {
       await syncTidalCachedFile(track, false).catch(() => {});
-      if (state.queue[state.currentTrackIndex] !== track) return;
+      if (replaced()) return;
     }
     if (needSoxOrExclusiveFast && window.electronAPI && window.electronAPI.getSoxStreamUrl) {
       playerArtist.textContent = `⏳ 正在連接 TIDAL Hi-Res 官方音訊串流...`;
       await resolveTidalCachedFile(track, 'HI_RES_LOSSLESS');
-      if (state.queue[state.currentTrackIndex] !== track) return;
+      if (replaced()) return;
       if (track.filePath && String(track.filePath).endsWith('.flac')) {
         playerArtist.textContent = `⚡ 正在透過 DSP 升頻引擎調變 TIDAL 音訊...`;
         await playSoxTrack(track, 0);
+        if (state.queue[state.currentTrackIndex] !== track) return;
+        if (window.RooZoneGroup) window.RooZoneGroup.onPlay(track, 0);
         setPlayerArtistLine(track);
         if (track.duration) totalTimeLabel.textContent = formatDuration(track.duration);
         prefetchNextTidalTracks();
@@ -17482,6 +17488,7 @@ async function playCurrentTrack() {
         });
 
     getTidalStreamPromise.then(async (info) => {
+      if (replaced()) return;
       if (!info || !info.url) throw new Error('未取得有效音訊串流');
 
       const needSoxOrExclusive = localDspActive(track) || (typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk());
@@ -17517,9 +17524,11 @@ async function playCurrentTrack() {
             }
           }
         }
+        if (cached) track.filePath = cached;
+        if (replaced()) return;
         if (cached) {
-          track.filePath = cached;
           await playSoxTrack(track, 0);
+          if (state.queue[state.currentTrackIndex] !== track) return;
           if (window.RooZoneGroup) window.RooZoneGroup.onPlay(track, 0);
           setPlayerArtistLine(track);
           if (track.duration) totalTimeLabel.textContent = formatDuration(track.duration);
@@ -17533,6 +17542,7 @@ async function playCurrentTrack() {
         nativeAudio.src = track.streamUrl;
       }
       return nativeAudio.play().then(() => {
+        if (replaced()) return;
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         setPlayerArtistLine(track);
@@ -17542,6 +17552,7 @@ async function playCurrentTrack() {
         prefetchNextTidalTracks();
       });
     }).catch(err => {
+      if (replaced()) return;
       console.error('TIDAL stream play error:', err);
       playerArtist.textContent = `TIDAL 串流錯誤: ${err.message || '無法取得音訊'}`;
       showToast(`❌ TIDAL 播放失敗: ${err.message}`);
@@ -17572,15 +17583,18 @@ async function playCurrentTrack() {
         });
 
     streamPromise.then(streamUrl => {
+      if (replaced()) return;
       if (!streamUrl) throw new Error('未取得有效音訊串流');
       return setupAndPlay(streamUrl);
     }).then(() => {
+      if (replaced()) return;
       state.isPlaying = true;
       updatePlayPauseBtnUI();
       setPlayerArtistLine(track);
       totalTimeLabel.textContent = formatDuration(track.duration || 30);
       showToast(`🎵 正在播放 KKBOX 線上串流: 《${track.title}》`);
     }).catch(err => {
+      if (replaced()) return;
       console.error('KKBOX stream play error:', err);
       playerArtist.textContent = `KKBOX 串流錯誤: ${err.message || '無法取得音訊'}`;
       showToast(`❌ KKBOX 播放失敗: ${err.message}`);
@@ -17619,32 +17633,73 @@ async function playCurrentTrack() {
     stopDemoSynth();
 
     const mediaUrl = window.electronAPI ? window.electronAPI.getMediaUrl(track.filePath) : track.filePath;
+    const play = beginLocalPlay(track);
     nativeAudio.src = mediaUrl;
     nativeAudio.play().then(() => {
-      state.isPlaying = true;
-      updatePlayPauseBtnUI();
-      if (window.RooZoneGroup) window.RooZoneGroup.onPlay(track, 0);
+      if (play.replaced()) return;
+      play.setPlaying(true);
+      if (window.RooZoneGroup && state.activeAudioZone === play.zoneId) window.RooZoneGroup.onPlay(track, 0);
     }).catch(err => {
+      if (play.replaced()) return;
       console.warn('Direct native audio play error, checking engine fallback:', err);
       if (window.electronAPI && window.electronAPI.getSoxStreamUrl && track.filePath) {
-        playSoxTrack(track, 0, { fallbackFromNative: true });
+        playSoxTrack(track, 0, { fallbackFromNative: true, zoneId: play.zoneId });
         return;
       }
-      playerArtist.textContent = `播放錯誤: ${err.message || '無法解碼音訊檔案'}`;
-      state.isPlaying = false;
-      updatePlayPauseBtnUI();
+      play.say(`播放錯誤: ${err.message || '無法解碼音訊檔案'}`);
+      play.setPlaying(false);
     });
   }
+}
+
+// 每次開始或停止本機播放就遞增。準備串流要一段時間，準備好時號碼已不同，就是被後來的操作取代
+let localPlayGen = 0;
+
+// 本機輸出（<audio> 與獨佔輸出）在切到其他裝置後，仍屬於這個區域
+let backgroundEngineZoneId = 'local';
+
+// 一次本機播放所屬的區域與它的音效設定。準備期間切到其他裝置，仍以原本的區域繼續
+function beginLocalPlay(track, zoneId = isLocalOrAsioZone(state.activeAudioZone) ? (state.activeAudioZone || 'local') : backgroundEngineZoneId) {
+  const gen = ++localPlayGen;
+  const inBackground = zoneId !== (state.activeAudioZone || 'local');
+  const zone = inBackground ? ensureZoneState(zoneId) : null;
+  const dsp = cloneDspConfig(inBackground ? getZoneDspProfile(zoneId) : state.dsp);
+  const shown = () => (state.activeAudioZone || 'local') === zoneId;
+  rememberLocalStreamFormat(track, zoneId, dsp);
+  return {
+    zoneId,
+    zone,
+    dsp,
+    replaced: () => gen !== localPlayGen,
+    say(text) { if (shown()) playerArtist.textContent = text; },
+    toast(text) { if (shown()) showToast(text); },
+    setPlaying(playing) {
+      if (shown()) {
+        state.isPlaying = playing;
+        updatePlayPauseBtnUI();
+        return;
+      }
+      ensureZoneState(zoneId).isPlaying = playing;
+      syncReplayGainPlaybackPauseState();
+      renderAudioDevicesList();
+    },
+    started() {
+      this.setPlaying(true);
+      if (shown()) updateSignalPathUI(track);
+    }
+  };
 }
 
 // ----------------- DSD Direct Streaming Engine -----------------
 let isCurrentDsd = false;
 let currentDsdOffset = 0;
 
-async function playDsdTrack(track, startSec = 0) {
+async function playDsdTrack(track, startSec = 0, opts = {}) {
   isCurrentDsd = true;
+  isCurrentSox = false;
   currentDsdOffset = startSec;
-  rememberLocalStreamFormat(track);
+  const play = beginLocalPlay(track, opts.zoneId);
+  const { zoneId, replaced } = play;
 
   try {
     if ((!track.duration || track.duration === 0) && window.electronAPI && window.electronAPI.getAudioDuration) {
@@ -17656,18 +17711,19 @@ async function playDsdTrack(track, startSec = 0) {
       }).catch(() => {});
     }
 
-    const rgInfo = computeReplayGainInfo(track);
+    const rgInfo = computeReplayGainInfo(track, play.dsp, play.zone);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
 
     // WASAPI / ASIO 獨佔輸出：ASIO 支援 Native DSD 時優先直出原始 1-bit DSF 串流；否則檢查 DSD64 DoP
-    const isAsio = isAsioZone(state.activeAudioZone);
-    const useEx = exclusiveShouldUse() && exclusiveZoneOk();
+    const isAsio = isAsioZone(zoneId);
+    const useEx = exclusiveShouldUse(zoneId) && exclusiveZoneOk(zoneId);
     if (useEx) {
-      await exclusiveEnsureCapability(false);
+      await exclusiveEnsureCapability(false, zoneId);
+      if (replaced()) return;
     }
     const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
-    const dsp = effectiveDspForTrack(track);
-    const direct = dsfDirectActive(track);
+    const dsp = effectiveDspForTrack(track, play.dsp);
+    const direct = dsfDirectActive(track, play.dsp);
     const wantDop = dsp.dsdTransport === 'dop';
     const peqJson = peqPayloadJson(dsp);
     const convJson = convPayloadJson(dsp);
@@ -17676,60 +17732,61 @@ async function playDsdTrack(track, startSec = 0) {
     const nativeDsdRate = (Number(track.sampleRate) >= 2822400) ? Number(track.sampleRate) : 2822400;
     if (useEx && isAsio && !wantDop && !peqJson && !convJson && !extraActive && rgGainDb === null && (startSec === 0 || direct) && exclusiveSupportedDsdRates().includes(nativeDsdRate)) {
       const nativeUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, 0, '', '', null, false, false, true, '');
-      if (nativeUrl && await exclusiveStartStream(track, 0, nativeUrl, nativeDsdRate, { dsdNative: true, pcmBits: 1 })) {
-        if (startSec > 0) exclusiveSeekTo(startSec); // 原生 DSD 串流一律從頭開始，再跳到目前位置
-        state.isPlaying = true;
-        updatePlayPauseBtnUI();
-        updateSignalPathUI(track);
-        showToast(`🎚️ ${outLabel}: Native ${dsdRateName(nativeDsdRate)} (${(nativeDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
+      if (replaced()) return;
+      if (nativeUrl && await exclusiveStartStream(track, 0, nativeUrl, nativeDsdRate, { play, dsdNative: true, pcmBits: 1 })) {
+        if (startSec > 0) exclusiveSeekTo(startSec, track); // 原生 DSD 串流一律從頭開始，再跳到目前位置
+        play.started();
+        play.toast(`🎚️ ${outLabel}: Native ${dsdRateName(nativeDsdRate)} (${(nativeDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
         return;
       }
+      if (replaced()) return;
     }
     if (wantDop && useEx && exclusiveSupportedRates().includes(176400)) {
       const dopUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqJson, convJson, rgGainDb, true, false, false, dspExtraJson);
-      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400, { pcmBits: 24 })) {
-        state.isPlaying = true;
-        updatePlayPauseBtnUI();
-        updateSignalPathUI(track);
-        showToast(`🎚️ ${outLabel}: DSD64 DoP (176.4kHz / 24-bit) 直出`);
+      if (replaced()) return;
+      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400, { play, pcmBits: 24 })) {
+        play.started();
+        play.toast(`🎚️ ${outLabel}: DSD64 DoP (176.4kHz / 24-bit) 直出`);
         return;
       }
+      if (replaced()) return;
     }
 
     const streamUrl = await window.electronAPI.getDsdStreamUrl(track.filePath, startSec, peqJson, convJson, rgGainDb, false, false, false, dspExtraJson);
+    if (replaced()) return;
     if (!streamUrl) {
-      playerArtist.textContent = '無法建立 DSD 串流服務';
+      play.say('無法建立 DSD 串流服務');
       return;
     }
 
     // WASAPI / ASIO 獨佔輸出：DSF 轉 PCM 固定輸出 88.2kHz/24-bit，裝置需支援 88.2k 獨佔格式
     if (useEx) {
       const exRate = exclusiveChooseRate(88200, 88200);
-      if (exRate === 88200 && await exclusiveStartStream(track, startSec, streamUrl, exRate, { pcmBits: 24 })) {
-        state.isPlaying = true;
-        updatePlayPauseBtnUI();
-        updateSignalPathUI(track);
-        showToast(`🎚️ ${outLabel}: DSD ➔ 24-bit/88.2kHz 直出`);
+      if (exRate === 88200 && await exclusiveStartStream(track, startSec, streamUrl, exRate, { play, pcmBits: 24 })) {
+        play.started();
+        play.toast(`🎚️ ${outLabel}: DSD ➔ 24-bit/88.2kHz 直出`);
         return;
       }
-      exclusiveFallbackShared(exRate === 88200 ? '獨佔輸出啟動失敗' : '輸出裝置不支援 88.2kHz 獨佔格式');
+      if (replaced()) return;
+      exclusiveFallbackShared(exRate === 88200 ? '獨佔輸出啟動失敗' : '輸出裝置不支援 88.2kHz 獨佔格式', zoneId);
       if (isAsio) return;
     }
 
     nativeAudio.src = streamUrl;
     nativeAudio.play().then(() => {
-      state.isPlaying = true;
-      updatePlayPauseBtnUI();
-      showToast(`⚡ DSD 啟用: 即時轉為 24-bit/88.2kHz PCM 發燒音質`);
+      if (replaced()) return;
+      play.setPlaying(true);
+      play.toast(`⚡ DSD 啟用: 即時轉為 24-bit/88.2kHz PCM 發燒音質`);
     }).catch(err => {
+      if (replaced()) return;
       console.error('DSD play error:', err);
-      playerArtist.textContent = `DSD 播放錯誤: ${err.message || '解碼失敗'}`;
-      state.isPlaying = false;
-      updatePlayPauseBtnUI();
+      play.say(`DSD 播放錯誤: ${err.message || '解碼失敗'}`);
+      play.setPlaying(false);
     });
   } catch (err) {
+    if (replaced()) return;
     console.error('getDsdStreamUrl error:', err);
-    playerArtist.textContent = `DSD 解碼服務錯誤: ${err.message}`;
+    play.say(`DSD 解碼服務錯誤: ${err.message}`);
   }
 }
 
@@ -17943,7 +18000,8 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
   isCurrentSox = true;
   isCurrentDsd = false;
   currentSoxOffset = startSec;
-  rememberLocalStreamFormat(track);
+  const play = beginLocalPlay(track, opts.zoneId);
+  const { zoneId, dsp, replaced } = play;
 
   try {
     if ((!track.duration || track.duration === 0) && window.electronAPI && window.electronAPI.getAudioDuration) {
@@ -17955,12 +18013,12 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
       }).catch(() => {});
     }
 
-    const engineOn = !isAnalogExclusiveMode() && !!(state.dsp && state.dsp.enabled);
+    const engineOn = !isAnalogExclusiveMode(dsp) && !!dsp.enabled;
     const srcRate = track.sampleRate || 44100;
-    const rawTargetRate = engineOn ? calculateTargetSampleRate(srcRate, state.dsp.rateMode) : srcRate;
-    const requestedDsd = engineOn && isDsdRateMode(state.dsp.rateMode);
-    const isAsio = isAsioZone(state.activeAudioZone);
-    const useExclusive = !!(exclusiveShouldUse() && exclusiveZoneOk());
+    const rawTargetRate = engineOn ? calculateTargetSampleRate(srcRate, dsp.rateMode) : srcRate;
+    const requestedDsd = engineOn && isDsdRateMode(dsp.rateMode);
+    const isAsio = isAsioZone(zoneId);
+    const useExclusive = !!(exclusiveShouldUse(zoneId) && exclusiveZoneOk(zoneId));
     // 本機 System Output 無法直出 1-bit DSF 串流：
     // - 共享模式（WebView2 <audio>）：安全上限 96kHz（44.1k→88.2kHz、48k→96kHz，避免 176.4k/192k/384k 觸發瀏覽器不支援錯誤）
     // - WASAPI 獨佔模式：以 4x 整數倍 24-bit PCM（由 exclusiveChooseRate 依裝置支援上限裁切）
@@ -17971,46 +18029,47 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     else if (requestedDsd) targetRate = calculateTargetSampleRate(srcRate, '4x');
     const isDsd = false;
     const dsdMode = '';
-    const dsdOrder = state.dsp.dsdOrder || 5;
-    const filterPhase = state.dsp.filterPhase || 'precise-linear';
-    const dither = (state.dsp && state.dsp.dither) || 'tpdf';
-    const rgInfo = computeReplayGainInfo(track);
+    const dsdOrder = dsp.dsdOrder || 5;
+    const filterPhase = dsp.filterPhase || 'precise-linear';
+    const dither = dsp.dither || 'tpdf';
+    const rgInfo = computeReplayGainInfo(track, dsp, play.zone);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
 
     // WASAPI / ASIO 獨佔輸出：ASIO 支援 Native DSD 時優先以 1-bit DSF 漸進串流直出；其次 DoP；否則 24/32-bit PCM
     const outLabel = isAsio ? `ASIO (${(state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO'})` : 'WASAPI 獨佔輸出';
     if (useExclusive) {
-      await exclusiveEnsureCapability(false);
+      await exclusiveEnsureCapability(false, zoneId);
+      if (replaced()) return;
     }
-    const wantDop = !!(state.dsp && state.dsp.dsdTransport === 'dop');
-    const peqJson = peqPayloadJson();
-    const convJson = convPayloadJson();
-    const dspExtraJson = dspExtraPayloadJson();
+    const wantDop = dsp.dsdTransport === 'dop';
+    const peqJson = peqPayloadJson(dsp);
+    const convJson = convPayloadJson(dsp);
+    const dspExtraJson = dspExtraPayloadJson(dsp);
     if (requestedDsd && useExclusive && isAsio && !wantDop) {
-      for (const targetDsdRate of asioDsdRates(state.dsp, srcRate)) {
+      for (const targetDsdRate of asioDsdRates(dsp, srcRate)) {
         const dsdUrl = await window.electronAPI.getSoxStreamUrl(
-          track.filePath, startSec, 0, state.dsp.rateMode, dsdOrder, filterPhase,
+          track.filePath, startSec, 0, dsp.rateMode, dsdOrder, filterPhase,
           peqJson, convJson, dither, rgGainDb, false, targetDsdRate % 48000 === 0,
           null, false, true, dspExtraJson
         );
-        if (dsdUrl && await exclusiveStartStream(track, startSec, dsdUrl, targetDsdRate, { dsdNative: true, pcmBits: 1 })) {
-          state.isPlaying = true;
-          updatePlayPauseBtnUI();
-          updateSignalPathUI(track);
-          showToast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ Native ${String(state.dsp.rateMode).toUpperCase()} (${(targetDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
+        if (replaced()) return;
+        if (dsdUrl && await exclusiveStartStream(track, startSec, dsdUrl, targetDsdRate, { play, dsdNative: true, pcmBits: 1 })) {
+          play.started();
+          play.toast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ Native ${String(dsp.rateMode).toUpperCase()} (${(targetDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
           return;
         }
+        if (replaced()) return;
       }
     }
     if (requestedDsd && wantDop && useExclusive && exclusiveSupportedRates().includes(176400)) {
       const dopUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, 176400, 'dsd64', dsdOrder, filterPhase, peqJson, convJson, dither, rgGainDb, true, false, null, false, false, dspExtraJson);
-      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400, { pcmBits: 24 })) {
-        state.isPlaying = true;
-        updatePlayPauseBtnUI();
-        updateSignalPathUI(track);
-        showToast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ DSD64 DoP (176.4kHz / 24-bit) 直出`);
+      if (replaced()) return;
+      if (dopUrl && await exclusiveStartStream(track, startSec, dopUrl, 176400, { play, pcmBits: 24 })) {
+        play.started();
+        play.toast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ DSD64 DoP (176.4kHz / 24-bit) 直出`);
         return;
       }
+      if (replaced()) return;
     }
 
     // WASAPI / ASIO 獨佔輸出：優先在請求串流前即選擇 32-bit/24-bit 與目標取樣率，避免 705.6k/768k 觸發不必要的一整首重算
@@ -18021,78 +18080,80 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
         const progressive = exRate >= 352800 || outBits === 32;
         const exUrl = await window.electronAPI.getSoxStreamUrl(
           track.filePath, startSec, exRate, '', dsdOrder, filterPhase,
-          peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          peqJson, convJson, dither, rgGainDb, false, !!dsp.dsd48k,
           outBits, false, progressive, dspExtraJson
         );
-        if (exUrl && await exclusiveStartStream(track, startSec, exUrl, exRate, { pcmBits: outBits })) {
-          state.isPlaying = true;
-          updatePlayPauseBtnUI();
-          updateSignalPathUI(track);
-          showToast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ ${formatKhz(exRate)} ${outBits}-bit 直出`);
+        if (replaced()) return;
+        if (exUrl && await exclusiveStartStream(track, startSec, exUrl, exRate, { play, pcmBits: outBits })) {
+          play.started();
+          play.toast(`🎚️ ${outLabel}: ${formatKhz(srcRate)} ➔ ${formatKhz(exRate)} ${outBits}-bit 直出`);
           return;
         }
-        exclusiveFallbackShared('獨佔輸出啟動失敗');
+        if (replaced()) return;
+        exclusiveFallbackShared('獨佔輸出啟動失敗', zoneId);
       } else {
-        exclusiveFallbackShared(`裝置最高取樣率低於來源 ${formatKhz(srcRate)}`);
+        exclusiveFallbackShared(`裝置最高取樣率低於來源 ${formatKhz(srcRate)}`, zoneId);
       }
       if (isAsio) return;
     }
 
-    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k), null, false, false, dspExtraJson);
+    const streamUrl = await window.electronAPI.getSoxStreamUrl(track.filePath, startSec, targetRate, dsdMode, dsdOrder, filterPhase, peqJson, convJson, dither, rgGainDb, false, !!dsp.dsd48k, null, false, false, dspExtraJson);
+    if (replaced()) return;
     if (!streamUrl) {
-      playerArtist.textContent = '無法建立 SoX 升頻串流服務';
+      play.say('無法建立 SoX 升頻串流服務');
       return;
     }
 
     nativeAudio.src = streamUrl;
     nativeAudio.play().then(() => {
-      state.isPlaying = true;
-      updatePlayPauseBtnUI();
+      if (replaced()) return;
+      play.setPlaying(true);
       const phaseText = filterLabel(filterPhase);
       if (opts && opts.fallbackFromNative) {
-        showToast(`🔄 瀏覽器不支援此格式，已自動改由引擎轉為 ${formatKhz(targetRate)} 24-bit PCM 播放`);
+        play.toast(`🔄 瀏覽器不支援此格式，已自動改由引擎轉為 ${formatKhz(targetRate)} 24-bit PCM 播放`);
       } else if (requestedDsd) {
-        showToast(`本機輸出不支援原生 DSD 串流，已自動以 ${formatKhz(targetRate)} 24-bit PCM（${phaseText}）升頻播放`);
+        play.toast(`本機輸出不支援原生 DSD 串流，已自動以 ${formatKhz(targetRate)} 24-bit PCM（${phaseText}）升頻播放`);
       } else if (isDsd) {
-        const mhz = getDsdMhz(state.dsp.rateMode);
-        showToast(`⚡ 1-bit DSD 調變: PCM ➔ ${state.dsp.rateMode.toUpperCase()} (${dsdOrderLabel(dsdOrder)} • ${phaseText} • ${mhz})`);
+        const mhz = getDsdMhz(dsp.rateMode);
+        play.toast(`⚡ 1-bit DSD 調變: PCM ➔ ${dsp.rateMode.toUpperCase()} (${dsdOrderLabel(dsdOrder)} • ${phaseText} • ${mhz})`);
       } else if (!engineOn) {
         const proc = [];
-        if (countActivePeqBands() > 0) proc.push(`PEQ ${countActivePeqBands()} 段`);
-        if (buildConvPayload()) proc.push('卷積 IR');
-        showToast(`🎚️ 原生採樣率處理 (${formatKhz(targetRate)} 24-bit): ${proc.length > 0 ? proc.join(' + ') : '24-bit WAV 直出'}`);
+        if (countActivePeqBands(dsp) > 0) proc.push(`PEQ ${countActivePeqBands(dsp)} 段`);
+        if (buildConvPayload(dsp)) proc.push('卷積 IR');
+        play.toast(`🎚️ 原生採樣率處理 (${formatKhz(targetRate)} 24-bit): ${proc.length > 0 ? proc.join(' + ') : '24-bit WAV 直出'}`);
       } else {
         const trkFmt = getAudioFormatFromPath(track.filePath || track.fileName, track.formatName || 'PCM').toUpperCase();
-        showToast(`🎛️ PCM 升頻: ${formatKhz(track.sampleRate || 44100)} ➔ ${formatKhz(targetRate)} (24-bit • ${phaseText} • ${trkFmt})`);
+        play.toast(`🎛️ PCM 升頻: ${formatKhz(track.sampleRate || 44100)} ➔ ${formatKhz(targetRate)} (24-bit • ${phaseText} • ${trkFmt})`);
       }
     }).catch(err => {
+      if (replaced()) return;
       console.error('SoX play error:', err);
       if (opts && opts.fallbackFromNative) {
         isCurrentSox = false;
         currentSoxOffset = 0;
-        state.isPlaying = false;
-        updatePlayPauseBtnUI();
-        playerArtist.textContent = `播放錯誤: ${err.message || '無法解碼音訊檔案'}`;
-        showToast('❌ 無法解碼或播放此音訊格式');
+        play.setPlaying(false);
+        play.say(`播放錯誤: ${err.message || '無法解碼音訊檔案'}`);
+        play.toast('❌ 無法解碼或播放此音訊格式');
         return;
       }
-      playerArtist.textContent = `SoX 播放異常，正在切換原生播放...`;
+      play.say(`SoX 播放異常，正在切換原生播放...`);
       isCurrentSox = false;
       currentSoxOffset = 0;
       nativeAudio.src = window.electronAPI ? window.electronAPI.getMediaUrl(track.filePath) : track.filePath;
       nativeAudio.play().then(() => {
-        state.isPlaying = true;
-        updatePlayPauseBtnUI();
-        setPlayerArtistLine(track);
+        if (replaced()) return;
+        play.setPlaying(true);
+        if (state.activeAudioZone === zoneId) setPlayerArtistLine(track);
       }).catch(e => {
+        if (replaced()) return;
         console.error('Fallback error:', e);
-        state.isPlaying = false;
-        updatePlayPauseBtnUI();
+        play.setPlaying(false);
       });
     });
   } catch (err) {
+    if (replaced()) return;
     console.error('getSoxStreamUrl error:', err);
-    playerArtist.textContent = `SoX 升頻解碼服務錯誤: ${err.message}`;
+    play.say(`SoX 升頻解碼服務錯誤: ${err.message}`);
   }
 }
 
@@ -23629,8 +23690,7 @@ function togglePlayPause() {
       return;
     }
     if (exclusiveActive) {
-      exclusiveEndedFired = false;
-      try { window.electronAPI.exclusiveResume(); } catch (err) {}
+      exclusiveResumePlayback();
     } else if (currentTrack.isKkbox || (currentTrack.isTidal && !currentTrack.filePath)) {
       if (nativeAudio.getAttribute('src') && nativeAudio.src !== window.location.href) {
         nativeAudio.play().then(() => {
@@ -24750,12 +24810,17 @@ let exclusiveOldUntilSec = 0;      // 這一秒之前的串流內容仍是更改
 let exclusiveStreamStartSec = 0;   // 目前串流的起點（絕對秒）
 let exclusivePosSec = 0;           // helper 位置事件換算出的絕對播放位置（秒）
 let exclusiveEndedFired = false;
+let exclusiveStreamUrl = '';       // 目前串流的網址
+let exclusiveSeekSeq = 0;
+let exclusiveResumeAt = null;      // 暫停時選了串流裡還沒有的位置：{ track, sec }，繼續播放時從那裡開始
+let exclusiveStartSeq = 0;
 let exclusiveFallbackAt = 0;       // 最近一次退回共享的時間戳（避免每首都重試、每首都跳訊息）
 let exclusiveEventTap = null;      // 自我測試攔截點：回傳 true 表示事件已由測試接管
 let _queueEditEpoch = 0; // 佇列順序每次編輯遞增，讓進行中的預掛作廢
 let exclusiveGaplessQueuedFor = -1; // 已預掛 True Gapless 的曲目索引
 let exclusiveGaplessNextIdx = -1;   // 預掛下一首佇列索引
 let exclusiveGaplessNextTrack = null; // 預掛下一首曲目物件
+let exclusiveGaplessNextUrl = '';
 
 // helper 的 pos 事件最快 250ms 一次（tools/rp-wasapi-exclusive.cs）。播放位置若只跟著事件走，
 // 就會出現 0.25 秒的階梯：進度條跳格、NOW PLAYING 頻譜連續幾次取到同一窗再突然跳一格（卡頓）。
@@ -24802,12 +24867,12 @@ function exclusiveApiOk() {
   return !window.rooIsMac && !!(window.electronAPI && window.electronAPI.exclusiveStart && window.electronAPI.exclusiveProbe);
 }
 
-function exclusiveZoneOk() {
-  return isLocalOrAsioZone(state.activeAudioZone) && !state.activeDlnaDevice;
+function exclusiveZoneOk(zoneId = state.activeAudioZone) {
+  return isLocalOrAsioZone(zoneId) && (zoneId !== state.activeAudioZone || !state.activeDlnaDevice);
 }
 
-function exclusiveShouldUse() {
-  return isAsioZone(state.activeAudioZone) || !!state.exclusive;
+function exclusiveShouldUse(zoneId = state.activeAudioZone) {
+  return isAsioZone(zoneId) || !!state.exclusive;
 }
 
 function isDsdFilePath(filePath) {
@@ -24841,9 +24906,9 @@ let _exclusiveCapProbePromise = null;
 let _exclusiveCapProbeTarget = undefined;
 let _exclusiveCapProbeSeq = 0;
 
-async function exclusiveEnsureCapability(force = false) {
+async function exclusiveEnsureCapability(force = false, zoneId = state.activeAudioZone) {
   if (!exclusiveApiOk()) return null;
-  const targetDevId = isAsioZone(state.activeAudioZone) ? state.activeAudioZone : null;
+  const targetDevId = isAsioZone(zoneId) ? zoneId : null;
   const cachedMatches = exclusiveCap && (
     targetDevId ? exclusiveCap.deviceId === targetDevId : !isAsioZone(exclusiveCap.deviceId)
   );
@@ -24907,8 +24972,11 @@ async function exclusiveStartStream(track, startSec, streamUrl, rate, extra = {}
   exclusiveGaplessQueuedFor = -1;
   exclusiveGaplessNextIdx = -1;
   exclusiveGaplessNextTrack = null;
-  const targetDevId = isAsioZone(state.activeAudioZone)
-    ? state.activeAudioZone
+  exclusiveResumeAt = null;
+  const zoneId = extra.play ? extra.play.zoneId : state.activeAudioZone;
+  const startSeq = ++exclusiveStartSeq;
+  const targetDevId = isAsioZone(zoneId)
+    ? zoneId
     : ((exclusiveCap && !isAsioZone(exclusiveCap.deviceId) && exclusiveCap.deviceId) || '');
   const dsdNative = !!extra.dsdNative;
   const pcmBits = Number(extra.pcmBits) || (dsdNative ? 1 : 24);
@@ -24924,6 +24992,11 @@ async function exclusiveStartStream(track, startSec, streamUrl, rate, extra = {}
   } catch (err) {
     res = { ok: false, msg: String((err && err.message) || err) };
   }
+  if (extra.play && extra.play.replaced()) {
+    // 等待期間已改播別首或停止
+    if (startSeq === exclusiveStartSeq && res && res.ok) window.electronAPI.exclusiveStop().catch(() => {});
+    return false;
+  }
   if (!res || !res.ok) {
     exclusiveActive = false;
     exclusiveRate = 0;
@@ -24935,6 +25008,7 @@ async function exclusiveStartStream(track, startSec, streamUrl, rate, extra = {}
   exclusiveRate = rate;
   exclusiveDsdNative = dsdNative;
   exclusiveBits = pcmBits;
+  exclusiveStreamUrl = streamUrl;
   exclusiveStreamStartSec = startSec;
   exclusiveOldUntilSec = 0;
   exclusiveSetAuthoritativePos(startSec);
@@ -24943,9 +25017,13 @@ async function exclusiveStartStream(track, startSec, streamUrl, rate, extra = {}
   return true;
 }
 
-function exclusiveStopStream() {
+// keepPlay：正在開始的播放要改用共享模式繼續
+function exclusiveStopStream({ keepPlay = false } = {}) {
   const wasActive = exclusiveActive;
+  if (!keepPlay) localPlayGen++;
   exclusiveActive = false;
+  exclusiveStreamUrl = '';
+  exclusiveResumeAt = null;
   exclusiveRate = 0;
   exclusiveDsdNative = false;
   exclusiveBits = 24;
@@ -24994,14 +25072,20 @@ function releaseExclusiveLineOut() {
 }
 
 // 獨佔失敗：WASAPI 退回共享模式並關閉開關；ASIO 失敗則停止播放並明確提示（不誤播本機喇叭、不覆寫本機獨佔設定）
-function exclusiveFallbackShared(msg) {
+function exclusiveFallbackShared(msg, zoneId = state.activeAudioZone) {
   const now = Date.now();
   const notify = now - exclusiveFallbackAt >= 8000;
   exclusiveFallbackAt = now;
-  exclusiveStopStream();
-  if (isAsioZone(state.activeAudioZone)) {
-    state.isPlaying = false;
-    updatePlayPauseBtnUI();
+  exclusiveStopStream({ keepPlay: true });
+  if (isAsioZone(zoneId)) {
+    if (zoneId === state.activeAudioZone) {
+      state.isPlaying = false;
+      updatePlayPauseBtnUI();
+    } else {
+      ensureZoneState(zoneId).isPlaying = false;
+      syncReplayGainPlaybackPauseState();
+      renderAudioDevicesList();
+    }
     updateExclusiveBtnState();
     if (notify) showToast(`❌ ASIO 輸出無法使用（${msg || '驅動程式未就緒或取樣率不支援'}）`);
     return;
@@ -25021,13 +25105,33 @@ function exclusiveHandleEnded() {
   onTrackEnded();
 }
 
-function exclusiveSeekTo(targetSec) {
+// 暫停後繼續播放
+function exclusiveResumePlayback() {
+  exclusiveEndedFired = false;
+  const at = exclusiveResumeAt;
+  exclusiveResumeAt = null;
+  if (at) {
+    if (isDsdFilePath(at.track.filePath)) return playDsdTrack(at.track, at.sec);
+    return playSoxTrack(at.track, at.sec);
+  }
+  return window.electronAPI.exclusiveResume().catch(() => {});
+}
+
+function exclusiveSeekTo(targetSec, track = state.queue[state.currentTrackIndex]) {
   if (!exclusiveActive || !exclusiveApiOk()) return false;
-  const track = state.queue[state.currentTrackIndex];
-  if (state.isPlaying && track && track.filePath && targetSec < Math.max(exclusiveStreamStartSec, exclusiveOldUntilSec)) {
-    // 串流裡沒有這個位置，或仍是更改前的設定
-    if (isDsdFilePath(track.filePath)) playDsdTrack(track, targetSec);
+  const seekSeq = ++exclusiveSeekSeq;
+  exclusiveResumeAt = null;
+  const startOver = () => {
+    if (!state.isPlaying) {
+      exclusiveResumeAt = { track, sec: targetSec };
+      exclusiveSetAuthoritativePos(targetSec);
+    } else if (isDsdFilePath(track.filePath)) playDsdTrack(track, targetSec);
     else playSoxTrack(track, targetSec);
+  };
+  const canStartOver = !!(track && track.filePath);
+  if (canStartOver && targetSec < Math.max(exclusiveStreamStartSec, exclusiveOldUntilSec)) {
+    // 串流裡沒有這個位置，或仍是更改前的設定
+    startOver();
     return true;
   }
   const rel = Math.max(0, targetSec - exclusiveStreamStartSec);
@@ -25036,7 +25140,11 @@ function exclusiveSeekTo(targetSec) {
   exclusiveGaplessQueuedFor = -1;
   exclusiveGaplessNextIdx = -1;
   exclusiveGaplessNextTrack = null;
-  try { window.electronAPI.exclusiveSeek(rel); } catch (err) {}
+  const url = exclusiveStreamUrl;
+  window.electronAPI.exclusiveSeek(rel, canStartOver ? url : null).then(res => {
+    // 這個位置還沒算好：等它要很久，從那裡重新開始比較快
+    if (res && res.notReady && seekSeq === exclusiveSeekSeq && exclusiveActive && url === exclusiveStreamUrl) startOver();
+  }).catch(() => {});
   return true;
 }
 
@@ -25069,6 +25177,8 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
   if (!(totalSec > 12 && currentSec > 2 && (totalSec - currentSec) <= leadSec)) return;
   exclusiveGaplessQueuedFor = state.currentTrackIndex;
   const queueEpoch = _queueEditEpoch;
+  const streamUrl = exclusiveStreamUrl;
+  const outdated = () => queueEpoch !== _queueEditEpoch || streamUrl !== exclusiveStreamUrl;
 
   const nextIdx = computeNextQueueIndexForGapless();
   if (nextIdx < 0 || nextIdx >= state.queue.length) return;
@@ -25139,8 +25249,8 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
     }
 
     if (!nextUrl) return;
-    if (queueEpoch !== _queueEditEpoch) {
-      // 準備期間佇列被更動：取消備妥的串流，前振鈴才不會接到目前曲目的結尾
+    if (outdated()) {
+      // 準備期間佇列被更動或已改播別首：取消備妥的串流，前振鈴才不會接到目前曲目的結尾
       try { window.electronAPI.exclusiveClearNext(nextUrl); } catch (err) {}
       return;
     }
@@ -25150,14 +25260,15 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
       dsdNative: exclusiveDsdNative,
       pcmBits: exclusiveBits
     });
-    if (queueEpoch !== _queueEditEpoch) {
-      // 預掛期間佇列被更動：撤回，等下一次進度事件依新順序重新預掛
+    if (outdated()) {
+      // 預掛期間佇列被更動或已改播別首：撤回，等下一次進度事件依新順序重新預掛
       try { window.electronAPI.exclusiveClearNext(nextUrl); } catch (err) {}
       return;
     }
     if (qRes && qRes.ok) {
       exclusiveGaplessNextIdx = nextIdx;
       exclusiveGaplessNextTrack = nextTrack;
+      exclusiveGaplessNextUrl = nextUrl;
     }
   } catch (err) {
     console.warn('Gapless pre-queue skipped:', err);
@@ -25172,16 +25283,31 @@ function applyExclusiveGaplessAdvanceUI() {
   exclusiveGaplessNextTrack = null;
   if (nextIdx < 0 || !nextTrack) return;
 
+  exclusiveStreamUrl = exclusiveGaplessNextUrl;
+  exclusiveStreamStartSec = 0;
+  exclusiveOldUntilSec = 0;
+  exclusiveResumeAt = null;
+  exclusiveEndedFired = false;
+  exclusiveSetAuthoritativePos(0);
+
+  if (!isLocalOrAsioZone(state.activeAudioZone)) {
+    const z = ensureZoneState(backgroundEngineZoneId);
+    rememberLocalStreamFormat(nextTrack, backgroundEngineZoneId, getZoneDspProfile(backgroundEngineZoneId));
+    z.currentTrackIndex = nextIdx;
+    z.currentSec = 0;
+    z.durationSec = nextTrack.duration || 0;
+    renderAudioDevicesList();
+    schedulePersistPlaybackState();
+    return;
+  }
+
   state.currentTrackIndex = nextIdx;
   if (state.isShuffle && state.shufflePointer < state.shuffleOrder.length - 1) {
     state.shufflePointer++;
   }
-  exclusiveStreamStartSec = 0;
-  exclusiveOldUntilSec = 0;
   rememberLocalStreamFormat(nextTrack);
-  exclusiveEndedFired = false;
-  exclusiveSetAuthoritativePos(0);
   schedulePersistPlaybackState();
+  if (window.RooZoneGroup) window.RooZoneGroup.onPlay(nextTrack, 0);
 
   const foundAlbum = findAlbumForTrack(nextTrack);
   if (foundAlbum) recordRecentlyPlayed(foundAlbum);
@@ -25285,7 +25411,7 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       _latestExclusiveStreamId = evStreamId;
     }
     if (ev.ev === 'pos') {
-      if (!exclusiveActive || !exclusiveRate) return;
+      if (!exclusiveActive || !exclusiveRate || exclusiveResumeAt) return;
       const audible = Number(ev.audible) || 0;
       const curSec = exclusiveStreamStartSec + audible / exclusiveRate;
       exclusiveSetAuthoritativePos(curSec);
@@ -25296,10 +25422,11 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       if (total > 0) maybeQueueExclusiveGapless(curSec, total);
       if (total > 0 && exclusivePosSec >= total && exclusiveGaplessNextIdx < 0) exclusiveHandleEnded();
     } else if (ev.ev === 'gapless_advance') {
-      if (exclusiveActive && isLocalOrAsioZone(state.activeAudioZone)) {
+      if (exclusiveActive) {
         // 撤回預掛前裝置端已接到下一首：改播佇列目前真正的下一首
-        if (exclusiveGaplessNextIdx < 0) onTrackEnded();
-        else applyExclusiveGaplessAdvanceUI();
+        if (exclusiveGaplessNextIdx >= 0) applyExclusiveGaplessAdvanceUI();
+        else if (isLocalOrAsioZone(state.activeAudioZone)) onTrackEnded();
+        else advanceBackgroundLocalTrack();
       }
     } else if (ev.ev === 'eof') {
       if (exclusiveActive && _radioUsingExclusive) {
@@ -25309,10 +25436,31 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
           exclusiveHandleEnded();
         } else {
           exclusiveStopStream();
+          advanceBackgroundLocalTrack();
         }
       }
     } else if (ev.ev === 'fail' || ev.ev === 'crashed') {
       if (!exclusiveActive) return;
+      if (ev.code === 'RP-DEVICE-LOST') {
+        if (!isLocalOrAsioZone(state.activeAudioZone) || !isNonQueueSourceActive()) {
+          exclusiveDeviceLost(ev.msg);
+          return;
+        }
+        if (_radioUsingExclusive) {
+          exclusiveCapChecked = false;
+          failInternetRadio(`⚠️ ${ev.msg}，已暫停播放`);
+          return;
+        }
+      }
+      if (!isLocalOrAsioZone(state.activeAudioZone)) {
+        // 播放列顯示的是其他裝置：改以共享模式從同一位置繼續背景的播放
+        const z = ensureZoneState(backgroundEngineZoneId);
+        const bgTrack = z.queue[z.currentTrackIndex];
+        const at = exclusivePosSec;
+        exclusiveFallbackShared(ev.msg, backgroundEngineZoneId);
+        if (z.isPlaying && bgTrack) playBackgroundLocalTrack(backgroundEngineZoneId, bgTrack, at);
+        return;
+      }
       const isViewingLocalOrAsio = isLocalOrAsioZone(state.activeAudioZone);
       const resumeSec = exclusivePosSec;
       const track = state.queue[state.currentTrackIndex];
@@ -25331,6 +25479,27 @@ if (exclusiveApiOk() && window.electronAPI.onExclusiveStatus) {
       }
     }
   });
+}
+
+// 播放中拔掉 DAC 或關掉它的電源：停在目前位置，不改由其他喇叭出聲，也不動獨佔設定
+function exclusiveDeviceLost(msg) {
+  const sec = exclusiveResumeAt ? exclusiveResumeAt.sec : exclusivePosSec;
+  exclusiveCapChecked = false; // 接回來的可能是另一台裝置
+  if (isLocalOrAsioZone(state.activeAudioZone)) {
+    if (window.RooZoneGroup) window.RooZoneGroup.onPause();
+    primeQueueTrack(state.currentTrackIndex, sec);
+    const track = state.queue[state.currentTrackIndex];
+    if (track && track.duration > 0) setScrubberFillPercent((sec / track.duration) * 100);
+    currentTimeLabel.textContent = formatDuration(sec);
+  } else {
+    exclusiveStopStream();
+    const z = ensureZoneState(backgroundEngineZoneId);
+    primeBackgroundTrack(z, sec);
+    z.isPlaying = false;
+    syncReplayGainPlaybackPauseState();
+  }
+  renderAudioDevicesList();
+  showToast(`⚠️ ${msg || '輸出裝置已中斷連線'}，已暫停播放`);
 }
 
 // 關閉獨佔輸出：寫入設定、停止 helper，必要時從目前位置改以共享模式續播
@@ -29375,9 +29544,8 @@ function initAudioZones() {
           if (z && z.isPlaying) {
             z.isPlaying = false;
             pausedAny = true;
-            if (zId === 'local') {
-              if (nativeAudio) nativeAudio.pause();
-              if (typeof exclusiveStopStream === 'function') exclusiveStopStream();
+            if (isLocalOrAsioZone(zId)) {
+              pauseBackgroundLocalPlayback(zId);
             } else if (window.electronAPI && window.electronAPI.pauseDlna) {
               window.electronAPI.pauseDlna(zId).catch(() => {});
             }
@@ -29699,6 +29867,7 @@ function initAudioZones() {
             try { recordTrackPlay(nextTrk); } catch (_) {}
           }
           syncPlayerBarForActiveZone();
+          if (nextTrk && window.RooZoneGroup) window.RooZoneGroup.onPlay(nextTrk, 0);
           if (queued.oldDsp && nextTrk && !dsfDirectActive(nextTrk)) applyDspToNetworkTrack(nextTrk);
           if (typeof updateQueueActiveItem === 'function') updateQueueActiveItem();
           if (typeof syncWebDisplayState === 'function') {
@@ -30125,6 +30294,12 @@ async function stepZoneInlineTrack(zoneId, direction) {
 
   const z = state.zones && state.zones[zoneId];
   if (!z || !Array.isArray(z.queue) || z.queue.length === 0) return;
+  if (isLocalOrAsioZone(zoneId) && isLocalOrAsioZone(state.activeAudioZone)) {
+    if (!await switchLocalOutputInline(zoneId)) return;
+    if (direction < 0) playPrevTrack();
+    else playNextTrack(false);
+    return;
+  }
 
   let targetIdx = z.currentTrackIndex;
   if (targetIdx < 0 || targetIdx >= z.queue.length) {
@@ -30158,19 +30333,14 @@ async function stepZoneInlineTrack(zoneId, direction) {
   renderAudioDevicesList();
   schedulePersistPlaybackState();
 
+  if (isLocalOrAsioZone(zoneId)) {
+    await playBackgroundLocalTrack(zoneId, track);
+    return;
+  }
+
   try {
     await resolveBackgroundTrackFilePath(track);
-    if (zoneId === 'local') {
-      if (typeof exclusiveStopStream === 'function') exclusiveStopStream();
-      if (nativeAudio) {
-        if (track.filePath && window.electronAPI && window.electronAPI.getMediaUrl) {
-          nativeAudio.src = window.electronAPI.getMediaUrl(track.filePath);
-        } else if (track.streamUrl) {
-          nativeAudio.src = track.streamUrl;
-        }
-        await nativeAudio.play();
-      }
-    } else if (window.electronAPI && window.electronAPI.playDlnaTrack) {
+    if (window.electronAPI && window.electronAPI.playDlnaTrack) {
       const zoneDsp = dspForZone(getZoneDspProfile(zoneId), zoneId);
       const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track, zoneDsp) : null;
       noteDsd48kResult(zoneId, await window.electronAPI.playDlnaTrack(zoneId, track, 0, dspOpts));
@@ -30192,18 +30362,21 @@ async function toggleZoneInlinePlayPause(zoneId) {
   }
   const z = state.zones && state.zones[zoneId];
   if (!z || !z.queue || z.currentTrackIndex < 0 || !z.queue[z.currentTrackIndex]) return;
+  if (isLocalOrAsioZone(zoneId) && isLocalOrAsioZone(state.activeAudioZone)) {
+    if (await switchLocalOutputInline(zoneId)) togglePlayPause();
+    return;
+  }
   if (z.isPlaying) {
     z.isPlaying = false;
-    if (zoneId === 'local') {
-      if (nativeAudio) nativeAudio.pause();
-      if (typeof exclusiveStopStream === 'function') exclusiveStopStream();
+    if (isLocalOrAsioZone(zoneId)) {
+      pauseBackgroundLocalPlayback(zoneId);
     } else if (window.electronAPI && window.electronAPI.pauseDlna) {
       window.electronAPI.pauseDlna(zoneId).catch(() => {});
     }
   } else {
     z.isPlaying = true;
-    if (zoneId === 'local') {
-      if (nativeAudio) nativeAudio.play().catch(() => {});
+    if (isLocalOrAsioZone(zoneId)) {
+      resumeBackgroundLocalPlayback(zoneId);
     } else if (window.electronAPI && window.electronAPI.resumeDlna) {
       window.electronAPI.resumeDlna(zoneId).catch(() => {});
     }
@@ -30621,6 +30794,7 @@ function buildDlnaRxExternalDetail(track, fallbackText = 'DLNA') {
 
 function pauseAppPlaybackForExternalSource(skipSrcFragment = '') {
   try {
+    if (isLocalOrAsioZone(state.activeAudioZone)) localPlayGen++; // 正在準備的播放不再開始
     if (nativeAudio && !nativeAudio.paused && (!skipSrcFragment || !String(nativeAudio.src || '').includes(skipSrcFragment))) {
       nativeAudio.pause();
     }
@@ -31396,7 +31570,7 @@ function bindDlnaReceiverEvents() {
             if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
           }).catch(() => {});
         } else if (typeof exclusiveActive !== 'undefined' && exclusiveActive && window.electronAPI && window.electronAPI.exclusiveResume) {
-          window.electronAPI.exclusiveResume().then(() => {
+          exclusiveResumePlayback().then(() => {
             state.isPlaying = true;
             if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
           }).catch(() => {});
@@ -33776,7 +33950,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
 }
 
 async function advanceBackgroundLocalTrack() {
-  const z = state.zones && state.zones['local'];
+  const z = state.zones && state.zones[backgroundEngineZoneId];
   if (!z || !z.isPlaying) return;
   const nextIdx = nextIndexForZone(z);
   if (nextIdx < 0 || !z.queue[nextIdx]) {
@@ -33791,17 +33965,116 @@ async function advanceBackgroundLocalTrack() {
   z.durationSec = track.duration || 0;
   renderAudioDevicesList();
   schedulePersistPlaybackState();
+  await playBackgroundLocalTrack(backgroundEngineZoneId, track);
+}
+
+// 播放列顯示其他裝置時，在這台電腦上播放，使用該區域自己的音效與輸出設定
+async function playBackgroundLocalTrack(zoneId, track, startSec = 0) {
+  takeBackgroundEngine(zoneId);
+  nativeAudio.pause();
+  exclusiveStopStream();
+  const gen = localPlayGen;
+  const replaced = () => gen !== localPlayGen;
+  const z = ensureZoneState(zoneId);
   try {
-    if (track.filePath && window.electronAPI && window.electronAPI.getMediaUrl) {
-      nativeAudio.src = window.electronAPI.getMediaUrl(track.filePath);
-      await nativeAudio.play();
+    await resolveBackgroundTrackFilePath(track);
+    if (replaced()) return;
+    if (track.filePath && isDsdFilePath(track.filePath)) {
+      await playDsdTrack(track, startSec, { zoneId });
+      return;
     }
+    if (track.filePath && (localDspActive(track, getZoneDspProfile(zoneId), z) || exclusiveShouldUse(zoneId))) {
+      await playSoxTrack(track, startSec, { zoneId });
+      return;
+    }
+    const url = track.filePath ? window.electronAPI.getMediaUrl(track.filePath) : track.streamUrl;
+    if (!url) throw new Error('no audio');
+    isCurrentSox = false;
+    isCurrentDsd = false;
+    currentSoxOffset = 0;
+    currentDsdOffset = 0;
+    nativeAudio.src = url;
+    if (startSec > 0) nativeAudio.currentTime = startSec;
+    await nativeAudio.play();
   } catch (err) {
-    console.warn('[Multi-Zone] Background local auto-next failed:', err);
+    if (replaced()) return;
+    console.warn('[Multi-Zone] Background local playback failed:', err);
     z.isPlaying = false;
     syncReplayGainPlaybackPauseState();
     renderAudioDevicesList();
   }
+}
+
+// 本機輸出一次只能屬於一個區域
+function takeBackgroundEngine(zoneId) {
+  if (backgroundEngineZoneId === zoneId) return;
+  const old = state.zones && state.zones[backgroundEngineZoneId];
+  if (old && old.isPlaying) old.isPlaying = false;
+  backgroundEngineZoneId = zoneId;
+}
+
+// 切到另一個本機輸出前，停掉背景中還在用本機輸出的區域
+function releaseBackgroundEngine(targetId) {
+  if (isLocalOrAsioZone(state.activeAudioZone) || backgroundEngineZoneId === targetId) return;
+  const z = state.zones && state.zones[backgroundEngineZoneId];
+  if (z && z.queue && z.queue[z.currentTrackIndex]) primeBackgroundTrack(z, backgroundLocalPositionSec());
+  takeBackgroundEngine(targetId);
+  exclusiveStopStream();
+  nativeAudio.pause();
+  nativeAudio.removeAttribute('src');
+  nativeAudio.load();
+}
+
+// 這台電腦的兩個輸出不能同時播放：從裝置清單操作另一個時，先切換過去
+async function switchLocalOutputInline(zoneId) {
+  if (onlineBarMode()) return false;
+  const sec = ensureZoneState(zoneId).currentSec || 0;
+  await switchAudioZone(zoneId);
+  if (state.activeAudioZone !== zoneId || !state.queue[state.currentTrackIndex]) return false;
+  primeQueueTrack(state.currentTrackIndex, sec);
+  return true;
+}
+
+function backgroundLocalPositionSec() {
+  if (exclusiveResumeAt) return exclusiveResumeAt.sec;
+  if (exclusiveActive) return exclusiveSmoothedPosSec() || 0;
+  return (isCurrentDsd ? currentDsdOffset : (isCurrentSox ? currentSoxOffset : 0)) + (Number(nativeAudio.currentTime) || 0);
+}
+
+// 目前曲目之後按下播放時，從 sec 秒重新開始
+function primeBackgroundTrack(z, sec) {
+  const track = z.queue[z.currentTrackIndex];
+  if (!track) return;
+  z.queue[z.currentTrackIndex] = Object.assign({}, track, { _restoredSession: true, _resumeAtSec: sec });
+  z.currentSec = sec;
+}
+
+function pauseBackgroundLocalPlayback(zoneId) {
+  if (zoneId !== backgroundEngineZoneId || isLocalOrAsioZone(state.activeAudioZone)) return;
+  if (exclusiveActive) {
+    window.electronAPI.exclusivePause().catch(() => {});
+    return;
+  }
+  localPlayGen++; // 正在準備的播放不再開始
+  nativeAudio.pause();
+}
+
+function resumeBackgroundLocalPlayback(zoneId) {
+  const z = ensureZoneState(zoneId);
+  const track = z.queue[z.currentTrackIndex];
+  const fromPause = !track._restoredSession && zoneId === backgroundEngineZoneId;
+  if (fromPause && exclusiveActive) {
+    exclusiveResumePlayback();
+    return;
+  }
+  if (fromPause && nativeAudio.getAttribute('src') && nativeAudio.src !== window.location.href) {
+    nativeAudio.play().catch(() => playBackgroundLocalTrack(zoneId, track, z.currentSec || 0));
+    return;
+  }
+  const sec = Number(track._resumeAtSec) || z.currentSec || 0;
+  delete track._restoredSession;
+  delete track._resumeAtSec;
+  playBackgroundLocalTrack(zoneId, track, sec);
 }
 
 let _zoneSwitchSeq = 0;
@@ -33841,6 +34114,8 @@ async function switchAudioZone(target, options = {}) {
         stopVirtualProgress();
         exclusiveStopStream();
         try { if (nativeAudio.src) nativeAudio.pause(); } catch (_) {}
+      } else {
+        releaseBackgroundEngine('local');
       }
       // Multi-Zone Phase 1: keep previous DLNA zone playing independently — just snapshot it!
       saveActiveZoneSnapshot();
@@ -33884,6 +34159,8 @@ async function switchAudioZone(target, options = {}) {
         stopVirtualProgress();
         exclusiveStopStream();
         try { if (nativeAudio.src) nativeAudio.pause(); } catch (_) {}
+      } else {
+        releaseBackgroundEngine(dev.id);
       }
       saveActiveZoneSnapshot();
 
@@ -33940,6 +34217,7 @@ async function switchAudioZone(target, options = {}) {
       const prevQueue = Array.isArray(state.queue) ? state.queue.slice() : [];
       const prevIdx = state.currentTrackIndex;
       saveActiveZoneSnapshot();
+      if (isLocalOrAsioZone(state.activeAudioZone)) backgroundEngineZoneId = state.activeAudioZone || 'local';
 
       state.activeAudioZone = dev.id;
       state.activeDlnaDevice = dev;
@@ -34219,21 +34497,21 @@ async function applyDspToNetworkTrack(track) {
 }
 
 // 決定本機串流輸出格式的設定。相同時才能不中斷地更改其他設定
-function localStreamFormatKey(track) {
+function localStreamFormatKey(track, zoneId = state.activeAudioZone, zoneDsp = state.dsp) {
   const isDsd = isDsdFilePath(track.filePath);
-  const dsp = isDsd ? effectiveDspForTrack(track) : state.dsp;
-  const engineOn = !isDsd && !isAnalogExclusiveMode() && !!dsp.enabled;
+  const dsp = isDsd ? effectiveDspForTrack(track, zoneDsp) : zoneDsp;
+  const engineOn = !isDsd && !isAnalogExclusiveMode(zoneDsp) && !!dsp.enabled;
   return JSON.stringify([
-    track.filePath, state.activeAudioZone, exclusiveShouldUse() && exclusiveZoneOk(), engineOn && dsp.rateMode,
+    track.filePath, zoneId || 'local', exclusiveShouldUse(zoneId) && exclusiveZoneOk(zoneId), engineOn && dsp.rateMode,
     (isDsd || engineOn) && dsp.dsdTransport === 'dop', engineOn && isDsdRateMode(dsp.rateMode) && wantsDsd48k(dsp, track.sampleRate)
   ]);
 }
 
 let localStreamFormat = null;
 
-function rememberLocalStreamFormat(track) {
-  localStreamFormat = localStreamFormatKey(track);
-  dspChangeSeq++; // 等待中的更改屬於前一個串流
+function rememberLocalStreamFormat(track, zoneId, zoneDsp) {
+  localStreamFormat = localStreamFormatKey(track, zoneId, zoneDsp);
+  if (isLocalOrAsioZone(state.activeAudioZone)) dspChangeSeq++; // 等待中的更改屬於前一個串流
 }
 
 // 正在播放的本機串流換成目前的 DSP 設定；需要重新開始播放時回傳 false
