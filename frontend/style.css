@@ -23255,6 +23255,8 @@ html:not([data-os="mac"]) .mac-only {
   --rc-side: #8b90a0;
   --rc-cut: #d97a1c;
   margin-top: 28px;
+  padding-top: 28px;
+  border-top: 1px solid color-mix(in srgb, var(--text-main) 18%, transparent);
   color: var(--text-main);
   font-size: 13px;
 }
@@ -23564,12 +23566,39 @@ html:not([data-os="mac"]) .mac-only {
   line-height: 1.7;
 }
 
-.rc-treble {
-  margin-top: 32px;
+.rc-step { margin-top: 32px; }
+
+.rc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 8px;
 }
 
+.rc-head .rc-title,
+.rc-head .rc-subtitle { margin: 0; }
+
+.rc-state {
+  padding: 2px 8px;
+  border-radius: 2px;
+  background: var(--overview-tonal-hover);
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rc-state.on {
+  background: var(--album-accent);
+  color: var(--album-accent-fg);
+}
+
+.rc-state:empty { display: none; }
+
+#convEditor .conv-info { margin: 0 0 12px; }
+
 .rc-subtitle {
-  margin-bottom: 4px;
+  margin-bottom: 8px;
   font-size: 14px;
   font-weight: 700;
 }

@@ -619,6 +619,7 @@
     '正在分析曲目 ReplayGain 音量...': 'Analyzing track ReplayGain loudness...',
     '📂 載入 IR 檔案…': '📂 Load an IR file…',
     '移除 IR': 'Remove IR',
+    '目前的校正檔': 'Current Correction File',
     '尚未載入 IR。請選擇 16/24/32-bit WAV 脈衝響應檔（單聲道自動套用到左右聲道）。': 'No IR loaded. Choose a 16/24/32-bit WAV impulse response (mono is applied to both channels automatically).',
     '點空白格 → 輸入名稱 Enter 儲存目前設定 ・ 點儲存格載入 ・ 雙擊更名 ・ ✕ 刪除（两步確認）': 'Click an empty slot → type a name, Enter saves the current settings ・ click a slot to load ・ double-click to rename ・ ✕ to delete (two-step confirm)',
 

@@ -2937,8 +2937,8 @@
                       <br>4. 麥克風往左、右、前、後各移約 20 公分再量，結果會自動平均。校正會套用到量測時選的設備。</li>
                     <li><strong>匯入 REW 量測檔</strong>：在 REW 分別量測左、右喇叭，用 Export impulse response as WAV 匯出，檔名以 L 或 R 開頭，再一次選取全部檔案匯入。</li>
                     <li><strong>麥克風校正檔</strong>：REW 匯出的 WAV 不含麥克風校正，請另外載入麥克風附的 .txt 或 .cal 檔。麥克風朝上時用 90° 的檔案。</li>
-                    <li><strong>套用</strong>：先看校正前後的曲線，再按「產生並套用」。「平坦」到「衰減快」的滑桿可加強縮短低音殘響；量測中沒有能縮短的共振時，會改為顯示說明。</li>
-                    <li><strong>300 Hz 以上的音色微調</strong>：同一組量測會建議幾段和緩的等化器設定，按「套用到 PEQ」才會生效，也可以還原。等化器左右共用，因此只調整兩側都有的偏差。建議左右各量 5 個位置；沒有麥克風校正檔時，8 kHz 以上不採用。</li>
+                    <li><strong>套用</strong>：匯入量測檔只會計算，還不會改變聲音。先看校正前後的曲線，再按「產生並套用」，產生的校正檔會取代目前載入的 IR，兩者不會疊加。「平坦」到「衰減快」的滑桿可加強縮短低音殘響；量測中沒有能縮短的共振時，會改為顯示說明。</li>
+                    <li><strong>300 Hz 以上的音色微調</strong>：同一組量測會建議幾段和緩的等化器設定，按「套用到 PEQ」才會生效，也可以還原。這一步可單獨使用：已載入現成的低頻校正檔時，匯入量測檔後只按「套用到 PEQ」即可。等化器左右共用，因此只調整兩側都有的偏差。建議左右各量 5 個位置；沒有麥克風校正檔時，8 kHz 以上不採用。</li>
                     <li><strong>輸出成 Roon 校正檔</strong>：產生 zip 檔，在 Roon 的 MUSE 新增 Convolution 並選擇這個檔案，不必解壓縮。</li>
                   </ul>
 
@@ -4652,11 +4652,15 @@
                 </div>
 
                 <div class="conv-editor" id="convEditor" style="display: block; margin-top: 20px;">
+                  <div class="rc-head">
+                    <h3 class="rc-title">目前的校正檔</h3>
+                    <span class="rc-state" id="convState" data-i18n-skip></span>
+                  </div>
+                  <div class="conv-info" id="convInfo">尚未載入 IR。</div>
                   <div class="dsp-pill-selector" id="convActionRow">
                     <button class="dsp-pill" id="convPickIr">載入 IR 檔案…</button>
                     <button class="dsp-pill" id="convRemoveIr" style="display: none;">移除 IR</button>
                   </div>
-                  <div class="conv-info" id="convInfo" style="margin-top: 14px;">尚未載入 IR。</div>
                 </div>
                 <!-- 量測校正（room-correction.js 產生，中英文都在該檔） -->
                 <div class="room-correction" id="roomCorrectionRoot" data-i18n-skip></div>

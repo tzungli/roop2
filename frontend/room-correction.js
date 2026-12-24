@@ -44,7 +44,13 @@
     '左右音量相差很多，請確認量測時音量沒有改變': 'Left and right differ a lot in level. Check that the volume was not changed between measurements',
     '麥克風校正檔無法辨識，這次沒有使用': 'The microphone calibration file was not recognized and is not used',
     '麥克風校正只套用到 WAV，REW 的文字檔視為已包含校正': 'The microphone calibration is applied to WAV files only, REW text files are taken as already calibrated',
-    '300 Hz 以上的音色微調': 'Tone Adjustment Above 300 Hz', '左右平均': 'Average of both sides', '左、右': 'Left, right', '目標': 'Target',
+    '量測檔': 'Measurements', '300 Hz 以下的低頻校正（卷積）': 'Bass Correction Below 300 Hz (Convolution)', '300 Hz 以上的音色微調（PEQ）': 'Tone Adjustment Above 300 Hz (PEQ)',
+    '使用中': 'Active', '未載入': 'None loaded', '尚未套用': 'Not applied', '設定已變更，尚未套用': 'Changed, not applied yet', '與目前的 PEQ 不同': 'Differs from the current PEQ',
+    '檔案無法讀取，沒有作用': 'File cannot be read, no effect',
+    '已載入，卷積關閉中': 'Loaded, convolution is off', '已載入，類比處理開啟時無效': 'Loaded, no effect while Analog Processing is on', '已載入，DSF 直通時無效': 'Loaded, no effect during DSF direct playback',
+    '已套用，卷積關閉中': 'Applied, convolution is off', '已套用，PEQ 關閉中': 'Applied, PEQ is off', '已套用，類比處理開啟時無效': 'Applied, no effect while Analog Processing is on', '已套用，DSF 直通時無效': 'Applied, no effect during DSF direct playback',
+    '套用時會取代 {n}': 'Applying replaces {n}', '套用時會取代 {n}。要保留它，可以只套用下方的 PEQ': 'Applying replaces {n}. To keep it, apply only the PEQ below',
+    '載入的 IR 在 300 Hz 以上已有最多 {n} dB 的調整，再套用 PEQ 可能重複校正': 'The loaded IR already changes the range above 300 Hz by up to {n} dB. Applying the PEQ as well may correct it twice', '左右平均': 'Average of both sides', '左、右': 'Left, right', '目標': 'Target',
     '高頻斜度': 'Treble slope', 'dB／倍頻程': 'dB/octave', '類型': 'Type', '增益': 'Gain',
     '峰值': 'Peak', '高架': 'High shelf',
     '套用到 PEQ': 'Apply to PEQ', '還原套用前的 PEQ': 'Restore Previous PEQ', '已套用到 PEQ': 'Applied to the PEQ', '已還原 PEQ': 'PEQ restored',
@@ -103,6 +109,7 @@
   let runId = 0;
   let timer = null;
   let roonFile = null; // last exported zip
+  let applied = null; // { path, key } of the correction file that was created last
   let guideOpen = null; // null = open until there are files
 
   function guessSide(file) {
@@ -228,6 +235,82 @@
     return device ? `${T(text)}${isEn() ? ': ' : '：'}${device.name}` : T(text);
   };
 
+  // ----- 狀態：都由目前實際的設定判斷 -----
+  // Why a stage that is set up has no effect, '' when it works
+  function blocked(dsp) {
+    if (isAnalogExclusiveMode(dsp)) return '類比處理開啟時無效';
+    const device = measuredOn();
+    const here = dsp === state.dsp || !device || device.id === state.activeAudioZone;
+    return here && !onlineBarMode() && dsfDirectActive(state.queue[state.currentTrackIndex], dsp) ? 'DSF 直通時無效' : '';
+  }
+  const stateOf = (text) => ({ text, on: text === '使用中' });
+
+  function convState(dsp, prefix) {
+    const { enabled, irPath } = dsp.conv;
+    if (convInfoCache && convInfoCache.path === irPath && convInfoCache.info && !convInfoCache.info.ok) return stateOf('檔案無法讀取，沒有作用');
+    const reason = enabled ? blocked(dsp) : '卷積關閉中';
+    return stateOf(reason ? `${prefix}，${reason}` : '使用中');
+  }
+
+  function loadedState() {
+    if (typeof state === 'undefined' || !state.dsp || !state.dsp.conv) return null;
+    return state.dsp.conv.irPath ? convState(state.dsp, '已載入') : stateOf('未載入');
+  }
+
+  function bassState() {
+    const dsp = dspNow();
+    if (!dsp || !dsp.conv) return null;
+    if (!applied || dsp.conv.irPath !== applied.path) return stateOf('尚未套用');
+    return applied.key === JSON.stringify(request()) ? convState(dsp, '已套用') : stateOf('設定已變更，尚未套用');
+  }
+
+  function trebleState() {
+    const dsp = dspNow();
+    if (!dsp || !dsp.peq || !treble || !(analysis && analysis.correction)) return null;
+    const { peq } = dsp;
+    if (!treble.bands.length) return peq.undo ? stateOf('與目前的 PEQ 不同') : null;
+    const same = (a, b) => a.type === b.type && Math.abs(a.freq - b.freq) < 0.01 && Math.abs(a.gain - b.gain) < 0.001 && Math.abs(a.q - b.q) < 0.001;
+    const above = peq.bands.filter(actsAbove);
+    if (above.length !== treble.bands.length || !treble.bands.every((b) => above.some((a) => same(a, b)))) {
+      return stateOf(peq.undo ? '與目前的 PEQ 不同' : '尚未套用');
+    }
+    const reason = peq.enabled ? blocked(dsp) : 'PEQ 關閉中';
+    return stateOf(reason ? `已套用，${reason}` : '使用中');
+  }
+
+  // Writes only what changed: this runs with every update of the signal path.
+  function setHtml(el, html) {
+    if (!el || el.dataset.html === html) return;
+    el.dataset.html = html;
+    el.innerHTML = html;
+  }
+
+  function showStates() {
+    [['#convState', loadedState], ['.rc-bass-state', bassState], ['.rc-treble-state', trebleState]].forEach(([selector, get]) => {
+      const el = document.querySelector(selector);
+      if (!el) return;
+      const now = get();
+      el.classList.toggle('on', !!(now && now.on));
+      setHtml(el, now ? T(now.text) : '');
+    });
+    setHtml(root.querySelector('.rc-replaces'), replacesText());
+    setHtml(root.querySelector('.rc-doubled'), doubledText());
+  }
+
+  function replacesText() {
+    const conv = (dspNow() || {}).conv;
+    if (!conv || !conv.irPath || (applied && applied.path === conv.irPath)) return '';
+    return esc(fill(treble && treble.bands.length ? '套用時會取代 {n}。要保留它，可以只套用下方的 PEQ' : '套用時會取代 {n}', baseName(conv.irPath)));
+  }
+
+  // The suggestion comes from the measurements alone, so a full-range IR would add to it.
+  function doubledText() {
+    const conv = (dspNow() || {}).conv;
+    const info = conv && conv.enabled && convInfoCache && convInfoCache.path === conv.irPath ? convInfoCache.info : null;
+    if (!info || !(info.trebleChangeDb >= 1) || !treble || !treble.bands.length) return '';
+    return `<div class="rc-problem">⚠ ${esc(fill('載入的 IR 在 300 Hz 以上已有最多 {n} dB 的調整，再套用 PEQ 可能重複校正', info.trebleChangeDb.toFixed(1)))}</div>`;
+  }
+
   function changePeq(change, options = {}) {
     const device = measuredOn();
     if (!device || device.id === state.activeAudioZone) return editPeq(change, options);
@@ -283,7 +366,7 @@
     if (!c && !(peq && peq.undo)) return '';
     const control = c && treble
       ? `<div class="rc-decay"><span>${T('高頻斜度')}</span><input type="range" class="rc-range rc-slope" min="-1.5" max="0" step="0.1" value="${slope}" style="--rc-pct:${slopePct()}%" aria-label="${T('高頻斜度')}"><span class="rc-slope-value">${slopeText()}</span></div>` : '';
-    return `<section class="rc-treble"><h4 class="rc-subtitle">${T('300 Hz 以上的音色微調')}</h4><div class="rc-treble-result">${c ? trebleResult() : ''}</div>
+    return `<section class="rc-step rc-treble"><div class="rc-head"><h4 class="rc-subtitle">${T('300 Hz 以上的音色微調（PEQ）')}</h4><span class="rc-state rc-treble-state"></span></div><div class="rc-doubled"></div><div class="rc-treble-result">${c ? trebleResult() : ''}</div>
       <div class="rc-footer">${control}<div class="rc-output rc-treble-actions">${trebleActions()}</div></div></section>`;
   }
 
@@ -291,7 +374,8 @@
     const result = root.querySelector('.rc-treble-result');
     if (!result) return;
     result.innerHTML = trebleResult();
-    root.querySelector('.rc-treble-actions').innerHTML = trebleActions();
+    setHtml(root.querySelector('.rc-treble-actions'), trebleActions());
+    showStates();
   }
 
   function applyTreble() {
@@ -310,7 +394,7 @@
     });
     const bypass = document.getElementById('toggleMuseBypassAll');
     if (bypass && dspNow() === state.dsp) bypass.checked = false;
-    syncPeq();
+    sync();
     showToast(appliedText('已套用到 PEQ'));
   }
 
@@ -321,22 +405,20 @@
       peq.bands = undo.bands;
       delete peq.undo;
     }, { preset: undo.preset });
-    syncPeq();
+    sync();
     showToast(appliedText('已還原 PEQ'));
   }
 
-  // The equalizer or the device changed.
-  function syncPeq() {
+  // The convolution, the equalizer, the device or the track changed.
+  function sync() {
+    showStates();
     const actions = root.querySelector('.rc-treble-actions');
     const peq = peqNow();
     if (!actions || (!(analysis && analysis.correction) && !(peq && peq.undo))) {
       if (!!actions !== !!(peq && peq.undo)) render();
       return;
     }
-    const html = trebleActions();
-    if (actions.dataset.html === html) return;
-    actions.dataset.html = html;
-    actions.innerHTML = html;
+    setHtml(actions, trebleActions());
   }
 
   function decayControl(c) {
@@ -350,6 +432,7 @@
     const c = analysis && analysis.correction;
     const general = ((analysis && analysis.problems) || []).filter((p) => p.index === null);
     root.innerHTML = `<h3 class="rc-title">${T('量測校正')}</h3>
+      <h4 class="rc-subtitle">${T('量測檔')}</h4>
       <div class="rc-actions">${api.roomMeasureMics ? `<button type="button" class="dsp-pill win-only" data-rc="measure">${T('用麥克風量測')}</button>` : ''}
       <button type="button" class="dsp-pill" data-rc="pick">${T('匯入量測檔…')}</button>
       <button type="button" class="dsp-pill" data-rc="cal">${T('麥克風校正檔…')}</button>
@@ -362,12 +445,14 @@
       ${files.length ? `<ul class="rc-files">${files.map(fileRow).join('')}</ul>` : ''}
       ${general.map(problemLine).join('')}
       ${files.length && !analysis ? `<div class="rc-note">${T('計算中…')}</div>` : ''}
-      ${c ? `<div class="rc-legend"><span><i class="rc-key-before"></i>${T('校正前')}</span><span><i class="rc-key-after"></i>${T('校正後（預估）')}</span><span><i class="rc-key-cut"></i>${T('校正量')}</span></div>
+      ${c ? `<section class="rc-step"><div class="rc-head"><h4 class="rc-subtitle">${T('300 Hz 以下的低頻校正（卷積）')}</h4><span class="rc-state rc-bass-state"></span></div>
+      <div class="rc-legend"><span><i class="rc-key-before"></i>${T('校正前')}</span><span><i class="rc-key-after"></i>${T('校正後（預估）')}</span><span><i class="rc-key-cut"></i>${T('校正量')}</span></div>
       <div class="rc-charts"></div>
-      <div class="rc-footer">${decayControl(c)}<div class="rc-output"><button type="button" class="dsp-pill" data-rc="roon">${T('輸出成 Roon 校正檔')}</button>${targetLabel()}<button type="button" class="rc-apply" data-rc="apply">${T('產生並套用')}</button></div></div>
-      ${roonFile ? `<div class="rc-roon"><strong title="${esc(roonFile)}">${esc(baseName(roonFile))}</strong><br>${T('在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。')}</div>` : ''}` : ''}
+      <div class="rc-footer">${decayControl(c)}<div class="rc-output"><span class="rc-note rc-replaces"></span><button type="button" class="dsp-pill" data-rc="roon">${T('輸出成 Roon 校正檔')}</button>${targetLabel()}<button type="button" class="rc-apply" data-rc="apply">${T('產生並套用')}</button></div></div>
+      ${roonFile ? `<div class="rc-roon"><strong title="${esc(roonFile)}">${esc(baseName(roonFile))}</strong><br>${T('在 Roon 的 MUSE 新增 Convolution 並選這個 zip，不必解壓縮。建議把 Headroom Management 設為 −3 dB。')}</div>` : ''}</section>` : ''}
       ${trebleSection(c)}`;
     if (c) renderResult();
+    showStates();
   }
 
   async function pick() {
@@ -404,7 +489,11 @@
     btn.disabled = true;
     try {
       const device = measuredOn();
-      applyConvIr(await api.roomCorrectionSave(request(), fileStamp()), device ? device.id : undefined);
+      const req = request();
+      const path = await api.roomCorrectionSave(req, fileStamp());
+      applied = { path, key: JSON.stringify(req) };
+      applyConvIr(path, device ? device.id : undefined);
+      sync();
       showToast(appliedText('已套用量測校正'));
     } finally {
       btn.disabled = false;
@@ -429,7 +518,7 @@
   window.RoomCorrection = {
     pickCal,
     removeCal,
-    syncPeq,
+    sync,
     fileStamp,
     calName: () => (calPath ? baseName(calPath) : ''),
     // Measurements of different devices must not be averaged.

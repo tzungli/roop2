@@ -64,6 +64,9 @@ pub struct IrInfo {
     pub peak_gain_lin: f64,
     #[serde(rename = "peakGainDb")]
     pub peak_gain_db: f64,
+    /// Largest change above the range of the bass correction, see `ir_treble_change_db`
+    #[serde(rename = "trebleChangeDb")]
+    pub treble_change_db: f64,
 }
 
 #[tauri::command]
@@ -243,6 +246,7 @@ pub async fn conv_get_ir_info(ir_path: String) -> Result<IrInfo, String> {
         response_peak: peak_lin,
         peak_gain_lin: peak_lin,
         peak_gain_db: peak_db,
+        treble_change_db: roo_dsp::treble_eq::ir_treble_change_db(&chs, sr),
     })
 }
 

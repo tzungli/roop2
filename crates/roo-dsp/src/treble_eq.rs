@@ -7,7 +7,7 @@
 
 use crate::peq::{analog_mag_sq, BiquadType};
 use crate::room_correction::{check, db, level_at, main_impulse, refine, Band, Measurement, MeasurementData, Problem, Side};
-use rustfft::num_complex::Complex64;
+use rustfft::{num_complex::Complex64, FftPlanner};
 use serde::Serialize;
 use std::f64::consts::PI;
 
@@ -349,6 +349,36 @@ pub fn suggest_treble_eq(measurements: &[Measurement], mic_cal: &[(f64, f64)], s
 }
 
 /// Least-squares slope in dB per octave.
+/// Largest change in dB that an impulse response makes in the range of the suggestion, relative to
+/// 300 to 1000 Hz and smoothed over 1/2 octave. Equalizing on top of a large change corrects twice.
+pub fn ir_treble_change_db(channels: &[Vec<f64>], fs: u32) -> f64 {
+    // A true-stereo matrix `[LL, LR, RL, RR]` counts with its direct paths.
+    let direct = if channels.len() == 4 { [0, 3] } else { [0, 1] };
+    let top = 14_000f64.min(0.45 * fs as f64);
+    let freqs = grid();
+    let change = |ir: &Vec<f64>| {
+        let n = ir.len().next_power_of_two().max(fs as usize / 8);
+        let mut x: Vec<Complex64> = ir.iter().map(|v| Complex64::new(*v, 0.0)).collect();
+        x.resize(n, Complex64::default());
+        FftPlanner::new().plan_fft_forward(n).process(&mut x);
+        let bin = |f: f64| ((f * n as f64 / fs as f64).round() as usize).min(n / 2);
+        // Mean power around each frequency, so that nothing between the points is missed
+        let step = 0.5 / GRID_PER_OCTAVE;
+        let power: Vec<f64> = freqs
+            .iter()
+            .map(|f| {
+                let bins = &x[bin(f * 2f64.powf(-step))..=bin(f * 2f64.powf(step))];
+                bins.iter().map(|v| v.norm_sqr()).sum::<f64>() / bins.len() as f64
+            })
+            .collect();
+        let levels: Vec<f64> = smooth(&power, 0.5).iter().map(|p| db(*p)).collect();
+        let reference = mean_in(&freqs, &levels, REFERENCE);
+        let used = freqs.iter().zip(&levels).filter(|(f, _)| **f >= FULL_ABOVE && **f <= top);
+        used.map(|(_, l)| (l - reference).abs()).fold(0.0, f64::max)
+    };
+    direct.iter().filter_map(|i| channels.get(*i)).filter(|ir| ir.iter().any(|v| *v != 0.0)).map(change).fold(0.0, f64::max)
+}
+
 fn slope_of(freqs: &[f64], levels: &[f64], range: (f64, f64)) -> f64 {
     let points: Vec<(f64, f64)> =
         freqs.iter().zip(levels).filter(|(f, _)| **f >= range.0 && **f <= range.1).map(|(f, l)| (f.log2(), *l)).collect();
@@ -389,6 +419,22 @@ mod tests {
     }
 
     const PEAK: (BiquadType, f64, f64, f64) = (BiquadType::Peaking, 3000.0, 4.0, 0.7);
+
+    #[test]
+    fn finds_impulse_responses_that_change_the_treble() {
+        let ir = |bands: &[_]| speaker(bands)[9000..].to_vec();
+        let flat = ir(&[]);
+        let bass = ir(&[(BiquadType::Peaking, 60.0, -8.0, 4.0), (BiquadType::Peaking, 190.0, -4.0, 4.0)]);
+        let full = ir(&[PEAK]);
+        assert!(ir_treble_change_db(&[flat.clone()], FS) < 0.05);
+        assert!(ir_treble_change_db(&[bass.clone(), bass.clone()], FS) < 0.5);
+        let one_side = ir_treble_change_db(&[bass, full.clone()], FS);
+        assert!((2.5..4.5).contains(&one_side), "{one_side}");
+        // The crossed paths of a true-stereo matrix do not count.
+        assert!(ir_treble_change_db(&[flat.clone(), full.clone(), full, flat], FS) < 0.05);
+        assert_eq!(ir_treble_change_db(&[], FS), 0.0);
+        assert_eq!(ir_treble_change_db(&[vec![0.0; 64]], FS), 0.0);
+    }
 
     #[test]
     fn lowers_a_broad_peak_and_leaves_the_bass_alone() {
