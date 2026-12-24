@@ -3436,7 +3436,8 @@ body.table-col-resizing * {
 .detail-actions #btnShuffleAlbum,
 .detail-actions #btnFavAlbumDetail,
 .detail-actions #btnListenLaterAlbumDetail,
-.detail-actions #btnTidalLibraryToggle {
+.detail-actions #btnTidalLibraryToggle,
+.detail-actions #btnEditAlbumDetail {
   width: 30px;
   height: 30px;
   min-width: 30px;
@@ -3458,78 +3459,11 @@ body.table-col-resizing * {
 .detail-actions #btnShuffleAlbum svg,
 .detail-actions #btnFavAlbumDetail svg,
 .detail-actions #btnListenLaterAlbumDetail svg,
-.detail-actions #btnTidalLibraryToggle svg {
+.detail-actions #btnTidalLibraryToggle svg,
+.detail-actions #btnEditAlbumDetail svg {
   display: block;
   pointer-events: none;
   flex-shrink: 0;
-}
-
-.detail-actions #btnPlayAlbumNow {
-  background-color: var(--accent-purple);
-  color: #ffffff;
-  border: none;
-  box-shadow: 0 3px 10px var(--accent-purple-glow);
-}
-
-.detail-actions #btnPlayAlbumNow:hover {
-  background-color: #9d7bf5;
-  transform: scale(1.08);
-}
-
-.detail-actions #btnShuffleAlbum,
-.detail-actions #btnFavAlbumDetail,
-.detail-actions #btnListenLaterAlbumDetail,
-.detail-actions #btnTidalLibraryToggle {
-  background-color: rgba(255, 255, 255, 0.08);
-  color: var(--text-sub);
-  border: 1px solid var(--border-color);
-}
-
-.detail-actions #btnShuffleAlbum:hover,
-.detail-actions #btnFavAlbumDetail:hover,
-.detail-actions #btnListenLaterAlbumDetail:hover,
-.detail-actions #btnTidalLibraryToggle:hover {
-  color: var(--album-accent);
-  background-color: rgba(124, 92, 255, 0.14);
-  border-color: rgba(124, 92, 255, 0.42);
-  transform: scale(1.08);
-}
-
-.detail-actions #btnFavAlbumDetail.active,
-.detail-actions #btnListenLaterAlbumDetail.active,
-.detail-actions #btnTidalLibraryToggle.in-library {
-  color: var(--album-accent);
-  border-color: rgba(124, 92, 255, 0.5);
-  background-color: rgba(124, 92, 255, 0.18);
-  box-shadow: 0 0 8px rgba(124, 92, 255, 0.2);
-}
-
-/* Light Theme Overrides */
-[data-theme="light"] .detail-actions #btnShuffleAlbum,
-[data-theme="light"] .detail-actions #btnFavAlbumDetail,
-[data-theme="light"] .detail-actions #btnListenLaterAlbumDetail,
-[data-theme="light"] .detail-actions #btnTidalLibraryToggle {
-  background-color: rgba(124, 92, 255, 0.04);
-  color: #5b5575;
-  border-color: rgba(124, 92, 255, 0.22);
-}
-
-[data-theme="light"] .detail-actions #btnShuffleAlbum:hover,
-[data-theme="light"] .detail-actions #btnFavAlbumDetail:hover,
-[data-theme="light"] .detail-actions #btnListenLaterAlbumDetail:hover,
-[data-theme="light"] .detail-actions #btnTidalLibraryToggle:hover {
-  color: var(--album-accent);
-  background-color: rgba(124, 92, 255, 0.11);
-  border-color: rgba(124, 92, 255, 0.42);
-}
-
-[data-theme="light"] .detail-actions #btnFavAlbumDetail.active,
-[data-theme="light"] .detail-actions #btnListenLaterAlbumDetail.active,
-[data-theme="light"] .detail-actions #btnTidalLibraryToggle.in-library {
-  color: var(--album-accent);
-  background-color: rgba(124, 92, 255, 0.14);
-  border-color: rgba(124, 92, 255, 0.48);
-  box-shadow: 0 2px 8px rgba(124, 92, 255, 0.14);
 }
 
 .album-detail-tracklist h3 {
@@ -6522,65 +6456,6 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   display: block;
   pointer-events: none;
   flex-shrink: 0;
-}
-
-.artist-detail-actions #btnPlayAllArtistTracks {
-  background-color: var(--accent-purple);
-  color: #ffffff;
-  border: none;
-  box-shadow: 0 3px 10px var(--accent-purple-glow);
-}
-
-.artist-detail-actions #btnPlayAllArtistTracks:hover {
-  background-color: #9d7bf5;
-  transform: scale(1.08);
-}
-
-.artist-detail-actions #btnShuffleArtistTracks,
-.artist-detail-actions #btnFavArtistDetail,
-.artist-detail-actions #btnOpenWikipedia {
-  background-color: rgba(255, 255, 255, 0.08);
-  color: var(--text-sub);
-  border: 1px solid var(--border-color);
-}
-
-.artist-detail-actions #btnShuffleArtistTracks:hover,
-.artist-detail-actions #btnFavArtistDetail:hover,
-.artist-detail-actions #btnOpenWikipedia:hover {
-  color: var(--album-accent);
-  background-color: rgba(124, 92, 255, 0.14);
-  border-color: rgba(124, 92, 255, 0.42);
-  transform: scale(1.08);
-}
-
-.artist-detail-actions #btnFavArtistDetail.active {
-  color: var(--album-accent);
-  border-color: rgba(124, 92, 255, 0.5);
-  background-color: rgba(124, 92, 255, 0.18);
-  box-shadow: 0 0 8px rgba(124, 92, 255, 0.2);
-}
-
-/* Light Theme Overrides (aligned with .detail-actions) */
-[data-theme="light"] .artist-detail-actions #btnShuffleArtistTracks,
-[data-theme="light"] .artist-detail-actions #btnFavArtistDetail,
-[data-theme="light"] .artist-detail-actions #btnOpenWikipedia {
-  background-color: rgba(124, 92, 255, 0.04);
-  color: #5b5575;
-  border-color: rgba(124, 92, 255, 0.22);
-}
-
-[data-theme="light"] .artist-detail-actions #btnShuffleArtistTracks:hover,
-[data-theme="light"] .artist-detail-actions #btnFavArtistDetail:hover,
-[data-theme="light"] .artist-detail-actions #btnOpenWikipedia:hover {
-  color: var(--album-accent);
-  background-color: rgba(124, 92, 255, 0.12);
-  border-color: rgba(124, 92, 255, 0.45);
-}
-
-[data-theme="light"] .artist-detail-actions #btnFavArtistDetail.active {
-  color: var(--album-accent);
-  background-color: rgba(124, 92, 255, 0.16);
-  border-color: rgba(124, 92, 255, 0.5);
 }
 
 .artist-section-block {
@@ -11780,12 +11655,6 @@ button.np-info-chip:hover {
   color: var(--text-muted);
 }
 
-.btn-listen-later-detail.active {
-  background: rgba(124, 92, 255, 0.16) !important;
-  color: var(--accent-purple, #7c5cff) !important;
-  border-color: rgba(124, 92, 255, 0.48) !important;
-}
-
 @media (max-width: 900px) {
   .roo-listen-later-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -12143,23 +12012,6 @@ button.np-info-chip:hover {
     align-items: flex-start;
     text-align: left;
   }
-}
-
-/* TIDAL Library Toggle Button in Album Detail (unified lavender palette) */
-#btnTidalLibraryToggle {
-  transition: all 0.2s ease;
-}
-
-#btnTidalLibraryToggle.in-library {
-  background: rgba(124, 92, 255, 0.18);
-  border-color: rgba(124, 92, 255, 0.5);
-  color: var(--album-accent);
-}
-
-#btnTidalLibraryToggle.in-library:hover {
-  background: rgba(124, 92, 255, 0.26);
-  border-color: rgba(124, 92, 255, 0.65);
-  color: var(--album-accent);
 }
 
 /* TIDAL Discography Cards */
@@ -12847,12 +12699,6 @@ button.np-info-chip:hover {
 }
 
 [data-theme="light"] .roon-version-stars {
-  color: var(--album-accent);
-}
-
-[data-theme="light"] #btnTidalLibraryToggle.in-library {
-  background: rgba(124, 92, 255, 0.14);
-  border-color: rgba(124, 92, 255, 0.48);
   color: var(--album-accent);
 }
 
@@ -19824,11 +19670,32 @@ body.roo-window-hidden *::after {
   border-bottom-color: var(--text-main) !important;
 }
 
-.detail-actions .btn,
-.detail-actions button,
-.artist-detail-actions .btn,
-.artist-detail-actions button {
-  box-shadow: none !important;
+/* 專輯、藝術家、發行公司與歌單頁的操作按鈕：播放鍵與開啟狀態都用同一個主色 */
+:is(.detail-actions, .artist-detail-actions, .kkbox-detail-actions, .tidal-detail-actions) .btn-primary {
+  background: var(--album-accent);
+  color: var(--album-accent-fg);
+}
+
+:is(.detail-actions, .artist-detail-actions, .kkbox-detail-actions, .tidal-detail-actions) .btn-primary:hover {
+  background: var(--album-accent-hover);
+}
+
+:is(.detail-actions, .artist-detail-actions, .kkbox-detail-actions, .tidal-detail-actions) .btn-secondary {
+  color: var(--text-sub);
+}
+
+:is(.detail-actions, .artist-detail-actions, .kkbox-detail-actions, .tidal-detail-actions) .btn-secondary:hover {
+  color: var(--text-main);
+}
+
+:is(.detail-actions, .artist-detail-actions) .btn-secondary:is(.active, .in-library) {
+  background: color-mix(in srgb, var(--album-accent) 16%, var(--overview-tonal)) !important;
+  color: var(--album-accent);
+}
+
+:is(.detail-actions, .artist-detail-actions) .btn-secondary:is(.active, .in-library):hover {
+  background: color-mix(in srgb, var(--album-accent) 26%, var(--overview-tonal)) !important;
+  color: var(--album-accent);
 }
 
 .album-recommendations-section {
