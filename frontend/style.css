@@ -4593,13 +4593,6 @@ tr.missing-file > td,
   color: #5b46e8;
 }
 
-.roon-src-subtitle {
-  font-size: 12px;
-  color: var(--text-muted, #8b92a1);
-  margin-top: 2px;
-  letter-spacing: 0.2px;
-}
-
 .roon-src-card {
   margin-top: 0 !important;
   padding: 0 !important;
@@ -4649,13 +4642,6 @@ tr.missing-file > td,
 
 [data-theme="light"] .roon-src-label-main {
   color: #1e2330;
-}
-
-.roon-src-label-sub {
-  font-size: 10.5px;
-  font-weight: 400;
-  color: var(--text-muted);
-  line-height: 1.2;
 }
 
 .roon-src-card .dsp-pill-selector {
@@ -4965,12 +4951,10 @@ tr.missing-file > td,
 }
 
 .dsp-option-group.is-dsp-locked .roon-src-label-main,
-.dsp-option-group.is-dsp-locked .roon-src-label-sub,
 .muse-chain-card.is-dsp-locked .muse-chain-title,
 .muse-chain-card.is-dsp-locked .muse-card-title,
 .muse-chain-card.is-dsp-locked .muse-toggle-text,
 .muse-panel.is-dsp-locked .roon-src-label-main,
-.muse-panel.is-dsp-locked .roon-src-label-sub,
 .muse-panel.is-dsp-locked .muse-param-label,
 .muse-panel.is-dsp-locked input:disabled,
 .muse-panel.is-dsp-locked select:disabled,
@@ -4978,8 +4962,7 @@ tr.missing-file > td,
   opacity: 0.42;
 }
 
-.muse-panel.is-dsp-locked #dspDsfDirectGroup .roon-src-label-main,
-.muse-panel.is-dsp-locked #dspDsfDirectGroup .roon-src-label-sub {
+.muse-panel.is-dsp-locked #dspDsfDirectGroup .roon-src-label-main {
   opacity: 1;
 }
 
