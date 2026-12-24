@@ -2622,7 +2622,9 @@ pub async fn library_start_genre_backfill(
         };
         let mut artists: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
         let (mut found, mut refused) = (0, 0);
-        for alb in catalog.payload.albums.iter().filter(|a| a.genre == roo_library::UNCLASSIFIED) {
+        // The performer is asked for when the album artist only names a collection
+        let performers = roo_library::genre_artists(&catalog, &catalog.track_records);
+        for (alb, (performer, _)) in catalog.payload.albums.iter().zip(&performers).filter(|(a, _)| a.genre == roo_library::UNCLASSIFIED) {
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
@@ -2640,12 +2642,12 @@ pub async fn library_start_genre_backfill(
                 continue;
             }
             // One answer for an artist is enough for all of the albums without their own
-            let artist = alb.artist.trim().to_lowercase();
+            let artist = performer.trim().to_lowercase();
             let mut answer = Ok(None);
             if !matches!(artists.get(&artist), Some(Some(_))) {
-                answer = fetch_online_genre(alb.title.clone(), alb.artist.clone(), true).await;
+                answer = fetch_online_genre(alb.title.clone(), performer.clone(), true).await;
                 if matches!(answer, Ok(None)) && !artists.contains_key(&artist) {
-                    match fetch_artist_genre(&alb.artist).await {
+                    match fetch_artist_genre(performer).await {
                         Ok(genre) => drop(artists.insert(artist.clone(), genre)),
                         Err(e) => answer = Err(e),
                     }

@@ -222,6 +222,45 @@ fn is_demo_disc(lower: &str) -> bool {
         || (any_ascii_word(lower, &["show"]) && any_ascii_word(lower, &["hi-end", "hi-fi", "audio"]))
 }
 
+/// Album artists that only name a series or a collection ("100 test CDs"): many albums by different
+/// performers who are never named there. Such a name tells nothing about the music.
+const COLLECTION_PERFORMERS: usize = 8;
+
+/// The artist that speaks for the genre of every album: its album artist, or the performer of the
+/// tracks when the album artist only names a collection.
+pub fn genre_artists(catalog: &LibraryCatalog, tracks: &[TrackRecord]) -> Vec<(String, bool)> {
+    let albums = &catalog.payload.albums;
+    let performer = |album: &CatalogAlbum| {
+        let names: Vec<&str> =
+            album.track_indices.iter().filter_map(|&t| tracks.get(t as usize)).map(|t| t.artist.trim()).filter(|a| !is_unknown_artist_label(a)).collect();
+        most_frequent(names.into_iter()).filter(|(_, n, total)| n * 5 >= total * 4).map(|(a, _, _)| a.to_string())
+    };
+    let mut others: HashMap<String, (usize, HashSet<String>)> = HashMap::new();
+    for (i, album) in albums.iter().enumerate() {
+        let label = album.artist.trim().to_lowercase();
+        if catalog.is_various_artists(i) || is_unknown_artist_label(&label) || is_composer_of_classical(&label) {
+            continue;
+        }
+        let entry = others.entry(label.clone()).or_default();
+        entry.0 += 1;
+        if let Some(name) = performer(album).map(|p| p.to_lowercase()).filter(|p| !p.contains(&label) && !label.contains(p.as_str())) {
+            entry.1.insert(name);
+        }
+    }
+    albums
+        .iter()
+        .map(|album| {
+            let collection = others
+                .get(&album.artist.trim().to_lowercase())
+                .is_some_and(|(total, names)| names.len() >= COLLECTION_PERFORMERS && names.len() * 2 >= *total);
+            match collection {
+                true => (performer(album).unwrap_or_else(|| "Various Artists".to_string()), true),
+                false => (album.artist.clone(), false),
+            }
+        })
+        .collect()
+}
+
 fn genre_from_names(title: &str, artist: &str) -> Option<&'static str> {
     if ENKA_ARTISTS.iter().any(|a| artist.contains(a) || (title.contains(a) && title.contains("演歌"))) || title.contains("演歌") {
         return Some("International");
@@ -230,11 +269,18 @@ fn genre_from_names(title: &str, artist: &str) -> Option<&'static str> {
     if is_demo_disc(&lower) {
         return Some("Easy Listening");
     }
-    match_roon_genre_rules(&lower, true)
+    match_roon_genre_rules(&lower, true).or_else(|| TAIWANESE_ARTISTS.iter().any(|a| artist.contains(a)).then_some("Pop/Rock"))
+}
+
+/// Titles of a collection also say what each disc is good for ("human voice test"), not what it plays.
+fn genre_in_collection(title: &str, artist: &str) -> Option<&'static str> {
+    let classical = is_composer_of_classical(title) || any_substr(title, &["女高音", "女中音", "男高音", "男中音", "提琴", "管風琴"]);
+    genre_from_names(&title.replace("測試片", "").replace("人聲", ""), artist).or(classical.then_some("Classical"))
 }
 
 struct AlbumFacts<'a> {
     album: &'a CatalogAlbum,
+    artist: &'a str,
     raw: Option<&'a str>,
     online_raw: Option<&'a str>,
     language: AlbumLanguage,
@@ -244,13 +290,13 @@ struct AlbumFacts<'a> {
 fn sub_from_facts(genre: &str, f: &AlbumFacts, named_by_tag: bool) -> &'static str {
     let tags = [f.raw, f.online_raw];
     let from_tag = tags.iter().flatten().map(|t| find_sub(genre, t)).find(|k| !k.is_empty()).unwrap_or("");
-    let names = format!("{} {}", f.album.title, f.album.artist);
+    let names = format!("{} {}", f.album.title, f.artist);
     if genre == "Pop/Rock" {
         // The language tells more than "rock" or "alternative" for music from Asia
         if matches!(from_tag, "metal" | "taiwanese-pop" | "cantopop" | "mandopop" | "j-pop" | "k-pop") {
             return from_tag;
         }
-        if TAIWANESE_ARTISTS.iter().any(|a| f.album.artist.contains(a)) || any_substr(&names, &["台語", "臺語"]) {
+        if TAIWANESE_ARTISTS.iter().any(|a| f.artist.contains(a)) || any_substr(&names, &["台語", "臺語"]) {
             return "taiwanese-pop";
         }
         let l = f.language;
@@ -292,6 +338,7 @@ fn sub_from_facts(genre: &str, f: &AlbumFacts, named_by_tag: bool) -> &'static s
 /// One answer for every album of the catalog, in its order.
 pub fn classify_library(catalog: &LibraryCatalog, tracks: &[TrackRecord], inputs: &GenreInputs) -> Vec<AlbumGenre> {
     let albums = &catalog.payload.albums;
+    let artists = genre_artists(catalog, tracks);
     let mut found: Vec<Option<AlbumGenre>> = Vec::with_capacity(albums.len());
     let mut facts: Vec<AlbumFacts> = Vec::with_capacity(albums.len());
     let mut waiting: Vec<bool> = Vec::with_capacity(albums.len());
@@ -326,6 +373,7 @@ pub fn classify_library(catalog: &LibraryCatalog, tracks: &[TrackRecord], inputs
         waiting.push(!album.is_tidal && raws.is_empty() && !own.is_empty());
         facts.push(AlbumFacts {
             album,
+            artist: &artists[i].0,
             raw,
             online_raw: online.map(|(_, r)| r.as_str()).filter(|r| !r.is_empty()),
             language: catalog.album_language(i),
@@ -338,7 +386,7 @@ pub fn classify_library(catalog: &LibraryCatalog, tracks: &[TrackRecord], inputs
     let mut by_artist: HashMap<String, Vec<&str>> = HashMap::new();
     for (i, f) in found.iter().enumerate() {
         if let Some(f) = f {
-            by_artist.entry(albums[i].artist.trim().to_lowercase()).or_default().push(&f.genre);
+            by_artist.entry(artists[i].0.trim().to_lowercase()).or_default().push(&f.genre);
         }
     }
     let artist_genre: HashMap<String, String> = by_artist
@@ -354,10 +402,14 @@ pub fn classify_library(catalog: &LibraryCatalog, tracks: &[TrackRecord], inputs
         .enumerate()
         .map(|(i, result)| {
             let album = &albums[i];
+            let (artist_name, collection) = &artists[i];
             let mut out = result.unwrap_or_else(|| {
-                let names = genre_from_names(&album.title, &album.artist);
-                let artist = (!catalog.is_various_artists(i) && !is_unknown_artist_label(&album.artist))
-                    .then(|| artist_genre.get(&album.artist.trim().to_lowercase()))
+                let names = match collection {
+                    true => genre_in_collection(&album.title, artist_name),
+                    false => genre_from_names(&album.title, artist_name),
+                };
+                let artist = (!catalog.is_various_artists(i) && !is_unknown_artist_label(artist_name))
+                    .then(|| artist_genre.get(&artist_name.trim().to_lowercase()))
                     .flatten();
                 let (genre, source) = match (artist, names) {
                     // Christmas albums and the like differ from what the artist usually does
@@ -371,7 +423,7 @@ pub fn classify_library(catalog: &LibraryCatalog, tracks: &[TrackRecord], inputs
                 AlbumGenre { genre, sub_genre: String::new(), source }
             });
             // Enka is often tagged as plain J-Pop
-            if out.genre == "Pop/Rock" && out.source != GenreSource::Manual && ENKA_ARTISTS.iter().any(|a| album.artist.contains(a)) {
+            if out.genre == "Pop/Rock" && out.source != GenreSource::Manual && ENKA_ARTISTS.iter().any(|a| artist_name.contains(a)) {
                 out.genre = "International".to_string();
             }
             if out.sub_genre.is_empty() && out.source != GenreSource::Manual {
@@ -643,6 +695,41 @@ mod tests {
         assert_eq!(of("intl").0, "Easy Listening");
         assert_eq!(db.refresh_genres().unwrap().changed, 0, "a second run finds nothing to do");
         assert_eq!(db.get_all_tracks().unwrap().iter().find(|t| t.id == "none").unwrap().genre, UNCLASSIFIED);
+    }
+
+    #[test]
+    fn test_name_of_a_collection_is_not_an_artist() {
+        let mut tracks = Vec::new();
+        let mut tags = Vec::new();
+        let performers = ["Solti", "Mutter", "Kliegel", "Accardo", "Heifetz", "Metallica", "阿吉仔", "The Eagles", "Tone Poets"];
+        for (i, performer) in performers.iter().enumerate() {
+            let id = format!("c{i}");
+            let mut t = track(&id, "X", &format!("{i:03}.Disc {i}人聲綜合測試片"), "棒喝 CD 100", "Classical");
+            t.artist = performer.to_string();
+            tracks.push(t);
+            tags.push((id, if i < 5 { "Classical" } else { "unknown" }));
+        }
+        // The other albums of the performer do count
+        for id in ["e1", "e2"] {
+            tracks.push(track(id, "X", id, "The Eagles", "Pop/Rock"));
+            tags.push((id.to_string(), "Rock"));
+        }
+        // A pianist whose tracks name the composers stays an artist
+        for (i, composer) in ["Bach", "Mozart", "Unheard Of"].iter().enumerate() {
+            let id = format!("g{i}");
+            let mut t = track(&id, "X", &format!("Volume {i}"), "Gulda", "Classical");
+            t.artist = composer.to_string();
+            tracks.push(t);
+            tags.push((id, if i < 2 { "Classical" } else { "" }));
+        }
+        let db = library("collection", &tracks);
+        file_tags(&db, &tags.iter().map(|(i, g)| (i.as_str(), *g)).collect::<Vec<_>>());
+        assert_eq!(genre_of(&db, "c0").0, "Classical");
+        assert_eq!(genre_of(&db, "c5").0, UNCLASSIFIED);
+        assert_eq!(genre_of(&db, "c6"), ("Pop/Rock".into(), "taiwanese-pop".into()));
+        assert_eq!(genre_of(&db, "c7").0, "Pop/Rock");
+        assert_eq!(genre_of(&db, "c8").0, UNCLASSIFIED);
+        assert_eq!(genre_of(&db, "g2").0, "Classical");
     }
 
     #[test]
