@@ -2638,7 +2638,7 @@
                 <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">Spotify 輸出裝置</div>
-                    <div class="roo-settings-row-desc">請選平常不會用來聽聲音的裝置，例如沒有接喇叭的數位輸出，或沒有其他程式在用的虛擬音效卡。播放 Spotify 時，這個裝置會靜音。</div>
+                    <div class="roo-settings-row-desc">請選平常不會用來聽聲音的裝置，例如沒有接喇叭的數位輸出，或沒有其他程式在用的虛擬音效卡。Spotify Connect 開啟時，會自動把它靜音並設為 44.1 kHz。</div>
                     <div class="roo-settings-row-desc">不要選您正在聽的喇叭、耳機或 DAC。沒有合適的裝置時，請維持「系統預設」。</div>
                     <div class="roo-settings-row-desc" id="spotifyOutputIssue" style="display: none; color: var(--album-accent);"></div>
                   </div>
@@ -2974,7 +2974,7 @@
                     <li class="win-only"><strong>Spotify Connect</strong>：用手機或電腦的 Spotify 遙控，聲音由 rooPlayer 處理後輸出。
                       <br>• 在「設定 → 串流服務」指定 soloist.exe 的位置並輸入 API Key，再開啟開關。該頁有申請與下載連結。
                       <br>• 輸出設備請選 DLNA、Squeezelite 或 ASIO。
-                      <br>• 播放時會把 Windows 的系統輸出靜音，避免聲音重複。想保留 Windows 的其他聲音時，在「設定 → 串流服務 → Spotify 輸出裝置」選一個平常不用的裝置，就只有它會靜音。請先在 Windows 的聲音設定把它設為 44.1 kHz。
+                      <br>• 播放時會把 Windows 的系統輸出靜音，避免聲音重複。想保留 Windows 的其他聲音時，在「設定 → 串流服務 → Spotify 輸出裝置」選一個平常不用的裝置，就只有它會靜音，並自動設為 44.1 kHz。
                       <br>• Spotify 的音樂是 44.1 kHz。輸出裝置選「系統預設」時，請在「設定 → 音訊輸出 → Windows 裝置格式快捷切換」選 44.1k，避免 Windows 先轉換一次取樣率。</li>
                     <li><strong>網路電台</strong>：除了 ReplayGain，音效都能使用。有損電台會自動柔化削波並調平音量，無損電台不做這項處理。</li>
                     <li><strong>Podcast</strong>：可調整播放速度並開啟人聲強化。輸出到 DLNA 時由設備直接讀取節目檔，這兩項不作用。</li>

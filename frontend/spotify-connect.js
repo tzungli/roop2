@@ -802,8 +802,9 @@ function getSpotifyOutputIssue() {
   if (isAsioZone(state.activeAudioZone) && state.activeAsioDevice && looksLikeSameAudioDevice(state.activeAsioDevice.name, dev.name)) {
     return `「${dev.name}」和目前的 ASIO 設備可能是同一台，靜音後可能沒有聲音，請改選其他裝置`;
   }
-  if (dev.sampleRate !== 44100) {
-    return `「${dev.name}」目前是 ${dev.sampleRate / 1000} kHz，Windows 會先轉換取樣率。請在 Windows 的聲音設定改為 44.1 kHz`;
+  // Set by rooPlayer when the device is chosen and when soloist.exe starts
+  if (_spotifyConnectListening && dev.sampleRate !== 44100) {
+    return `「${dev.name}」目前是 ${dev.sampleRate / 1000} kHz，無法自動改為 44.1 kHz，Windows 會先轉換取樣率`;
   }
   return '';
 }
@@ -840,7 +841,8 @@ async function changeSpotifyOutput(id) {
     showToast(`Spotify 輸出裝置設定失敗：${err?.message || err}`);
     return;
   }
-  renderSpotifyOutputs();
+  // The choice also set the rate of the device
+  await refreshSpotifyOutputs().catch(renderSpotifyOutputs);
   // soloist.exe takes its output only at startup
   if (_spotifyConnectStreaming || _spotifyConnectStreamBusy) {
     showToast('新的 Spotify 輸出裝置會在下次啟動 Spotify Connect 時套用');
@@ -1066,7 +1068,7 @@ async function setSpotifyConnectEnabled(enabled, showFeedback = false, restorePl
         _spotifyStartedAt = Date.now();
         _spotifyVolumePassthrough = !!(st && st.volumePassthrough);
         _spotifyOutputUnsupported = !(st && st.audioDeviceOption);
-        renderSpotifyOutputs();
+        refreshSpotifyOutputs().catch(() => {});
         _spotifyControls = { shuffle: null, repeat: null, volume: initialVolume };
         _spotifySoloistExpiresAt = Number(st && st.soloistExpiresAtMs) || 0;
         _spotifyConnectStreaming = false;

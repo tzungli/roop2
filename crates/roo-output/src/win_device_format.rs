@@ -39,7 +39,7 @@ pub fn set_default_render_device_format(_sample_rate: u32) -> Result<WinDeviceFo
 mod imp {
     use super::*;
     use std::ffi::c_void;
-    use windows::core::{GUID, HRESULT, PCWSTR};
+    use windows::core::{GUID, HRESULT, HSTRING, PCWSTR};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::{
         eConsole, eRender, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -279,56 +279,79 @@ mod imp {
     }
 
     pub fn set_default_render_device_format(sample_rate: u32) -> Result<WinDeviceFormatInfo, String> {
+        unsafe { set_device_rate(&get_default_render_device()?, sample_rate)? };
+        get_default_render_device_format()
+    }
+
+    /// Sets the shared rate of one playback device; a device that already has it is left alone.
+    pub fn ensure_render_device_rate(device_id: &str, sample_rate: u32) -> Result<(), String> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let enumerator: IMMDeviceEnumerator =
+                WinCoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| format!("無法建立音訊裝置列舉器: {}", e))?;
+            let dev = enumerator
+                .GetDevice(&HSTRING::from(device_id))
+                .map_err(|e| format!("找不到播放裝置: {}", e))?;
+            if read_current_format(&dev).0 == sample_rate {
+                return Ok(());
+            }
+            set_device_rate(&dev, sample_rate)?;
+            match read_current_format(&dev).0 {
+                rate if rate == sample_rate => Ok(()),
+                rate => Err(format!("裝置仍為 {} Hz", rate)),
+            }
+        }
+    }
+
+    unsafe fn set_device_rate(dev: &IMMDevice, sample_rate: u32) -> Result<(), String> {
         if !(8_000..=384_000).contains(&sample_rate) {
             return Err("不支援的取樣率範圍".to_string());
         }
-        unsafe {
-            let dev = get_default_render_device()?;
-            let dev_id_pw = dev
-                .GetId()
-                .map_err(|e| format!("無法取得播放裝置 ID: {}", e))?;
-            let dev_id = PCWSTR(dev_id_pw.0);
+        let dev_id_pw = dev
+            .GetId()
+            .map_err(|e| format!("無法取得播放裝置 ID: {}", e))?;
+        let dev_id = PCWSTR(dev_id_pw.0);
 
-            let policy = PolicyConfigGuard::create()?;
-            let mix_fmt = make_extensible_float32(sample_rate);
-            let candidates = [
-                make_extensible_pcm(sample_rate, 24, 24),
-                make_extensible_pcm(sample_rate, 32, 24),
-                make_extensible_pcm(sample_rate, 32, 32),
-                make_extensible_float32(sample_rate),
-                make_extensible_pcm(sample_rate, 16, 16),
-            ];
+        let policy = PolicyConfigGuard::create()?;
+        let mix_fmt = make_extensible_float32(sample_rate);
+        let candidates = [
+            make_extensible_pcm(sample_rate, 24, 24),
+            make_extensible_pcm(sample_rate, 32, 24),
+            make_extensible_pcm(sample_rate, 32, 32),
+            make_extensible_float32(sample_rate),
+            make_extensible_pcm(sample_rate, 16, 16),
+        ];
 
-            let mut applied = false;
-            let mut last_hr = HRESULT(0);
-            for ep_fmt in &candidates {
-                let hr = policy.set_device_format(
-                    dev_id,
-                    &ep_fmt.Format as *const WAVEFORMATEX,
-                    &mix_fmt.Format as *const WAVEFORMATEX,
-                );
-                if hr.is_ok() {
-                    applied = true;
-                    break;
-                }
-                last_hr = hr;
+        let mut applied = false;
+        let mut last_hr = HRESULT(0);
+        for ep_fmt in &candidates {
+            let hr = policy.set_device_format(
+                dev_id,
+                &ep_fmt.Format as *const WAVEFORMATEX,
+                &mix_fmt.Format as *const WAVEFORMATEX,
+            );
+            if hr.is_ok() {
+                applied = true;
+                break;
             }
-
-            CoTaskMemFree(Some(dev_id_pw.0 as *const c_void));
-
-            if !applied {
-                return Err(format!(
-                    "此裝置不支援 {} Hz 共享格式 ({:?})",
-                    sample_rate, last_hr
-                ));
-            }
-
-            // Give Windows Audio Service a brief moment to settle the endpoint
-            std::thread::sleep(std::time::Duration::from_millis(120));
-            get_default_render_device_format()
+            last_hr = hr;
         }
+
+        CoTaskMemFree(Some(dev_id_pw.0 as *const c_void));
+
+        if !applied {
+            return Err(format!(
+                "此裝置不支援 {} Hz 共享格式 ({:?})",
+                sample_rate, last_hr
+            ));
+        }
+
+        // Give Windows Audio Service a brief moment to settle the endpoint
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        Ok(())
     }
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{get_default_render_device_format, set_default_render_device_format};
+pub use imp::{ensure_render_device_rate, get_default_render_device_format, set_default_render_device_format};

@@ -77,7 +77,7 @@
                 <li class="win-only"><strong>Spotify Connect</strong>: Control playback from Spotify on your phone or computer while rooPlayer processes and outputs the sound.
                   <br>• In Settings → Streaming Services, choose the location of soloist.exe, enter the API key and turn on the switch. The page has a link for applying and downloading.
                   <br>• Choose a DLNA, Squeezelite or ASIO device as the output.
-                  <br>• The system output of Windows is muted during playback, so that nothing is heard twice. To keep the other sounds of Windows, choose a device you do not normally use in Settings → Streaming Services → Spotify output device. Then only that device is muted. Set it to 44.1 kHz in the Windows sound settings first.
+                  <br>• The system output of Windows is muted during playback, so that nothing is heard twice. To keep the other sounds of Windows, choose a device you do not normally use in Settings → Streaming Services → Spotify output device. Then only that device is muted, and it is set to 44.1 kHz automatically.
                   <br>• Spotify plays at 44.1 kHz. With the system default as the Spotify output device, choose 44.1k in Settings → Audio Output → Windows device format, so that Windows does not convert the sample rate first.</li>
                 <li><strong>Internet radio</strong>: All effects except ReplayGain are available. Clipping is softened and loudness is leveled automatically on lossy stations. Lossless stations skip this step.</li>
                 <li><strong>Podcasts</strong>: You can change the playback speed and turn on Voice boost. With DLNA the device reads the episode itself, so these two have no effect.</li>
