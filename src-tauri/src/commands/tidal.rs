@@ -1945,7 +1945,7 @@ pub fn normalize_tidal_album_value(a: &serde_json::Value) -> Option<serde_json::
             if name.is_empty() {
                 return None;
             }
-            let pic_url = tidal_cover_url(ar.get("picture"), 640);
+            let pic_url = tidal_cover_url(ar.get("picture"), 750);
             Some(serde_json::json!({
                 "id": ar.get("id").cloned().unwrap_or(serde_json::Value::Null),
                 "name": name,

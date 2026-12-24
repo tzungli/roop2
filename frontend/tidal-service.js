@@ -575,7 +575,7 @@ class TidalService {
             if (ar && ar.name) {
               this._rememberArtistEntry(ar);
               if (ar.picture && typeof window !== 'undefined' && typeof window.seedArtistPortraitCache === 'function') {
-                const picUrl = this.getCoverUrl(ar.picture, 640);
+                const picUrl = this.getCoverUrl(ar.picture, 750);
                 if (picUrl) window.seedArtistPortraitCache(ar.name, picUrl);
               }
             }
@@ -608,7 +608,7 @@ class TidalService {
       if (ar && ar.name) {
         this._rememberArtistEntry(ar);
         if (ar.picture && typeof window !== 'undefined' && typeof window.seedArtistPortraitCache === 'function') {
-          const picUrl = this.getCoverUrl(ar.picture, 640);
+          const picUrl = this.getCoverUrl(ar.picture, 750);
           if (picUrl) window.seedArtistPortraitCache(ar.name, picUrl);
         }
       }
@@ -1435,7 +1435,7 @@ class TidalService {
       if (rawArtists.length > 0 && typeof window.seedArtistPortraitCache === 'function') {
         for (const ar of rawArtists) {
           if (ar && ar.name && ar.picture) {
-            const picUrl = this.getCoverUrl(ar.picture, 640);
+            const picUrl = this.getCoverUrl(ar.picture, 750);
             if (picUrl) window.seedArtistPortraitCache(ar.name, picUrl);
           }
         }
