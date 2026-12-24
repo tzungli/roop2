@@ -439,6 +439,16 @@
                 </table>
               </div>
 
+              <!-- Choosing a filter -->
+              <p style="font-size: 12.5px; margin-bottom: 8px;">
+                <strong>Which to choose</strong>: with 44.1 kHz sources, every filter except the two Spline filters and Gauss-S is flat to 20 kHz. The others differ only above 20 kHz and in ringing length, which is hard to tell apart in normal listening.
+                <br>• <strong>General listening</strong>: Kaiser-Lin (the default). Flat to about 20.5 kHz with short ringing.
+                <br>• <strong>Deeper image rejection</strong>: Gauss-L. Residue above 22.05 kHz is -166.6 dB, with only slightly longer ringing.
+                <br>• <strong>A steeper cut-off</strong>: Apod-2. Flat to about 21.4 kHz, with ringing about 2.5 to 3 times as long as the two above.
+                <br>• <strong>The shortest pre-ringing</strong>: the two minimum-phase filters, Kaiser-Min and Spline-Min. Spline-Min rolls off the treble early.
+                <br>• <strong>Softer treble</strong>: the two Spline filters. They start to roll off at about 18.4 kHz and reach -7.9 dB at 20 kHz.
+              </p>
+
               <!-- Section 2: rooUpscaler 6 DSD Modulators: Sonic Character & Benchmarks -->
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 6 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
