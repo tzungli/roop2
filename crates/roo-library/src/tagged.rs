@@ -240,7 +240,9 @@ mod tests {
             scan_directory_incremental(&music, &covers, &HashMap::new(), &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!(outcome.tracks.len(), 2);
         assert_eq!(outcome.stamps.len(), 2);
-        for (track, format, rate) in [(&outcome.tracks[0], "DSF", 5_644_800), (&outcome.tracks[1], "DFF", 2_822_400)] {
+        for (format, rate) in [("DSF", 5_644_800), ("DFF", 2_822_400)] {
+            // The order of a folder listing depends on the file system
+            let track = outcome.tracks.iter().find(|t| t.format == format).unwrap();
             assert_eq!((track.title.as_str(), track.artist.as_str(), track.album.as_str()), ("Song", "Singer", "Record"));
             assert_eq!(track.track_number, Some(3));
             assert_eq!((track.format.as_str(), track.sample_rate, track.bits_per_sample), (format, rate, 1));
