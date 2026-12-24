@@ -410,6 +410,7 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['正在從 TIDAL 檢索未收藏專輯...', 'Searching TIDAL for uncollected albums...'],
   ['尚未連線 TIDAL，登入後即可查看該藝術家在 TIDAL 上尚未列入收藏的專輯。', 'TIDAL is not connected — sign in to view this artist’s albums on TIDAL not yet in your library.'],
   ['此藝術家名稱未標明，無法比對 TIDAL 專輯。', 'Artist name is missing, so TIDAL albums cannot be matched.'],
+  ['TIDAL 上沒有能確認屬於此藝術家的專輯。', 'No albums on TIDAL can be confirmed as this artist\'s.'],
   ['TIDAL 目前查無此藝術家的發行專輯。', 'No releases found for this artist on TIDAL.'],
   ['該藝術家在 TIDAL 上的專輯皆已列入您的收藏。', 'All of this artist’s TIDAL albums are already in your collection.'],
   ['無法連線 TIDAL 取得該藝術家的專輯資料，請稍後再試。', 'Unable to reach TIDAL for this artist’s discography. Please try again later.'],

@@ -910,6 +910,7 @@ const state = {
   currentView: 'overview',
   activeAlbumDetail: null,
   currentArtistDetail: null,
+  artistDetailSource: {}, // 藝人頁從哪裡打開：{ tidalId, fromCredits }
   currentLabelDetail: null, // 目前開啟的發行公司（RECORD LABEL）頁面
   activeGenreFilter: null,
   activeSubGenreFilter: null,
@@ -9895,9 +9896,10 @@ async function openArtistDetail(artistInput, options = {}) {
     : String((artistInput && artistInput.name) || '').trim();
   if (!artistName) return;
 
-  const { initialTab = 'auto', initialRole = 'all' } = options || {};
+  const { initialTab = 'auto', initialRole = 'all', tidalArtistId = null } = options || {};
 
   state.currentArtistDetail = artistName;
+  state.artistDetailSource = { tidalId: tidalArtistId, fromCredits: initialTab === 'credits' };
   state.currentCreditPerson = artistName;
   navigateTo('artistDetail');
   const mainContentEl = document.getElementById('mainContent');
@@ -10681,20 +10683,6 @@ function renderArtistLocalAlbums(localAlbums) {
   });
 }
 
-// TIDAL 搜尋到的藝人是否就是要找的這一位
-function isPlausibleArtistMatch(artistName, candName) {
-  if (!candName) return false;
-  const fold = (s) => (window.RooCreditsMatcher && typeof window.RooCreditsMatcher.foldTraditionalToSimplified === 'function')
-    ? window.RooCreditsMatcher.foldTraditionalToSimplified(String(s || ''))
-    : String(s || '');
-  const hasCjk = (s) => /[\u3040-\u30ff\u3400-\u9fff]/.test(String(s || ''));
-  const variants = extractArtistNameVariants(artistName);
-  const foldedCand = fold(candName);
-  if (variants.some(v => artistNameMatches(foldedCand, fold(v)))) return true;
-  // Allow cross-script translation (e.g. CJK artist name matching romanized TIDAL artist)
-  return variants.some(hasCjk) !== hasCjk(candName);
-}
-
 let artistMissingAlbumsSeq = 0;
 
 // 完成後傳回尚未收藏的 TIDAL 專輯，讓作品年表合併顯示
@@ -10759,25 +10747,14 @@ async function fetchArtistMissingAlbums(artistName, localAlbums) {
     return stripped || normalizeStrict(s);
   };
 
-  const variants = extractArtistNameVariants(artistName);
-
   try {
-    let tidalArtistId = (localAlbums || []).find(a => a && a.artistId)?.artistId || null;
-    if (!tidalArtistId) {
-      for (const query of variants.slice(0, 3)) {
-        const cand = await window.tidalService.searchArtist(query);
-        if (isStale()) return;
-        if (cand && cand.id && isPlausibleArtistMatch(artistName, cand.name)) {
-          tidalArtistId = cand.id;
-          break;
-        }
-      }
-    }
+    const tidalArtistId = await resolveTidalArtistForPage(artistName, localAlbums);
+    if (isStale()) return;
 
     if (!tidalArtistId) {
       if (loadingEl) loadingEl.style.display = 'none';
       if (countBadge) countBadge.textContent = '0 張未收藏';
-      container.innerHTML = '<div class="empty-hint" style="grid-column: 1 / -1;">TIDAL 目前查無此藝術家的發行專輯。</div>';
+      container.innerHTML = '<div class="empty-hint" style="grid-column: 1 / -1;">TIDAL 上沒有能確認屬於此藝術家的專輯。</div>';
       return;
     }
 
@@ -13710,7 +13687,7 @@ function runTidalBackground(fn) {
 }
 
 // 這張專輯的演出者在 TIDAL 上的編號；同名而無法確認是誰時傳回 null（規則見 tidal-artist.js）
-async function resolveTidalArtistId(album) {
+async function resolveTidalArtistId(album, run = runTidalBackground) {
   if (album.artistId) return album.artistId;
   const firstArtist = Array.isArray(album.artists) && album.artists[0];
   if (firstArtist && firstArtist.id) return firstArtist.id;
@@ -13718,21 +13695,42 @@ async function resolveTidalArtistId(album) {
   const key = `${album.isTidal ? `tidal:${album.tidalId || ''}` : ''}${album.artist}|||${album.title}`;
   const cached = tidalArtistIdCache.get(key);
   if (cached && Date.now() - cached._ts < (cached.id ? 30 : 3) * 86400 * 1000) return cached.id;
-  if (tidalArtistIdPending.has(key)) return tidalArtistIdPending.get(key);
-  const pending = findTidalArtistId(album)
+  // 背景查詢在播放 TIDAL 時會暫停，使用者正在等的查詢不可跟著等
+  const pendingKey = run === runTidalBackground ? key : `now:${key}`;
+  if (tidalArtistIdPending.has(pendingKey)) return tidalArtistIdPending.get(pendingKey);
+  const pending = findTidalArtistId(album, run)
     .then(id => {
       tidalArtistIdCache.set(key, { id: id || null, _ts: Date.now() });
       return id || null;
     })
-    .finally(() => tidalArtistIdPending.delete(key));
-  tidalArtistIdPending.set(key, pending);
+    .finally(() => tidalArtistIdPending.delete(pendingKey));
+  tidalArtistIdPending.set(pendingKey, pending);
   return pending;
 }
 
-async function findTidalArtistId(album) {
+// 藝人頁沒有指定專輯：依序用幾張曲庫專輯確認，本機檔案優先
+async function resolveTidalArtistForPage(artistName, albums) {
+  const { tidalId, fromCredits } = state.artistDetailSource;
+  if (tidalId) return tidalId;
+  const own = (albums || []).filter(a => a && a.title && a.artist);
+  const tries = [...own.filter(a => !a.isTidal).slice(0, 2), ...own.filter(a => a.isTidal).slice(0, 1)];
+  const tracks = tries.length ? [] : getArtistDetailLocalItems(artistName).localTracks;
+  if (!tries.length) tries.push({ title: '', artist: artistName, tracks });
+  for (const album of tries) {
+    const id = await resolveTidalArtistId(album, fn => fn());
+    if (id) return id;
+  }
+  // 曲庫裡沒有這位藝人的音樂，不會和曲庫的人混淆：採用 TIDAL 排在最前面的同名藝人。製作人員則仍要能確認
+  if (own.length || tracks.length || fromCredits) return null;
+  const hits = (await window.tidalService.search(artistName, 10, 'ARTISTS')).artists || [];
+  const first = hits.find(a => a && a.id && window.RooTidalArtist.sameName(artistName, a.name));
+  return first ? first.id : null;
+}
+
+async function findTidalArtistId(album, run) {
   const tidal = window.tidalService;
   if (album.isTidal && album.tidalId) {
-    const own = await runTidalBackground(() => tidal.api(`/albums/${album.tidalId}`));
+    const own = await run(() => tidal.api(`/albums/${album.tidalId}`));
     const artist = own && ((own.artists && own.artists[0]) || own.artist);
     if (artist && artist.id) return artist.id;
   }
@@ -13746,11 +13744,11 @@ async function findTidalArtistId(album) {
     ownAlbums: (state.albums || []).filter(a => a && !a.isTidal && String(a.artist || '').toLowerCase().trim() === artistLower),
     aliasKeys,
     lookup: {
-      artists: async (name) => (await runTidalBackground(() => tidal.search(name, 10, 'ARTISTS'))).artists || [],
-      discography: async (id) => (await runTidalBackground(() => tidal.getArtistAlbums(id, 50))) || [],
-      albums: (title, artist) => runTidalBackground(() => tidal.searchAlbumVersions(title, artist)),
+      artists: async (name) => (await run(() => tidal.search(name, 10, 'ARTISTS'))).artists || [],
+      discography: async (id) => (await run(() => tidal.getArtistAlbums(id, 50))) || [],
+      albums: (title, artist) => run(() => tidal.searchAlbumVersions(title, artist)),
       tracks: async (title, artist) => {
-        const res = await runTidalBackground(() => tidal.api('/search', { query: `${title} ${artist}`, limit: 10, types: 'TRACKS' }));
+        const res = await run(() => tidal.api('/search', { query: `${title} ${artist}`, limit: 10, types: 'TRACKS' }));
         return (res && res.tracks && res.tracks.items) || [];
       }
     }

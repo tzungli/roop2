@@ -204,7 +204,9 @@
     return first.length === 1 && first[0].telling ? first[0].id : null;
   }
 
-  const api = { find };
+  const sameName = (a, b) => !!describe(a).match(b);
+
+  const api = { find, sameName };
   if (typeof window !== 'undefined') window.RooTidalArtist = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = { ...api, describe, sameAlbum, titleKeys };
 })();
