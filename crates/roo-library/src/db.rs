@@ -1033,6 +1033,11 @@ impl LibraryDatabase {
         .unwrap_or_default()
     }
 
+    /// Tracks whose details the user edited by hand.
+    pub fn manual_edited_track_ids(&self) -> HashSet<String> {
+        Self::load_manual_edited_track_ids_conn(&self.conn.lock().unwrap())
+    }
+
     pub fn insert_or_update_track(&self, t: &TrackRecord) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let manual_ids = Self::load_manual_edited_track_ids_conn(&conn);
@@ -2426,10 +2431,20 @@ impl LibraryDatabase {
         }
 
         let conn = self.conn.lock().unwrap();
-        let spellings = Self::person_spellings(&conn, |key| src_people.contains_key(key))?;
+        // The same person under other names, as on the person's own page
+        let mut src_key_of: HashMap<String, String> = src_people.keys().map(|k| (k.clone(), k.clone())).collect();
+        for key in src_people.keys() {
+            for other in crate::identity::person_key_group(&conn, key)? {
+                src_key_of.entry(other).or_insert_with(|| key.clone());
+            }
+        }
+        let spellings = Self::person_spellings(&conn, |key| src_key_of.contains_key(key))?;
         let key_of: HashMap<String, String> = spellings
             .into_iter()
-            .flat_map(|(key, norms)| norms.into_iter().map(move |n| (n, key.clone())))
+            .flat_map(|(key, norms)| {
+                let src_key = src_key_of[&key].clone();
+                norms.into_iter().map(move |n| (n, src_key.clone()))
+            })
             .collect();
         let person_keys: Vec<String> = key_of.keys().cloned().collect();
 
@@ -4510,6 +4525,36 @@ mod tests {
         assert_eq!(related.len(), 1);
         assert_eq!(related[0].album_key, "local:b||y");
         assert_eq!(related[0].shared_count, 2);
+    }
+
+    #[test]
+    fn test_related_albums_know_other_names_of_a_person() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        db.upsert_credits(
+            &[
+                credit("t1", "local:a||x", "Jacky Cheung", "artist", "Artist"),
+                credit("t2", "local:b||y", "張學友", "artist", "Artist"),
+                credit("t3", "local:c||z", "Someone Else", "artist", "Artist"),
+            ],
+            &[],
+        )
+        .unwrap();
+        let related = |db: &LibraryDatabase| {
+            let found = db.compare_album_credits("local:a||x", &["t1".to_string()], &[], None, 10).unwrap();
+            found.into_iter().map(|m| (m.album_key, m.shared_count)).collect::<Vec<_>>()
+        };
+        assert!(related(&db).is_empty());
+        for name in ["Jacky Cheung", "張學友"] {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO mb_artist_names (artist_id, name, name_key) VALUES ('id-1', ?1, ?2)",
+                    params![name, person_match_key(name)],
+                )
+                .unwrap();
+        }
+        assert_eq!(related(&db), vec![("local:b||y".to_string(), 1)]);
     }
 
     #[test]

@@ -9008,12 +9008,78 @@ function renderRooRecommendedGenres() {
 
 let currentRecArtistsPage = 0;
 
-function renderRooRecommendedArtistsWithCues(page = 0) {
+let recArtistsList = [];
+
+function renderRooRecommendedArtistsWithCues(page = 0, keepList = false) {
   const grid = document.getElementById('recommendedArtistsWithCuesGrid');
   if (!grid) return;
 
-  const MAX_RECS = 10;
   const PAGE_SIZE = 5;
+  // 翻頁時沿用同一份名單，否則重新抽選後同一位藝人會重複出現或被跳過
+  if (!keepList) recArtistsList = buildRecommendedArtistsWithCues();
+  const recommendations = recArtistsList;
+
+  const totalPages = Math.max(1, Math.ceil(recommendations.length / PAGE_SIZE));
+  currentRecArtistsPage = Math.max(0, Math.min(page, totalPages - 1));
+
+  const btnPrev = document.getElementById('btnRecArtistsPrev');
+  const btnNext = document.getElementById('btnRecArtistsNext');
+  const btnMore = document.getElementById('btnRecArtistsMore');
+  if (btnMore) {
+    btnMore.onclick = () => navigateTo('artists');
+  }
+  if (btnPrev) {
+    const canPrev = currentRecArtistsPage > 0;
+    btnPrev.disabled = !canPrev;
+    btnPrev.style.opacity = canPrev ? '1' : '0.4';
+    btnPrev.onclick = () => {
+      if (currentRecArtistsPage > 0) renderRooRecommendedArtistsWithCues(currentRecArtistsPage - 1, true);
+    };
+  }
+  if (btnNext) {
+    const canNext = currentRecArtistsPage < totalPages - 1;
+    btnNext.disabled = !canNext;
+    btnNext.style.opacity = canNext ? '1' : '0.4';
+    btnNext.onclick = () => {
+      if (currentRecArtistsPage < totalPages - 1) renderRooRecommendedArtistsWithCues(currentRecArtistsPage + 1, true);
+    };
+  }
+
+  grid.innerHTML = '';
+  if (recommendations.length === 0) {
+    grid.innerHTML = '<div style="grid-column: 1/-1; padding: 20px; text-align: center; color: var(--text-muted); font-size: 13px;">匯入並聆聽音樂後，系統將依您的偏好推薦相關藝術家與作品</div>';
+    return;
+  }
+
+  const startIdx = currentRecArtistsPage * PAGE_SIZE;
+  const pageRecs = recommendations.slice(startIdx, startIdx + PAGE_SIZE);
+
+  pageRecs.forEach((rec) => {
+    const aSrc = rec.targetAlbum && rec.targetAlbum.cover
+      ? formatCoverSrc(rec.targetAlbum.cover)
+      : getImmediateArtistAvatarSrc(rec.name, rec.liveArt);
+    const card = document.createElement('div');
+    card.className = 'circle-artist-card';
+    card.innerHTML = `
+      <img src="${aSrc}" class="circle-artist-avatar" alt="${escapeXml(rec.name)}" loading="lazy" decoding="async" style="object-fit: cover;">
+      <div class="circle-artist-name" title="${escapeXml(rec.name)}">${escapeXml(rec.name)}</div>
+      <div class="circle-artist-cue" title="${escapeXml(rec.cue)}">${escapeXml(rec.cue)}</div>
+    `;
+    if (!rec.targetAlbum) {
+      const imgEl = card.querySelector('img.circle-artist-avatar');
+      hydrateSingleArtistImg(rec.name, imgEl);
+    }
+    card.onclick = () => {
+      if (rec.targetAlbum) openAlbumDetail(rec.targetAlbum);
+      else if (rec.liveArt) openArtistDetail(rec.liveArt);
+      else openArtistDetail({ name: rec.name, albums: [], tracks: [] });
+    };
+    grid.appendChild(card);
+  });
+}
+
+function buildRecommendedArtistsWithCues() {
+  const MAX_RECS = 10;
   const norm = (s) => String(s || '').trim().toLowerCase();
 
   const history = getPlaybackHistory() || [];
@@ -9029,7 +9095,7 @@ function renderRooRecommendedArtistsWithCues(page = 0) {
   const addArt = (name, pts) => {
     const clean = String(name || '').trim();
     const k = norm(clean);
-    if (!k || isUnknownArtist(clean)) return;
+    if (!k || isUnknownArtist(clean) || isVariousArtistsName(clean)) return;
     const prev = listenedArtistScores.get(k);
     if (prev) prev.score += pts;
     else listenedArtistScores.set(k, { name: clean, score: pts });
@@ -9089,7 +9155,7 @@ function renderRooRecommendedArtistsWithCues(page = 0) {
   }
 
   // Type B: Recommend OTHER artists sharing the user's top listened genres
-  const primarySeedName = topListenedArtists[0] ? topListenedArtists[0].name : '';
+  const topSeeds = topListenedArtists.slice(0, 20);
   const candidateGenres = topGenres.length > 0 ? topGenres : ['Pop', 'Vocal', 'Jazz', 'Classical'];
 
   for (const g of candidateGenres) {
@@ -9097,11 +9163,14 @@ function renderRooRecommendedArtistsWithCues(page = 0) {
     const gInfo = getGenreIllustrationInfo(g);
     const gLabel = (gInfo && gInfo.zhName ? gInfo.zhName.split(' • ')[0] : g) || g;
 
+    // 提示文字只提真的有這個曲風專輯的常聽藝人
+    const seed = topSeeds.find(s => allAlbums.some(a => norm(a.artist) === norm(s.name) && matchItemGenre(a, g)));
+
     // Find artists in library with albums in this genre, excluding already top-listened artists
     const matchingArtists = [];
     const seenInG = new Set();
     for (const alb of allAlbums) {
-      if (!alb.artist || isUnknownArtist(alb.artist)) continue;
+      if (!alb.artist || isUnknownArtist(alb.artist) || isVariousArtistsAlbum(alb)) continue;
       const ak = norm(alb.artist);
       if (topListenedSet.has(ak) || seenInG.has(ak) || usedKeys.has(`art_${ak}`)) continue;
       if (matchItemGenre(alb, g)) {
@@ -9121,8 +9190,8 @@ function renderRooRecommendedArtistsWithCues(page = 0) {
       const ak = norm(ma.name);
       usedKeys.add(`art_${ak}`);
       const liveArt = allArtists.find(art => norm(art.name) === ak);
-      const cue = primarySeedName
-        ? `與 ${primarySeedName} 同屬「${gLabel}」風格`
+      const cue = seed
+        ? `與 ${seed.name} 同屬「${gLabel}」風格`
         : `依您偏好的「${gLabel}」音樂類型推薦`;
       recommendations.push({
         name: ma.name,
@@ -9138,7 +9207,7 @@ function renderRooRecommendedArtistsWithCues(page = 0) {
     for (const art of allArtists) {
       if (recommendations.length >= MAX_RECS) break;
       const ak = norm(art.name);
-      if (!ak || isUnknownArtist(art.name) || usedKeys.has(`art_${ak}`)) continue;
+      if (!ak || isUnknownArtist(art.name) || isVariousArtistsName(art.name) || usedKeys.has(`art_${ak}`)) continue;
       usedKeys.add(`art_${ak}`);
       recommendations.push({
         name: art.name,
@@ -9149,63 +9218,7 @@ function renderRooRecommendedArtistsWithCues(page = 0) {
     }
   }
 
-  const totalPages = Math.max(1, Math.ceil(recommendations.length / PAGE_SIZE));
-  currentRecArtistsPage = Math.max(0, Math.min(page, totalPages - 1));
-
-  const btnPrev = document.getElementById('btnRecArtistsPrev');
-  const btnNext = document.getElementById('btnRecArtistsNext');
-  const btnMore = document.getElementById('btnRecArtistsMore');
-  if (btnMore) {
-    btnMore.onclick = () => navigateTo('artists');
-  }
-  if (btnPrev) {
-    const canPrev = currentRecArtistsPage > 0;
-    btnPrev.disabled = !canPrev;
-    btnPrev.style.opacity = canPrev ? '1' : '0.4';
-    btnPrev.onclick = () => {
-      if (currentRecArtistsPage > 0) renderRooRecommendedArtistsWithCues(currentRecArtistsPage - 1);
-    };
-  }
-  if (btnNext) {
-    const canNext = currentRecArtistsPage < totalPages - 1;
-    btnNext.disabled = !canNext;
-    btnNext.style.opacity = canNext ? '1' : '0.4';
-    btnNext.onclick = () => {
-      if (currentRecArtistsPage < totalPages - 1) renderRooRecommendedArtistsWithCues(currentRecArtistsPage + 1);
-    };
-  }
-
-  grid.innerHTML = '';
-  if (recommendations.length === 0) {
-    grid.innerHTML = '<div style="grid-column: 1/-1; padding: 20px; text-align: center; color: var(--text-muted); font-size: 13px;">匯入並聆聽音樂後，系統將依您的偏好推薦相關藝術家與作品</div>';
-    return;
-  }
-
-  const startIdx = currentRecArtistsPage * PAGE_SIZE;
-  const pageRecs = recommendations.slice(startIdx, startIdx + PAGE_SIZE);
-
-  pageRecs.forEach((rec) => {
-    const aSrc = rec.targetAlbum && rec.targetAlbum.cover
-      ? formatCoverSrc(rec.targetAlbum.cover)
-      : getImmediateArtistAvatarSrc(rec.name, rec.liveArt);
-    const card = document.createElement('div');
-    card.className = 'circle-artist-card';
-    card.innerHTML = `
-      <img src="${aSrc}" class="circle-artist-avatar" alt="${escapeXml(rec.name)}" loading="lazy" decoding="async" style="object-fit: cover;">
-      <div class="circle-artist-name" title="${escapeXml(rec.name)}">${escapeXml(rec.name)}</div>
-      <div class="circle-artist-cue" title="${escapeXml(rec.cue)}">${escapeXml(rec.cue)}</div>
-    `;
-    if (!rec.targetAlbum) {
-      const imgEl = card.querySelector('img.circle-artist-avatar');
-      hydrateSingleArtistImg(rec.name, imgEl);
-    }
-    card.onclick = () => {
-      if (rec.targetAlbum) openAlbumDetail(rec.targetAlbum);
-      else if (rec.liveArt) openArtistDetail(rec.liveArt);
-      else openArtistDetail({ name: rec.name, albums: [], tracks: [] });
-    };
-    grid.appendChild(card);
-  });
+  return recommendations;
 }
 
 function setupRooDiscoverBanner() {
@@ -11228,6 +11241,20 @@ function renderArtistLocalAlbums(localAlbums) {
   });
 }
 
+// TIDAL 搜尋到的藝人是否就是要找的這一位
+function isPlausibleArtistMatch(artistName, candName) {
+  if (!candName) return false;
+  const fold = (s) => (window.RooCreditsMatcher && typeof window.RooCreditsMatcher.foldTraditionalToSimplified === 'function')
+    ? window.RooCreditsMatcher.foldTraditionalToSimplified(String(s || ''))
+    : String(s || '');
+  const hasCjk = (s) => /[\u3040-\u30ff\u3400-\u9fff]/.test(String(s || ''));
+  const variants = extractArtistNameVariants(artistName);
+  const foldedCand = fold(candName);
+  if (variants.some(v => artistNameMatches(foldedCand, fold(v)))) return true;
+  // Allow cross-script translation (e.g. CJK artist name matching romanized TIDAL artist)
+  return variants.some(hasCjk) !== hasCjk(candName);
+}
+
 let artistMissingAlbumsSeq = 0;
 
 async function fetchArtistMissingAlbums(artistName, localAlbums) {
@@ -11291,16 +11318,7 @@ async function fetchArtistMissingAlbums(artistName, localAlbums) {
     return stripped || normalizeStrict(s);
   };
 
-  const hasCjk = (s) => /[\u3040-\u30ff\u3400-\u9fff]/.test(String(s || ''));
   const variants = extractArtistNameVariants(artistName);
-  const isPlausibleArtistMatch = (candName) => {
-    if (!candName) return false;
-    const foldedCand = fold(candName);
-    if (variants.some(v => artistNameMatches(foldedCand, fold(v)))) return true;
-    // Allow cross-script translation (e.g. CJK artist name matching romanized TIDAL artist)
-    if (variants.some(hasCjk) !== hasCjk(candName)) return true;
-    return false;
-  };
 
   try {
     let tidalArtistId = (localAlbums || []).find(a => a && a.artistId)?.artistId || null;
@@ -11308,7 +11326,7 @@ async function fetchArtistMissingAlbums(artistName, localAlbums) {
       for (const query of variants.slice(0, 3)) {
         const cand = await window.tidalService.searchArtist(query);
         if (isStale()) return;
-        if (cand && cand.id && isPlausibleArtistMatch(cand.name)) {
+        if (cand && cand.id && isPlausibleArtistMatch(artistName, cand.name)) {
           tidalArtistId = cand.id;
           break;
         }
@@ -12566,7 +12584,9 @@ function renderRgdRecommended() {
   if (total === 0) {
     const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
     const gDisp = isEn ? genreDetailState.genre : genreDetailState.zhName;
-    grid.innerHTML = `<div class="rgd-rec-empty">${isEn ? `Loading recommended “${escapeXml(gDisp)}” albums...` : `正在載入「${escapeXml(gDisp)}」推薦專輯...`}</div>`;
+    grid.innerHTML = genreDetailState.recommendedReady
+      ? `<div class="rgd-rec-empty">${isEn ? 'No recommended albums' : '尚無推薦專輯'}</div>`
+      : `<div class="rgd-rec-empty">${isEn ? `Loading recommended “${escapeXml(gDisp)}” albums...` : `正在載入「${escapeXml(gDisp)}」推薦專輯...`}</div>`;
     return;
   }
 
@@ -12613,7 +12633,7 @@ function buildLocalNewlyAddedForGenre(canonGenre, limit = 12) {
 
   const out = [];
   const seen = new Set();
-  const addAlb = (a) => {
+  const addAlb = (a, inGenre) => {
     if (!a || !a.title || out.length >= limit) return;
     const k = `${String(a.title).toLowerCase().trim()}___${String(a.artist || '').toLowerCase().trim()}`;
     if (seen.has(k)) return;
@@ -12627,24 +12647,27 @@ function buildLocalNewlyAddedForGenre(canonGenre, limit = 12) {
       addedDate,
       year: a.year || '',
       source: 'local',
-      localAlbumRef: a
+      localAlbumRef: a,
+      inGenre
     });
   };
 
-  localGenreAlbums.forEach(addAlb);
+  localGenreAlbums.forEach(a => addAlb(a, true));
   if (out.length < limit) {
-    allLocalRecent.forEach(addAlb);
+    allLocalRecent.forEach(a => addAlb(a, false));
   }
   return out;
 }
 
 async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
+  genreDetailState.recommendedReady = false;
   const localRecent = buildLocalNewlyAddedForGenre(canonGenre, 12);
   const cached = _genreDiscoveryCache.get(canonGenre);
   if (cached && (Date.now() - cached.ts < 15 * 60 * 1000)) {
     if (genreDetailState.sessionId !== sessionId) return;
     genreDetailState.newReleases = cached.newReleases;
     genreDetailState.recommended = cached.recommended;
+    genreDetailState.recommendedReady = true;
     renderRgdNewReleases();
     renderRgdRecommended();
     return;
@@ -12653,7 +12676,7 @@ async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
   // Immediately show newly added local albums while TIDAL fetches in background (no blank/stuck state)
   if (localRecent.length > 0 && genreDetailState.sessionId === sessionId) {
     genreDetailState.newReleases = localRecent.slice(0, 12);
-    genreDetailState.recommended = localRecent.slice(0, 10);
+    genreDetailState.recommended = localRecent.filter(a => a.inGenre).slice(0, 10);
     renderRgdNewReleases();
     renderRgdRecommended();
   }
@@ -12663,7 +12686,7 @@ async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
     : canonGenre;
   const tidalPool = [];
   const seenTidal = new Set();
-  const pushTidal = (norm) => {
+  const pushTidal = (norm, inGenre) => {
     if (!norm || !norm.title) return;
     const tidalId = norm.tidalId || String(norm.id || '').replace(/^tidal_album_/, '');
     const k = `${String(norm.title).toLowerCase().trim()}___${String(norm.artist || '').toLowerCase().trim()}`;
@@ -12676,7 +12699,8 @@ async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
       releaseDate: norm.releaseDate || String(norm.year || ''),
       year: norm.year || '',
       tidalId,
-      source: 'tidal'
+      source: 'tidal',
+      inGenre
     });
   };
 
@@ -12693,14 +12717,14 @@ async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
           : Promise.resolve([])
       ]);
       if (searchRes.status === 'fulfilled' && searchRes.value && Array.isArray(searchRes.value.albums)) {
-        searchRes.value.albums.forEach(pushTidal);
+        searchRes.value.albums.forEach(a => pushTidal(a, true));
       }
       if (newRelRes.status === 'fulfilled' && Array.isArray(newRelRes.value)) {
         // Keep new releases that match this genre first, then recent ones if pool is small
         const matchedNew = newRelRes.value.filter(a => canonicalizeGenre(a.genre || '', a) === canonGenre);
-        matchedNew.forEach(pushTidal);
+        matchedNew.forEach(a => pushTidal(a, true));
         if (tidalPool.length < 8) {
-          newRelRes.value.forEach(pushTidal);
+          newRelRes.value.forEach(a => pushTidal(a, false));
         }
       }
     } catch (err) {
@@ -12761,7 +12785,7 @@ async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
 
   // 4. Recommended Albums (cobalt-blue banner): pick distinct TIDAL / iTunes / local albums
   const usedNewKeys = new Set(newReleases.slice(0, 6).map(x => `${x.title.toLowerCase()}___${x.artist.toLowerCase()}`));
-  const recCandidates = [...tidalPool, ...itunesExtra, ...localRecent];
+  const recCandidates = [...tidalPool, ...itunesExtra, ...localRecent].filter(a => a.inGenre !== false);
   const recommended = [];
   const seenRec = new Set();
   for (const cand of recCandidates) {
@@ -12783,6 +12807,7 @@ async function fetchRgdOnlineDiscovery(canonGenre, sessionId) {
   if (genreDetailState.sessionId !== sessionId) return;
   genreDetailState.newReleases = newReleases.slice(0, TARGET_NEW_COUNT);
   genreDetailState.recommended = finalRec;
+  genreDetailState.recommendedReady = true;
   renderRgdNewReleases();
   renderRgdRecommended();
 }
@@ -15593,8 +15618,12 @@ function scheduleBackgroundCreditBackfill(delayMs = 2600) {
 }
 
 function isVariousArtistsAlbum(alb) {
-  const artist = String(alb.artist || '').toLowerCase();
-  return /\bvarious artists?\b/.test(artist);
+  return isVariousArtistsName(alb.artist);
+}
+
+function isVariousArtistsName(name) {
+  const artist = String(name || '').trim().toLowerCase();
+  return /\bvarious artists?\b/.test(artist) || ['various', 'va', 'v.a.', '群星', '合輯'].includes(artist);
 }
 
 function isCompilationAlbum(alb) {
@@ -15620,7 +15649,8 @@ function scoreAlbumSimilarity(src, cand) {
 
   const srcArtist = String(src.artist || '').trim();
   const candArtist = String(cand.artist || '').trim();
-  const sameArtist = !!srcArtist && !!candArtist && !isUnknownArtist(srcArtist) && !isUnknownArtist(candArtist)
+  const srcVarious = isVariousArtistsAlbum(src);
+  const sameArtist = !!srcArtist && !!candArtist && !isUnknownArtist(srcArtist) && !isUnknownArtist(candArtist) && !srcVarious
     && (srcArtist.toLowerCase() === candArtist.toLowerCase() || artistKeysMatch(srcArtist, candArtist));
   if (sameArtist) {
     score += 70;
@@ -15685,11 +15715,11 @@ function scoreAlbumSimilarity(src, cand) {
     signals.push({ weight: 8, label: '同為 Hi-Res 高解析版本' });
   }
 
-  if (isCompilationAlbum(cand)) {
+  if (isCompilationAlbum(cand) && !srcVarious) {
     score -= 35;
     signals.push({ weight: -35, label: '合輯／精選（關聯較弱）' });
   }
-  if (isVariousArtistsAlbum(cand)) {
+  if (isVariousArtistsAlbum(cand) && !srcVarious) {
     score -= 25;
     signals.push({ weight: -25, label: '藝術家為 Various Artists' });
   }
@@ -15731,7 +15761,7 @@ function scoreTidalRecommendation(src, item) {
 
   const srcArtist = String(src.artist || '').trim();
   const candArtist = String(alb.artist || '').trim();
-  const sameArtist = srcArtist && candArtist && !isUnknownArtist(srcArtist)
+  const sameArtist = srcArtist && candArtist && !isUnknownArtist(srcArtist) && !isVariousArtistsAlbum(src)
     && (srcArtist.toLowerCase() === candArtist.toLowerCase() || artistKeysMatch(srcArtist, candArtist));
 
   if (kind === 'discography' || sameArtist) {
@@ -15789,21 +15819,25 @@ async function fetchTidalRecommendationAlbums(album) {
   const out = [];
   if (!window.tidalService || !window.tidalService.isLoggedIn) return out;
 
-  let entry = tidalRecommendCache.get(artistName || '__no_artist__');
-  if (entry && entry._ts && (Date.now() - entry._ts > 7 * 86400 * 1000)) {
+  const hasArtist = !!artistName && !isUnknownArtist(artistName) && !isVariousArtistsAlbum(album);
+  const cacheKey = hasArtist ? artistName : `__genre__${genreName}`;
+  let entry = tidalRecommendCache.get(cacheKey);
+  // 同一位藝人的專輯可能屬於不同曲風，舊紀錄沒有記下曲風，一律重新查詢
+  if (entry && (entry.genre !== genreName || Date.now() - (entry._ts || 0) > 7 * 86400 * 1000)) {
     entry = null;
   }
   if (!entry) {
     const runBg = typeof window.tidalService.runBackground === 'function'
       ? (fn) => window.tidalService.runBackground(fn)
       : (fn) => fn();
-    entry = { discography: [], similarAlbums: [], genreAlbums: [], _ts: Date.now() };
-    if (artistName && !isUnknownArtist(artistName)) {
+    entry = { discography: [], similarAlbums: [], genreAlbums: [], genre: genreName, _ts: Date.now() };
+    let failed = false;
+    if (hasArtist) {
       try {
         let tidArtistId = album.artistId || (Array.isArray(album.artists) && album.artists[0] && album.artists[0].id) || null;
         if (!tidArtistId) {
           const artistObj = await runBg(() => window.tidalService.searchArtist(artistName));
-          if (artistObj && artistObj.id) tidArtistId = artistObj.id;
+          if (artistObj && artistObj.id && isPlausibleArtistMatch(artistName, artistObj.name)) tidArtistId = artistObj.id;
         }
         if (tidArtistId) {
           entry.discography = (await runBg(() => window.tidalService.getArtistAlbums(tidArtistId, 25))) || [];
@@ -15818,15 +15852,15 @@ async function fetchTidalRecommendationAlbums(album) {
           }
           entry.similarAlbums = perArtist.flat();
         }
-      } catch (e) { console.warn('[recommend] TIDAL artist graph fetch failed:', e); }
+      } catch (e) { failed = true; console.warn('[recommend] TIDAL artist graph fetch failed:', e); }
     }
     if (genreName && genreName !== 'Various') {
       try {
         const res = await runBg(() => window.tidalService.search(genreName, 12, 'ALBUMS'));
         entry.genreAlbums = (res && res.albums) || [];
-      } catch (e) { console.warn('[recommend] TIDAL genre search failed:', e); }
+      } catch (e) { failed = true; console.warn('[recommend] TIDAL genre search failed:', e); }
     }
-    tidalRecommendCache.set(artistName || '__no_artist__', entry);
+    if (!failed) tidalRecommendCache.set(cacheKey, entry);
   }
 
   entry.discography.forEach(alb => out.push({ alb, kind: 'discography' }));
@@ -15958,7 +15992,7 @@ function renderAlbumArtistOtherWorks(album) {
         let tidalArtistId = album.artistId || (Array.isArray(album.artists) && album.artists[0] && album.artists[0].id) || null;
         if (!tidalArtistId) {
           const artistObj = await runBg(() => window.tidalService.searchArtist(artistName));
-          if (artistObj && artistObj.id) tidalArtistId = artistObj.id;
+          if (artistObj && artistObj.id && isPlausibleArtistMatch(artistName, artistObj.name)) tidalArtistId = artistObj.id;
         }
         if (tidalArtistId) {
           discography = (await runBg(() => window.tidalService.getArtistAlbums(tidalArtistId, 30))) || [];

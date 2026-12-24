@@ -494,6 +494,7 @@ fn contains_ascii_phrase(haystack_lower: &str, phrase: &str) -> bool {
 fn is_various_artists_lower(artist_lower: &str) -> bool {
     contains_ascii_phrase(artist_lower, "various artists")
         || contains_ascii_phrase(artist_lower, "various artist")
+        || matches!(artist_lower.trim(), "various" | "va" | "v.a." | "群星" | "合輯")
 }
 
 fn is_compilation_album_meta(title_lower: &str, artist_lower: &str) -> bool {
@@ -1298,7 +1299,9 @@ impl LibraryCatalog {
             let mut score: i32 = 0;
             let mut signals: Vec<(i32, String)> = Vec::new();
 
+            // "Various Artists" on two albums does not mean that the same people are on them
             let same_artist = src_has_artist
+                && !src_sim.is_various
                 && !cand_artist.is_empty()
                 && !is_unknown_artist_label(cand_artist)
                 && (src_meta.artist_lower == cand_meta.artist_lower
@@ -1368,11 +1371,12 @@ impl LibraryCatalog {
                 signals.push((8, "同為 Hi-Res 高解析版本".to_string()));
             }
 
-            if cand_sim.is_compilation {
+            // From one compilation to the next is a fair step, so only other albums hold it back
+            if cand_sim.is_compilation && !src_sim.is_various {
                 score -= 35;
                 signals.push((-35, "合輯／精選（關聯較弱）".to_string()));
             }
-            if cand_sim.is_various {
+            if cand_sim.is_various && !src_sim.is_various {
                 score -= 25;
                 signals.push((-25, "藝術家為 Various Artists".to_string()));
             }
@@ -1878,6 +1882,33 @@ mod tests {
         assert_eq!(recs[0].score, 171); // 70 artist + 60 genre + 15 shared + 18 year + 8 hires
         assert_eq!(recs[1].score, 158); // 70 artist + 60 genre + 45 shared + 18 year - 35 compilation
         assert!(recs[0].reason_label.contains("同藝術家 Miles Test"));
+    }
+
+    #[test]
+    fn test_various_artists_is_not_one_artist() {
+        let mut tracks = Vec::new();
+        for (album, artist, genre) in [
+            ("Jazz Sampler", "Various Artists", "Jazz"),
+            ("Jazz Night", "VA", "Jazz"),
+            ("Jazz Trio", "Ann", "Jazz"),
+            ("Country Sampler", "Various Artists", "Country"),
+        ] {
+            for n in 1..=5 {
+                tracks.push(TrackRecord::from_json_value(&serde_json::json!({
+                    "id": format!("{album}-{n}"),
+                    "path": format!("D:/Music/{album}/{n}.flac"),
+                    "title": format!("{album} {n}"), "artist": artist, "albumArtist": artist,
+                    "album": album, "genre": genre, "year": 1990, "duration": 200.0
+                })));
+            }
+        }
+        let catalog = LibraryCatalog::build_from_tracks(&mut tracks);
+        let src = catalog.payload.albums.iter().position(|a| a.title == "Jazz Sampler").unwrap();
+        let hits = catalog.recommend_similar_albums(src, 8);
+        let titles: HashSet<&str> =
+            hits.iter().map(|h| catalog.payload.albums[h.album_index as usize].title.as_str()).collect();
+        assert_eq!(titles, HashSet::from(["Jazz Night", "Jazz Trio"]));
+        assert!(hits.iter().all(|h| !h.reason_label.contains("同藝術家")));
     }
 
     #[test]

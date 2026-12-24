@@ -2579,7 +2579,16 @@ pub async fn library_start_genre_backfill(
         let mut updated_albums_batch: Vec<serde_json::Value> = Vec::new();
         let mut to_fetch: Vec<(usize, String, String, String, Vec<String>)> = Vec::new();
 
+        // A genre the user chose stays, also when it is a broad one
+        let edited = db.manual_edited_track_ids();
+        let chosen_by_user = |tr: &roo_library::TrackRecord| -> bool {
+            let genre = tr.genre.trim();
+            !genre.is_empty() && !genre.eq_ignore_ascii_case("unknown") && edited.contains(&tr.id)
+        };
         let track_needs_genre_lookup = |tr: &roo_library::TrackRecord| -> bool {
+            if chosen_by_user(tr) {
+                return false;
+            }
             let raw = tr.genre.trim().to_ascii_lowercase();
             matches!(
                 raw.as_str(),
@@ -2608,6 +2617,7 @@ pub async fn library_start_genre_backfill(
                 .track_indices
                 .iter()
                 .filter_map(|&ti| catalog.track_records.get(ti as usize))
+                .filter(|tr| !chosen_by_user(tr))
                 .map(|tr| tr.id.clone())
                 .filter(|s| !s.is_empty())
                 .collect();
