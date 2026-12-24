@@ -711,6 +711,7 @@
                   <th scope="col" style="width: 45px;">#</th>
                   <th scope="col" style="width: 38px;" aria-label="最愛"></th>
                   <th scope="col">曲目名稱</th>
+                  <th scope="col" style="width: 24%;">專輯名稱</th>
                   <th scope="col" style="width: 70px; text-align: center;">YouTube</th>
                   <th scope="col" style="width: 136px;">格式</th>
                   <th scope="col" style="width: 76px; text-align: right;">時長</th>
@@ -1545,23 +1546,32 @@
         </div>
       </section>
 
-      <!-- 5. GENRES VIEW (Roon-style Mosaic) -->
+      <!-- 5. GENRES VIEW（音樂類型總覽） -->
       <section id="viewGenres" class="content-view">
-        <div class="view-header roon-genres-header">
-          <div>
-            <h1 class="page-title">音樂類型</h1>
-            <div class="roon-genre-sort-row">
-              <select id="genreSortSelect" class="roon-genre-sort-select" aria-label="音樂類型排序">
-                <option value="albums">依專輯數量排序</option>
-                <option value="tracks">依曲目數量排序</option>
-                <option value="name">依名稱排序</option>
-              </select>
-              <span class="roon-genre-header-count" id="genresHeaderCount"></span>
+        <div class="gov-page">
+          <div class="view-header">
+            <div class="gov-title-row">
+              <h1 class="page-title">音樂類型</h1>
+              <span class="gov-count" id="genresHeaderCount"></span>
+            </div>
+            <div class="header-actions">
+              <div class="cover-size-control">
+                <span class="size-control-label">排序：</span>
+                <div class="pill-group size-pill-group" id="genreSortPills" role="group" aria-label="音樂類型排序">
+                  <button type="button" class="pill size-pill" data-genre-sort="albums">專輯數量</button>
+                  <button type="button" class="pill size-pill" data-genre-sort="tracks">曲目數量</button>
+                  <button type="button" class="pill size-pill" data-genre-sort="name">名稱</button>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-        <div class="roon-genre-mosaic-grid" id="genresGrid">
-          <!-- Injected via JS -->
+          <div class="gov-grid" id="genresGrid"></div>
+          <div class="gov-empty" id="genresEmptySection" style="display: none;">
+            <div class="roo-section-head-bar">
+              <h2 class="roo-block-title">尚無專輯</h2>
+            </div>
+            <div class="rgd-tile-grid" id="genresEmptyGrid"></div>
+          </div>
         </div>
       </section>
 
