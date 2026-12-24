@@ -168,7 +168,7 @@ flowchart LR
 - 依專輯、藝人、曲目與 21 大類音樂類型瀏覽；支援最愛、評分、播放清單（M3U／M3U8）與播放佇列編輯。
 - 自動尋找缺少的封面、曲風、製作人員、評分與藝人介紹。
 - 每日精選與自動更新的個人化歌單。
-- 可編輯封面、專輯、曲目與製作人員資料，也能從 MusicBrainz、iTunes 或 TIDAL 找到相符的版本後整張帶入。修改只存在 rooPlayer 的資料庫，原始音樂檔不變。
+- 可編輯封面、專輯、曲目與製作人員資料，也能從 MusicBrainz、iTunes 或 TIDAL 找到相符的版本後整張帶入；沒有資料的歌曲可以用聲音指紋辨識（AcoustID）。修改只存在 rooPlayer 的資料庫，原始音樂檔不變。
 - 整個曲庫可匯出成 `.json`，搬到另一台電腦。
 - **OpenSubsonic 伺服器**：用相容的手機 App 在外面聽家裡的曲庫，可搭配 Tailscale 使用 HTTPS。
 - 繁體中文與英文介面、深色與淺色主題。
@@ -211,6 +211,13 @@ npx --yes @tauri-apps/cli@2 build -- --profile dist
 <summary>KKBOX 金鑰（選用）</summary>
 
 KKBOX 功能需要 [KKBOX Open API](https://developer.kkbox.com/) 的金鑰，在編譯時寫入程式。請把 `.env.example` 複製成 `.env`，填入 `KKBOX_CLIENT_ID` 與 `KKBOX_CLIENT_SECRET`，或設定同名的環境變數。`.env` 不會進入 Git。沒有金鑰仍可編譯，只是無法使用 KKBOX。
+
+</details>
+
+<details>
+<summary>AcoustID 金鑰（選用）</summary>
+
+聲音辨識需要 [AcoustID](https://acoustid.org/new-application) 的應用程式金鑰，同樣在編譯時寫入程式。請在 `.env` 填入 `ACOUSTID_APP_KEY`，或設定同名的環境變數。沒有金鑰仍可編譯，只是無法使用聲音辨識。AcoustID 的免費服務只限非商業用途。
 
 </details>
 

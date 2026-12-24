@@ -1269,14 +1269,12 @@ fn extract_custom_cover_filename(raw_path: &str) -> Option<String> {
     sanitize_custom_cover_filename(last)
 }
 
-async fn resolve_and_save_custom_cover(
-    covers_dir: &Path,
+/// The picture a person chose: a file, pasted data or an address.
+pub(crate) async fn read_cover_bytes(
     cover_file_path: Option<&str>,
     cover_data_url: Option<&str>,
     cover_url: Option<&str>,
-) -> Result<Option<String>, String> {
-    use sha2::{Digest, Sha256};
-
+) -> Result<Option<Vec<u8>>, String> {
     let bytes: Vec<u8> = if let Some(fp) = cover_file_path.map(str::trim).filter(|s| !s.is_empty()) {
         let p = PathBuf::from(fp);
         tokio::task::spawn_blocking(move || std::fs::read(&p))
@@ -1319,6 +1317,18 @@ async fn resolve_and_save_custom_cover(
     } else {
         return Ok(None);
     };
+    Ok(Some(bytes))
+}
+
+async fn resolve_and_save_custom_cover(
+    covers_dir: &Path,
+    cover_file_path: Option<&str>,
+    cover_data_url: Option<&str>,
+    cover_url: Option<&str>,
+) -> Result<Option<String>, String> {
+    use sha2::{Digest, Sha256};
+
+    let Some(bytes) = read_cover_bytes(cover_file_path, cover_data_url, cover_url).await? else { return Ok(None) };
 
     let ext = detect_album_cover_ext(&bytes)
         .ok_or_else(|| "不支援的圖片格式或圖片過大 (僅支援 JPEG / PNG / WebP 且須 <= 12 MB)".to_string())?;

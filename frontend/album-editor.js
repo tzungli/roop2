@@ -108,6 +108,8 @@
     const tracks = s.tracks.filter((t) => ['title', 'artist', 'number', 'disc'].some((k) => trackChanged(t, k))).length;
     if (tracks) parts.push(`曲目 ${tracks} 首`);
     if (changedRoles().length) parts.push('製作人員');
+    const heard = window.albumSound.count();
+    if (heard) parts.push(`聲音辨識 ${heard} 首`);
     return parts;
   }
 
@@ -134,6 +136,7 @@
     s.cover = next;
     renderCover();
     refreshSummary();
+    compareCovers(true);
   }
 
   function markAlbumField(key) {
@@ -250,6 +253,40 @@
     };
   }
 
+  /** 有些圖片同時掛在好幾張專輯上（例如素材照片），不能當成線索。 */
+  function isGenericCover(path) {
+    return new Set(state.tracks.filter((t) => t && t.cover === path).map((t) => norm(t.album))).size > 2;
+  }
+
+  /** 專輯的封面是本機封面服務的網址，取回原本的檔案路徑。 */
+  function ownCover() {
+    const src = text(s.source.cover);
+    const served = src.match(/\/cover\?(?:.*&)?path=([^&]+)/);
+    if (served) return { filePath: decodeURIComponent(served[1]) };
+    return /^https?:/.test(src) ? { url: src } : { filePath: src };
+  }
+
+  /** 把找到的版本與這張專輯的封面比對，封面相同的排前面。 */
+  async function compareCovers(again = false) {
+    const mine = session;
+    const own = ownCover();
+    const cover = Object.keys(s.cover).length ? s.cover : own;
+    const all = Object.values(s.search).flatMap((r) => r.releases);
+    if (again) all.forEach((r) => { r.sameCover = undefined; });
+    const todo = all.filter((r) => r.sameCover === undefined && r.thumbUrl);
+    todo.forEach((r) => { r.sameCover = false; });
+    if (!todo.length || cover.clear || !(cover.filePath || cover.dataUrl || cover.url)) return;
+    if (cover === own && isGenericCover(own.filePath)) return;
+    const { filePath = '', dataUrl = '', url = '' } = cover;
+    const same = await api().compareCoversNative({ filePath, dataUrl, url }, todo.map((r) => r.thumbUrl)).catch(() => []);
+    if (mine !== session || !s || (cover !== own && cover !== s.cover)) return;
+    todo.forEach((r, i) => { r.sameCover = !!same[i]; });
+    // 好幾張不同的專輯都是同一張圖，那只是通用圖片
+    const hits = all.filter((r) => r.sameCover);
+    if (new Set(hits.map((r) => norm(r.title))).size > 3) hits.forEach((r) => { r.sameCover = false; });
+    if (hits.length) renderResults();
+  }
+
   const SOURCE_STATUS = { searching: '搜尋中', busy: '忙碌中，請稍後再試', failed: '無法連線', off: '未登入' };
 
   function renderResults() {
@@ -262,8 +299,9 @@
 
     const order = Object.keys(LEVELS);
     const all = Object.values(s.search).flatMap((r) => r.releases)
-      .sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level) || b.score - a.score);
-    const close = all.filter((r) => r.level !== 'weak');
+      .sort((a, b) => (a.level !== 'good') - (b.level !== 'good') || !!b.sameCover - !!a.sameCover
+        || order.indexOf(a.level) - order.indexOf(b.level) || b.score - a.score);
+    const close = all.filter((r) => r.level !== 'weak' || r.sameCover);
     const shown = s.showWeak || !close.length ? all : close;
     const waiting = Object.values(s.search).some((r) => r.status === 'searching');
     const box = el('albumEditSearchResults');
@@ -284,6 +322,7 @@
         </div>
         <div class="album-edit-result-fit">
           <span class="album-edit-level">${LEVELS[r.level]}</span>
+          ${r.sameCover ? '<span class="album-edit-same">封面相同</span>' : ''}
           <span title="這個版本共 ${r.trackCount} 首">符合 ${r.matched}/${r.localCount} 首</span>
           <span data-i18n-skip>${SOURCES[r.source]}</span>
         </div>
@@ -307,12 +346,25 @@
           if (mine !== session || !s || run !== s.searchRun) return;
           s.search[source] = res;
           renderResults();
+          compareCovers();
         });
     }
     renderResults();
   }
 
-  async function pick(result) {
+  /** places：聲音辨識已知的位置（曲目 → [碟片, 曲序]），比依曲名與長度的比對可靠。 */
+  function placePairs(release, places) {
+    const pairs = [];
+    for (const [trackId, [disc, number]] of Object.entries(places)) {
+      const index = release.tracks.findIndex((r) => r.number === number && (!disc || r.disc === disc));
+      if (index >= 0 && !pairs.some((p) => p.index === index)) pairs.push({ trackId, index });
+    }
+    const taken = (p) => pairs.some((q) => q.trackId === p.trackId || q.index === p.index);
+    return [...pairs, ...release.pairs.filter((p) => !taken(p))];
+  }
+
+  async function pick(result, places = null) {
+    if (s.loading) return false;
     const mine = session;
     s.loading = result;
     renderResults();
@@ -325,9 +377,10 @@
         status(code === 'BUSY' ? `${SOURCES[result.source]} 忙碌中，請稍後再試` : `無法讀取《${result.title}》的資料`);
       }
     }
-    if (mine !== session || !s) return;
+    if (mine !== session || !s) return false;
     s.loading = null;
     if (release) {
+      if (places) release.pairs = placePairs(release, places);
       if (s.release) undoRelease(false);
       s.before = copy({ album: s.album, tracks: s.tracks, credits: s.credits, cover: s.cover });
       s.release = release;
@@ -342,6 +395,7 @@
     } else {
       renderResults();
     }
+    return !!release;
   }
 
   function hasPart(release, part) {
@@ -464,6 +518,13 @@
     el('albumEditSyncTrackArtist').checked = new Set(rows.map((t) => norm(t.artist)).filter(Boolean)).size <= 1;
     el('albumEditSearchQuery').value = '';
     el('albumEditSearchQuery').placeholder = [fields.title, fields.artist].filter(Boolean).join(' ');
+    window.albumSound.open(rows.map((t, i) => ({
+      id: t.id, path: String(tracks[i].filePath || ''), title: t.title, artist: t.artist, album: text(tracks[i].album) || fields.title,
+      albumArtist: fields.artist, number: Number(t.number) || 0, disc: Number(t.disc) || 0, seconds: t.seconds, cover: String(tracks[i].cover || ''),
+    })), {
+      changed: refreshSummary, status, isGenericCover,
+      useRelease: (id, title, places) => pick({ source: 'musicbrainz', id, title }, places),
+    });
     renderForm();
     showTab('search');
     el('albumEditModal').style.display = 'flex';
@@ -486,6 +547,7 @@
   function hide() {
     session++;
     s = null;
+    window.albumSound.close();
     el('albumEditModal').style.display = 'none';
     el('albumEditCoverPreview').removeAttribute('src');
     status('');
@@ -599,43 +661,65 @@
     for (const { role } of payload.credits) if (['composer', 'lyricist', 'producer', 'arranger'].includes(role)) t[role] = null;
   }
 
+  /** 把存好的內容套到畫面上的曲目與正在播放的歌。 */
+  function applySaved(payload, res) {
+    const coverPath = res.coverPath === null || res.coverPath === undefined ? undefined : (res.coverPath || null);
+    const ids = new Set(payload.trackIds);
+    const edits = new Map(payload.tracks.map((t) => [t.id, t]));
+    for (const t of state.tracks) {
+      if (t && ids.has(String(t.id)) && !t.isTidal) updateTrack(t, payload, edits.get(String(t.id)), coverPath);
+    }
+    const current = state.currentTrack;
+    if (current && ids.has(String(current.id)) && !current.isTidal) {
+      updateTrack(current, payload, edits.get(String(current.id)), coverPath);
+      refreshPlayerAfterAlbumEdit(current);
+    }
+  }
+
   async function save() {
     if (!s || s.saving) return;
-    const payload = buildPayload();
+    const heard = window.albumSound.count();
+    const own = changeSummary().length - (heard ? 1 : 0) > 0;
+    const payload = own ? buildPayload() : { trackIds: allTrackIds(), tracks: [], credits: [] };
     if (!payload) return;
     const saving = s;
     saving.saving = true;
     el('btnAlbumEditSave').disabled = true;
     status('正在儲存變更...', false);
     try {
-      const res = await api().updateAlbumMetadata(payload);
-      const updated = Number((res && res.updated) || 0);
-      if (!updated) throw new Error('找不到這些曲目');
-      const coverPath = res.coverPath === null || res.coverPath === undefined ? undefined : (res.coverPath || null);
+      const saved = new Set();
+      if (own) {
+        const res = await api().updateAlbumMetadata(payload);
+        if (!Number((res && res.updated) || 0)) throw new Error('找不到這些曲目');
+        applySaved(payload, res);
+        payload.trackIds.forEach((id) => saved.add(id));
+      }
+      // 逐首辨識的歌可能分到不同專輯，最後才存，蓋過整張專輯的設定
+      let failed = null;
+      if (heard) {
+        await window.albumSound.save((group, res) => {
+          applySaved(group, res);
+          group.trackIds.forEach((id) => saved.add(id));
+        }, (done, all) => status(`正在儲存變更 ${done}/${all}`, false)).catch((err) => { failed = err; });
+        if (failed && !saved.size) throw failed;
+      }
       const ids = new Set(payload.trackIds);
-      const edits = new Map(payload.tracks.map((t) => [t.id, t]));
       const before = { title: saving.source.title, artist: saving.source.artist };
-      for (const t of state.tracks) {
-        if (t && ids.has(String(t.id)) && !t.isTidal) updateTrack(t, payload, edits.get(String(t.id)), coverPath);
-      }
-      const current = state.currentTrack;
-      if (current && ids.has(String(current.id)) && !current.isTidal) {
-        updateTrack(current, payload, edits.get(String(current.id)), coverPath);
-        refreshPlayerAfterAlbumEdit(current);
-      }
       hide();
       rebuildLibraryCollections();
-      if (payload.genre !== undefined || payload.albumArtist || payload.album) await refreshGenreClasses();
-      const album = (state.albums || []).find((a) => a && !a.isTidal && (a.tracks || []).some((t) => ids.has(String(t.id))));
+      if (heard || payload.genre !== undefined || payload.albumArtist || payload.album) await refreshGenreClasses();
+      const albums = (state.albums || []).filter((a) => a && !a.isTidal && (a.tracks || []).some((t) => ids.has(String(t.id))));
+      const album = albums[0];
       if (album) {
         const key = canonicalAlbumKeyForJs(album);
-        moveAlbumMarks(before, album);
+        // 分成好幾張專輯時，原本的評分與最愛不知道該跟哪一張走，留在原處
+        if (albums.length === 1 || !heard) moveAlbumMarks(before, album);
         if (payload.label !== undefined || key !== saving.key) await reloadAlbumLabel(album, key, saving.key);
         if (saving.release && saving.release.source === 'musicbrainz' && saving.parts.credits) await link(saving, album, key);
-        if (el('viewAlbumDetail').classList.contains('active')) openAlbumDetail(album);
+        if (el('viewAlbumDetail').classList.contains('active')) openAlbumDetail(albums.find((a) => canonicalAlbumKeyForJs(a) === saving.key) || album);
       }
       renderAll();
-      showToast(`已更新本機專輯資料 (${updated} 首曲目)`);
+      showToast(failed ? `已更新 ${saved.size} 首曲目，其餘儲存失敗：${(failed && failed.message) || failed}` : `已更新本機專輯資料 (${saved.size} 首曲目)`);
     } catch (err) {
       if (s === saving) status(`儲存失敗：${(err && err.message) || err}`);
       else console.warn('[AlbumEditor]', err);

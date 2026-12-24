@@ -30,6 +30,8 @@ use commands::subsonic::*;
 use commands::enrich::*;
 use commands::explore::*;
 use commands::album_edit::*;
+use commands::cover_match::*;
+use commands::sound_id::*;
 use commands::identify::*;
 use commands::perf_offload::*;
 use commands::radio::*;
@@ -692,6 +694,12 @@ async fn main() {
             album_edit_search,
             album_edit_release,
             album_edit_link,
+            cover_match_compare,
+            sound_id_track,
+            sound_id_albums,
+            sound_id_cover,
+            sound_id_connect,
+            sound_id_connection,
             metadata_get_discogs_credentials,
             metadata_set_discogs_credentials,
             library_parse_m3u,

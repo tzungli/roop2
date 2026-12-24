@@ -54,9 +54,13 @@ jobs:
         env:
           KKBOX_CLIENT_ID: ${{ secrets.KKBOX_CLIENT_ID }}
           KKBOX_CLIENT_SECRET: ${{ secrets.KKBOX_CLIENT_SECRET }}
+          ACOUSTID_APP_KEY: ${{ secrets.ACOUSTID_APP_KEY }}
         run: |
           if [ -z "$KKBOX_CLIENT_ID" ] || [ -z "$KKBOX_CLIENT_SECRET" ]; then
             echo "::warning::KKBOX secrets are not set; KKBOX will be unavailable in this build"
+          fi
+          if [ -z "$ACOUSTID_APP_KEY" ]; then
+            echo "::warning::ACOUSTID_APP_KEY is not set; recognising songs by sound will be unavailable in this build"
           fi
           npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles app
 

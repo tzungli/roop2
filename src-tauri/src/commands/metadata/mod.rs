@@ -106,6 +106,8 @@ pub(crate) static ITUNES_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| H
 pub(super) static WIKI_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(500));
 pub(super) static MB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
 pub(super) static DISCOGS_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
+/// AcoustID allows three requests per second and user.
+pub(crate) static ACOUSTID_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(350));
 
 pub(crate) enum MbReply {
     Response(reqwest::Response),

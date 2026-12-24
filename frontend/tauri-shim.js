@@ -533,6 +533,12 @@
     findArtistByAlbumNative: (albumTitle) => invoke('metadata_find_artist_by_album', { albumTitle }),
     searchAlbumReleasesNative: (source, album, query = '') => invoke('album_edit_search', { source, album, query }),
     getAlbumReleaseNative: (source, id, country, album) => invoke('album_edit_release', { source, id, country, album }),
+    compareCoversNative: (cover, urls) => invoke('cover_match_compare', { cover, urls }),
+    identifyTrackSoundNative: (track) => invoke('sound_id_track', { track }),
+    arrangeSoundAlbumsNative: (tracks) => invoke('sound_id_albums', { tracks }),
+    soundAlbumCoverNative: (releaseId, groupId) => invoke('sound_id_cover', { releaseId, groupId }),
+    connectAcoustIdNative: () => invoke('sound_id_connect'),
+    acoustIdConnectionNative: () => invoke('sound_id_connection'),
     linkAlbumReleaseNative: (id, album, pairs) => invoke('album_edit_link', { id, album, pairs }),
     getDiscogsCredentialsNative: () => invoke('metadata_get_discogs_credentials'),
     setDiscogsCredentialsNative: (token = '') =>

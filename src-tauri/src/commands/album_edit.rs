@@ -819,7 +819,7 @@ fn details_of(source: &'static str, release: &Value, album: &EditedAlbum, credit
 }
 
 /// The largest front cover the Cover Art Archive really has.
-async fn existing_cover(release: &Value) -> String {
+pub(crate) async fn front_cover_url(release: &Value) -> String {
     let mut bases = vec![format!("release/{}", any_id(release))];
     bases.extend(release.pointer("/release-group/id").and_then(Value::as_str).map(|g| format!("release-group/{g}")));
     for base in bases {
@@ -885,7 +885,7 @@ pub async fn album_edit_release(
             let id = release_id_from(&id).ok_or("NOT_FOUND")?;
             let release = full_musicbrainz_release(&id).await?;
             let mut details = details_of("musicbrainz", &release, &album, musicbrainz_credits(&release));
-            details.release.cover_url = existing_cover(&release).await;
+            details.release.cover_url = front_cover_url(&release).await;
             Ok(details)
         }
     }
@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!((best.level, best.matched), ("good", 5));
         let release = full_musicbrainz_release(&best.id).await.unwrap();
         let mut details = details_of("musicbrainz", &release, &album, musicbrainz_credits(&release));
-        details.release.cover_url = existing_cover(&release).await;
+        details.release.cover_url = front_cover_url(&release).await;
         println!("{}", serde_json::to_string_pretty(&details).unwrap());
     }
 }

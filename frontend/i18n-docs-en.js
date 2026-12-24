@@ -109,6 +109,7 @@
                   <li><strong>rooDSP Native Kernel (Rust)</strong>: PEQ biquad chain, Crossfeed, partitioned FFT convolution (IR), 64-bit floating polyphase FIR upsampler, and 1-bit Delta-Sigma DSD modulators.</li>
                   <li><strong>Symphonia</strong>: Decoding of FLAC, MP3, AAC, OGG and other formats.</li>
                   <li><strong>Lofty</strong>: Reading of song tags and covers.</li>
+                  <li><strong>rusty-chromaprint</strong>: Audio fingerprints for looking up songs with <strong>AcoustID</strong>.</li>
                   <li><strong>RustFFT</strong>: Fast Fourier transforms for filters and convolution.</li>
                   <li><strong>SQLite (rusqlite)</strong>: The library database.</li>
                 </ul>`,
