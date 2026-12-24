@@ -1805,6 +1805,11 @@ function initGlobalModalDismiss() {
       window.toggleRooSignalPathPopover(false);
       return;
     }
+    if (isVisible(document.getElementById('rooVolumePopover')) && typeof window.toggleRooVolumePopover === 'function') {
+      e.preventDefault();
+      window.toggleRooVolumePopover(false);
+      return;
+    }
     const albumEditModal = document.getElementById('albumEditModal');
     if (isVisible(albumEditModal)) {
       e.preventDefault();
@@ -23627,6 +23632,7 @@ function closeNowPlayingModal() {
   const modal = document.getElementById('nowPlayingModal');
   if (!modal) return;
   if (typeof window.toggleRooSignalPathPopover === 'function') window.toggleRooSignalPathPopover(false);
+  if (typeof window.toggleRooVolumePopover === 'function') window.toggleRooVolumePopover(false);
   if (window.RooDeckVisualizer) {
     window.RooDeckVisualizer.setVisible(false);
   }
@@ -24437,6 +24443,24 @@ function onSlimFullVolumeChanged() {
   syncAirplayReceiverDsp();
 }
 
+// 播放列、全螢幕播放畫面與音量面板一律顯示目前輸出裝置的同一個音量
+function syncVolumeUI() {
+  const v = state.lineOut ? 1 : state.volume;
+  const vol100 = Math.round(v * 100);
+  for (const id of ['currentVolumeNumber', 'npVolumeNumber', 'popoverVolumeNumber']) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = vol100;
+  }
+  for (const id of ['bottomVolSvg', 'npVolSvg', 'btnVolumeIcon']) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('muted', v === 0);
+  }
+  if (volumeSlider) {
+    if (parseFloat(volumeSlider.value) !== v) volumeSlider.value = v;
+    volumeSlider.style.setProperty('--vol-percent', `${vol100}%`);
+  }
+}
+
 function applySyncedVolumeFromDevice(volPct, force = false) {
   if (typeof volPct !== 'number' || !Number.isFinite(volPct)) return;
   if (state.lineOut) return;
@@ -24455,20 +24479,7 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
   if (typeof saveZoneVolume === 'function') saveZoneVolume(activeZ, v);
   if (state.zones && state.zones[activeZ]) state.zones[activeZ].volume = v;
 
-  const currentVolumeNumber = document.getElementById('currentVolumeNumber');
-  const popoverVolumeNumber = document.getElementById('popoverVolumeNumber');
-  const bottomVolSvg = document.getElementById('bottomVolSvg');
-  const btnVolumeIcon = document.getElementById('btnVolumeIcon');
-
-  if (popoverVolumeNumber) popoverVolumeNumber.textContent = vol100;
-  if (currentVolumeNumber) currentVolumeNumber.textContent = v === 0 ? '0' : vol100;
-  if (volumeSlider) {
-    if (parseFloat(volumeSlider.value) !== v) volumeSlider.value = v;
-    volumeSlider.style.setProperty('--vol-percent', `${vol100}%`);
-  }
-  const isMuted = v === 0;
-  if (btnVolumeIcon) btnVolumeIcon.classList.toggle('muted', isMuted);
-  if (bottomVolSvg) bottomVolSvg.classList.toggle('muted', isMuted);
+  syncVolumeUI();
 }
 
 const _dlnaVolThrottle = { lastSentMs: 0, timer: null, pendingDevId: '', pendingProto: '', pendingVol: 0 };
@@ -24547,30 +24558,7 @@ function applyVolume(v) {
   }
 
   const vol100 = Math.round(v * 100);
-  const currentVolumeNumber = document.getElementById('currentVolumeNumber');
-  const popoverVolumeNumber = document.getElementById('popoverVolumeNumber');
-  const bottomVolSvg = document.getElementById('bottomVolSvg');
-  const btnVolumeIcon = document.getElementById('btnVolumeIcon');
-
-  if (state.lineOut) {
-    if (popoverVolumeNumber) popoverVolumeNumber.textContent = '100';
-    if (currentVolumeNumber) currentVolumeNumber.textContent = '100';
-    if (volumeSlider) {
-      volumeSlider.value = 1;
-      volumeSlider.style.setProperty('--vol-percent', '100%');
-    }
-  } else {
-    if (popoverVolumeNumber) popoverVolumeNumber.textContent = vol100;
-    if (currentVolumeNumber) currentVolumeNumber.textContent = v === 0 ? '0' : vol100;
-    if (volumeSlider) {
-      if (parseFloat(volumeSlider.value) !== v) volumeSlider.value = v;
-      volumeSlider.style.setProperty('--vol-percent', `${vol100}%`);
-    }
-  }
-
-  const isMuted = v === 0 && !state.lineOut;
-  if (btnVolumeIcon) btnVolumeIcon.classList.toggle('muted', isMuted);
-  if (bottomVolSvg) bottomVolSvg.classList.toggle('muted', isMuted);
+  syncVolumeUI();
 
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     const devId = state.activeDlnaDevice.id;
@@ -24648,6 +24636,7 @@ btnLineOut.addEventListener('click', () => {
 // ----------------- Floating Popover Controls -----------------
 function initRooVolumeControls() {
   const btnRooVolumeToggle = document.getElementById('btnRooVolumeToggle');
+  const btnNpVolume = document.getElementById('btnNpVolume');
   const rooVolumePopover = document.getElementById('rooVolumePopover');
   const btnVolStepDown = document.getElementById('btnVolStepDown');
   const btnVolStepUp = document.getElementById('btnVolStepUp');
@@ -24655,24 +24644,27 @@ function initRooVolumeControls() {
   const popoverBtnSignalPath = document.getElementById('popoverBtnSignalPath');
   const popoverBtnTransfer = document.getElementById('popoverBtnTransfer');
 
-  function toggleRooVolumePopover(force) {
+  // 移出播放列的堆疊層級，才能顯示在全螢幕播放畫面之上
+  if (rooVolumePopover) document.body.appendChild(rooVolumePopover);
+
+  function toggleRooVolumePopover(force, anchor = btnRooVolumeToggle) {
     if (!rooVolumePopover) return;
     const isHidden = rooVolumePopover.style.display === 'none' || !rooVolumePopover.style.display;
     const shouldOpen = (force !== undefined) ? force : isHidden;
     if (shouldOpen) {
-      if (typeof window.toggleRooOutputPopover === 'function') {
-        window.toggleRooOutputPopover(false);
-      } else {
-        const rooOutputPopover = document.getElementById('rooOutputPopover');
-        if (rooOutputPopover) rooOutputPopover.style.display = 'none';
-        const btnAudioOutput = document.getElementById('btnAudioOutput');
-        if (btnAudioOutput) btnAudioOutput.classList.remove('active');
-      }
+      if (typeof window.toggleRooOutputPopover === 'function') window.toggleRooOutputPopover(false);
+      if (typeof window.toggleRooSignalPathPopover === 'function') window.toggleRooSignalPathPopover(false);
+      const overNowPlaying = !!anchor && anchor === btnNpVolume;
+      rooVolumePopover.classList.toggle('over-now-playing', overNowPlaying);
+      rooVolumePopover.style.bottom = overNowPlaying
+        ? `${window.innerHeight - anchor.getBoundingClientRect().top + 8}px`
+        : '';
       rooVolumePopover.style.display = 'block';
-      if (btnRooVolumeToggle) btnRooVolumeToggle.classList.add('active');
+      if (anchor) anchor.classList.add('active');
     } else {
       rooVolumePopover.style.display = 'none';
       if (btnRooVolumeToggle) btnRooVolumeToggle.classList.remove('active');
+      if (btnNpVolume) btnNpVolume.classList.remove('active');
     }
   }
   window.toggleRooVolumePopover = toggleRooVolumePopover;
@@ -24684,17 +24676,18 @@ function initRooVolumeControls() {
     });
   }
 
+  if (btnNpVolume) {
+    btnNpVolume.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleRooVolumePopover(undefined, btnNpVolume);
+    });
+  }
+
   document.addEventListener('click', (e) => {
     if (rooVolumePopover && rooVolumePopover.style.display !== 'none') {
-      if (!rooVolumePopover.contains(e.target) && !btnRooVolumeToggle.contains(e.target)) {
+      if (!rooVolumePopover.contains(e.target) && !btnRooVolumeToggle.contains(e.target) && (!btnNpVolume || !btnNpVolume.contains(e.target))) {
         toggleRooVolumePopover(false);
       }
-    }
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && rooVolumePopover && rooVolumePopover.style.display !== 'none') {
-      toggleRooVolumePopover(false);
     }
   });
 
@@ -24727,9 +24720,10 @@ function initRooVolumeControls() {
   if (popoverBtnSignalPath) {
     popoverBtnSignalPath.addEventListener('click', (e) => {
       e.stopPropagation();
+      const overNowPlaying = rooVolumePopover.classList.contains('over-now-playing');
       toggleRooVolumePopover(false);
       if (typeof window.toggleRooSignalPathPopover === 'function') {
-        window.toggleRooSignalPathPopover(true);
+        window.toggleRooSignalPathPopover(true, overNowPlaying ? document.getElementById('btnNpSignalPath') : undefined);
       } else if (btnSignalPath) {
         btnSignalPath.click();
       }
@@ -24833,12 +24827,7 @@ function initRooSignalPathControls() {
       updateSignalPathUI();
       refreshWinMixerFormat();
       // Close volume popover if open so they don't overlap
-      const rooVolumePopover = document.getElementById('rooVolumePopover');
-      if (rooVolumePopover && rooVolumePopover.style.display !== 'none') {
-        rooVolumePopover.style.display = 'none';
-        const btnRooVolumeToggle = document.getElementById('btnRooVolumeToggle');
-        if (btnRooVolumeToggle) btnRooVolumeToggle.classList.remove('active');
-      }
+      if (typeof window.toggleRooVolumePopover === 'function') window.toggleRooVolumePopover(false);
 
       // Position directly above the button that opened it
       rooSignalPathPopover.classList.toggle('over-now-playing', !!anchor && anchor === btnNpSignalPath);
@@ -34064,23 +34053,7 @@ function restoreZoneSnapshot(zoneId, deviceObj = null) {
     state.dlnaMaxProgressSec = z.dlnaMaxProgressSec || 0;
   }
   // Sync volume slider UI without mutating other zone's hardware volume
-  const volPct = Math.round(state.volume * 100);
-  const volSlider = document.getElementById('volumeSlider');
-  const volFill = document.getElementById('volumeFill');
-  const curNum = document.getElementById('currentVolumeNumber');
-  const popNum = document.getElementById('popoverVolumeNumber');
-  const bottomVolSvg = document.getElementById('bottomVolSvg');
-  const btnVolIcon = document.getElementById('btnVolumeIcon');
-  if (volSlider) {
-    volSlider.value = state.lineOut ? 1 : state.volume;
-    volSlider.style.setProperty('--vol-percent', `${state.lineOut ? 100 : volPct}%`);
-  }
-  if (volFill) volFill.style.width = `${state.lineOut ? 100 : volPct}%`;
-  if (curNum) curNum.textContent = state.lineOut ? '100' : volPct;
-  if (popNum) popNum.textContent = state.lineOut ? '100' : volPct;
-  const isMuted = state.volume === 0 && !state.lineOut;
-  if (btnVolIcon) btnVolIcon.classList.toggle('muted', isMuted);
-  if (bottomVolSvg) bottomVolSvg.classList.toggle('muted', isMuted);
+  syncVolumeUI();
   syncPlayerBarForActiveZone();
 }
 

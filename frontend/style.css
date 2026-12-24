@@ -6895,6 +6895,15 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   }
 }
 
+.roo-volume-popover.over-now-playing {
+  z-index: 2100;
+}
+
+/* 輸出裝置選單只在播放列上方開啟 */
+.roo-volume-popover.over-now-playing #popoverBtnTransfer {
+  display: none;
+}
+
 [data-theme="light"] .roo-volume-popover {
   background: #ffffff;
   border: 1px solid rgba(0, 0, 0, 0.1);
@@ -9188,7 +9197,39 @@ button.np-info-chip:hover {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 12px;
   min-width: 0;
+}
+
+.np-roon-volume-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+  min-width: 56px;
+  padding: 4px 6px;
+  background: transparent;
+  border: none;
+  border-radius: 2px;
+  color: rgba(255, 255, 255, 0.86);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.np-roon-volume-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.np-roon-volume-btn.active {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--album-accent);
 }
 
 .np-roon-zone-chip {
@@ -9242,7 +9283,15 @@ button.np-info-chip:hover {
     height: 76px;
     margin-top: -26px;
   }
+  .np-roon-bottom-left {
+    padding-right: 68px;
+  }
   .np-roon-bottom-right {
+    position: absolute;
+    top: 12px;
+    right: 16px;
+  }
+  .np-roon-zone-chip {
     display: none;
   }
 }
@@ -9341,6 +9390,19 @@ button.np-info-chip:hover {
   background: transparent;
   border-color: transparent;
   color: #475569;
+}
+
+[data-theme="light"] .np-roon-volume-btn {
+  color: #475569;
+}
+
+[data-theme="light"] .np-roon-volume-btn:hover,
+[data-theme="light"] .np-roon-volume-btn.active {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .np-roon-volume-btn.active {
+  color: var(--album-accent);
 }
 
 /* ----------------- Search Input & Results Light Theme Overrides ----------------- */
