@@ -16,6 +16,8 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['將接著播放《‖》（‖ 首）', 'Playing ‖ next (‖ tracks)'],
   ['已將《‖》加入播放佇列（‖ 首）', 'Added ‖ to the queue (‖ tracks)'],
   ['無法載入專輯曲目', 'Could not load the album tracks'],
+  ['無法開啟曲庫', 'The library could not be opened'],
+  ['曲庫檔案 library.db 無法開啟，所以現在顯示的是空的曲庫。這個檔案沒有被刪除。 請先不要匯入音樂，關閉 rooPlayer 後再重新開啟。 ‖', 'The library file library.db could not be opened, so the library shown now is empty. The file has not been deleted. Please do not import music yet. Close rooPlayer and open it again. ‖'],
   ['目前音量 ‖%，獨佔輸出會以 100% 音量播放。請先調低擴大機或耳擴音量。', 'Volume is at ‖%. Exclusive output plays at 100%. Turn down your amplifier or headphone amp first.'],
   ['🎚️ 已解除 WASAPI 獨佔模式：恢復 Windows 共享模式輸出', '🎚️ WASAPI exclusive mode off: back to Windows shared output'],
   ['訊號路徑: Podcast (‖x)', 'Signal path: Podcast (‖x)'],

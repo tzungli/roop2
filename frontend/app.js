@@ -1963,8 +1963,13 @@ async function initApp() {
   void bgAppCachePromise;
 
   // 4. Critical path awaits ONLY the pre-warmed library DB load
+  let libraryError = '';
   const saved = (window.electronAPI && window.electronAPI.loadSavedLibrary)
-    ? await window.electronAPI.loadSavedLibrary().catch(e => { console.warn('Could not load saved library:', e); return null; })
+    ? await window.electronAPI.loadSavedLibrary().catch(e => {
+      console.warn('Could not load saved library:', e);
+      libraryError = String((e && e.message) || e || 'library.db');
+      return null;
+    })
     : null;
 
   if (saved && saved.tracks && saved.tracks.length > 0) {
@@ -2047,8 +2052,17 @@ async function initApp() {
       }
     } catch (_) {}
 
-    // Startup default: restore saved per-zone queues and last reachable audio zone (display only, not playing)
-    restoreLastPlayedSession();
+    if (libraryError) {
+      // 不還原也不儲存佇列，曲庫恢復後仍是原來的內容
+      showAppConfirm({
+        title: '無法開啟曲庫',
+        message: `曲庫檔案 library.db 無法開啟，所以現在顯示的是空的曲庫。這個檔案沒有被刪除。\n\n請先不要匯入音樂，關閉 rooPlayer 後再重新開啟。\n\n${libraryError}`,
+        alertOnly: true
+      });
+    } else {
+      // Startup default: restore saved per-zone queues and last reachable audio zone (display only, not playing)
+      restoreLastPlayedSession();
+    }
     // Kick off silent background online genre enrichment (iTunes -> MusicBrainz) for untagged albums
     scheduleBackgroundGenreEnrichment(3000);
     // Silent zero-pain upgrade backfill for existing users' credits DB (local tags + saved TIDAL albums)
