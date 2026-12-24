@@ -754,9 +754,6 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
     let probe_count = if primary_artist.is_empty() { 1 } else { 2 };
 
     for idx in 0..probe_count.min(track_cands.len()) {
-        if !MB_LIMITER.acquire().await {
-            return None;
-        }
         let tr = track_cn.get(idx).filter(|s| !s.is_empty()).unwrap_or(&track_cands[idx]);
         let q = if !primary_artist.is_empty() {
             format!(
@@ -777,21 +774,15 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
             "https://musicbrainz.org/ws/2/recording/?query={}&fmt=json&limit=8",
             urlencoding::encode(&q)
         );
-        let Ok(resp) = client
+        let request = client
             .get(&url)
             .timeout(std::time::Duration::from_secs(8))
-            .header("User-Agent", mb_ua)
-            .send()
-            .await
-        else {
-            continue;
+            .header("User-Agent", mb_ua);
+        let resp = match mb_send(request, false).await {
+            MbReply::Response(resp) => resp,
+            MbReply::Busy => return None,
+            MbReply::NetworkError => continue,
         };
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        {
-            MB_LIMITER.trigger_cooldown(45_000);
-            return None;
-        }
         let Ok(json) = resp.json::<serde_json::Value>().await else {
             continue;
         };
@@ -838,28 +829,19 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
 
     let min_needed = if track_cands.len() <= 2 { 1 } else { 2 };
     for (mbid, _) in ranked.into_iter().take(3) {
-        if !MB_LIMITER.acquire().await {
-            return None;
-        }
         let det_url = format!(
             "https://musicbrainz.org/ws/2/release/{}?inc=recordings+labels+release-groups+url-rels&fmt=json",
             urlencoding::encode(&mbid)
         );
-        let Ok(resp) = client
+        let request = client
             .get(&det_url)
             .timeout(std::time::Duration::from_secs(8))
-            .header("User-Agent", mb_ua)
-            .send()
-            .await
-        else {
-            continue;
+            .header("User-Agent", mb_ua);
+        let resp = match mb_send(request, false).await {
+            MbReply::Response(resp) => resp,
+            MbReply::Busy => return None,
+            MbReply::NetworkError => continue,
         };
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        {
-            MB_LIMITER.trigger_cooldown(45_000);
-            return None;
-        }
         let Ok(det) = resp.json::<serde_json::Value>().await else {
             continue;
         };
@@ -1694,16 +1676,12 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
                 ));
             }
             'mb_bio_loop: for mb_url in mb_queries.into_iter().take(3) {
-                if !MB_LIMITER.acquire().await {
+                let request = client.get(&mb_url).timeout(std::time::Duration::from_secs(8)).header("User-Agent", mb_ua);
+                let reply = mb_send(request, false).await;
+                if matches!(reply, MbReply::Busy) {
                     break 'mb_bio_loop;
                 }
-                if let Ok(resp) = client.get(&mb_url).timeout(std::time::Duration::from_secs(8)).header("User-Agent", mb_ua).send().await {
-                    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                        || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-                    {
-                        MB_LIMITER.trigger_cooldown(45_000);
-                        break 'mb_bio_loop;
-                    }
+                if let MbReply::Response(resp) = reply {
                     if let Ok(json) = resp.json::<serde_json::Value>().await {
                         if let Some(rg_hit) = json
                             .get("release-groups")
@@ -1753,22 +1731,16 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
                 }
             }
         }
-        if !rg_id_to_fetch.is_empty() && MB_LIMITER.acquire().await {
-            if let Ok(det_resp) = client
+        if !rg_id_to_fetch.is_empty() {
+            let request = client
                 .get(&format!(
                     "https://musicbrainz.org/ws/2/release-group/{}?inc=url-rels+tags+annotation&fmt=json",
                     rg_id_to_fetch
                 ))
                 .timeout(std::time::Duration::from_secs(8))
-                .header("User-Agent", mb_ua)
-                .send()
-                .await
-            {
-                if det_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                    || det_resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-                {
-                    MB_LIMITER.trigger_cooldown(45_000);
-                } else if let Ok(det) = det_resp.json::<serde_json::Value>().await {
+                .header("User-Agent", mb_ua);
+            if let MbReply::Response(det_resp) = mb_send(request, false).await {
+                if let Ok(det) = det_resp.json::<serde_json::Value>().await {
                     let top_tags: Vec<String> = det
                         .get("tags")
                         .and_then(|v| v.as_array())
@@ -2527,9 +2499,6 @@ pub async fn metadata_search_album_candidates(
     let term_mb = search_term.clone();
     let mb_fut = async move {
         let mut out = Vec::new();
-        if !MB_LIMITER.acquire().await {
-            return out;
-        }
         let lucene_q = if !q_main.is_empty() && !q_artist.is_empty() {
             format!("release:\"{}\" AND artist:\"{}\"", q_main.replace('"', ""), q_artist.replace('"', ""))
         } else {
@@ -2539,25 +2508,16 @@ pub async fn metadata_search_album_candidates(
             "https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=6",
             urlencoding::encode(&lucene_q)
         );
-        let resp = match client
+        let request = client
             .get(&mb_url)
             .timeout(std::time::Duration::from_secs(7))
             .header(
                 "User-Agent",
-                concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com)"),
-            )
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => return out,
-        };
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        {
-            MB_LIMITER.trigger_cooldown(60_000);
+                concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"),
+            );
+        let MbReply::Response(resp) = mb_send(request, false).await else {
             return out;
-        }
+        };
         let Ok(json) = resp.json::<serde_json::Value>().await else {
             return out;
         };

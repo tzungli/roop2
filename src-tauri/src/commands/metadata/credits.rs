@@ -161,7 +161,7 @@ pub async fn metadata_fetch_online_genre(
     }
 
     // 2. MusicBrainz Release-Group tags fallback
-    if MB_LIMITER.acquire().await {
+    {
         let mb_title = title_variants.first().map(|s| s.as_str()).unwrap_or(clean_title.as_str());
         let art_clause = if primary_artist.is_empty() {
             String::new()
@@ -173,19 +173,16 @@ pub async fn metadata_fetch_online_genre(
             urlencoding::encode(&format!("\"{}\"", mb_title)),
             art_clause
         );
-        if let Ok(resp) = client
+        let request = client
             .get(&mb_url)
             .timeout(std::time::Duration::from_secs(7))
-            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"))
-            .send()
-            .await
-        {
-            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-            {
-                MB_LIMITER.trigger_cooldown(45_000);
-                hit_rate_limit = true;
-            } else if let Ok(json) = resp.json::<serde_json::Value>().await {
+            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"));
+        let reply = mb_send(request, false).await;
+        if matches!(reply, MbReply::Busy) {
+            hit_rate_limit = true;
+        }
+        if let MbReply::Response(resp) = reply {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
                 if let Some(rg) = json.get("release-groups").and_then(|v| v.as_array()).and_then(|arr| {
                     arr.iter().find(|r| {
                         let rt = r.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -216,8 +213,6 @@ pub async fn metadata_fetch_online_genre(
                 }
             }
         }
-    } else {
-        hit_rate_limit = true;
     }
 
     if hit_rate_limit {
@@ -280,23 +275,17 @@ pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option
     }
 
     // 3. MusicBrainz Release API fallback
-    if MB_LIMITER.acquire().await {
+    {
         let mb_url = format!(
             "https://musicbrainz.org/ws/2/release/?query=release:{}&fmt=json&limit=5",
             urlencoding::encode(&clean_title)
         );
-        if let Ok(resp) = client
+        let request = client
             .get(&mb_url)
             .timeout(std::time::Duration::from_secs(7))
-            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"))
-            .send()
-            .await
-        {
-            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-            {
-                MB_LIMITER.trigger_cooldown(45_000);
-            } else if let Ok(json) = resp.json::<serde_json::Value>().await {
+            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)"));
+        if let MbReply::Response(resp) = mb_send(request, false).await {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
                 for rel in json.get("releases").and_then(|v| v.as_array()).into_iter().flatten() {
                     let names: Vec<&str> = rel
                         .get("artist-credit")
@@ -1082,9 +1071,6 @@ pub(super) async fn try_fetch_musicbrainz_rating(
     pq: &PreparedAlbumQuery,
 ) -> (RatingFetchHttpOutcome<(f64, u64)>, Option<(bool, String)>) {
     let mut discogs_hint: Option<(bool, String)> = None;
-    if !MB_LIMITER.acquire().await {
-        return (RatingFetchHttpOutcome::RateLimited, None);
-    }
     let art_clause = if pq.primary_artist.is_empty() {
         String::new()
     } else {
@@ -1095,22 +1081,15 @@ pub(super) async fn try_fetch_musicbrainz_rating(
         urlencoding::encode(&format!("\"{}\"", pq.clean_title)),
         art_clause
     );
-    let resp = match client
+    let request = client
         .get(&mb_search_url)
         .timeout(std::time::Duration::from_secs(8))
-        .header("User-Agent", ua)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => return (RatingFetchHttpOutcome::NetworkError, None),
+        .header("User-Agent", ua);
+    let resp = match mb_send(request, false).await {
+        MbReply::Response(r) => r,
+        MbReply::Busy => return (RatingFetchHttpOutcome::RateLimited, None),
+        MbReply::NetworkError => return (RatingFetchHttpOutcome::NetworkError, None),
     };
-    if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-    {
-        MB_LIMITER.trigger_cooldown(45_000);
-        return (RatingFetchHttpOutcome::RateLimited, None);
-    }
     if !resp.status().is_success() {
         return (RatingFetchHttpOutcome::Miss, None);
     }
@@ -1151,29 +1130,19 @@ pub(super) async fn try_fetch_musicbrainz_rating(
     let Some(rg_id) = rg.get("id").and_then(|v| v.as_str()) else {
         return (RatingFetchHttpOutcome::Miss, None);
     };
-    if !MB_LIMITER.acquire().await {
-        return (RatingFetchHttpOutcome::RateLimited, None);
-    }
     let det_url = format!(
         "https://musicbrainz.org/ws/2/release-group/{}?inc=ratings+url-rels&fmt=json",
         rg_id
     );
-    let det_resp = match client
+    let request = client
         .get(&det_url)
         .timeout(std::time::Duration::from_secs(8))
-        .header("User-Agent", ua)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => return (RatingFetchHttpOutcome::NetworkError, None),
+        .header("User-Agent", ua);
+    let det_resp = match mb_send(request, false).await {
+        MbReply::Response(r) => r,
+        MbReply::Busy => return (RatingFetchHttpOutcome::RateLimited, None),
+        MbReply::NetworkError => return (RatingFetchHttpOutcome::NetworkError, None),
     };
-    if det_resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        || det_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-    {
-        MB_LIMITER.trigger_cooldown(45_000);
-        return (RatingFetchHttpOutcome::RateLimited, None);
-    }
     if !det_resp.status().is_success() {
         return (RatingFetchHttpOutcome::Miss, None);
     }
@@ -1781,7 +1750,7 @@ pub async fn metadata_fetch_compilation_track_credits(
         }
 
         // 3. MusicBrainz Recording Relation fallback (capped at 5 tracks to respect 1.15s/req budget)
-        if !track_has_composer && !track_has_lyricist && mb_lookups < 5 && MB_LIMITER.acquire().await {
+        if !track_has_composer && !track_has_lyricist && mb_lookups < 5 {
             mb_lookups += 1;
             let mb_q = if tr_primary_art.is_empty() {
                 format!("recording:\"{}\"", tr_clean.replace('"', ""))
@@ -1796,11 +1765,14 @@ pub async fn metadata_fetch_compilation_track_credits(
                 "https://musicbrainz.org/ws/2/recording/?query={}&inc=artist-rels+work-rels&fmt=json&limit=4",
                 urlencoding::encode(&mb_q)
             );
-            if let Ok(resp) = client.get(&mb_url).timeout(std::time::Duration::from_secs(7)).header("User-Agent", mb_ua).send().await {
-                if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-                    MB_LIMITER.trigger_cooldown(45_000);
-                    rate_limited = true;
-                } else if let Ok(json) = resp.json::<serde_json::Value>().await {
+            let request = client.get(&mb_url).timeout(std::time::Duration::from_secs(7)).header("User-Agent", mb_ua);
+            let reply = mb_send(request, false).await;
+            if matches!(reply, MbReply::Busy) {
+                rate_limited = true;
+                mb_lookups = 5;
+            }
+            if let MbReply::Response(resp) = reply {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
                     for rec in json.get("recordings").and_then(|v| v.as_array()).into_iter().flatten() {
                         let rec_title = rec.get("title").and_then(|v| v.as_str()).unwrap_or("");
                         if count_track_overlap(&[rec_title.to_string()], &[tr_clean.clone()], &[tr_cn.clone()]) == 0 {

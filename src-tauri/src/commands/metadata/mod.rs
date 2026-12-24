@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::LazyLock;
 use tokio::sync::{watch, Mutex, Notify};
 use crate::commands::http::shared_http_client;
@@ -32,7 +32,13 @@ impl HostRateLimiter {
     }
 
     fn is_cooling_down(&self) -> bool {
-        limiter_now_ms() < self.cooldown_until_ms.load(Ordering::Relaxed)
+        self.cooldown_remaining_ms() > 0
+    }
+
+    fn cooldown_remaining_ms(&self) -> u64 {
+        self.cooldown_until_ms
+            .load(Ordering::Relaxed)
+            .saturating_sub(limiter_now_ms())
     }
 
     fn trigger_cooldown(&self, duration_ms: u64) {
@@ -101,12 +107,66 @@ pub(super) static WIKI_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| Hos
 pub(super) static MB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
 pub(super) static DISCOGS_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
 
-pub(crate) async fn mb_acquire_with_priority(is_background: bool) -> bool {
-    MB_LIMITER.acquire_with_priority(is_background).await
+pub(crate) enum MbReply {
+    Response(reqwest::Response),
+    /// Still refused after waiting; `mb_is_cooling_down` tells whether a cooldown is running.
+    Busy,
+    NetworkError,
 }
 
-pub(crate) fn mb_trigger_cooldown(ms: u64) {
-    MB_LIMITER.trigger_cooldown(ms);
+/// Consecutive refusals, shared by every MusicBrainz lookup.
+static MB_BUSY_STREAK: AtomicU32 = AtomicU32::new(0);
+
+/// How long to leave MusicBrainz alone after a refusal. The `X-RateLimit-Zone` header tells
+/// two cases apart: the whole site is overloaded (`global`, `search`), where it turns away a
+/// share of all requests at random and asks to try again after a second or so, or this
+/// address asked too often, where every request is refused until it stays quiet.
+fn mb_busy_wait_ms(zone: Option<&str>, retry_after_secs: Option<u64>, streak: u32) -> u64 {
+    let asked = retry_after_secs.unwrap_or(0).saturating_mul(1000);
+    if matches!(zone, Some("global" | "search")) {
+        let growing = 1000.0 * 1.5f64.powi(streak.min(12) as i32);
+        (growing as u64).min(20_000).max(asked)
+    } else {
+        asked.max(45_000)
+    }
+}
+
+/// Sends one MusicBrainz request. Takes the shared request slot itself, honours the cooldown
+/// MusicBrainz asks for, and tries again as long as the total stays short.
+pub(crate) async fn mb_send(request: reqwest::RequestBuilder, background: bool) -> MbReply {
+    let patience = std::time::Duration::from_secs(if background { 30 } else { 6 });
+    let started = std::time::Instant::now();
+    loop {
+        let cooldown = std::time::Duration::from_millis(MB_LIMITER.cooldown_remaining_ms());
+        if !cooldown.is_zero() {
+            if started.elapsed() + cooldown > patience {
+                return MbReply::Busy;
+            }
+            tokio::time::sleep(cooldown).await;
+        }
+        if !MB_LIMITER.acquire_with_priority(background).await {
+            continue;
+        }
+        let Some(attempt) = request.try_clone() else {
+            return MbReply::NetworkError;
+        };
+        let Ok(resp) = attempt.send().await else {
+            return MbReply::NetworkError;
+        };
+        if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS
+            && resp.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE
+        {
+            MB_BUSY_STREAK.store(0, Ordering::Relaxed);
+            return MbReply::Response(resp);
+        }
+        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+        let wait = mb_busy_wait_ms(
+            header("x-ratelimit-zone"),
+            header("retry-after").and_then(|v| v.parse().ok()),
+            MB_BUSY_STREAK.fetch_add(1, Ordering::Relaxed),
+        );
+        MB_LIMITER.trigger_cooldown(wait);
+    }
 }
 
 pub(crate) fn mb_is_cooling_down() -> bool {
@@ -1218,5 +1278,47 @@ mod tests {
             println!("  {} -> {}: {} ({})", c.track_id, c.role_raw, c.person_name, c.source);
         }
         assert!(tr_cred.credits.len() >= 4, "expected credits extracted across tracks");
+    }
+
+    #[test]
+    fn test_mb_busy_wait_depends_on_the_reason() {
+        let site_busy: Vec<u64> = (0..9).map(|n| mb_busy_wait_ms(Some("global"), Some(1), n)).collect();
+        assert_eq!(site_busy, [1000, 1500, 2250, 3375, 5062, 7593, 11390, 17085, 20000]);
+        assert_eq!(mb_busy_wait_ms(Some("search"), Some(7), 0), 7000);
+        // Too many requests from this address, or an unknown reason: stay away for longer
+        assert_eq!(mb_busy_wait_ms(Some("ip"), Some(1), 0), 45_000);
+        assert_eq!(mb_busy_wait_ms(None, None, 5), 45_000);
+        assert_eq!(mb_busy_wait_ms(None, Some(90), 0), 90_000);
+    }
+
+    #[tokio::test]
+    async fn test_mb_send_waits_and_tries_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut times = Vec::new();
+            for reply in [
+                "HTTP/1.1 503 Busy\r\nX-RateLimit-Zone: global\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 503 Busy\r\nX-RateLimit-Zone: ip\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                times.push(std::time::Instant::now());
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+            times
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert!(matches!(mb_send(client.get(&url), false).await, MbReply::Response(r) if r.status().is_success()));
+        assert!(!mb_is_cooling_down());
+        assert!(matches!(mb_send(client.get(&url), false).await, MbReply::Busy));
+        assert!(mb_is_cooling_down());
+        MB_LIMITER.clear_cooldown();
+        let times = server.await.unwrap();
+        assert!(times[1] - times[0] >= std::time::Duration::from_millis(1900));
     }
 }

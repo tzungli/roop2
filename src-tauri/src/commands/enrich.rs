@@ -19,7 +19,7 @@ use roo_library::{
 use crate::commands::http::shared_http_client;
 use crate::commands::library::{run_local_credits_backfill_batch, LibraryState};
 use crate::commands::metadata::{
-    discogs_is_cooling_down, mb_acquire_with_priority, mb_is_cooling_down, mb_trigger_cooldown,
+    discogs_is_cooling_down, mb_is_cooling_down, mb_send, MbReply,
     metadata_fetch_album_rating, metadata_fetch_compilation_track_credits,
     metadata_fetch_online_genre, metadata_fetch_wiki_album_credits, metadata_find_artist_by_album,
     wiki_is_cooling_down, CompilationTrackCreditsRequest, TrackStubForCredits,
@@ -250,23 +250,28 @@ impl ProviderSet {
 #[derive(Debug, Clone)]
 struct ProviderPause {
     base_secs: u64,
+    longer_pauses: [u64; 3],
     until: u64,
     hits: usize,
     net_errors: u32,
 }
 
 impl ProviderPause {
-    const LONGER_PAUSES: [u64; 3] = [120, 300, 600];
     const NET_ERRORS_BEFORE_PAUSE: u32 = 3;
 
     fn new(base_secs: u64) -> Self {
-        Self { base_secs, until: 0, hits: 0, net_errors: 0 }
+        Self { base_secs, longer_pauses: [120, 300, 600], until: 0, hits: 0, net_errors: 0 }
+    }
+
+    /// `mb_send` already waited as long as MusicBrainz asked, so its pauses stay short.
+    fn musicbrainz() -> Self {
+        Self { longer_pauses: [30, 60, 120], ..Self::new(15) }
     }
 
     fn on_busy(&mut self, now: u64) {
         let secs = match self.hits {
             0 => self.base_secs,
-            n => Self::LONGER_PAUSES[(n - 1).min(Self::LONGER_PAUSES.len() - 1)],
+            n => self.longer_pauses[(n - 1).min(self.longer_pauses.len() - 1)],
         };
         self.hits += 1;
         self.until = now + secs;
@@ -953,60 +958,12 @@ async fn enrich_local_album_from_tidal_internal(
     (mapped, Some(best_hit), false, false)
 }
 
-enum MbSendResult {
-    Response(reqwest::Response),
-    Busy,
-    NetworkError,
-}
-
-/// Sends one MusicBrainz request (the caller already holds a rate-limit slot). MusicBrainz
-/// answers 503 with a short `Retry-After` whenever the whole site is busy, so background
-/// lookups honour it once before the shared 45 s cooldown starts.
-async fn mb_send(client: &reqwest::Client, url: &str, ua: &str, background: bool) -> MbSendResult {
-    let mut may_retry = background;
-    loop {
-        let Ok(resp) = client
-            .get(url)
-            .timeout(Duration::from_secs(9))
-            .header("User-Agent", ua)
-            .header("Accept", "application/json")
-            .send()
-            .await
-        else {
-            return MbSendResult::NetworkError;
-        };
-        if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS
-            && resp.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE
-        {
-            return MbSendResult::Response(resp);
-        }
-        if may_retry {
-            may_retry = false;
-            let secs = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .unwrap_or(5);
-            if secs <= 10 {
-                tokio::time::sleep(Duration::from_secs(secs.max(3))).await;
-                if mb_acquire_with_priority(background).await {
-                    continue;
-                }
-                return MbSendResult::Busy;
-            }
-        }
-        mb_trigger_cooldown(45_000);
-        return MbSendResult::Busy;
-    }
-}
-
 async fn enrich_local_album_from_mb_internal(
     req: &EnrichAlbumRequest,
     album_key: &str,
 ) -> (Vec<CreditRecord>, Option<MatchedAlbumHit>, bool, bool) {
-    if req.title.trim().is_empty() || mb_is_cooling_down() {
-        return (Vec::new(), None, mb_is_cooling_down(), mb_is_cooling_down());
+    if req.title.trim().is_empty() {
+        return (Vec::new(), None, false, false);
     }
     let track_artists: Vec<String> = req
         .tracks
@@ -1062,29 +1019,31 @@ async fn enrich_local_album_from_mb_internal(
 
     let client = shared_http_client();
     let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)");
+    let mb_request = |url: &str| {
+        client
+            .get(url)
+            .timeout(Duration::from_secs(9))
+            .header("User-Agent", ua)
+            .header("Accept", "application/json")
+    };
     let mut all_candidates: HashMap<String, AlbumCandidateStub> = HashMap::new();
     let mut had_transient = false;
     let mut rate_limited = false;
     let mut succeeded_queries = 0usize;
 
     for lq in lucene_queries.iter().take(3) {
-        if !mb_acquire_with_priority(!req.interactive).await {
-            rate_limited = true;
-            had_transient = true;
-            break;
-        }
         let url = format!(
             "https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=8",
             urlencoding::encode(lq)
         );
-        let resp = match mb_send(client, &url, ua, !req.interactive).await {
-            MbSendResult::Response(resp) => resp,
-            MbSendResult::Busy => {
+        let resp = match mb_send(mb_request(&url), !req.interactive).await {
+            MbReply::Response(resp) => resp,
+            MbReply::Busy => {
                 rate_limited = true;
                 had_transient = true;
                 break;
             }
-            MbSendResult::NetworkError => {
+            MbReply::NetworkError => {
                 had_transient = true;
                 continue;
             }
@@ -1183,19 +1142,14 @@ async fn enrich_local_album_from_mb_internal(
         if !sc.artist_matched && sc.title_score < 88 {
             continue;
         }
-        if !mb_acquire_with_priority(!req.interactive).await {
-            rate_limited = true;
-            had_transient = true;
-            break;
-        }
         let det_url = format!(
             "https://musicbrainz.org/ws/2/release/{}?inc=recordings+artist-rels+work-rels+recording-level-rels+labels&fmt=json",
             cand.id
         );
-        let resp = match mb_send(client, &det_url, ua, !req.interactive).await {
-            MbSendResult::Response(resp) => resp,
-            MbSendResult::Busy => return (Vec::new(), None, true, true),
-            MbSendResult::NetworkError => {
+        let resp = match mb_send(mb_request(&det_url), !req.interactive).await {
+            MbReply::Response(resp) => resp,
+            MbReply::Busy => return (Vec::new(), None, true, true),
+            MbReply::NetworkError => {
                 had_transient = true;
                 continue;
             }
@@ -2285,7 +2239,7 @@ pub async fn library_start_credits_backfill(
         let mut local_mb_done = 0usize;
         let mut tidal_pause = ProviderPause::new(45);
         let mut wiki_pause = ProviderPause::new(62);
-        let mut mb_pause = ProviderPause::new(48);
+        let mut mb_pause = ProviderPause::musicbrainz();
         let rescan_requested = || enrich_ctrl.credits_rescan_requested.load(Ordering::SeqCst);
 
         // Runs again from the top when new albums arrive during the scan.
@@ -2401,9 +2355,6 @@ pub async fn library_start_credits_backfill(
                     if wiki_is_cooling_down() {
                         wiki_pause.until = wiki_pause.until.max(now + 60);
                     }
-                    if mb_is_cooling_down() {
-                        mb_pause.until = mb_pause.until.max(now + 45);
-                    }
                     let tidal_on = tidal.has_auth_token().is_some();
                     let db_q = db.clone();
                     let mut queue = tokio::task::spawn_blocking(move || {
@@ -2467,7 +2418,7 @@ pub async fn library_start_credits_backfill(
                             None,
                         );
                         let res = match tokio::time::timeout(
-                            Duration::from_secs(60),
+                            Duration::from_secs(120),
                             enrich_album_credits_core(
                                 Some(&app_h),
                                 &lib_state_snap,
@@ -2482,7 +2433,7 @@ pub async fn library_start_credits_backfill(
                             Ok(r) => r,
                             Err(_) => {
                                 tracing::warn!(
-                                    "[CreditsBackfill] Per-album timeout (60s) on '{}'; skipping with 6h backoff",
+                                    "[CreditsBackfill] Per-album timeout (120s) on '{}'; skipping with 6h backoff",
                                     req.title
                                 );
                                 EnrichAlbumResponse {
