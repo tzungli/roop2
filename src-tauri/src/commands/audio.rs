@@ -298,31 +298,6 @@ pub fn audio_set_vu_meter_enabled(enabled: bool) {
 }
 
 #[tauri::command]
-pub fn audio_get_vu_meter(pos_ms: Option<f64>) -> roo_dsp::vu_meter::VuMeterSnapshot {
-    roo_dsp::vu_meter::snapshot_at(pos_ms)
-}
-
-#[tauri::command]
-pub fn audio_update_live_analog(
-    analog_mode: String,
-    analog_amount: f64,
-    analog_texture: bool,
-    analog_core: Option<f64>,
-    analog_harmonics: Option<f64>,
-    analog_noise: Option<f64>,
-    analog_wow: Option<f64>,
-    analog_warmth: Option<f64>,
-    analog_air: Option<f64>,
-) -> bool {
-    roo_streamer::update_live_analog(
-        &analog_mode,
-        analog_amount,
-        analog_texture,
-        analog_core,
-        analog_harmonics,
-        analog_noise,
-        analog_wow,
-        analog_warmth,
-        analog_air,
-    )
+pub fn audio_get_vu_meter(pos_ms: Option<f64>, file_path: Option<String>) -> roo_dsp::vu_meter::VuMeterSnapshot {
+    roo_streamer::vu_snapshot(pos_ms, file_path.as_deref())
 }

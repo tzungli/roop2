@@ -493,6 +493,18 @@
     }
   }
 
+  // The queue keeps its track while Spotify, radio or a podcast plays
+  function playingFilePath() {
+    try {
+      if (typeof isSpotifyConnectActive === 'function' && isSpotifyConnectActive()) return null;
+      if (typeof onlineBarMode === 'function' && onlineBarMode()) return null;
+      const track = state.queue[state.currentTrackIndex];
+      return (track && track.filePath) || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function pollRustVuMeter() {
     if (!isVisible || pollInFlight) return;
     const invoke = getTauriInvoke();
@@ -500,7 +512,7 @@
     pollInFlight = true;
     try {
       const posMs = isCurrentlyPlaying() ? getSmoothPlaybackPosMs() : null;
-      const snap = await invoke('audio_get_vu_meter', { posMs });
+      const snap = await invoke('audio_get_vu_meter', { posMs, filePath: playingFilePath() });
       if (snap && snap.active) {
         rustMeterActive = true;
         // Calibration: -18 dBFS RMS ~= 0 VU (+6 dB visual headroom for typical mastered music)

@@ -436,109 +436,35 @@ pub fn cancel_progressive_stream(token: &str) {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct LiveAnalogParams {
+struct AnalogParams {
     mode: roo_dsp::AnalogMode,
     amount: f64,
     tuning: roo_dsp::AnalogTuning,
 }
 
-impl Default for LiveAnalogParams {
-    fn default() -> Self {
+impl From<&DspExtraConfig> for AnalogParams {
+    fn from(extra: &DspExtraConfig) -> Self {
         Self {
-            mode: roo_dsp::AnalogMode::Off,
-            amount: 0.65,
-            tuning: roo_dsp::AnalogTuning::default(),
+            mode: roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode),
+            amount: if extra.analog_amount.is_finite() { extra.analog_amount.clamp(0.1, 1.0) } else { 0.65 },
+            tuning: extra.analog_tuning(),
         }
     }
 }
 
-static LIVE_ANALOG_GEN: AtomicU64 = AtomicU64::new(1);
-static LIVE_ANALOG_PARAMS: std::sync::OnceLock<RwLock<LiveAnalogParams>> = std::sync::OnceLock::new();
-
-fn live_analog_lock() -> &'static RwLock<LiveAnalogParams> {
-    LIVE_ANALOG_PARAMS.get_or_init(|| RwLock::new(LiveAnalogParams::default()))
-}
-
-/// Hot-update live Analog Character parameters for any active Progressive PCM/DSD session.
-/// Returns `true` if at least one active (non-completed, non-cancelled) Progressive session
-/// is currently streaming and will pick up the new parameters seamlessly with zero pause.
-pub fn update_live_analog(
-    mode: &str,
-    amount: f64,
-    texture: bool,
-    core_sat: Option<f64>,
-    harmonics: Option<f64>,
-    noise_level: Option<f64>,
-    wow_flutter: Option<f64>,
-    warmth: Option<f64>,
-    air_silk: Option<f64>,
-) -> bool {
-    let parsed_mode = roo_dsp::AnalogMode::from_str_lossy(mode);
-    let clamped_amount = if amount.is_finite() {
-        amount.clamp(0.1, 1.0)
-    } else {
-        0.65
-    };
-    let fb_tex = if texture { 0.65 } else { 0.0 };
-    let clamp_opt = |v: Option<f64>, fb: f64, lo: f64, hi: f64| -> f64 {
-        match v {
-            Some(x) if x.is_finite() => x.clamp(lo, hi),
-            _ => fb,
-        }
-    };
-    let tuning = roo_dsp::AnalogTuning {
-        core_sat: clamp_opt(core_sat, 0.65, 0.0, 1.0),
-        harmonics: clamp_opt(harmonics, 0.65, 0.0, 1.0),
-        noise_level: clamp_opt(noise_level, fb_tex, 0.0, 1.0),
-        wow_flutter: clamp_opt(wow_flutter, fb_tex, 0.0, 1.0),
-        warmth: clamp_opt(warmth, 0.65, 0.0, 1.0),
-        air_silk: clamp_opt(air_silk, 0.0, -1.0, 1.0),
-    };
-    if let Ok(mut guard) = live_analog_lock().write() {
-        guard.mode = parsed_mode;
-        guard.amount = clamped_amount;
-        guard.tuning = tuning;
-    }
-    LIVE_ANALOG_GEN.fetch_add(1, Ordering::Release);
-
-    let map = PROGRESSIVE_SESSIONS.read().unwrap();
-    map.values().any(|s| {
-        !s.is_cancelled.load(Ordering::Relaxed) && !s.is_completed.load(Ordering::Relaxed)
-    })
-}
-
-fn sync_live_analog_from_extra(extra: &DspExtraConfig) {
-    let parsed_mode = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode);
-    let clamped_amount = if extra.analog_amount.is_finite() {
-        extra.analog_amount.clamp(0.1, 1.0)
-    } else {
-        0.65
-    };
-    let tuning = extra.analog_tuning();
-    if let Ok(mut guard) = live_analog_lock().write() {
-        guard.mode = parsed_mode;
-        guard.amount = clamped_amount;
-        guard.tuning = tuning;
-    }
-    LIVE_ANALOG_GEN.fetch_add(1, Ordering::Release);
-}
-
-pub(crate) struct LiveAnalogCursor {
+/// The analog character of one stream, applied piece by piece ahead of the resampler.
+pub(crate) struct AnalogCursor {
     src_rate: f64,
-    params: LiveAnalogParams,
+    params: AnalogParams,
     processed_until: usize,
-    applied_gen: u64,
     processor: roo_dsp::AnalogCharacter,
-    prev_processor: Option<roo_dsp::AnalogCharacter>,
-    xfade_pos: usize,
-    xfade_len: usize,
     peq_4x_cfg: Option<(f64, Vec<roo_dsp::PeqBand>)>,
 }
 
-impl LiveAnalogCursor {
+impl AnalogCursor {
     fn build_processor(
         src_rate: f64,
-        p: &LiveAnalogParams,
+        p: &AnalogParams,
         peq_4x_cfg: &Option<(f64, Vec<roo_dsp::PeqBand>)>,
     ) -> roo_dsp::AnalogCharacter {
         let proc = roo_dsp::AnalogCharacter::with_tuning(src_rate, p.mode, p.amount, p.tuning);
@@ -549,49 +475,15 @@ impl LiveAnalogCursor {
         }
     }
 
-    fn new(src_rate: u32, peq_4x_cfg: Option<(f64, Vec<roo_dsp::PeqBand>)>) -> Self {
-        let gen = LIVE_ANALOG_GEN.load(Ordering::Acquire);
-        let p = live_analog_lock()
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let processor = Self::build_processor(src_rate as f64, &p, &peq_4x_cfg);
-        Self {
-            src_rate: src_rate as f64,
-            params: p,
-            processed_until: 0,
-            applied_gen: gen,
-            processor,
-            prev_processor: None,
-            xfade_pos: 0,
-            xfade_len: 0,
-            peq_4x_cfg,
-        }
+    fn new(src_rate: u32, extra: &DspExtraConfig, peq_4x_cfg: Option<(f64, Vec<roo_dsp::PeqBand>)>) -> Self {
+        let params = AnalogParams::from(extra);
+        let processor = Self::build_processor(src_rate as f64, &params, &peq_4x_cfg);
+        Self { src_rate: src_rate as f64, params, processed_until: 0, processor, peq_4x_cfg }
     }
 
-    fn refresh_if_changed(&mut self) {
-        let cur_gen = LIVE_ANALOG_GEN.load(Ordering::Acquire);
-        if cur_gen == self.applied_gen {
-            return;
-        }
-        let p = live_analog_lock()
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let next_proc = Self::build_processor(self.src_rate, &p, &self.peq_4x_cfg);
-        self.params = p;
-        let old_proc = std::mem::replace(&mut self.processor, next_proc);
-        // Smooth 20 ms cosine crossfade from old state to new state to eliminate switching clicks
-        self.prev_processor = Some(old_proc);
-        self.xfade_pos = 0;
-        self.xfade_len = ((self.src_rate * 0.020) as usize).max(64);
-        self.applied_gen = cur_gen;
-    }
-
-    /// First frame of the buffers that is neither processed nor needed for a running crossfade.
+    /// First frame of the buffers that is not processed yet.
     pub(crate) fn settled_from(&self) -> usize {
-        let fading = self.prev_processor.as_ref().map_or(0, |_| self.xfade_len.saturating_sub(self.xfade_pos));
-        self.processed_until + fading
+        self.processed_until
     }
 
     /// From frame `at` on, `new` takes the place of the buffers over `fade` frames. Its first `run_in`
@@ -615,10 +507,8 @@ impl LiveAnalogCursor {
         let (mut new_l, mut new_r) = new;
         let rest = (new_l.split_off(run_in + fade), new_r.split_off(run_in + fade));
 
-        sync_live_analog_from_extra(extra);
-        self.applied_gen = LIVE_ANALOG_GEN.load(Ordering::Acquire);
-        let params = live_analog_lock().read().map(|g| g.clone()).unwrap_or_default();
-        let off = |p: &LiveAnalogParams| !p.mode.is_active();
+        let params = AnalogParams::from(extra);
+        let off = |p: &AnalogParams| !p.mode.is_active();
         let same = (off(&params) && off(&self.params)) || (params == self.params && peq_4x_cfg == self.peq_4x_cfg);
         if !same {
             // Both sides run through their own devices, and the outputs are mixed
@@ -634,7 +524,6 @@ impl LiveAnalogCursor {
         }
         self.params = params;
         self.peq_4x_cfg = peq_4x_cfg;
-        self.prev_processor = None;
         for (old, new) in [(&mut *left, new_l), (&mut *right, new_r)] {
             for (i, (a, b)) in old[at..end].iter_mut().zip(&new[run_in..]).enumerate() {
                 let w = fade_in_weight(i + 1, fade);
@@ -645,52 +534,15 @@ impl LiveAnalogCursor {
         right.extend_from_slice(&rest.1);
     }
 
-    /// Incrementally process `left[processed_until..need_end]` / `right[processed_until..need_end]`
-    /// with the latest live Analog Character settings (20 ms clickless crossfade on live switches).
+    /// Process the buffers from where the last call ended up to `need_end`.
     pub(crate) fn advance_to(&mut self, left: &mut [f64], right: &mut [f64], need_end: usize) {
-        self.refresh_if_changed();
-        let total = left.len().min(right.len());
-        let end = need_end.min(total);
-        if end <= self.processed_until {
+        let end = need_end.min(left.len()).min(right.len());
+        let from = self.processed_until;
+        if end <= from {
             return;
         }
-
-        let mut cursor = self.processed_until;
-
-        // If a live parameter switch just occurred, smoothly crossfade over 20 ms
-        if let Some(mut old_proc) = self.prev_processor.take() {
-            let rem_fade = self.xfade_len.saturating_sub(self.xfade_pos);
-            let fade_n = (end - cursor).min(rem_fade);
-            if fade_n > 0 {
-                let mut old_l = left[cursor..cursor + fade_n].to_vec();
-                let mut old_r = right[cursor..cursor + fade_n].to_vec();
-                if old_proc.is_active() {
-                    old_proc.process_in_place(&mut old_l, &mut old_r);
-                }
-                if self.processor.is_active() {
-                    self.processor.process_in_place(
-                        &mut left[cursor..cursor + fade_n],
-                        &mut right[cursor..cursor + fade_n],
-                    );
-                }
-                let inv_len = 1.0 / (self.xfade_len.max(1) as f64);
-                for i in 0..fade_n {
-                    let t = ((self.xfade_pos + i + 1) as f64 * inv_len).min(1.0);
-                    let w_new = 0.5 * (1.0 - (std::f64::consts::PI * t).cos());
-                    let w_old = 1.0 - w_new;
-                    left[cursor + i] = old_l[i] * w_old + left[cursor + i] * w_new;
-                    right[cursor + i] = old_r[i] * w_old + right[cursor + i] * w_new;
-                }
-                self.xfade_pos += fade_n;
-                cursor += fade_n;
-            }
-            if self.xfade_pos < self.xfade_len {
-                self.prev_processor = Some(old_proc);
-            }
-        }
-
-        if cursor < end && self.processor.is_active() {
-            self.processor.process_in_place(&mut left[cursor..end], &mut right[cursor..end]);
+        if self.processor.is_active() {
+            self.processor.process_in_place(&mut left[from..end], &mut right[from..end]);
         }
         self.processed_until = end;
     }
@@ -1330,7 +1182,7 @@ impl LongTrackFeeder {
         &mut self,
         left: &mut Vec<f64>,
         right: &mut Vec<f64>,
-        analog: &mut LiveAnalogCursor,
+        analog: &mut AnalogCursor,
         done: usize,
         need_end: usize,
         cancelled: &Arc<AtomicBool>,
@@ -1593,15 +1445,12 @@ pub fn start_progressive_stream_after(
     );
     let lead_in_frames = (lead_in_sec * src_rate as f64).round() as usize;
     // 3-4. Apply PEQ and Convolution (IR).
-    // Analog Character is applied incrementally per batch via LiveAnalogCursor so switching
-    // Vinyl/Tape/Cassette/Amount/Texture mid-song happens seamlessly with ZERO stream pause!
+    // Analog Character is applied incrementally per batch via AnalogCursor.
     //
     // Native-PCM Analog Exclusive Path ONLY (never touches PCM->DSD or PCM->PCM upsampling!):
     // When Analog Character is active at native PCM rate and PEQ is minimum-phase, execute
     // Analog Source -> 4x Cramp-Free PEQ inside the same 4x oversampled domain with single
     // post-stage true-peak safety (eliminating double headroom attenuation and PEQ->saturation coupling).
-    let extra_init = parse_dsp_extra(opts);
-    sync_live_analog_from_extra(&extra_init);
     let analog_4x_peq = analog_peq(opts, src_rate);
 
     let peq_in_analog = analog_4x_peq.is_some();
@@ -1629,7 +1478,7 @@ pub fn start_progressive_stream_after(
         raw_ends = RawEnds::keep(opts, src_rate, &left, &right, long_tail.is_none());
         let headroom_gain =
             process_whole(opts, src_rate, lead_in_frames, peq_in_analog, &mut left, &mut right, |l, r| {
-                let id = roo_dsp::vu_meter::set_timeline_from_stereo(l, r, src_rate, opts.start_sec);
+                let id = roo_dsp::vu_meter::set_timeline_from_stereo(&opts.file_path, l, r, src_rate, opts.start_sec);
                 vu_id.store(id, Ordering::Relaxed);
             });
         level = headroom_gain.unwrap_or(1.0);
@@ -1651,7 +1500,7 @@ pub fn start_progressive_stream_after(
     };
     let mut seams = Seams::new(opts, src_rate, total_src_frames, level, raw_ends, previous.as_deref(), token);
 
-    let mut live_analog = LiveAnalogCursor::new(src_rate, analog_4x_peq);
+    let mut live_analog = AnalogCursor::new(src_rate, &parse_dsp_extra(opts), analog_4x_peq);
 
     if is_dsd {
         let use_dsd_48k = opts.dsd_48k.unwrap_or(false) && !use_dop && (src_rate % 48_000 == 0);

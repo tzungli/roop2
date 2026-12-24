@@ -658,18 +658,6 @@
     deleteFilterSlot: (slotId) => invoke('filters_delete_slot', { slotId }),
     previewFilterSpec: (spec, srcRate, targetRate) => invoke('filters_preview', { spec, srcRate, targetRate }),
     getAudioDuration: (filePath) => invoke('audio_get_duration', { filePath }),
-    updateLiveAnalog: (analogMode, analogAmount, analogTexture, analogCore = null, analogHarmonics = null, analogNoise = null, analogWow = null, analogWarmth = null, analogAir = null) =>
-      invoke('audio_update_live_analog', {
-        analogMode,
-        analogAmount,
-        analogTexture,
-        analogCore,
-        analogHarmonics,
-        analogNoise,
-        analogWow,
-        analogWarmth,
-        analogAir,
-      }),
     translateToZhTw: (text) => invoke('util_translate_to_zh_tw', { text }),
 
     // TIDAL Streaming Subsystem

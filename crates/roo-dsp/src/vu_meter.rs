@@ -5,9 +5,11 @@
 //!    loopback, and `realtime.rs` streams write L/R RMS & peak into atomics (0 overhead when disabled).
 //! 2. **Progressive timeline envelope** (`set_timeline_from_stereo`): DLNA / Progressive PCM & DSD
 //!    streams pre-render faster than real time; recording a compact 20 Hz (50 ms/bucket) stereo
-//!    envelope lets `snapshot_at(Some(pos_ms))` return frame-accurate L/R VU levels at any playback
-//!    timestamp or seek position.
+//!    envelope lets `snapshot_at(Some(pos_ms), path)` return frame-accurate L/R VU levels at any playback
+//!    timestamp or seek position. Envelopes belong to their file: the next track is often prepared,
+//!    or another device plays something else, while the shown track still sounds.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,15 +26,18 @@ const AMP_SCALE: f64 = 1.25;
 
 struct VuTimeline {
     id: u64,
+    path: String,
     start_ms: f64,
     // Each bucket: [rms_l, rms_r, peak_l, peak_r] quantized to 0..255 over 0.0..AMP_SCALE
     buckets: Vec<[u8; 4]>,
 }
 
-static VU_TIMELINE: OnceLock<RwLock<Option<VuTimeline>>> = OnceLock::new();
+/// The latest envelopes, newest last.
+const MAX_TIMELINES: usize = 6;
+static VU_TIMELINES: OnceLock<RwLock<VecDeque<VuTimeline>>> = OnceLock::new();
 
-fn timeline_lock() -> &'static RwLock<Option<VuTimeline>> {
-    VU_TIMELINE.get_or_init(|| RwLock::new(None))
+fn timeline_lock() -> &'static RwLock<VecDeque<VuTimeline>> {
+    VU_TIMELINES.get_or_init(Default::default)
 }
 
 #[inline]
@@ -131,8 +136,9 @@ fn build_buckets(l: &[f64], r: &[f64], sample_rate: u32) -> Vec<[u8; 4]> {
     buckets
 }
 
-/// Record a compact 20 Hz stereo VU envelope from decoded PCM (used by Progressive PCM / DSD streams).
-pub fn set_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_sec: f64) -> u64 {
+/// Record a compact 20 Hz stereo VU envelope of the file `path` from decoded PCM (used by Progressive
+/// PCM / DSD streams).
+pub fn set_timeline_from_stereo(path: &str, l: &[f64], r: &[f64], sample_rate: u32, start_sec: f64) -> u64 {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     if l.is_empty() || r.is_empty() || sample_rate == 0 {
         return 0;
@@ -143,8 +149,12 @@ pub fn set_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_se
     }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut guard) = timeline_lock().write() {
-        *guard = Some(VuTimeline {
+        while guard.len() >= MAX_TIMELINES {
+            guard.pop_front();
+        }
+        guard.push_back(VuTimeline {
             id,
+            path: path.to_string(),
             start_ms: start_sec.max(0.0) * 1000.0,
             buckets,
         });
@@ -153,17 +163,24 @@ pub fn set_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, start_se
 }
 
 /// Continue the envelope `id` returned by `set_timeline_from_stereo` at `offset_sec` into it.
-/// Ignored when another stream has replaced that envelope in the meantime.
+/// Ignored when newer streams have pushed that envelope out in the meantime.
 pub fn extend_timeline_from_stereo(l: &[f64], r: &[f64], sample_rate: u32, id: u64, offset_sec: f64) {
     let at = (offset_sec * 1000.0 / BUCKET_MS).round() as usize;
     let more = build_buckets(l, r, sample_rate);
     if let Ok(mut guard) = timeline_lock().write() {
-        if let Some(tl) = guard.as_mut() {
-            if tl.id == id && tl.buckets.len() >= at {
+        if let Some(tl) = guard.iter_mut().find(|tl| tl.id == id) {
+            if tl.buckets.len() >= at {
                 tl.buckets.truncate(at);
                 tl.buckets.extend(more);
             }
         }
+    }
+}
+
+/// Drop the envelope `id`.
+pub fn remove_timeline(id: u64) {
+    if let Ok(mut guard) = timeline_lock().write() {
+        guard.retain(|tl| tl.id != id);
     }
 }
 
@@ -232,8 +249,9 @@ pub struct VuMeterSnapshot {
 
 /// Read the latest VU meter levels.
 /// Prefers live real-time audio if active within 600 ms; otherwise queries the Progressive
-/// timeline envelope at `pos_ms` (with linear interpolation between 50 ms buckets).
-pub fn snapshot_at(pos_ms: Option<f64>) -> VuMeterSnapshot {
+/// timeline envelope at `pos_ms` (with linear interpolation between 50 ms buckets): the newest one of
+/// the file `path` that reaches this position, or the newest of all without a path.
+pub fn snapshot_at(pos_ms: Option<f64>, path: Option<&str>) -> VuMeterSnapshot {
     let last = VU_LAST_MS.load(Ordering::Relaxed);
     let now = now_ms();
     if last > 0 && now.saturating_sub(last) < 600 {
@@ -255,7 +273,8 @@ pub fn snapshot_at(pos_ms: Option<f64>) -> VuMeterSnapshot {
     if let Some(ms) = pos_ms {
         if ms.is_finite() && ms >= 0.0 {
             if let Ok(guard) = timeline_lock().read() {
-                if let Some(tl) = guard.as_ref() {
+                let of_file = guard.iter().rev().filter(|tl| path.map_or(true, |p| tl.path == p));
+                for tl in of_file.take(if path.is_some() { MAX_TIMELINES } else { 1 }) {
                     let rel_ms = ms - tl.start_ms;
                     if rel_ms >= 0.0 && !tl.buckets.is_empty() {
                         let fidx = rel_ms / BUCKET_MS;
@@ -303,5 +322,5 @@ pub fn snapshot_at(pos_ms: Option<f64>) -> VuMeterSnapshot {
 
 /// Backward-compatible live-only snapshot helper.
 pub fn snapshot() -> VuMeterSnapshot {
-    snapshot_at(None)
+    snapshot_at(None, None)
 }
