@@ -130,7 +130,7 @@ pub fn is_collective_artist(name: &str) -> bool {
         || matches!(key.as_str(), "various" | "various artists" | "various artist" | "va" | "群星" | "合輯" | "unknown" | "unknown artist")
 }
 
-fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
+pub(crate) fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("").trim()
 }
 
@@ -138,7 +138,7 @@ fn list_of<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     v.get(key).and_then(Value::as_array).into_iter().flatten()
 }
 
-fn credit_text(v: &Value) -> String {
+pub(crate) fn credit_text(v: &Value) -> String {
     list_of(v, "artist-credit")
         .map(|c| format!("{}{}", c.get("name").and_then(Value::as_str).unwrap_or(""), c.get("joinphrase").and_then(Value::as_str).unwrap_or("")))
         .collect::<String>()
@@ -146,7 +146,7 @@ fn credit_text(v: &Value) -> String {
         .to_string()
 }
 
-fn artist_spellings(artist: &Value) -> Vec<String> {
+pub(crate) fn artist_spellings(artist: &Value) -> Vec<String> {
     let mut out = vec![str_of(artist, "name").to_string(), str_of(artist, "sort-name").to_string()];
     out.extend(list_of(artist, "aliases").map(|a| str_of(a, "name").to_string()));
     out.retain(|s| !s.is_empty());
@@ -216,7 +216,7 @@ fn name_key(raw: &str) -> String {
     normalize_credit_match_key(raw, false, true)
 }
 
-fn album_title_key(raw: &str) -> String {
+pub(crate) fn album_title_key(raw: &str) -> String {
     normalize_credit_match_key(&clean_album_title_for_search(raw), true, true)
 }
 
@@ -469,7 +469,7 @@ pub fn artist_fact(artist: &Value) -> Option<ArtistFact> {
 }
 
 /// MusicBrainz's placeholder entries ("Various Artists", "[unknown]", "[traditional]").
-fn is_placeholder_artist(name: &str) -> bool {
+pub(crate) fn is_placeholder_artist(name: &str) -> bool {
     is_collective_artist(name) || (name.starts_with('[') && name.ends_with(']'))
 }
 

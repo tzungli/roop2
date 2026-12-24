@@ -26,6 +26,8 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 - **Local network discovery**: SSDP and mDNS messages find audio devices on your local network.
 
 **Connections when you use a feature**
+- **Artist discography and relationships** (off by default): when you open an artist page, the artist's name or MusicBrainz ID is sent to MusicBrainz, and covers of the listed releases are loaded from Cover Art Archive.
+- **Similar artists** (off by default): when you open an artist page, the artist is looked up on TIDAL, if you are signed in.
 - **Lyrics**: track, album and artist names are sent to LRCLIB, NetEase Cloud Music, QQ Music and KuGou.
 - **Translation**: the text to translate, such as lyrics, a biography or a search term, is sent to Google Translate or MyMemory.
 - **Internet radio and podcasts**: searches are sent to Radio Browser and Apple; stations, podcast feeds and episodes are loaded from their own servers.
@@ -73,6 +75,8 @@ https://github.com/tzungli/roop2/issues
 - **區域網路探索**：以 SSDP 與 mDNS 訊息尋找區域網路上的音訊裝置。
 
 **使用功能時的連線**
+- **藝人作品年表與人物關係**（預設關閉）：開啟藝人頁時，藝人名稱或 MusicBrainz 編號會傳送至 MusicBrainz，並從 Cover Art Archive 載入所列作品的封面。
+- **相近藝人**（預設關閉）：登入 TIDAL 後，開啟藝人頁時會向 TIDAL 查詢該藝人。
 - **歌詞**：曲目、專輯與藝人名稱會傳送至 LRCLIB、網易雲音樂、QQ 音樂與酷狗音樂。
 - **翻譯**：要翻譯的文字（例如歌詞、藝人簡介或搜尋字詞）會傳送至 Google 翻譯或 MyMemory。
 - **網路電台與 Podcast**：搜尋內容會傳送至 Radio Browser 與 Apple；電台、Podcast 訂閱來源與單集由各自的伺服器載入。

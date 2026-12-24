@@ -10594,6 +10594,8 @@ async function openArtistDetail(artistInput, options = {}) {
 
   // 2-5: Load Credits & Collaborators (Producer / Composer / Lyricist / Arranger / Musician)
   loadArtistDetailCredits(artistName, { localAlbums, initialTab, initialRole });
+
+  if (window.RooExplore) window.RooExplore.renderArtist(artistName, localAlbums);
 }
 
 // ----------------- Persistent Metadata / Cover / Portrait Cache Engine -----------------

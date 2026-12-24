@@ -42,7 +42,7 @@ enum Outcome {
     Unavailable,
 }
 
-async fn fetch_musicbrainz(path: String, background: bool) -> Fetched {
+pub(crate) async fn fetch_musicbrainz(path: String, background: bool) -> Fetched {
     let request = shared_http_client()
         .get(format!("{API}{path}"))
         .timeout(Duration::from_secs(20))

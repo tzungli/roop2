@@ -1401,6 +1401,36 @@
             </div>
           </div>
         </div>
+
+        <!-- 探索曲庫以外（explore.js，預設關閉） -->
+        <div class="artist-section-block" id="exploreRelationsSection" style="display: none;">
+          <div class="section-header">
+            <h2>人物關係</h2>
+          </div>
+          <div class="album-credits-grid-rows" id="exploreRelationsList"></div>
+        </div>
+        <div class="artist-section-block" id="exploreSimilarSection" style="display: none;">
+          <div class="section-header">
+            <div class="header-with-tag">
+              <h2>相近藝人</h2>
+              <span class="platform-tag tidal">TIDAL</span>
+            </div>
+          </div>
+          <div class="credit-chip-wrap" id="exploreSimilarList"></div>
+        </div>
+        <div class="artist-section-block" id="exploreReleasesSection" style="display: none;">
+          <div class="section-header">
+            <div class="header-with-tag">
+              <h2>作品年表</h2>
+              <span class="section-count-badge" id="exploreArtistNote" data-i18n-skip></span>
+              <button type="button" class="btn btn-secondary btn-compact" id="btnExploreCorrect" title="這不是我要找的藝人" style="display: none;">更正</button>
+            </div>
+            <span class="section-count-badge" id="exploreReleasesCount"></span>
+          </div>
+          <div class="credit-role-tablist" id="exploreReleaseKinds" role="tablist" aria-label="作品類型" style="display: none;"></div>
+          <div class="work-recordings" id="exploreReleasesList"></div>
+          <div class="explore-more" id="exploreReleasesMore" style="display: none;"></div>
+        </div>
       </section>
 
       <!-- 3.5 RECORD LABEL (發行公司) DETAIL VIEW -->
@@ -2559,6 +2589,26 @@
                     <button type="button" class="btn btn-secondary btn-compact" id="btnIdentifyReview" style="display: none;"></button>
                     <button type="button" class="btn btn-secondary btn-compact" id="btnIdentifyPause" style="display: none;">暫停</button>
                   </div>
+                </div>
+                <div class="roo-settings-row roo-settings-row-no-divider">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">藝人作品年表與人物關係（MusicBrainz）</div>
+                  </div>
+                  <label class="roo-switch-wrap">
+                    <input type="checkbox" id="toggleExploreArtists" class="roo-switch-input" switch>
+                    <span class="roo-switch-slider"></span>
+                    <span class="roo-switch-state" id="toggleExploreArtistsLabel">否</span>
+                  </label>
+                </div>
+                <div class="roo-settings-row roo-settings-row-no-divider">
+                  <div class="roo-settings-row-text">
+                    <div class="roo-settings-row-label">相近藝人（TIDAL）</div>
+                  </div>
+                  <label class="roo-switch-wrap">
+                    <input type="checkbox" id="toggleExploreSimilar" class="roo-switch-input" switch>
+                    <span class="roo-switch-slider"></span>
+                    <span class="roo-switch-state" id="toggleExploreSimilarLabel">否</span>
+                  </label>
                 </div>
                 <div class="roo-settings-row roo-settings-row-no-divider">
                   <div class="roo-settings-row-text">
@@ -6162,6 +6212,7 @@
   <script defer src="zone-group.js"></script>
   <script defer src="signal-flow.js"></script>
   <script defer src="identify.js"></script>
+  <script defer src="explore.js"></script>
   <script defer src="room-correction.js"></script>
   <script defer src="room-measure.js"></script>
   <script defer src="deck-visualizer.js"></script>

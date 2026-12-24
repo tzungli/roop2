@@ -580,6 +580,11 @@
     chooseIdentifyNative: (albumKey, release) => invoke('library_identify_choose', { albumKey, release }),
     rejectIdentifyNative: (albumKey) => invoke('library_identify_reject', { albumKey }),
     getOtherRecordingsNative: (albumKey) => invoke('library_other_recordings', { albumKey }),
+    findExploreArtistNative: (names) => invoke('library_explore_artist', { names }),
+    getExploreChoicesNative: (names) => invoke('library_explore_choices', { names }),
+    chooseExploreArtistNative: (name, artist) => invoke('library_explore_choose', { name, artist }),
+    getExploreRelationsNative: (artistId) => invoke('library_explore_relations', { artistId }),
+    getExploreReleasesNative: (artistId, names, pages) => invoke('library_explore_releases', { artistId, names, pages }),
     onIdentifyProgress: (callback) => listen('library:identifyProgress', callback),
     startGenreBackfillNative: () =>
       invoke('library_start_genre_backfill'),

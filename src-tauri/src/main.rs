@@ -28,6 +28,7 @@ use commands::capture_rx::*;
 use commands::spotify_rx::*;
 use commands::subsonic::*;
 use commands::enrich::*;
+use commands::explore::*;
 use commands::identify::*;
 use commands::perf_offload::*;
 use commands::radio::*;
@@ -705,6 +706,11 @@ async fn main() {
             library_fetch_and_save_tidal_credits,
             library_start_credits_backfill,
             library_stop_credits_backfill,
+            library_explore_artist,
+            library_explore_choices,
+            library_explore_choose,
+            library_explore_relations,
+            library_explore_releases,
             library_identify_start,
             library_identify_stop,
             library_identify_status,
