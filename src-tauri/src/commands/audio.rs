@@ -40,7 +40,7 @@ fn has_dsp_edits(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && *s != "null")
         .and_then(|s| serde_json::from_str::<roo_streamer::DspExtraConfig>(s).ok())
-        .map(|c| c.is_active())
+        .map(|c| c.has_effects())
         .unwrap_or(false);
     has_peq || has_conv || has_gain || has_extra
 }

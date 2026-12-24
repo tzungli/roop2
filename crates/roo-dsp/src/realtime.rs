@@ -1241,14 +1241,18 @@ impl RealtimeDspPipeline {
     }
 
     fn is_bit_perfect(&self, total_gain: f64) -> bool {
+        let fits = || {
+            let scale = 2f64.powi(self.dac_bits as i32 - 1);
+            self.scratch_s1_l.iter().chain(&self.scratch_s1_r).all(|v| (v * scale).fract() == 0.0)
+        };
         !self.dsp_enabled
             && !self.input_scaled
             && !self.has_effects()
-            && self.dac_bits == 0
             && self.factor <= 1
             && self.pre_resampler.is_none()
             && self.drift_resampler.is_none()
             && (total_gain - 1.0).abs() < 1e-9
+            && (self.dac_bits == 0 || fits())
     }
 
     /// Bit-exact output passes with the same delay, so that switching modes leaves no gap.
@@ -1287,11 +1291,12 @@ impl RealtimeDspPipeline {
         self.apply_true_peak_guard_s1(bit_perfect);
 
         let dither = if bit_perfect { DitherType::None } else { self.dither };
+        let dac_bits = if bit_perfect { 0 } else { self.dac_bits };
         let (l, r) = (&self.scratch_s1_l, &self.scratch_s1_r);
         if bits == 32 {
-            self.pcm_dither.quantize_32bit_with_dac_bits_to_le_bytes(l, r, dither, self.dac_bits, out_bytes);
+            self.pcm_dither.quantize_32bit_with_dac_bits_to_le_bytes(l, r, dither, dac_bits, out_bytes);
         } else {
-            self.pcm_dither.quantize_24bit_with_dac_bits_to_le_bytes(l, r, dither, self.dac_bits, out_bytes);
+            self.pcm_dither.quantize_24bit_with_dac_bits_to_le_bytes(l, r, dither, dac_bits, out_bytes);
         }
     }
 
@@ -1756,6 +1761,17 @@ mod tests {
             let (a, b) = run_pcm(&RealtimeDspConfig { extra, ..Default::default() }, &l, &r);
             let lag = crate::dither::StereoTruePeakLimiter::new(0.9, 44_100.0).latency();
             assert!(a[lag..] == l[..l.len() - lag] && b[lag..] == r[..r.len() - lag]);
+        }
+
+        // A source with no more bits than the DAC
+        let cd: Vec<f64> = l.iter().map(|v| (v * 32_767.0).round() / 32_768.0).collect();
+        for (pcm_bits, dac_bits, x) in [(24, 16, &cd), (32, 18, &cd), (32, 24, &l)] {
+            let run = |dac_bits| {
+                let extra = LiveExtraConfig { dac_bits, ..Default::default() };
+                let mut dsp = RealtimeDspPipeline::new(44_100, &RealtimeDspConfig { pcm_bits, extra, ..Default::default() });
+                x.chunks(441).flat_map(|c| dsp.process_to_output(c, c, 1.0)).collect::<Vec<u8>>()
+            };
+            assert!(run(dac_bits) == run(0), "{pcm_bits} {dac_bits}");
         }
     }
 

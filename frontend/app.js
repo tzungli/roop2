@@ -536,6 +536,7 @@ function syncAnalogCharacterUI() {
   syncSlider('dspAnalogWowSlider', 'dspAnalogWowVal', state.dsp.analogWow !== undefined ? state.dsp.analogWow : legacyTex, 0.0, 0, 100);
 }
 
+// 不含 DAC 位元深度：它只決定 PCM 的量化，不能單獨讓 DSD 檔改以 PCM 輸出
 function hasActiveDspExtra(dspOverride = null) {
   const e = buildDspExtraPayload(dspOverride);
   return e.declip
@@ -547,18 +548,65 @@ function hasActiveDspExtra(dspOverride = null) {
     || e.invertR
     || (e.loudnessEnabled && e.loudnessAttenuationDb < -0.5)
     || e.crossfeedEnabled
-    || e.dacBits >= 8
     || (e.radioEnhance && e.radioEnhance !== 'off')
     || (e.analogMode && e.analogMode !== 'off' && e.analogAmount > 1e-4);
 }
 
 function dspExtraPayloadJson(dspOverride = null) {
   const e = buildDspExtraPayload(dspOverride);
-  if (!hasActiveDspExtra(dspOverride) && e.dsdHeadroomDb === DEFAULT_DSD_HEADROOM_DB) return '';
+  if (!hasActiveDspExtra(dspOverride) && !e.dacBits && e.dsdHeadroomDb === DEFAULT_DSD_HEADROOM_DB) return '';
   return JSON.stringify(e);
 }
 
-// 訊號路徑上沒有獨立變數的處理：削波修復、等響度與聲道調整
+// 來源 PCM 的位元數；有損、DSD 或不明時當作 32
+function sourcePcmBits(track) {
+  if (!track || isDsdFilePath(track.filePath)) return 32;
+  const lossless = track.isTidal || ['FLAC', 'WAV', 'AIFF', 'ALAC'].includes(getAudioFormatFromPath(track.filePath || track.fileName, track.formatName || '').toUpperCase());
+  return (lossless && Number(track.bitDepth || track.bitsPerSample)) || 32;
+}
+
+// 「DAC 位元深度」實際減少到的位元數，0 為沒有作用：輸出格式或未經處理的來源本來就不超過這個位元數
+function reducedDacBits(track, dsp, outBits, processed) {
+  const { dacBits } = buildDspExtraPayload(dsp);
+  return dacBits >= 8 && dacBits < outBits && (processed || dacBits < sourcePcmBits(track)) ? dacBits : 0;
+}
+
+// 送往網路設備的 PCM 格式位元數
+function networkPcmBits(track) {
+  return Number(track && (track.bitDepth || track.bitsPerSample)) === 32 ? 32 : 24;
+}
+
+// 目前輸出裝置上，這首曲目實際減少到的位元數，0 為沒有作用
+function activeDacBits(track) {
+  if (!track || track.isKkbox || track.isDemo || isAirplayOutputZone()) return 0;
+  const zoneId = state.activeAudioZone;
+  const dsp = shownDspForZone(effectiveDspForTrack(track), zoneId);
+  const rg = computeReplayGainInfo(track);
+  const isDsdFile = isDsdFilePath(track.filePath);
+  const plan = isActiveZoneDlnaTarget() ? null : resolveLocalOutputPlan(track);
+  const srcOn = plan ? plan.srcOn : !isAnalogExclusiveMode(dsp) && !!dsp.enabled;
+  const processed = srcOn || hasActiveDspExtra(dsp) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || !!(rg.active && rg.hasGainOffset);
+  const sendsDsd = plan
+    ? !!(plan.dsd || plan.dop)
+    : (srcOn && isDsdRateMode(dsp.rateMode))
+      || (isDsdFile && (dsp.dsdTransport === 'dop' || (!processed && (!isSlimZone(zoneId) || slimSendsFileDsd(track, zoneId)))));
+  if (sendsDsd) return 0;
+  return reducedDacBits(track, dsp, plan ? plan.bits : networkPcmBits(track), processed);
+}
+
+// DSD 升頻是否真的以 DSD 送出；不行時改送 PCM，位元深度與量化抖動仍有作用
+function dsdUpsamplingReachesOutput() {
+  const zoneId = state.activeAudioZone;
+  const dsp = shownDspForZone(state.dsp, zoneId);
+  if (!dsp.enabled || isAnalogExclusiveMode(dsp) || !isDsdRateMode(dsp.rateMode)) return false;
+  if (isActiveZoneDlnaTarget()) return true;
+  if (_liveSourceActive || !exclusiveShouldUse() || !exclusiveZoneOk()) return false;
+  if (dsp.dsdTransport === 'dop') return exclusiveSupportedRates().includes(176400);
+  const track = soundingTrack();
+  return isAsioZone(zoneId) && asioDsdRates(dsp, track && track.sampleRate).length > 0;
+}
+
+// 訊號路徑上沒有獨立變數的處理：削波修復、等響度、聲道調整與 DAC 位元深度（outBits 為實際減少到的位元數）
 function extraTimelineSteps(fx) {
   const signed = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
   const channel = [
@@ -569,7 +617,12 @@ function extraTimelineSteps(fx) {
   return [
     { id: 'timelineStepDeclip', label: '削波修復', desc: fx.declip ? '重建被切平的峰值' : '' },
     { id: 'timelineStepLoudness', label: '等響度', desc: fx.loudnessDb < -0.5 ? `ISO 226 ${fx.loudnessDb.toFixed(0)} dB` : '' },
-    { id: 'timelineStepChannel', label: '聲道調整', desc: channel.join(' • ') }
+    { id: 'timelineStepChannel', label: '聲道調整', desc: channel.join(' • ') },
+    {
+      id: 'timelineStepBits',
+      label: 'DAC 位元深度',
+      desc: fx.outBits ? [`${fx.outBits}-bit`, { tpdf: 'TPDF', 'hp-tpdf': 'HP-TPDF', shaped: 'NS-15' }[normalizeDither(state.dsp.dither)]].filter(Boolean).join(' • ') : ''
+    }
   ];
 }
 
@@ -757,7 +810,8 @@ function localDspActive(track = null, dspOverride = null, zone = null) {
   const dsp = effectiveDspForTrack(track, dspOverride);
   const analogLock = isAnalogExclusiveMode(dsp);
   const rg = computeReplayGainInfo(track, dspOverride, zone);
-  return (!analogLock && !!dsp.enabled) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || hasActiveDspExtra(dsp) || (rg.active && rg.hasGainOffset);
+  return (!analogLock && !!dsp.enabled) || countActivePeqBands(dsp) > 0 || !!buildConvPayload(dsp) || hasActiveDspExtra(dsp) || (rg.active && rg.hasGainOffset)
+    || (!isDsdFilePath(track && track.filePath) && reducedDacBits(track, dsp, 24, false) > 0);
 }
 
 // ----------------- Filter plugin registry UI -----------------
@@ -871,7 +925,9 @@ function buildDspOptions(track, dspOverride = null) {
   const isNativeDsfTrack = !!(track && track.filePath && /\.dsf$/i.test(track.filePath));
   const extraPayload = buildDspExtraPayload(dspCfg);
   const extraActive = hasActiveDspExtra(dspCfg);
-  if (!engineOn && !peqPayload && !convPayload && !extraActive && gainDb === null && !(dopMode && isNativeDsfTrack)) return null;
+  // 設備不收 DSD 而改送 PCM 時仍要套用位元深度，所以 DSD 檔一律帶上
+  const bitsActive = extraPayload.dacBits >= 8 && (isDsdFilePath(track && track.filePath) || reducedDacBits(track, dspCfg, networkPcmBits(track), false) > 0);
+  if (!engineOn && !peqPayload && !convPayload && !extraActive && !bitsActive && gainDb === null && !(dopMode && isNativeDsfTrack)) return null;
   const srcRate = (track && track.sampleRate) || 44100;
   return {
     enabled: engineOn,
@@ -18623,7 +18679,7 @@ function updateSignalPathUI(track = null) {
       const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
       const softVolume = getSpotifySoftwareVolume();
-      const extraSteps = syncExtraTimelineSteps(liveCfg.extra);
+      const extraSteps = syncExtraTimelineSteps({ ...liveCfg.extra, outBits: isDsdOut || isAirplayOutputZone() ? 0 : reducedDacBits(null, null, liveCfg.pcmBits, true) });
       const hasDsp = !!(analogModePop || extraSteps.length || peqOn || convOn || headroomOn || crossfeedOn || srcChanged || softVolume < 100);
       const dotColor = hasDsp ? 'blue' : 'purple';
       const inKhz = `${(inRate / 1000).toFixed(inRate % 1000 === 0 ? 0 : 1)}kHz`;
@@ -18800,7 +18856,7 @@ function updateSignalPathUI(track = null) {
       const headroomOn = headroomDb < 0;
       const crossfeedOn = !!liveCfg.crossfeed;
       const srcChanged = isDsdOut || outRate !== inRate;
-      const extraSteps = syncExtraTimelineSteps(liveCfg.extra);
+      const extraSteps = syncExtraTimelineSteps({ ...liveCfg.extra, outBits: isDsdOut || isAirplayOutputZone() ? 0 : reducedDacBits(null, null, liveCfg.pcmBits, true) });
       const isEnhanced = !isLosslessRadio || !!analogModePop || extraSteps.length > 0 || peqOn || convOn || headroomOn || crossfeedOn || srcChanged;
       const dotColor = isEnhanced ? 'blue' : (isLosslessRadio ? 'purple' : 'green');
       const qualityTitle = isEnhanced
@@ -18957,7 +19013,8 @@ function updateSignalPathUI(track = null) {
     if (peqOn) procParts.push('PEQ');
     if (crossfeedOn) procParts.push('Crossfeed');
     if (convOn) procParts.push('卷積 IR');
-    procParts.push(...syncExtraTimelineSteps({ ...dspExtraPop, loudnessDb: dspExtraPop.loudnessEnabled ? dspExtraPop.loudnessAttenuationDb : 0 }));
+    const outBits = activeDacBits(track);
+    procParts.push(...syncExtraTimelineSteps({ ...dspExtraPop, outBits, loudnessDb: dspExtraPop.loudnessEnabled ? dspExtraPop.loudnessAttenuationDb : 0 }));
     const procLabel = procParts.join(' + ');
     const extraOn = hasActiveDspExtra(dspNow);
 
@@ -18965,7 +19022,7 @@ function updateSignalPathUI(track = null) {
     const isLocalDsdPcm = isNativeDsd && (plan
       ? !plan.dsd && !plan.dop
       : (isActiveZoneSlim() && (!!procLabel || extraOn || !slimSendsFileDsd(track, state.activeAudioZone))));
-    const isDsp = srcOn || extraOn || peqOn || convOn || rgOnPop || isLocalDsdPcm;
+    const isDsp = srcOn || extraOn || outBits > 0 || peqOn || convOn || rgOnPop || isLocalDsdPcm;
 
     let qualityTitle = '訊號路徑: 高音質';
     let dotColor = 'green';
@@ -21599,20 +21656,20 @@ function syncDspInteractionConstraints() {
     if (typeof updateLocalDsdNotice === 'function') updateLocalDsdNotice();
   }
 
-  // 3. DAC Bit Depth (PCM R2R quantization) disabled in 1-bit DSD mode
+  // 3. DAC Bit Depth (PCM R2R quantization) disabled while the output is 1-bit DSD
   const dacBitsGroup = document.getElementById('dspDacBitsGroup');
-  if (dacBitsGroup) dacBitsGroup.classList.toggle('is-dsp-locked', isDsd);
+  const dsdOut = dsdUpsamplingReachesOutput();
+  if (dacBitsGroup) dacBitsGroup.classList.toggle('is-dsp-locked', dsdOut);
   document.querySelectorAll('#dspDacBitsSelector .dsp-pill[data-dac-bits]').forEach(p => {
-    setDspPillDisabled(p, isDsd, msg('DSD 為 1-bit 串流，不適用 PCM 位元深度量化', 'DSD is 1-bit; PCM bit-depth quantization does not apply'));
+    setDspPillDisabled(p, dsdOut, msg('DSD 為 1-bit 串流，不適用 PCM 位元深度量化', 'DSD is 1-bit; PCM bit-depth quantization does not apply'));
   });
 
   // 4. Quantization dither applies to PCM output; the DSD modulators have their own.
   // The saved choice stays, so it is back when DSD upsampling is turned off.
-  const ditherLocked = isDsd && !!state.dsp.enabled && !state.dsp.analogProcessingEnabled;
   const ditherGroup = document.getElementById('dspDitherGroup');
-  if (ditherGroup) ditherGroup.classList.toggle('is-dsp-locked', ditherLocked);
+  if (ditherGroup) ditherGroup.classList.toggle('is-dsp-locked', dsdOut);
   document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
-    setDspPillDisabled(p, ditherLocked, msg('DSD 升頻使用內建抖動，此選項僅適用 PCM 輸出', 'DSD upsampling uses its own dither; this option applies to PCM output only'));
+    setDspPillDisabled(p, dsdOut, msg('DSD 升頻使用內建抖動，此選項僅適用 PCM 輸出', 'DSD upsampling uses its own dither; this option applies to PCM output only'));
   });
   document.querySelectorAll('#dspDitherSelector .dsp-pill[data-dither]').forEach(p => {
     p.classList.toggle('active', p.getAttribute('data-dither') === String(state.dsp.dither || 'tpdf'));
@@ -21827,7 +21884,7 @@ function triggerLiveDspUpdate(options = {}) {
   const ext = (track.formatName || '').toUpperCase();
   const isDsd = ext === 'DSF' || ext === 'DFF' || /\.(dsf|dff)$/i.test(track.filePath);
   const shouldRestart = (!!state.dsp.enabled && !dsfDirectActive(track)) || (!!options.forceNativeDsdRestart && isDsd);
-  if (!shouldRestart) return;
+  if (!shouldRestart || options.keepStream) return;
 
   // Debounce rapid DSP clicks/slider drags (250ms) to avoid back-to-back stream restarts
   if (_liveDspRestartTimer) clearTimeout(_liveDspRestartTimer);
@@ -22186,10 +22243,14 @@ function initDspControls() {
       const bitsVal = parseInt(btn.getAttribute('data-dac-bits') || '0', 10);
       dspDacBitsSelector.querySelectorAll('.dsp-pill').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
+      const track = soundingTrack();
+      const before = activeDacBits(track);
       state.dsp.dacBits = [0, 16, 18, 20, 24, 32].includes(bitsVal) ? bitsVal : 0;
-      syncDspInteractionConstraints();
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
-      triggerLiveDspUpdate();
+      // 輸出沒有不同時不動正在播放的串流
+      const changed = activeDacBits(track) !== before;
+      triggerLiveDspUpdate({ keepStream: !changed });
+      if (changed && !state.dsp.enabled) restartCurrentStreamWithDsp();
     });
   }
 
@@ -24779,6 +24840,12 @@ function initRooSignalPathControls() {
     timelineStepDsp.addEventListener('click', openDspModalHandler);
   }
 
+  const timelineStepBits = document.getElementById('timelineStepBits');
+  if (timelineStepBits) {
+    timelineStepBits.style.cursor = 'pointer';
+    timelineStepBits.addEventListener('click', openDspModalHandler);
+  }
+
   ['timelineStepLoudness', 'timelineStepChannel'].forEach(id => {
     const step = document.getElementById(id);
     if (!step) return;
@@ -25560,6 +25627,7 @@ function syncLocalZoneCardExclusive() {
 
 function updateExclusiveBtnState() {
   if (!btnExclusive) return;
+  queueMicrotask(syncDspInteractionConstraints); // 哪些選項有作用取決於裝置能力
   const rates = exclusiveSupportedRates();
   const dsdRates = exclusiveSupportedDsdRates();
   const bits = exclusiveSupportedBits();
@@ -25600,7 +25668,7 @@ updateSignalPathUI = function (track = null) {
   if (exclusiveActive && exclusiveRate) {
     const curTrk = track || ((state.currentTrackIndex >= 0 && state.queue[state.currentTrackIndex]) || null);
     const isRadio = !!onlineBarMode();
-    const dspActive = localDspActive(curTrk);
+    const dspActive = localDspActive(curTrk) || activeDacBits(curTrk) > 0;
     const isBitPerfect = !dspActive && exclusiveOutputMatchesSource(curTrk);
     const signalLightDot = document.getElementById('signalLightDot');
     const signalPopoverQualityTitle = document.getElementById('signalPopoverQualityTitle');
