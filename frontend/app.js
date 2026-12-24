@@ -5571,7 +5571,7 @@ async function renderArtistSpotlight(forceRefresh = false) {
     const entry = await fetchArtistBioUnified(artistName);
     if (entry && !entry._miss) {
       bioText = entry.translatedText || entry.originalText || '';
-      avatarUrl = entry.originalImageUrl || entry.avatarUrl || '';
+      avatarUrl = fixTidalPortraitSize(entry.originalImageUrl || entry.avatarUrl);
     }
     if (!avatarUrl && typeof fetchArtistPortraitOnline === 'function') {
       avatarUrl = await fetchArtistPortraitOnline(artistName).catch(() => '');
@@ -8178,9 +8178,17 @@ function renderRooListeningAnalytics() {
 
 let currentRecentArtistsPage = 0;
 
+// TIDAL serves every artist picture at 160, 320 and 750. Many are refused at 640, the size of album covers.
+function fixTidalPortraitSize(url, size = 750) {
+  return String(url || '').replace(
+    /^(https?:\/\/resources\.tidal\.com\/images\/.+\/)\d+x\d+(\.jpg)/i,
+    (_, base, ext) => { const px = size <= 320 ? 320 : 750; return `${base}${px}x${px}${ext}`; }
+  );
+}
+
 function resolveArtistAvatarUrl(pictureOrUrl, size = 320) {
   if (!pictureOrUrl) return '';
-  const s = String(pictureOrUrl).trim();
+  const s = fixTidalPortraitSize(String(pictureOrUrl).trim(), size);
   if (!s) return '';
   if (/^https?:\/\//i.test(s) || s.startsWith('data:')) return s;
   // Local disk thumbnail file path (e.g. C:\...\portraits\<hash>.jpg or /home/.../portraits/...)
@@ -8188,7 +8196,7 @@ function resolveArtistAvatarUrl(pictureOrUrl, size = 320) {
     return formatCoverSrc(s, size);
   }
   if (window.tidalService && typeof window.tidalService.getCoverUrl === 'function') {
-    return window.tidalService.getCoverUrl(s, size) || '';
+    return fixTidalPortraitSize(window.tidalService.getCoverUrl(s, size), size);
   }
   return '';
 }
@@ -9471,16 +9479,28 @@ function saveArtistAvatarCache() {
 }
 const normArtistKey = (s) => String(s || '').toLowerCase().trim();
 const looseArtistKey = (s) => normArtistKey(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+function artistInitial(name) {
+  return (Array.from(String(name || '').trim())[0] || '?').toUpperCase();
+}
+// A picture that cannot be loaded is replaced by the artist's initial.
+function showArtistInitial(img) {
+  const avatar = img.closest('.artist-avatar');
+  if (!avatar) return;
+  const card = avatar.closest('.artist-card');
+  avatar.textContent = avatar.dataset.initial || artistInitial(card && card.dataset.artistName);
+}
 function applyArtistAvatar(card, pictureId) {
   const url = resolveArtistAvatarUrl(pictureId);
   if (!url) return;
   const avatar = card.querySelector('.artist-avatar');
   if (!avatar || avatar.querySelector('img')) return;
-  const initial = (card.dataset.artistName || '?').charAt(0).toUpperCase();
   const wrap = document.createElement('div');
   wrap.className = 'artist-avatar';
+  wrap.dataset.initial = artistInitial(card.dataset.artistName);
   wrap.style.cssText = 'overflow:hidden;background:#27272a;';
-  wrap.innerHTML = `<img src="${url}" alt="${escapeXml(card.dataset.artistName || '')}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;" onerror="this.style.display='none';this.parentElement.textContent='${initial}';">`;
+  wrap.innerHTML = `<img src="${url}" alt="${escapeXml(card.dataset.artistName || '')}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;">`;
+  const img = wrap.querySelector('img');
+  img.addEventListener('error', () => showArtistInitial(img));
   avatar.replaceWith(wrap);
 }
 const avatarFetchInFlight = new Set();
@@ -9531,7 +9551,7 @@ function createArtistCard(art, options = {}) {
   const card = document.createElement('div');
   card.className = 'artist-card';
   card.dataset.artistName = art.name || '';
-  const initial = (art.name || '?').charAt(0).toUpperCase();
+  const initial = artistInitial(art.name);
   const isFav = isArtistFavorite(art.name);
 
   let subText = '';
@@ -9549,7 +9569,7 @@ function createArtistCard(art, options = {}) {
     subText = '藝術家';
   }
 
-  let avatarHtml = `<div class="artist-avatar">${initial}</div>`;
+  let avatarHtml = `<div class="artist-avatar">${escapeXml(initial)}</div>`;
   const artKey = normArtistKey(art.name);
   const cachedAvatar = artKey ? (artistAvatarCache.get(artKey) || '') : '';
   let picId = art.picture || cachedAvatar || '';
@@ -9559,7 +9579,7 @@ function createArtistCard(art, options = {}) {
     if (picUrl) {
       avatarHtml = `
         <div class="artist-avatar" data-initial="${escapeXml(initial)}" style="overflow: hidden; background: #27272a;">
-          <img src="${picUrl}" alt="${escapeXml(art.name)}" loading="lazy" decoding="async" style="width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block;"${options && options.delegated ? '' : ` onerror="this.style.display='none';this.parentElement.textContent='${initial}';"`}>
+          <img src="${picUrl}" alt="${escapeXml(art.name)}" loading="lazy" decoding="async" style="width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block;">
         </div>
       `;
     }
@@ -9579,6 +9599,8 @@ function createArtistCard(art, options = {}) {
     <div class="artist-sub">${escapeXml(subText)}</div>
   `;
   if (!(options && options.delegated)) {
+    const img = card.querySelector('.artist-avatar img');
+    if (img) img.addEventListener('error', () => showArtistInitial(img));
     card.addEventListener('click', (e) => {
       if (e.target.closest('.artist-fav-btn')) {
         e.stopPropagation();
@@ -9639,10 +9661,7 @@ function setupArtistsGridDelegation() {
   artistsGrid.addEventListener('error', (e) => {
     const img = e.target;
     if (!img || img.tagName !== 'IMG') return;
-    const avatar = img.closest('.artist-avatar');
-    if (!avatar) return;
-    img.style.display = 'none';
-    avatar.textContent = avatar.dataset.initial || '?';
+    showArtistInitial(img);
   }, true);
 }
 
@@ -10597,6 +10616,9 @@ async function fetchArtistBio(artistName, localAlbums = []) {
       isFromEnWiki = !!fetched.isFromEnWiki;
     }
   }
+
+  avatarUrl = fixTidalPortraitSize(avatarUrl);
+  originalImageUrl = fixTidalPortraitSize(originalImageUrl);
 
   if (state.currentArtistDetail !== artistName) return;
 

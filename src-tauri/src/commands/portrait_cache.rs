@@ -48,13 +48,26 @@ pub fn detect_image_ext(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// TIDAL serves every artist picture at 750, while many are refused at 640, the size of album
+/// covers. Entries saved by earlier versions hold 640 addresses.
+fn fix_tidal_portrait_size(url: &str) -> String {
+    if url.contains("://resources.tidal.com/images/") {
+        if let Some((base, file)) = url.rsplit_once('/') {
+            if file.ends_with(".jpg") {
+                return format!("{base}/750x750.jpg");
+            }
+        }
+    }
+    url.to_string()
+}
+
 pub fn resolve_download_url(raw: &str) -> Option<String> {
     let s = raw.trim();
     if s.is_empty() || s.starts_with("data:") {
         return None;
     }
     if s.starts_with("http://") || s.starts_with("https://") {
-        return Some(s.to_string());
+        return Some(fix_tidal_portrait_size(s));
     }
     // TIDAL picture UUID (e.g. "9b185b98-0484-41a2-a921-2226f9ad642b")
     if s.contains('-')
@@ -64,7 +77,7 @@ pub fn resolve_download_url(raw: &str) -> Option<String> {
         && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
     {
         return Some(format!(
-            "https://resources.tidal.com/images/{}/640x640.jpg",
+            "https://resources.tidal.com/images/{}/750x750.jpg",
             s.replace('-', "/")
         ));
     }
@@ -642,7 +655,12 @@ mod tests {
 
         assert_eq!(
             resolve_download_url("9b185b98-0484-41a2-a921-2226f9ad642b").as_deref(),
-            Some("https://resources.tidal.com/images/9b185b98/0484/41a2/a921/2226f9ad642b/640x640.jpg")
+            Some("https://resources.tidal.com/images/9b185b98/0484/41a2/a921/2226f9ad642b/750x750.jpg")
+        );
+        // Saved by an earlier version at a size TIDAL refuses for many artists
+        assert_eq!(
+            resolve_download_url("https://resources.tidal.com/images/cc6617e6/5dee/475e/8cf8/58b45efa7a84/640x640.jpg").as_deref(),
+            Some("https://resources.tidal.com/images/cc6617e6/5dee/475e/8cf8/58b45efa7a84/750x750.jpg")
         );
         assert_eq!(
             resolve_download_url("https://example.com/a.jpg").as_deref(),
