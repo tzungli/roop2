@@ -22,7 +22,7 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 
 **Automatic connections**
 - **Update check**: shortly after each start, rooPlayer asks GitHub for the latest version. The request contains the installed rooPlayer version.
-- **Library information**: rooPlayer looks up missing genres, credits, ratings, covers and artist information in the background. The requests contain album, track and artist names from your library. Recipients include Apple (iTunes), MusicBrainz, Cover Art Archive, Discogs, TIDAL, KKBOX, Deezer, TheAudioDB, Wikipedia and Baidu Baike.
+- **Library information**: rooPlayer looks up missing genres, credits, ratings, covers and artist information in the background. The requests contain album, track and artist names from your library; to recognise albums, MusicBrainz also receives the lengths of their tracks. Recipients include Apple (iTunes), MusicBrainz, Cover Art Archive, Discogs, TIDAL, KKBOX, Deezer, TheAudioDB, NetEase Cloud Music, Wikipedia and Baidu Baike.
 - **Local network discovery**: SSDP and mDNS messages find audio devices on your local network.
 
 **Connections when you use a feature**
@@ -36,7 +36,7 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 These services handle requests according to their own privacy policies.
 
 ### 3. Your Choices
-- Automatic credits matching and automatic rating lookup can be turned off in Settings.
+- Automatic credits and album matching and automatic rating lookup can be turned off in Settings.
 - TIDAL sign-in, the Discogs token, Spotify Connect, the receivers, the Web Display and the Subsonic server are optional. You can sign out, clear the token or turn these features off at any time.
 - To delete all data stored by rooPlayer, uninstall the program and delete the folder named in section 1.
 - The developer holds no data about you, so there is nothing to request or delete there.
@@ -69,7 +69,7 @@ https://github.com/tzungli/roop2/issues
 
 **自動連線**
 - **檢查更新**：每次啟動後不久，rooPlayer 會向 GitHub 查詢最新版本，請求中包含目前安裝的 rooPlayer 版本。
-- **音樂庫資料**：rooPlayer 會在背景查詢缺少的曲風、製作人員、評分、封面與藝人資料，請求中包含您音樂庫裡的專輯、曲目與藝人名稱。接收者包括 Apple（iTunes）、MusicBrainz、Cover Art Archive、Discogs、TIDAL、KKBOX、Deezer、TheAudioDB、維基百科與百度百科。
+- **音樂庫資料**：rooPlayer 會在背景查詢缺少的曲風、製作人員、評分、封面與藝人資料，請求中包含您音樂庫裡的專輯、曲目與藝人名稱；為了辨識專輯，還會把各曲目的長度傳送至 MusicBrainz。接收者包括 Apple（iTunes）、MusicBrainz、Cover Art Archive、Discogs、TIDAL、KKBOX、Deezer、TheAudioDB、網易雲音樂、維基百科與百度百科。
 - **區域網路探索**：以 SSDP 與 mDNS 訊息尋找區域網路上的音訊裝置。
 
 **使用功能時的連線**
@@ -83,7 +83,7 @@ https://github.com/tzungli/roop2/issues
 這些服務依各自的隱私權政策處理請求。
 
 ### 3. 您可以做的選擇
-- 自動掃描歌曲資料庫與自動補抓社群評分，可以在設定中關閉。
+- 自動掃描歌曲資料庫（包含 MusicBrainz 專輯辨識）與自動補抓社群評分，可以在設定中關閉。
 - TIDAL 登入、Discogs Token、Spotify Connect、各種接收器、網頁顯示器與 Subsonic 伺服器都是選用功能，您可以隨時登出、清除 Token 或關閉。
 - 若要刪除 rooPlayer 儲存的所有資料，請解除安裝程式，並刪除第 1 節所列的資料夾。
 - 開發者沒有保存任何與您有關的資料，因此沒有可供調閱或刪除的資料。
