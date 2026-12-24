@@ -3498,7 +3498,7 @@ mod tests {
             p
         };
 
-        // 1. Full-scale +-0.99 square burst upsampled with sinc-L must stay unclipped <= 1.0
+        // 1. Full-scale +-0.99 square burst upsampled with sinc-M must stay unclipped <= 1.0
         let p_burst = write_wav("test_e2_burst.wav", &|i| if (i / 4) % 2 == 0 { 0.99 } else { -0.99 });
         let opts_burst = DspStreamOptions {
             file_path: p_burst.to_string_lossy().to_string(),
@@ -3506,7 +3506,7 @@ mod tests {
             target_rate: 176_400,
             dsd_mode: None,
             dsd_order: 5,
-            filter_phase: "sinc-l".to_string(),
+            filter_phase: "sinc-m".to_string(),
             peq_json: None,
             conv_json: None,
             dop: Some(false),
@@ -3525,11 +3525,11 @@ mod tests {
             .fold(0.0f64, f64::max);
         assert!(
             max_burst <= 0.992,
-            "E2 post-upsample guard must keep steep sinc-L burst unclipped: max_burst={:.5}",
+            "E2 post-upsample guard must keep steep sinc-M burst unclipped: max_burst={:.5}",
             max_burst
         );
 
-        // 2. -6 dBFS 1 kHz sine upsampled with sinc-L must remain untouched by post-upsample limiter
+        // 2. -6 dBFS 1 kHz sine upsampled with sinc-M must remain untouched by post-upsample limiter
         let p_sine = write_wav("test_e2_sine.wav", &|i| {
             (i as f64 * 1000.0 * 2.0 * std::f64::consts::PI / 44_100.0).sin() * 0.5
         });

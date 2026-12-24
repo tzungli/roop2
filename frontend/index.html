@@ -2988,10 +2988,10 @@
                     <br>• <strong>第二道防線（Sigma-Delta 調變器）</strong>：透過 5 階（CRFB）或 7 階（CLANS）多回授噪聲整形（Noise Shaping），將單 bit 量化噪聲全面推移至超高頻。
                   </p>
 
-                  <!-- 區塊一：11 種核心 SRC 濾波器原理、聲音特性與量測 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">一、rooUpscaler 11 種核心取樣率轉換 (SRC) 濾波器原理、聲音特性與實測數據</h4>
+                  <!-- 區塊一：10 種核心 SRC 濾波器原理、聲音特性與量測 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">一、rooUpscaler 10 種核心取樣率轉換 (SRC) 濾波器原理、聲音特性與實測數據</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
-                    <code>rooUpscaler</code> 由基礎四大正交濾波（<strong>頻域滾降</strong> × <strong>時域相位</strong>）加上七款發燒級長階線性相位演算法構成，每款濾波器皆具備鮮明的聲學與聽感個性：
+                    <code>rooUpscaler</code> 由基礎四大正交濾波（<strong>頻域滾降</strong> × <strong>時域相位</strong>）加上六款發燒級長階線性相位演算法構成，每款濾波器皆具備鮮明的聲學與聽感個性：
                     <br>• <strong>精準・線性相位 (Kaiser-Lin)</strong>：Kaiser 窗線性相位 FIR（β ≈ 14.47，As ≥ 140 dB），0~20 kHz 零衰減、絕對零相位失真。<strong>聲音特性</strong>：中性透明、音場開闊工整、樂器定位如刀刻清晰，適合監聽與大編制交響樂。
                     <br>• <strong>精準・最小相位 (Kaiser-Min)</strong>：Kaiser 窗最小相位 FIR，前鈴振僅 0.08 ms。<strong>聲音特性</strong>：打擊樂與撥弦瞬態衝擊力凌厲、結像緊實凝聚、低頻起音乾脆俐落。
                     <br>• <strong>平滑・線性相位 (Spline-Lin)</strong>：高斯緩降線性相位 FIR，時域鈴振縮短約 55%。<strong>聲音特性</strong>：高頻柔和圓潤、泛音自然流暢，消除冷硬數位感，呈現寬鬆大氣的廳堂氛圍。
@@ -3001,8 +3001,7 @@
                     <br>• <strong>高斯・極致長階 (Gauss-XL)</strong>：超長階切趾高斯窗線性相位濾波（4x 達 <strong>16,385 taps</strong>、16x 達 <strong>65,537 taps</strong>），21 kHz 零衰減、21.6 kHz 提前深壓 -253.5 dB。<strong>聲音特性</strong>：既保留高斯窗特有的自然滑順包絡，又能徹底淨化老 CD 錄音殘留的高頻毛躁，音色綿密高貴。
                     <br>• <strong>切趾・均衡 (Apod-2)</strong>：1,281 輸入階超高陡峭切趾均衡磚牆（As = 175 dB），通帶延伸至 20.8 kHz 依然 0.000 dB、奈奎斯特 -183.0 dB 抑鏡。<strong>聲音特性</strong>：高密度微細節、線條明快清晰、空氣感與空間層次極為通透。
                     <br>• <strong>切趾・陡降 (Apod-3)</strong>：超長階深度切趾磚牆（4x 達 <strong>16,385 taps</strong>、16x 達 <strong>65,537 taps</strong>，As = 195 dB），採 16,384 點 Partitioned FFT 加速（4x 1 秒立體聲僅 <strong>7.65 ms</strong>），21.00 kHz 零衰減、21.60 kHz 提前直壓 <strong>-210.2 dB</strong>（22.05 kHz 達 <strong>-227.3 dB</strong>）。<strong>聲音特性</strong>：老 CD 母帶救星，徹底抹除 1980s/1990s 早期 ADC 預響鈴與數位顆粒感，背景極靜且滑順耐聽。
-                    <br>• <strong>百萬階 Sinc (Sinc-1M)</strong>：採 <strong>Partitioned FFT 分段多相卷積</strong>，每相 65,535 階（16x 達 <strong>1,048,545 taps</strong>），22.02 kHz 平坦延伸、22.05 kHz 直壓 -191.0 dB（4x 僅 17.0 ms）。<strong>聲音特性</strong>：極致精確的針點結像與深邃堂音殘響，樂器分離度與立體縱深感大幅躍升。
-                    <br>• <strong>兩百萬階 Sinc (Sinc-2M)</strong>：262,144 點 <strong>Partitioned FFT 分段多相卷積</strong>，每相固定 <strong>131,071 階</strong>（16x 達 <strong>2,097,121 taps</strong>），22.03 kHz 平坦延伸、22.05 kHz 直壓 <strong>-196.0 dB</strong>（4x 僅 14.0 ms）。<strong>聲音特性</strong>：旗艦終極磚牆，營造恢弘壯闊的 3D 全息音場與真實廳堂包圍感。
+                    <br>• <strong>百萬階 Sinc (Sinc-1M)</strong>：採 <strong>Partitioned FFT 分段多相卷積</strong>，每相 65,535 階，總階數隨升頻倍率增加：4x 約 26 萬、8x（DSD128 至 DSD512 的第一級）約 52 萬、16x 為 <strong>1,048,545 taps</strong>。22.02 kHz 平坦延伸、22.05 kHz 直壓 -191.0 dB（4x 僅 17.0 ms）。<strong>特性</strong>：頻寬最完整，22 kHz 以下全部保留；與其他平坦到 20 kHz 的線性相位濾波器相比，差別都在 20 kHz 以上，一般聆聽難以分辨。
                   </p>
 
                   <!-- 表 1-1、1-2: 頻率響應與鈴振實測表 -->
@@ -3112,7 +3111,7 @@
                           <td style="padding: 8px 10px;">-235.5 dB</td>
                           <td style="padding: 8px 10px;">-214.4 dB</td>
                         </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
+                        <tr>
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">百萬階 Sinc (Sinc-1M)</td>
                           <td style="padding: 8px 10px;">0.000 dB</td>
                           <td style="padding: 8px 10px;">0.000 dB</td>
@@ -3121,16 +3120,6 @@
                           <td style="padding: 8px 10px;">-226.7 dB</td>
                           <td style="padding: 8px 10px;">-237.2 dB</td>
                           <td style="padding: 8px 10px;">-191.0 dB</td>
-                        </tr>
-                        <tr>
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">兩百萬階 Sinc (Sinc-2M)</td>
-                          <td style="padding: 8px 10px;">0.000 dB</td>
-                          <td style="padding: 8px 10px;">0.000 dB</td>
-                          <td style="padding: 8px 10px;">0.000 dB</td>
-                          <td style="padding: 8px 10px;">-196.0 dB</td>
-                          <td style="padding: 8px 10px;">-240.8 dB</td>
-                          <td style="padding: 8px 10px;">-254.6 dB</td>
-                          <td style="padding: 8px 10px;">-196.0 dB</td>
                         </tr>
                       </tbody>
                     </table>
@@ -3232,22 +3221,13 @@
                           <td style="padding: 8px 10px;">6.173 ms</td>
                           <td style="padding: 8px 10px;">線性相位</td>
                         </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
+                        <tr>
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">百萬階 Sinc (Sinc-1M)</td>
                           <td style="padding: 8px 10px;">22,022 Hz</td>
                           <td style="padding: 8px 10px;">22,023 Hz</td>
                           <td style="padding: 8px 10px;">22,027 Hz</td>
                           <td style="padding: 8px 10px;">6.774 ms</td>
                           <td style="padding: 8px 10px;">6.774 ms</td>
-                          <td style="padding: 8px 10px;">線性相位</td>
-                        </tr>
-                        <tr>
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">兩百萬階 Sinc (Sinc-2M)</td>
-                          <td style="padding: 8px 10px;">22,036 Hz</td>
-                          <td style="padding: 8px 10px;">22,037 Hz</td>
-                          <td style="padding: 8px 10px;">22,039 Hz</td>
-                          <td style="padding: 8px 10px;">7.069 ms</td>
-                          <td style="padding: 8px 10px;">7.069 ms</td>
                           <td style="padding: 8px 10px;">線性相位</td>
                         </tr>
                       </tbody>
@@ -3586,8 +3566,7 @@
                     <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階延伸補償 (EC-7)</code> ➔ <code>DSD128 / DSD256</code>。純高斯平滑包絡搭配 7 階 Trellis 強化修正，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
                     <li><strong>高線性溫潤平衡組合</strong>：<code>切趾・均衡 (Apod-2)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>DSD128 / DSD256</code>。人聲與微細節透明自然、超聲噪聲也比 5 階標準更低。</li>
                     <li><strong>老 CD 母帶淨化組合</strong>：<code>切趾・陡降 (Apod-3) 或 高斯・極致長階 (Gauss-XL)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD256</code>。提前於奈奎斯特前垂直切趾，徹底抹除早期 CD 錄音預響鈴與毛躁感。</li>
-                    <li><strong>百萬階極致空間解析組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM</code> ➔ <code>15 階極致整形 (NS-15)</code>。Partitioned FFT 百萬階多相卷積提供平坦至 22.02 kHz 的通帶與針點結像。</li>
-                    <li><strong>雙旗艦終極退燒組合</strong>：<code>兩百萬階 Sinc (Sinc-2M)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD512 / DSD256</code>。262k-pt FFT 兩百萬階磚牆結合 7 階超淨 Trellis（DSD512 訊噪比 232.4 dB），帶來恢弘 3D 全息音場與廳堂空氣感。</li>
+                    <li><strong>百萬階完整頻寬組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM</code> ➔ <code>15 階極致整形 (NS-15)</code>。通帶平坦至 22.02 kHz，完整保留錄音的頻寬。</li>
                   </ul>
 
                   <!-- 區塊五：電台音質強化與類比模擬模組 -->
@@ -3706,7 +3685,7 @@
                     <li><strong>時間對齊、平衡與極性</strong>：0.01–20 ms 的延遲誤差低於 0.0001 ms，20 kHz 內音量不變；平衡只降低另一側聲道，設定 3 dB 即為 3.00 dB。</li>
                     <li><strong>音量增益與真峰值保護</strong>：增益誤差低於 0.001 dB；增益會造成過載時自動降低，輸出峰值停在 -0.5 dBFS。取樣間峰值為 +3 dB 的訊號在 8x 升頻後停在 -0.50 dBFS，切趾・均衡與百萬階 Sinc 為 -1.00 dBFS。</li>
                     <li><strong>DAC 位元深度</strong>：選擇 16、18、20、24 bit 時，輸出的有效位元數與設定相同。</li>
-                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復只用於無損來源，會增加約 52 ms 延遲，並預留至少 4 dB 餘裕，已開啟預設動態餘量時改用其設定（升頻為 DSD 時仍至少 4 dB）；有損電台會自動略過<span class="win-only">，Spotify 只在無損音質且 Windows 輸出格式為 44.1 kHz 時修復</span>。高斯・極致長階與切趾・陡降則增加約 46–70 ms。兩種百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
+                    <li><strong>即時來源（電台、<span class="win-only">Spotify、音訊擷取、</span>AirPlay 接收）</strong>：除了音量平衡，上列處理都會套用，PEQ 固定為最小相位。滿刻度音樂開啟強力電台音質強化時，峰值由超出滿刻度 0.5 dB 降為 -0.5 dBTP，較小聲的段落音量不變。削波修復只用於無損來源，會增加約 52 ms 延遲，並預留至少 4 dB 餘裕，已開啟預設動態餘量時改用其設定（升頻為 DSD 時仍至少 4 dB）；有損電台會自動略過<span class="win-only">，Spotify 只在無損音質且 Windows 輸出格式為 44.1 kHz 時修復</span>。高斯・極致長階與切趾・陡降則增加約 46–70 ms。百萬階 Sinc 會延遲 0.7 秒以上，因此改用切趾・陡降。</li>
                     <li><strong>輸出到 AirPlay</strong>：音效與類比處理都會套用。格式固定為 44.1 kHz / 16-bit，因此取樣率轉換、量化抖動與 DAC 位元深度的設定不作用。</li>
                   </ul>
 
@@ -3769,7 +3748,7 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s2" data-i18n-skip>
                     <span class="spec-label">PCM 升頻引擎</span>
-                    <span class="spec-value">自研 64-bit 浮點 rooUpscaler 多相 FIR 與 Partitioned FFT 卷積核心：2x~16x 整數倍頻、96k~768k DXD；含 兩百萬階 Sinc (Sinc-2M)、百萬階 Sinc (Sinc-1M)、切趾・陡降 (Apod-3)、高斯・極致長階 (Gauss-XL)、高斯・長階 (Gauss-L) 等 11 種核心濾波器（22.05 kHz 以上殘留最低 -255 dB）</span>
+                    <span class="spec-value">自研 64-bit 浮點 rooUpscaler 多相 FIR 與 Partitioned FFT 卷積核心：2x~16x 整數倍頻、96k~768k DXD；含 百萬階 Sinc (Sinc-1M)、切趾・陡降 (Apod-3)、高斯・極致長階 (Gauss-XL)、高斯・長階 (Gauss-L) 等 10 種核心濾波器（22.05 kHz 以上殘留最低 -255 dB）</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s3" data-i18n-skip>
                     <span class="spec-label">DSD 調變器</span>
@@ -4251,7 +4230,7 @@
                   <div class="dsp-option-group roon-src-row" id="dspPhaseGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">轉換濾波器</span>
-                      <button type="button" class="dsp-guide-link" id="btnFilterGuideLink" title="檢視 11 種取樣率轉換濾波器的實測規格、時域響應與發燒搭配指南">規格指南 ↗</button>
+                      <button type="button" class="dsp-guide-link" id="btnFilterGuideLink" title="檢視 10 種取樣率轉換濾波器的實測規格、時域響應與發燒搭配指南">規格指南 ↗</button>
                     </div>
                     <div class="dsp-pill-selector" id="dspPhaseSelector"></div>
                   </div>

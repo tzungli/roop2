@@ -762,8 +762,7 @@ const FALLBACK_FILTER_PLUGINS = [
   { id: 'gauss-hires-lp', label: '高斯・短階', sound: 'Gauss-S：短暫態純高斯窗多相線性相位濾波，專為高解析母帶調校，極短自然響鈴與寬鬆空氣感', kind: 'fir' },
   { id: 'poly-ext2', label: '切趾・均衡', sound: 'Apod-2：溫和切趾均衡濾波，1,281 階超陡峭磚牆，通帶延伸至 21kHz 零衰減、奈奎斯特 -170dB 徹底抑鏡，通透高密度微細節', kind: 'fir' },
   { id: 'poly-ext3', label: '切趾・陡降', sound: 'Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁', kind: 'fir' },
-  { id: 'sinc-m', label: '百萬階 Sinc', sound: 'Sinc-1M：百萬階 FFT 分段多相卷積磚牆，22kHz 零衰減、奈奎斯特 -175dB 垂直截止，極致空間解析力', kind: 'fir' },
-  { id: 'sinc-l', label: '兩百萬階 Sinc', sound: 'Sinc-2M：兩百萬階 FFT 分段多相卷積超長階磚牆（16x 達 210 萬階），22.02kHz 零衰減、奈奎斯特 -180dB 垂直截止，極致音場深度與空間解析', kind: 'fir' }
+  { id: 'sinc-m', label: '百萬階 Sinc', sound: 'Sinc-1M：FFT 分段多相卷積磚牆（8x 約 52 萬階 / 16x 約 105 萬階），22kHz 零衰減、奈奎斯特 -191dB 垂直截止，頻寬最完整', kind: 'fir' }
 ];
 
 function filterPluginList() {
@@ -774,6 +773,12 @@ function isValidFilterPhaseId(id) {
   if (filterPluginList().some(p => p.id === id)) return true;
   // 清單載入前還不知道有哪些自訂濾波器
   return !(filterPlugins && filterPlugins.length) && /^uf-\d+$/.test(String(id || ''));
+}
+
+// 已移除的「兩百萬階 Sinc」(sinc-l)，舊設定自動改用百萬階 Sinc
+function normalizeFilterPhase(id) {
+  if (['sinc-l', 'sinc-L', 'hqp-sinc-l'].includes(id)) return 'sinc-m';
+  return isValidFilterPhaseId(id) ? id : 'precise-linear';
 }
 
 // 已移除的調變器，舊設定自動改用：「7 階輕量補償」(78) → 7 階延伸補償、「7 階網格前瞻」(79) → 7 階超淨補償
@@ -830,8 +835,9 @@ async function loadFilterPluginsUI() {
       if (Array.isArray(list) && list.length) filterPlugins = list;
     } catch (e) { /* 退回內建清單 */ }
   }
-  if (!isValidFilterPhaseId(state.dsp.filterPhase || 'precise-linear')) {
-    state.dsp.filterPhase = 'precise-linear';
+  const phase = normalizeFilterPhase(state.dsp.filterPhase);
+  if (phase !== state.dsp.filterPhase) {
+    state.dsp.filterPhase = phase;
     try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (e) {}
   }
   renderFilterPhaseSelector();
@@ -861,7 +867,7 @@ function buildDspOptions(track, dspOverride = null) {
     dsdOrder: normalizeDsdOrder(dspCfg.dsdOrder),
     dop: dopMode,
     dsd48k: !!(dspCfg.dsd48k && !dopMode),
-    filterPhase: dspCfg.filterPhase || 'precise-linear',
+    filterPhase: normalizeFilterPhase(dspCfg.filterPhase),
     dither: dspCfg.dither || 'tpdf',
     peq: peqPayload,
     conv: convPayload,
@@ -940,7 +946,7 @@ const state = {
         dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
         dsfDirect: saved.dsfDirect === true,
         dsd48k: saved.dsd48k === true,
-        filterPhase: isValidFilterPhaseId(saved.filterPhase) ? saved.filterPhase : 'precise-linear',
+        filterPhase: normalizeFilterPhase(saved.filterPhase),
         dither: normalizeDither(saved.dither),
         dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(saved.dacBits, 10)) ? parseInt(saved.dacBits, 10) : 0,
         dsdHeadroomDb: normalizeDsdHeadroomDb(saved.dsdHeadroomDb),
@@ -29968,7 +29974,7 @@ function cloneDspConfig(dspObj) {
     dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
     dsfDirect: src.dsfDirect === true,
     dsd48k: !!src.dsd48k,
-    filterPhase: isValidFilterPhaseId(src.filterPhase) ? src.filterPhase : 'precise-linear',
+    filterPhase: normalizeFilterPhase(src.filterPhase),
     dither: normalizeDither(src.dither),
     dacBits: [0, 16, 18, 20, 24, 32].includes(parseInt(src.dacBits, 10)) ? parseInt(src.dacBits, 10) : 0,
     dsdHeadroomDb: normalizeDsdHeadroomDb(src.dsdHeadroomDb),
@@ -32817,7 +32823,7 @@ function buildSubsonicDspProfile() {
   return {
     enabled: !!dspCfg.enabled,
     rateMode: String(dspCfg.rateMode || 'native'),
-    filterPhase: String(dspCfg.filterPhase || 'precise-linear'),
+    filterPhase: normalizeFilterPhase(dspCfg.filterPhase),
     dsdOrder: normalizeDsdOrder(dspCfg.dsdOrder),
     dither: dspCfg.dither || 'tpdf',
     peqJson: peqStr || null,

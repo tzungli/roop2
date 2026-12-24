@@ -155,16 +155,6 @@ pub const SINC_M_FFT_SIZE: usize = 131072; // 2 * SINC_M_BLOCK_IN > (T - 1) + B
 const SINC_M_AS_DB: f64 = 175.0;
 const SINC_M_FC_RATIO: f64 = 0.4994; // 22,023.5 Hz at 44.1 kHz (flat to 22.00 kHz, < -175 dB at 22.05 kHz)
 
-/// Half-length of each polyphase branch in input-rate samples for `sinc-L`.
-/// Total taps per phase = 2 * 65535 + 1 = 131,071.
-/// At 16x oversampling (e.g. 44.1k -> 705.6k), total prototype length = 2,097,121 (~2.1 Million taps).
-pub const SINC_L_HALF_IN: i32 = 65535;
-pub const SINC_L_TAPS_PER_PHASE: usize = (2 * SINC_L_HALF_IN + 1) as usize;
-pub const SINC_L_BLOCK_IN: usize = 131072;
-pub const SINC_L_FFT_SIZE: usize = 262144; // 2 * SINC_L_BLOCK_IN > (T - 1) + B
-const SINC_L_AS_DB: f64 = 180.0;
-const SINC_L_FC_RATIO: f64 = 0.4997; // 22,036.8 Hz at 44.1 kHz (flat to 22.02 kHz, < -180 dB at 22.05 kHz)
-
 /// Half-length of each polyphase branch in input-rate samples for `poly-ext3`.
 /// Total taps per phase = 2 * 2048 + 1 = 4,097 (16,385 taps at 4x, 65,537 taps at 16x).
 pub const POLY_EXT3_HALF_IN: i32 = 2048;
@@ -188,7 +178,6 @@ pub enum SincLongPreset {
     GaussXla,
     PolyExt3,
     SincM,
-    SincL,
 }
 
 impl SincLongPreset {
@@ -198,7 +187,6 @@ impl SincLongPreset {
             Self::GaussXla => GAUSS_XLA_HALF_IN,
             Self::PolyExt3 => POLY_EXT3_HALF_IN,
             Self::SincM => SINC_M_HALF_IN,
-            Self::SincL => SINC_L_HALF_IN,
         }
     }
 
@@ -208,7 +196,6 @@ impl SincLongPreset {
             Self::GaussXla => GAUSS_XLA_TAPS_PER_PHASE,
             Self::PolyExt3 => POLY_EXT3_TAPS_PER_PHASE,
             Self::SincM => SINC_M_TAPS_PER_PHASE,
-            Self::SincL => SINC_L_TAPS_PER_PHASE,
         }
     }
 
@@ -218,7 +205,6 @@ impl SincLongPreset {
             Self::GaussXla => GAUSS_XLA_BLOCK_IN,
             Self::PolyExt3 => POLY_EXT3_BLOCK_IN,
             Self::SincM => SINC_M_BLOCK_IN,
-            Self::SincL => SINC_L_BLOCK_IN,
         }
     }
 
@@ -228,7 +214,6 @@ impl SincLongPreset {
             Self::GaussXla => GAUSS_XLA_FFT_SIZE,
             Self::PolyExt3 => POLY_EXT3_FFT_SIZE,
             Self::SincM => SINC_M_FFT_SIZE,
-            Self::SincL => SINC_L_FFT_SIZE,
         }
     }
 
@@ -238,7 +223,6 @@ impl SincLongPreset {
             Self::GaussXla => 198.0,
             Self::PolyExt3 => POLY_EXT3_AS_DB,
             Self::SincM => SINC_M_AS_DB,
-            Self::SincL => SINC_L_AS_DB,
         }
     }
 
@@ -248,7 +232,6 @@ impl SincLongPreset {
             Self::GaussXla => GAUSS_XLA_FC_RATIO,
             Self::PolyExt3 => POLY_EXT3_FC_RATIO,
             Self::SincM => SINC_M_FC_RATIO,
-            Self::SincL => SINC_L_FC_RATIO,
         }
     }
 
@@ -298,8 +281,7 @@ const SINC_DISK_CACHE_MAGIC: &[u8; 8] = b"ROOSINC1";
 fn sinc_disk_cache_path(preset: SincLongPreset, p: usize) -> Option<std::path::PathBuf> {
     let tag = match preset {
         SincLongPreset::SincM => "sinc_m",
-        SincLongPreset::SincL => "sinc_l",
-        // Ext3 / GaussXla are fast (<50ms) to build in RAM; only persist million-tap SincM / SincL
+        // Ext3 / GaussXla are fast (<50ms) to build in RAM; only persist million-tap SincM
         _ => return None,
     };
     Some(
@@ -372,7 +354,7 @@ fn save_sinc_kernel_disk_cache(
 static SINC_M_KERNEL_CACHE: LazyLock<RwLock<HashMap<(SincLongPreset, usize), Arc<SincMKernel>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Exact integer-ratio Partitioned FFT Overlap-Save Polyphase Sinc-M / Sinc-L Resampler.
+/// Exact integer-ratio Partitioned FFT Overlap-Save Polyphase Sinc-M Resampler.
 /// Packs stereo L/R into a single complex FFT (`L + i*R`) for 2x throughput, and shares
 /// immutable frequency-domain filter spectra across tracks/seeks via `SINC_M_KERNEL_CACHE`.
 pub struct SincMIntegerStage {
@@ -568,7 +550,7 @@ impl SincMIntegerStage {
 
         // Compute all polyphase IFFTs in parallel across CPU cores and write directly
         // to the disjoint phase slots `base + phi` in `out_l` / `out_r` (eliminating
-        // intermediate `phase_outputs` Vec allocations and 16MB extra copy on sinc-L).
+        // intermediate `phase_outputs` Vec allocations and 8MB extra copy on sinc-M).
         std::thread::scope(|s| {
             let x_ref = &x_buf;
             let spectra_ref = &self.kernel.phase_spectra;
@@ -697,7 +679,7 @@ pub(crate) struct LiveFftUpsampler {
 impl LiveFftUpsampler {
     pub(crate) const HOP: usize = 1024;
 
-    /// `None` for sinc-M and sinc-L, which would delay live audio by 0.7 and 1.5 seconds.
+    /// `None` for sinc-M, which would delay live audio by 0.7 seconds.
     pub(crate) fn new(p: usize, preset: SincLongPreset) -> Option<Self> {
         if !(2..=32).contains(&p) || !matches!(preset, SincLongPreset::GaussXla | SincLongPreset::PolyExt3) {
             return None;
@@ -774,7 +756,7 @@ impl SincMFftResampler {
         Self::new_with_preset(fs_out, src_rate, SincLongPreset::SincM)
     }
 
-    /// Returns `Some(SincMFftResampler)` for the requested `SincLongPreset` (`SincM` or `SincL`).
+    /// Returns `Some(SincMFftResampler)` for the requested `SincLongPreset`.
     pub fn new_with_preset(fs_out: f64, src_rate: f64, preset: SincLongPreset) -> Option<Self> {
         if fs_out <= src_rate * 1.0001 {
             return None;
@@ -944,16 +926,11 @@ fn fir_sample_at_pos(pcm: &[f64], in_len: usize, t_in: f64, ratio: f64, gf: &Fir
     acc
 }
 
-/// Check whether a filter phase ID selects the Partitioned FFT `sinc-M` engine.
+/// Check whether a filter phase ID selects the Partitioned FFT `sinc-M` engine. Saved settings may
+/// still name sinc-L, the removed two-million-tap filter; sinc-M takes its place.
 #[inline]
 pub fn is_sinc_m_phase(phase_id: &str) -> bool {
-    matches!(phase_id, "sinc-m" | "sinc-M" | "hqp-sinc-m")
-}
-
-/// Check whether a filter phase ID selects the Partitioned FFT `sinc-L` engine.
-#[inline]
-pub fn is_sinc_l_phase(phase_id: &str) -> bool {
-    matches!(phase_id, "sinc-l" | "sinc-L" | "hqp-sinc-l")
+    matches!(phase_id, "sinc-m" | "sinc-M" | "hqp-sinc-m" | "sinc-l" | "sinc-L" | "hqp-sinc-l")
 }
 
 /// Check whether a filter phase ID selects the Partitioned FFT `poly-ext3` engine.
@@ -971,9 +948,7 @@ pub fn is_gauss_xla_phase(phase_id: &str) -> bool {
 /// Resolve the Partitioned FFT long-sinc preset for a filter phase ID, if applicable.
 #[inline]
 pub fn sinc_long_preset_for_phase(phase_id: &str) -> Option<SincLongPreset> {
-    if is_sinc_l_phase(phase_id) {
-        Some(SincLongPreset::SincL)
-    } else if is_sinc_m_phase(phase_id) {
+    if is_sinc_m_phase(phase_id) {
         Some(SincLongPreset::SincM)
     } else if is_poly_ext3_phase(phase_id) {
         Some(SincLongPreset::PolyExt3)

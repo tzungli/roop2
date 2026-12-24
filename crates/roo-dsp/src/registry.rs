@@ -141,14 +141,7 @@ impl FilterRegistry {
             FilterDescriptor {
                 id: "sinc-m".to_string(),
                 label: "百萬階 Sinc".to_string(),
-                sound: "Sinc-1M：百萬階 FFT 分段多相卷積磚牆，22kHz 零衰減、奈奎斯特 -175dB 垂直截止，極致空間解析力".to_string(),
-                kind: "fir".to_string(),
-                dsd_safe: true,
-            },
-            FilterDescriptor {
-                id: "sinc-l".to_string(),
-                label: "兩百萬階 Sinc".to_string(),
-                sound: "Sinc-2M：兩百萬階 FFT 分段多相卷積超長階磚牆（16x 達 210 萬階），22.02kHz 零衰減、奈奎斯特 -180dB 垂直截止，極致音場深度與空間解析".to_string(),
+                sound: "Sinc-1M：FFT 分段多相卷積磚牆（8x 約 52 萬階 / 16x 約 105 萬階），22kHz 零衰減、奈奎斯特 -191dB 垂直截止，頻寬最完整".to_string(),
                 kind: "fir".to_string(),
                 dsd_safe: true,
             },
@@ -173,7 +166,7 @@ impl FilterRegistry {
     }
 
     pub fn list(&self) -> Vec<FilterDescriptor> {
-        const CORE_ORDER: [&str; 11] = [
+        const CORE_ORDER: [&str; 10] = [
             "precise-linear",
             "precise-min",
             "smooth-linear",
@@ -184,7 +177,6 @@ impl FilterRegistry {
             "poly-ext2",
             "poly-ext3",
             "sinc-m",
-            "sinc-l",
         ];
         let map = self.plugins.read().unwrap();
         let mut items: Vec<FilterDescriptor> = map.values().cloned().collect();
@@ -232,8 +224,8 @@ impl FilterRegistry {
             "gauss-hires-lp" | "poly-sinc-gauss-hires-lp" | "hqp-gauss-hires-lp" => Some(build_hq_poly_sinc_gauss_hires_lp_filter(fs_out, src_rate)),
             "poly-ext2" | "hqp-ps-ext2" => Some(build_poly_ext2_filter(fs_out, src_rate)),
             "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3" => Some(build_poly_ext3_filter(fs_out, src_rate)),
-            "sinc-m" | "sinc-M" | "hqp-sinc-m" => Some(build_poly_ext2_filter(fs_out, src_rate)),
-            "sinc-l" | "sinc-L" | "hqp-sinc-l" => Some(build_poly_ext2_filter(fs_out, src_rate)),
+            // The removed sinc-L still occurs in saved settings
+            id if crate::is_sinc_m_phase(id) => Some(build_poly_ext2_filter(fs_out, src_rate)),
             "smooth-linear" => Some(build_smooth_linear_filter(fs_out, src_rate)),
             "smooth-min" => Some(build_smooth_min_filter(fs_out, src_rate)),
             // 舊版過渡別名相容

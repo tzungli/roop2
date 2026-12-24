@@ -568,8 +568,8 @@ pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
     }
 }
 
-/// Long filters that live sources run by FFT. sinc-M and sinc-L would delay live audio by 0.7 and
-/// 1.5 seconds; poly-ext3 is the nearest filter without that.
+/// Long filters that live sources run by FFT. sinc-M would delay live audio by 0.7 seconds;
+/// poly-ext3 is the nearest filter without that. sinc-L only occurs in older settings.
 fn live_long_preset(filter_name: &str) -> Option<SincLongPreset> {
     let name = filter_name.trim().to_ascii_lowercase();
     if name.starts_with("uf-") {
@@ -1791,6 +1791,7 @@ mod tests {
         for (name, preset) in [
             ("gauss-xla", SincLongPreset::GaussXla),
             ("poly-ext3", SincLongPreset::PolyExt3),
+            ("sinc-m", SincLongPreset::PolyExt3),
             ("sinc-l", SincLongPreset::PolyExt3),
         ] {
             let cfg = RealtimeDspConfig {
