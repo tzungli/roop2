@@ -3,7 +3,9 @@ use roo_output::{
     SystemOutputMuteGuard,
 };
 #[cfg(target_os = "windows")]
-use roo_output::{borrow_default_render_rate, ensure_render_device_rate, is_render_device_active};
+use roo_output::{
+    borrow_default_render_rate, ensure_full_process_volume, ensure_render_device_rate, is_render_device_active,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -372,6 +374,25 @@ fn set_output_rate(endpoint: &str) {
     }
 }
 
+/// Keeps soloist.exe at 100% in the Windows volume mixer until `stop` is set, since its level
+/// there is part of the captured sound. Its entry appears with the first playback and can be
+/// made anew later, so one look is not enough.
+#[cfg(target_os = "windows")]
+fn keep_full_mixer_volume(pid: u32, stop: Arc<AtomicBool>) {
+    let watch = move || {
+        let mut warned = false;
+        while !stop.load(Ordering::SeqCst) {
+            if let Err(e) = ensure_full_process_volume(pid) {
+                if !std::mem::replace(&mut warned, true) {
+                    tracing::warn!("[SpotifyConnect] Could not set the mixer volume of soloist: {e}");
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    };
+    let _ = std::thread::Builder::new().name("soloist-mixer-volume".to_string()).spawn(watch);
+}
+
 type SoloistError = (&'static str, String);
 
 fn describe_soloist_exit(status: std::process::ExitStatus, stderr: &Mutex<Vec<String>>) -> SoloistError {
@@ -706,6 +727,7 @@ impl SpotifyConnectController {
                 None => format!("process:{pid}"),
             };
             let trace_stop = Arc::new(AtomicBool::new(false));
+            keep_full_mixer_volume(pid, trace_stop.clone());
             let trace_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
             if let Some(app) = app_handle {
