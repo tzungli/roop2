@@ -13687,7 +13687,61 @@ function updateRecommendCount() {
 }
 
 let albumRecommendRenderSeq = 0;
-const tidalRecommendCache = createPersistentMap('roo_cache_tidal_recommend_v1', 120); // 藝術家名稱 ➔ { discography, similarAlbums, genreAlbums, _ts }
+const tidalRecommendCache = createPersistentMap('roo_cache_tidal_recommend_v1', 120); // 藝術家名稱 ➔ { artistId, similarAlbums, genreAlbums, _ts }
+const tidalArtistIdCache = createPersistentMap('roo_cache_tidal_artist_id_v1', 1000); // 演出者與專輯 ➔ { id, _ts }，id 為 null 表示無法確認
+const tidalArtistIdPending = new Map();
+
+function runTidalBackground(fn) {
+  return typeof window.tidalService.runBackground === 'function' ? window.tidalService.runBackground(fn) : fn();
+}
+
+// 這張專輯的演出者在 TIDAL 上的編號；同名而無法確認是誰時傳回 null（規則見 tidal-artist.js）
+async function resolveTidalArtistId(album) {
+  if (album.artistId) return album.artistId;
+  const firstArtist = Array.isArray(album.artists) && album.artists[0];
+  if (firstArtist && firstArtist.id) return firstArtist.id;
+
+  const key = `${album.isTidal ? `tidal:${album.tidalId || ''}` : ''}${album.artist}|||${album.title}`;
+  const cached = tidalArtistIdCache.get(key);
+  if (cached && Date.now() - cached._ts < (cached.id ? 30 : 3) * 86400 * 1000) return cached.id;
+  if (tidalArtistIdPending.has(key)) return tidalArtistIdPending.get(key);
+  const pending = findTidalArtistId(album)
+    .then(id => {
+      tidalArtistIdCache.set(key, { id: id || null, _ts: Date.now() });
+      return id || null;
+    })
+    .finally(() => tidalArtistIdPending.delete(key));
+  tidalArtistIdPending.set(key, pending);
+  return pending;
+}
+
+async function findTidalArtistId(album) {
+  const tidal = window.tidalService;
+  if (album.isTidal && album.tidalId) {
+    const own = await runTidalBackground(() => tidal.api(`/albums/${album.tidalId}`));
+    const artist = own && ((own.artists && own.artists[0]) || own.artist);
+    if (artist && artist.id) return artist.id;
+  }
+  let aliasKeys = [];
+  try {
+    if (window.electronAPI.getArtistNamesNative) aliasKeys = await window.electronAPI.getArtistNamesNative(album.artist);
+  } catch (_) {}
+  const artistLower = String(album.artist).toLowerCase().trim();
+  return window.RooTidalArtist.find({
+    album,
+    ownAlbums: (state.albums || []).filter(a => a && !a.isTidal && String(a.artist || '').toLowerCase().trim() === artistLower),
+    aliasKeys,
+    lookup: {
+      artists: async (name) => (await runTidalBackground(() => tidal.search(name, 10, 'ARTISTS'))).artists || [],
+      discography: async (id) => (await runTidalBackground(() => tidal.getArtistAlbums(id, 50))) || [],
+      albums: (title, artist) => runTidalBackground(() => tidal.searchAlbumVersions(title, artist)),
+      tracks: async (title, artist) => {
+        const res = await runTidalBackground(() => tidal.api('/search', { query: `${title} ${artist}`, limit: 10, types: 'TRACKS' }));
+        return (res && res.tracks && res.tracks.items) || [];
+      }
+    }
+  });
+}
 
 function albumIdentityKey(alb) {
   if (!alb) return '';
@@ -15293,25 +15347,23 @@ async function fetchTidalRecommendationAlbums(album) {
   const hasArtist = !!artistName && !isUnknownArtist(artistName) && !isVariousArtistsAlbum(album);
   const cacheKey = hasArtist ? artistName : `__genre__${genreName}`;
   let entry = tidalRecommendCache.get(cacheKey);
-  // 同一位藝人的專輯可能屬於不同曲風，舊紀錄沒有記下曲風，一律重新查詢
-  if (entry && (entry.genre !== genreName || Date.now() - (entry._ts || 0) > 7 * 86400 * 1000)) {
+  let failed = false;
+  let tidArtistId = null;
+  if (hasArtist) {
+    try {
+      tidArtistId = await resolveTidalArtistId(album);
+    } catch (e) { failed = true; console.warn('[recommend] TIDAL artist lookup failed:', e); }
+  }
+  // 同一位藝人的專輯可能屬於不同曲風，同一個名字也可能是不同的人；舊紀錄沒有記下這些，一律重新查詢
+  if (entry && (entry.genre !== genreName || entry.artistId !== tidArtistId || Date.now() - (entry._ts || 0) > 7 * 86400 * 1000)) {
     entry = null;
   }
   if (!entry) {
-    const runBg = typeof window.tidalService.runBackground === 'function'
-      ? (fn) => window.tidalService.runBackground(fn)
-      : (fn) => fn();
-    entry = { discography: [], similarAlbums: [], genreAlbums: [], genre: genreName, _ts: Date.now() };
-    let failed = false;
+    const runBg = runTidalBackground;
+    entry = { artistId: tidArtistId, similarAlbums: [], genreAlbums: [], genre: genreName, _ts: Date.now() };
     if (hasArtist) {
       try {
-        let tidArtistId = album.artistId || (Array.isArray(album.artists) && album.artists[0] && album.artists[0].id) || null;
-        if (!tidArtistId) {
-          const artistObj = await runBg(() => window.tidalService.searchArtist(artistName));
-          if (artistObj && artistObj.id && isPlausibleArtistMatch(artistName, artistObj.name)) tidArtistId = artistObj.id;
-        }
         if (tidArtistId) {
-          entry.discography = (await runBg(() => window.tidalService.getArtistAlbums(tidArtistId, 25))) || [];
           const similar = (await runBg(() => window.tidalService.getSimilarArtists(tidArtistId, 4))) || [];
           const perArtist = [];
           for (const sa of similar.slice(0, 3)) {
@@ -15451,25 +15503,13 @@ function renderAlbumArtistOtherWorks(album) {
   const seq = ++albumOtherWorksRenderSeq;
   (async () => {
     let discography = [];
-    const cached = tidalRecommendCache.get(artistName);
-    if (cached && Array.isArray(cached.discography) && cached.discography.length > 0) {
-      discography = cached.discography;
-    } else {
-      try {
-        const runBg = typeof window.tidalService.runBackground === 'function'
-          ? (fn) => window.tidalService.runBackground(fn)
-          : (fn) => fn();
-        let tidalArtistId = album.artistId || (Array.isArray(album.artists) && album.artists[0] && album.artists[0].id) || null;
-        if (!tidalArtistId) {
-          const artistObj = await runBg(() => window.tidalService.searchArtist(artistName));
-          if (artistObj && artistObj.id && isPlausibleArtistMatch(artistName, artistObj.name)) tidalArtistId = artistObj.id;
-        }
-        if (tidalArtistId) {
-          discography = (await runBg(() => window.tidalService.getArtistAlbums(tidalArtistId, 30))) || [];
-        }
-      } catch (e) {
-        console.warn('[otherWorks] TIDAL artist discography fetch failed:', e);
+    try {
+      const tidalArtistId = await resolveTidalArtistId(album);
+      if (tidalArtistId) {
+        discography = (await runTidalBackground(() => window.tidalService.getArtistAlbums(tidalArtistId, 30))) || [];
       }
+    } catch (e) {
+      console.warn('[otherWorks] TIDAL artist discography fetch failed:', e);
     }
 
     if (seq !== albumOtherWorksRenderSeq || state.activeAlbumDetail !== album) return;

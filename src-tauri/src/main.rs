@@ -720,6 +720,7 @@ async fn main() {
             library_fetch_and_save_tidal_credits,
             library_start_credits_backfill,
             library_stop_credits_backfill,
+            library_artist_names,
             library_explore_artist,
             library_explore_choices,
             library_explore_choose,

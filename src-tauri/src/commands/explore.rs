@@ -190,6 +190,12 @@ where
     Ok(ArtistAnswer { status: "choose", artist: None, choices })
 }
 
+/// Every name the library already knows for this artist, as match keys. Asks nobody online.
+#[tauri::command]
+pub async fn library_artist_names(lib_state: State<'_, LibraryState>, artist: String) -> Result<Vec<String>, String> {
+    Ok(lib_state.db.artist_names(&artist).into_iter().collect())
+}
+
 #[tauri::command]
 pub async fn library_explore_artist(lib_state: State<'_, LibraryState>, names: Vec<String>) -> Result<ArtistAnswer, String> {
     let catalog = lib_state.get_or_build_catalog().await?;

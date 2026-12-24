@@ -588,6 +588,7 @@
     chooseIdentifyNative: (albumKey, release) => invoke('library_identify_choose', { albumKey, release }),
     rejectIdentifyNative: (albumKey) => invoke('library_identify_reject', { albumKey }),
     getOtherRecordingsNative: (albumKey) => invoke('library_other_recordings', { albumKey }),
+    getArtistNamesNative: (artist) => invoke('library_artist_names', { artist }),
     findExploreArtistNative: (names) => invoke('library_explore_artist', { names }),
     getExploreChoicesNative: (names) => invoke('library_explore_choices', { names }),
     chooseExploreArtistNative: (name, artist) => invoke('library_explore_choose', { name, artist }),
