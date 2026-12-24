@@ -1561,6 +1561,8 @@
     [/^(.+) ➔ Windows 混音器(.*)$/, (m, a, b) => (translateString(a) || a) + ' ➔ Windows mixer' + b],
     [/^Windows 混音器(.*)$/, 'Windows mixer$1'],
     [/^(?:延遲 L|平衡 [+-]|極性反轉 [LR]).*$/, (m) => m.replace('延遲', 'Delay').replace('平衡', 'Balance').replace('極性反轉', 'Inverted').replace(/、/g, ', ')],
+    [/^ASIO 裝置不支援 48k DSD，改用 44\.1 kHz 系列$/, 'The ASIO device does not support 48k DSD, using the 44.1 kHz family'],
+    [/^🔄 (.+) 不支援 48k DSD，改以 (.+)（(.+) MHz）播放$/, '🔄 $1 does not support 48k DSD — playing $2 ($3 MHz) instead'],
     [/^ASIO 裝置不支援 (.+)，改以 PCM 輸出$/, 'The ASIO device does not support $1, output as PCM'],
     [/^裝置不支援 (.+)$/, 'The device does not support $1'],
     [/^喇叭 (\(.+\) · .+)$/, 'Speakers $1'],

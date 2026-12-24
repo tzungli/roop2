@@ -17693,10 +17693,13 @@ async function playCurrentTrack() {
             probeZoneVolumeCapability(state.activeDlnaDevice, { applyToActive: false, force: true });
           }
           const dur = track.duration || 0;
-          if (res && res.fallbackReason === 'volume') {
+          const newlyRefused = noteDsd48kResult(state.activeDlnaDevice.id, res);
+          if (newlyRefused) {
+            showToast(`🔄 ${state.activeDlnaDevice.name} 不支援 48k DSD，改以 ${dsdRateName(res.dsdHz)}（${res.dsdHz / 1e6} MHz）播放`);
+          } else if (res && res.fallbackReason === 'volume') {
             showToast(`🔄 音量未達 100%，改以 ${formatKhz(res.fallbackRate)} PCM 播放（DSD 無法調整音量）`);
           } else if (res && res.dsdHz) {
-            showToast(`⚡ 正在以 1-bit DSD${Math.round(res.dsdHz / 44100 / 64) * 64} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
+            showToast(`⚡ 正在以 1-bit ${dsdRateName(res.dsdHz)} 串流至 ${state.activeDlnaDevice.name}: ${track.title}`);
           } else if (res && res.fallback) {
             showToast(`🔄 ${state.activeDlnaDevice.name} 不支援原輸出格式，已自動降轉為 ${formatKhz(res.fallbackRate || 48000)} 24-bit PCM 串流`);
           } else if (dspOptions && dspOptions.dop && (dspOptions.dsdMode || (track.filePath && /\.dsf$/i.test(track.filePath)))) {
@@ -17977,8 +17980,7 @@ async function playDsdTrack(track, startSec = 0) {
         state.isPlaying = true;
         updatePlayPauseBtnUI();
         updateSignalPathUI(track);
-        const dsdMult = Math.max(64, Math.round(nativeDsdRate / 44100));
-        showToast(`🎚️ ${outLabel}: Native DSD${dsdMult} (${(nativeDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
+        showToast(`🎚️ ${outLabel}: Native ${dsdRateName(nativeDsdRate)} (${(nativeDsdRate / 1e6).toFixed(2)} MHz / 1-bit) 直出`);
         return;
       }
     }
@@ -18040,15 +18042,61 @@ function isDsdRateMode(mode) {
   return ['dsd64', 'dsd128', 'dsd256', 'dsd512'].includes(m);
 }
 
-function getDsdMhz(mode) {
-  const m = (mode || 'dsd64').trim().toLowerCase();
-  switch (m) {
-    case 'dsd64': return '2.8224 MHz';
-    case 'dsd128': return '5.6448 MHz';
-    case 'dsd256': return '11.2896 MHz';
-    case 'dsd512': return '22.5792 MHz';
-    default: return '2.8224 MHz';
+function dsdMultiplier(mode) {
+  return { dsd128: 128, dsd256: 256, dsd512: 512 }[String(mode || '').trim().toLowerCase()] || 64;
+}
+
+function getDsdMhz(mode, base = 44100) {
+  return `${dsdMultiplier(mode) * base / 1e6} MHz`;
+}
+
+// 44.1 與 48 kHz 系列的 DSD 取樣率都適用
+function dsdRateName(rate) {
+  const base = Number(rate) % 48000 === 0 ? 48000 : 44100;
+  return `DSD${Math.max(64, Math.round(Number(rate) / base / 64) * 64)}`;
+}
+
+function wantsDsd48k(dsp, srcRate) {
+  return !!(dsp && dsp.dsd48k) && dsp.dsdTransport !== 'dop' && (Number(srcRate) || 44100) % 48000 === 0;
+}
+
+// 拒收 48 kHz 系列、改收 44.1 kHz 系列 DSD 的網路設備
+const dsd48kRefusedZones = new Set();
+
+// 剛發現設備拒收時回傳 true
+function noteDsd48kResult(zoneId, res) {
+  if (!res || !res.dsdHz) return false;
+  if (res.dsd48kRefused) {
+    const known = dsd48kRefusedZones.has(zoneId);
+    dsd48kRefusedZones.add(zoneId);
+    if (!known) updateSignalPathUI();
+    return !known;
   }
+  if (res.dsdHz % 48000 === 0) dsd48kRefusedZones.delete(zoneId);
+  return false;
+}
+
+// 目前輸出實際使用的 DSD 系列：48000 或 44100
+function dsdFamilyBase(dsp, srcRate) {
+  if (!wantsDsd48k(dsp, srcRate)) return 44100;
+  const rate = dsdMultiplier(dsp.rateMode) * 48000;
+  const zoneId = state.activeAudioZone;
+  if (dsd48kRefusedZones.has(zoneId)) return 44100;
+  if (isActiveZoneSlim() && rate > slimMaxDsdRate(zoneId)) return 44100;
+  if (isAsioZone(zoneId)) {
+    if (exclusiveActive && exclusiveDsdNative) return exclusiveRate % 48000 === 0 ? 48000 : 44100;
+    const rates = exclusiveSupportedDsdRates();
+    if (rates.length && !rates.includes(rate)) return 44100;
+  }
+  return 48000;
+}
+
+// ASIO 裝置能播放的 DSD 升頻取樣率，依優先順序：不支援 48 kHz 系列時改用 44.1 kHz 系列
+function asioDsdRates(dsp, srcRate) {
+  const supported = exclusiveSupportedDsdRates();
+  return (wantsDsd48k(dsp, srcRate) ? [48000, 44100] : [44100])
+    .map(base => base * dsdMultiplier(dsp.rateMode))
+    .filter(rate => supported.includes(rate));
 }
 
 function calculateTargetSampleRate(sourceRate = 44100, rateMode = '4x') {
@@ -18112,7 +18160,7 @@ function resolveLocalOutputPlan(track) {
   const plan = { srcOn: srcOn && !isDsdFile, isDsdFile, exclusive: false, rate: wantRate, bits: 24, dsd: '', dop: false, reason: '' };
   const direct = dsfDirectActive(track);
   const fileDsdRate = srcRate >= 2822400 ? srcRate : 2822400;
-  const wantDsdLabel = direct ? `DSD${Math.round(fileDsdRate / 44100 / 64) * 64}` : mode.toUpperCase();
+  const wantDsdLabel = direct ? dsdRateName(fileDsdRate) : mode.toUpperCase();
   const noDsdReason = isAsio ? `ASIO 裝置不支援 ${wantDsdLabel}` : 'WASAPI 不支援原生 DSD';
 
   if (!engineBypassed && exclusiveActive && exclusiveRate) {
@@ -18120,7 +18168,7 @@ function resolveLocalOutputPlan(track) {
     plan.rate = exclusiveRate;
     plan.bits = exclusiveBits;
     if (exclusiveDsdNative) {
-      plan.dsd = `DSD${Math.max(64, Math.round(exclusiveRate / 44100 / 64) * 64)}`;
+      plan.dsd = dsdRateName(exclusiveRate);
     } else if (wantDop && (wantDsd || isDsdFile) && exclusiveRate === 176400) {
       plan.dop = true;
     }
@@ -18128,11 +18176,10 @@ function resolveLocalOutputPlan(track) {
     plan.exclusive = true;
     plan.bits = isDsdFile ? 24 : exclusiveSupportedBits();
     const dsdRates = exclusiveSupportedDsdRates();
-    const dsdMult = Number(mode.replace('dsd', '')) || 64;
-    const dsdBase = (dsp.dsd48k && srcRate % 48000 === 0) ? 48000 : 44100;
-    if (wantDsd && isAsio && !wantDop && dsdRates.includes(dsdBase * dsdMult)) {
+    const [upsampledDsdRate] = asioDsdRates(dsp, srcRate);
+    if (wantDsd && isAsio && !wantDop && upsampledDsdRate) {
       plan.dsd = mode.toUpperCase();
-      plan.rate = dsdBase * dsdMult;
+      plan.rate = upsampledDsdRate;
       plan.bits = 1;
     } else if (direct && isAsio && !wantDop && dsdRates.includes(fileDsdRate)) {
       plan.dsd = wantDsdLabel;
@@ -18156,6 +18203,7 @@ function resolveLocalOutputPlan(track) {
 
   if (plan.exclusive && !plan.reason) {
     if (wantDsd && plan.dop && mode !== 'dsd64') plan.reason = 'DoP 固定為 DSD64';
+    else if (wantDsd && plan.dsd && wantsDsd48k(dsp, srcRate) && plan.rate % 48000 !== 0) plan.reason = 'ASIO 裝置不支援 48k DSD，改用 44.1 kHz 系列';
     else if ((wantDsd || direct) && !plan.dsd && !plan.dop) plan.reason = `${noDsdReason}，改以 PCM 輸出`;
     else if (!wantDsd && !isDsdFile && plan.rate !== wantRate) plan.reason = `裝置不支援 ${formatKhz(wantRate)}`;
   }
@@ -18238,14 +18286,10 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const convJson = convPayloadJson();
     const dspExtraJson = dspExtraPayloadJson();
     if (requestedDsd && useExclusive && isAsio && !wantDop) {
-      const dsdRates = exclusiveSupportedDsdRates();
-      const dsdMult = { dsd64: 64, dsd128: 128, dsd256: 256, dsd512: 512 }[String(state.dsp.rateMode || '').toLowerCase()] || 64;
-      const dsdBase = (state.dsp && state.dsp.dsd48k && (srcRate % 48000 === 0)) ? 48000 : 44100;
-      const targetDsdRate = dsdBase * dsdMult;
-      if (dsdRates.includes(targetDsdRate)) {
+      for (const targetDsdRate of asioDsdRates(state.dsp, srcRate)) {
         const dsdUrl = await window.electronAPI.getSoxStreamUrl(
           track.filePath, startSec, 0, state.dsp.rateMode, dsdOrder, filterPhase,
-          peqJson, convJson, dither, rgGainDb, false, !!(state.dsp && state.dsp.dsd48k),
+          peqJson, convJson, dither, rgGainDb, false, targetDsdRate % 48000 === 0,
           null, false, true, dspExtraJson
         );
         if (dsdUrl && await exclusiveStartStream(track, startSec, dsdUrl, targetDsdRate, { dsdNative: true, pcmBits: 1 })) {
@@ -18539,7 +18583,7 @@ function updateSignalPathUI(track = null) {
     if (isDsdRateMode(dspNow.rateMode)) {
       const isDopTransport = dspNow.dsdTransport === 'dop';
       const effectiveMode = isDopTransport ? 'dsd64' : dspNow.rateMode;
-      const mhz = getDsdMhz(effectiveMode);
+      const mhz = getDsdMhz(effectiveMode, dsdFamilyBase(dspNow, srcRate));
       const modeUpper = isDopTransport ? 'DSD64 DoP' : dspNow.rateMode.toUpperCase();
 
       const orderTag = dsdOrderLabel(orderNum);
@@ -19131,7 +19175,7 @@ function updateSignalPathUI(track = null) {
       dotColor = isNativeDsd ? 'gold' : 'purple';
       if (isNativeDsd) {
         const dsdMhz = track.sampleRate ? (track.sampleRate / 1000000).toFixed(1) + 'MHz' : '2.8MHz';
-        badgeText = `DSD${Math.max(64, Math.round((Number(track.sampleRate) || 2822400) / 44100 / 64) * 64)} ${dsdMhz} 1bit`;
+        badgeText = `${dsdRateName(track.sampleRate || 2822400)} ${dsdMhz} 1bit`;
       } else {
         badgeText = `${circleFmt} ${srcKhz} ${bitDepthStr}`;
       }
@@ -19308,7 +19352,7 @@ function updateSignalPathUI(track = null) {
             if (isDsdDsp) {
               const dopOut = plan ? plan.dop : dspNow.dsdTransport === 'dop';
               const outMode = dopOut ? 'dsd64' : dspNow.rateMode;
-              const mhz = getDsdMhz(outMode);
+              const mhz = getDsdMhz(outMode, dopOut ? 44100 : dsdFamilyBase(dspNow, srcRate));
               const modeUpper = dopOut ? 'DSD64 DoP' : outMode.toUpperCase();
               const orderStr = dsdOrderLabel(dspNow.dsdOrder);
               timelineDspDesc.textContent = `64-bit 浮點即時超取樣調變 ➔ ${modeUpper} (1-bit / ${mhz} • ${orderStr} • ${phaseName})`;
@@ -22168,6 +22212,7 @@ function initDspControls() {
       if (dsd48kBtn) {
         if (dsd48kBtn.disabled) return;
         state.dsp.dsd48k = !state.dsp.dsd48k;
+        dsd48kRefusedZones.delete(state.activeAudioZone);
         dsd48kBtn.classList.toggle('active', !!state.dsp.dsd48k);
         localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
         updateSignalPathUI();
@@ -23566,7 +23611,7 @@ function updateNowPlayingModalContent() {
       formatBadge.textContent = `${trackFmt} 1b/${dsdMhz}`;
     } else if (isDspDsd) {
       const modeUpper = state.dsp.rateMode.toUpperCase();
-      const mhz = getDsdMhz(state.dsp.rateMode);
+      const mhz = getDsdMhz(state.dsp.rateMode, dsdFamilyBase(state.dsp, track.sampleRate));
       formatBadge.textContent = `${modeUpper} 1b/${mhz.replace(' MHz', 'M')}`;
     } else {
       formatBadge.textContent = `${trackFmt} ${bitDepth}/${sampleRateKhz}`;
@@ -25333,12 +25378,10 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
         if (nextNativeRate !== exclusiveRate || peqJson || convJson || extraActive || rgGainDb !== null) return;
         nextUrl = await window.electronAPI.getDsdStreamUrl(nextTrack.filePath, 0, '', '', null, false, true, true, '');
       } else if (engineOn && isDsdRateMode(state.dsp.rateMode)) {
-        const dsdMult = { dsd64: 64, dsd128: 128, dsd256: 256, dsd512: 512 }[String(state.dsp.rateMode || '').toLowerCase()] || 64;
-        const dsdBase = (dsd48k && (srcRate % 48000 === 0)) ? 48000 : 44100;
-        if (dsdBase * dsdMult !== exclusiveRate) return;
+        if (asioDsdRates(state.dsp, srcRate)[0] !== exclusiveRate) return;
         nextUrl = await window.electronAPI.getSoxStreamUrl(
           nextTrack.filePath, 0, 0, state.dsp.rateMode, dsdOrder, filterPhase,
-          peqJson, convJson, dither, rgGainDb, false, dsd48k, null, true, true, dspExtraJson
+          peqJson, convJson, dither, rgGainDb, false, exclusiveRate % 48000 === 0, null, true, true, dspExtraJson
         );
       }
     } else if (isDsdFile && !engineOn) {
@@ -25661,8 +25704,7 @@ updateSignalPathUI = function (track = null) {
       if (isAsioZone(state.activeAudioZone)) {
         const asioName = (state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO';
         if (exclusiveDsdNative) {
-          const dsdMult = Math.max(64, Math.round(exclusiveRate / 44100));
-          timelineOutputDesc.textContent = `ASIO Native DSD (${asioName} · DSD${dsdMult} ${(exclusiveRate / 1e6).toFixed(2)} MHz 1-bit)`;
+          timelineOutputDesc.textContent = `ASIO Native DSD (${asioName} · ${dsdRateName(exclusiveRate)} ${(exclusiveRate / 1e6).toFixed(2)} MHz 1-bit)`;
         } else {
           timelineOutputDesc.textContent = `ASIO 原生直出 (${asioName} · ${formatKhz(exclusiveRate)} ${exclusiveBits}-bit)`;
         }
@@ -30394,7 +30436,7 @@ async function stepZoneInlineTrack(zoneId, direction) {
     } else if (window.electronAPI && window.electronAPI.playDlnaTrack) {
       const zoneDsp = dspForZone(getZoneDspProfile(zoneId), zoneId);
       const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track, zoneDsp) : null;
-      await window.electronAPI.playDlnaTrack(zoneId, track, 0, dspOpts);
+      noteDsd48kResult(zoneId, await window.electronAPI.playDlnaTrack(zoneId, track, 0, dspOpts));
     }
   } catch (err) {
     console.warn(`[Multi-Zone] Background ${direction < 0 ? 'prev' : 'next'} failed for ${zoneId}:`, err);
@@ -30963,7 +31005,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
       targetRate = sharedMaxRate;
     }
   }
-  const dsd48kFits = !wantsDsd || !isActiveZoneSlim() || sampleRateForMode(baseIn, dsdMode) * 48 / 44.1 <= slimMaxDsdRate(state.activeAudioZone);
+  const dsd48kFits = !wantsDsd || dsd48kRefusedZones.has(state.activeAudioZone) ? !wantsDsd : !isActiveZoneSlim() || sampleRateForMode(baseIn, dsdMode) * 48 / 44.1 <= slimMaxDsdRate(state.activeAudioZone);
   const pcmBits = (useExclusive && !wantsDsd && typeof exclusiveSupportedBits === 'function' && exclusiveSupportedBits() === 32) ? 32 : 24;
   const analogProcOn = !!dsp.analogProcessingEnabled;
   const effEnabled = !analogProcOn && enabled;
@@ -31500,7 +31542,7 @@ async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
     _dlnaRxActiveDlnaDeviceId = state.activeAudioZone;
     const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track) : null;
     const enriched = typeof getEnrichedTrack === 'function' ? getEnrichedTrack(track) : track;
-    await window.electronAPI.playDlnaTrack(state.activeAudioZone, enriched, Math.floor(startSec), dspOpts);
+    noteDsd48kResult(state.activeAudioZone, await window.electronAPI.playDlnaTrack(state.activeAudioZone, enriched, Math.floor(startSec), dspOpts));
     state.isPlaying = true;
   } else {
     _dlnaRxActiveDlnaDeviceId = null;
@@ -33986,7 +34028,7 @@ async function advanceBackgroundDlnaZoneTrack(deviceId) {
     if (window.electronAPI && window.electronAPI.playDlnaTrack) {
       const zoneDsp = dspForZone(getZoneDspProfile(deviceId), deviceId);
       const dspOpts = typeof buildDspOptions === 'function' ? buildDspOptions(track, zoneDsp) : null;
-      await window.electronAPI.playDlnaTrack(deviceId, track, 0, dspOpts);
+      noteDsd48kResult(deviceId, await window.electronAPI.playDlnaTrack(deviceId, track, 0, dspOpts));
     }
   } catch (err) {
     console.warn(`[Multi-Zone] Background DLNA auto-next failed for ${deviceId}:`, err);
@@ -34446,7 +34488,7 @@ function localStreamFormatKey(track) {
   const engineOn = !isDsd && !isAnalogExclusiveMode() && !!dsp.enabled;
   return JSON.stringify([
     track.filePath, state.activeAudioZone, exclusiveShouldUse() && exclusiveZoneOk(), engineOn && dsp.rateMode,
-    (isDsd || engineOn) && dsp.dsdTransport === 'dop', engineOn && !!dsp.dsd48k
+    (isDsd || engineOn) && dsp.dsdTransport === 'dop', engineOn && isDsdRateMode(dsp.rateMode) && wantsDsd48k(dsp, track.sampleRate)
   ]);
 }
 
@@ -34502,6 +34544,7 @@ async function restartNetworkTrack(track, sec) {
   let error = '';
   try {
     const res = await window.electronAPI.playDlnaTrack(zoneId, getEnrichedTrack(track), Math.floor(sec), dspOptions);
+    noteDsd48kResult(zoneId, res);
     if (res && (res.success || res.cancelled)) return true;
     error = (res && res.error) || '未知錯誤';
   } catch (err) {
@@ -37446,7 +37489,7 @@ async function resumeBackgroundZone(id, primed) {
       await nativeAudio.play();
     } else {
       const dspOpts = buildDspOptions(primed, dspForZone(getZoneDspProfile(id), id));
-      await window.electronAPI.playDlnaTrack(id, getEnrichedTrack(primed), Math.floor(sec), dspOpts);
+      noteDsd48kResult(id, await window.electronAPI.playDlnaTrack(id, getEnrichedTrack(primed), Math.floor(sec), dspOpts));
     }
     delete primed._restoredSession;
     delete primed._resumeAtSec;

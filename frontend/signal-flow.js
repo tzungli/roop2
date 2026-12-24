@@ -43,10 +43,10 @@
     '輸出': 'Output', '到這裡會再發生的事': 'What happens next',
     '取樣率與 DSD 規格不超過播放器回報的上限。音量不是 100% 時，DSD 升頻改以 4x PCM 輸出；音量 100% 時不更動數值。': 'Rate and DSD format stay within what the player reports. Below 100% volume, DSD upsampling becomes 4x PCM. Samples are unchanged at 100% volume.',
     '用原生 DSD 還是 DoP 由播放器的設定決定。音量不是 100% 或超過播放器的上限時轉成 PCM。': 'The player decides between native DSD and DoP. Files become PCM below 100% volume or above what the player supports.',
-    '裝置不收所選格式時，自動改為 88.2／96 kHz，再不行改為 48 kHz，都是 24-bit PCM。': 'If the device rejects the format, it falls back to 88.2/96 kHz, then 48 kHz, both 24-bit PCM.',
+    '裝置不收 48k DSD 時，先改用 44.1 kHz 系列的 DSD。仍不收所選格式時，自動改為 88.2／96 kHz，再不行改為 48 kHz，都是 24-bit PCM。': 'If the device rejects 48k DSD, DSD of the 44.1 kHz family is tried first. If it still rejects the format, it falls back to 88.2/96 kHz, then 48 kHz, both 24-bit PCM.',
     '有處理時最高 88.2／96 kHz，DSD 升頻改以 2x PCM 輸出，之後由系統混音器再轉一次取樣率。': 'Up to 88.2/96 kHz when processing. DSD upsampling becomes 2x PCM. The system mixer then resamples again.',
     '繞過 Windows 混音器，取樣率依裝置支援選擇。DSD 升頻走 DoP，否則改以 4x PCM 輸出。': 'Bypasses the Windows mixer at a rate the device supports. DSD upsampling uses DoP, otherwise 4x PCM.',
-    '裝置支援時直接送原生 DSD，否則改 DoP 或 PCM。': 'Sends native DSD if supported, otherwise DoP or PCM.',
+    '裝置支援時直接送原生 DSD，不支援 48k DSD 就改用 44.1 kHz 系列，否則改 DoP 或 PCM。': 'Sends native DSD if supported, of the 44.1 kHz family if 48k DSD is not, otherwise DoP or PCM.',
     '或開啟 DSF 直通': 'or DSF Direct on',
     '無法傳送 DSD。開啟 DSF 直通時只轉成 PCM，不套用音效。': 'Cannot carry DSD. With DSF Direct on, files are only converted to PCM, with no effects.',
     'DSD 傳輸方式選 DoP 才能直通，而且只限 DSD64 的 .dsf，其他檔案轉成 PCM。': 'Direct output needs DSD Transport set to DoP and a DSD64 .dsf file. Other files are converted to PCM.',
@@ -149,11 +149,11 @@
         { col: 4, c: 'air', head: ['輸出到 AirPlay'], st: AIRPLAY_FILE, out: ['ALAC 44.1 kHz／16-bit', 'AirPlay'] }
       ],
       table: [
-        ['DLNA', '裝置不收所選格式時，自動改為 88.2／96 kHz，再不行改為 48 kHz，都是 24-bit PCM。'],
+        ['DLNA', '裝置不收 48k DSD 時，先改用 44.1 kHz 系列的 DSD。仍不收所選格式時，自動改為 88.2／96 kHz，再不行改為 48 kHz，都是 24-bit PCM。'],
         ['Squeezelite', SLIM_DSD],
         ['System Output', '有處理時最高 88.2／96 kHz，DSD 升頻改以 2x PCM 輸出，之後由系統混音器再轉一次取樣率。'],
         ['WASAPI 獨佔', '繞過 Windows 混音器，取樣率依裝置支援選擇。DSD 升頻走 DoP，否則改以 4x PCM 輸出。'],
-        ['ASIO', '裝置支援時直接送原生 DSD，否則改 DoP 或 PCM。']
+        ['ASIO', '裝置支援時直接送原生 DSD，不支援 48k DSD 就改用 44.1 kHz 系列，否則改 DoP 或 PCM。']
       ]
     },
     {
