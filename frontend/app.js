@@ -19939,6 +19939,20 @@ function initMuseControls() {
   }
 
   // Left sidebar toggles
+  // 類比處理只是暫停這五項，不改它們的開關狀態。開啟其中一項就關閉類比處理，暫停中的項目隨之恢復
+  const pausedByAnalog = ['toggleMuseHeadroom', 'toggleMuseReplayGain', 'toggleMuseCrossfeed', 'toggleMusePeq', 'toggleMuseConv'];
+  document.querySelector('.muse-sidebar')?.addEventListener('change', (e) => {
+    const toggle = e.target;
+    if (!pausedByAnalog.includes(toggle.id) || !toggle.checked || !isAnalogExclusiveMode()) return;
+    state.dsp.analogProcessingEnabled = false;
+    syncDspInteractionConstraints();
+    syncPeqEditor();
+    if (window.RooDeckVisualizer) window.RooDeckVisualizer.syncAnalogMode();
+    peqScheduleReapply();
+    if (toggle.checked) e.stopPropagation(); // 原本就開著，恢復即可
+    else toggle.checked = true;
+  }, true);
+
   const editHeadroomPage = (change, reapply = true) => {
     const headroomTurnsOn = change.headroomEnabled && !state.dsp.headroomEnabled;
     Object.assign(state.dsp, normalizeHeadroomPage({ ...state.dsp, ...change }));
@@ -20132,10 +20146,6 @@ function initMuseControls() {
   const toggleMusePeq = document.getElementById('toggleMusePeq');
   if (toggleMusePeq) {
     toggleMusePeq.addEventListener('change', () => {
-      if (isAnalogExclusiveMode()) {
-        toggleMusePeq.checked = false;
-        return;
-      }
       editPeq((peq) => { peq.enabled = toggleMusePeq.checked; }, { preset: null });
       if (toggleMusePeq.checked) {
         const bypassEl = document.getElementById('toggleMuseBypassAll');
@@ -20398,13 +20408,13 @@ function updatePlayerReplayGainBadge(track = undefined) {
 function renderReplayGainPanelUI() {
   const rg = normalizeReplayGainSettings(state.dsp && state.dsp.replayGain);
   if (state.dsp) state.dsp.replayGain = rg;
-  const enabled = rg.mode !== 'off';
+  const cardMode = isAnalogExclusiveMode() ? 'off' : rg.mode;
   const toggleMuseReplayGain = document.getElementById('toggleMuseReplayGain');
-  if (toggleMuseReplayGain) toggleMuseReplayGain.checked = enabled;
+  if (toggleMuseReplayGain) toggleMuseReplayGain.checked = cardMode !== 'off';
   const statusEl = document.getElementById('museReplayGainStatus');
   if (statusEl) {
     const labelMap = { off: '停用', track: '曲目', album: '專輯', auto: '智慧' };
-    statusEl.textContent = labelMap[rg.mode] || '停用';
+    statusEl.textContent = labelMap[cardMode] || '停用';
   }
 
   document.querySelectorAll('input[name="rgMode"]').forEach(radio => {
@@ -20705,9 +20715,10 @@ function syncConvModalUI() {
 
   if (cb) cb.checked = !!conv.enabled;
   const toggleMuseConv = document.getElementById('toggleMuseConv');
-  if (toggleMuseConv) toggleMuseConv.checked = !!conv.enabled;
+  const convOn = !!conv.enabled && !isAnalogExclusiveMode();
+  if (toggleMuseConv) toggleMuseConv.checked = convOn;
   const cStatus = document.getElementById('museConvStatus');
-  if (cStatus) cStatus.textContent = conv.enabled ? '啟用' : '停用';
+  if (cStatus) cStatus.textContent = convOn ? '啟用' : '停用';
   if (card) card.classList.toggle('active', !!conv.enabled);
   if (editor) editor.style.display = 'block';
   if (badge) {
@@ -21626,18 +21637,6 @@ function isAirplayOutputZone() {
   );
 }
 
-function switchDspBlock(offToggleId, onToggleId) {
-  const set = (id, on) => {
-    const el = id && document.getElementById(id);
-    if (!el || el.checked === on) return;
-    el.checked = on;
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  };
-  set(offToggleId, false);
-  set(onToggleId, true);
-  syncDspInteractionConstraints();
-}
-
 function setDspPanelNote(panelId, text, actionLabel = '', run = null) {
   const panel = document.getElementById(panelId);
   const header = panel && panel.querySelector('.muse-panel-header');
@@ -21888,22 +21887,14 @@ function syncDspInteractionConstraints() {
   }
 
   // 8. When Analog Processing is active, disable & bypass ALL other DSP blocks (Headroom, ReplayGain, Crossfeed, PEQ, Convolution)
-  const lockNonAnalogBlock = (cardId, panelId, toggleId, statusId, actualOn, activeLabel = '啟用') => {
-    const card = document.getElementById(cardId);
+  // Their switches stay usable: turning one on turns Analog Processing off.
+  const lockNonAnalogBlock = (panelId, toggleId, statusId, actualOn, activeLabel = '啟用') => {
     const panel = document.getElementById(panelId);
     const toggle = document.getElementById(toggleId);
     const status = document.getElementById(statusId);
-    if (toggle) {
-      toggle.disabled = analogExclusive;
-      toggle.checked = analogExclusive ? false : !!actualOn;
-    }
+    if (toggle) toggle.checked = analogExclusive ? false : !!actualOn;
     if (status) {
       status.textContent = (!analogExclusive && actualOn) ? activeLabel : '停用';
-    }
-    if (card) {
-      card.classList.toggle('is-dsp-locked', analogExclusive);
-      if (analogExclusive) card.setAttribute('title', analogLockReason);
-      else card.removeAttribute('title');
     }
     if (panel) {
       panel.classList.toggle('is-dsp-locked', analogExclusive);
@@ -21922,11 +21913,11 @@ function syncDspInteractionConstraints() {
   };
   const rgNormNow = normalizeReplayGainSettings(state.dsp && state.dsp.replayGain);
   const rgLabelMap = { off: '停用', track: '曲目', album: '專輯', auto: '智慧' };
-  lockNonAnalogBlock('museCardHeadroom', 'musePanelHeadroom', 'toggleMuseHeadroom', 'museHeadroomStatus', isHeadroomPageOn(state.dsp));
-  lockNonAnalogBlock('museCardReplayGain', 'musePanelReplayGain', 'toggleMuseReplayGain', 'museReplayGainStatus', rgNormNow.mode !== 'off', rgLabelMap[rgNormNow.mode] || '啟用');
-  lockNonAnalogBlock('museCardCrossfeed', 'musePanelCrossfeed', 'toggleMuseCrossfeed', 'museCrossfeedStatus', !!(state.dsp && state.dsp.crossfeedEnabled));
-  lockNonAnalogBlock('museCardPeq', 'musePanelPeq', 'toggleMusePeq', 'musePeqStatus', !!(state.dsp && state.dsp.peq && state.dsp.peq.enabled));
-  lockNonAnalogBlock('museCardConv', 'musePanelConv', 'toggleMuseConv', 'museConvStatus', !!(state.dsp && state.dsp.conv && state.dsp.conv.enabled));
+  lockNonAnalogBlock('musePanelHeadroom', 'toggleMuseHeadroom', 'museHeadroomStatus', isHeadroomPageOn(state.dsp));
+  lockNonAnalogBlock('musePanelReplayGain', 'toggleMuseReplayGain', 'museReplayGainStatus', rgNormNow.mode !== 'off', rgLabelMap[rgNormNow.mode] || '啟用');
+  lockNonAnalogBlock('musePanelCrossfeed', 'toggleMuseCrossfeed', 'museCrossfeedStatus', !!(state.dsp && state.dsp.crossfeedEnabled));
+  lockNonAnalogBlock('musePanelPeq', 'toggleMusePeq', 'musePeqStatus', !!(state.dsp && state.dsp.peq && state.dsp.peq.enabled));
+  lockNonAnalogBlock('musePanelConv', 'toggleMuseConv', 'museConvStatus', !!(state.dsp && state.dsp.conv && state.dsp.conv.enabled));
   const bypassAllEl = document.getElementById('toggleMuseBypassAll');
   if (bypassAllEl) bypassAllEl.disabled = analogExclusive;
 
@@ -21945,20 +21936,13 @@ function syncDspInteractionConstraints() {
   // 9. 面板頂端以一行文字說明目前為何停用，並可直接切換
   if (isAirplay) setDspPanelNote('musePanelSrc', airplaySrcReason);
   else if (analogExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '類比處理使用中，取樣率轉換已停用，DSF 直通仍有效' : '類比處理使用中，取樣率轉換已停用');
-  else if (!srcExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '取樣率轉換已停用，DSF 直通仍有效' : '目前停用', '啟用', () => switchDspBlock(null, 'toggleMuseSrc'));
+  else if (!srcExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '取樣率轉換已停用，DSF 直通仍有效' : '目前停用', '啟用', () => document.getElementById('toggleMuseSrc').click());
   else if (_liveSourceActive && String(state.dsp.filterPhase || '').startsWith('sinc-')) setDspPanelNote('musePanelSrc', '即時來源改用切趾・陡降濾波器');
   else setDspPanelNote('musePanelSrc', '');
   if (srcExclusive) setDspPanelNote('musePanelAnalog', '取樣率轉換使用中，類比處理已停用');
   else setDspPanelNote('musePanelAnalog', '');
-  [
-    ['musePanelHeadroom', 'toggleMuseHeadroom'],
-    ['musePanelReplayGain', 'toggleMuseReplayGain'],
-    ['musePanelCrossfeed', 'toggleMuseCrossfeed'],
-    ['musePanelPeq', 'toggleMusePeq'],
-    ['musePanelConv', 'toggleMuseConv'],
-  ].forEach(([panelId, toggleId]) => {
-    if (analogExclusive) setDspPanelNote(panelId, '類比處理使用中，此功能已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', toggleId));
-    else setDspPanelNote(panelId, '');
+  ['musePanelHeadroom', 'musePanelReplayGain', 'musePanelCrossfeed', 'musePanelPeq', 'musePanelConv'].forEach(panelId => {
+    setDspPanelNote(panelId, analogExclusive ? '類比處理使用中，此功能已停用' : '');
   });
 
   if (changed) {

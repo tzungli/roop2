@@ -17,7 +17,7 @@
               <ul>
                 <li><strong>Leave every effect off if you need none</strong>: rooPlayer then sends the music to the output unchanged. When you want to solve a problem, turn on only the matching item, so that the difference is easier to hear.</li>
                 <li><strong>Each output device keeps its own rooDSP settings</strong>: Speakers and headphones can use different equalizers and corrections.</li>
-                <li><strong>The rooDSP menu runs from top to bottom in processing order</strong>. The exception is Analog Processing &amp; Emulation: it replaces all other processing. It and Sample Rate Conversion are mutually exclusive: turning one on turns the other off. Settings → Signal Flow shows the full order for each source.</li>
+                <li><strong>The rooDSP menu runs from top to bottom in processing order</strong>. The exception is Analog Processing &amp; Emulation: it replaces all other processing. Turning on any other item turns Analog Processing off. Effects that were on before come back; Sample Rate Conversion has to be turned on again. Settings → Signal Flow shows the full order for each source.</li>
               </ul>
 
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">rooDSP Effects</h4>
