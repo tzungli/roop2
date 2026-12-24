@@ -332,6 +332,11 @@ impl RealtimeCaptureDsp {
         Self(RealtimeDspPipeline::new(input_rate, &RealtimeDspConfig::from(cfg)))
     }
 
+    /// See [`RealtimeDspPipeline::switch_to`].
+    pub fn switch_to(&mut self, new: Self) -> bool {
+        self.0.switch_to(new.0)
+    }
+
     pub fn input_rate(&self) -> u32 {
         self.0.input_rate()
     }
@@ -1762,11 +1767,13 @@ impl CaptureDspWorker {
             let cur_gen = self.dsp_gen.load(Ordering::Acquire);
             if cur_gen != last_gen {
                 last_gen = cur_gen;
-                dsp = self.build_dsp();
+                let continued = dsp.switch_to(self.build_dsp());
                 chosen_order = dsp.dsd_order();
                 load = LoadGuard::new();
-                if let Some(ppm) = drift.trim_ppm(false) {
-                    dsp.set_clock_drift_ppm(ppm);
+                if !continued {
+                    if let Some(ppm) = drift.trim_ppm(false) {
+                        dsp.set_clock_drift_ppm(ppm);
+                    }
                 }
             }
 

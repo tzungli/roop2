@@ -178,11 +178,13 @@ const CONTEXT: usize = 1024;
 
 /// [`apply_declipper_stereo`] for live sources. Output lags by [`Self::LATENCY`] frames, because a
 /// peak can only be judged with the audio after it.
+#[derive(Clone)]
 pub struct LiveDeclipper {
     left: LiveDeclipChannel,
     right: LiveDeclipChannel,
 }
 
+#[derive(Clone)]
 struct LiveDeclipChannel {
     /// The last `HISTORY + LATENCY` input samples, as received and with rebuilt peaks
     raw: Vec<f64>,
@@ -445,11 +447,13 @@ fn split_delay(fs: f64, delay_ms: f64) -> (usize, Option<[f64; DELAY_TAPS]>) {
 
 /// [`apply_time_alignment_stereo`] for live sources. A delay that is no whole number of samples makes
 /// both channels lag by another 127 samples.
+#[derive(Clone)]
 pub struct LiveTimeAlign {
     left: LiveDelay,
     right: LiveDelay,
 }
 
+#[derive(Clone)]
 struct LiveDelay {
     gain: f64,
     kernel: Option<[f64; DELAY_TAPS]>,
@@ -468,6 +472,11 @@ impl LiveTimeAlign {
             LiveDelay { gain, kernel, buf: vec![0.0; whole + reach] }
         };
         Self { left: delay(gain_l, int_l, kernel_l), right: delay(gain_r, int_r, kernel_r) }
+    }
+
+    /// Frames until the output consists of input only.
+    pub fn lag(&self) -> usize {
+        self.left.buf.len().max(self.right.buf.len())
     }
 
     pub fn reset(&mut self) {
@@ -556,6 +565,7 @@ fn loudness_chain_for(fs: f64, attenuation_db: f64) -> Option<PeqChain> {
 }
 
 /// [`apply_iso226_loudness_stereo`] for live sources, without delay.
+#[derive(Clone)]
 pub struct LiveLoudness {
     chain: PeqChain,
     state: PeqState,

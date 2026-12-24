@@ -171,7 +171,7 @@ impl LiveExtraConfig {
 }
 
 /// Minimum-phase PEQ for live sources.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LivePeqConfig {
     #[serde(default)]
@@ -179,7 +179,7 @@ pub struct LivePeqConfig {
     pub bands: Vec<PeqBand>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveCrossfeedConfig {
     pub preset: String,
@@ -226,6 +226,22 @@ impl RealtimeDspConfig {
             warmth: self.analog_warmth.unwrap_or(0.65).clamp(0.0, 1.0),
             air_silk: self.analog_air.unwrap_or(0.0).clamp(-1.0, 1.0),
         }
+    }
+
+    fn same_analog(&self, other: &Self) -> bool {
+        let key = |c: &Self| {
+            let tuning = [c.analog_core, c.analog_harmonics, c.analog_noise, c.analog_wow, c.analog_warmth, c.analog_air];
+            (c.analog_amount, c.analog_texture, tuning)
+        };
+        self.analog_mode == other.analog_mode && key(self) == key(other)
+    }
+
+    fn same_time_align(&self, other: &Self) -> bool {
+        let key = |c: &Self| {
+            let e = &c.extra;
+            (e.delay_l_ms, e.delay_r_ms, e.balance_db, e.invert_l, e.invert_r)
+        };
+        key(self) == key(other)
     }
 }
 
@@ -627,12 +643,25 @@ fn get_or_build_realtime_bank(fs_out: f64, fs_in: f64, filter_name: &str) -> Opt
     Some((worker_bank, max_taps))
 }
 
+/// The effects from before a change of settings, faded out while the new ones take over.
+struct EffectFade {
+    old: Box<RealtimeDspPipeline>,
+    /// Frames before the fade starts, while delays in the new effects fill up
+    hold: usize,
+    len: usize,
+    pos: usize,
+}
+
 /// Unified real-time polyphase FIR upsampler + optional Sigma-Delta DSD modulator.
 ///
 /// Reuses `Arc`-cached FIR polyphase banks directly, runs heavy FIR L/R convolution in parallel,
 /// supports dynamic clock-drift trim (ASRC), and maintains internal scratch buffers so continuous
 /// packet processing avoids per-packet heap allocations.
 pub struct RealtimeDspPipeline {
+    cfg: RealtimeDspConfig,
+    fade: Option<EffectFade>,
+    /// Applied after the effects: how the headroom differs from `headroom_gain` since `switch_to`
+    effect_gain: f64,
     factor: usize,
     input_rate: u32,
     output_rate: u32,
@@ -807,6 +836,9 @@ impl RealtimeDspPipeline {
 
         if factor <= 1 {
             return Self {
+                cfg: cfg.clone(),
+                fade: None,
+                effect_gain: 1.0,
                 factor: 1,
                 input_rate: base_in,
                 output_rate,
@@ -878,6 +910,9 @@ impl RealtimeDspPipeline {
         };
 
         Self {
+            cfg: cfg.clone(),
+            fade: None,
+            effect_gain: 1.0,
             factor,
             input_rate: base_in,
             output_rate,
@@ -934,6 +969,87 @@ impl RealtimeDspPipeline {
             dsp_enabled: cfg.enabled,
             input_scaled: false,
         }
+    }
+
+    /// Replace this pipeline by `new` in the middle of a stream. With the same output format and
+    /// filter the stream goes on without a gap, and the new effects fade in over 0.3 seconds.
+    /// Otherwise `new` starts afresh and the result is `false`.
+    pub fn switch_to(&mut self, new: Self) -> bool {
+        let old = std::mem::replace(self, new);
+        let same_filter = (self.factor <= 1 && self.dsd_rate == 0) || self.cfg.filter_name == old.cfg.filter_name;
+        let same_stream = (self.input_rate, self.output_rate, self.dsd_rate, self.factor, self.pcm_bits)
+            == (old.input_rate, old.output_rate, old.dsd_rate, old.factor, old.pcm_bits);
+        if !same_filter || !same_stream {
+            return false;
+        }
+        self.continue_from(old);
+        true
+    }
+
+    fn continue_from(&mut self, mut old: Self) {
+        use std::mem::swap;
+        // Everything after the effects goes on as it was.
+        swap(&mut self.hist_l, &mut old.hist_l);
+        swap(&mut self.hist_r, &mut old.hist_r);
+        swap(&mut self.pre_resampler, &mut old.pre_resampler);
+        swap(&mut self.drift_resampler, &mut old.drift_resampler);
+        self.drift_ppm = old.drift_ppm;
+        swap(&mut self.fft_upsampler, &mut old.fft_upsampler);
+        swap(&mut self.stereo_worker, &mut old.stereo_worker);
+        swap(&mut self.tp_limiter, &mut old.tp_limiter);
+        swap(&mut self.s1_buf_l, &mut old.s1_buf_l);
+        swap(&mut self.s1_buf_r, &mut old.s1_buf_r);
+        let order = self.dsd_order();
+        swap(&mut self.dsd_mod, &mut old.dsd_mod);
+        if let Some(order) = order {
+            self.set_dsd_order(order);
+        }
+        if self.dither == old.dither && self.dac_bits == old.dac_bits {
+            swap(&mut self.pcm_dither, &mut old.pcm_dither);
+        }
+        // The upsampler applies `headroom_gain` to its past input too, so a new value would jump.
+        self.effect_gain = self.headroom_gain / old.headroom_gain;
+        self.headroom_gain = old.headroom_gain;
+
+        // Effects with the same settings go on, the others start with empty filters.
+        let mut hold = self.input_rate as usize / 100;
+        self.dc_blocker = old.dc_blocker.clone();
+        if self.cfg.radio_enhance == old.cfg.radio_enhance {
+            self.radio_enhancer = old.radio_enhancer.clone();
+        }
+        if self.cfg.same_analog(&old.cfg) {
+            self.analog_character = old.analog_character.clone();
+        }
+        if let (Some((_, state)), Some((_, before))) = (self.peq.as_mut(), old.peq.as_ref()) {
+            if self.cfg.peq == old.cfg.peq {
+                state.clone_from(before);
+            }
+        }
+        if self.cfg.extra.loudness_db == old.cfg.extra.loudness_db {
+            self.loudness = old.loudness.clone();
+        }
+        if self.cfg.crossfeed == old.cfg.crossfeed {
+            self.crossfeed = old.crossfeed.clone();
+        }
+        if self.cfg.same_time_align(&old.cfg) {
+            self.time_align = old.time_align.clone();
+        } else {
+            hold += self.time_align.as_ref().map_or(0, |t| t.lag());
+        }
+        if self.declipper.is_some() {
+            if old.declipper.is_some() {
+                self.declipper = old.declipper.clone();
+            } else {
+                hold += LiveDeclipper::LATENCY;
+            }
+        }
+        if let Some(c) = self.convolver.as_mut() {
+            if !old.convolver.as_ref().is_some_and(|before| c.continue_from(before)) {
+                hold += c.lag();
+            }
+        }
+        let len = self.input_rate as usize * 3 / 10;
+        self.fade = Some(EffectFade { old: Box::new(old), hold, len, pos: 0 });
     }
 
     pub fn input_rate(&self) -> u32 {
@@ -1005,6 +1121,7 @@ impl RealtimeDspPipeline {
     }
 
     pub fn reset(&mut self) {
+        self.fade = None;
         self.hist_l.fill(0.0);
         self.hist_r.fill(0.0);
         self.drift_ppm = 0.0;
@@ -1103,6 +1220,24 @@ impl RealtimeDspPipeline {
             }
             if let Some(t) = self.time_align.as_mut() {
                 t.process_in_place(&mut self.scratch_dc_l, &mut self.scratch_dc_r);
+            }
+        }
+        if self.effect_gain != 1.0 {
+            for x in self.scratch_dc_l.iter_mut().chain(self.scratch_dc_r.iter_mut()) {
+                *x *= self.effect_gain;
+            }
+        }
+        if let Some(mut fade) = self.fade.take() {
+            let (old_l, old_r) = fade.old.process_effects(in_l, in_r);
+            for i in 0..n {
+                let part = ((fade.pos + i).saturating_sub(fade.hold) as f64 / fade.len as f64).min(1.0);
+                let (l, r) = (&mut self.scratch_dc_l[i], &mut self.scratch_dc_r[i]);
+                *l = old_l[i] + (*l - old_l[i]) * part;
+                *r = old_r[i] + (*r - old_r[i]) * part;
+            }
+            fade.pos += n;
+            if fade.pos < fade.hold + fade.len {
+                self.fade = Some(fade);
             }
         }
         (&self.scratch_dc_l, &self.scratch_dc_r)
@@ -1244,11 +1379,12 @@ impl RealtimeDspPipeline {
         !self.dsp_enabled
             && !self.input_scaled
             && !self.has_effects()
+            && self.fade.is_none()
             && self.dac_bits == 0
             && self.factor <= 1
             && self.pre_resampler.is_none()
             && self.drift_resampler.is_none()
-            && (total_gain - 1.0).abs() < 1e-9
+            && (total_gain * self.effect_gain - 1.0).abs() < 1e-9
     }
 
     /// Bit-exact output passes with the same delay, so that switching modes leaves no gap.
@@ -1595,6 +1731,133 @@ mod tests {
                 break;
             }
         }
+    }
+
+    fn with_crossfeed(preset: &str, level: f64) -> RealtimeDspConfig {
+        RealtimeDspConfig {
+            enabled: true,
+            target_rate: 176_400,
+            crossfeed: Some(LiveCrossfeedConfig { preset: preset.into(), level }),
+            ..Default::default()
+        }
+    }
+
+    /// Play a 200 Hz tone, left only, for a second and a half, changing the settings at the given
+    /// packets of 10 ms. Returns the left output ahead of the limiter.
+    fn play_with_changes(cfg: &RealtimeDspConfig, changes: &[(usize, &RealtimeDspConfig)]) -> Vec<f64> {
+        let mut dsp = RealtimeDspPipeline::new(44_100, cfg);
+        let mut out = Vec::new();
+        for packet in 0..150 {
+            for (_, next) in changes.iter().filter(|c| c.0 == packet) {
+                assert!(dsp.switch_to(RealtimeDspPipeline::new(44_100, next)));
+            }
+            let l: Vec<f64> = (packet * 441..(packet + 1) * 441)
+                .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 200.0 * i as f64 / 44_100.0).sin())
+                .collect();
+            dsp.process_effects(&l, &vec![0.0; 441]);
+            assert!(dsp.run_stage1(dsp.headroom_gain, false));
+            out.extend_from_slice(&dsp.scratch_s1_l);
+        }
+        assert!(dsp.fade.is_none());
+        out
+    }
+
+    fn largest_step(x: &[f64]) -> f64 {
+        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn test_changing_settings_fades_without_click_or_delay() {
+        let old = with_crossfeed("meier", 1.0);
+        let new = RealtimeDspConfig { headroom_db: -3.0, ..with_crossfeed("bauer", 10.0) };
+        let (all_old, all_new) = (play_with_changes(&old, &[]), play_with_changes(&new, &[]));
+        let out = play_with_changes(&old, &[(50, &new)]);
+        assert_eq!(out.len(), all_old.len());
+
+        let at = 50 * 441 * 4;
+        // The upsampler still plays earlier input, so nothing changes at once.
+        assert!(out[..at + 1000].iter().zip(&all_old).all(|(a, b)| (a - b).abs() < 1e-12));
+        let end = at + 44_100 * 4 * 4 / 10;
+        assert!(out[end..].iter().zip(&all_new[end..]).all(|(a, b)| (a - b).abs() < 1e-9));
+        let steady = largest_step(&all_old[44_100..]).max(largest_step(&all_new[44_100..]));
+        assert!(largest_step(&out[44_100..]) < steady * 1.01);
+
+        // Never louder or quieter than both settings, per period of the tone
+        let peak = |x: &[f64]| x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let (a, b) = (peak(&all_old[44_100..]), peak(&all_new[44_100..]));
+        for period in out[44_100..].chunks_exact(882) {
+            assert!((a.min(b) * 0.99..=a.max(b) * 1.01).contains(&peak(period)));
+        }
+    }
+
+    #[test]
+    fn test_quick_changes_in_a_row_stay_smooth() {
+        let (a, b, c) = (with_crossfeed("meier", 1.0), with_crossfeed("bauer", 10.0), with_crossfeed("chumoy", 5.0));
+        let steady = largest_step(&play_with_changes(&a, &[])[44_100..]);
+        let out = play_with_changes(&a, &[(50, &b), (60, &c), (70, &a)]);
+        assert!(largest_step(&out[44_100..]) < steady * 1.01);
+    }
+
+    #[test]
+    fn test_effects_with_delay_leave_no_gap_when_switched_on() {
+        let off = RealtimeDspConfig { enabled: true, target_rate: 176_400, ..Default::default() };
+        let read: IrReader = |_| {
+            let mut ir = vec![0.0; 6000];
+            ir[3000] = 1.0;
+            Some((44_100, vec![ir]))
+        };
+        let conv = RealtimeDspConfig { ir: Some(("switch-test.wav".into(), read)), ..off.clone() };
+        let conv_crossfeed = RealtimeDspConfig { ir: conv.ir.clone(), ..with_crossfeed("meier", 1.0) };
+        let aligned = RealtimeDspConfig {
+            extra: LiveExtraConfig { declip: true, delay_l_ms: 10.0, ..Default::default() },
+            ..off.clone()
+        };
+        let steady = largest_step(&play_with_changes(&off, &[])[44_100..]);
+        for (from, to) in [(&off, &conv), (&conv, &conv_crossfeed), (&off, &aligned), (&conv, &off)] {
+            let out = play_with_changes(from, &[(50, to)]);
+            assert!(largest_step(&out[70_000..]) < steady * 1.05);
+        }
+        // An unchanged convolution goes on playing the audio it has received.
+        let out = play_with_changes(&conv, &[(50, &conv_crossfeed)]);
+        let want = play_with_changes(&conv_crossfeed, &[]);
+        let end = (50 + 32) * 441 * 4;
+        assert!(out[end..].iter().zip(&want[end..]).all(|(a, b)| (a - b).abs() < 1e-9));
+    }
+
+    #[test]
+    fn test_switching_back_to_no_processing_is_bit_exact_again() {
+        let off = RealtimeDspConfig::default();
+        let on = RealtimeDspConfig { headroom_db: -4.0, crossfeed: with_crossfeed("bauer", 5.0).crossfeed, ..off.clone() };
+        let input: Vec<f64> = (0..441).map(|i| ((i * 7919) % 100_000) as f64 / 8_388_608.0).collect();
+        let mut plain = RealtimeDspPipeline::new(44_100, &off);
+        let mut dsp = RealtimeDspPipeline::new(44_100, &on);
+        for packet in 0..60 {
+            if packet == 10 {
+                assert!(dsp.switch_to(RealtimeDspPipeline::new(44_100, &off)));
+            }
+            let (a, b) = (dsp.process_to_output(&input, &input, 1.0), plain.process_to_output(&input, &input, 1.0));
+            assert_eq!(a.len(), b.len());
+            assert!(packet < 45 || a == b, "packet {packet}");
+        }
+    }
+
+    #[test]
+    fn test_switching_keeps_dsd_stream_going_and_restarts_other_formats() {
+        let dsd = |level| RealtimeDspConfig { dsd_mode: "dsd64".into(), ..with_crossfeed("bauer", level) };
+        let mut steady = RealtimeDspPipeline::new(44_100, &dsd(2.0));
+        let mut dsp = RealtimeDspPipeline::new(44_100, &dsd(2.0));
+        let input = vec![0.1; 441];
+        for packet in 0..60 {
+            if packet == 20 {
+                assert!(dsp.switch_to(RealtimeDspPipeline::new(44_100, &dsd(9.0))));
+            }
+            let (a, b) = (dsp.process_to_output(&input, &input, 1.0), steady.process_to_output(&input, &input, 1.0));
+            assert_eq!(a.len(), b.len(), "packet {packet}");
+        }
+        assert!(!dsp.switch_to(RealtimeDspPipeline::new(44_100, &with_crossfeed("bauer", 9.0))));
+        assert_eq!(dsp.dsd_rate(), 0);
+        let other_filter = RealtimeDspConfig { filter_name: "precise-linear".into(), ..with_crossfeed("bauer", 9.0) };
+        assert!(!dsp.switch_to(RealtimeDspPipeline::new(44_100, &other_filter)));
     }
 
     #[test]

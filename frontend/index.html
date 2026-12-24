@@ -3812,7 +3812,7 @@
                       </thead>
                       <tbody>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Chu Moy</td>
+                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Chu Moy（中）</td>
                           <td style="padding: 8px 10px;">-6.9 dB</td>
                           <td style="padding: 8px 10px;">-17.2 dB</td>
                           <td style="padding: 8px 10px;">-30.2 dB</td>
@@ -3820,7 +3820,7 @@
                           <td style="padding: 8px 10px;">-1.48 dB</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Bauer</td>
+                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Bauer（強）</td>
                           <td style="padding: 8px 10px;">-5.5 dB</td>
                           <td style="padding: 8px 10px;">-15.9 dB</td>
                           <td style="padding: 8px 10px;">-29.0 dB</td>
@@ -3828,7 +3828,7 @@
                           <td style="padding: 8px 10px;">-1.75 dB</td>
                         </tr>
                         <tr>
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Jan Meier</td>
+                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Jan Meier（弱）</td>
                           <td style="padding: 8px 10px;">-10.5 dB</td>
                           <td style="padding: 8px 10px;">-20.8 dB</td>
                           <td style="padding: 8px 10px;">-33.8 dB</td>
@@ -4705,7 +4705,7 @@
                       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path></svg>
                     </span>
                     <div>
-                      <h2 class="muse-panel-title">Crossfeed</h2>
+                      <h2 class="muse-panel-title">Crossfeed <span class="muse-title-tag">耳機用</span></h2>
                     </div>
                   </div>
                 </div>
@@ -4714,19 +4714,19 @@
                   <div class="dsp-option-group">
                     <div class="dsp-option-label"><span>Crossfeed 演算法預設模式</span></div>
                     <div class="dsp-pill-selector" id="museCrossfeedPresetSelector">
-                      <button class="dsp-pill active" data-cf="chumoy">Chu Moy 經典互饋 (自然類比)</button>
-                      <button class="dsp-pill" data-cf="bauer">Bauer 錄音室標準</button>
-                      <button class="dsp-pill" data-cf="meier">Jan Meier 現代低失真</button>
+                      <button class="dsp-pill active" data-cf="chumoy">Chu Moy（中）</button>
+                      <button class="dsp-pill" data-cf="bauer">Bauer（強）</button>
+                      <button class="dsp-pill" data-cf="meier">Jan Meier（弱）</button>
                     </div>
                   </div>
 
                   <div class="muse-param-row" style="margin-top: 20px;">
                     <span class="muse-param-label">互饋強度 (Level)</span>
                     <div class="muse-param-slider-cell">
-                      <input type="range" class="muse-range-slider" id="museCrossfeedLevelSlider" min="1" max="10" value="5">
+                      <input type="range" class="muse-range-slider rg-range-slider" id="museCrossfeedLevelSlider" aria-label="互饋強度 (Level)" min="1" max="10" value="5">
                     </div>
                     <div class="muse-param-input-box">
-                      <input type="number" class="muse-number-input" id="museCrossfeedLevelInput" min="1" max="10" value="5">
+                      <input type="number" class="muse-number-input" id="museCrossfeedLevelInput" aria-label="互饋強度 (Level)" min="1" max="10" value="5">
                       <span class="muse-unit">級</span>
                     </div>
                   </div>

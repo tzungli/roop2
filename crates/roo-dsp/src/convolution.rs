@@ -78,6 +78,17 @@ impl ChannelConv {
             fft_scratch: vec![Complex64::new(0.0, 0.0); CONV_FFT_SIZE],
         }
     }
+
+    /// Go on from the audio that `other`, with the same impulse response, has received.
+    fn copy_history(&mut self, other: &Self) {
+        self.ring.clone_from(&other.ring);
+        self.ring_pos = other.ring_pos;
+        self.window.clone_from(&other.window);
+        self.fill_count = other.fill_count;
+        self.out.clone_from(&other.out);
+        self.out_pos = other.out_pos;
+        self.out_len = other.out_len;
+    }
 }
 
 pub struct ConvolutionEngine {
@@ -671,6 +682,30 @@ impl LiveConvolver {
             _ => return None,
         };
         Some(Self { ir, fs, engine })
+    }
+
+    /// Frames from the start of a stream to the main impulse of its first sample.
+    pub fn lag(&self) -> usize {
+        CONV_BLOCK_SIZE + self.ir.delay
+    }
+
+    /// Go on from the audio that `other` has received. `false` when it plays another response.
+    pub fn continue_from(&mut self, other: &Self) -> bool {
+        if !Arc::ptr_eq(&self.ir, &other.ir) || self.fs != other.fs {
+            return false;
+        }
+        match (&mut self.engine, &other.engine) {
+            (LiveEngine::Stereo(a), LiveEngine::Stereo(b)) => {
+                a.left.copy_history(&b.left);
+                a.right.copy_history(&b.right);
+            }
+            (LiveEngine::Matrix(a), LiveEngine::Matrix(b)) => {
+                a.ll.copy_history(&b.ll);
+                a.rr.copy_history(&b.rr);
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub fn reset(&mut self) {

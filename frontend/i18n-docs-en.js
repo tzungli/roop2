@@ -890,7 +890,7 @@
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Chu Moy</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Chu Moy (Medium)</td>
                       <td style="padding: 8px 10px;">-6.9 dB</td>
                       <td style="padding: 8px 10px;">-17.2 dB</td>
                       <td style="padding: 8px 10px;">-30.2 dB</td>
@@ -898,7 +898,7 @@
                       <td style="padding: 8px 10px;">-1.48 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Bauer</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Bauer (Strong)</td>
                       <td style="padding: 8px 10px;">-5.5 dB</td>
                       <td style="padding: 8px 10px;">-15.9 dB</td>
                       <td style="padding: 8px 10px;">-29.0 dB</td>
@@ -906,7 +906,7 @@
                       <td style="padding: 8px 10px;">-1.75 dB</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Jan Meier</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Jan Meier (Light)</td>
                       <td style="padding: 8px 10px;">-10.5 dB</td>
                       <td style="padding: 8px 10px;">-20.8 dB</td>
                       <td style="padding: 8px 10px;">-33.8 dB</td>

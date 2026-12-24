@@ -372,6 +372,11 @@ impl RealtimeAirPlayDsp {
         Self(RealtimeDspPipeline::new(44_100, &RealtimeDspConfig::from(cfg)))
     }
 
+    /// See [`RealtimeDspPipeline::switch_to`].
+    pub fn switch_to(&mut self, new: Self) -> bool {
+        self.0.switch_to(new.0)
+    }
+
     pub fn output_rate(&self) -> u32 {
         self.0.output_rate()
     }
@@ -1786,12 +1791,14 @@ fn run_rtp_dsp_worker(
         {
             if let Ok(cfg) = ctrl.dsp_config.read() {
                 active_gen = desired_gen;
-                dsp = RealtimeAirPlayDsp::new(&cfg);
+                let continued = dsp.switch_to(RealtimeAirPlayDsp::new(&cfg));
                 active_out_rate = dsp.output_rate();
                 active_dsd_rate = dsp.dsd_rate();
                 active_pcm_bits = dsp.pcm_bits();
-                drift_integral_ppm = 0.0;
-                last_applied_ppm = 0.0;
+                if !continued {
+                    drift_integral_ppm = 0.0;
+                    last_applied_ppm = 0.0;
+                }
             }
         }
 

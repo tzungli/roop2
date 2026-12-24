@@ -13478,6 +13478,19 @@ button.np-info-chip:hover {
   line-height: 1.2;
 }
 
+.muse-title-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 4px 8px;
+  border-radius: 2px;
+  background: var(--overview-tonal-hover);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  vertical-align: middle;
+}
+
 .muse-panel-desc {
   font-size: 13px;
   color: var(--text-muted);
@@ -13520,6 +13533,7 @@ button.np-info-chip:hover {
 }
 
 #musePanelHeadroom .muse-number-input,
+#musePanelCrossfeed .muse-number-input,
 #musePanelHeadroom .rg-param-output {
   height: 30px;
   background: var(--overview-tonal-hover) !important;

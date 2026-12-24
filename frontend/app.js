@@ -19056,8 +19056,8 @@ function updateSignalPathUI(track = null) {
       if (crossfeedOn) {
         timelineStepCrossfeed.style.display = 'flex';
         if (timelineCrossfeedDesc) {
-          const cfPresetMap = { chumoy: 'Chu Moy', bauer: 'Bauer (BS2B)', meier: 'Jan Meier' };
-          const pName = cfPresetMap[dspNow.crossfeedPreset] || 'Chu Moy';
+          const cfPresetMap = { chumoy: 'Chu Moy（中）', bauer: 'Bauer（強）', meier: 'Jan Meier（弱）' };
+          const pName = cfPresetMap[dspNow.crossfeedPreset] || cfPresetMap.chumoy;
           const lv = parseCrossfeedLevelNum(dspNow.crossfeedLevel);
           timelineCrossfeedDesc.textContent = `${pName} • 強度 ${lv}`;
         }
@@ -19285,6 +19285,31 @@ function syncHeadroomPageUI() {
   }
   setRgSlider('museLoudnessSlider', page.loudnessAttenuationDb);
   setText('museLoudnessVal', `${page.loudnessAttenuationDb.toFixed(0)} dB`);
+}
+
+function syncCrossfeedUI() {
+  const preset = ['chumoy', 'bauer', 'meier'].includes(state.dsp.crossfeedPreset) ? state.dsp.crossfeedPreset : 'chumoy';
+  document.querySelectorAll('#museCrossfeedPresetSelector .dsp-pill[data-cf]').forEach(p => {
+    p.classList.toggle('active', p.dataset.cf === preset);
+  });
+  const level = parseCrossfeedLevelNum(state.dsp.crossfeedLevel);
+  setRgSlider('museCrossfeedLevelSlider', level);
+  const input = document.getElementById('museCrossfeedLevelInput');
+  if (input) input.value = String(level);
+}
+
+function editCrossfeed(change) {
+  const before = `${state.dsp.crossfeedPreset} ${state.dsp.crossfeedLevel}`;
+  Object.assign(state.dsp, change);
+  syncCrossfeedUI();
+  if (before === `${state.dsp.crossfeedPreset} ${state.dsp.crossfeedLevel}`) return;
+  if (state.dsp.crossfeedEnabled) {
+    peqScheduleReapply();
+  } else {
+    // Not audible: playback need not restart
+    persistActiveZoneDsp();
+    updateSignalPathUI();
+  }
 }
 
 function syncDeclipUI() {
@@ -20076,21 +20101,30 @@ function initMuseControls() {
     museCrossfeedPresetSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.dsp-pill[data-cf]');
       if (!btn) return;
-      state.dsp.crossfeedPreset = btn.getAttribute('data-cf') || 'chumoy';
-      museCrossfeedPresetSelector.querySelectorAll('.dsp-pill[data-cf]').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
-      peqScheduleReapply();
+      editCrossfeed({ crossfeedPreset: btn.dataset.cf });
     });
   }
 
   const museCrossfeedLevelSlider = document.getElementById('museCrossfeedLevelSlider');
+  const museCrossfeedLevelInput = document.getElementById('museCrossfeedLevelInput');
   if (museCrossfeedLevelSlider) {
+    // While dragging, only the display follows
     museCrossfeedLevelSlider.addEventListener('input', () => {
-      state.dsp.crossfeedLevel = parseCrossfeedLevelNum(museCrossfeedLevelSlider.value);
+      setRgSlider('museCrossfeedLevelSlider', Number(museCrossfeedLevelSlider.value));
+      if (museCrossfeedLevelInput) museCrossfeedLevelInput.value = museCrossfeedLevelSlider.value;
     });
     museCrossfeedLevelSlider.addEventListener('change', () => {
-      state.dsp.crossfeedLevel = parseCrossfeedLevelNum(museCrossfeedLevelSlider.value);
-      peqScheduleReapply();
+      editCrossfeed({ crossfeedLevel: parseCrossfeedLevelNum(museCrossfeedLevelSlider.value) });
+    });
+  }
+  if (museCrossfeedLevelInput) {
+    museCrossfeedLevelInput.addEventListener('change', () => {
+      const v = Math.round(parseFloat(museCrossfeedLevelInput.value));
+      if (Number.isFinite(v)) editCrossfeed({ crossfeedLevel: peqClamp(v, 1, 10) });
+      else syncCrossfeedUI();
+    });
+    museCrossfeedLevelInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') museCrossfeedLevelInput.blur();
     });
   }
 
@@ -20323,14 +20357,7 @@ function renderDspView() {
     const statusEl = document.getElementById('museCrossfeedStatus');
     if (statusEl) statusEl.textContent = toggleMuseCrossfeed.checked ? '啟用' : '停用';
   }
-  const curCfPreset = ['chumoy', 'bauer', 'meier'].includes(state.dsp.crossfeedPreset) ? state.dsp.crossfeedPreset : 'chumoy';
-  document.querySelectorAll('#museCrossfeedPresetSelector .dsp-pill[data-cf]').forEach(p => {
-    p.classList.toggle('active', p.getAttribute('data-cf') === curCfPreset);
-  });
-  const museCrossfeedLevelSlider = document.getElementById('museCrossfeedLevelSlider');
-  if (museCrossfeedLevelSlider) {
-    museCrossfeedLevelSlider.value = String(parseCrossfeedLevelNum(state.dsp.crossfeedLevel));
-  }
+  syncCrossfeedUI();
 
   const toggleMuseBypassAll = document.getElementById('toggleMuseBypassAll');
   if (toggleMuseBypassAll) {

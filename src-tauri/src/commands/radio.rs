@@ -495,18 +495,15 @@ impl RadioPlaybackEngine {
         if pkt_rate != self.input_rate || cur_ver != self.dsp_ver {
             let rate_changed = pkt_rate != self.input_rate;
             self.input_rate = pkt_rate.max(8_000);
-            self.norm_rate =
+            let norm_rate =
                 effective_norm_rate(inner, self.input_rate, &self.codec, self.bitrate_kbps);
-            self.pre_rs = if self.input_rate != self.norm_rate {
-                Some(StreamingHermiteResampler::new(
-                    self.input_rate,
-                    self.norm_rate,
-                ))
-            } else {
-                None
-            };
+            if rate_changed || norm_rate != self.norm_rate {
+                self.norm_rate = norm_rate;
+                self.pre_rs = (self.input_rate != norm_rate)
+                    .then(|| StreamingHermiteResampler::new(self.input_rate, norm_rate));
+            }
             self.dsp_ver = cur_ver;
-            self.pipeline = build_radio_dsp_pipeline(
+            self.pipeline.switch_to(build_radio_dsp_pipeline(
                 inner,
                 app,
                 sid,
@@ -514,7 +511,7 @@ impl RadioPlaybackEngine {
                 self.norm_rate,
                 &self.codec,
                 self.bitrate_kbps,
-            );
+            ));
             if self.airplay_rs.as_ref().is_some_and(|rs| rs.input_rate() != self.norm_rate) {
                 self.airplay_rs = None;
             }
