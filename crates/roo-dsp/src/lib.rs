@@ -663,7 +663,7 @@ mod tests {
 
         // 5. Registry checks
         let list = REGISTRY.list();
-        assert_eq!(list.len(), 10);
+        assert_eq!(list.len(), 7);
         let ids: Vec<&str> = list.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -673,9 +673,6 @@ mod tests {
                 "smooth-linear",
                 "smooth-min",
                 "gauss-long",
-                "gauss-xla",
-                "gauss-hires-lp",
-                "poly-ext2",
                 "poly-ext3",
                 "sinc-m"
             ]
@@ -806,7 +803,7 @@ mod tests {
         }
         let start_out = 294_000usize; // 40,000 input frames (> SINC_M_HALF_IN = 32,767) & exact LCM multiple
         let count = 35_280usize;
-        for (name, preset) in [("sinc-M", SincLongPreset::SincM), ("gauss-xla", SincLongPreset::GaussXla)] {
+        for (name, preset) in [("sinc-M", SincLongPreset::SincM), ("poly-ext3", SincLongPreset::PolyExt3)] {
             let resampler = SincMFftResampler::new_with_preset(fs_out, src_rate, preset).expect("non-int");
             let (out_l, out_r) = resampler.upsample_range_stereo(&left, &right, start_out, start_out + count);
             let mut sig_l = 0.0;
@@ -1032,6 +1029,25 @@ mod tests {
     }
 
     #[test]
+    fn test_settings_with_removed_filters_use_the_nearest_one() {
+        for id in ["poly-ext2", "hqp-ps-ext2", "gauss-xla", "poly-sinc-gauss-xla", "hqp-gauss-xla"] {
+            assert_eq!(sinc_long_preset_for_phase(id), Some(SincLongPreset::PolyExt3), "{id}");
+        }
+        for (new, ids) in [
+            ("poly-ext3", &["poly-ext2", "hqp-ps-ext2", "gauss-xla", "poly-sinc-gauss-xla", "hqp-gauss-xla"][..]),
+            ("precise-linear", &["gauss-hires-lp", "poly-sinc-gauss-hires-lp", "hqp-gauss-hires-lp"][..]),
+        ] {
+            for id in ids {
+                assert!(REGISTRY.get(id).is_none());
+                for (out, src) in [(176_400.0, 44_100.0), (44_100.0, 96_000.0)] {
+                    let (a, b) = (REGISTRY.build_filter(out, src, id), REGISTRY.build_filter(out, src, new));
+                    assert!(a.unwrap().h == b.unwrap().h, "{id}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_asdm_ec_benchmarks() {
         use rustfft::{num_complex::Complex, FftPlanner};
 
@@ -1189,7 +1205,7 @@ mod tests {
     fn test_poly_ext2_frequency_response() {
         let src_rate = 44100.0;
         let fs_out = 176400.0;
-        let f = REGISTRY.build_filter(fs_out, src_rate, "poly-ext2").expect("poly-ext2 filter");
+        let f = build_poly_ext2_filter(fs_out, src_rate);
         assert!(!f.minimum_phase);
         assert_eq!(f.lo, -f.hi);
         assert!(f.poly_phases.is_some());
@@ -1291,133 +1307,6 @@ mod tests {
         assert!(db_nyq < -135.0, "Nyquist (22.05kHz) attenuation should be < -135dB, got {}", db_nyq);
         assert!(db_23k < -140.0, "23kHz stopband should be < -140dB, got {}", db_23k);
         assert!(db_30k < -140.0, "30kHz stopband should be < -140dB, got {}", db_30k);
-    }
-
-    #[test]
-    fn test_gauss_xla_apodizing_frequency_response_and_fft_parity() {
-        let src_rate = 44_100.0;
-        let fs_out = 176_400.0;
-        let f = REGISTRY.build_filter(fs_out, src_rate, "gauss-xla").expect("gauss-xla filter");
-        assert!(!f.minimum_phase);
-        assert_eq!(f.taps, 16_385);
-        assert_eq!(f.lo, -f.hi);
-        assert!(f.poly_phases.is_some());
-
-        // Symmetry check (strict linear phase)
-        let n = f.taps;
-        for i in 0..(n / 2) {
-            assert!(
-                (f.h[i] - f.h[n - 1 - i]).abs() < 1e-12,
-                "Non-symmetric tap at {}: {} vs {}",
-                i,
-                f.h[i],
-                f.h[n - 1 - i]
-            );
-        }
-
-        let eval_db = |freq_hz: f64| -> f64 {
-            let l = n / 2;
-            let w = 2.0 * std::f64::consts::PI * freq_hz / fs_out;
-            let mut acc = f.h[l];
-            for k in 1..=l {
-                acc += 2.0 * f.h[l + k] * (w * k as f64).cos();
-            }
-            let mag = acc.abs() / f.ratio;
-            20.0 * mag.max(1e-20).log10()
-        };
-
-        let db_1k = eval_db(1_000.0);
-        let db_20k = eval_db(20_000.0);
-        let db_21k = eval_db(21_000.0);
-        let db_21_7k = eval_db(21_700.0);
-        let db_nyq = eval_db(22_050.0);
-        let db_30k = eval_db(30_000.0);
-
-        // Verify Partitioned FFT engine parity against direct polyphase FIR
-        assert_eq!(sinc_long_preset_for_phase("gauss-xla"), Some(SincLongPreset::GaussXla));
-        assert_eq!(sinc_long_preset_for_phase("poly-sinc-gauss-xla"), Some(SincLongPreset::GaussXla));
-        let t0 = std::time::Instant::now();
-        let fft_xla = SincMFftResampler::new_with_preset(fs_out, src_rate, SincLongPreset::GaussXla)
-            .expect("gauss-xla fft");
-        let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(fft_xla.total_taps(), 16_385);
-
-        let in_len = 24_000usize;
-        let mut in_l = Vec::with_capacity(in_len);
-        let mut in_r = Vec::with_capacity(in_len);
-        for i in 0..in_len {
-            let t = i as f64 / src_rate;
-            in_l.push(0.6 * (2.0 * std::f64::consts::PI * 997.0 * t).sin() + 0.25 * (2.0 * std::f64::consts::PI * 19_000.0 * t).cos());
-            in_r.push(-0.5 * (2.0 * std::f64::consts::PI * 3_500.0 * t).sin());
-        }
-        let start_out = 6_000 * 4;
-        let end_out = start_out + 4_000 * 4;
-        let tr = std::time::Instant::now();
-        let (fft_l, fft_r) = fft_xla.upsample_range_stereo(&in_l, &in_r, start_out, end_out);
-        let run_ms = tr.elapsed().as_secs_f64() * 1000.0;
-        let (dir_l, dir_r) = fir_upsample_range_stereo(&in_l, &in_r, &f, f.ratio, start_out, end_out);
-
-        let mut max_diff = 0.0f64;
-        for i in 0..fft_l.len() {
-            max_diff = max_diff
-                .max((fft_l[i] - dir_l[i]).abs())
-                .max((fft_r[i] - dir_r[i]).abs());
-        }
-
-        println!(
-            "gauss-xla (apod): taps4x={}, build={:.2}ms, run={:.2}ms | 1k={:.4}dB, 20k={:.4}dB, 21k={:.4}dB, 21.7k={:.2}dB, 22.05k(Nyq)={:.2}dB, 30k={:.2}dB, fft_parity_max_diff={:.3e}",
-            f.taps, build_ms, run_ms, db_1k, db_20k, db_21k, db_21_7k, db_nyq, db_30k, max_diff
-        );
-
-        assert!(db_1k.abs() < 0.01, "1kHz flatness < 0.01dB, got {}", db_1k);
-        assert!(db_20k.abs() < 0.01, "20kHz flatness < 0.01dB, got {}", db_20k);
-        assert!(db_21k.abs() < 0.01, "21kHz flatness < 0.01dB, got {}", db_21k);
-        assert!(db_21_7k < -170.0, "21.7kHz apodizing zone must be < -170dB, got {}", db_21_7k);
-        assert!(db_nyq < -185.0, "Nyquist 22.05kHz must be < -185dB, got {}", db_nyq);
-        assert!(db_30k < -185.0, "30kHz stopband must be < -185dB, got {}", db_30k);
-        assert!(max_diff < 1e-11, "FFT vs direct polyphase FIR parity diff too large: {}", max_diff);
-    }
-
-    #[test]
-    fn test_gauss_hires_lp_response_and_short_ringing() {
-        let src_rate = 96_000.0;
-        let fs_out = 384_000.0;
-        let f = REGISTRY.build_filter(fs_out, src_rate, "gauss-hires-lp").expect("gauss-hires-lp");
-        assert!(!f.minimum_phase);
-        assert_eq!(f.taps, 769); // 2 * (96 * 4) + 1
-        assert!(f.poly_phases.is_some());
-
-        // Symmetry check
-        let n = f.taps;
-        for i in 0..(n / 2) {
-            assert!((f.h[i] - f.h[n - 1 - i]).abs() < 1e-12);
-        }
-
-        let eval_db = |freq_hz: f64| -> f64 {
-            let l = n / 2;
-            let w = 2.0 * std::f64::consts::PI * freq_hz / fs_out;
-            let mut acc = f.h[l];
-            for k in 1..=l {
-                acc += 2.0 * f.h[l + k] * (w * k as f64).cos();
-            }
-            20.0 * (acc.abs() / f.ratio).max(1e-20).log10()
-        };
-
-        let db_1k = eval_db(1_000.0);
-        let db_20k = eval_db(20_000.0);
-        let db_38k = eval_db(38_000.0);
-        let db_nyq = eval_db(48_000.0);
-        let db_56k = eval_db(56_000.0);
-        println!(
-            "gauss-hires-lp (96k->384k, taps={}): 1k={:.4}dB, 20k={:.4}dB, 38k={:.4}dB, 48k(Nyq)={:.2}dB, 56k={:.2}dB",
-            n, db_1k, db_20k, db_38k, db_nyq, db_56k
-        );
-
-        assert!(db_1k.abs() < 0.005);
-        assert!(db_20k.abs() < 0.005);
-        assert!(db_38k.abs() < 0.05);
-        assert!(db_nyq < -120.0, "96k Nyquist (48kHz) must be < -120dB, got {}", db_nyq);
-        assert!(db_56k < -130.0, "56kHz stopband must be < -130dB, got {}", db_56k);
     }
 
     #[test]

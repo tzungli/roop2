@@ -67,7 +67,7 @@
     '不再更動': 'No further changes', '只有最小相位': 'Minimum phase only', '取樣率轉換開啟時預設 −3 dB': 'Default −3 dB with SRC on', 'DSD 升頻時至少 −4 dB': 'At least −4 dB with DSD upsampling', '最高 384 kHz': 'Up to 384 kHz',
     '只在 DLNA 與 Squeezelite': 'DLNA and Squeezelite only', '256 kbps 以上最多輕度': 'Light at most from 256 kbps',
     '無損電台不作用': 'Off for lossless stations', '開啟時上列處理停用': 'When on, the above are off', '開啟時其他處理停用': 'When on, the rest are off',
-    '百萬階 Sinc 改用切趾・陡降': 'Sinc-1M/2M use Apod-3',
+    '百萬階 Sinc 改用切趾・陡降': 'Sinc-1M uses Apod-3',
     '電台做完音效後直接轉成 44.1 kHz，經限幅與 15 階極致整形，以 16-bit ALAC 送出。': 'After the effects, radio is resampled straight to 44.1 kHz, limited, NS-15 shaped and sent as 16-bit ALAC.',
     '取樣率轉換最高 96 kHz，之後經過系統混音器。': 'Sample rate conversion up to 96 kHz, then the system mixer.',
     '取樣率轉換最高 88.2 kHz，之後經過系統混音器。': 'Sample rate conversion up to 88.2 kHz, then the system mixer.',
