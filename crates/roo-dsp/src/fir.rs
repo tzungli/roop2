@@ -962,7 +962,7 @@ pub fn build_smooth_min_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     crate::phase::linear_to_minimum_phase(&lin)
 }
 
-/// 延伸磚牆，線性相位 (Poly-Sinc Ext2, Linear Phase — 仿 HQPlayer poly-sinc-ext2)
+/// 延伸磚牆，線性相位 (poly-ext2, Linear Phase)
 ///
 /// 演算法特點：
 /// - 超高階 Kaiser 窗多相 Sinc 濾波器（單側 640 輸入取樣點，總跨度 1,281 階，As = 175 dB）
@@ -1028,7 +1028,7 @@ pub fn build_hqp_ps_ext2_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     build_poly_ext2_filter(fs_out, src_rate)
 }
 
-/// poly-sinc-ext3 (apod)，線性相位 (Apodizing Extended Brickwall — 仿 HQPlayer poly-sinc-ext3)
+/// 切趾延伸磚牆，線性相位 (poly-ext3, Apodizing Extended Brickwall)
 ///
 /// 演算法特點：
 /// - 超長階切趾（Apodizing）Kaiser 窗多相 Sinc 濾波器（單側 2,048 輸入取樣點，總跨度 4,097 輸入階；4x 為 16,385 階、16x 為 65,537 階）
@@ -1148,7 +1148,7 @@ fn build_pure_gaussian_poly_sinc_filter(
     filter
 }
 
-/// 高斯長階，線性相位 (Gauss Long, Linear Phase — 仿 HQPlayer poly-sinc-gauss-long)
+/// 高斯長階，線性相位 (gauss-long, Linear Phase)
 ///
 /// 演算法特點：
 /// - 純高斯窗（Pure Gaussian Window）加權長階多相 Sinc 濾波器（單側 224 輸入取樣點，總跨度 449 階）
@@ -1159,7 +1159,7 @@ pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFi
     build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 224, 0.476, 0.17)
 }
 
-/// 高斯超長階切趾，線性相位 (Gauss XLA, Linear Phase Apodizing — 仿 HQPlayer poly-sinc-gauss-xla)
+/// 高斯超長階切趾，線性相位 (gauss-xla, Linear Phase Apodizing)
 ///
 /// 演算法特點：
 /// - 純高斯窗（Pure Gaussian Window）加權超長階切趾多相 Sinc 濾波器（單側 2,048 輸入取樣點，總跨度 4,097 輸入階；4x 為 16,385 階、16x 為 65,537 階）
@@ -1170,7 +1170,7 @@ pub fn build_hq_poly_sinc_gauss_xla_filter(fs_out: f64, src_rate: f64) -> FirFil
     build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 2048, 0.4830, 0.148)
 }
 
-/// 高解析專用短階純高斯線性相位 (Gauss Hi-Res LP — 仿 HQPlayer poly-sinc-gauss-hires-lp)
+/// 高解析專用短階純高斯線性相位 (gauss-hires-lp)
 ///
 /// 演算法特點：
 /// - 專為 `Nx` 高解析母帶（88.2 / 96 / 192 kHz）設計之純高斯窗短階多相 Sinc（單側 96 輸入取樣點，總跨度 193 輸入階）

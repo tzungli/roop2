@@ -29324,7 +29324,7 @@ function getRoonDeviceIconSvg(kindOrDev, isBottomBar = false) {
   }
 
   if (kind === 'bridge') {
-    // Waveform + musical note (HQPlayer / virtual audio bridge style)
+    // Waveform + musical note (virtual audio bridge style)
     return `<svg width="${w}" height="${h}" viewBox="0 0 44 32" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
       <path d="M 3 19 L 11 19 L 13 16 L 15 21 L 17.5 11 L 20 25 L 22.5 6 L 25 23 L 27.5 17 L 30 19 L 41 19"/>
       <path d="M 27 24.5 V 8.5 C 31.5 10 34 13 33.5 17" stroke-width="1.4"/>

@@ -870,7 +870,7 @@ mod tests {
         let run_ms = tr.elapsed().as_secs_f64() * 1000.0;
 
         println!(
-            "poly-sinc-ext3 (apod): taps4x={}, build={:.2}ms, run4x(1s stereo)={:.2}ms | 10k={:.4}dB, 18k={:.4}dB, 20k={:.4}dB, 21k={:.4}dB, 21.6k(pre-Nyq apod)={:.2}dB, 22.05k(Nyq)={:.2}dB, 24k={:.2}dB, 30k={:.2}dB",
+            "poly-ext3 (apod): taps4x={}, build={:.2}ms, run4x(1s stereo)={:.2}ms | 10k={:.4}dB, 18k={:.4}dB, 20k={:.4}dB, 21k={:.4}dB, 21.6k(pre-Nyq apod)={:.2}dB, 22.05k(Nyq)={:.2}dB, 24k={:.2}dB, 30k={:.2}dB",
             f.taps, build_ms, run_ms, db_10k, db_18k, db_20k, db_21k, db_21_6k, db_nyq, db_24k, db_30k
         );
 
@@ -1431,7 +1431,7 @@ mod tests {
         }
 
         println!(
-            "poly-sinc-gauss-xla (apod): taps4x={}, build={:.2}ms, run={:.2}ms | 1k={:.4}dB, 20k={:.4}dB, 21k={:.4}dB, 21.7k={:.2}dB, 22.05k(Nyq)={:.2}dB, 30k={:.2}dB, fft_parity_max_diff={:.3e}",
+            "gauss-xla (apod): taps4x={}, build={:.2}ms, run={:.2}ms | 1k={:.4}dB, 20k={:.4}dB, 21k={:.4}dB, 21.7k={:.2}dB, 22.05k(Nyq)={:.2}dB, 30k={:.2}dB, fft_parity_max_diff={:.3e}",
             f.taps, build_ms, run_ms, db_1k, db_20k, db_21k, db_21_7k, db_nyq, db_30k, max_diff
         );
 

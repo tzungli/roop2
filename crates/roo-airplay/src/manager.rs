@@ -341,7 +341,7 @@ fn render_track_for_airplay(dsp: &DspStreamOptions) -> Result<(Vec<i16>, Vec<i16
 
 /// Process 64-bit float stereo PCM for AirPlay 16-bit / 44.1 kHz ALAC transmission:
 /// 1. The effects of file playback, in the same order
-/// 2. Flagship `poly-sinc-gauss-long` (-140 dB stopband, AVX2+FMA) resampler to 44.1 kHz
+/// 2. Flagship `gauss-long` (-140 dB stopband, AVX2+FMA) resampler to 44.1 kHz
 /// 3. Analog character
 /// 4. 8x True-Peak ISP headroom protection (-0.5 dBTP)
 /// 5. 9th-order Shibata psychoacoustic noise-shaping 16-bit quantization
@@ -404,7 +404,7 @@ fn process_airplay_pcm_stages(
     // 1. Effects
     roo_streamer::apply_track_effects(dsp, src_rate, &mut left, &mut right);
 
-    // 2. Flagship poly-sinc-gauss-long (-140 dB stopband, AVX2+FMA) resampler to 44.1 kHz
+    // 2. Flagship gauss-long (-140 dB stopband, AVX2+FMA) resampler to 44.1 kHz
     if src_rate != RAOP_SAMPLE_RATE && !left.is_empty() && !right.is_empty() {
         let ratio = RAOP_SAMPLE_RATE as f64 / src_rate as f64;
         let in_len = left.len().min(right.len());

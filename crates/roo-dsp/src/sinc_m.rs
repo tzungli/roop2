@@ -156,7 +156,7 @@ const SINC_M_AS_DB: f64 = 175.0;
 const SINC_M_FC_RATIO: f64 = 0.4994; // 22,023.5 Hz at 44.1 kHz (flat to 22.00 kHz, < -175 dB at 22.05 kHz)
 
 /// Half-length of each polyphase branch in input-rate samples for `sinc-L`.
-/// Total taps per phase = 2 * 65535 + 1 = 131,071 (matching HQPlayer `131,070 × ratio`).
+/// Total taps per phase = 2 * 65535 + 1 = 131,071.
 /// At 16x oversampling (e.g. 44.1k -> 705.6k), total prototype length = 2,097,121 (~2.1 Million taps).
 pub const SINC_L_HALF_IN: i32 = 65535;
 pub const SINC_L_TAPS_PER_PHASE: usize = (2 * SINC_L_HALF_IN + 1) as usize;
@@ -165,7 +165,7 @@ pub const SINC_L_FFT_SIZE: usize = 262144; // 2 * SINC_L_BLOCK_IN > (T - 1) + B
 const SINC_L_AS_DB: f64 = 180.0;
 const SINC_L_FC_RATIO: f64 = 0.4997; // 22,036.8 Hz at 44.1 kHz (flat to 22.02 kHz, < -180 dB at 22.05 kHz)
 
-/// Half-length of each polyphase branch in input-rate samples for `poly-sinc-ext3 (apod)`.
+/// Half-length of each polyphase branch in input-rate samples for `poly-ext3`.
 /// Total taps per phase = 2 * 2048 + 1 = 4,097 (16,385 taps at 4x, 65,537 taps at 16x).
 pub const POLY_EXT3_HALF_IN: i32 = 2048;
 pub const POLY_EXT3_TAPS_PER_PHASE: usize = (2 * POLY_EXT3_HALF_IN + 1) as usize;
@@ -174,7 +174,7 @@ pub const POLY_EXT3_FFT_SIZE: usize = 16384; // 2 * 8192 > 4096 + 8192
 const POLY_EXT3_AS_DB: f64 = 195.0;
 const POLY_EXT3_FC_RATIO: f64 = 0.4820; // Apodizing cutoff: flat to 21.00 kHz, -210.4 dB at 21.60 kHz (-229.1 dB at 22.05 kHz)
 
-/// Half-length of each polyphase branch in input-rate samples for `poly-sinc-gauss-xla (apod)`.
+/// Half-length of each polyphase branch in input-rate samples for `gauss-xla`.
 /// Total taps per phase = 2 * 2048 + 1 = 4,097 (16,385 taps at 4x, 65,537 taps at 16x).
 pub const GAUSS_XLA_HALF_IN: i32 = 2048;
 pub const GAUSS_XLA_TAPS_PER_PHASE: usize = (2 * GAUSS_XLA_HALF_IN + 1) as usize;
@@ -956,13 +956,13 @@ pub fn is_sinc_l_phase(phase_id: &str) -> bool {
     matches!(phase_id, "sinc-l" | "sinc-L" | "hqp-sinc-l")
 }
 
-/// Check whether a filter phase ID selects the Partitioned FFT `poly-sinc-ext3 (apod)` engine.
+/// Check whether a filter phase ID selects the Partitioned FFT `poly-ext3` engine.
 #[inline]
 pub fn is_poly_ext3_phase(phase_id: &str) -> bool {
     matches!(phase_id, "poly-ext3" | "poly-sinc-ext3" | "hqp-ps-ext3")
 }
 
-/// Check whether a filter phase ID selects the Partitioned FFT `poly-sinc-gauss-xla (apod)` engine.
+/// Check whether a filter phase ID selects the Partitioned FFT `gauss-xla` engine.
 #[inline]
 pub fn is_gauss_xla_phase(phase_id: &str) -> bool {
     matches!(phase_id, "gauss-xla" | "poly-sinc-gauss-xla" | "hqp-gauss-xla")
