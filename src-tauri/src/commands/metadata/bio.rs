@@ -653,21 +653,17 @@ pub(super) async fn reverse_lookup_itunes_by_tracks(
     let mut seen_cids: HashSet<i64> = HashSet::new();
 
     for country in ["&country=tw", ""] {
-        if !ITUNES_LIMITER.acquire().await {
-            return None;
-        }
         let url = format!(
             "https://itunes.apple.com/search?term={}&entity=song{}&limit=6",
             urlencoding::encode(&q),
             country
         );
-        let Ok(resp) = client.get(&url).timeout(std::time::Duration::from_secs(6)).send().await else {
-            continue;
+        let request = client.get(&url).timeout(std::time::Duration::from_secs(6));
+        let resp = match ITUNES_LIMITER.send(request, false).await {
+            Ok(resp) => resp,
+            Err(HostError::Busy) => return None,
+            Err(HostError::Network) => continue,
         };
-        if resp.status() == reqwest::StatusCode::FORBIDDEN || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            ITUNES_LIMITER.trigger_cooldown(60_000);
-            return None;
-        }
         let Ok(json) = resp.json::<serde_json::Value>().await else {
             continue;
         };
@@ -694,17 +690,13 @@ pub(super) async fn reverse_lookup_itunes_by_tracks(
     let min_needed = if track_cands.len() <= 2 { 1 } else { 2 };
 
     for (cid, fuzzy_title_ok) in collection_ids.into_iter().take(2) {
-        if !ITUNES_LIMITER.acquire().await {
-            return None;
-        }
         let lookup_url = format!("https://itunes.apple.com/lookup?id={}&entity=song", cid);
-        let Ok(resp) = client.get(&lookup_url).timeout(std::time::Duration::from_secs(6)).send().await else {
-            continue;
+        let request = client.get(&lookup_url).timeout(std::time::Duration::from_secs(6));
+        let resp = match ITUNES_LIMITER.send(request, false).await {
+            Ok(resp) => resp,
+            Err(HostError::Busy) => return None,
+            Err(HostError::Network) => continue,
         };
-        if resp.status() == reqwest::StatusCode::FORBIDDEN || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            ITUNES_LIMITER.trigger_cooldown(60_000);
-            return None;
-        }
         let Ok(json) = resp.json::<serde_json::Value>().await else {
             continue;
         };
@@ -914,19 +906,15 @@ pub(super) async fn fetch_wiki_artist_discography_match(
     track_cands: &[String],
     track_cn: &[String],
 ) -> Option<WikiArtistAlbumHit> {
-    if primary_artist.is_empty() || !WIKI_LIMITER.acquire().await {
+    if primary_artist.is_empty() {
         return None;
     }
-    let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)");
     let rev_url = format!(
         "https://zh.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&redirects=1&titles={}&format=json&origin=*",
         urlencoding::encode(primary_artist)
     );
-    let resp = client.get(&rev_url).timeout(std::time::Duration::from_secs(7)).header("User-Agent", ua).send().await.ok()?;
-    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-        WIKI_LIMITER.trigger_cooldown(60_000);
-        return None;
-    }
+    let request = client.get(&rev_url).timeout(std::time::Duration::from_secs(7)).header("User-Agent", APP_USER_AGENT);
+    let resp = WIKI_LIMITER.send(request, false).await.ok()?;
     let json: serde_json::Value = resp.json().await.ok()?;
     let pages = json.pointer("/query/pages")?.as_object()?;
     let wikitext = pages
@@ -1235,8 +1223,9 @@ pub(super) async fn resolve_album_meta_and_bio(req: AlbumBioRequest) -> Option<A
         return rx.borrow().clone().flatten();
     }
 
+    let unanswered = unanswered_requests();
     let result = resolve_album_meta_and_bio_uncached(req, pq, track_cands, track_cn).await;
-    {
+    if result.is_some() || unanswered == unanswered_requests() {
         let mut cache = ALBUM_META_CACHE.lock().await;
         if cache.len() >= 240 {
             cache.clear();
@@ -1261,7 +1250,11 @@ pub(super) async fn resolve_album_meta_and_bio(req: AlbumBioRequest) -> Option<A
 
 #[tauri::command]
 pub async fn metadata_fetch_album_bio(req: AlbumBioRequest) -> Result<Option<AlbumBioResponse>, String> {
-    Ok(resolve_album_meta_and_bio(req).await)
+    let unanswered = unanswered_requests();
+    match resolve_album_meta_and_bio(req).await {
+        None if unanswered != unanswered_requests() => Err("RATE_LIMITED".to_string()),
+        found => Ok(found),
+    }
 }
 
 pub(super) async fn resolve_album_meta_and_bio_uncached(
@@ -1329,25 +1322,18 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
     let mut it_hit_val: Option<serde_json::Value> = None;
     'it_outer: for q in it_queries.into_iter().take(2) {
         for country_param in ["&country=tw", ""] {
-            if !ITUNES_LIMITER.acquire().await {
-                break 'it_outer;
-            }
-            if let Ok(resp) = client
+            let request = client
                 .get(&format!(
                     "https://itunes.apple.com/search?term={}&entity=album{}&limit=6",
                     urlencoding::encode(&q),
                     country_param
                 ))
-                .timeout(std::time::Duration::from_secs(6))
-                .send()
-                .await
-            {
-                if resp.status() == reqwest::StatusCode::FORBIDDEN
-                    || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                {
-                    ITUNES_LIMITER.trigger_cooldown(60_000);
-                    break 'it_outer;
-                }
+                .timeout(std::time::Duration::from_secs(6));
+            let reply = ITUNES_LIMITER.send(request, false).await;
+            if matches!(reply, Err(HostError::Busy)) {
+                break 'it_outer;
+            }
+            if let Ok(resp) = reply {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     let results = json.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
                     let found = results
@@ -1510,27 +1496,20 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
         };
 
         'wiki_bio_loop: for (lang, wq, en_flag) in wiki_plans {
-            if !WIKI_LIMITER.acquire().await {
-                break 'wiki_bio_loop;
-            }
             let search_url = format!(
                 "https://{}.wikipedia.org/w/api.php?action=query&list=search&srlimit=5&srsearch={}&format=json&origin=*",
                 lang,
                 urlencoding::encode(&wq)
             );
-            if let Ok(resp) = client
+            let request = client
                 .get(&search_url)
                 .timeout(std::time::Duration::from_secs(7))
-                .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION")))
-                .send()
-                .await
-            {
-                if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                    || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-                {
-                    WIKI_LIMITER.trigger_cooldown(60_000);
-                    break 'wiki_bio_loop;
-                }
+                .header("User-Agent", APP_USER_AGENT);
+            let reply = WIKI_LIMITER.send(request, false).await;
+            if matches!(reply, Err(HostError::Busy)) {
+                break 'wiki_bio_loop;
+            }
+            if let Ok(resp) = reply {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     for h in json.pointer("/query/search").and_then(|v| v.as_array()).into_iter().flatten().take(4) {
                         let hit_title = h.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -1543,9 +1522,6 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
                         {
                             continue;
                         }
-                        if !WIKI_LIMITER.acquire().await {
-                            break 'wiki_bio_loop;
-                        }
                         let variant = if lang == "zh" { "&variant=zh-tw" } else { "" };
                         let ext_url = format!(
                             "https://{}.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1{}&titles={}&format=json&origin=*",
@@ -1553,19 +1529,15 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
                             variant,
                             urlencoding::encode(hit_title)
                         );
-                        if let Ok(ext_resp) = client
+                        let request = client
                             .get(&ext_url)
                             .timeout(std::time::Duration::from_secs(7))
-                            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION")))
-                            .send()
-                            .await
-                        {
-                            if ext_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                                || ext_resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-                            {
-                                WIKI_LIMITER.trigger_cooldown(60_000);
-                                break 'wiki_bio_loop;
-                            }
+                            .header("User-Agent", APP_USER_AGENT);
+                        let reply = WIKI_LIMITER.send(request, false).await;
+                        if matches!(reply, Err(HostError::Busy)) {
+                            break 'wiki_bio_loop;
+                        }
+                        if let Ok(ext_resp) = reply {
                             if let Ok(ext_json) = ext_resp.json::<serde_json::Value>().await {
                                 if let Some(pages) = ext_json.pointer("/query/pages").and_then(|v| v.as_object()) {
                                     if let Some(raw_ext) = pages.values().next().and_then(|p| p.get("extract")).and_then(|v| v.as_str()) {
@@ -2041,52 +2013,37 @@ pub async fn metadata_fetch_artist_portrait(artist_name: String) -> Result<Optio
     let client = shared_http_client();
     let target_norm = normalize_match_str(name);
 
+    let unanswered = unanswered_requests();
+
     // 1. Deezer Public Artist Search API
-    if let Ok(resp) = client
-        .get(&format!(
-            "https://api.deezer.com/search/artist?q={}&limit=5",
-            urlencoding::encode(name)
-        ))
-        .timeout(std::time::Duration::from_secs(6))
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                let list = json.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                let hit = list
-                    .iter()
-                    .find(|a| normalize_match_str(a.get("name").and_then(|v| v.as_str()).unwrap_or("")) == target_norm)
-                    .or_else(|| list.first());
-                if let Some(h) = hit {
-                    if let Some(pic) = h
-                        .get("picture_medium")
-                        .or_else(|| h.get("picture_big"))
-                        .or_else(|| h.get("picture"))
-                        .and_then(|v| v.as_str())
-                    {
-                        if pic.starts_with("http://") || pic.starts_with("https://") {
-                            return Ok(Some(pic.to_string()));
-                        }
-                    }
-                }
+    if let Ok(list) = deezer_search_artists(name, true).await {
+        let hit = list
+            .iter()
+            .find(|a| normalize_match_str(a.get("name").and_then(|v| v.as_str()).unwrap_or("")) == target_norm)
+            .or_else(|| list.first());
+        if let Some(pic) = hit.and_then(|h| {
+            h.get("picture_medium")
+                .or_else(|| h.get("picture_big"))
+                .or_else(|| h.get("picture"))
+                .and_then(|v| v.as_str())
+        }) {
+            if pic.starts_with("http://") || pic.starts_with("https://") {
+                return Ok(Some(pic.to_string()));
             }
         }
     }
 
     // 2. Wikipedia REST Summary thumbnail (zh -> en)
     for lang in ["zh", "en"] {
-        if let Ok(resp) = client
+        let request = client
             .get(&format!(
                 "https://{}.wikipedia.org/api/rest_v1/page/summary/{}",
                 lang,
                 urlencoding::encode(name)
             ))
             .timeout(std::time::Duration::from_secs(6))
-            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION")))
-            .send()
-            .await
-        {
+            .header("User-Agent", APP_USER_AGENT);
+        if let Ok(resp) = WIKI_LIMITER.send(request, true).await {
             if resp.status().is_success() {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     if let Some(src) = json.pointer("/thumbnail/source").and_then(|v| v.as_str()) {
@@ -2099,6 +2056,10 @@ pub async fn metadata_fetch_artist_portrait(artist_name: String) -> Result<Optio
         }
     }
 
+    // Refused or offline: the page asks again later instead of remembering that there is no picture
+    if unanswered != unanswered_requests() {
+        return Err("RATE_LIMITED".to_string());
+    }
     Ok(None)
 }
 
@@ -2115,6 +2076,8 @@ pub struct ArtistBioResponse {
     pub avatar_url: String,
     pub original_image_url: String,
     pub is_from_en_wiki: bool,
+    /// No text was found, but a service was busy or offline.
+    pub incomplete: bool,
 }
 
 #[tauri::command]
@@ -2133,6 +2096,7 @@ pub async fn metadata_fetch_artist_bio(
     };
     let primary = variants.first().cloned().unwrap_or_default();
     let client = shared_http_client();
+    let unanswered = unanswered_requests();
 
     let portrait_fut = async {
         let mut found = String::new();
@@ -2181,34 +2145,22 @@ pub async fn metadata_fetch_artist_bio(
         // 2. Deezer artist search fallback
         if found.is_empty() {
             for q in variants.iter().take(2) {
-                if let Ok(resp) = client
-                    .get(&format!(
-                        "https://api.deezer.com/search/artist?q={}&limit=5",
-                        urlencoding::encode(q)
-                    ))
-                    .timeout(std::time::Duration::from_secs(6))
-                    .send()
-                    .await
-                {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        let items = json.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                        let hit = items
-                            .iter()
-                            .find(|a| artist_name_matches(a.get("name").and_then(|v| v.as_str()).unwrap_or(""), q, ""))
-                            .or_else(|| items.first());
-                        if let Some(h) = hit {
-                            if let Some(pic) = h
-                                .get("picture_xl")
-                                .or_else(|| h.get("picture_big"))
-                                .or_else(|| h.get("picture_medium"))
-                                .and_then(|v| v.as_str())
-                            {
-                                if !pic.contains("/images/artist//") {
-                                    found = pic.to_string();
-                                    break;
-                                }
-                            }
-                        }
+                let Ok(items) = deezer_search_artists(q, false).await else {
+                    continue;
+                };
+                let hit = items
+                    .iter()
+                    .find(|a| artist_name_matches(a.get("name").and_then(|v| v.as_str()).unwrap_or(""), q, ""))
+                    .or_else(|| items.first());
+                if let Some(pic) = hit.and_then(|h| {
+                    h.get("picture_xl")
+                        .or_else(|| h.get("picture_big"))
+                        .or_else(|| h.get("picture_medium"))
+                        .and_then(|v| v.as_str())
+                }) {
+                    if !pic.contains("/images/artist//") {
+                        found = pic.to_string();
+                        break;
                     }
                 }
             }
@@ -2222,20 +2174,17 @@ pub async fn metadata_fetch_artist_bio(
         let mut avatar = String::new();
         let mut orig_img = String::new();
         let mut from_en = false;
-        let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"));
 
         for v in &variants {
-            if let Ok(resp) = client
+            let request = client
                 .get(&format!(
                     "https://zh.wikipedia.org/api/rest_v1/page/summary/{}",
                     urlencoding::encode(v)
                 ))
                 .timeout(std::time::Duration::from_secs(7))
-                .header("User-Agent", ua)
-                .header("Accept-Language", "zh-tw,zh-hant;q=0.9")
-                .send()
-                .await
-            {
+                .header("User-Agent", APP_USER_AGENT)
+                .header("Accept-Language", "zh-tw,zh-hant;q=0.9");
+            if let Ok(resp) = WIKI_LIMITER.send(request, false).await {
                 if resp.status().is_success() {
                     if let Ok(json) = resp.json::<serde_json::Value>().await {
                         if json.get("type").and_then(|x| x.as_str()) != Some("disambiguation") {
@@ -2264,16 +2213,14 @@ pub async fn metadata_fetch_artist_bio(
 
         if raw_bio.is_empty() || (orig_img.is_empty() && avatar.is_empty()) {
             for v in &variants {
-                if let Ok(resp) = client
+                let request = client
                     .get(&format!(
                         "https://en.wikipedia.org/api/rest_v1/page/summary/{}",
                         urlencoding::encode(v)
                     ))
                     .timeout(std::time::Duration::from_secs(7))
-                    .header("User-Agent", ua)
-                    .send()
-                    .await
-                {
+                    .header("User-Agent", APP_USER_AGENT);
+                if let Ok(resp) = WIKI_LIMITER.send(request, false).await {
                     if resp.status().is_success() {
                         if let Ok(json) = resp.json::<serde_json::Value>().await {
                             if json.get("type").and_then(|x| x.as_str()) != Some("disambiguation") {
@@ -2323,6 +2270,7 @@ pub async fn metadata_fetch_artist_bio(
         }
     }
 
+    let incomplete = raw_bio.is_empty() && unanswered != unanswered_requests();
     let translated = if !raw_bio.is_empty() && from_en {
         crate::commands::library::util_translate_to_zh_tw(raw_bio.clone())
             .await
@@ -2338,5 +2286,6 @@ pub async fn metadata_fetch_artist_bio(
         avatar_url: avatar,
         original_image_url: orig_img,
         is_from_en_wiki: from_en,
+        incomplete,
     })
 }

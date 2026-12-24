@@ -3769,7 +3769,7 @@ async fn run_tidal_tier1_replaygain(
                     }
                     Err(TidalBgApiError::RateLimited(wait_dur)) => {
                         rate_limit_hits += 1;
-                        if rate_limit_hits >= 2 {
+                        if rate_limit_hits >= 2 || wait_dur > std::time::Duration::from_secs(60) {
                             tidal_aborted = true;
                         } else {
                             pace_sleep_async(ctrl, wait_dur, my_gen, cancel).await;
@@ -3863,7 +3863,7 @@ async fn run_tidal_tier1_replaygain(
                 Err(TidalBgApiError::RateLimited(wait_dur)) => {
                     album_had_transient_err = true;
                     rate_limit_hits += 1;
-                    if rate_limit_hits >= 2 {
+                    if rate_limit_hits >= 2 || wait_dur > std::time::Duration::from_secs(60) {
                         tidal_aborted = true;
                         break;
                     }

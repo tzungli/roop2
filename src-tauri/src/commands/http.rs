@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
+use crate::commands::metadata::{limiter_for_url, HostError};
 
 #[derive(Debug, Deserialize)]
 pub struct NativeHttpRequest {
@@ -9,6 +10,9 @@ pub struct NativeHttpRequest {
     pub headers: Option<HashMap<String, String>>,
     pub body: Option<String>,
     pub timeout_ms: Option<u64>,
+    /// Lets requests of open pages go first where a service has a queue.
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -147,10 +151,19 @@ pub async fn native_http_request(
         req_builder = req_builder.body(body);
     }
 
-    let resp = req_builder
-        .send()
-        .await
-        .map_err(|e| format!("Native HTTP send failed: {}", e))?;
+    let resp = match limiter_for_url(&request.url) {
+        Some(limiter) => match limiter.send(req_builder, request.background).await {
+            Ok(resp) => resp,
+            Err(HostError::Busy) => {
+                return Ok(NativeHttpResponse { status: 429, ok: false, headers: HashMap::new(), body: String::new() })
+            }
+            Err(HostError::Network) => return Err("Native HTTP send failed".to_string()),
+        },
+        None => req_builder
+            .send()
+            .await
+            .map_err(|e| format!("Native HTTP send failed: {}", e))?,
+    };
 
     let status = resp.status().as_u16();
     let ok = resp.status().is_success();

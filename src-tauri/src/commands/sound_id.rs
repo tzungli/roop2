@@ -17,13 +17,15 @@ use roo_library::{is_cjk_char, is_collective_artist, name_similarity, normalize_
 use crate::commands::album_edit::front_cover_url;
 use crate::commands::http::shared_http_client;
 use crate::commands::library::LibraryState;
-use crate::commands::metadata::ACOUSTID_LIMITER;
+use crate::commands::metadata::{HostError, ACOUSTID_LIMITER, APP_USER_AGENT};
 
 /// The key of this application, compiled in like the KKBOX one.
 const APP_KEY: Option<&str> = option_env!("ACOUSTID_APP_KEY");
 const API: &str = "https://api.acoustid.org/v2";
 /// As much of a song as AcoustID compares.
 const LISTEN_SECS: usize = 120;
+/// Longer pauses are reported instead of waited for.
+const LONGEST_WAIT_MS: u64 = 60_000;
 const REMEMBERED: usize = 3000;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -457,28 +459,31 @@ enum Answer {
 
 async fn ask(method: &str, user: &str, form: &[(&str, String)]) -> Answer {
     let Some(app) = app_key() else { return Answer::Refused(4) };
-    let mut pause = 1500u64;
     for _ in 0..5 {
-        while !ACOUSTID_LIMITER.acquire().await {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+        match ACOUSTID_LIMITER.cooldown_remaining_ms() {
+            0 => {}
+            wait if wait <= LONGEST_WAIT_MS => tokio::time::sleep(Duration::from_millis(wait + 50)).await,
+            _ => return Answer::Busy,
         }
         // Keys go into headers, which do not end up in logs
         let mut request = shared_http_client()
             .post(format!("{API}/{method}"))
             .timeout(Duration::from_secs(20))
-            .header("User-Agent", concat!("rooPlayer/", env!("CARGO_PKG_VERSION")))
+            .header("User-Agent", APP_USER_AGENT)
             .header("Acoustid-App-Key", &app)
             .form(form);
         if !user.is_empty() {
             request = request.header("Acoustid-User-Key", user);
         }
-        let Ok(reply) = request.send().await else { return Answer::Failed };
-        let status = reply.status();
+        let reply = match ACOUSTID_LIMITER.send(request, false).await {
+            Ok(reply) => reply,
+            Err(HostError::Busy) => continue,
+            Err(_) => return Answer::Failed,
+        };
         let body: Value = reply.json().await.unwrap_or(Value::Null);
         let code = body.pointer("/error/code").and_then(Value::as_u64);
-        if status.as_u16() == 429 || code == Some(14) {
-            ACOUSTID_LIMITER.trigger_cooldown(pause);
-            pause *= 2;
+        if code == Some(14) {
+            ACOUSTID_LIMITER.refused(None);
             continue;
         }
         return match (text(&body, "status"), code) {
