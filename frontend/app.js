@@ -22040,6 +22040,8 @@ function initDspControls() {
 // Now Playing Modal & Dynamic Online Lyrics Subsystem
 // ========================================================
 const nowPlayingLyricsCache = new Map();
+// Searches under way, so that redrawing the page does not start the same one again
+const nowPlayingLyricsPending = new Map();
 let currentSyncedLyrics = [];
 let currentActiveLyricIndex = -1;
 let nowPlayingSyncInterval = null;
@@ -22145,7 +22147,6 @@ async function fetchLyricsOnline(title, artist, album, duration, trackObj = null
   if (!title) return null;
   const cleanTitle = cleanTitleForLyrics(title);
   const cleanArt = cleanArtistForLyrics(artist);
-  const cleanAlb = album ? String(album).replace(/[\(（][^\)）]*(?:remaster|deluxe|edition|version)[^\)）]*[\)）]/gi, '').trim() : '';
   const durRounded = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? Math.round(duration) : 0;
   const filePath = trackObj ? String(trackObj.path || trackObj.filePath || '').trim() : '';
   const cacheKey = `${filePath || ''}___${cleanArt}___${cleanTitle}___${durRounded}`.toLowerCase();
@@ -22153,7 +22154,15 @@ async function fetchLyricsOnline(title, artist, album, duration, trackObj = null
   if (nowPlayingLyricsCache.has(cacheKey)) {
     return nowPlayingLyricsCache.get(cacheKey);
   }
+  if (!nowPlayingLyricsPending.has(cacheKey)) {
+    const search = searchLyrics(title, artist, album, duration, trackObj, filePath, cacheKey);
+    nowPlayingLyricsPending.set(cacheKey, search);
+    search.finally(() => nowPlayingLyricsPending.delete(cacheKey));
+  }
+  return nowPlayingLyricsPending.get(cacheKey);
+}
 
+async function searchLyrics(title, artist, album, duration, trackObj, filePath, cacheKey) {
   // 1. Check Local .lrc sidecar / embedded tag via Rust first (instant offline hit)
   if (filePath && window.electronAPI && window.electronAPI.readTrackLyrics) {
     try {
@@ -22170,22 +22179,19 @@ async function fetchLyricsOnline(title, artist, album, duration, trackObj = null
     } catch (_) {}
   }
 
-  // 2. Delegate KKBOX / LRCLIB / NetEase / QQ Music / KuGou + bilingual scoring + LRC parsing to native Rust
+  // 2. Earlier result or LRCLIB / NetEase / KuGou / QQ Music, matched and parsed in Rust (lyrics_search.rs)
   // (TIDAL lyrics intentionally excluded to prevent HTTP 429 / 503 rate limiting during playback)
   if (window.electronAPI && window.electronAPI.fetchLyrics) {
     try {
-      const kkboxId = trackObj ? (trackObj.kkboxId || (String(trackObj.id || '').startsWith('kkbox_') ? String(trackObj.id).slice(6) : null)) : null;
-      const kkboxWebUrl = trackObj && trackObj.webUrl && /kkbox\.com/i.test(trackObj.webUrl) ? trackObj.webUrl : null;
       const res = await window.electronAPI.fetchLyrics({
         title: String(title || ''),
         artist: String(artist || ''),
         album: String(album || ''),
         duration: Number(duration) || 0,
         filePath: filePath || null,
-        kkboxId: kkboxId ? String(kkboxId) : null,
-        kkboxWebUrl,
+        genre: String((trackObj && trackObj.genre) || ''),
       });
-      if (res && (res.synced || res.plain || (Array.isArray(res.lines) && res.lines.length > 0))) {
+      if (res && (res.synced || res.plain || res.instrumental)) {
         nowPlayingLyricsCache.set(cacheKey, res);
         return res;
       }
@@ -22447,6 +22453,14 @@ async function loadLyricsForNowPlaying(track) {
     if (npLyricsTranslateEnabled) {
       applyNowPlayingLyricsTranslation();
     }
+  } else if (lyricData && lyricData.instrumental) {
+    if (sourceEl) sourceEl.textContent = lyricData.source ? `純音樂 • ${lyricData.source}` : '純音樂';
+    container.innerHTML = `
+      <div class="lyrics-empty-state">
+        <div class="lyrics-empty-icon">🎶</div>
+        <div class="lyrics-empty-title">純音樂</div>
+      </div>
+    `;
   } else {
     if (sourceEl) sourceEl.textContent = '未收錄歌詞';
     const googleQuery = encodeURIComponent(`${track.title} ${track.artist} 歌詞`);
