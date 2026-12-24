@@ -19,11 +19,16 @@ pub struct AlbumCreditsResponse {
 
 #[tauri::command]
 pub async fn metadata_fetch_album_credits(
+    state: tauri::State<'_, crate::commands::library::LibraryState>,
     title: String,
     artist: String,
     track_titles: Option<Vec<String>>,
+    album_key: Option<String>,
 ) -> Result<AlbumCreditsResponse, String> {
+    let album_key = album_key.unwrap_or_default();
     let bio = resolve_album_meta_and_bio(AlbumBioRequest {
+        release_group_id: recognised_release_group(&state, &album_key).await,
+        album_key,
         title,
         artist,
         year: None,
@@ -242,7 +247,7 @@ pub(crate) async fn find_artist_by_album(album_title: String, background: bool) 
 
     // 1. KKBOX TW (when CJK)
     if has_cjk(&clean_title) {
-        if let Some(kb) = search_kkbox_album_tw(&title_variants, &[]).await {
+        if let Some(kb) = search_kkbox_album_tw(&title_variants, &[], None).await {
             if !kb.artist.is_empty() && !is_unknown_artist(&kb.artist) {
                 return Ok(Some(kb.artist));
             }

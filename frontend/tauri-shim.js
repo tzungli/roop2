@@ -524,7 +524,7 @@
     fetchAlbumBioNative: (req) => invoke('metadata_fetch_album_bio', { req }),
     fetchArtistPortraitNative: (artistName) => invoke('metadata_fetch_artist_portrait', { artistName }),
     fetchArtistBioNative: (artistName, nameVariants) => invoke('metadata_fetch_artist_bio', { artistName, nameVariants }),
-    fetchAlbumCreditsNative: (title, artist, trackTitles = null) => invoke('metadata_fetch_album_credits', { title, artist, trackTitles }),
+    fetchAlbumCreditsNative: (title, artist, trackTitles = null, albumKey = null) => invoke('metadata_fetch_album_credits', { title, artist, trackTitles, albumKey }),
     fetchWikiAlbumCreditsNative: (title, artist) => invoke('metadata_fetch_wiki_album_credits', { title, artist }),
     fetchCompilationTrackCreditsNative: (req) => invoke('metadata_fetch_compilation_track_credits', { req }),
     fetchAlbumRatingNative: (albumTitle, artistName, preferDiscogs = false, background = false) =>

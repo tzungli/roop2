@@ -1080,7 +1080,7 @@ pub(super) fn extract_artist_variants(raw: &str) -> Vec<String> {
         .replace("Ft.", ",");
     for part in normalized_seps.split([',', ';', '&', '/', '、', '|', '｜']) {
         let p = part.trim();
-        if p.is_empty() || is_unknown_artist(p) {
+        if p.is_empty() || is_unknown_artist(p) || album_match::is_role_word(p) {
             continue;
         }
         push_unique_variant(&mut out, p);
@@ -1098,10 +1098,10 @@ pub(super) fn extract_artist_variants(raw: &str) -> Vec<String> {
             }
             let cj = cjk_toks.join(" ");
             let lj = lat_toks.join(" ");
-            if cj.chars().count() >= 2 && !is_unknown_artist(&cj) {
+            if cj.chars().count() >= 2 && !is_unknown_artist(&cj) && !album_match::is_role_word(&cj) {
                 push_unique_variant(&mut out, &cj);
             }
-            if lj.chars().count() >= 2 && !is_unknown_artist(&lj) {
+            if lj.chars().count() >= 2 && !is_unknown_artist(&lj) && !album_match::is_role_word(&lj) {
                 push_unique_variant(&mut out, &lj);
             }
         }
@@ -1145,6 +1145,7 @@ pub(super) fn normalize_match_str(s: &str) -> String {
 }
 
 
+mod album_match;
 mod bio;
 mod credits;
 mod han_fold;
@@ -1409,7 +1410,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn test_live_ignore_zh_compilation_resolution() {
-        let bio = metadata_fetch_album_bio(AlbumBioRequest {
+        let bio = fetch_album_bio(AlbumBioRequest {
             title: "張清芳十年精選 CD1".to_string(),
             artist: "張清芳".to_string(),
             year: Some("1994".to_string()),
@@ -1420,6 +1421,7 @@ mod tests {
                 "雪下得太早".to_string(),
             ],
             track_count: 10,
+            ..Default::default()
         })
         .await
         .expect("album bio lookup failed")

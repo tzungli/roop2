@@ -12529,6 +12529,16 @@ function renderNetworkFolders() {
 // ----------------- Album Detail View & Web Bio / Recommendations -----------------
 const albumBioCache = createPersistentMap('roo_cache_album_bio_v3', 400);
 const _albumBioPending = new Map();
+// 比對專輯的規則有改變時加一，讓先前配錯的線上介紹重新查詢
+const ALBUM_LOOKUP_RULE = 2;
+
+function getCachedAlbumBio(album) {
+  const rawKey = `${album.title}___${album.artist || ''}`;
+  const cacheKey = `${String(album.title || '').trim().toLowerCase()}___${String(album.artist || '').trim().toLowerCase()}`;
+  // TIDAL 的樂評依專輯編號取得，不受比對規則影響
+  return [albumBioCache.get(cacheKey), albumBioCache.get(rawKey)]
+    .find(hit => hit && (hit.rule === ALBUM_LOOKUP_RULE || String(hit.sourceLabel || '').startsWith('TIDAL'))) || null;
+}
 let currentAlbumBioState = {
   originalText: '',
   translatedText: '',
@@ -12673,7 +12683,7 @@ async function resolveAlbumReviewData(album) {
   if (!album || !album.title) return null;
   const rawKey = `${album.title}___${album.artist || ''}`;
   const cacheKey = `${String(album.title || '').trim().toLowerCase()}___${String(album.artist || '').trim().toLowerCase()}`;
-  const cachedHit = albumBioCache.get(cacheKey) || albumBioCache.get(rawKey);
+  const cachedHit = getCachedAlbumBio(album);
   if (cachedHit) {
     if (cachedHit._miss) {
       if (Date.now() - (Number(cachedHit.ts) || 0) < METADATA_MISS_TTL_MS) return null;
@@ -12745,8 +12755,10 @@ async function resolveAlbumReviewData(album) {
           artist: rawArtist,
           year: album.year ? String(album.year) : null,
           trackTitles,
-          trackCount: Array.isArray(album.tracks) ? album.tracks.length : 0,
+          trackCount: (Array.isArray(album.tracks) && album.tracks.length) || Number(album.numberOfTracks || album.trackCount) || 0,
+          albumKey: canonicalAlbumKeyForJs(album) || '',
         });
+        if (!res) albumOnlineMetaCache.delete(rawKey);
         if (res) {
           if (res.coverUrl) {
             applyOnlineCoverFallbackToAlbum(album, res.coverUrl);
@@ -12762,6 +12774,8 @@ async function resolveAlbumReviewData(album) {
           if (Array.isArray(res.secondaryTypes)) onlineMeta.secondaryTypes = res.secondaryTypes;
           if (onlineMeta.releaseDate || onlineMeta.label || onlineMeta.copyright || onlineMeta.tags.length > 0 || onlineMeta.primaryType) {
             albumOnlineMetaCache.set(rawKey, onlineMeta);
+          } else {
+            albumOnlineMetaCache.delete(rawKey);
           }
           if (res.originalText || res.translatedText) {
             const entry = {
@@ -12771,7 +12785,8 @@ async function resolveAlbumReviewData(album) {
               sourceLabel: res.sourceLabel || '線上專輯資料庫',
               coverUrl: res.coverUrl || '',
               resolvedTitle: res.resolvedTitle || '',
-              onlineMeta
+              onlineMeta,
+              rule: ALBUM_LOOKUP_RULE
             };
             albumBioCache.set(cacheKey, entry);
             return entry;
@@ -12783,7 +12798,7 @@ async function resolveAlbumReviewData(album) {
       }
     }
 
-    albumBioCache.set(cacheKey, { _miss: true, ts: Date.now() });
+    albumBioCache.set(cacheKey, { _miss: true, ts: Date.now(), rule: ALBUM_LOOKUP_RULE });
     return null;
   })();
 
@@ -12953,7 +12968,7 @@ async function fetchOnlineAlbumCredits(album) {
   const rawKey = `${album.title}___${album.artist}`;
   const cacheKey = `${String(album.title || '').trim().toLowerCase()}___${String(album.artist || '').trim().toLowerCase()}`;
   const cached = albumCreditsCache.get(cacheKey) || albumCreditsCache.get(rawKey);
-  if (cached) {
+  if (cached && cached.rule === ALBUM_LOOKUP_RULE) {
     const hasPayload = Boolean(cached.label || cached.releaseDate || cached.copyright || cached.coverUrl || cached.producer || cached.composer);
     if (hasPayload) {
       if (cached.coverUrl) applyOnlineCoverFallbackToAlbum(album, cached.coverUrl);
@@ -12976,6 +12991,7 @@ async function fetchOnlineAlbumCredits(album) {
       composer: null,
       coverUrl: null,
       resolvedTitle: null,
+      rule: ALBUM_LOOKUP_RULE,
     };
 
     if (window.electronAPI && window.electronAPI.fetchAlbumCreditsNative) {
@@ -12986,7 +13002,8 @@ async function fetchOnlineAlbumCredits(album) {
         const res = await window.electronAPI.fetchAlbumCreditsNative(
           String(album.title || ''),
           String(album.artist || ''),
-          trackTitles.length ? trackTitles : null
+          trackTitles.length ? trackTitles : null,
+          canonicalAlbumKeyForJs(album) || null
         );
         if (res) {
           if (res.label) {
@@ -13009,7 +13026,7 @@ async function fetchOnlineAlbumCredits(album) {
     // Extract producer or label from cached review text if still missing
     try {
       if (!result.producer) {
-        const cachedBio = albumBioCache.get(cacheKey) || albumBioCache.get(rawKey);
+        const cachedBio = getCachedAlbumBio(album);
         const bioText = (cachedBio && !cachedBio._miss && cachedBio.originalText) ? cachedBio.originalText : '';
         if (bioText) {
           const prodMatch = bioText.match(/(?:produced by|producers include|producer(?:\(s\))?\s*:)\s*([^.,\n]+)/i);
@@ -23274,9 +23291,8 @@ async function renderNowPlayingAlbumInfo(track, foundAlbum) {
   });
 
   const albumObj = foundAlbum || { title: albumTitle, artist: albumArtist, tracks: [track] };
-  const cacheKey = `${albumObj.title}___${albumObj.artist || ''}`;
-  if (albumBioCache.has(cacheKey)) {
-    const cached = albumBioCache.get(cacheKey);
+  const cached = getCachedAlbumBio(albumObj);
+  if (cached) {
     const preferEn = (localStorage.getItem('rooplayer_language') === 'en');
     const cachedText = (preferEn && cached.isFromEnWiki && cached.originalText)
       ? cached.originalText
