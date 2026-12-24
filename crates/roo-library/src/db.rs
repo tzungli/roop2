@@ -5,8 +5,8 @@ use std::path::Path;
 use anyhow::Result;
 use crate::credits::{
     canonical_album_key, canonical_album_key_for_track, dedup_roles_sorted,
-    extract_artist_credits_from_track, normalize_person_name, now_unix_secs,
-    role_match_weight, AlbumComparisonMatch, CreditDirectoryEntry, CreditRecord,
+    extract_artist_credits_from_track, is_lyrics_text_or_sort_key, is_publisher_only_role,
+    normalize_person_name, now_unix_secs, person_match_key, role_match_weight, AlbumComparisonMatch, CreditDirectoryEntry, CreditRecord,
     CreditStatsSummary, PersonCollaborator, PersonCreditAlbumEntry, PersonCreditTrackEntry,
     PersonCreditsBundle, SharedCreditPerson,
 };
@@ -1290,6 +1290,57 @@ impl LibraryDatabase {
         Ok(saved)
     }
 
+    /// Removes credit rows that earlier versions misread as people: lyrics text, sort names and
+    /// music publishers. Only touches this derived table, never the audio files or their tags.
+    pub fn remove_misread_credits(&self) -> Result<usize> {
+        let mut conn = self.conn.lock().unwrap();
+        let mut ids: Vec<i64> = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT rowid, role_raw FROM track_credits
+                 WHERE role_raw LIKE '%lyric%' OR role_raw LIKE '%sort%'
+                    OR role_raw LIKE '%publish%' OR role_raw LIKE '%出版%'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for (id, raw) in rows.flatten() {
+                // Tag names are stored in capitals; ordinary role labels such as "Lyrics" stay
+                let is_tag_name = !raw.chars().any(char::is_lowercase);
+                if is_publisher_only_role(&raw) || (is_tag_name && is_lyrics_text_or_sort_key(&raw)) {
+                    ids.push(id);
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached("DELETE FROM track_credits WHERE rowid = ?1")?;
+            for id in &ids {
+                stmt.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
+    /// Every stored spelling whose match key satisfies `wanted`, grouped by that key.
+    fn person_spellings(
+        conn: &Connection,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<HashMap<String, Vec<String>>> {
+        let mut stmt = conn.prepare("SELECT DISTINCT person_norm FROM track_credits")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        for norm in rows.flatten() {
+            let key = person_match_key(&norm);
+            if !key.is_empty() && wanted(&key) {
+                out.entry(key).or_default().push(norm);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn get_all_credits(&self) -> Result<Vec<CreditRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -2181,23 +2232,26 @@ impl LibraryDatabase {
     ) -> Result<(HashMap<String, String>, HashMap<String, String>)> {
         let mut by_track = HashMap::new();
         let mut by_album = HashMap::new();
-        let q_norm = normalize_person_name(query);
-        if q_norm.is_empty() {
+        let q_key = person_match_key(query);
+        if q_key.is_empty() {
             return Ok((by_track, by_album));
         }
         let conn = self.conn.lock().unwrap();
+        let spellings = Self::person_spellings(&conn, |key| key.contains(&q_key))?;
         let mut stmt = conn.prepare(
             "SELECT track_id, album_key, person_name FROM track_credits
-             WHERE role = 'composer' AND instr(person_norm, ?1) > 0",
+             WHERE role = 'composer' AND person_norm = ?1",
         )?;
-        let rows = stmt.query_map([q_norm], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-        })?;
-        for (track_id, album_key, name) in rows.flatten() {
-            if track_id.is_empty() {
-                by_album.entry(album_key).or_insert(name);
-            } else {
-                by_track.entry(track_id).or_insert(name);
+        for norm in spellings.into_values().flatten() {
+            let rows = stmt.query_map([norm], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })?;
+            for (track_id, album_key, name) in rows.flatten() {
+                if track_id.is_empty() {
+                    by_album.entry(album_key).or_insert(name);
+                } else {
+                    by_track.entry(track_id).or_insert(name);
+                }
             }
         }
         Ok((by_track, by_album))
@@ -2210,8 +2264,16 @@ impl LibraryDatabase {
         limit: usize,
     ) -> Result<Vec<CreditDirectoryEntry>> {
         let conn = self.conn.lock().unwrap();
-        let q_norm = query.map(normalize_person_name).unwrap_or_default();
+        let q_key = query.map(person_match_key).unwrap_or_default();
         let rf = role_filter.unwrap_or("").trim().to_lowercase();
+        let spellings = Self::person_spellings(&conn, |key| key.contains(&q_key))?;
+        let key_of: HashMap<String, String> = spellings
+            .into_iter()
+            .flat_map(|(key, norms)| norms.into_iter().map(move |n| (n, key.clone())))
+            .collect();
+        if key_of.is_empty() {
+            return Ok(Vec::new());
+        }
 
         let mut stmt = conn.prepare(
             "SELECT person_norm, person_name, role, album_key, track_id FROM track_credits",
@@ -2228,6 +2290,7 @@ impl LibraryDatabase {
 
         struct Acc {
             display_name: String,
+            norm: String,
             roles: BTreeSet<String>,
             albums: HashSet<String>,
             tracks: HashSet<String>,
@@ -2237,11 +2300,12 @@ impl LibraryDatabase {
             if !rf.is_empty() && rf != "all" && role != rf {
                 continue;
             }
-            if !q_norm.is_empty() && !p_norm.contains(&q_norm) {
+            let Some(key) = key_of.get(&p_norm) else {
                 continue;
-            }
-            let entry = by_person.entry(p_norm).or_insert_with(|| Acc {
+            };
+            let entry = by_person.entry(key.clone()).or_insert_with(|| Acc {
                 display_name: p_name.clone(),
+                norm: p_norm.clone(),
                 roles: BTreeSet::new(),
                 albums: HashSet::new(),
                 tracks: HashSet::new(),
@@ -2256,11 +2320,22 @@ impl LibraryDatabase {
             }
         }
 
+        // With a query: exact names first, then names that start with it, then the rest
+        let rank = |norm: &str| {
+            let key = person_match_key(norm);
+            if q_key.is_empty() || key == q_key {
+                0
+            } else if key.starts_with(&q_key) {
+                1
+            } else {
+                2
+            }
+        };
         let mut list: Vec<CreditDirectoryEntry> = by_person
-            .into_iter()
-            .map(|(p_norm, acc)| CreditDirectoryEntry {
+            .into_values()
+            .map(|acc| CreditDirectoryEntry {
                 person_name: acc.display_name,
-                person_norm: p_norm,
+                person_norm: acc.norm,
                 roles: dedup_roles_sorted(acc.roles),
                 album_count: acc.albums.len(),
                 track_count: acc.tracks.len(),
@@ -2268,8 +2343,9 @@ impl LibraryDatabase {
             .collect();
 
         list.sort_by(|a, b| {
-            b.album_count
-                .cmp(&a.album_count)
+            rank(&a.person_norm)
+                .cmp(&rank(&b.person_norm))
+                .then_with(|| b.album_count.cmp(&a.album_count))
                 .then_with(|| b.track_count.cmp(&a.track_count))
                 .then_with(|| a.person_name.cmp(&b.person_name))
         });
@@ -2296,7 +2372,7 @@ impl LibraryDatabase {
                 continue;
             }
             let entry = src_people
-                .entry(c.person_norm.clone())
+                .entry(person_match_key(&c.person_norm))
                 .or_insert_with(|| (c.person_name.clone(), BTreeSet::new()));
             if c.person_name.len() >= entry.0.len() {
                 entry.0 = c.person_name.clone();
@@ -2313,8 +2389,13 @@ impl LibraryDatabase {
             return Ok(Vec::new());
         }
 
-        let person_keys: Vec<String> = src_people.keys().cloned().collect();
         let conn = self.conn.lock().unwrap();
+        let spellings = Self::person_spellings(&conn, |key| src_people.contains_key(key))?;
+        let key_of: HashMap<String, String> = spellings
+            .into_iter()
+            .flat_map(|(key, norms)| norms.into_iter().map(move |n| (n, key.clone())))
+            .collect();
+        let person_keys: Vec<String> = key_of.keys().cloned().collect();
 
         #[derive(Default)]
         struct CandAlbumAcc {
@@ -2440,7 +2521,9 @@ impl LibraryDatabase {
                 if !track_id.is_empty() {
                     acc.track_ids.insert(track_id);
                 }
-                acc.overlap_roles.entry(person_norm).or_default().insert(cand_role);
+                if let Some(key) = key_of.get(&person_norm) {
+                    acc.overlap_roles.entry(key.clone()).or_default().insert(cand_role);
+                }
             }
         }
 
@@ -2467,7 +2550,7 @@ impl LibraryDatabase {
 
                     shared_people.push(SharedCreditPerson {
                         person_name: display_name.clone(),
-                        person_norm: p_norm.clone(),
+                        person_norm: normalize_person_name(display_name),
                         src_roles,
                         cand_roles,
                     });
@@ -2530,8 +2613,13 @@ impl LibraryDatabase {
 
         let rf = role_filter.unwrap_or("").trim().to_lowercase();
         let conn = self.conn.lock().unwrap();
+        let p_key = person_match_key(&p_norm);
+        let names: Vec<String> = Self::person_spellings(&conn, |key| key == p_key)?
+            .into_values()
+            .flatten()
+            .collect();
 
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT tc.track_id, tc.album_key, tc.person_name, tc.role, tc.role_raw,
                     COALESCE(tr.title, ''), COALESCE(tr.album, ''), COALESCE(NULLIF(tr.album_artist, ''), tr.artist, ''),
                     COALESCE(tr.artist, ''), COALESCE(tr.is_tidal, 0), tr.tidal_id, tr.tidal_album_id, tr.year, tr.cover_path,
@@ -2540,8 +2628,9 @@ impl LibraryDatabase {
              FROM track_credits tc
              LEFT JOIN tracks tr ON tr.id = tc.track_id
              LEFT JOIN album_credit_status st ON st.album_key = tc.album_key
-             WHERE tc.person_norm = ?1",
-        )?;
+             WHERE tc.person_norm IN ({})",
+            vec!["?"; names.len()].join(",")
+        ))?;
 
         struct AlbAcc {
             album_key: String,
@@ -2563,7 +2652,7 @@ impl LibraryDatabase {
         let mut seen_track_roles: HashSet<(String, String)> = HashSet::new();
         let mut raw_album_keys: HashSet<String> = HashSet::new();
 
-        let rows = stmt.query_map(params![p_norm], |row| {
+        let rows = stmt.query_map(rusqlite::params_from_iter(&names), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -2717,25 +2806,20 @@ impl LibraryDatabase {
 
         // Compute frequent collaborators across all shared albums for infinite Roon-like graph traversal
         let mut collab_map: HashMap<String, (String, HashSet<String>, BTreeSet<String>)> = HashMap::new();
+        let mut key_cache: HashMap<String, String> = HashMap::new();
         let a_keys_vec: Vec<String> = raw_album_keys.into_iter().collect();
         for chunk in a_keys_vec.chunks(400) {
             if chunk.is_empty() {
                 continue;
             }
-            let ph: Vec<String> = (2..=(chunk.len() + 1)).map(|i| format!("?{}", i)).collect();
             let sql_fixed = format!(
                 "SELECT person_norm, person_name, role, album_key
                  FROM track_credits
-                 WHERE person_norm != ?1 AND album_key IN ({})",
-                ph.join(",")
+                 WHERE album_key IN ({})",
+                vec!["?"; chunk.len()].join(",")
             );
             let mut stmt = conn.prepare(&sql_fixed)?;
-            let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
-            params_vec.push(&p_norm);
-            for k in chunk {
-                params_vec.push(k);
-            }
-            let rows = stmt.query_map(params_vec.as_slice(), |row| {
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -2744,8 +2828,15 @@ impl LibraryDatabase {
                 ))
             })?;
             for (cn, c_disp, crole, cak) in rows.flatten() {
-                let entry = collab_map
+                let key = key_cache
                     .entry(cn)
+                    .or_insert_with_key(|n| person_match_key(n))
+                    .clone();
+                if key == p_key {
+                    continue;
+                }
+                let entry = collab_map
+                    .entry(key)
                     .or_insert_with(|| (c_disp.clone(), HashSet::new(), BTreeSet::new()));
                 if c_disp.len() > entry.0.len() {
                     entry.0 = c_disp;
@@ -2757,9 +2848,9 @@ impl LibraryDatabase {
 
         let mut collaborators: Vec<PersonCollaborator> = collab_map
             .into_iter()
-            .map(|(cn, (disp, albs, rset))| PersonCollaborator {
+            .map(|(_, (disp, albs, rset))| PersonCollaborator {
+                person_norm: normalize_person_name(&disp),
                 person_name: disp,
-                person_norm: cn,
                 shared_albums: albs.len(),
                 roles: dedup_roles_sorted(rset),
             })
@@ -4283,6 +4374,80 @@ mod tests {
         assert_eq!(by_album.get("local:b||x").map(String::as_str), Some("C.P.E. Bach"));
         assert!(db.find_composer_matches("%").unwrap().0.is_empty());
         assert!(db.find_composer_matches("  ").unwrap().0.is_empty());
+    }
+
+    fn credit(track: &str, album: &str, name: &str, role: &str, raw: &str) -> CreditRecord {
+        CreditRecord {
+            track_id: track.to_string(),
+            album_key: album.to_string(),
+            person_name: name.to_string(),
+            person_norm: normalize_person_name(name),
+            role: role.to_string(),
+            role_raw: raw.to_string(),
+            source: "local_tag".to_string(),
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn test_remove_misread_credits_keeps_real_people() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        db.upsert_credits(
+            &[
+                credit("t1", "local:a||x", "First line of the song", "lyricist", "UNSYNCEDLYRICS"),
+                credit("t1", "local:a||x", "Bach, Johann Sebastian", "composer", "COMPOSERSORT"),
+                credit("t1", "local:a||x", "Some Music Ltd", "musician", "Music Publisher"),
+                credit("t1", "local:a||x", "林夕", "lyricist", "Lyricist"),
+                credit("t1", "local:a||x", "Bob", "lyricist", "Lyrics"),
+                credit("t1", "local:a||x", "Ann", "composer", "Composer, Publisher"),
+                credit("t1", "local:a||x", "Eve", "lyricist", "LYRICS BY"),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(db.remove_misread_credits().unwrap(), 3);
+        assert_eq!(db.remove_misread_credits().unwrap(), 0);
+        let mut left: Vec<String> = db.get_all_credits().unwrap().into_iter().map(|c| c.person_name).collect();
+        left.sort();
+        assert_eq!(left, vec!["Ann", "Bob", "Eve", "林夕"]);
+    }
+
+    #[test]
+    fn test_person_lookups_ignore_spelling_differences() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        db.upsert_credits(
+            &[
+                credit("t1", "local:a||x", "Antonín Dvořák", "composer", "Composer"),
+                credit("t2", "local:b||y", "Antonin Dvorak", "composer", "Composer"),
+                credit("t1", "local:a||x", "張學友", "artist", "Artist"),
+                credit("t2", "local:b||y", "张学友", "artist", "Artist"),
+                credit("t3", "local:c||z", "Someone Else", "composer", "Composer"),
+            ],
+            &[
+                AlbumStatusInput { album_key: "local:a||x".into(), album_title: "A".into(), album_artist: "X".into(), ..Default::default() },
+                AlbumStatusInput { album_key: "local:b||y".into(), album_title: "B".into(), album_artist: "Y".into(), ..Default::default() },
+            ],
+        )
+        .unwrap();
+
+        let person = db.query_person_credits("Dvorak, Antonin", None).unwrap();
+        assert!(person.albums.is_empty(), "word order is not guessed");
+        let person = db.query_person_credits("ANTONÍN DVORAK", None).unwrap();
+        assert_eq!(person.albums.len(), 2);
+        assert_eq!(person.collaborators.len(), 1);
+        assert_eq!(person.collaborators[0].shared_albums, 2);
+
+        let people = db.list_credit_people(None, Some("dvorak"), 10).unwrap();
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].album_count, 2);
+        assert_eq!(db.list_credit_people(None, Some("张学"), 10).unwrap().len(), 1);
+        assert_eq!(db.list_credit_people(None, None, 10).unwrap().len(), 3);
+        assert_eq!(db.find_composer_matches("dvořák").unwrap().0.len(), 2);
+
+        let related = db.compare_album_credits("local:a||x", &["t1".to_string()], &[], None, 10).unwrap();
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].album_key, "local:b||y");
+        assert_eq!(related[0].shared_count, 2);
     }
 
     #[test]

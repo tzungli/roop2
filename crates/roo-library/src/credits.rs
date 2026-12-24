@@ -4,6 +4,7 @@ use lofty::file::TaggedFileExt;
 use lofty::tag::{ItemKey, Tag};
 use serde::{Deserialize, Serialize};
 use crate::db::TrackRecord;
+use crate::matching::{fold_char_ascii_diacritic, fold_t2s_char};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +159,47 @@ pub fn normalize_person_name(raw: &str) -> String {
     lowered
 }
 
+/// Spelling-insensitive form of a name, used only to compare names (never stored): ignores case,
+/// accents, punctuation, spaces and Traditional/Simplified differences. Names that consist of
+/// symbols only are returned as they are, so they never match each other by accident.
+pub fn person_match_key(raw: &str) -> String {
+    let norm = normalize_person_name(raw);
+    let key: String = norm
+        .chars()
+        .map(|ch| fold_t2s_char(fold_char_ascii_diacritic(ch)))
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if key.is_empty() {
+        norm
+    } else {
+        key
+    }
+}
+
+/// Music publishers are companies that own the rights, not people who took part in the recording.
+pub fn is_publisher_role(raw_role: &str) -> bool {
+    raw_role.to_lowercase().contains("publish") || raw_role.contains("出版")
+}
+
+/// A publisher role with no musical role next to it (unlike "Composer, Publisher").
+pub fn is_publisher_only_role(raw_role: &str) -> bool {
+    is_publisher_role(raw_role)
+        && raw_role
+            .split([',', '/', ';', '&'])
+            .all(|part| part.trim().is_empty() || is_publisher_role(part))
+}
+
+/// Tag names that look like a credit but hold something else: the lyrics themselves
+/// (`UNSYNCEDLYRICS`, `LYRICS`) or a sort name (`COMPOSERSORT`).
+pub fn is_lyrics_text_or_sort_key(raw_key: &str) -> bool {
+    let k = raw_key.to_uppercase();
+    if k.contains("SORT") {
+        return true;
+    }
+    k.contains("LYRIC") && !k.contains("LYRICIST") && !k.contains("LYRICS BY") && !k.contains("LYRICSBY") && !k.contains("LYRIC BY")
+}
+
 pub fn canonical_album_key(
     is_tidal: bool,
     tidal_album_id: Option<&str>,
@@ -222,6 +264,7 @@ pub fn normalize_credit_roles(raw_role: &str) -> Vec<&'static str> {
         || lower.contains("publicist")
         || lower.contains("liner notes")
         || lower.contains("copyright")
+        || is_publisher_only_role(&lower)
     {
         return vec![];
     }
@@ -478,6 +521,9 @@ fn parse_involved_or_musician_pairs(
             for pair in parts.chunks(2) {
                 let role_label = pair[0];
                 let person_str = pair[1];
+                if is_publisher_only_role(role_label) {
+                    continue;
+                }
                 let roles = normalize_credit_roles(role_label);
                 let eff_role = roles.first().copied().unwrap_or(default_role);
                 for name in split_multi_delimiters(person_str) {
@@ -493,6 +539,9 @@ fn parse_involved_or_musician_pairs(
             let l = left.trim();
             let r = right.trim();
             if !l.is_empty() && !r.is_empty() && l.len() <= 40 {
+                if is_publisher_only_role(l) {
+                    continue;
+                }
                 let roles = normalize_credit_roles(l);
                 let eff_role = roles.first().copied().unwrap_or(default_role);
                 push_credit_entry(out, seen, track_id, album_key, r, eff_role, l, source, updated_at);
@@ -598,6 +647,9 @@ pub fn extract_credits_from_tag(
                     .trim_start_matches("TXXX:")
                     .trim_start_matches("----:COM.APPLE.ITUNES:")
                     .trim();
+                if is_lyrics_text_or_sort_key(k_clean) {
+                    continue;
+                }
                 if matches!(k_clean, "INVOLVEDPEOPLE" | "TIPL" | "IPLS" | "TMCL" | "CREDITS") {
                     parse_involved_or_musician_pairs(val, "musician", track_id, album_key, source, ts, &mut out, &mut seen);
                 } else if k_clean.contains("PRODUCER") || k_clean.contains("EXECUTIVE PRODUCER") {
@@ -619,6 +671,20 @@ pub fn extract_credits_from_tag(
                     for token in split_multi_delimiters(val) {
                         let (name, pr) = parse_name_and_paren_role(&token);
                         push_credit_entry(&mut out, &mut seen, track_id, album_key, &name, "composer", pr.as_deref().unwrap_or(raw_key.trim()), source, ts);
+                    }
+                } else if matches!(
+                    k_clean,
+                    "ORCHESTRA" | "ENSEMBLE" | "CHOIR" | "CHORUS" | "SOLOIST" | "SOLOISTS"
+                ) {
+                    let label = match k_clean {
+                        "ORCHESTRA" => "Orchestra",
+                        "ENSEMBLE" => "Ensemble",
+                        "CHOIR" | "CHORUS" => "Choir",
+                        _ => "Soloist",
+                    };
+                    for token in split_multi_delimiters(val) {
+                        let (name, _) = parse_name_and_paren_role(&token);
+                        push_credit_entry(&mut out, &mut seen, track_id, album_key, &name, "musician", label, source, ts);
                     }
                 } else if matches!(
                     k_clean,
@@ -702,7 +768,7 @@ pub fn parse_credit_inputs(items: &[serde_json::Value], default_source: &str) ->
         let explicit_role = v.get("role").and_then(|x| x.as_str()).unwrap_or("").trim();
         let source = v.get("source").and_then(|x| x.as_str()).unwrap_or(default_source).trim().to_string();
 
-        if album_key.is_empty() || person_raw.is_empty() {
+        if album_key.is_empty() || person_raw.is_empty() || is_publisher_only_role(role_raw_str) {
             continue;
         }
         let roles: Vec<&'static str> = if matches!(explicit_role, "artist" | "producer" | "composer" | "lyricist" | "arranger" | "musician" | "engineer") {
@@ -809,6 +875,64 @@ mod tests {
         assert_eq!(out[0].role_raw, "Guitar");
         assert_eq!(out[1].person_name, "Steve Gadd");
         assert_eq!(out[1].role_raw, "Drums");
+    }
+
+    #[test]
+    fn test_person_match_key_ignores_spelling_differences_only() {
+        assert_eq!(person_match_key("Antonín Dvořák"), person_match_key("ANTONIN DVORAK"));
+        assert_eq!(person_match_key("J.S. Bach"), person_match_key("J. S. Bach"));
+        assert_eq!(person_match_key("張學友"), person_match_key("张学友"));
+        assert_ne!(person_match_key("張學友"), person_match_key("張學良"));
+        assert_ne!(person_match_key("Jacky Cheung"), person_match_key("張學友"));
+        assert_eq!(person_match_key("!!!"), "!!!");
+        assert_eq!(person_match_key("Unknown Artist"), "");
+    }
+
+    #[test]
+    fn test_lyrics_text_sort_names_and_publishers_are_not_people() {
+        for key in ["UNSYNCEDLYRICS", "LYRICS", "COMPOSERSORT", "ALBUMARTISTSORT"] {
+            assert!(is_lyrics_text_or_sort_key(key), "{key}");
+        }
+        for key in ["LYRICIST", "LYRICS BY", "COMPOSER", "WORDS BY"] {
+            assert!(!is_lyrics_text_or_sort_key(key), "{key}");
+        }
+
+        let mut tag = Tag::new(lofty::tag::TagType::VorbisComments);
+        for (key, value) in [
+            ("UNSYNCEDLYRICS", "First line of the song"),
+            ("COMPOSERSORT", "Bach, Johann Sebastian"),
+            ("ORCHESTRA", "Berliner Philharmoniker"),
+            ("WORDS BY", "林夕"),
+        ] {
+            tag.insert_unchecked(lofty::tag::TagItem::new(
+                ItemKey::Unknown(key.to_string()),
+                lofty::tag::ItemValue::Text(value.to_string()),
+            ));
+        }
+        let mut got: Vec<(String, String, String)> = extract_credits_from_tag(&tag, "t1", "a1", "local_tag")
+            .into_iter()
+            .map(|c| (c.person_name, c.role, c.role_raw))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("Berliner Philharmoniker".to_string(), "musician".to_string(), "Orchestra".to_string()),
+                ("林夕".to_string(), "lyricist".to_string(), "WORDS BY".to_string()),
+            ]
+        );
+
+        assert!(normalize_credit_roles("Music Publisher").is_empty());
+        let items = vec![serde_json::json!({
+            "trackId": "tidal_1", "albumKey": "tidal:1", "personName": "Some Music Ltd",
+            "role": "musician", "roleRaw": "Music Publisher"
+        })];
+        assert!(parse_credit_inputs(&items, "tidal").is_empty());
+
+        let mut out = Vec::new();
+        parse_involved_or_musician_pairs("Publisher\0Some Music\0Piano\0Ann", "musician", "t", "a", "local_tag", 1, &mut out, &mut HashSet::new());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].person_name, "Ann");
     }
 
     #[test]

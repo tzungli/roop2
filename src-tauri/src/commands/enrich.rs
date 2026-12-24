@@ -194,6 +194,9 @@ pub struct MatchedAlbumHit {
     pub label: Option<String>,
     pub year: Option<u32>,
     pub copyright: Option<String>,
+    /// Labels read from TIDAL are only used while the player is open and are not stored.
+    #[serde(skip)]
+    pub from_tidal: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -715,6 +718,7 @@ fn parse_tidal_search_album_stub(v: &serde_json::Value) -> Option<(AlbumCandidat
         label: copyright.clone(),
         year,
         copyright,
+        from_tidal: true,
     };
     Some((
         AlbumCandidateStub {
@@ -1233,6 +1237,7 @@ async fn enrich_local_album_from_mb_internal(
             label,
             year,
             copyright: None,
+            from_tidal: false,
         };
         if has_deep_credit_role(&credits) {
             return (credits, Some(hit), false, false);
@@ -1309,6 +1314,7 @@ async fn enrich_local_album_from_wiki_internal(
         },
         year: wres.year,
         copyright: None,
+        from_tidal: false,
     };
     (mapped, Some(hit), false, false)
 }
@@ -1551,6 +1557,15 @@ fn patch_tracks_year_if_missing(
     db.update_tracks_partial(&patches).map(|n| n > 0).unwrap_or(false)
 }
 
+fn remember_album_label(db: &LibraryDatabase, album_key: &str, hit: &MatchedAlbumHit) {
+    let label = hit.label.as_deref().unwrap_or("").trim();
+    if label.is_empty() || hit.from_tidal {
+        return;
+    }
+    let value = serde_json::json!({ "label": label }).to_string();
+    let _ = db.kv_cache_set("album_label", album_key, &value, now_unix_secs() as i64);
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finalize_enriched_credits(
     app: Option<&AppHandle>,
@@ -1580,6 +1595,7 @@ async fn finalize_enriched_credits(
     };
     let saved = lib_state.db.upsert_credits(&credits, &[status]).is_ok();
     if let Some(ref h) = hit {
+        remember_album_label(&lib_state.db, album_key, h);
         if patch_tracks_year_if_missing(&lib_state.db, &req.tracks, req.year, h.year) {
             lib_state.invalidate_catalog();
         }
@@ -1985,6 +2001,9 @@ pub(crate) async fn enrich_album_credits_core(
         }
     }
 
+    if let Some(ref h) = merged_hit {
+        remember_album_label(&lib_state.db, &album_key, h);
+    }
     EnrichAlbumResponse {
         aborted: false,
         source: None,

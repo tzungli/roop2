@@ -228,6 +228,17 @@ impl LibraryState {
         if let Ok(mut guard) = self.boot_preload.try_lock() {
             *guard = Some(handle);
         }
+        // Tidy up once the library is on screen, so that starting the player is not delayed
+        let db = self.db.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let _ = tokio::task::spawn_blocking(move || match db.remove_misread_credits() {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("Removed {} credit rows that were not people", n),
+                Err(e) => tracing::warn!("Could not remove misread credits: {}", e),
+            })
+            .await;
+        });
     }
 
     pub async fn get_or_build_catalog(&self) -> Result<Arc<LibraryCatalog>, String> {
@@ -1571,13 +1582,32 @@ pub async fn library_recommend_similar_albums(
     title: Option<String>,
     artist: Option<String>,
     limit: Option<usize>,
+    label: Option<String>,
+    same_label_indices: Option<Vec<usize>>,
     state: State<'_, LibraryState>,
 ) -> Result<Vec<RecommendedAlbumHit>, String> {
     let catalog = state.get_or_build_catalog().await?;
     let Some(idx) = catalog.find_album_index(&album_id, title.as_deref(), artist.as_deref()) else {
         return Ok(Vec::new());
     };
-    Ok(catalog.recommend_similar_albums(idx, limit.unwrap_or(8)))
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let (album_key, track_ids) = catalog.album_credit_lookup(idx);
+        let matches = db
+            .compare_album_credits(&album_key, &track_ids, &[], None, usize::MAX)
+            .unwrap_or_default();
+        let people = catalog.shared_people_signals(&matches);
+        let same_label = same_label_indices.unwrap_or_default().into_iter().collect();
+        catalog.recommend_similar_albums_with(
+            idx,
+            limit.unwrap_or(8),
+            &people,
+            &same_label,
+            label.as_deref().unwrap_or(""),
+        )
+    })
+    .await
+    .map_err(|e| format!("recommend join error: {}", e))
 }
 
 #[tauri::command]

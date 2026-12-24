@@ -1155,7 +1155,100 @@ impl LibraryCatalog {
         None
     }
 
+    /// Album key and track ids under which an album's credits are stored.
+    pub fn album_credit_lookup(&self, idx: usize) -> (String, Vec<String>) {
+        let Some(album) = self.payload.albums.get(idx) else {
+            return Default::default();
+        };
+        let key = canonical_album_key(album.is_tidal, album.tidal_id.as_deref(), &album.title, &album.artist);
+        let ids = album
+            .track_indices
+            .iter()
+            .filter_map(|&ti| self.track_records.get(ti as usize))
+            .map(|t| t.id.clone())
+            .collect();
+        (key, ids)
+    }
+
+    /// Links from the credits database for `recommend_similar_albums`: album index → signals,
+    /// strongest first. `matches` comes from `compare_album_credits` for the same source album.
+    pub fn shared_people_signals(
+        &self,
+        matches: &[crate::credits::AlbumComparisonMatch],
+    ) -> HashMap<usize, Vec<(i32, String)>> {
+        // People found on a large part of the library say little about any single album
+        const COMMON_PERSON_ALBUMS: usize = 60;
+        let mut album_count: HashMap<&str, usize> = HashMap::new();
+        for m in matches {
+            for p in &m.shared_people {
+                *album_count.entry(p.person_norm.as_str()).or_insert(0) += 1;
+            }
+        }
+
+        let mut match_by_track: HashMap<&str, usize> = HashMap::new();
+        for (i, m) in matches.iter().enumerate() {
+            for id in &m.track_ids {
+                match_by_track.insert(id.as_str(), i);
+            }
+        }
+
+        let mut out = HashMap::new();
+        for (track, &a_idx) in self.track_records.iter().zip(&self.track_to_album_index) {
+            let Some(&m_idx) = match_by_track.get(track.id.as_str()) else {
+                continue;
+            };
+            let a_idx = a_idx as usize;
+            if out.contains_key(&a_idx) {
+                continue;
+            }
+            let mut signals: Vec<(i32, String)> = matches[m_idx]
+                .shared_people
+                .iter()
+                .filter_map(|p| {
+                    let (weight, title) = p
+                        .src_roles
+                        .iter()
+                        .filter(|r| p.cand_roles.contains(r))
+                        .filter_map(|r| match r.as_str() {
+                            "producer" => Some((30, "同一位製作人")),
+                            "artist" => Some((26, "共同演出")),
+                            "composer" => Some((22, "同一位作曲家")),
+                            "arranger" => Some((22, "同一位編曲")),
+                            "musician" => Some((22, "共同演奏")),
+                            "lyricist" => Some((16, "同一位作詞人")),
+                            "engineer" => Some((12, "同一位錄音師")),
+                            _ => None,
+                        })
+                        .max_by_key(|(w, _)| *w)?;
+                    let common = album_count.get(p.person_norm.as_str()).copied().unwrap_or(0) > COMMON_PERSON_ALBUMS;
+                    let weight = if common { weight / 2 } else { weight };
+                    Some((weight, format!("{} {}", title, p.person_name)))
+                })
+                .collect();
+            signals.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            // Two people are a clear link; a longer list would only crowd out the other reasons
+            signals.truncate(2);
+            if !signals.is_empty() {
+                out.insert(a_idx, signals);
+            }
+        }
+        out
+    }
+
     pub fn recommend_similar_albums(&self, src_idx: usize, limit: usize) -> Vec<RecommendedAlbumHit> {
+        self.recommend_similar_albums_with(src_idx, limit, &HashMap::new(), &HashSet::new(), "")
+    }
+
+    pub fn recommend_similar_albums_with(
+        &self,
+        src_idx: usize,
+        limit: usize,
+        shared_people: &HashMap<usize, Vec<(i32, String)>>,
+        same_label: &HashSet<usize>,
+        label_name: &str,
+    ) -> Vec<RecommendedAlbumHit> {
+        // A company with hundreds of albums in the library is a weaker link than a small label
+        let label_weight = if same_label.len() > 60 { 12 } else { 25 };
         const MIN_SCORE: i32 = 40;
         let Some(src) = self.payload.albums.get(src_idx) else {
             return Vec::new();
@@ -1222,8 +1315,15 @@ impl LibraryCatalog {
                 } else if is_genre_affinity_neighbor(src_genre, cand_genre) {
                     score += 26;
                     signals.push((26, format!("{} 相近曲風 {}", src_genre, cand_genre)));
-                } else {
+                } else if !shared_people.contains_key(&c_idx) {
                     score -= 25;
+                }
+            }
+
+            if !same_artist {
+                for (w, label) in shared_people.get(&c_idx).into_iter().flatten() {
+                    score += w;
+                    signals.push((*w, label.clone()));
                 }
             }
 
@@ -1235,6 +1335,17 @@ impl LibraryCatalog {
             }
 
             let cand_year = cand.year.unwrap_or(0);
+            if same_label.contains(&c_idx) {
+                let same_period = src_year > 0
+                    && cand_year > 0
+                    && src_year.abs_diff(cand_year) <= genre_era_tolerance(src_genre).min(10);
+                let w = if same_period { label_weight + 7 } else { label_weight };
+                score += w;
+                signals.push((
+                    w,
+                    format!("{} {}", if same_period { "同廠牌同時期" } else { "同廠牌" }, label_name),
+                ));
+            }
             if src_year > 0 && cand_year > 0 {
                 let diff = src_year.abs_diff(cand_year);
                 let tol = genre_era_tolerance(src_genre);
@@ -1767,6 +1878,55 @@ mod tests {
         assert_eq!(recs[0].score, 171); // 70 artist + 60 genre + 15 shared + 18 year + 8 hires
         assert_eq!(recs[1].score, 158); // 70 artist + 60 genre + 45 shared + 18 year - 35 compilation
         assert!(recs[0].reason_label.contains("同藝術家 Miles Test"));
+    }
+
+    #[test]
+    fn test_recommend_uses_shared_people_and_label() {
+        let mut tracks = Vec::new();
+        for (album, artist, genre, year) in [
+            ("Source", "Ann", "Jazz", 1960),
+            ("By Producer", "Bob", "Country", 1961),
+            ("By Label", "Cid", "Jazz", 1962),
+            ("Unrelated", "Dan", "Country", 1961),
+        ] {
+            for n in 1..=5 {
+                tracks.push(TrackRecord::from_json_value(&serde_json::json!({
+                    "id": format!("{album}-{n}"),
+                    "path": format!("D:/Music/{album}/{n}.flac"),
+                    "title": format!("{album} {n}"),
+                    "artist": artist, "album": album, "genre": genre, "year": year, "duration": 200.0
+                })));
+            }
+        }
+        let catalog = LibraryCatalog::build_from_tracks(&mut tracks);
+        let index = |title: &str| catalog.payload.albums.iter().position(|a| a.title == title).unwrap();
+
+        let db = crate::db::LibraryDatabase::in_memory().unwrap();
+        let credits = crate::credits::parse_credit_inputs(
+            &["Source", "By Producer"].map(|album| {
+                let artist = if album == "Source" { "Ann" } else { "Bob" };
+                serde_json::json!({
+                    "trackId": format!("{album}-1"),
+                    "albumKey": canonical_album_key(false, None, album, artist),
+                    "personName": "Rudy Van Gelder", "role": "producer", "roleRaw": "Producer"
+                })
+            }),
+            "local_tag",
+        );
+        db.upsert_credits(&credits, &[]).unwrap();
+        let (key, ids) = catalog.album_credit_lookup(index("Source"));
+        let matches = db.compare_album_credits(&key, &ids, &[], None, usize::MAX).unwrap();
+        let people = catalog.shared_people_signals(&matches);
+        assert_eq!(people.keys().copied().collect::<Vec<_>>(), vec![index("By Producer")]);
+
+        let labels = HashSet::from([index("By Label")]);
+        let hits = catalog.recommend_similar_albums_with(index("Source"), 8, &people, &labels, "Blue Note");
+        let reason = |title: &str| {
+            hits.iter().find(|h| h.album_index as usize == index(title)).map(|h| h.reason_label.clone())
+        };
+        assert!(reason("By Producer").unwrap().contains("同一位製作人 Rudy Van Gelder"));
+        assert!(reason("By Label").unwrap().contains("同廠牌同時期 Blue Note"));
+        assert_eq!(reason("Unrelated"), None);
     }
 
     #[test]
