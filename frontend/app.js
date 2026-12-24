@@ -1735,6 +1735,11 @@ function initGlobalModalDismiss() {
       if (typeof window._resolveAppConfirm === 'function') window._resolveAppConfirm(false);
       return;
     }
+    if (isVisible(document.getElementById('rooSignalPathPopover')) && typeof window.toggleRooSignalPathPopover === 'function') {
+      e.preventDefault();
+      window.toggleRooSignalPathPopover(false);
+      return;
+    }
     const albumEditModal = document.getElementById('albumEditModal');
     if (isVisible(albumEditModal)) {
       e.preventDefault();
@@ -23285,6 +23290,7 @@ function openNowPlayingModal() {
 function closeNowPlayingModal() {
   const modal = document.getElementById('nowPlayingModal');
   if (!modal) return;
+  if (typeof window.toggleRooSignalPathPopover === 'function') window.toggleRooSignalPathPopover(false);
   if (window.RooDeckVisualizer) {
     window.RooDeckVisualizer.setVisible(false);
   }
@@ -24466,8 +24472,12 @@ function initRooSignalPathControls() {
   const signalPathModal = document.getElementById('signalPathModal');
   const btnSignalPath = document.getElementById('btnSignalPath');
   const popoverBtnSignalPath = document.getElementById('popoverBtnSignalPath');
+  const btnNpSignalPath = document.getElementById('btnNpSignalPath');
 
-  function toggleRooSignalPathPopover(force) {
+  // 移出播放列的堆疊層級，才能顯示在全螢幕播放畫面之上
+  if (rooSignalPathPopover) document.body.appendChild(rooSignalPathPopover);
+
+  function toggleRooSignalPathPopover(force, anchor = btnSignalPath) {
     if (!rooSignalPathPopover) return;
     const isHidden = rooSignalPathPopover.style.display === 'none' || !rooSignalPathPopover.style.display;
     const shouldOpen = (force !== undefined) ? force : isHidden;
@@ -24483,11 +24493,12 @@ function initRooSignalPathControls() {
         if (btnRooVolumeToggle) btnRooVolumeToggle.classList.remove('active');
       }
 
-      // Position directly above btnSignalPath if available
+      // Position directly above the button that opened it
+      rooSignalPathPopover.classList.toggle('over-now-playing', !!anchor && anchor === btnNpSignalPath);
       rooSignalPathPopover.style.display = 'block';
-      if (btnSignalPath) {
-        btnSignalPath.classList.add('active');
-        const btnRect = btnSignalPath.getBoundingClientRect();
+      if (anchor) {
+        anchor.classList.add('active');
+        const btnRect = anchor.getBoundingClientRect();
         const popoverWidth = rooSignalPathPopover.offsetWidth || 410;
         let left = btnRect.left + (btnRect.width / 2) - (popoverWidth / 2);
         left = Math.max(16, Math.min(window.innerWidth - popoverWidth - 16, left));
@@ -24498,6 +24509,7 @@ function initRooSignalPathControls() {
     } else {
       rooSignalPathPopover.style.display = 'none';
       if (btnSignalPath) btnSignalPath.classList.remove('active');
+      if (btnNpSignalPath) btnNpSignalPath.classList.remove('active');
     }
   }
 
@@ -24510,6 +24522,13 @@ function initRooSignalPathControls() {
     });
   }
 
+  if (btnNpSignalPath) {
+    btnNpSignalPath.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleRooSignalPathPopover(undefined, btnNpSignalPath);
+    });
+  }
+
   if (btnCloseSignalPopover) {
     btnCloseSignalPopover.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -24519,7 +24538,7 @@ function initRooSignalPathControls() {
 
   const openDspModalHandler = (e) => {
     e.stopPropagation();
-    toggleRooSignalPathPopover(false);
+    closeNowPlayingModal();
     navigateTo('dsp');
     switchMuseTab('src');
   };
@@ -24543,7 +24562,7 @@ function initRooSignalPathControls() {
     step.style.cursor = 'pointer';
     step.addEventListener('click', (e) => {
       e.stopPropagation();
-      toggleRooSignalPathPopover(false);
+      closeNowPlayingModal();
       navigateTo('dsp');
       switchMuseTab('headroom');
     });
@@ -24554,7 +24573,7 @@ function initRooSignalPathControls() {
     timelineStepRg.style.cursor = 'pointer';
     timelineStepRg.addEventListener('click', (e) => {
       e.stopPropagation();
-      toggleRooSignalPathPopover(false);
+      closeNowPlayingModal();
       navigateTo('dsp');
       switchMuseTab('replaygain');
     });
@@ -24562,15 +24581,9 @@ function initRooSignalPathControls() {
 
   document.addEventListener('click', (e) => {
     if (rooSignalPathPopover && rooSignalPathPopover.style.display !== 'none') {
-      if (!rooSignalPathPopover.contains(e.target) && !btnSignalPath.contains(e.target) && (!popoverBtnSignalPath || !popoverBtnSignalPath.contains(e.target))) {
+      if (!rooSignalPathPopover.contains(e.target) && !btnSignalPath.contains(e.target) && (!btnNpSignalPath || !btnNpSignalPath.contains(e.target)) && (!popoverBtnSignalPath || !popoverBtnSignalPath.contains(e.target))) {
         toggleRooSignalPathPopover(false);
       }
-    }
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && rooSignalPathPopover && rooSignalPathPopover.style.display !== 'none') {
-      toggleRooSignalPathPopover(false);
     }
   });
 }
@@ -25278,6 +25291,14 @@ updateSignalPathUI = function (track = null) {
       }
     }
   }
+
+  // 全螢幕播放畫面的圖示與播放列一致
+  const barDot = document.getElementById('signalLightDot');
+  const npDot = document.getElementById('npSignalLightDot');
+  if (barDot && npDot) npDot.className = barDot.className;
+  const barBtn = document.getElementById('btnSignalPath');
+  const npBtn = document.getElementById('btnNpSignalPath');
+  if (barBtn && npBtn) npBtn.title = barBtn.title;
 };
 
 let _exclusiveToggleBusy = false;

@@ -7618,6 +7618,11 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   animation: rooPopoverIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* 從全螢幕播放畫面開啟時，要在該畫面（2000）之上 */
+.roo-signal-path-popover.over-now-playing {
+  z-index: 2100;
+}
+
 [data-theme="light"] .roo-signal-path-popover {
   background: #ffffff;
   border: 1px solid rgba(0, 0, 0, 0.1);
@@ -9123,6 +9128,19 @@ button.np-info-chip:hover {
   align-items: center;
   justify-content: center;
   gap: 14px;
+}
+
+/* 不佔版面寬度，播放鍵維持在正中央 */
+.np-roon-buttons {
+  position: relative;
+}
+
+.np-signal-path-btn {
+  position: absolute;
+  right: calc(100% + 14px);
+  top: 50%;
+  transform: translateY(-50%);
+  margin-right: 0;
 }
 
 .now-playing-btn {
