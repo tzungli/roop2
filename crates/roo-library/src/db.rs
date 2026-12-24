@@ -3439,6 +3439,21 @@ impl LibraryDatabase {
         }
     }
 
+    /// Like `kv_cache_get`, with the time the entry was saved (ms), for entries that expire.
+    pub fn kv_cache_get_with_time(&self, namespace: &str, entry_key: &str) -> Result<Option<(String, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let res = conn.query_row(
+            "SELECT value_json, updated_at FROM metadata_kv_cache WHERE namespace = ?1 AND entry_key = ?2",
+            params![namespace.trim(), entry_key.trim()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        );
+        match res {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     pub fn kv_cache_get_all(&self, namespace: &str) -> Result<HashMap<String, String>> {
         let conn = self.conn.lock().unwrap();
         let mut out = HashMap::new();

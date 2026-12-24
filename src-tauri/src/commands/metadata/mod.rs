@@ -326,6 +326,10 @@ pub(crate) fn wiki_is_cooling_down() -> bool {
     WIKI_LIMITER.is_cooling_down()
 }
 
+pub(crate) fn kkbox_is_cooling_down() -> bool {
+    KKBOX_LIMITER.is_cooling_down()
+}
+
 pub(crate) fn discogs_is_cooling_down() -> bool {
     DISCOGS_LIMITER.is_cooling_down()
 }
@@ -333,7 +337,11 @@ pub(super) static DISCOGS_LAST_REMAINING: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(25);
 pub(super) static DISCOGS_LAST_RESP_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
-pub(super) static KKBOX_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(250));
+pub(crate) static KKBOX_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(250));
+pub(super) static LRCLIB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(300));
+pub(super) static KUGOU_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(400));
+pub(super) static QQ_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(400));
+static TRANSLATE_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(200));
 pub(super) static BAIDU_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(450));
 pub(super) static NETEASE_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(450));
 
@@ -555,6 +563,11 @@ pub(super) async fn fetch_netease_json(client: &reqwest::Client, url: &str) -> O
             NETEASE_LIMITER.trigger_cooldown(60_000);
             return None;
         }
+        // "操作频繁": asked too often. Every request is turned away until it stays quiet.
+        if code == 405 {
+            NETEASE_LIMITER.trigger_cooldown(600_000);
+            return None;
+        }
     }
     Some(json)
 }
@@ -712,6 +725,9 @@ pub(super) async fn to_simplified_for_search(text: &str) -> String {
     if trimmed.is_empty() || !has_cjk(trimmed) {
         return trimmed.to_string();
     }
+    if !TRANSLATE_LIMITER.acquire().await {
+        return trimmed.to_string();
+    }
     let url = format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=zh-TW&tl=zh-CN&dt=t&q={}",
         urlencoding::encode(trimmed)
@@ -722,6 +738,9 @@ pub(super) async fn to_simplified_for_search(text: &str) -> String {
         .send()
         .await
     {
+        if matches!(resp.status().as_u16(), 429 | 503) {
+            TRANSLATE_LIMITER.trigger_cooldown(60_000);
+        }
         if resp.status().is_success() {
             if let Ok(json) = resp.json::<serde_json::Value>().await {
                 if let Some(arr) = json.get(0).and_then(|v| v.as_array()) {
@@ -1128,7 +1147,9 @@ pub(super) fn normalize_match_str(s: &str) -> String {
 
 mod bio;
 mod credits;
+mod han_fold;
 mod lyrics;
+mod lyrics_search;
 
 pub use bio::*;
 pub use credits::*;
