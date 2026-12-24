@@ -935,6 +935,7 @@ const state = {
   artistCardSize: localStorage.getItem('rooplayer_artist_card_size') || 'small',
   genreCardSize: localStorage.getItem('rooplayer_genre_card_size') || 'small',
   tidalCoverSize: localStorage.getItem('rooplayer_tidal_cover_size') || 'small',
+  kkboxCoverSize: localStorage.getItem('rooplayer_kkbox_cover_size') || 'medium',
   dsp: (() => {
     try {
       migrateDsdHeadroomDefault();
@@ -27649,6 +27650,22 @@ function applyTidalCoverSize(size) {
   });
 }
 
+function applyKkboxCoverSize(size) {
+  const valid = ['xsmall', 'small', 'medium', 'large'].includes(size) ? size : 'medium';
+  state.kkboxCoverSize = valid;
+  try {
+    localStorage.setItem('rooplayer_kkbox_cover_size', valid);
+  } catch (e) {}
+
+  document.querySelectorAll('#kkboxCoverSizePills .size-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-kkbox-cover-size') === valid);
+  });
+
+  ['kkboxFeaturedGrid', 'kkboxNewHitsGrid'].forEach(id => {
+    applyAlbumCoverSizeClass(document.getElementById(id), valid);
+  });
+}
+
 function setupCoverSizeControls() {
   // 1. Album Library Grid Size Controls
   const gridPills = document.querySelectorAll('#albumCoverSizePills .size-pill');
@@ -27700,6 +27717,14 @@ function setupCoverSizeControls() {
     });
   });
 
+  // 4b. KKBOX Playlists Cover Size Controls
+  document.querySelectorAll('#kkboxCoverSizePills .size-pill').forEach(pill => {
+    pill.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyKkboxCoverSize(pill.getAttribute('data-kkbox-cover-size'));
+    });
+  });
+
   // 5. Genres Page Cover Size Controls
   const genrePills = document.querySelectorAll('#genreSizePills .size-pill');
   genrePills.forEach(pill => {
@@ -27717,6 +27742,7 @@ function setupCoverSizeControls() {
   applyArtistSize(state.artistCardSize || 'small');
   applyGenreSize(state.genreCardSize || 'small');
   applyTidalCoverSize(state.tidalCoverSize || 'small');
+  applyKkboxCoverSize(state.kkboxCoverSize);
 }
 
 let lastTidalSearchTracks = [];
@@ -35087,6 +35113,16 @@ class KKBoxService {
 
 const kkboxService = new KKBoxService();
 
+// 歌單封面：提供 KKBOX 回傳的各種解析度，由瀏覽器依實際顯示大小挑選
+function kkboxPlaylistCoverHtml(pl) {
+  const images = Array.isArray(pl.images) ? pl.images.filter(i => i && i.url) : [];
+  const sized = images.filter(i => Number(i.width) > 0);
+  const srcset = sized.length > 1
+    ? ` loading="lazy" sizes="auto, 300px" srcset="${escapeXml(sized.map(i => `${i.url} ${Number(i.width)}w`).join(', '))}"`
+    : '';
+  return `<img class="kkbox-playlist-cover"${srcset} src="${escapeXml(images[0] ? images[0].url : '')}" alt="Playlist Art" onerror="this.removeAttribute('srcset');if(this.getAttribute('src')!=='icon.png')this.src='icon.png'">`;
+}
+
 let kkboxStreamingEventsBound = false;
 let loadKkboxChartsFn = null;
 let refreshKkboxMatchesFn = null;
@@ -35128,6 +35164,10 @@ function initKkboxStreaming() {
   const explorerContainer = document.getElementById('kkboxExplorerContainer');
   const detailView = document.getElementById('kkboxDetailView');
   const btnBackToList = document.getElementById('btnKkboxBackToList');
+  const coverSizeControl = document.getElementById('kkboxCoverSizeControl');
+  const showCoverSizeControl = (visible) => {
+    if (coverSizeControl) coverSizeControl.style.display = visible ? '' : 'none';
+  };
 
   const btnOpenLogin = document.getElementById('btnOpenKkboxLoginModal');
   const loginModal = document.getElementById('kkboxLoginModal');
@@ -35197,6 +35237,8 @@ function initKkboxStreaming() {
     if (detailView) detailView.style.display = 'none';
     if (explorerContainer) explorerContainer.style.display = 'block';
 
+    showCoverSizeControl(targetTab === 'featured' || targetTab === 'newhits');
+
     [tabCharts, tabFeatured, tabNewHits].forEach(t => t && t.classList.remove('active'));
     [paneCharts, paneFeatured, paneNewHits, paneSearch].forEach(p => {
       if (p) {
@@ -35243,6 +35285,7 @@ function initKkboxStreaming() {
     btnBackToList.addEventListener('click', () => {
       detailView.style.display = 'none';
       explorerContainer.style.display = 'block';
+      showCoverSizeControl(true);
     });
   }
 
@@ -35443,11 +35486,10 @@ function initKkboxStreaming() {
       playlists.forEach((pl) => {
         const card = document.createElement('div');
         card.className = 'kkbox-playlist-card';
-        const coverUrl = (pl.images && pl.images[0]) ? pl.images[0].url : '';
         const ownerName = (pl.owner && pl.owner.name) ? pl.owner.name : 'KKBOX 官方';
 
         card.innerHTML = `
-          <img class="kkbox-playlist-cover" src="${escapeXml(coverUrl)}" alt="Playlist Art" onerror="if(this.getAttribute('src')!=='icon.png')this.src='icon.png'">
+          ${kkboxPlaylistCoverHtml(pl)}
           <div class="kkbox-playlist-title">${escapeXml(pl.title)}</div>
           <div class="kkbox-playlist-owner">${escapeXml(ownerName)}</div>
         `;
@@ -35482,11 +35524,10 @@ function initKkboxStreaming() {
       playlists.forEach((pl) => {
         const card = document.createElement('div');
         card.className = 'kkbox-playlist-card';
-        const coverUrl = (pl.images && pl.images[0]) ? pl.images[0].url : '';
         const ownerName = (pl.owner && pl.owner.name) ? pl.owner.name : 'KKBOX 官方';
 
         card.innerHTML = `
-          <img class="kkbox-playlist-cover" src="${escapeXml(coverUrl)}" alt="Playlist Art" onerror="if(this.getAttribute('src')!=='icon.png')this.src='icon.png'">
+          ${kkboxPlaylistCoverHtml(pl)}
           <div class="kkbox-playlist-title">${escapeXml(pl.title)}</div>
           <div class="kkbox-playlist-owner">${escapeXml(ownerName)}</div>
         `;
@@ -35509,6 +35550,7 @@ function initKkboxStreaming() {
 
     explorerContainer.style.display = 'none';
     detailView.style.display = 'block';
+    showCoverSizeControl(false);
 
     const detailCover = document.getElementById('kkboxDetailCover');
     const detailTitle = document.getElementById('kkboxDetailTitle');

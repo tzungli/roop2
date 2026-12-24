@@ -10449,6 +10449,58 @@ button.np-info-chip:hover {
   color: var(--text-muted);
 }
 
+/* KKBOX 精選推薦與新歌速爆的封面尺寸（未加類別時即為「中」） */
+.kkbox-playlists-grid > :is(.kkbox-loading-indicator, .empty-hint) {
+  grid-column: 1 / -1;
+}
+
+.kkbox-playlists-grid.cover-size-xsmall {
+  grid-template-columns: repeat(auto-fill, minmax(85px, 1fr));
+  gap: 10px;
+}
+.kkbox-playlists-grid.cover-size-xsmall .kkbox-playlist-card {
+  padding: 5px;
+}
+.kkbox-playlists-grid.cover-size-xsmall .kkbox-playlist-cover {
+  margin-bottom: 6px;
+}
+.kkbox-playlists-grid.cover-size-xsmall .kkbox-playlist-title {
+  font-size: 11px;
+  margin-bottom: 1px;
+}
+.kkbox-playlists-grid.cover-size-xsmall .kkbox-playlist-owner {
+  font-size: 10px;
+}
+
+.kkbox-playlists-grid.cover-size-small {
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 14px;
+}
+.kkbox-playlists-grid.cover-size-small .kkbox-playlist-card {
+  padding: 8px;
+}
+.kkbox-playlists-grid.cover-size-small .kkbox-playlist-cover {
+  margin-bottom: 8px;
+}
+.kkbox-playlists-grid.cover-size-small .kkbox-playlist-title {
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+
+.kkbox-playlists-grid.cover-size-large {
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 26px;
+}
+.kkbox-playlists-grid.cover-size-large .kkbox-playlist-card {
+  padding: 16px;
+}
+.kkbox-playlists-grid.cover-size-large .kkbox-playlist-title {
+  font-size: 16px;
+}
+.kkbox-playlists-grid.cover-size-large .kkbox-playlist-owner {
+  font-size: 13px;
+}
+
 .kkbox-loading-indicator {
   padding: 40px;
   text-align: center;
@@ -12173,6 +12225,7 @@ button.np-info-chip:hover {
   z-index: 9;
 }
 
+.kkbox-cover-size-control,
 .tidal-cover-size-control {
   margin-bottom: 4px;
 }
