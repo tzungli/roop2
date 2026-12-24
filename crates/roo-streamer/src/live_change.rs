@@ -14,7 +14,7 @@ use roo_dsp::PeqBand;
 use crate::seam::{output_format, resampled_rate, RawEnds, Seams};
 use crate::session::{
     analog_peq, get_progressive_session, headroom_scale, parse_dsp_extra, process_whole, read_pcm_samples_cached,
-    true_peak_headroom_target, DspStreamOptions, AnalogCursor, LongTrackFeeder, ProgressiveSession, StageResampler,
+    true_peak_headroom_target, without_idle_dac_bits, DspStreamOptions, AnalogCursor, LongTrackFeeder, ProgressiveSession, StageResampler,
 };
 use crate::track_stream::{spawn_windows, whole_track_true_peak, StereoWindow};
 
@@ -119,7 +119,7 @@ pub fn change_stream_effects(
         {
             return StreamChange::Impossible;
         }
-        *opts = effects.apply_to(opts);
+        *opts = without_idle_dac_bits(&effects.apply_to(opts)).into_owned();
         let (reply, answer) = sync_channel(1);
         let request = Request { opts: opts.clone(), reply };
         if let Some(old) = slot.request.replace(request) {

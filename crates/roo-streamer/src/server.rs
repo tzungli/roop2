@@ -1121,6 +1121,7 @@ fn long_passthrough_source(opts: &DspStreamOptions) -> Option<(u32, u64)> {
     type Probed = HashMap<(String, u64, Option<std::time::SystemTime>), (u32, u64)>;
     static PROBED: std::sync::LazyLock<std::sync::Mutex<Probed>> = std::sync::LazyLock::new(Default::default);
 
+    let opts = &*crate::session::without_idle_dac_bits(opts);
     let is_dsd_out = opts.dsd_mode.as_deref().is_some_and(|m| !m.trim().is_empty());
     if opts.start_sec > 0.0
         || opts.target_rate != 0

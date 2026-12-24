@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -793,6 +794,30 @@ pub(crate) fn parse_dsp_extra(opts: &DspStreamOptions) -> DspExtraConfig {
         .unwrap_or_default()
 }
 
+/// The options without a DAC bit depth that has no effect: DSD has none, the stream may have no more bits
+/// than that anyway, and an unprocessed file may already fit.
+pub(crate) fn without_idle_dac_bits(opts: &DspStreamOptions) -> Cow<'_, DspStreamOptions> {
+    let mut extra = parse_dsp_extra(opts);
+    let dac_bits = std::mem::take(&mut extra.dac_bits) as u16;
+    if dac_bits == 0 {
+        return Cow::Borrowed(opts);
+    }
+    let plain = DspStreamOptions { dsp_extra_json: serde_json::to_string(&extra).ok(), ..opts.clone() };
+    let out_bits = if opts.pcm_bits == Some(32) { 32 } else { 24 };
+    let is_dsd = opts.dop == Some(true) || opts.dsd_mode.as_deref().is_some_and(|m| !m.trim().is_empty());
+    let file_fits = || {
+        !is_dsd_source(opts)
+            && !has_active_dsp_or_gain(&plain)
+            && roo_decoder::probe_pcm_bits(&opts.file_path)
+                .is_some_and(|(rate, bits)| bits <= dac_bits && is_bit_perfect(&plain, rate))
+    };
+    if dac_bits < 8 || dac_bits >= out_bits || is_dsd || file_fits() {
+        Cow::Owned(plain)
+    } else {
+        Cow::Borrowed(opts)
+    }
+}
+
 /// A batch that goes from the untouched samples to the limiter, or back.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum LimiterFade {
@@ -1338,6 +1363,7 @@ pub fn start_progressive_stream_after(
     token: &str,
     previous: Option<&str>,
 ) -> Result<Arc<ProgressiveSession>> {
+    let opts = &*without_idle_dac_bits(opts);
     cancel_progressive_stream(token);
 
     let cache_dir = std::env::temp_dir().join("rooplayer_dsp_cache");
@@ -2322,6 +2348,11 @@ impl DspExtraConfig {
         }
     }
     pub fn is_active(&self) -> bool {
+        self.has_effects() || self.dac_bits >= 8
+    }
+
+    /// Whether anything but the DAC bit depth is on. That alone is no reason to turn DSD into PCM.
+    pub fn has_effects(&self) -> bool {
         self.declip
             || self.headroom_db <= -1e-4
             || self.delay_l_ms.abs() >= 1e-4
@@ -2331,7 +2362,6 @@ impl DspExtraConfig {
             || self.invert_r
             || (self.loudness_enabled && self.loudness_attenuation_db < -0.5)
             || self.crossfeed_enabled
-            || self.dac_bits >= 8
             || roo_dsp::RadioEnhancerMode::from_str_lossy(&self.radio_enhance).is_active()
             || (roo_dsp::AnalogMode::from_str_lossy(&self.analog_mode).is_active()
                 && self.analog_amount > 1e-4)
@@ -2490,6 +2520,7 @@ pub struct GeneratedStream {
 }
 
 pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream> {
+    let opts = &*without_idle_dac_bits(opts);
     // Fast path: Bit-exact Native DSD64 (.dsf) -> DoP v1.1 (176.4 kHz / 24-bit WAV)
     if opts.dop == Some(true)
         && opts.file_path.to_lowercase().ends_with(".dsf")
@@ -3297,6 +3328,87 @@ mod tests {
         let cancelled = pace_background_writer(&session, 60_000_000, 5.0, t0, 20.0, 11_289_600, 18 * 1024 * 1024, || ());
         assert!(!cancelled);
         assert!(t0.elapsed() < std::time::Duration::from_millis(40), "must not sleep when ahead_secs <= 10s");
+    }
+
+    #[test]
+    fn test_dac_bits_leave_audio_that_fits_alone() {
+        let dir = std::env::temp_dir().join(format!("roo_dac_bits_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = |name: &str, bits: u16| {
+            let frames = 44_100u32;
+            let frame = bits as u32 / 4;
+            let mut out = b"RIFF".to_vec();
+            out.extend((36 + frames * frame).to_le_bytes());
+            out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+            out.extend(44_100u32.to_le_bytes());
+            out.extend((44_100 * frame).to_le_bytes());
+            out.extend((frame as u16).to_le_bytes());
+            out.extend(bits.to_le_bytes());
+            out.extend(b"data");
+            out.extend((frames * frame).to_le_bytes());
+            for i in 0..frames {
+                let v = (i as f64 * 0.1).sin() * 0.99 * 2f64.powi(bits as i32 - 1);
+                let b = (v as i32).to_le_bytes();
+                out.extend_from_slice(&b[..bits as usize / 8]);
+                out.extend_from_slice(&b[..bits as usize / 8]);
+            }
+            let path = dir.join(name);
+            std::fs::write(&path, out).unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let render = |path: &str, container: u16, dac_bits: u8, gain: Option<f64>| {
+            let opts: DspStreamOptions = serde_json::from_value(serde_json::json!({
+                "file_path": path, "bits": container, "dither": "tpdf", "gain_db": gain,
+                "dsp_extra_json": serde_json::json!({ "dacBits": dac_bits }).to_string(),
+            }))
+            .unwrap();
+            let whole = generate_audio_stream(&opts).unwrap().data[44..].to_vec();
+            let token = format!("dac_{container}_{dac_bits}");
+            let s = start_progressive_stream(&opts, &token).unwrap();
+            let progressive = s.temp_file_path.clone();
+            while !s.is_completed.load(Ordering::Acquire) {
+                s.record_external_read(s.bytes_written.load(Ordering::Acquire));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let progressive = std::fs::read(progressive).unwrap()[44..].to_vec();
+            cancel_progressive_stream(&token);
+            (whole, progressive)
+        };
+        // Bits in use at the top of each sample
+        let used = |bytes: &[u8], container: u16| {
+            let any = bytes.chunks_exact(container as usize / 8).fold(0u32, |any, b| {
+                any | b.iter().enumerate().fold(0, |v, (i, b)| v | (*b as u32) << (8 * i))
+            });
+            container as u32 - any.trailing_zeros()
+        };
+
+        let (cd, hires, deep) = (wav("16.wav", 16), wav("24.wav", 24), wav("32.wav", 32));
+        for (path, container, dac_bits) in
+            [(&hires, 24, 24), (&hires, 24, 32), (&hires, 32, 24), (&hires, 32, 32), (&cd, 24, 16), (&cd, 32, 18), (&deep, 32, 32)]
+        {
+            assert!(render(path, container, dac_bits, None) == render(path, container, 0, None), "{path} {container} {dac_bits}");
+        }
+        for (path, container, dac_bits, gain) in
+            [(&hires, 24, 16, None), (&hires, 32, 20, None), (&deep, 32, 24, None), (&cd, 24, 16, Some(-3.0)), (&hires, 32, 24, Some(-3.0))]
+        {
+            let (whole, progressive) = render(path, container, dac_bits, gain);
+            assert_eq!((used(&whole, container), used(&progressive, container)), (dac_bits as u32, dac_bits as u32), "{path} {container}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_dac_bits_do_not_apply_to_dsd_output() {
+        for format in [serde_json::json!({ "dsd_mode": "dsd256" }), serde_json::json!({ "dop": true })] {
+            let mut v = serde_json::json!({ "file_path": "a.dsf", "dsp_extra_json": r#"{"dacBits":16}"# });
+            v.as_object_mut().unwrap().extend(format.as_object().unwrap().clone());
+            let opts: DspStreamOptions = serde_json::from_value(v).unwrap();
+            assert!(has_active_dsp_or_gain(&opts) && !has_active_dsp_or_gain(&without_idle_dac_bits(&opts)));
+        }
+        // A DSD file that is played as PCM keeps it
+        let pcm: DspStreamOptions =
+            serde_json::from_value(serde_json::json!({ "file_path": "a.dsf", "dsp_extra_json": r#"{"dacBits":16}"# })).unwrap();
+        assert_eq!(parse_dsp_extra(&without_idle_dac_bits(&pcm)).dac_bits, 16);
     }
 
     #[test]
