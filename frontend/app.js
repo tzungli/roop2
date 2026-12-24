@@ -20071,10 +20071,6 @@ function initMuseControls() {
   const toggleMuseAnalog = document.getElementById('toggleMuseAnalog');
   if (toggleMuseAnalog) {
     toggleMuseAnalog.addEventListener('change', () => {
-      if (toggleMuseAnalog.checked && state.dsp && state.dsp.enabled) {
-        toggleMuseAnalog.checked = false;
-        return;
-      }
       const hadOtherBlocks = !!(
         (state.dsp && state.dsp.enabled)
         || isHeadroomPageOn(state.dsp)
@@ -20101,7 +20097,7 @@ function initMuseControls() {
   const toggleMuseSrc = document.getElementById('toggleMuseSrc');
   if (toggleMuseSrc) {
     toggleMuseSrc.addEventListener('change', () => {
-      if ((typeof isAirplayOutputZone === 'function' && isAirplayOutputZone()) || isAnalogExclusiveMode()) {
+      if (typeof isAirplayOutputZone === 'function' && isAirplayOutputZone()) {
         toggleMuseSrc.checked = false;
         return;
       }
@@ -21792,7 +21788,7 @@ function syncDspInteractionConstraints() {
   const finalAnalogOn = ['vinyl', 'tape', 'cassette'].includes(String(state.dsp.analogMode || '').toLowerCase());
 
   const srcLockReason = msg(
-    '已啟用取樣率轉換，請先停用取樣率轉換再啟用類比處理',
+    '取樣率轉換使用中，類比處理已停用',
     'Disabled while Sample Rate Conversion is enabled'
   );
   const analogLockReason = msg(
@@ -21826,22 +21822,16 @@ function syncDspInteractionConstraints() {
   });
   if (typeof syncAnalogCharacterUI === 'function') syncAnalogCharacterUI();
 
-  // Lock Analog card/panel when Sample Rate Conversion is active
+  // Lock the Analog panel's settings when Sample Rate Conversion is active.
+  // Both main switches stay usable: turning one on turns the other off.
   const toggleMuseAnalogEl = document.getElementById('toggleMuseAnalog');
   const museAnalogStatusEl = document.getElementById('museAnalogStatus');
-  const museCardAnalogEl = document.getElementById('museCardAnalog');
   const musePanelAnalogEl = document.getElementById('musePanelAnalog');
   if (toggleMuseAnalogEl) {
-    toggleMuseAnalogEl.disabled = srcExclusive;
     toggleMuseAnalogEl.checked = analogExclusive;
   }
   if (museAnalogStatusEl) {
     museAnalogStatusEl.textContent = analogExclusive ? '啟用' : '停用';
-  }
-  if (museCardAnalogEl) {
-    museCardAnalogEl.classList.toggle('is-dsp-locked', srcExclusive);
-    if (srcExclusive) museCardAnalogEl.setAttribute('title', srcLockReason);
-    else museCardAnalogEl.removeAttribute('title');
   }
   if (musePanelAnalogEl) {
     musePanelAnalogEl.classList.toggle('is-dsp-locked', srcExclusive);
@@ -21867,7 +21857,7 @@ function syncDspInteractionConstraints() {
   const musePanelSrcEl = document.getElementById('musePanelSrc');
 
   if (toggleMuseSrcEl) {
-    toggleMuseSrcEl.disabled = srcLocked;
+    toggleMuseSrcEl.disabled = isAirplay;
     toggleMuseSrcEl.checked = srcLocked ? false : !!(state.dsp && state.dsp.enabled);
   }
   if (toggleSoxDspEl) {
@@ -21881,8 +21871,8 @@ function syncDspInteractionConstraints() {
     museSrcStatusEl.textContent = (!srcLocked && state.dsp && state.dsp.enabled) ? '啟用' : '停用';
   }
   if (museCardSrcEl) {
-    museCardSrcEl.classList.toggle('is-dsp-locked', srcLocked);
-    if (srcLocked) museCardSrcEl.setAttribute('title', srcLockedReason);
+    museCardSrcEl.classList.toggle('is-dsp-locked', isAirplay);
+    if (isAirplay) museCardSrcEl.setAttribute('title', airplaySrcReason);
     else museCardSrcEl.removeAttribute('title');
   }
   if (musePanelSrcEl) {
@@ -21954,11 +21944,11 @@ function syncDspInteractionConstraints() {
 
   // 9. 面板頂端以一行文字說明目前為何停用，並可直接切換
   if (isAirplay) setDspPanelNote('musePanelSrc', airplaySrcReason);
-  else if (analogExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '類比處理使用中，取樣率轉換已停用，DSF 直通仍有效' : '類比處理使用中，取樣率轉換已停用', '改用這個', () => switchDspBlock('toggleMuseAnalog', 'toggleMuseSrc'));
+  else if (analogExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '類比處理使用中，取樣率轉換已停用，DSF 直通仍有效' : '類比處理使用中，取樣率轉換已停用');
   else if (!srcExclusive) setDspPanelNote('musePanelSrc', dsfDirect ? '取樣率轉換已停用，DSF 直通仍有效' : '目前停用', '啟用', () => switchDspBlock(null, 'toggleMuseSrc'));
   else if (_liveSourceActive && String(state.dsp.filterPhase || '').startsWith('sinc-')) setDspPanelNote('musePanelSrc', '即時來源改用切趾・陡降濾波器');
   else setDspPanelNote('musePanelSrc', '');
-  if (srcExclusive) setDspPanelNote('musePanelAnalog', '取樣率轉換使用中，類比處理已停用', '改用這個', () => switchDspBlock('toggleMuseSrc', 'toggleMuseAnalog'));
+  if (srcExclusive) setDspPanelNote('musePanelAnalog', '取樣率轉換使用中，類比處理已停用');
   else setDspPanelNote('musePanelAnalog', '');
   [
     ['musePanelHeadroom', 'toggleMuseHeadroom'],
