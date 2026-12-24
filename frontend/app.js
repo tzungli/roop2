@@ -7759,6 +7759,26 @@ const ROOPMIX_LAST_UPDATED_KEY = 'rooplayer_roopmix_last_updated_ts';
 
 let _roopMixOpId = 0;
 
+// Automatic playlists are recognised by their id only; the name says what is in them.
+const isAutoPlaylistId = (id) => ROOPMIX_IDS.includes(id) || DAILYMIX_IDS.includes(id);
+
+// Older versions named these playlists after their id
+const hasOldRoopMixNames = (playlists) => playlists.some(p => p && ROOPMIX_IDS.includes(p.id) && p.name === p.id);
+
+// Puts the new mixes in front of all other playlists and gives each a name no other playlist has
+function mergeRoopMixes(generatedMixes, playlists) {
+  const others = playlists.filter(p => p && !ROOPMIX_IDS.includes(p.id));
+  const key = (name) => String(name || '').trim().toLowerCase();
+  const taken = new Set(others.map(p => key(p.name)));
+  const named = generatedMixes.map(mix => {
+    let name = mix.name;
+    for (let n = 2; taken.has(key(name)); n++) name = `${mix.name} (${n})`;
+    taken.add(key(name));
+    return { ...mix, name };
+  });
+  return [...named, ...others];
+}
+
 function ensureMonthlyRoopMixPlaylists(force = false) {
   const allTracks = Array.isArray(state.tracks) ? state.tracks : [];
   if (allTracks.length === 0) return;
@@ -7776,7 +7796,7 @@ function ensureMonthlyRoopMixPlaylists(force = false) {
     }
   }
 
-  if (!force && hasAllFive && lastUpdatedMs > 0 && (nowMs - lastUpdatedMs < ROOPMIX_REFRESH_INTERVAL_MS)) {
+  if (!force && hasAllFive && !hasOldRoopMixNames(existingPlaylists) && lastUpdatedMs > 0 && (nowMs - lastUpdatedMs < ROOPMIX_REFRESH_INTERVAL_MS)) {
     return;
   }
 
@@ -7789,7 +7809,7 @@ function ensureMonthlyRoopMixPlaylists(force = false) {
         const latestPlaylists = getPlaylists();
         const nowTs = Date.now();
         const generatedMixes = ROOPMIX_IDS.map((mixId, idx) => {
-          const m = mixes.find(x => x && x.id === mixId) || mixes[idx] || { id: mixId, subtitle: '由 rooPlayer 自動建立', trackIndices: [] };
+          const m = mixes.find(x => x && x.id === mixId) || mixes[idx] || { id: mixId, trackIndices: [] };
           const items = (m.trackIndices || [])
             .map(ti => state.tracks[ti])
             .filter(Boolean)
@@ -7798,9 +7818,9 @@ function ensureMonthlyRoopMixPlaylists(force = false) {
           const firstCover = items.length > 0 ? (items[0].cover || resolvePlaylistFirstAlbumCover({ items })) : '';
           return {
             id: mixId,
-            name: mixId,
+            name: m.subtitle || '精選綜合推薦',
             isRoopMix: true,
-            subtitle: m.subtitle || '由 rooPlayer 自動建立',
+            subtitle: '由 rooPlayer 自動建立',
             monthKey,
             cover: firstCover,
             createdAt: nowTs,
@@ -7808,8 +7828,7 @@ function ensureMonthlyRoopMixPlaylists(force = false) {
             items,
           };
         });
-        const userPlaylists = latestPlaylists.filter(p => p && !ROOPMIX_IDS.includes(p.id) && !ROOPMIX_IDS.includes(p.name));
-        persistPlaylists([...generatedMixes, ...userPlaylists]);
+        persistPlaylists(mergeRoopMixes(generatedMixes, latestPlaylists));
         try {
           localStorage.setItem(ROOPMIX_MONTH_KEY, monthKey);
           localStorage.setItem(ROOPMIX_LAST_UPDATED_KEY, String(nowTs));
@@ -7878,9 +7897,9 @@ function ensureMonthlyRoopMixPlaylists(force = false) {
     const firstCover = items.length > 0 ? (items[0].cover || resolvePlaylistFirstAlbumCover({ items })) : '';
     return {
       id: mixId,
-      name: mixId,
+      name: built.subtitle || '精選綜合推薦',
       isRoopMix: true,
-      subtitle: built.subtitle || '由 rooPlayer 自動建立',
+      subtitle: '由 rooPlayer 自動建立',
       monthKey,
       cover: firstCover,
       createdAt: nowTs,
@@ -7889,10 +7908,7 @@ function ensureMonthlyRoopMixPlaylists(force = false) {
     };
   });
 
-  // Replace existing roopmix_01..05 in place (or prepend them) while preserving all user-created playlists
-  const userPlaylists = existingPlaylists.filter(p => p && !ROOPMIX_IDS.includes(p.id) && !ROOPMIX_IDS.includes(p.name));
-  const mergedPlaylists = [...generatedMixes, ...userPlaylists];
-  persistPlaylists(mergedPlaylists);
+  persistPlaylists(mergeRoopMixes(generatedMixes, existingPlaylists));
 
   try {
     localStorage.setItem(ROOPMIX_MONTH_KEY, monthKey);
@@ -7909,7 +7925,7 @@ function renderRooCuratedPlaylists(page = 0) {
 
   const allPlaylists = getPlaylists();
   const mixPlaylists = ROOPMIX_IDS
-    .map(id => allPlaylists.find(p => p && (p.id === id || p.name === id)))
+    .map(id => allPlaylists.find(p => p && p.id === id))
     .filter(Boolean);
 
   const PAGE_SIZE = 5;
@@ -7936,7 +7952,7 @@ function renderRooCuratedPlaylists(page = 0) {
   }
 
   if (mixPlaylists.length === 0) {
-    grid.innerHTML = '<div style="grid-column: 1/-1; padding: 18px; color: var(--text-muted); font-size: 13px;">匯入音樂或聆聽曲目後，系統將每三天自動更新 roopmix_01 至 roopmix_10 專屬播放清單</div>';
+    grid.innerHTML = '<div style="grid-column: 1/-1; padding: 18px; color: var(--text-muted); font-size: 13px;">匯入音樂或聆聽曲目後，系統將每三天自動更新專屬播放清單</div>';
     return;
   }
 
@@ -7946,15 +7962,15 @@ function renderRooCuratedPlaylists(page = 0) {
     card.className = 'curated-playlist-card';
     const cSrc = resolvePlaylistFirstAlbumCover(pl) || createSvgCover(pl.name, 'rooPlayer', '#1a1b24', '#0d0e15');
     const trackCount = Array.isArray(pl.items) ? pl.items.length : 0;
-    const metaText = pl.subtitle ? `${pl.subtitle} • ${trackCount} 首` : `由 rooPlayer 建立 • ${trackCount} 首`;
+    const metaText = `${trackCount} 首`;
 
     card.innerHTML = `
       <div class="curated-art-box">
         <img src="${cSrc}" class="curated-art-img" alt="${escapeXml(pl.name)}" loading="lazy" decoding="async">
         <div class="curated-logo-badge">rooP</div>
-        <div class="curated-title-stripe">${escapeXml(pl.name)}</div>
+        <div class="curated-title-stripe" title="${escapeXml(pl.name)}"><span>${escapeXml(pl.name)}</span></div>
       </div>
-      <div class="curated-meta-author" title="${escapeXml(metaText)}">${escapeXml(metaText)}</div>
+      <div class="curated-meta-author">${escapeXml(metaText)}</div>
     `;
 
     card.onclick = () => {
@@ -28697,7 +28713,10 @@ function setupScannerEvents() {
           const curPlaylists = getPlaylists();
           res.importedPlaylists.forEach(pl => {
             if (pl && pl.name) {
-              const existingIdx = curPlaylists.findIndex(p => p.id === pl.id || p.name === pl.name);
+              const existingIdx = curPlaylists.findIndex(p => p.id === pl.id
+                || (p.name === pl.name && !isAutoPlaylistId(p.id) && !isAutoPlaylistId(pl.id)));
+              // An automatic playlist renews itself; songs of an old one do not belong in it
+              if (existingIdx >= 0 && isAutoPlaylistId(pl.id)) return;
               const incomingItems = Array.isArray(pl.items) ? pl.items : (Array.isArray(pl.tracks) ? pl.tracks : []);
               if (existingIdx >= 0) {
                 const existingPl = curPlaylists[existingIdx];
