@@ -22654,15 +22654,6 @@ body.roo-window-hidden *::after {
   color: var(--album-accent);
 }
 
-.tracklist-table tbody tr.playing-row > td:first-child,
-.playing-row .tidal-track-rank,
-.playing-row .kkbox-track-rank {
-  font-size: 0 !important;
-}
-
-.tracklist-table tbody tr.playing-row > td:first-child::before,
-.playing-row .tidal-track-rank::before,
-.playing-row .kkbox-track-rank::before,
 .search-track-play::before {
   content: '';
   display: inline-block;
