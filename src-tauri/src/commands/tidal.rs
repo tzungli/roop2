@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use anyhow::Result;
 use crate::commands::media_cache::{read_flac_quality, CachedTrack, MediaCache, TrackQuality};
 
@@ -32,8 +32,10 @@ pub struct TidalState {
     api_cache_flush_lock: Arc<Mutex<()>>,
     pub api_semaphore: Arc<Semaphore>,
     pub playback_semaphore: Arc<Semaphore>,
-    pub rate_limit_until: Arc<Mutex<Option<Instant>>>,
-    pub playback_rate_limit_until: Arc<Mutex<Option<Instant>>>,
+    pub api_rate_limit: Arc<Mutex<RateLimitWindow>>,
+    pub playback_rate_limit: Arc<Mutex<RateLimitWindow>>,
+    /// When the next metadata request may leave.
+    pub next_api_slot: Arc<Mutex<Instant>>,
     pub active_queries: Arc<AtomicUsize>,
     pub media_cache: Arc<MediaCache>,
 }
@@ -132,8 +134,9 @@ impl TidalState {
             api_cache_flush_lock: Arc::new(Mutex::new(())),
             api_semaphore: Arc::new(Semaphore::new(3)),
             playback_semaphore: Arc::new(Semaphore::new(4)),
-            rate_limit_until: Arc::new(Mutex::new(None)),
-            playback_rate_limit_until: Arc::new(Mutex::new(None)),
+            api_rate_limit: Arc::new(Mutex::new(RateLimitWindow::default())),
+            playback_rate_limit: Arc::new(Mutex::new(RateLimitWindow::default())),
+            next_api_slot: Arc::new(Mutex::new(Instant::now())),
             active_queries: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -326,39 +329,57 @@ impl TidalState {
         endpoint.contains("playbackinfopostpaywall") || endpoint.starts_with("/sessions")
     }
 
-    pub async fn wait_rate_limit_cooldown(&self, is_priority: bool) {
-        let lock = if is_priority {
-            &self.playback_rate_limit_until
+    fn rate_limit(&self, is_priority: bool) -> &Mutex<RateLimitWindow> {
+        if is_priority {
+            &self.playback_rate_limit
         } else {
-            &self.rate_limit_until
-        };
-        let wait_dur = {
-            let guard = lock.lock().unwrap();
-            guard.and_then(|until| until.checked_duration_since(Instant::now()))
-        };
-        if let Some(dur) = wait_dur {
-            let capped = if is_priority {
-                dur.min(Duration::from_secs(10))
-            } else {
-                dur.min(Duration::from_secs(30))
-            };
-            tokio::time::sleep(capped).await;
+            &self.api_rate_limit
         }
     }
 
-    pub fn set_rate_limit_cooldown(&self, is_priority: bool, dur: Duration) {
-        let lock = if is_priority {
-            &self.playback_rate_limit_until
-        } else {
-            &self.rate_limit_until
-        };
-        let target = Instant::now() + dur;
-        let mut guard = lock.lock().unwrap();
-        let next = match *guard {
-            Some(existing) if existing > target => existing,
-            _ => target,
-        };
-        *guard = Some(next);
+    /// Whether TIDAL pages and metadata are paused.
+    pub fn is_cooling_down(&self) -> bool {
+        !self.api_rate_limit.lock().unwrap().remaining().is_zero()
+    }
+
+    /// Waits for a turn to send one request. While TIDAL wants to be left alone for longer than
+    /// `patience`, nothing is sent and the remaining time is returned.
+    async fn wait_for_turn(&self, is_priority: bool, patience: Duration) -> Result<SemaphorePermit<'_>, Duration> {
+        let started = Instant::now();
+        let semaphore = if is_priority { &self.playback_semaphore } else { &self.api_semaphore };
+        loop {
+            let left = self.rate_limit(is_priority).lock().unwrap().remaining();
+            if !left.is_zero() {
+                if started.elapsed() + left > patience {
+                    return Err(left);
+                }
+                tokio::time::sleep(left).await;
+            }
+            // The semaphores are never closed
+            let permit = semaphore.acquire().await.map_err(|_| Duration::ZERO)?;
+            if !is_priority {
+                let slot = {
+                    let mut next = self.next_api_slot.lock().unwrap();
+                    let slot = (*next).max(Instant::now());
+                    *next = slot + API_REQUEST_GAP;
+                    slot
+                };
+                tokio::time::sleep_until(slot.into()).await;
+            }
+            if self.rate_limit(is_priority).lock().unwrap().remaining().is_zero() {
+                return Ok(permit);
+            }
+        }
+    }
+
+    /// Remembers a refusal and returns how long to leave TIDAL alone.
+    fn note_refusal(&self, is_priority: bool, headers: &reqwest::header::HeaderMap) -> Duration {
+        let longest = Duration::from_secs(if is_priority { 15 } else { 60 });
+        self.rate_limit(is_priority).lock().unwrap().refused(retry_after(headers), longest)
+    }
+
+    fn note_answer(&self, is_priority: bool) {
+        self.rate_limit(is_priority).lock().unwrap().answered();
     }
 
     pub fn has_auth_token(&self) -> Option<(String, String)> {
@@ -425,12 +446,7 @@ impl TidalState {
             }
         }
         let (token, _) = self.has_auth_token().ok_or(TidalBgApiError::AuthExpired)?;
-        self.wait_rate_limit_cooldown(false).await;
-        let _permit = self
-            .api_semaphore
-            .acquire()
-            .await
-            .map_err(|_| TidalBgApiError::Transient)?;
+        let _permit = self.wait_for_turn(false, API_PATIENCE).await.map_err(TidalBgApiError::RateLimited)?;
 
         let resp = self
             .http_client
@@ -448,11 +464,9 @@ impl TidalState {
             return Err(TidalBgApiError::NotFound);
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            let wait_dur = parse_retry_after_secs(resp.headers(), 1);
-            drop(_permit);
-            self.set_rate_limit_cooldown(false, wait_dur);
-            return Err(TidalBgApiError::RateLimited(wait_dur));
+            return Err(TidalBgApiError::RateLimited(self.note_refusal(false, resp.headers())));
         }
+        self.note_answer(false);
         if !status.is_success() {
             return Err(TidalBgApiError::Transient);
         }
@@ -547,19 +561,51 @@ pub enum TidalBgApiError {
     Transient,
 }
 
-fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap, attempt: u32) -> Duration {
-    if let Some(val) = headers.get(reqwest::header::RETRY_AFTER).and_then(|h| h.to_str().ok()) {
-        if let Ok(secs) = val.trim().parse::<u64>() {
-            return Duration::from_secs(secs.clamp(1, 15));
+/// Smallest gap between two requests for TIDAL pages and metadata.
+const API_REQUEST_GAP: Duration = Duration::from_millis(100);
+/// How long a request may wait for the end of a pause before it gives up.
+const API_PATIENCE: Duration = Duration::from_secs(30);
+const PLAYBACK_PATIENCE: Duration = Duration::from_secs(10);
+const LONGEST_ASKED_WAIT: Duration = Duration::from_secs(3600);
+
+/// The pause that TIDAL asked for, and how often in a row it refused.
+#[derive(Default)]
+pub struct RateLimitWindow {
+    until: Option<Instant>,
+    streak: u32,
+}
+
+impl RateLimitWindow {
+    fn remaining(&self) -> Duration {
+        self.until.map_or(Duration::ZERO, |until| until.saturating_duration_since(Instant::now()))
+    }
+
+    /// Waits as long as TIDAL asks for, and longer each time it refuses again (up to `longest`).
+    fn refused(&mut self, asked: Option<Duration>, longest: Duration) -> Duration {
+        // Requests that were already under way when the pause began do not make it longer
+        if self.remaining().is_zero() {
+            self.streak += 1;
+        }
+        let growing = Duration::from_millis(1200 << (self.streak - 1).min(10)).min(longest);
+        let wait = growing.max(asked.unwrap_or_default().min(LONGEST_ASKED_WAIT));
+        self.until = self.until.max(Some(Instant::now() + wait));
+        self.remaining()
+    }
+
+    fn answered(&mut self) {
+        if self.remaining().is_zero() {
+            self.streak = 0;
         }
     }
-    // Exponential backoff: 1.2s, 2.5s, 5.0s
-    let ms = match attempt {
-        0 => 1200,
-        1 => 2500,
-        _ => 5000,
-    };
-    Duration::from_millis(ms)
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let secs = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim().parse().ok()?;
+    Some(Duration::from_secs(secs))
+}
+
+fn tidal_busy_message(left: Duration) -> String {
+    format!("TIDAL 暫時限制查詢，請約 {} 秒後再試", left.as_secs() + 1)
 }
 
 #[tauri::command]
@@ -1136,16 +1182,14 @@ pub(crate) async fn perform_tidal_api_request(
     let mut last_err = "TIDAL API 請求過於頻繁（HTTP 429），請稍候再試".to_string();
 
     for attempt in 0..=max_retries {
-        state.wait_rate_limit_cooldown(is_priority).await;
-        let sem = if is_priority {
-            &state.playback_semaphore
-        } else {
-            &state.api_semaphore
+        let patience = if is_priority { PLAYBACK_PATIENCE } else { API_PATIENCE };
+        let _permit = match state.wait_for_turn(is_priority, patience).await {
+            Ok(permit) => permit,
+            Err(left) => {
+                last_err = tidal_busy_message(left);
+                break;
+            }
         };
-        let _permit = sem
-            .acquire()
-            .await
-            .map_err(|e| format!("TIDAL 限流器錯誤: {}", e))?;
 
         let mut req = match method_upper.as_str() {
             "POST" => state.http_client.post(&url),
@@ -1183,10 +1227,9 @@ pub(crate) async fn perform_tidal_api_request(
         let status = resp.status();
 
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            let wait_dur = parse_retry_after_secs(resp.headers(), attempt);
+            let wait_dur = state.note_refusal(is_priority, resp.headers());
             let err_text = resp.text().await.unwrap_or_default();
             drop(_permit);
-            state.set_rate_limit_cooldown(is_priority, wait_dur);
             let snippet: String = err_text.chars().take(120).collect();
             last_err = if snippet.trim().is_empty() {
                 format!("TIDAL API HTTP {}（{}）", status.as_u16(), url.split('?').next().unwrap_or(&url))
@@ -1195,17 +1238,10 @@ pub(crate) async fn perform_tidal_api_request(
             };
             if attempt < max_retries {
                 tracing::warn!("[TIDAL] HTTP {} on {} — backing off {:?}", status.as_u16(), endpoint, wait_dur);
-                tokio::time::sleep(wait_dur).await;
-                continue;
             }
-            if method_upper == "GET" && ttl_secs > 0 {
-                if let Some(stale) = state.get_stale_cached_api(&url) {
-                    tracing::warn!("[TIDAL] HTTP {} on {} — serving stale cache fallback", status.as_u16(), endpoint);
-                    return Ok(wrap_result(stale, false));
-                }
-            }
-            return Err(last_err);
+            continue;
         }
+        state.note_answer(is_priority);
 
         let text = resp.text().await.map_err(|e| e.to_string())?;
         drop(_permit);
@@ -1224,6 +1260,12 @@ pub(crate) async fn perform_tidal_api_request(
         return Ok(wrap_result(json_val, false));
     }
 
+    if method_upper == "GET" && ttl_secs > 0 {
+        if let Some(stale) = state.get_stale_cached_api(&url) {
+            tracing::warn!("[TIDAL] {} on {}, serving stale cache", last_err, endpoint);
+            return Ok(wrap_result(stale, false));
+        }
+    }
     Err(last_err)
 }
 
@@ -1450,12 +1492,7 @@ async fn ensure_tidal_track_cached(
 
         let mut body_json_opt: Option<serde_json::Value> = None;
         for attempt in 0..=3u32 {
-            state.wait_rate_limit_cooldown(true).await;
-            let _permit = state
-                .playback_semaphore
-                .acquire()
-                .await
-                .map_err(|e| format!("TIDAL 限流器錯誤: {}", e))?;
+            let _permit = state.wait_for_turn(true, PLAYBACK_PATIENCE).await.map_err(tidal_busy_message)?;
 
             let resp = state
                 .http_client
@@ -1468,15 +1505,13 @@ async fn ensure_tidal_track_cached(
             if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
                 || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
             {
-                let wait_dur = parse_retry_after_secs(resp.headers(), attempt);
-                drop(_permit);
-                state.set_rate_limit_cooldown(true, wait_dur);
+                state.note_refusal(true, resp.headers());
                 if attempt < 3 {
-                    tokio::time::sleep(wait_dur).await;
                     continue;
                 }
                 return Err(format!("TIDAL 播放授權請求過於頻繁 HTTP {}", resp.status()));
             }
+            state.note_answer(true);
 
             if !resp.status().is_success() {
                 return Err(format!("TIDAL 播放授權錯誤 HTTP {}", resp.status()));
@@ -2289,10 +2324,84 @@ mod tests {
 
         let temp_dir = std::env::temp_dir().join(format!("rooplayer_tidal_test_{}", std::process::id()));
         let state = TidalState::new(temp_dir.clone());
-        state.set_rate_limit_cooldown(false, Duration::from_secs(10));
-        assert!(state.rate_limit_until.lock().unwrap().is_some());
-        assert!(state.playback_rate_limit_until.lock().unwrap().is_none());
+        state.note_refusal(false, &reqwest::header::HeaderMap::new());
+        assert!(!state.api_rate_limit.lock().unwrap().remaining().is_zero());
+        assert!(state.playback_rate_limit.lock().unwrap().remaining().is_zero());
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_pause_follows_tidal_and_grows() {
+        let longest = Duration::from_secs(60);
+        let close = |got: Duration, want: f64| assert!((got.as_secs_f64() - want).abs() < 0.2, "{got:?} instead of {want}");
+        let mut window = RateLimitWindow::default();
+        close(window.refused(None, longest), 1.2);
+        // Answers to requests sent before the pause change nothing
+        window.answered();
+        close(window.refused(None, longest), 1.2);
+        for want in [2.4, 4.8, 9.6, 19.2, 38.4, 60.0, 60.0] {
+            window.until = None;
+            close(window.refused(Some(Duration::from_secs(1)), longest), want);
+        }
+        window.until = None;
+        close(window.refused(Some(Duration::from_secs(300)), longest), 300.0);
+        close(window.refused(None, longest), 300.0);
+        window.until = None;
+        window.answered();
+        close(window.refused(Some(Duration::from_secs(90_000)), longest), 3600.0);
+    }
+
+    #[tokio::test]
+    async fn test_a_refused_page_request_is_not_repeated_too_early() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/albums/1", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let seen = connections.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                seen.fetch_add(1, Ordering::SeqCst);
+                let _ = socket.read(&mut [0u8; 2048]).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 429 Busy\r\nRetry-After: 120\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("rooplayer_tidal_refused_{}", std::process::id()));
+        let state = TidalState::new(dir.clone());
+        let options = serde_json::json!({ "endpoint": url, "token": "test" });
+        for _ in 0..3 {
+            let err = perform_tidal_api_request(None, &state, &options).await.unwrap_err();
+            assert!(err.contains("秒後再試"), "{err}");
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_nothing_is_sent_during_a_long_pause() {
+        let dir = std::env::temp_dir().join(format!("rooplayer_tidal_turn_{}", std::process::id()));
+        let state = TidalState::new(dir.clone());
+        let started = Instant::now();
+        for _ in 0..4 {
+            drop(state.wait_for_turn(false, API_PATIENCE).await.unwrap());
+        }
+        assert!(started.elapsed() >= API_REQUEST_GAP * 3);
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_static("120"));
+        state.note_refusal(false, &headers);
+        let left = state.wait_for_turn(false, API_PATIENCE).await.unwrap_err();
+        assert!(left > Duration::from_secs(118));
+        assert!(state.wait_for_turn(true, PLAYBACK_PATIENCE).await.is_ok());
+
+        // A short pause is waited out
+        state.note_refusal(true, &reqwest::header::HeaderMap::new());
+        let started = Instant::now();
+        assert!(state.wait_for_turn(true, PLAYBACK_PATIENCE).await.is_ok());
+        assert!(started.elapsed() >= Duration::from_millis(1100));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

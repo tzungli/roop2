@@ -8300,6 +8300,7 @@ async function fetchArtistPortraitOnline(artistName) {
     try {
       // 1. Try TIDAL Artist Search first when logged in (skipped while TIDAL is actively streaming
       //    so avatars resolve immediately via Rust Deezer/Wikipedia without touching TIDAL quota)
+      let tidalRefused = false;
       const bgPaused = typeof window.tidalService?.isBackgroundPaused === 'function' && window.tidalService.isBackgroundPaused();
       if (!bgPaused && window.tidalService && window.tidalService.isLoggedIn) {
         try {
@@ -8322,7 +8323,9 @@ async function fetchArtistPortraitOnline(artistName) {
             }
             return resolveArtistAvatarUrl(pic, 320);
           }
-        } catch (_) {}
+        } catch (_) {
+          tidalRefused = true;
+        }
       }
 
       // 2. Delegate Deezer + Wikipedia lookup to native Rust engine
@@ -8341,7 +8344,7 @@ async function fetchArtistPortraitOnline(artistName) {
         }
       }
       // Remember 7-day miss only when TIDAL wasn't skipped due to playback pause
-      if (!bgPaused) markArtistAvatarMissed(key);
+      if (!bgPaused && !tidalRefused) markArtistAvatarMissed(key);
     } catch (_) {}
     finally {
       _artistPortraitPending.delete(key);
@@ -10225,11 +10228,7 @@ async function fetchArtistBioUnified(artistName, nameVariants = null) {
         ? await window.electronAPI.fetchArtistBioNative(raw, variants).catch(() => null)
         : null;
 
-      if (!nativeRes) {
-        const miss = { _miss: true, ts: Date.now() };
-        setCachedArtistBioEntry(raw, miss);
-        return miss;
-      }
+      if (!nativeRes) return { _miss: true, ts: Date.now() };
 
       const rawText = String(nativeRes.originalText || nativeRes.bioText || '').trim();
       let translated = String(nativeRes.translatedText || '').trim();
@@ -10250,7 +10249,7 @@ async function fetchArtistBioUnified(artistName, nameVariants = null) {
 
       if (!rawText && !translated && !avatarUrl) {
         const miss = { _miss: true, ts: Date.now() };
-        setCachedArtistBioEntry(raw, miss);
+        if (!nativeRes.incomplete) setCachedArtistBioEntry(raw, miss);
         return miss;
       }
 
@@ -10262,7 +10261,8 @@ async function fetchArtistBioUnified(artistName, nameVariants = null) {
         originalImageUrl,
         isFromEnWiki,
       };
-      setCachedArtistBioEntry(raw, entry);
+      // 查詢來源忙碌時沒有簡介，下次再查
+      if (!nativeRes.incomplete) setCachedArtistBioEntry(raw, entry);
       return entry;
     } catch (_) {
       return null;
@@ -11435,7 +11435,7 @@ async function fetchOnlineGenreTileCover(genreName) {
 
   const p = (async () => {
     // 該類型排行榜上的專輯；用類型名稱搜尋只會找到名稱含有這個字的專輯
-    const pick = (await fetchGenreChart(canon)).find(a => a.cover);
+    const pick = (await fetchGenreChart(canon, '', true)).find(a => a.cover);
     if (!pick) return null;
     const title = `${pick.title} — ${pick.artist}`;
     setCachedOnlineGenreCover(canon, pick.cover, title, 'itunes');
@@ -11958,14 +11958,14 @@ function localRgdItem(a) {
 const _genreChartCache = new Map();
 
 // 類型或子類型的 iTunes 排行榜；沒有對應的排行榜時傳回空清單
-async function fetchGenreChart(canonGenre, subGenre = '') {
+async function fetchGenreChart(canonGenre, subGenre = '', background = false) {
   const key = `${canonGenre}/${subGenre}`;
   const hit = _genreChartCache.get(key);
   if (hit && Date.now() - hit.ts < 6 * 3600 * 1000) return hit.albums;
   const charts = (subGenre ? ITUNES_SUB_CHARTS[subGenre] : ITUNES_CHART_GENRES[canonGenre]) || [];
   const lists = await Promise.all(charts.map(async ([country, id]) => {
     try {
-      const data = await nativeFetchJson(`https://itunes.apple.com/${country}/rss/topalbums/limit=50/genre=${id}/json`, {}, 8000);
+      const data = await nativeFetchJson(`https://itunes.apple.com/${country}/rss/topalbums/limit=50/genre=${id}/json`, {}, 8000, background);
       return [].concat((data && data.feed && data.feed.entry) || []);
     } catch (_) {
       return null;
@@ -12457,14 +12457,15 @@ function artistNameMatches(candArtist, targetArtist, altTargetArtist = '') {
 
 const albumOnlineMetaCache = createPersistentMap('roo_cache_album_online_meta_v1', 500);
 
-async function nativeFetchText(url, headers = {}, timeoutMs = 9000) {
+async function nativeFetchText(url, headers = {}, timeoutMs = 9000, background = false) {
   try {
     if (window.electronAPI && typeof window.electronAPI.nativeHttpRequest === 'function') {
       const res = await window.electronAPI.nativeHttpRequest({
         url,
         method: 'GET',
         headers,
-        timeout_ms: timeoutMs
+        timeout_ms: timeoutMs,
+        background
       });
       if (res) {
         return {
@@ -12494,8 +12495,8 @@ async function nativeFetchText(url, headers = {}, timeoutMs = 9000) {
   }
 }
 
-async function nativeFetchJson(url, headers = {}, timeoutMs = 9000) {
-  const res = await nativeFetchText(url, headers, timeoutMs);
+async function nativeFetchJson(url, headers = {}, timeoutMs = 9000, background = false) {
+  const res = await nativeFetchText(url, headers, timeoutMs, background);
   if (!res.ok || !res.body) return null;
   try {
     return JSON.parse(res.body);
@@ -12647,7 +12648,10 @@ async function resolveAlbumReviewData(album) {
             return entry;
           }
         }
-      } catch (_) {}
+      } catch (_) {
+        // 查詢來源忙碌或離線，下次再查
+        return null;
+      }
     }
 
     albumBioCache.set(cacheKey, { _miss: true, ts: Date.now() });
@@ -27390,6 +27394,7 @@ async function fetchOnlineStreamingAlbums(query) {
     .trim();
 
   let results = [];
+  let unanswered = false;
 
   // 1. If TIDAL is logged in, query TIDAL official catalog first!
   if (window.tidalService && window.tidalService.isLoggedIn) {
@@ -27410,14 +27415,17 @@ async function fetchOnlineStreamingAlbums(query) {
   if (results.length === 0) {
     try {
       const twUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=album&country=TW&limit=24`;
-      let res = await fetch(twUrl);
-      let data = res.ok ? await res.json() : null;
+      const search = async (url) => {
+        const data = await nativeFetchJson(url, {}, 9000);
+        if (!data) unanswered = true;
+        return data;
+      };
+      let data = await search(twUrl);
 
       // If no results or failed, attempt global US catalog
       if (!data || !data.results || data.results.length === 0) {
         const globalUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=album&limit=24`;
-        res = await fetch(globalUrl);
-        data = res.ok ? await res.json() : null;
+        data = await search(globalUrl);
       }
 
       if (data && data.results && data.results.length > 0) {
@@ -27445,7 +27453,7 @@ async function fetchOnlineStreamingAlbums(query) {
     }
   }
 
-  streamingSearchCache.set(cacheKey, results);
+  if (results.length > 0 || !unanswered) streamingSearchCache.set(cacheKey, results);
   return results;
 }
 

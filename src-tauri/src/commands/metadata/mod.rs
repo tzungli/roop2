@@ -13,21 +13,100 @@ pub(super) fn limiter_now_ms() -> u64 {
 }
 
 pub(crate) struct HostRateLimiter {
-    min_interval_ms: u64,
+    min_interval_ms: AtomicU64,
     cooldown_until_ms: AtomicU64,
+    /// Wait after the first refusal; doubles while the server keeps refusing.
+    first_wait_ms: u64,
+    busy_streak: AtomicU32,
     last_req_ms: Mutex<u64>,
     fg_waiters: AtomicUsize,
     fg_done: Notify,
 }
 
+/// Why a request brought no answer. Neither case means that nothing was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostError {
+    Busy,
+    Network,
+}
+
+/// Counts requests that were refused or got no answer, for lookups that ask several services.
+static UNANSWERED_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+/// Compare before and after a lookup: when it changed, an empty result must not be remembered as
+/// "does not exist". Requests of other lookups count too, which only leads to asking again later.
+pub(crate) fn unanswered_requests() -> u64 {
+    UNANSWERED_REQUESTS.load(Ordering::Relaxed)
+}
+
+fn note_unanswered() {
+    UNANSWERED_REQUESTS.fetch_add(1, Ordering::Relaxed);
+}
+
+const LONGEST_GROWING_WAIT_MS: u64 = 600_000;
+const LONGEST_ASKED_WAIT_MS: u64 = 3_600_000;
+
 impl HostRateLimiter {
     fn new(min_interval_ms: u64) -> Self {
         Self {
-            min_interval_ms,
+            min_interval_ms: AtomicU64::new(min_interval_ms),
             cooldown_until_ms: AtomicU64::new(0),
+            first_wait_ms: 60_000,
+            busy_streak: AtomicU32::new(0),
             last_req_ms: Mutex::new(0),
             fg_waiters: AtomicUsize::new(0),
             fg_done: Notify::new(),
+        }
+    }
+
+    fn first_wait(mut self, ms: u64) -> Self {
+        self.first_wait_ms = ms;
+        self
+    }
+
+    fn set_interval(&self, ms: u64) {
+        self.min_interval_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// Sends one request in its turn. A refusal starts a pause for every user of this service:
+    /// as long as the server asks for, and longer each time it refuses again.
+    pub(crate) async fn send(&self, request: reqwest::RequestBuilder, is_background: bool) -> Result<reqwest::Response, HostError> {
+        if !self.acquire_with_priority(is_background).await {
+            return Err(HostError::Busy);
+        }
+        let Ok(resp) = request.send().await else {
+            note_unanswered();
+            return Err(HostError::Network);
+        };
+        // iTunes answers 403 when it is asked too often
+        if matches!(resp.status().as_u16(), 403 | 429 | 503) {
+            let asked = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok());
+            self.refused(asked);
+            return Err(HostError::Busy);
+        }
+        self.answered();
+        Ok(resp)
+    }
+
+    fn refused(&self, asked_secs: Option<u64>) {
+        // Requests that were already under way when the pause began do not make it longer
+        let streak = if self.is_cooling_down() {
+            self.busy_streak.load(Ordering::Relaxed).saturating_sub(1)
+        } else {
+            self.busy_streak.fetch_add(1, Ordering::Relaxed)
+        };
+        let growing = self.first_wait_ms.saturating_mul(1 << streak.min(10)).min(LONGEST_GROWING_WAIT_MS);
+        let asked = asked_secs.unwrap_or(0).saturating_mul(1000).min(LONGEST_ASKED_WAIT_MS);
+        self.trigger_cooldown(growing.max(asked));
+    }
+
+    fn answered(&self) {
+        if !self.is_cooling_down() {
+            self.busy_streak.store(0, Ordering::Relaxed);
         }
     }
 
@@ -42,8 +121,10 @@ impl HostRateLimiter {
     }
 
     pub(crate) fn trigger_cooldown(&self, duration_ms: u64) {
+        note_unanswered();
+        // Never shortens a pause that is already running
         self.cooldown_until_ms
-            .store(limiter_now_ms().saturating_add(duration_ms), Ordering::Relaxed);
+            .fetch_max(limiter_now_ms().saturating_add(duration_ms), Ordering::Relaxed);
     }
 
     fn clear_cooldown(&self) {
@@ -54,7 +135,15 @@ impl HostRateLimiter {
         self.acquire_with_priority(false).await
     }
 
-    async fn acquire_with_priority(&self, is_background: bool) -> bool {
+    pub(crate) async fn acquire_with_priority(&self, is_background: bool) -> bool {
+        let granted = self.wait_for_slot(is_background).await;
+        if !granted {
+            note_unanswered();
+        }
+        granted
+    }
+
+    async fn wait_for_slot(&self, is_background: bool) -> bool {
         if self.is_cooling_down() {
             return false;
         }
@@ -66,12 +155,13 @@ impl HostRateLimiter {
                 }
             }
         }
-        let _fg_guard = if !is_background {
+        let _fg_guard = (!is_background).then(|| {
             self.fg_waiters.fetch_add(1, Ordering::AcqRel);
-            Some(FgGuard(self))
-        } else {
-            // Yield to any foreground interactive album queries before acquiring the host lock
-            while self.fg_waiters.load(Ordering::Acquire) > 0 {
+            FgGuard(self)
+        });
+        loop {
+            // Background lookups let every request of an open page go first
+            while is_background && self.fg_waiters.load(Ordering::Acquire) > 0 {
                 if self.is_cooling_down() {
                     return false;
                 }
@@ -81,31 +171,82 @@ impl HostRateLimiter {
                 )
                 .await;
             }
-            None
-        };
 
-        let mut last = self.last_req_ms.lock().await;
-        if self.is_cooling_down() {
-            return false;
+            let mut last = self.last_req_ms.lock().await;
+            if self.is_cooling_down() {
+                return false;
+            }
+            if is_background && self.fg_waiters.load(Ordering::Acquire) > 0 {
+                continue;
+            }
+            let elapsed = limiter_now_ms().saturating_sub(*last);
+            let interval = self.min_interval_ms.load(Ordering::Relaxed);
+            if *last > 0 && elapsed < interval {
+                let wait = std::time::Duration::from_millis(interval - elapsed);
+                if is_background {
+                    // Waits without holding the turn, so that a page can still take it
+                    drop(last);
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                tokio::time::sleep(wait).await;
+                if self.is_cooling_down() {
+                    return false;
+                }
+            }
+            *last = limiter_now_ms();
+            return true;
         }
-        let now = limiter_now_ms();
-        let elapsed = now.saturating_sub(*last);
-        if *last > 0 && elapsed < self.min_interval_ms {
-            let wait = self.min_interval_ms - elapsed;
-            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
-        }
-        if self.is_cooling_down() {
-            return false;
-        }
-        *last = limiter_now_ms();
-        true
     }
 }
 
-pub(crate) static ITUNES_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(2600));
+pub(crate) static ITUNES_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(3100));
 pub(super) static WIKI_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(500));
 pub(super) static MB_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
-pub(super) static DISCOGS_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(1350));
+pub(super) static DISCOGS_LIMITER: LazyLock<HostRateLimiter> =
+    LazyLock::new(|| HostRateLimiter::new(DISCOGS_INTERVAL_WITHOUT_TOKEN_MS).first_wait(35_000));
+/// Deezer allows 50 requests in 5 seconds and lifts its limit after a few seconds.
+pub(crate) static DEEZER_LIMITER: LazyLock<HostRateLimiter> =
+    LazyLock::new(|| HostRateLimiter::new(250).first_wait(5_000));
+
+/// Discogs allows 60 requests a minute with a token and 25 without.
+const DISCOGS_INTERVAL_MS: u64 = 1350;
+const DISCOGS_INTERVAL_WITHOUT_TOKEN_MS: u64 = 2600;
+
+/// Wikipedia and MusicBrainz allow more requests from programs that say where to find them.
+pub(crate) const APP_USER_AGENT: &str =
+    concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)");
+
+/// The shared queue of the service behind an address, for requests that the pages send themselves.
+pub(crate) fn limiter_for_url(url: &str) -> Option<&'static HostRateLimiter> {
+    let host = reqwest::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
+    match host.as_str() {
+        "itunes.apple.com" => Some(&ITUNES_LIMITER),
+        "api.deezer.com" => Some(&DEEZER_LIMITER),
+        h if h.ends_with(".wikipedia.org") => Some(&WIKI_LIMITER),
+        _ => None,
+    }
+}
+
+/// Artists found by Deezer, which reports a used-up quota inside a normal answer.
+pub(crate) async fn deezer_search_artists(name: &str, background: bool) -> Result<Vec<serde_json::Value>, HostError> {
+    let url = format!("https://api.deezer.com/search/artist?q={}&limit=5", urlencoding::encode(name));
+    let request = shared_http_client().get(&url).timeout(std::time::Duration::from_secs(6));
+    let resp = DEEZER_LIMITER.send(request, background).await?;
+    let mut json: serde_json::Value = resp.json().await.map_err(|_| HostError::Network)?;
+    if deezer_quota_used_up(&json) {
+        DEEZER_LIMITER.refused(None);
+        return Err(HostError::Busy);
+    }
+    Ok(match json["data"].take() {
+        serde_json::Value::Array(artists) => artists,
+        _ => Vec::new(),
+    })
+}
+
+fn deezer_quota_used_up(json: &serde_json::Value) -> bool {
+    json.pointer("/error/code").and_then(|v| v.as_i64()) == Some(4)
+}
 
 pub(crate) enum MbReply {
     Response(reqwest::Response),
@@ -140,6 +281,7 @@ pub(crate) async fn mb_send(request: reqwest::RequestBuilder, background: bool) 
         let cooldown = std::time::Duration::from_millis(MB_LIMITER.cooldown_remaining_ms());
         if !cooldown.is_zero() {
             if started.elapsed() + cooldown > patience {
+                note_unanswered();
                 return MbReply::Busy;
             }
             tokio::time::sleep(cooldown).await;
@@ -151,6 +293,7 @@ pub(crate) async fn mb_send(request: reqwest::RequestBuilder, background: bool) 
             return MbReply::NetworkError;
         };
         let Ok(resp) = attempt.send().await else {
+            note_unanswered();
             return MbReply::NetworkError;
         };
         if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -185,7 +328,7 @@ pub(crate) fn discogs_is_cooling_down() -> bool {
     DISCOGS_LIMITER.is_cooling_down()
 }
 pub(super) static DISCOGS_LAST_REMAINING: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(60);
+    std::sync::atomic::AtomicU64::new(25);
 pub(super) static DISCOGS_LAST_RESP_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 pub(super) static KKBOX_LIMITER: LazyLock<HostRateLimiter> = LazyLock::new(|| HostRateLimiter::new(250));
@@ -251,7 +394,13 @@ pub(crate) fn set_discogs_credentials_in_memory(token: &str) {
     if let Ok(mut guard) = DISCOGS_CREDENTIALS.write() {
         *guard = t;
     }
-    DISCOGS_LAST_REMAINING.store(60, Ordering::Relaxed);
+    let (interval, per_minute) = if has_discogs_credentials() {
+        (DISCOGS_INTERVAL_MS, 60)
+    } else {
+        (DISCOGS_INTERVAL_WITHOUT_TOKEN_MS, 25)
+    };
+    DISCOGS_LIMITER.set_interval(interval);
+    DISCOGS_LAST_REMAINING.store(per_minute, Ordering::Relaxed);
     DISCOGS_LAST_RESP_MS.store(0, Ordering::Relaxed);
     DISCOGS_LIMITER.clear_cooldown();
 }
@@ -1274,6 +1423,7 @@ mod tests {
                 TrackStubForCredits { id: "t5".into(), title: "雪下得太早".into(), artist: "張清芳".into() },
             ],
             max_tracks: Some(4),
+            background: false,
         })
         .await
         .expect("track credits fallback failed");
@@ -1293,6 +1443,99 @@ mod tests {
         assert_eq!(mb_busy_wait_ms(Some("ip"), Some(1), 0), 45_000);
         assert_eq!(mb_busy_wait_ms(None, None, 5), 45_000);
         assert_eq!(mb_busy_wait_ms(None, Some(90), 0), 90_000);
+    }
+
+    /// A server on this computer that answers each connection with the next reply.
+    async fn local_server(replies: Vec<&'static str>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for reply in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 2048]).await;
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn test_refusals_pause_a_service_longer_each_time() {
+        const REFUSED: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const WAIT_90: &str = "HTTP/1.1 429 Busy\r\nRetry-After: 90\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let url = local_server(vec![REFUSED, REFUSED, WAIT_90, OK, REFUSED]).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let limiter = HostRateLimiter::new(1).first_wait(10_000);
+        let waits = |low: u64, high: u64| {
+            let left = limiter.cooldown_remaining_ms();
+            assert!((low..=high).contains(&left), "{left}");
+        };
+
+        let before = unanswered_requests();
+        assert_eq!(limiter.send(client.get(&url), false).await.err(), Some(HostError::Busy));
+        waits(9_000, 10_000);
+        // Nothing is sent during the pause, and the empty answer is recognisable
+        assert_eq!(limiter.send(client.get(&url), true).await.err(), Some(HostError::Busy));
+        assert!(unanswered_requests() >= before + 2);
+
+        limiter.clear_cooldown();
+        assert!(limiter.send(client.get(&url), false).await.is_err());
+        waits(19_000, 20_000);
+        limiter.clear_cooldown();
+        assert!(limiter.send(client.get(&url), false).await.is_err());
+        waits(89_000, 90_000);
+        limiter.trigger_cooldown(5);
+        waits(88_000, 90_000);
+
+        // An answer ends the series
+        limiter.clear_cooldown();
+        assert!(limiter.send(client.get(&url), false).await.is_ok());
+        assert!(limiter.send(client.get(&url), false).await.is_err());
+        waits(9_000, 10_000);
+    }
+
+    #[tokio::test]
+    async fn test_open_pages_go_before_background_lookups() {
+        let limiter = std::sync::Arc::new(HostRateLimiter::new(120));
+        assert!(limiter.acquire().await);
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut jobs = Vec::new();
+        for (name, background) in [("background 1", true), ("background 2", true), ("page 1", false), ("page 2", false)] {
+            let (limiter, order) = (limiter.clone(), order.clone());
+            jobs.push(tokio::spawn(async move {
+                assert!(limiter.acquire_with_priority(background).await);
+                order.lock().unwrap().push(name);
+            }));
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        for job in jobs {
+            job.await.unwrap();
+        }
+        assert_eq!(order.lock().unwrap()[..2], ["page 1", "page 2"]);
+    }
+
+    #[tokio::test]
+    async fn test_a_paused_service_does_not_mean_no_picture() {
+        DEEZER_LIMITER.trigger_cooldown(60_000);
+        WIKI_LIMITER.trigger_cooldown(60_000);
+        let reply = metadata_fetch_artist_portrait("Test Artist".to_string()).await;
+        DEEZER_LIMITER.clear_cooldown();
+        WIKI_LIMITER.clear_cooldown();
+        assert!(reply.is_err());
+    }
+
+    #[test]
+    fn test_page_requests_share_the_queue_of_their_service() {
+        let same = |url: &str, limiter: &'static HostRateLimiter| limiter_for_url(url).is_some_and(|l| std::ptr::eq(l, limiter));
+        assert!(same("https://itunes.apple.com/tw/rss/topalbums/limit=50/genre=11/json", &ITUNES_LIMITER));
+        assert!(same("https://api.deezer.com/search/artist?q=a", &DEEZER_LIMITER));
+        assert!(same("https://zh.wikipedia.org/w/api.php", &WIKI_LIMITER));
+        assert!(limiter_for_url("https://example.com/?u=itunes.apple.com").is_none());
+        assert!(deezer_quota_used_up(&serde_json::json!({ "error": { "type": "Exception", "code": 4 } })));
+        assert!(!deezer_quota_used_up(&serde_json::json!({ "data": [] })));
     }
 
     #[tokio::test]

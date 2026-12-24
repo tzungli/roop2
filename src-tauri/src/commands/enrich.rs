@@ -21,7 +21,7 @@ use crate::commands::library::{run_local_credits_backfill_batch, LibraryState};
 use crate::commands::metadata::{
     discogs_is_cooling_down, mb_is_cooling_down, mb_send, MbReply,
     metadata_fetch_album_rating, metadata_fetch_compilation_track_credits,
-    metadata_fetch_online_genre, metadata_fetch_wiki_album_credits, metadata_find_artist_by_album,
+    fetch_online_genre, fetch_wiki_album_credits, find_artist_by_album,
     artist_name_matches, wiki_is_cooling_down, CompilationTrackCreditsRequest, TrackStubForCredits, ITUNES_LIMITER,
 };
 use crate::commands::tidal::{TidalBgApiError, TidalState};
@@ -674,11 +674,6 @@ pub async fn fetch_tidal_album_credits_internal(
     Ok(credits)
 }
 
-fn tidal_is_cooling_down(tidal: &TidalState) -> bool {
-    let guard = tidal.rate_limit_until.lock().unwrap_or_else(|e| e.into_inner());
-    guard.is_some_and(|until| until > std::time::Instant::now())
-}
-
 fn parse_tidal_search_album_stub(v: &serde_json::Value) -> Option<(AlbumCandidateStub, MatchedAlbumHit)> {
     let id = v
         .get("id")
@@ -741,7 +736,7 @@ async fn enrich_local_album_from_tidal_internal(
     if tidal.has_auth_token().is_none() || req.title.trim().is_empty() {
         return (Vec::new(), None, false, false);
     }
-    if tidal_is_cooling_down(tidal) {
+    if tidal.is_cooling_down() {
         return (Vec::new(), None, true, true);
     }
     let track_artists: Vec<String> = req
@@ -1214,7 +1209,7 @@ async fn enrich_local_album_from_wiki_internal(
     } else {
         req.artist.clone()
     };
-    let Ok(wres) = metadata_fetch_wiki_album_credits(req.title.clone(), artist_hint).await else {
+    let Ok(wres) = fetch_wiki_album_credits(req.title.clone(), artist_hint, !req.interactive).await else {
         return (Vec::new(), None, true, false);
     };
     if wres.rate_limited {
@@ -1301,6 +1296,7 @@ async fn enrich_local_album_from_track_fallback_internal(
         album_artist,
         tracks: stubs,
         max_tracks: Some(14),
+        background: !req.interactive,
     })
     .await
     else {
@@ -2508,15 +2504,9 @@ async fn fetch_artist_genre(artist: &str) -> Result<Option<String>, String> {
     if is_unknown_artist_label(name) || matches!(name.to_lowercase().as_str(), "various artists" | "various" | "群星") {
         return Ok(None);
     }
-    if !ITUNES_LIMITER.acquire().await {
-        return Err("RATE_LIMITED".to_string());
-    }
     let url = format!("https://itunes.apple.com/search?term={}&entity=musicArtist&country=tw&limit=5", urlencoding::encode(name));
-    let resp = shared_http_client().get(&url).timeout(Duration::from_secs(6)).send().await.map_err(|e| e.to_string())?;
-    if matches!(resp.status().as_u16(), 403 | 429) {
-        ITUNES_LIMITER.trigger_cooldown(60_000);
-        return Err("RATE_LIMITED".to_string());
-    }
+    let request = shared_http_client().get(&url).timeout(Duration::from_secs(6));
+    let resp = ITUNES_LIMITER.send(request, true).await.map_err(|_| "RATE_LIMITED".to_string())?;
     let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     Ok(json["results"].as_array().into_iter().flatten().find_map(|r| {
         let same = artist_name_matches(r["artistName"].as_str()?, name, "");
@@ -2653,7 +2643,7 @@ pub async fn library_start_genre_backfill(
             let artist = alb.artist.trim().to_lowercase();
             let mut answer = Ok(None);
             if !matches!(artists.get(&artist), Some(Some(_))) {
-                answer = metadata_fetch_online_genre(alb.title.clone(), alb.artist.clone()).await;
+                answer = fetch_online_genre(alb.title.clone(), alb.artist.clone(), true).await;
                 if matches!(answer, Ok(None)) && !artists.contains_key(&artist) {
                     match fetch_artist_genre(&alb.artist).await {
                         Ok(genre) => drop(artists.insert(artist.clone(), genre)),
@@ -2746,6 +2736,7 @@ pub async fn library_start_artist_resolve_backfill(
         let mut store = load_json_cache_map(&db, RESOLVED_ARTISTS_CACHE_KEY);
         let mut resolved_items: Vec<serde_json::Value> = Vec::new();
         let mut store_dirty = false;
+        let mut refused = 0;
 
         for title in unknown_titles.into_iter().take(80) {
             let key = clean_album_title_for_search(&title).to_lowercase();
@@ -2783,7 +2774,15 @@ pub async fn library_start_artist_resolve_backfill(
             }
 
             let resolved = {
-                let fetched = metadata_find_artist_by_album(title.clone()).await.ok().flatten();
+                // Busy or offline: ask again another time instead of remembering it as unknown
+                let Ok(fetched) = find_artist_by_album(title.clone(), true).await else {
+                    refused += 1;
+                    if refused >= 3 {
+                        break;
+                    }
+                    continue;
+                };
+                refused = 0;
                 if let Some(ref art) = fetched {
                     let trimmed = art.trim();
                     if !trimmed.is_empty() && !is_unknown_artist_label(trimmed) {

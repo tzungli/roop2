@@ -20,7 +20,7 @@ use crate::commands::enrich::fetch_tidal_album_credits_internal;
 use crate::commands::http::shared_http_client;
 use crate::commands::identify::{fetch_musicbrainz, release_id_from, search_queries, Fetched, EVERYTHING};
 use crate::commands::library::LibraryState;
-use crate::commands::metadata::{mb_cooldown_remaining_ms, ITUNES_LIMITER};
+use crate::commands::metadata::{mb_cooldown_remaining_ms, HostError, ITUNES_LIMITER};
 use crate::commands::tidal::{TidalBgApiError, TidalState};
 
 const LISTING: &str = "recordings+artist-credits+labels+release-groups";
@@ -437,14 +437,11 @@ fn shop_terms(album: &EditedAlbum, typed: &str) -> Vec<String> {
 // ---------- iTunes ----------
 
 async fn itunes_get(url: String) -> Result<Value, &'static str> {
-    if !ITUNES_LIMITER.acquire().await {
-        return Err("busy");
-    }
-    let reply = shared_http_client().get(&url).timeout(Duration::from_secs(12)).send().await.map_err(|_| "failed")?;
-    if matches!(reply.status().as_u16(), 403 | 429) {
-        ITUNES_LIMITER.trigger_cooldown(60_000);
-        return Err("busy");
-    }
+    let request = shared_http_client().get(&url).timeout(Duration::from_secs(12));
+    let reply = ITUNES_LIMITER.send(request, false).await.map_err(|e| match e {
+        HostError::Busy => "busy",
+        HostError::Network => "failed",
+    })?;
     reply.json().await.map_err(|_| "failed")
 }
 
