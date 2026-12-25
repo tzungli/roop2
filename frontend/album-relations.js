@@ -31,51 +31,63 @@
     if (at >= 0) playTrackList(album.tracks, at);
   }
 
-  function versionRow(version) {
-    const row = document.createElement('div');
-    row.className = 'work-recording-row song-version-row';
-    row.innerHTML = `
-      <button type="button" class="song-version-open">
-        ${coverHtml(version, 44)}
-        <span class="work-recording-main" data-i18n-skip>
-          <span class="work-recording-who">${escapeXml(version.performer || version.albumArtist)}</span>
-          <span class="work-recording-album">${escapeXml(version.albumTitle)}</span>
-        </span>
-        ${version.verified ? '' : '<span class="song-version-doubt" title="只比對到歌名，詞曲作者尚未確認">歌名相同</span>'}
-        <span class="work-recording-year">${version.year || ''}</span>
+  /** 小標籤：封面、演出者、年份與播放。同一位演出者有好幾個版本時才列出專輯名稱。 */
+  function versionChip(version, repeated) {
+    const chip = document.createElement('div');
+    chip.className = 'song-version';
+    const who = version.performer || version.albumArtist;
+    chip.innerHTML = `
+      <button type="button" class="song-version-open" data-i18n-skip title="${escapeXml(`${who}\n${version.albumTitle}`)}">
+        ${coverHtml(version, 28)}
+        <span class="song-version-who">${escapeXml(who)}</span>
+        ${repeated ? `<span class="song-version-album">${escapeXml(version.albumTitle)}</span>` : ''}
+        ${version.year ? `<span class="song-version-year">${version.year}</span>` : ''}
       </button>
+      ${version.verified ? '' : '<span class="song-version-doubt" title="只比對到歌名，詞曲作者尚未確認">?</span>'}
       <button type="button" class="song-version-play" title="播放這個版本" aria-label="播放這個版本">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>
       </button>`;
-    guardCovers(row);
-    const [open, play] = row.querySelectorAll('button');
+    guardCovers(chip);
+    const [open, play] = chip.querySelectorAll('button');
     open.addEventListener('click', () => {
       const album = resolveLibraryOrVirtualAlbum(version);
       if (album) openAlbumDetail(album);
     });
     play.addEventListener('click', () => playVersion(version));
+    return chip;
+  }
+
+  function songRow(song) {
+    const row = document.createElement('div');
+    row.className = 'song-versions';
+    const title = song.composer ? `${song.composer}：${song.title}` : song.title;
+    row.innerHTML = `<div class="song-versions-title" data-i18n-skip title="${escapeXml(title)}">${escapeXml(title)}</div><div class="song-versions-list"></div>`;
+    const count = {};
+    song.versions.forEach((v) => { count[v.performer] = (count[v.performer] || 0) + 1; });
+    const chips = song.versions.map((v) => versionChip(v, count[v.performer] > 1));
+    const list = row.lastElementChild;
+    // 只差一個時直接列出，不必多一個按鈕
+    const shown = chips.length > VERSIONS_SHOWN + 1 ? VERSIONS_SHOWN : chips.length;
+    list.append(...chips.slice(0, shown));
+    if (shown < chips.length) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'song-versions-more';
+      more.title = '顯示全部';
+      more.textContent = `+${chips.length - shown}`;
+      more.addEventListener('click', () => {
+        more.replaceWith(...chips.slice(shown));
+        chips[shown].querySelector('button').focus();
+      });
+      list.appendChild(more);
+    }
     return row;
   }
 
   function drawVersions(songs, all) {
-    const list = el('albumWorksList');
-    list.innerHTML = '';
-    (all ? songs : songs.slice(0, SONGS_SHOWN)).forEach((song) => {
-      const group = document.createElement('div');
-      group.className = 'work-group';
-      const head = document.createElement('div');
-      head.className = 'work-group-title';
-      head.setAttribute('data-i18n-skip', '');
-      head.textContent = song.composer ? `${song.composer}：${song.title}` : song.title;
-      const rows = document.createElement('div');
-      rows.className = 'work-recordings';
-      (all ? song.versions : song.versions.slice(0, VERSIONS_SHOWN)).forEach((v) => rows.appendChild(versionRow(v)));
-      group.append(head, rows);
-      list.appendChild(group);
-    });
+    el('albumWorksList').replaceChildren(...(all ? songs : songs.slice(0, SONGS_SHOWN)).map(songRow));
     const more = el('btnAlbumWorksAll');
-    const hidden = songs.length > SONGS_SHOWN || songs.some((s) => s.versions.length > VERSIONS_SHOWN);
-    more.style.display = !all && hidden ? '' : 'none';
+    more.style.display = !all && songs.length > SONGS_SHOWN ? '' : 'none';
     more.onclick = () => drawVersions(songs, true);
   }
 

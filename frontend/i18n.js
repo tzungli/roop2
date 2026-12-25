@@ -969,7 +969,6 @@
     '尚無候選版本': 'No suggestions yet',
     '同一首歌的其他版本': 'Other Versions of These Songs',
     '發行公司': 'Record Label',
-    '歌名相同': 'Same title',
     '只比對到歌名，詞曲作者尚未確認': 'Only the title matches; the writers are not confirmed',
     '播放這個版本': 'Play this version',
     '關聯圖': 'Relations',
