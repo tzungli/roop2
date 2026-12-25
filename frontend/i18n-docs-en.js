@@ -87,7 +87,7 @@
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Album Page</h4>
               <ul>
                 <li><strong>Relations</strong>: maps the albums that share producers, writers, musicians, songs, engineers or a record label. A larger cover and a thicker line mean a closer relation. Select an album to see why, or to put it in the center. A dashed line is matched only by a song title, or by a name others may share.</li>
-                <li><strong>Other Versions of These Songs</strong>: the same songs by other performers in your library. The writers of those marked "Same title" are not confirmed.</li>
+                <li><strong>Other Versions of These Songs</strong>: the same songs by other performers in your library. Those marked "?" match only by title; their writers are not confirmed.</li>
               </ul>
 
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Artist Page</h4>

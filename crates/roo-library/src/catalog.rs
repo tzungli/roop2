@@ -1209,6 +1209,21 @@ impl LibraryCatalog {
         None
     }
 
+    /// Like `find_album_index`, but never an album by somebody else that only has the same title.
+    pub fn find_same_album(&self, album_id: &str, title: &str, artist: &str) -> Option<usize> {
+        let found = self.find_album_index(album_id, Some(title), Some(artist))?;
+        let same_id = self.payload.albums[found].id == album_id.trim();
+        let artist = artist.trim().to_lowercase();
+        (same_id || artist.is_empty() || self.album_meta[found].artist_lower == artist).then_some(found)
+    }
+
+    /// The library together with an album that is not part of it, such as one being browsed on TIDAL.
+    pub fn with_visitor(&self, tracks: Vec<TrackRecord>) -> Self {
+        let mut all = self.track_records.clone();
+        all.extend(tracks);
+        Self::build_from_tracks(&mut all)
+    }
+
     /// Album key and track ids under which an album's credits are stored.
     pub fn album_credit_lookup(&self, idx: usize) -> (String, Vec<String>) {
         let Some(album) = self.payload.albums.get(idx) else {
