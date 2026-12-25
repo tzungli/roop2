@@ -321,7 +321,7 @@ fn without_part(name: &str) -> String {
 }
 
 /// "孫燕姿 (Yanzi Sun)" and "Faye Wong 王菲": the same person twice.
-fn two_spellings(name: &str) -> Option<(String, String)> {
+pub(crate) fn two_spellings(name: &str) -> Option<(String, String)> {
     let is_wide = |c: char| is_han_or_kana(c) || matches!(c, '·' | '・');
     let trim = |s: &str| s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '（' | '）')).to_string();
     let first = name.chars().next()?;

@@ -1,16 +1,18 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use roo_library::{misplaced_portraits, LibraryDatabase};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Semaphore;
 
 use crate::commands::http::shared_http_client;
+use crate::commands::library::LibraryState;
 use crate::commands::net_activity::{about, begin_for, Topic};
 
 pub const MAX_PORTRAIT_ENTRIES: usize = 20_000;
@@ -18,6 +20,24 @@ pub const TRIM_TO_PORTRAIT_ENTRIES: usize = 19_000;
 pub const PORTRAIT_MISS_TTL_SECS: u64 = 7 * 86_400;
 const MAX_DOWNLOAD_BYTES: usize = 6 * 1024 * 1024;
 const MIN_DOWNLOAD_BYTES: usize = 400;
+
+/// Set in the database once the pictures of earlier versions have been checked.
+const CHECKED: (&str, &str) = ("maintenance", "misplaced_portraits_v1");
+
+/// Every artist in the saved answers of TIDAL, by the id of the picture.
+fn collect_picture_owners(value: &serde_json::Value, out: &mut HashMap<String, HashSet<String>>) {
+    match value {
+        serde_json::Value::Array(items) => items.iter().for_each(|v| collect_picture_owners(v, out)),
+        serde_json::Value::Object(fields) => {
+            let text = |key: &str| fields.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            if let (Some(name), Some(picture)) = (text("name"), text("picture")) {
+                out.entry(picture.to_lowercase()).or_default().insert(name.to_string());
+            }
+            fields.values().for_each(|v| collect_picture_owners(v, out));
+        }
+        _ => {}
+    }
+}
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -124,6 +144,8 @@ pub struct PortraitEntryDto {
 #[serde(rename_all = "camelCase")]
 pub struct PortraitLoadAllResponse {
     pub entries: Vec<PortraitEntryDto>,
+    /// Names whose picture was just found to be of somebody else.
+    pub misplaced: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -236,6 +258,37 @@ impl PortraitCacheState {
                 let _ = fs::remove_file(target);
             }
         }
+    }
+
+    /// Earlier versions took the first search hit whatever its name was. Forgets, once, the
+    /// pictures that certainly belong to somebody else; they are looked up again when needed.
+    fn forget_misplaced(&self, db: &LibraryDatabase, tidal_answers: &Path) -> Vec<String> {
+        if !matches!(db.kv_cache_get(CHECKED.0, CHECKED.1), Ok(None)) {
+            return Vec::new();
+        }
+        let mut owners = HashMap::new();
+        if let Ok(raw) = fs::read(tidal_answers) {
+            // Half a file would hide the evidence for good; try again next time
+            let Ok(answers) = serde_json::from_slice::<serde_json::Value>(&raw) else { return Vec::new() };
+            collect_picture_owners(&answers, &mut owners);
+        }
+        let stored: Vec<(String, String)> = match self.entries.read() {
+            Ok(guard) => guard.iter().map(|(k, e)| (k.clone(), e.url.clone())).collect(),
+            Err(_) => return Vec::new(),
+        };
+        let misplaced = misplaced_portraits(&stored, &owners, &|name| db.artist_names(name));
+
+        let Ok(mut guard) = self.entries.write() else { return Vec::new() };
+        let mut files: Vec<String> = misplaced.iter().filter_map(|k| guard.remove(k)?.local_file).filter(|f| !f.is_empty()).collect();
+        files.retain(|f| !guard.values().any(|e| e.local_file.as_ref() == Some(f)));
+        drop(guard);
+        if !misplaced.is_empty() {
+            self.delete_orphan_files(files);
+            self.dirty.store(true, Ordering::SeqCst);
+            self.flush_if_dirty();
+        }
+        let _ = db.kv_cache_set(CHECKED.0, CHECKED.1, &misplaced.len().to_string(), now_unix_secs() as i64);
+        misplaced
     }
 
     pub fn flush_if_dirty(&self) {
@@ -395,7 +448,13 @@ impl PortraitCacheState {
 #[tauri::command]
 pub async fn portrait_cache_load_all(
     state: State<'_, Arc<PortraitCacheState>>,
+    library: State<'_, LibraryState>,
 ) -> Result<PortraitLoadAllResponse, String> {
+    let misplaced = {
+        let (cache, db) = (Arc::clone(&state), library.db.clone());
+        let answers = cache.index_file.with_file_name("tidal-api-cache.json");
+        tokio::task::spawn_blocking(move || cache.forget_misplaced(&db, &answers)).await.unwrap_or_default()
+    };
     let now = now_unix_secs();
     let mut cleared_missing = false;
     let mut out = Vec::new();
@@ -425,7 +484,7 @@ pub async fn portrait_cache_load_all(
         state.schedule_persist();
     }
 
-    Ok(PortraitLoadAllResponse { entries: out })
+    Ok(PortraitLoadAllResponse { entries: out, misplaced })
 }
 
 #[tauri::command]
@@ -703,6 +762,39 @@ mod tests {
         assert!(!st.portraits_dir.join("img_0.jpg").exists());
         assert!(st.portraits_dir.join(format!("img_{}.jpg", MAX_PORTRAIT_ENTRIES)).exists());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pictures_of_somebody_else_are_forgotten_once() {
+        let dir = temp_cache_dir("misplaced");
+        let db = LibraryDatabase::open(&dir.join("library.db")).unwrap();
+        let answers = dir.join("tidal-api-cache.json");
+        let st = PortraitCacheState::new(dir.clone());
+        let add = |name: &str, url: &str, file: &str| {
+            fs::write(st.portraits_dir.join(file), b"x").unwrap();
+            let entry = PortraitCacheEntry { url: url.to_string(), local_file: Some(file.to_string()), ..Default::default() };
+            st.entries.write().unwrap().insert(name.to_string(), entry);
+        };
+        add("大塚 愛", "https://resources.tidal.com/images/aa/1/750x750.jpg", "a.jpg");
+        add("羅大佑", "aa-1", "b.jpg");
+        add("somebody", "https://example.com/s.jpg", "c.jpg");
+
+        // An unreadable file is no reason to call the pictures checked
+        fs::write(&answers, "{\"k\": {").unwrap();
+        assert!(st.forget_misplaced(&db, &answers).is_empty());
+
+        fs::write(&answers, r#"{"k":{"data":{"artists":{"items":[{"id":1,"name":"羅大佑","picture":"AA-1"}]}}}}"#).unwrap();
+        assert_eq!(st.forget_misplaced(&db, &answers), ["大塚 愛"]);
+        assert!(!st.portraits_dir.join("a.jpg").exists());
+        assert!(st.portraits_dir.join("b.jpg").exists() && st.portraits_dir.join("c.jpg").exists());
+        let mut left: Vec<String> = PortraitCacheState::new(dir.clone()).entries.read().unwrap().keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, ["somebody", "羅大佑"]);
+
+        add("大塚 愛", "aa-1", "a.jpg");
+        assert!(st.forget_misplaced(&db, &answers).is_empty());
+        drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
 

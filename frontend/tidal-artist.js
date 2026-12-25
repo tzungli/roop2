@@ -206,7 +206,25 @@
 
   const sameName = (a, b) => !!describe(a).match(b);
 
-  const api = { find, sameName };
+  /**
+   * 搜尋結果中同名那一位的照片，沒有就是空字串，不拿別人的來代替。
+   * 同名的有好幾位時，只有其中一位明顯最有名才採用。
+   */
+  function pictureOf(name, artists) {
+    const raw = plain(name).trim();
+    const own = new Set(spellings(name).map(nameKey));
+    const found = new Map();
+    for (const a of artists || []) {
+      const picture = a && (a.picture || a.image);
+      if (!picture || !(plain(a.name).trim() === raw || spellings(a.name).some(s => own.has(nameKey(s))))) continue;
+      found.set(picture, Math.max(found.get(picture) || 0, Number(a.popularity) || 0));
+    }
+    const [first, second] = [...found].sort((a, b) => b[1] - a[1]);
+    if (!first || (second && first[1] - second[1] < 30)) return '';
+    return first[0];
+  }
+
+  const api = { find, sameName, pictureOf };
   if (typeof window !== 'undefined') window.RooTidalArtist = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = { ...api, describe, sameAlbum, titleKeys };
 })();

@@ -6758,12 +6758,9 @@ function renderDailyPickCard(entry) {
 
     setSafeAvatar(initialSrc, seedCover || validCoverFallback);
 
-    const portraitFetcher = (typeof fetchArtistPortraitOnline === 'function')
-      ? fetchArtistPortraitOnline
-      : (typeof resolveArtistOnlinePortrait === 'function' ? resolveArtistOnlinePortrait : null);
-    if (portraitFetcher && seedArtist) {
+    if (seedArtist) {
       const targetSeed = seedArtist;
-      portraitFetcher(targetSeed).then(portraitUrl => {
+      fetchArtistPortraitOnline(targetSeed).then(portraitUrl => {
         if (portraitUrl && seedArtistEl && seedArtistEl.textContent === targetSeed) {
           setSafeAvatar(portraitUrl, seedCover || validCoverFallback);
         }
@@ -8353,6 +8350,11 @@ async function initPortraitDiskCache() {
 
     const res = await window.electronAPI.loadPortraitCacheNative();
     const list = (res && Array.isArray(res.entries)) ? res.entries : [];
+    // 這些名字存的是別人的照片：藝術家簡介裡記住的同一張也要拿掉
+    for (const key of (res && res.misplaced) || []) {
+      const bio = artistBioTranslationCache.get(key);
+      if (bio && !bio._miss) artistBioTranslationCache.set(key, { ...bio, avatarUrl: '', originalImageUrl: '' });
+    }
     for (const item of list) {
       if (!item || !item.key) continue;
       if (item.url || item.localPath) {
@@ -8398,11 +8400,7 @@ async function fetchArtistPortraitOnline(artistName) {
           const res = typeof window.tidalService.runBackground === 'function'
             ? await window.tidalService.runBackground(() => window.tidalService.search(name, 10, 'ARTISTS'))
             : await window.tidalService.search(name, 10, 'ARTISTS');
-          const items = (res && res.artists) || [];
-          const hit = items.find(a => normArtistKey(a.name) === key)
-            || items.find(a => looseArtistKey(a.name) && looseArtistKey(a.name) === looseArtistKey(name))
-            || items[0];
-          const pic = hit && (hit.picture || hit.image);
+          const pic = window.RooTidalArtist.pictureOf(name, res && res.artists);
           if (pic) {
             storePortraitCacheEntry(key, pic);
             if (window.electronAPI && typeof window.electronAPI.savePortraitCacheNative === 'function') {
@@ -9485,7 +9483,6 @@ function saveArtistAvatarCache() {
   } catch (e) {}
 }
 const normArtistKey = (s) => String(s || '').toLowerCase().trim();
-const looseArtistKey = (s) => normArtistKey(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
 function artistInitial(name) {
   return (Array.from(String(name || '').trim())[0] || '?').toUpperCase();
 }
@@ -9535,11 +9532,7 @@ async function hydrateArtistAvatars(container) {
     (async () => {
       try {
         const res = await runBg(() => svc.search(name, 10));
-        const items = (res && res.artists) || [];
-        // 僅接受名稱完全相符或去符號後相符者，避免誤掛不相干藝術家的照片
-        const hit = items.find(a => normArtistKey(a.name) === key)
-          || items.find(a => looseArtistKey(a.name) && looseArtistKey(a.name) === looseArtistKey(name));
-        const pic = hit && (hit.picture || hit.image);
+        const pic = window.RooTidalArtist.pictureOf(name, res && res.artists);
         if (pic) {
           storePortraitCacheEntry(key, pic);
           if (window.electronAPI && typeof window.electronAPI.savePortraitCacheNative === 'function') {
@@ -10514,70 +10507,6 @@ const artistPortraitCache = (!window.electronAPI || typeof window.electronAPI.lo
   ? createPersistentMap('roo_cache_artist_portrait_v1', 600)
   : new Map();
 
-async function resolveArtistOnlinePortrait(artistName, variants) {
-  const cacheKey = String(artistName || '').toLowerCase().trim();
-  if (artistPortraitCache.has(cacheKey)) return artistPortraitCache.get(cacheKey);
-
-  const list = (variants && variants.length) ? variants : extractArtistNameVariants(artistName);
-  let foundUrl = '';
-
-  // 1. NetEase Cloud Music Artist Portrait (strongest for Mandarin / Asian artists, CORS-free via native HTTP)
-  if (!foundUrl && typeof nativeFetchJson === 'function') {
-    const neteaseHeaders = {
-      'Referer': 'https://music.163.com/',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-    };
-    const primary = list[0] || artistName;
-    const primaryCn = (typeof convertToSimplifiedForSearch === 'function' && /[\u4e00-\u9fff]/.test(primary))
-      ? await convertToSimplifiedForSearch(primary)
-      : primary;
-    const neQueries = Array.from(new Set([primaryCn, primary, list[1]].filter(Boolean)));
-    for (const q of neQueries) {
-      try {
-        const data = await nativeFetchJson(
-          `https://music.163.com/api/search/get/web?s=${encodeURIComponent(q)}&type=100&offset=0&limit=5`,
-          neteaseHeaders,
-          7000
-        );
-        const artists = data?.result?.artists || [];
-        const match = artists.find(a => {
-          const names = [a.name, ...(Array.isArray(a.alias) ? a.alias : []), ...(Array.isArray(a.transNames) ? a.transNames : [])].filter(Boolean).join(' ');
-          return artistNameMatches(names, primary, primaryCn);
-        }) || artists[0];
-        const rawPic = match && (match.img1v1Url || match.picUrl);
-        if (rawPic && !String(rawPic).includes('5639395138885805')) {
-          foundUrl = String(rawPic).replace(/^http:\/\//i, 'https://') + '?param=640y640';
-          break;
-        }
-      } catch (_) {}
-    }
-  }
-
-  // 3. Deezer Public Artist API (fast, no API key, huge global + Asian catalog)
-  if (!foundUrl && typeof nativeFetchJson === 'function') {
-    for (const q of list.slice(0, 2)) {
-      try {
-        const data = await nativeFetchJson(`https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=5`, {}, 7000);
-        const items = data?.data || [];
-        const match = items.find(a => artistNameMatches(a.name, q)) || items[0];
-        const pic = match && (match.picture_xl || match.picture_big || match.picture_medium);
-        if (pic && !String(pic).includes('/images/artist//')) {
-          foundUrl = pic;
-          break;
-        }
-      } catch (_) {}
-    }
-  }
-
-  if (foundUrl) {
-    storePortraitCacheEntry(cacheKey, foundUrl);
-    if (window.electronAPI && typeof window.electronAPI.savePortraitCacheNative === 'function') {
-      window.electronAPI.savePortraitCacheNative(cacheKey, foundUrl, false).catch(() => {});
-    }
-  }
-  return artistPortraitCache.get(cacheKey) || foundUrl;
-}
-
 // 2-1. Fetch Biography & Photos (TIDAL -> NetEase -> Deezer -> Wikipedia -> Local Album Cover)
 async function fetchArtistBio(artistName, localAlbums = []) {
   const loadingEl = document.getElementById('bioLoading');
@@ -10616,7 +10545,7 @@ async function fetchArtistBio(artistName, localAlbums = []) {
     if (!existingBio._miss) {
       rawBioText = existingBio.originalText || '';
       wikiPageUrl = existingBio.wikiPageUrl || '';
-      avatarUrl = existingBio.avatarUrl || cachedPortrait;
+      avatarUrl = cachedPortrait || existingBio.avatarUrl || '';
       originalImageUrl = existingBio.originalImageUrl || cachedPortrait;
       isFromEnWiki = !!existingBio.isFromEnWiki;
     }
@@ -10729,6 +10658,14 @@ async function fetchArtistBio(artistName, localAlbums = []) {
   if (finalBannerUrl && heroBackdrop) {
     heroBackdrop.style.backgroundImage = `url("${finalBannerUrl}")`;
     heroBackdrop.style.opacity = (originalImageUrl || avatarUrl) ? '1' : '0.65';
+  }
+  // 簡介沒有附照片時另外查一次
+  if (!avatarUrl && !originalImageUrl) {
+    const portrait = await fetchArtistPortraitOnline(artistName);
+    if (!portrait || state.currentArtistDetail !== artistName) return;
+    avatarImg.src = portrait;
+    avatarImg.style.display = 'block';
+    avatarPlaceholder.style.display = 'none';
   }
 }
 

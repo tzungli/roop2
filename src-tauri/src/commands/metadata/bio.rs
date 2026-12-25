@@ -1893,31 +1893,59 @@ pub async fn metadata_fetch_artist_portrait(artist_name: String) -> Result<Optio
     about(Topic::Portraits, fetch_artist_portrait(artist_name)).await
 }
 
+/// Search hits as `picture_of_artist` takes them. Artists without a picture get an address without an id.
+fn deezer_pictures(artists: &[serde_json::Value], sizes: &[&str]) -> Vec<(Vec<String>, String, f64)> {
+    artists
+        .iter()
+        .map(|a| {
+            let picture = sizes.iter().find_map(|size| a[*size].as_str()).filter(|p| p.starts_with("http") && !p.contains("/images/artist//"));
+            (vec![a["name"].as_str().unwrap_or("").to_string()], picture.unwrap_or("").to_string(), a["nb_fan"].as_f64().unwrap_or(0.0))
+        })
+        .collect()
+}
+
+fn netease_pictures(artists: &[serde_json::Value]) -> Vec<(Vec<String>, String, f64)> {
+    artists
+        .iter()
+        .map(|a| {
+            let others = ["alias", "transNames"].iter().filter_map(|k| a[*k].as_array()).flatten();
+            let names = std::iter::once(&a["name"]).chain(others).filter_map(|n| n.as_str().map(str::to_string)).collect();
+            // This number is the picture of artists that have none
+            let picture = a["img1v1Url"].as_str().or_else(|| a["picUrl"].as_str()).filter(|p| p.starts_with("http") && !p.contains("5639395138885805"));
+            (names, picture.unwrap_or("").replacen("http://", "https://", 1), a["albumSize"].as_f64().unwrap_or(0.0))
+        })
+        .collect()
+}
+
+/// A Wikipedia summary that is about somebody who makes music, not a film or a place of that name.
+fn is_page_of_musician(summary: &serde_json::Value) -> bool {
+    if summary["type"].as_str() == Some("disambiguation") {
+        return false;
+    }
+    let text = format!("{} {}", summary["description"].as_str().unwrap_or(""), summary["extract"].as_str().unwrap_or("")).to_lowercase();
+    const WORDS: &[&str] = &[
+        "歌手", "歌星", "歌后", "歌王", "樂團", "乐团", "樂隊", "乐队", "樂手", "乐手", "音樂人", "音乐人", "音樂家", "音乐家", "音樂製作", "音乐制作",
+        "作曲", "作詞", "作词", "指揮", "指挥", "鋼琴", "钢琴", "提琴", "吉他", "演奏", "演唱", "組合", "组合", "聲優", "声优", "高音", "偶像",
+        "singer", "musician", "songwriter", "composer", "conductor", "pianist", "violinist", "guitarist", "cellist", "drummer", "bassist",
+        "saxophonist", "trumpeter", "rapper", "vocal", "soprano", "tenor", "orchestra", "ensemble", "quartet", "choir", " band", "duo", "idol",
+        "record producer", "disc jockey",
+    ];
+    WORDS.iter().any(|w| text.contains(w))
+}
+
 async fn fetch_artist_portrait(artist_name: String) -> Result<Option<String>, String> {
     let name = artist_name.trim();
     if name.is_empty() || is_unknown_artist(name) {
         return Ok(None);
     }
     let client = shared_http_client();
-    let target_norm = normalize_match_str(name);
 
     let unanswered = unanswered_requests();
 
     // 1. Deezer Public Artist Search API
     if let Ok(list) = deezer_search_artists(name, true).await {
-        let hit = list
-            .iter()
-            .find(|a| normalize_match_str(a.get("name").and_then(|v| v.as_str()).unwrap_or("")) == target_norm)
-            .or_else(|| list.first());
-        if let Some(pic) = hit.and_then(|h| {
-            h.get("picture_medium")
-                .or_else(|| h.get("picture_big"))
-                .or_else(|| h.get("picture"))
-                .and_then(|v| v.as_str())
-        }) {
-            if pic.starts_with("http://") || pic.starts_with("https://") {
-                return Ok(Some(pic.to_string()));
-            }
+        if let Some(pic) = roo_library::picture_of_artist(name, &deezer_pictures(&list, &["picture_medium", "picture_big", "picture"])) {
+            return Ok(Some(pic));
         }
     }
 
@@ -1934,7 +1962,7 @@ async fn fetch_artist_portrait(artist_name: String) -> Result<Option<String>, St
         if let Ok(resp) = WIKI_LIMITER.send(request, true).await {
             if resp.status().is_success() {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if let Some(src) = json.pointer("/thumbnail/source").and_then(|v| v.as_str()) {
+                    if let Some(src) = json.pointer("/thumbnail/source").and_then(|v| v.as_str()).filter(|_| is_page_of_musician(&json)) {
                         if src.starts_with("http://") || src.starts_with("https://") {
                             return Ok(Some(src.to_string()));
                         }
@@ -2017,20 +2045,9 @@ async fn fetch_artist_bio(artist_name: String, name_variants: Vec<String>) -> Re
             );
             if let Some(json) = fetch_netease_json(&client, &url).await {
                 let artists = json.pointer("/result/artists").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                let hit = artists
-                    .iter()
-                    .find(|a| {
-                        let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        artist_name_matches(an, &primary, &primary_cn)
-                    })
-                    .or_else(|| artists.first());
-                if let Some(h) = hit {
-                    if let Some(pic) = h.get("img1v1Url").or_else(|| h.get("picUrl")).and_then(|v| v.as_str()) {
-                        if !pic.contains("5639395138885805") {
-                            found = format!("{}?param=640y640", pic.replacen("http://", "https://", 1));
-                            break;
-                        }
-                    }
+                if let Some(pic) = roo_library::picture_of_artist(&q, &netease_pictures(&artists)) {
+                    found = format!("{pic}?param=640y640");
+                    break;
                 }
             }
         }
@@ -2040,20 +2057,9 @@ async fn fetch_artist_bio(artist_name: String, name_variants: Vec<String>) -> Re
                 let Ok(items) = deezer_search_artists(q, false).await else {
                     continue;
                 };
-                let hit = items
-                    .iter()
-                    .find(|a| artist_name_matches(a.get("name").and_then(|v| v.as_str()).unwrap_or(""), q, ""))
-                    .or_else(|| items.first());
-                if let Some(pic) = hit.and_then(|h| {
-                    h.get("picture_xl")
-                        .or_else(|| h.get("picture_big"))
-                        .or_else(|| h.get("picture_medium"))
-                        .and_then(|v| v.as_str())
-                }) {
-                    if !pic.contains("/images/artist//") {
-                        found = pic.to_string();
-                        break;
-                    }
+                if let Some(pic) = roo_library::picture_of_artist(q, &deezer_pictures(&items, &["picture_xl", "picture_big", "picture_medium"])) {
+                    found = pic;
+                    break;
                 }
             }
         }
@@ -2088,11 +2094,9 @@ async fn fetch_artist_bio(artist_name: String, name_variants: Vec<String>) -> Re
                                         .and_then(|x| x.as_str())
                                         .map(|s| s.to_string())
                                         .unwrap_or_else(|| format!("https://zh.wikipedia.org/wiki/{}", urlencoding::encode(v)));
-                                    if let Some(o) = json.pointer("/originalimage/source").and_then(|x| x.as_str()) {
-                                        orig_img = o.to_string();
-                                    }
-                                    if let Some(t) = json.pointer("/thumbnail/source").and_then(|x| x.as_str()) {
-                                        avatar = t.to_string();
+                                    if is_page_of_musician(&json) {
+                                        orig_img = json.pointer("/originalimage/source").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                        avatar = json.pointer("/thumbnail/source").and_then(|x| x.as_str()).unwrap_or("").to_string();
                                     }
                                     break;
                                 }
@@ -2129,12 +2133,12 @@ async fn fetch_artist_bio(artist_name: String, name_variants: Vec<String>) -> Re
                                                 .map(|s| s.to_string())
                                                 .unwrap_or_else(|| format!("https://en.wikipedia.org/wiki/{}", urlencoding::encode(v)));
                                         }
-                                        if orig_img.is_empty() {
+                                        if orig_img.is_empty() && is_page_of_musician(&json) {
                                             if let Some(o) = json.pointer("/originalimage/source").and_then(|x| x.as_str()) {
                                                 orig_img = o.to_string();
                                             }
                                         }
-                                        if avatar.is_empty() {
+                                        if avatar.is_empty() && is_page_of_musician(&json) {
                                             if let Some(t) = json.pointer("/thumbnail/source").and_then(|x| x.as_str()) {
                                                 avatar = t.to_string();
                                             }
@@ -2180,4 +2184,35 @@ async fn fetch_artist_bio(artist_name: String, name_variants: Vec<String>) -> Re
         is_from_en_wiki: from_en,
         incomplete,
     })
+}
+
+#[cfg(test)]
+mod portrait_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_search_answers_without_the_artist_or_a_picture() {
+        let deezer = [
+            json!({ "name": "Somebody Else", "picture_medium": "https://cdn.example.com/images/artist/a1/250.jpg", "nb_fan": 9 }),
+            json!({ "name": "Nana", "picture_medium": "https://cdn.example.com/images/artist//250.jpg", "nb_fan": 5 }),
+        ];
+        let hits = deezer_pictures(&deezer, &["picture_medium"]);
+        assert_eq!(roo_library::picture_of_artist("Nana", &hits), None);
+        assert!(roo_library::picture_of_artist("somebody else", &hits).is_some());
+
+        let netease = [
+            json!({ "name": "别人", "img1v1Url": "http://p1.example.com/a.jpg" }),
+            json!({ "name": "孙燕姿", "alias": ["Yanzi Sun"], "img1v1Url": "http://p1.example.com/b.jpg", "albumSize": 60 }),
+        ];
+        assert_eq!(roo_library::picture_of_artist("Yanzi Sun", &netease_pictures(&netease)).as_deref(), Some("https://p1.example.com/b.jpg"));
+    }
+
+    #[test]
+    fn test_wikipedia_pictures_are_of_musicians() {
+        assert!(is_page_of_musician(&json!({ "type": "standard", "extract": "阿妹，臺灣女歌手。" })));
+        assert!(is_page_of_musician(&json!({ "type": "standard", "description": "Japanese singer", "extract": "" })));
+        assert!(!is_page_of_musician(&json!({ "type": "standard", "description": "2005 film", "extract": "Nana is a film." })));
+        assert!(!is_page_of_musician(&json!({ "type": "disambiguation", "extract": "Nana may be a singer" })));
+    }
 }

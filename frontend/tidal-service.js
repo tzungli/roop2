@@ -564,6 +564,15 @@ class TidalService {
     return alb;
   }
 
+  /** 記住搜尋到的藝術家照片；同名的有好幾位而分不出來時不記。 */
+  _seedPortraits(artists) {
+    if (typeof window === 'undefined' || typeof window.seedArtistPortraitCache !== 'function') return;
+    for (const { name } of (artists || []).filter(a => a && a.name)) {
+      const picture = window.RooTidalArtist.pictureOf(name, artists);
+      if (picture) window.seedArtistPortraitCache(name, this.getCoverUrl(picture, 750));
+    }
+  }
+
   async search(query, limit = 20, types = null) {
     if (!query || !query.trim()) return { albums: [], tracks: [], artists: [], playlists: [] };
     if (window.electronAPI && typeof window.electronAPI.tidalSearchNormalized === 'function' && this.auth?.accessToken) {
@@ -574,12 +583,9 @@ class TidalService {
           for (const ar of (res.artists || [])) {
             if (ar && ar.name) {
               this._rememberArtistEntry(ar);
-              if (ar.picture && typeof window !== 'undefined' && typeof window.seedArtistPortraitCache === 'function') {
-                const picUrl = this.getCoverUrl(ar.picture, 750);
-                if (picUrl) window.seedArtistPortraitCache(ar.name, picUrl);
-              }
             }
           }
+          this._seedPortraits(res.artists);
           return {
             albums: res.albums || [],
             tracks: res.tracks || [],
@@ -607,12 +613,9 @@ class TidalService {
     for (const ar of artists) {
       if (ar && ar.name) {
         this._rememberArtistEntry(ar);
-        if (ar.picture && typeof window !== 'undefined' && typeof window.seedArtistPortraitCache === 'function') {
-          const picUrl = this.getCoverUrl(ar.picture, 750);
-          if (picUrl) window.seedArtistPortraitCache(ar.name, picUrl);
-        }
       }
     }
+    this._seedPortraits(artists);
     const albums = (res.albums && res.albums.items) ? res.albums.items.map(a => this.normalizeAlbum(a)) : [];
     const tracks = (res.tracks && res.tracks.items) ? res.tracks.items.map(t => this.normalizeTrack(t)) : [];
     const playlists = (res.playlists && res.playlists.items) ? res.playlists.items : [];
