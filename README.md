@@ -129,7 +129,7 @@ flowchart LR
 
 <img src="docs/images/roodsp.webp" width="900" alt="rooDSP 的取樣率轉換頁：PCM 與 DSD 升頻、轉換濾波器、調變器、位元深度與抖動">
 
-- **升頻**：PCM 最高 768 kHz，或轉為 DSD64 至 DSD512。提供 8 種轉換濾波器與 6 種 DSD 調變器，內部以 64-bit 浮點運算。
+- **升頻**：PCM 最高 768 kHz，或轉為 DSD64 至 DSD512。提供 8 種轉換濾波器與 4 種 DSD 調變器，內部以 64-bit 浮點運算。
 - **音量與保護**：ReplayGain 音量平衡、動態餘量、真峰值保護與削波修復。
 - **耳機與聆聽**：Crossfeed、ISO 226 等響度、聲道延遲、平衡與極性。
 - **類比模擬**：黑膠、盤帶與卡帶音色，以及適合低位元率電台的音質強化。

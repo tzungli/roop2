@@ -716,7 +716,9 @@
         if (albums.length === 1 || !heard) moveAlbumMarks(before, album);
         if (payload.label !== undefined || key !== saving.key) await reloadAlbumLabel(album, key, saving.key);
         if (saving.release && saving.release.source === 'musicbrainz' && saving.parts.credits) await link(saving, album, key);
-        if (el('viewAlbumDetail').classList.contains('active')) openAlbumDetail(albums.find((a) => canonicalAlbumKeyForJs(a) === saving.key) || album);
+        if (state.currentView === 'albumDetail' && state.activeAlbumDetail === saving.source) {
+          openAlbumDetail(albums.find((a) => canonicalAlbumKeyForJs(a) === saving.key) || album, { replace: true });
+        }
       }
       renderAll();
       showToast(failed ? `已更新 ${saved.size} 首曲目，其餘儲存失敗：${(failed && failed.message) || failed}` : `已更新本機專輯資料 (${saved.size} 首曲目)`);

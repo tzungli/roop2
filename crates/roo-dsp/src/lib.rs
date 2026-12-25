@@ -947,7 +947,7 @@ mod tests {
             let num_blocks = (dsd_rate as usize + DSD_SAMPLES_PER_BLOCK - 1) / DSD_SAMPLES_PER_BLOCK;
             let inv_ratio = 1.0 / stage2_ratio as f64;
 
-            for &(name, ord) in &[("ASDM7EC", 70u8), ("ASDM7EC-super512+fs", 75u8)] {
+            for &(name, ord) in &[("ASDM7EC-super512+fs", 75u8)] {
                 let mut m = DsdModulator::new(ord, "precise-linear", DitherType::Gauss, None);
                 m.set_dsd_rate(dsd_rate);
                 let mut out = vec![0u8; num_blocks * 2 * DSD_BLOCK_SIZE];
@@ -1052,7 +1052,7 @@ mod tests {
     fn test_asdm_ec_benchmarks() {
         use rustfft::{num_complex::Complex, FftPlanner};
 
-        // Measure 1 kHz -6 dBFS sine across DSD64, DSD128, DSD256 for orders 5, 7, 50 (ASDM5EC), 70 (ASDM7EC)
+        // Measure 1 kHz -6 dBFS sine across DSD64, DSD128, DSD256 and DSD512 for every order
         let src_rate = 352_800.0; // Stage-1 upsampled rate (same as production DSD pipeline)
         let amp = 0.5; // -6 dBFS
         let freq = 1000.0;
@@ -1134,11 +1134,9 @@ mod tests {
             ("DSD256", 11_289_600, 32),
             ("DSD512", 22_579_200, 64),
         ];
-        let orders: [(&str, u8); 6] = [
+        let orders: [(&str, u8); 4] = [
             ("5th-CRFB", 5),
-            ("ASDM5EC", 50),
             ("7th-CLANS", 7),
-            ("ASDM7EC", 70),
             ("ASDM5EC-super512+fs", 55),
             ("ASDM7EC-super512+fs", 75),
         ];
@@ -1180,7 +1178,7 @@ mod tests {
                 let hamming_note = if ord == 5 {
                     prev_bits_5 = l_bytes.clone();
                     String::new()
-                } else if ord == 50 || ord == 55 {
+                } else if ord == 55 {
                     let diff_bits: usize = l_bytes.iter().zip(prev_bits_5.iter()).map(|(a, b)| (a ^ b).count_ones() as usize).sum();
                     format!(", diff_vs_5th={:.1}%", 100.0 * diff_bits as f64 / (l_bytes.len() * 8) as f64)
                 } else if ord == 7 {

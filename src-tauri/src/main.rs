@@ -30,6 +30,7 @@ use commands::subsonic::*;
 use commands::enrich::*;
 use commands::explore::*;
 use commands::album_edit::*;
+use commands::album_merge::*;
 use commands::cover_match::*;
 use commands::sound_id::*;
 use commands::identify::*;
@@ -621,6 +622,7 @@ async fn main() {
             // Library & Samba commands
             dialog_select_folder,
             dialog_select_network_folder,
+            commands::smb::samba_list_shares,
             samba_test_share,
             samba_connect_and_scan,
             samba_discover_servers,
@@ -696,6 +698,11 @@ async fn main() {
             album_edit_search,
             album_edit_release,
             album_edit_link,
+            album_merge_suggestions,
+            album_merge_disc_marks,
+            album_merge_dismiss,
+            album_merge_apply,
+            album_merge_split,
             cover_match_compare,
             sound_id_track,
             sound_id_albums,

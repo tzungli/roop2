@@ -15,6 +15,7 @@ pub mod identity;
 pub mod explore;
 pub mod links;
 pub mod album_edit;
+pub mod album_merge;
 pub mod missing;
 
 pub use scanner::*;
@@ -33,4 +34,5 @@ pub use identity::*;
 pub use explore::*;
 pub use links::LinkSource;
 pub use album_edit::*;
+pub use album_merge::*;
 pub use missing::MovedTrack;

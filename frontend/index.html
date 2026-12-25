@@ -844,6 +844,7 @@
               <button class="pill" data-filter="local">本機</button>
               <button class="pill" data-filter="tidal">TIDAL</button>
             </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnOpenAlbumMerge">合併專輯</button>
             <select id="albumSortSelect" class="select-dropdown">
               <option value="added" selected>依新增順序排列</option>
               <option value="title">依專輯名稱 A-Z</option>
@@ -864,6 +865,11 @@
               </div>
             </div>
           </div>
+        </div>
+        <div class="album-pick-bar">
+          <span id="albumPickCount"></span>
+          <button type="button" class="btn btn-primary btn-compact" id="btnAlbumPickMerge">合併</button>
+          <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumPickCancel">取消</button>
         </div>
         <div id="genreFilterBannerBox"></div>
 
@@ -1049,6 +1055,13 @@
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
                     <path d="M12 20h9"/>
                     <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                  </svg>
+                </button>
+                <button type="button" class="btn btn-secondary" id="btnSplitAlbumDetail" style="display: none;" title="拆開專輯" aria-label="拆開專輯">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
+                    <path d="M12 4v16"/>
+                    <path d="M8 8l-4 4 4 4"/>
+                    <path d="M16 8l4 4-4 4"/>
                   </svg>
                 </button>
               </div>
@@ -1735,7 +1748,6 @@
         <div class="storage-card" style="margin-bottom: 24px;">
           <div class="storage-card-header">
             <h3>新增 SAMBA / NAS 網路共用連線</h3>
-            <p>支援標準 SMB / CIFS 協定，相容 Synology 群暉、QNAP 威聯通、Asustor 華芸、TrueNAS、Windows 共用資料夾與 Linux Samba。</p>
           </div>
           
           <div class="samba-action-row">
@@ -1774,8 +1786,8 @@
                 <input type="text" id="sambaInputHost" placeholder="例如: 192.168.1.100 或 NAS-SERVER" class="form-control samba-form-input">
               </div>
               <div>
-                <label class="samba-form-label" for="sambaInputShare">共用名稱 Share Name (必填)</label>
-                <input type="text" id="sambaInputShare" placeholder="例如: music 或 Audio" class="form-control samba-form-input">
+                <label class="samba-form-label" for="sambaInputShare">共用資料夾名稱 (選填)</label>
+                <input type="text" id="sambaInputShare" placeholder="例如: music，不知道可留空" title="NAS 上分享給其他裝置使用的資料夾" class="form-control samba-form-input">
               </div>
               <div>
                 <label class="samba-form-label" for="sambaInputSubPath">子目錄路徑 (選填)</label>
@@ -1794,10 +1806,12 @@
               </div>
             </div>
 
+            <div id="sambaShareChoices" aria-live="polite" style="display: none;"></div>
+
             <div style="display: flex; justify-content: flex-end; gap: 10px;">
               <button class="btn btn-secondary" id="btnCancelManualSamba">取消</button>
               <button class="btn btn-primary" id="btnConnectManualSamba">
-                <span>連線並掃描 SAMBA 音樂庫</span>
+                <span>列出共用資料夾</span>
               </button>
             </div>
           </div>
@@ -1831,6 +1845,21 @@
             <div class="empty-folder-hint">尚未加入任何 SAMBA 網路資料夾，請點擊上方按鈕瀏覽或手動輸入 NAS 共用設定。</div>
           </div>
         </div>
+      </section>
+
+      <!-- 合併專輯（album-merge.js） -->
+      <section id="viewAlbumMerge" class="content-view">
+        <div class="view-header">
+          <div>
+            <h1 class="page-title">合併專輯</h1>
+            <span class="page-subtitle" id="albumMergeCount"></span>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btnAlbumMergeAll" style="display: none;"></button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnAlbumMergePick">手動選取專輯</button>
+          </div>
+        </div>
+        <div id="albumMergeList"></div>
       </section>
 
       <!-- 7. FAVORITE ALBUMS VIEW -->
@@ -3320,16 +3349,14 @@
                     <br>• <strong>想要較柔和的高頻</strong>：選「平滑」兩款。約 18.4 kHz 開始衰減，20 kHz 為 -7.9 dB。
                   </p>
 
-                  <!-- 區塊二：DSD 6 款調變器聲音特性與實測驗證 -->
-                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、rooUpscaler 6 款 DSD 調變器聲音特性與實測驗證 (DSD64 ~ DSD512)</h4>
+                  <!-- 區塊二：DSD 4 款調變器聲音特性與實測驗證 -->
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">二、rooUpscaler 4 款 DSD 調變器聲音特性與實測驗證 (DSD64 ~ DSD512)</h4>
                   <p style="font-size: 12.5px; margin-bottom: 8px;">
                     rooPlayer 內建純 64 位元浮點<strong>三級多相抗鏡像 Sigma-Delta 調變架構</strong>：<strong>Stage 1</strong> 以所選旗艦 FIR / Partitioned FFT 升頻至 352.8 kHz 消除近端鏡像（&lt; -180 ~ -210 dB）➔ <strong>Stage 1B</strong> 以 <strong>AVX2 四相轉置 16-tap Kaiser 多相抗鏡像 FIR</strong> 升頻 4x 至 <strong>1.4112 MHz</strong>（0~50 kHz 維持 <strong>0.00000 dB</strong> 平坦、超聲鏡像壓制至 <strong>-135.44 dB</strong>）➔ <strong>Stage 2</strong> 以 AVX2 多核心平行調變直入 DSD 頻率。各款調變器特性與聽感如下：
                     <br>• <strong>5 階標準 (SDM-5)</strong>：5 階 CRFB 級聯共振回授（H<sub>&infin;</sub> = 1.55），CPU 佔用極低（DSD512 達 3.7x 即時速度）。<strong>聲音特性</strong>：溫潤厚實、中頻飽滿、類比氛圍感濃郁。
                     <br>• <strong>7 階標準 (SDM-7)</strong>：7 階 CLANS 閉迴路局部反饋（H<sub>&infin;</sub> = 1.50），DSD 規格每提高一級，訊噪比約增加 <strong>45 dB</strong>（DSD64 至 DSD256）。<strong>聲音特性</strong>：背景極致漆黑寧靜、微動態解析度高、音場更為開闊。
-                    <br>• <strong>5 階延伸補償 (EC-5)</strong>：高增益 5 階 NTF（H<sub>&infin;</sub> = 1.88）搭配 AVX2 M=4 / L=32 Trellis 誤差修正，DSD64 ~ DSD256 的 20–50 kHz 噪聲比 SDM-5 低 <strong>12.6 ~ 12.7 dB</strong>。<strong>聲音特性</strong>：保留 5 階自然寬鬆的音樂味，同時大幅提升高頻透明感與線條密度。
-                    <br>• <strong>5 階超淨補償 (EC-5 Ultra)</strong>：雜訊整形更強的 5 階 Trellis（H<sub>&infin;</sub> = 1.86），選擇路徑時會一併考量積分器狀態，滿刻度時也比 EC-5 穩定。各取樣率的音訊頻帶雜訊都比 EC-5 低約 4 dB，DSD256 訊噪比 <strong>200.8 dB</strong>。<strong>聲音特性</strong>：保有 5 階溫潤柔美音色，底噪更低。
-                    <br>• <strong>7 階延伸補償 (EC-7)</strong>：高增益 7 階 NTF（H<sub>&infin;</sub> = 1.78）搭配 AVX2 四路平行 M=4 / L=32 Trellis 與自適應軟限幅，DSD256 訊噪比達 <strong>232.3 dB</strong>。<strong>聲音特性</strong>：極致純淨通透、弱音殘響與立體堂音細節極為豐富。
-                    <br>• <strong>7 階超淨補償 (EC-7 Ultra)</strong>：雜訊整形更強的 7 階旗艦 Trellis（H<sub>&infin;</sub> = 1.85），路徑選擇方式與 EC-5 Ultra 相同。各取樣率的音訊頻帶雜訊都比 EC-7 低約 4 dB，DSD128 訊噪比 <strong>205.9 dB</strong>。DSD64 的 50–100 kHz 噪聲比 EC-7 高約 6 dB。<strong>聲音特性</strong>：兼具最高解析與極深音場，DSD128 以上首選。
+                    <br>• <strong>5 階超淨補償 (EC-5 Ultra)</strong>：高增益 5 階 NTF（H<sub>&infin;</sub> = 1.86）搭配 AVX2 M=4 / L=32 Trellis，選擇路徑時會一併考量積分器狀態，滿刻度時仍保持穩定。DSD64 ~ DSD256 的訊噪比比 SDM-5 高約 <strong>18 dB</strong>，20–50 kHz 噪聲低 15 ~ 17 dB。<strong>聲音特性</strong>：保有 5 階溫潤柔美音色，底噪更低。
+                    <br>• <strong>7 階超淨補償 (EC-7 Ultra)</strong>：高增益 7 階旗艦 NTF（H<sub>&infin;</sub> = 1.85），Trellis 與路徑選擇方式和 EC-5 Ultra 相同。DSD64 與 DSD128 的訊噪比比 SDM-7 高約 <strong>25 dB</strong>，DSD128 達 <strong>205.9 dB</strong>。DSD64 的 50–100 kHz 噪聲比 EC-5 Ultra 高約 14 dB。<strong>聲音特性</strong>：兼具最高解析與極深音場，DSD128 以上首選。
                   </p>
 
                   <!-- 表 2-1、2-2: DSD 調變器與 DSD 餘裕實測表 -->
@@ -3348,7 +3375,7 @@
                       </thead>
                       <tbody>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD64<br>(2.82 MHz)</td>
+                          <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD64<br>(2.82 MHz)</td>
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階標準 (SDM-5)</td>
                           <td style="padding: 8px 10px;">116.2 dB</td>
                           <td style="padding: 8px 10px;">-136.0 dB</td>
@@ -3363,25 +3390,11 @@
                           <td style="padding: 8px 10px;">-153.6 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階延伸補償 (EC-5)</td>
-                          <td style="padding: 8px 10px;">130.3 dB</td>
-                          <td style="padding: 8px 10px;">-153.4 dB</td>
-                          <td style="padding: 8px 10px;">-70.6 dB</td>
-                          <td style="padding: 8px 10px;">-143.6 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階超淨補償 (EC-5 Ultra)</td>
                           <td style="padding: 8px 10px;">134.5 dB</td>
                           <td style="padding: 8px 10px;">-155.1 dB</td>
                           <td style="padding: 8px 10px;">-73.2 dB</td>
                           <td style="padding: 8px 10px;">-146.9 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階延伸補償 (EC-7)</td>
-                          <td style="padding: 8px 10px;">156.6 dB</td>
-                          <td style="padding: 8px 10px;">-180.3 dB</td>
-                          <td style="padding: 8px 10px;">-71.2 dB</td>
-                          <td style="padding: 8px 10px;">-169.8 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階超淨補償 (EC-7 Ultra)</td>
@@ -3391,7 +3404,7 @@
                           <td style="padding: 8px 10px;">-174.6 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD128<br>(5.64 MHz)</td>
+                          <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD128<br>(5.64 MHz)</td>
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階標準 (SDM-5)</td>
                           <td style="padding: 8px 10px;">149.2 dB</td>
                           <td style="padding: 8px 10px;">-168.5 dB</td>
@@ -3406,25 +3419,11 @@
                           <td style="padding: 8px 10px;">-198.6 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階延伸補償 (EC-5)</td>
-                          <td style="padding: 8px 10px;">163.3 dB</td>
-                          <td style="padding: 8px 10px;">-185.8 dB</td>
-                          <td style="padding: 8px 10px;">-103.7 dB</td>
-                          <td style="padding: 8px 10px;">-175.7 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階超淨補償 (EC-5 Ultra)</td>
                           <td style="padding: 8px 10px;">167.6 dB</td>
                           <td style="padding: 8px 10px;">-190.7 dB</td>
                           <td style="padding: 8px 10px;">-107.7 dB</td>
                           <td style="padding: 8px 10px;">-180.2 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階延伸補償 (EC-7)</td>
-                          <td style="padding: 8px 10px;">201.8 dB</td>
-                          <td style="padding: 8px 10px;">-226.1 dB</td>
-                          <td style="padding: 8px 10px;">-116.1 dB</td>
-                          <td style="padding: 8px 10px;">-214.8 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階超淨補償 (EC-7 Ultra)</td>
@@ -3434,7 +3433,7 @@
                           <td style="padding: 8px 10px;">-219.3 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD256<br>(11.29 MHz)</td>
+                          <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD256<br>(11.29 MHz)</td>
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階標準 (SDM-5)</td>
                           <td style="padding: 8px 10px;">182.4 dB</td>
                           <td style="padding: 8px 10px;">-202.2 dB</td>
@@ -3449,25 +3448,11 @@
                           <td style="padding: 8px 10px;">-243.7 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階延伸補償 (EC-5)</td>
-                          <td style="padding: 8px 10px;">196.5 dB</td>
-                          <td style="padding: 8px 10px;">-218.3 dB</td>
-                          <td style="padding: 8px 10px;">-136.6 dB</td>
-                          <td style="padding: 8px 10px;">-208.6 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階超淨補償 (EC-5 Ultra)</td>
                           <td style="padding: 8px 10px;">200.8 dB</td>
                           <td style="padding: 8px 10px;">-223.9 dB</td>
                           <td style="padding: 8px 10px;">-141.0 dB</td>
                           <td style="padding: 8px 10px;">-213.2 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階延伸補償 (EC-7)</td>
-                          <td style="padding: 8px 10px;">232.3 dB</td>
-                          <td style="padding: 8px 10px;">-270.2 dB</td>
-                          <td style="padding: 8px 10px;">-160.0 dB</td>
-                          <td style="padding: 8px 10px;">-259.9 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階超淨補償 (EC-7 Ultra)</td>
@@ -3477,7 +3462,7 @@
                           <td style="padding: 8px 10px;">-264.3 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD512<br>(22.58 MHz)</td>
+                          <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD512<br>(22.58 MHz)</td>
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階標準 (SDM-5)</td>
                           <td style="padding: 8px 10px;">215.5 dB</td>
                           <td style="padding: 8px 10px;">-233.5 dB</td>
@@ -3492,25 +3477,11 @@
                           <td style="padding: 8px 10px;">-288.7 dBFS</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階延伸補償 (EC-5)</td>
-                          <td style="padding: 8px 10px;">227.9 dB</td>
-                          <td style="padding: 8px 10px;">-252.4 dB</td>
-                          <td style="padding: 8px 10px;">-164.4 dB</td>
-                          <td style="padding: 8px 10px;">-241.6 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">5 階超淨補償 (EC-5 Ultra)</td>
                           <td style="padding: 8px 10px;">230.0 dB</td>
                           <td style="padding: 8px 10px;">-255.4 dB</td>
                           <td style="padding: 8px 10px;">-165.3 dB</td>
                           <td style="padding: 8px 10px;">-246.4 dBFS</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階延伸補償 (EC-7)</td>
-                          <td style="padding: 8px 10px;">232.4 dB</td>
-                          <td style="padding: 8px 10px;">-278.0 dB</td>
-                          <td style="padding: 8px 10px;">-165.9 dB</td>
-                          <td style="padding: 8px 10px;">-302.7 dBFS</td>
                         </tr>
                         <tr>
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">7 階超淨補償 (EC-7 Ultra)</td>
@@ -3639,8 +3610,8 @@
                     <li><strong>節奏律動與打擊樂瞬態衝擊組合</strong>：<code>精準・最小相位 (Kaiser-Min)</code> ➔ <code>7 階標準 (SDM-7)</code> ➔ <code>DSD128</code>。極短的前鈴振讓能量集中於脈衝起始，爵士鼓點與低頻下潛凝聚結實、速度感凌厲。</li>
                     <li><strong>溫潤發燒人聲與弦樂重奏組合</strong>：<code>平滑・線性相位 (Spline-Lin)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>DSD128 / DSD256</code>。泛音溫暖厚實自然、消除高頻冷硬毛刺，人聲甜美滑順、久聽不累。</li>
                     <li><strong>黑膠老類比韻味組合</strong>：<code>平滑・最小相位 (Spline-Min)</code> ➔ <code>5 階標準 (SDM-5)</code> ➔ <code>DSD64 / DSD128</code>。極短前鈴振加短後鈴振，徹底消除數位硬邊，重現經典類比溫潤厚重感。</li>
-                    <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階延伸補償 (EC-7)</code> ➔ <code>DSD128 / DSD256</code>。純高斯平滑包絡搭配 7 階 Trellis 強化修正，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
-                    <li><strong>高線性溫潤平衡組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>5 階延伸補償 (EC-5) 或 5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>DSD128 / DSD256</code>。人聲與微細節透明自然、超聲噪聲也比 5 階標準更低。</li>
+                    <li><strong>全能寬鬆立體組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD128 / DSD256</code>。純高斯平滑包絡搭配 7 階 Trellis，兼具 20 kHz 內零衰減、超低底噪與寬鬆立體音場。</li>
+                    <li><strong>高線性溫潤平衡組合</strong>：<code>高斯・長階 (Gauss-L)</code> ➔ <code>5 階超淨補償 (EC-5 Ultra)</code> ➔ <code>DSD128 / DSD256</code>。人聲與微細節透明自然、超聲噪聲也比 5 階標準更低。</li>
                     <li><strong>老 CD 母帶淨化組合</strong>：<code>切趾・陡降 (Apod-3)</code> ➔ <code>7 階超淨補償 (EC-7 Ultra)</code> ➔ <code>DSD256</code>。提前於奈奎斯特前垂直切趾，徹底抹除早期 CD 錄音預響鈴與毛躁感。</li>
                     <li><strong>百萬階完整頻寬組合</strong>：<code>百萬階 Sinc (Sinc-1M)</code> ➔ <code>8x / 16x PCM</code> ➔ <code>15 階極致整形 (NS-15)</code>。通帶平坦至 22.02 kHz，完整保留錄音的頻寬。</li>
                   </ul>
@@ -3828,7 +3799,7 @@
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s3" data-i18n-skip>
                     <span class="spec-label">DSD 調變器</span>
-                    <span class="spec-value">6 款 rooUpscaler 1-bit 調變器：5/7 階標準 (SDM-5/7)、5/7 階延伸補償 (EC-5/7) 與 5/7 階超淨補償 (EC-5/7 Ultra)（DSD64 ~ DSD512，訊噪比最高 232.4 dB）</span>
+                    <span class="spec-value">4 款 rooUpscaler 1-bit 調變器：5/7 階標準 (SDM-5/7) 與 5/7 階超淨補償 (EC-5/7 Ultra)（DSD64 ~ DSD512，訊噪比最高 232.4 dB）</span>
                   </div>
                   <div class="spec-row" data-i18n-html="about.tech.s4" data-i18n-skip>
                     <span class="spec-label">專屬 rooDSP</span>
@@ -4157,7 +4128,6 @@
                     </span>
                     <div>
                       <h2 class="muse-panel-title">類比處理與模擬</h2>
-                      <div class="roon-src-subtitle">Analog Processing &amp; Emulation</div>
                     </div>
                   </div>
                 </div>
@@ -4167,7 +4137,6 @@
                   <div class="dsp-option-group roon-src-row" id="dspRadioEnhanceGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">電台音質強化</span>
-                      <span class="roon-src-label-sub">Radio Enhancer</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspRadioEnhanceSelector">
                       <button class="dsp-pill active" data-radio-enhance="off" title="關閉電台音質強化（原始訊號直通）">關閉</button>
@@ -4181,7 +4150,6 @@
                   <div class="dsp-option-group roon-src-row" id="dspAnalogCharGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">類比模擬</span>
-                      <span class="roon-src-label-sub">Analog Character</span>
                     </div>
                     <div class="dsp-analog-controls-col">
                       <div class="dsp-pill-selector" id="dspAnalogModeSelector">
@@ -4251,7 +4219,6 @@
                     </span>
                     <div>
                       <h2 class="muse-panel-title">取樣率轉換</h2>
-                      <div class="roon-src-subtitle">Sample Rate Conversion</div>
                     </div>
                   </div>
                 </div>
@@ -4261,7 +4228,6 @@
                   <div class="dsp-option-group roon-src-row" id="dspDsfDirectGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">DSF 直通</span>
-                      <span class="roon-src-label-sub">DSF Direct</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDsfDirectSelector" title="DSF 與 DFF 檔略過所有音效處理">
                       <button class="dsp-pill active" type="button" data-dsf-direct="off">停用</button>
@@ -4273,7 +4239,6 @@
                   <div class="dsp-option-group roon-src-row">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">PCM 升頻</span>
-                      <span class="roon-src-label-sub">PCM Upsampling</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspRateSelector">
                       <button class="dsp-pill active" data-rate-mode="4x" title="44.1k➔176.4k, 48k➔192k (發燒推薦：整數倍頻相位最純淨)">4x 整數倍頻</button>
@@ -4290,7 +4255,6 @@
                   <div class="dsp-option-group roon-src-row">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">DSD 升頻</span>
-                      <span class="roon-src-label-sub">1-bit SDM</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDsdRateSelector">
                       <button class="dsp-pill pill-dsd" data-rate-mode="dsd64" title="PCM ➔ DSD64 (1-bit / 2.8224 MHz)">DSD64</button>
@@ -4317,7 +4281,6 @@
                     <div class="user-filter-strip-head">
                       <div class="roon-src-uf-title-group">
                         <span class="user-filter-strip-title">自訂濾波器</span>
-                        <span class="roon-src-label-sub">Custom Filters</span>
                       </div>
                       <span class="user-filter-strip-actions">
                         <button class="uf-mini-btn" id="ufNewBtn">＋ 新建</button>
@@ -4418,15 +4381,12 @@
                   <div class="dsp-option-group roon-src-row" id="dspOrderGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">調變器階數</span>
-                      <span class="roon-src-label-sub">Modulator Order</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspOrderSelector">
                       <button class="dsp-pill pill-dsd active" data-order="5" title="SDM-5：5 階 Σ-Δ 標準調變（CRFB 雙重諧振零點，發燒高動態、噪聲外推至 100kHz）">5 階標準</button>
                       <button class="dsp-pill pill-dsd" data-order="7" title="SDM-7：7 階 Σ-Δ 標準調變（CLANS 三重諧振零點，極致微動態解析與寬廣音場）">7 階標準</button>
-                      <button class="dsp-pill pill-dsd" data-order="50" title="EC-5：5 階延伸補償調變（高 H∞=1.88 + AVX2 M=4 / L=32 Trellis 強化誤差修正，SNR +10~14 dB、超聲噪聲 -12~-13.5 dB）">5 階延伸補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="70" title="EC-7：7 階延伸補償調變（高 H∞=1.78 + AVX2 M=4 / L=32 Trellis 強化誤差修正，DSD256 SNR 達 232.3 dB，極致純淨與立體堂音）">7 階延伸補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="55" title="EC-5 Ultra：5 階超淨補償調變（AVX2 M=4/L=32 Trellis，音訊頻帶雜訊比 EC-5 低約 4 dB）">5 階超淨補償</button>
-                      <button class="dsp-pill pill-dsd" data-order="75" title="EC-7 Ultra：7 階超淨補償調變（AVX2 M=4/L=32 Trellis，音訊頻帶雜訊比 EC-7 低約 4 dB）">7 階超淨補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="55" title="EC-5 Ultra：5 階超淨補償調變（高 H∞=1.86 + AVX2 M=4 / L=32 Trellis，DSD64 ~ DSD256 訊噪比比 SDM-5 高約 18 dB）">5 階超淨補償</button>
+                      <button class="dsp-pill pill-dsd" data-order="75" title="EC-7 Ultra：7 階超淨補償調變（高 H∞=1.85 + AVX2 M=4 / L=32 Trellis，DSD64 與 DSD128 訊噪比比 SDM-7 高約 25 dB）">7 階超淨補償</button>
                     </div>
                   </div>
 
@@ -4434,7 +4394,6 @@
                   <div class="dsp-option-group roon-src-row" id="dspDsdHeadroomGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">DSD 餘裕</span>
-                      <span class="roon-src-label-sub">DSD Headroom</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDsdHeadroomSelector">
                       <button class="dsp-pill pill-dsd active" data-dsd-headroom="-4" title="滿刻度不壓縮 -4.0 dBTP 餘裕">-4 dB</button>
@@ -4448,7 +4407,6 @@
                   <div class="dsp-option-group roon-src-row" id="dspDsdTransportGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">DSD 傳輸方式</span>
-                      <span class="roon-src-label-sub">DSD Transport</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDsdTransportSelector">
                       <button class="dsp-pill pill-dsd active" data-dsd-transport="native" title="原生 DSF 串流（DLNA 原生支援 DSD64～DSD512）">Native DSD</button>
@@ -4461,7 +4419,6 @@
                   <div class="dsp-option-group roon-src-row" id="dspDeclipGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">削波修復</span>
-                      <span class="roon-src-label-sub">De-Clip</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDeclipSelector" title="自迴歸模型平頂削波重建">
                       <button class="dsp-pill active" type="button" data-declip="off">停用</button>
@@ -4473,7 +4430,6 @@
                   <div class="dsp-option-group roon-src-row" id="dspDacBitsGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">DAC 位元深度</span>
-                      <span class="roon-src-label-sub">DAC Bits (R2R)</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDacBitsSelector">
                       <button class="dsp-pill active" data-dac-bits="0" title="自動依輸出裝置與串流協定決定原生位元深度">自動</button>
@@ -4489,7 +4445,6 @@
                   <div class="dsp-option-group roon-src-row" id="dspDitherGroup">
                     <div class="dsp-option-label roon-src-label">
                       <span class="roon-src-label-main">量化抖動</span>
-                      <span class="roon-src-label-sub">Quantization Dither</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDitherSelector">
                       <button class="dsp-pill" data-dither="none" title="Off：不加抖動，直接捨入">關閉</button>
@@ -6134,6 +6089,32 @@
     </div>
   </div>
 
+  <!-- 合併專輯的預覽（album-merge.js） -->
+  <div id="albumMergeModal" class="modal-overlay album-edit-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="albumMergeModalTitle">
+    <div class="modal-card album-merge-card">
+      <div class="album-merge-head">
+        <h3 id="albumMergeModalTitle">合併專輯</h3>
+        <button type="button" class="icon-btn playlist-modal-close" id="btnCloseAlbumMerge" title="關閉" aria-label="關閉">✕</button>
+      </div>
+      <div class="album-merge-form">
+        <img id="albumMergeCover" src="" alt="">
+        <div class="album-merge-fields">
+          <label class="album-edit-field"><span class="album-edit-label">專輯名稱</span><input type="text" class="album-edit-input" id="albumMergeTitle" autocomplete="off" spellcheck="false"></label>
+          <label class="album-edit-field"><span class="album-edit-label">專輯藝術家</span><input type="text" class="album-edit-input" id="albumMergeArtist" autocomplete="off" spellcheck="false"></label>
+          <div class="album-edit-pair">
+            <label class="album-edit-field"><span class="album-edit-label">發行年份</span><input type="text" class="album-edit-input" id="albumMergeYear" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+            <div class="album-edit-field" id="albumMergeRating"><span class="album-edit-label">評分</span><div class="album-merge-ratings" id="albumMergeRatingChoices"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="album-merge-discs" id="albumMergeDiscs"></div>
+      <div class="album-merge-foot">
+        <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumMergeCancel">取消</button>
+        <button type="button" class="btn btn-primary btn-compact" id="btnAlbumMergeSave">合併</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MusicBrainz 專輯辨識的確認與更正（identify.js） -->
   <div id="identifyModal" class="modal-overlay album-edit-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="identifyModalTitle">
     <div class="modal-card identify-modal-card">
@@ -6263,8 +6244,10 @@
   <script defer src="missing-files.js"></script>
   <script defer src="track-actions.js"></script>
   <script defer src="lyrics-backdrop.js"></script>
+  <script defer src="nav-history.js"></script>
   <script defer src="app.js"></script>
   <script defer src="album-editor.js"></script>
+  <script defer src="album-merge.js"></script>
   <script defer src="album-sound.js"></script>
   <script defer src="spotify-connect.js"></script>
   <script defer src="zone-group.js"></script>

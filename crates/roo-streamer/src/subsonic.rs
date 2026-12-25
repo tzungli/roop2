@@ -593,7 +593,9 @@ impl SubsonicCatalog {
                 "Unknown Album".to_string()
             };
             let album_dir = normalize_album_dir_for_grouping(&t.path);
-            let album_group_key = if !album_dir.is_empty() && !album_title.eq_ignore_ascii_case("unknown album") {
+            let album_group_key = if let Some(merge) = &t.merge_id {
+                format!("merged::{merge}")
+            } else if !album_dir.is_empty() && !album_title.eq_ignore_ascii_case("unknown album") {
                 format!("dir::{}::{}", album_dir, album_title.to_ascii_lowercase())
             } else {
                 format!("meta::{}::{}", album_title.to_ascii_lowercase(), effective_artist.to_ascii_lowercase())
@@ -1693,6 +1695,7 @@ mod tests {
                 rg_album_gain: None,
                 rg_album_peak: None,
                 rg_source: None,
+                merge_id: None,
             },
             TrackRecord {
                 id: "t2".into(),
@@ -1720,6 +1723,7 @@ mod tests {
                 rg_album_gain: None,
                 rg_album_peak: None,
                 rg_source: None,
+                merge_id: None,
             },
             TrackRecord {
                 id: "t3".into(),
@@ -1747,6 +1751,7 @@ mod tests {
                 rg_album_gain: None,
                 rg_album_peak: None,
                 rg_source: None,
+                merge_id: None,
             },
         ]
     }

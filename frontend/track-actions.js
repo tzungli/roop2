@@ -460,12 +460,15 @@ function trackMenuEntries(el) {
   }
   if (el._album) {
     const album = el._album;
-    return [
+    const entries = [
       { label: '播放', run: () => playAlbum(album) },
       { label: '下一首播放', run: () => enqueueAlbum(album, true) },
       { label: '加入佇列', run: () => enqueueAlbum(album, false) },
       { label: isAlbumFavorite(album) ? '取消最愛專輯' : '加入最愛專輯', run: () => toggleAlbumFavorite(album) },
     ];
+    if (album.tracks && album.tracks.length && !album.isTidal) entries.push({ label: '選取以合併專輯', run: () => window.RooAlbumMerge.pick(album) });
+    if (window.RooAlbumMerge.mergeIdOf(album)) entries.push({ label: '拆開專輯', run: () => window.RooAlbumMerge.split(album) });
+    return entries;
   }
   const track = el._track || el._kkboxTrack;
   if (!track) return null;
@@ -499,7 +502,7 @@ window.addEventListener('blur', () => closeTrackMenu());
 const NAV_ITEM_SELECTOR = [
   '.content-view.active .album-card',
   '.content-view.active .artist-card',
-  '.content-view.active .tracklist-table tbody tr:not(.tracks-virtual-spacer)',
+  '.content-view.active .tracklist-table tbody tr:not(.tracks-virtual-spacer, .disc-divider)',
   '.content-view.active .tidal-track-row',
   '.content-view.active .kkbox-track-row',
   '.content-view.active .search-track-row',

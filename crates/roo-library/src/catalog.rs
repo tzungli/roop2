@@ -636,6 +636,8 @@ impl LibraryCatalog {
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| format!("{}___{}", t.album, t.artist));
                 format!("tidal_album_{}", tid)
+            } else if let Some(merge) = &t.merge_id {
+                format!("merged::{merge}")
             } else {
                 let norm_alb_title = t.album.trim().to_lowercase();
                 let album_dir = local_track_album_dir(&t.path);

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use super::file_dialog::file_dialog;
+use super::smb::{self, SmbTarget};
 use tauri::{AppHandle, Emitter, Manager, State};
 use roo_dsp::{AlbumLoudnessAccumulator, Bs1770Analyzer, ReplayGainAnalysis};
 use roo_library::{
@@ -280,21 +281,6 @@ pub async fn dialog_select_network_folder(app: AppHandle) -> Result<Option<Strin
     dialog_select_folder(app).await
 }
 
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Helper to spawn a hidden command on Windows without flashing a console window.
-fn hidden_command(program: &str) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
-
 /// Detect active local IPv4 address(es) for LAN scanning.
 fn detect_local_ipv4s() -> Vec<std::net::Ipv4Addr> {
     let mut ips = Vec::new();
@@ -361,90 +347,6 @@ async fn query_netbios_hostname(ip: std::net::Ipv4Addr) -> Option<String> {
     None
 }
 
-/// Enumerate public Disk shares on a Windows/Samba server via `net view \\<ip>` (UTF-8 codepage, hidden).
-#[cfg(target_os = "windows")]
-fn enumerate_smb_shares(ip: &str) -> Vec<serde_json::Value> {
-    let mut shares = Vec::new();
-    let out = hidden_command("cmd")
-        .args(["/C", &format!("chcp 65001 >nul && net view \\\\{}", ip)])
-        .output();
-    let Ok(output) = out else {
-        return shares;
-    };
-    if !output.status.success() {
-        return shares;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut in_table = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("-----") {
-            in_table = true;
-            continue;
-        }
-        if !in_table {
-            continue;
-        }
-        if trimmed.is_empty()
-            || trimmed.starts_with("The command completed")
-            || trimmed.starts_with("命令已經成功")
-            || trimmed.starts_with("命令成功")
-        {
-            break;
-        }
-        // Columns separated by whitespace: <ShareName>  Disk|磁碟|磁盘  [UsedAs]  [Comment...]
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        if tokens.len() >= 2 {
-            // Find the type token ("Disk", "磁碟", "磁盘")
-            if let Some(type_pos) = tokens.iter().position(|&t| t.eq_ignore_ascii_case("Disk") || t == "磁碟" || t == "磁盘") {
-                if type_pos >= 1 {
-                    let name = tokens[..type_pos].join(" ");
-                    if !name.is_empty() && !name.ends_with('$') {
-                        let comment = if type_pos + 1 < tokens.len() {
-                            tokens[type_pos + 1..].join(" ")
-                        } else {
-                            String::new()
-                        };
-                        shares.push(serde_json::json!({
-                            "name": name,
-                            "comment": comment,
-                        }));
-                    }
-                }
-            }
-        }
-    }
-    shares
-}
-
-#[cfg(not(target_os = "windows"))]
-fn enumerate_smb_shares(ip: &str) -> Vec<serde_json::Value> {
-    let mut shares = Vec::new();
-    #[cfg(target_os = "macos")]
-    if let Ok(output) = hidden_command("smbutil").args(["view", "-N", &format!("//{}", ip)]).output() {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-                if tokens.len() >= 2 {
-                    if let Some(pos) = tokens.iter().position(|&t| t.eq_ignore_ascii_case("Disk")) {
-                        if pos >= 1 {
-                            let name = tokens[..pos].join(" ");
-                            if !name.is_empty() && !name.ends_with('$') {
-                                let comment = if pos + 1 < tokens.len() { tokens[pos + 1..].join(" ") } else { String::new() };
-                                shares.push(serde_json::json!({ "name": name, "comment": comment }));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _ = ip;
-    shares
-}
-
 #[tauri::command]
 pub async fn samba_test_share(unc_path: String) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || test_samba_share(&unc_path).map_err(|e| e.to_string()))
@@ -458,45 +360,17 @@ pub async fn samba_connect_and_scan(
     _state: State<'_, LibraryState>,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let host = params
-        .get("host")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .trim_start_matches(['\\', '/'])
-        .to_string();
-    let share = params
-        .get("share")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .trim_matches(['\\', '/'])
-        .to_string();
-    let sub_path = params
-        .get("subPath")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .trim_matches(['\\', '/'])
-        .replace('/', "\\");
-    let username = params
-        .get("username")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let password = params
-        .get("password")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let field = |name: &str| params.get(name).and_then(|v| v.as_str()).unwrap_or("");
+    let target = SmbTarget::parse(field("host"), field("share"), field("subPath"));
+    let username = field("username").trim().to_string();
+    let password = field("password").to_string();
 
-    let (unc_base, unc_full) = if !host.is_empty() && !share.is_empty() {
-        let base = format!("\\\\{}\\{}", host, share);
-        let full = if sub_path.is_empty() {
+    let (unc_base, unc_full) = if !target.host.is_empty() && !target.share.is_empty() {
+        let base = format!("\\\\{}\\{}", target.host, target.share);
+        let full = if target.sub_path.is_empty() {
             base.clone()
         } else {
-            format!("{}\\{}", base, sub_path)
+            format!("{}\\{}", base, target.sub_path)
         };
         (base, full)
     } else if let Some(raw_unc) = params.get("uncPath").and_then(|v| v.as_str()) {
@@ -505,66 +379,16 @@ pub async fn samba_connect_and_scan(
     } else {
         return Ok(serde_json::json!({
             "success": false,
-            "error": "請輸入有效的伺服器 IP/主機名稱與共用名稱 (Share Name)"
+            "error": "請輸入伺服器 IP 或主機名稱，並選擇共用資料夾"
         }));
     };
 
     tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "windows")]
         {
-            // Authenticate with `net use` when credentials are provided
-            if !username.is_empty() {
-                let user_arg = format!("/user:{}", username);
-                let run_net_use = || {
-                    let mut cmd = hidden_command("net");
-                    cmd.arg("use").arg(&unc_base);
-                    if !password.is_empty() {
-                        cmd.arg(&password);
-                    } else {
-                        cmd.arg("");
-                    }
-                    cmd.arg(&user_arg).arg("/persistent:no");
-                    cmd.output()
-                };
-
-                if let Ok(out) = run_net_use() {
-                    if !out.status.success() {
-                        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-                        // Error 1219: existing session conflict -> disconnect share & retry once
-                        if stderr.contains("1219") {
-                            let _ = hidden_command("net")
-                                .args(["use", &unc_base, "/delete", "/y"])
-                                .output();
-                            if let Ok(retry_out) = run_net_use() {
-                                if !retry_out.status.success() {
-                                    let err_msg = String::from_utf8_lossy(&retry_out.stderr).trim().to_string();
-                                    return serde_json::json!({
-                                        "success": false,
-                                        "error": if err_msg.is_empty() { "Windows SMB 認證失敗，請檢查帳號密碼或先中斷既有連線。".to_string() } else { err_msg }
-                                    });
-                                }
-                            }
-                        } else {
-                            let err_msg = stderr.trim().to_string();
-                            return serde_json::json!({
-                                "success": false,
-                                "error": if err_msg.is_empty() { "Windows SMB 認證失敗，請檢查 IP、共用名稱或帳密。".to_string() } else { err_msg }
-                            });
-                        }
-                    }
-                }
-            }
-
-            // Verify directory accessibility
-            match std::fs::read_dir(&unc_full) {
-                Ok(_) => serde_json::json!({
-                    "success": true,
-                    "uncPath": unc_full
-                }),
-                Err(e) => serde_json::json!({
-                    "success": false,
-                    "error": format!("無法存取 {}（{}）", unc_full, e)
-                }),
+            match smb::open_share(&target, &unc_base, &unc_full, &username, &password) {
+                Ok(()) => serde_json::json!({ "success": true, "uncPath": unc_full }),
+                Err(error) => serde_json::json!({ "success": false, "error": error }),
             }
         }
 
@@ -577,11 +401,11 @@ pub async fn samba_connect_and_scan(
             if std::fs::read_dir(&direct_path).is_ok() {
                 return serde_json::json!({ "success": true, "uncPath": direct_path });
             }
-            if !share.is_empty() {
-                let vol_path = if sub_path.is_empty() {
-                    format!("/Volumes/{}", share)
+            if !target.share.is_empty() {
+                let vol_path = if target.sub_path.is_empty() {
+                    format!("/Volumes/{}", target.share)
                 } else {
-                    format!("/Volumes/{}/{}", share, sub_path.replace('\\', "/"))
+                    format!("/Volumes/{}/{}", target.share, target.sub_path.replace('\\', "/"))
                 };
                 if std::fs::read_dir(&vol_path).is_ok() {
                     return serde_json::json!({ "success": true, "uncPath": vol_path });
@@ -659,7 +483,7 @@ pub async fn samba_discover_servers() -> Result<serde_json::Value, String> {
             let ip_for_shares = ip_str.clone();
             let shares = tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                tokio::task::spawn_blocking(move || enumerate_smb_shares(&ip_for_shares)),
+                tokio::task::spawn_blocking(move || smb::enumerate(&ip_for_shares).unwrap_or_default()),
             )
             .await
             .ok()
@@ -933,6 +757,7 @@ pub(crate) fn encode_tracks_columnar_v2(tracks: &[TrackRecord]) -> (Vec<String>,
         let cover_i = intern(t.cover_path.as_deref().unwrap_or(""));
         let aq_i = intern(t.audio_quality.as_deref().unwrap_or(""));
         let rgs_i = intern(t.rg_source.as_deref().unwrap_or(""));
+        let merge_i = intern(t.merge_id.as_deref().unwrap_or(""));
 
         let mut arr: Vec<serde_json::Value> = vec![
             serde_json::json!(t.id),
@@ -960,15 +785,16 @@ pub(crate) fn encode_tracks_columnar_v2(tracks: &[TrackRecord]) -> (Vec<String>,
             serde_json::json!(t.rg_album_gain),
             serde_json::json!(t.rg_album_peak),
             serde_json::json!(rgs_i),
+            serde_json::json!(merge_i),
         ];
 
-        // Trim trailing empty optional columns (indices 16..25)
+        // Trim trailing empty optional columns (indices 16..26)
         while arr.len() > 16 {
             let idx = arr.len() - 1;
             let is_empty = match &arr[idx] {
                 serde_json::Value::Null => true,
                 serde_json::Value::Bool(false) if idx == 16 => true,
-                serde_json::Value::Number(n) if (idx == 19 || idx == 24) && n.as_u64() == Some(0) => true,
+                serde_json::Value::Number(n) if (idx == 19 || idx >= 24) && n.as_u64() == Some(0) => true,
                 _ => false,
             };
             if is_empty {
@@ -2135,11 +1961,13 @@ pub async fn library_export(
         let kv_cover_accents = db.kv_cache_get_all("cover_accent_v1").unwrap_or_default();
         let kv = |namespace: &str| db.kv_cache_get_all(namespace).unwrap_or_default();
 
+        let merge_covers = db.merge_covers().unwrap_or_default();
         let mut custom_covers: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
         for cp in tracks
             .iter()
             .filter_map(|t| t.cover_path.as_deref())
             .chain(album_credit_statuses.iter().filter_map(|s| s.cover_path.as_deref()))
+            .chain(merge_covers.iter().map(String::as_str))
         {
             let Some(fname) = extract_custom_cover_filename(cp) else {
                 continue;
@@ -2230,6 +2058,9 @@ pub async fn library_export(
                 "manual_track": kv(roo_library::NS_TRACK),
                 "manual_credits": kv(roo_library::NS_CREDITS),
                 "manual_genre": kv(roo_library::NS_MANUAL_GENRE),
+                "album_merge": kv(roo_library::NS_MERGE),
+                "album_merge_track": kv(roo_library::NS_MERGE_TRACK),
+                "album_merge_dismissed": kv(roo_library::NS_MERGE_DISMISSED),
             },
             "extra": extra
         });
@@ -2414,6 +2245,8 @@ pub async fn library_import(
     let locks_here: std::collections::HashSet<String> =
         state.db.kv_cache_get_all(roo_library::NS_CREDITS).unwrap_or_default().into_keys().collect();
     let mut edits_to_restore = Vec::new();
+    // Tracks that take over what the backup says: their id there -> here
+    let mut from_backup: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     let mut folders_added = Vec::new();
     let mut folders_skipped = Vec::new();
@@ -2529,6 +2362,7 @@ pub async fn library_import(
                 // What was edited by hand in this library wins over the backup
                 let restore = backup_edits.ids.contains(&track.id) && !edited_here.contains(local_id);
                 if restore {
+                    from_backup.insert(track.id.clone(), local_id.clone());
                     edits_to_restore.push(backup_edits.for_track(&track, local_id, &locks_here));
                 }
                 tracks_skipped.push(serde_json::json!({
@@ -2539,6 +2373,7 @@ pub async fn library_import(
                 }));
             } else {
                 existing_tracks.insert(track.path.clone(), track.id.clone());
+                from_backup.insert(track.id.clone(), track.id.clone());
                 tracks_to_insert.push(track);
             }
         }
@@ -2670,7 +2505,13 @@ pub async fn library_import(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        for (ns, val) in kv_obj {
+        if let (Some(groups), Some(members)) = (kv_obj.get(roo_library::NS_MERGE), kv_obj.get(roo_library::NS_MERGE_TRACK)) {
+            let cover = |path: &str| {
+                extract_custom_cover_filename(path).and_then(|f| restored_covers.get(&f).cloned()).unwrap_or_else(|| path.to_string())
+            };
+            state.db.import_merges(groups, members, &from_backup, &cover).map_err(|e| format!("還原合併專輯失敗: {}", e))?;
+        }
+        for (ns, val) in kv_obj.iter().filter(|(ns, _)| ![roo_library::NS_MERGE, roo_library::NS_MERGE_TRACK].contains(&ns.as_str())) {
             if let Some(entries_obj) = val.as_object() {
                 let mut batch = Vec::with_capacity(entries_obj.len());
                 for (ek, ev) in entries_obj {
@@ -4907,6 +4748,7 @@ mod tests {
             rg_album_gain: None,
             rg_album_peak: None,
             rg_source: None,
+            merge_id: None,
         };
         let mut full_tidal = local_sparse.clone();
         full_tidal.id = "tr_tidal".into();
@@ -4917,8 +4759,9 @@ mod tests {
         full_tidal.rg_track_gain = Some(-5.5);
         full_tidal.rg_source = Some("tag".into());
 
-        let (pool, rows) = encode_tracks_columnar_v2(&[local_sparse, full_tidal]);
-        assert_eq!(rows.len(), 2);
+        let merged = TrackRecord { merge_id: Some("m1".into()), ..local_sparse.clone() };
+        let (pool, rows) = encode_tracks_columnar_v2(&[local_sparse, full_tidal, merged]);
+        assert_eq!(rows.len(), 3);
         assert_eq!(pool[0], "");
 
         // Local sparse track trims all 9 trailing empty optional fields -> 16 columns
@@ -4941,6 +4784,10 @@ mod tests {
         assert_eq!(pool[r1[19].as_u64().unwrap() as usize], "HI_RES_LOSSLESS");
         assert!((r1[20].as_f64().unwrap() - (-5.5)).abs() < 1e-6);
         assert_eq!(pool[r1[24].as_u64().unwrap() as usize], "tag");
+
+        let r2 = rows[2].as_array().unwrap();
+        assert_eq!(r2.len(), 26);
+        assert_eq!(pool[r2[25].as_u64().unwrap() as usize], "m1");
     }
 
     #[test]

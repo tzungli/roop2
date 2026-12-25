@@ -144,7 +144,7 @@ pub struct AirPlayReceiverDspConfig {
     /// Optional DSD output mode (`""`, `"dsd64"`, `"dsd128"`, `"dsd256"`, `"dsd512"`).
     #[serde(default)]
     pub dsd_mode: String,
-    /// Sigma-Delta modulator order (`5`, `7`, `50`, `55`, `70`, `75`).
+    /// Sigma-Delta modulator order (`5`, `7`, `55`, `75`).
     #[serde(default = "default_dsd_order")]
     pub dsd_order: u8,
     #[serde(default)]
