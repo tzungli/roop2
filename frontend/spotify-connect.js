@@ -515,7 +515,7 @@ async function startSpotifyConnectStreaming(np) {
       await startAudioCapturePlayback(st.captureStatus, { skipYield: true });
     }
     if (await paused) {
-      await window.electronAPI.spotifyConnectResumeWhenReady(startMs);
+      await window.electronAPI.spotifyConnectResumeWhenReady(startMs, isActiveZoneDlnaTarget() && !isActiveZoneSlim() ? SPOTIFY_DLNA_LEAD_MS : null);
       np = { ...(_spotifyConnectNowPlaying || np), isPlaying: true };
       if (np.uri === _spotifySongUri) np.positionMs = startMs;
       if (_spotifyConnectStreaming) _spotifyConnectNowPlaying = np;
@@ -698,8 +698,8 @@ async function pushSpotifyMetadataToDlna(capStatus, np) {
     const lanHost = capStatus.localIp || '127.0.0.1';
     const spSeq = ++_spotifyConnectDlnaSyncSeq;
     const liveUrl = isDsdOut
-      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}&sp=${spSeq}&preroll_ms=1300&song=1`
-      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}&sp=${spSeq}&preroll_ms=1300&song=1`;
+      ? `http://${lanHost}:39840/capture-rx/live.dsf?sid=${sid}&rate=${dsdRate}&sp=${spSeq}&preroll_ms=1300&song=1&lead_ms=${SPOTIFY_DLNA_LEAD_MS}`
+      : `http://${lanHost}:39840/capture-rx/live.wav?sid=${sid}&rate=${outRate}&sp=${spSeq}&preroll_ms=1300&song=1&lead_ms=${SPOTIFY_DLNA_LEAD_MS}`;
 
     await window.electronAPI.dlnaPlayLiveUrl({
       deviceId: state.activeAudioZone,

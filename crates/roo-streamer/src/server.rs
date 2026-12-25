@@ -83,6 +83,9 @@ const SONG_START_MAX_AGE_MS: u64 = 8000;
 const SONG_START_MAX_BYTES: usize = 48 * 1024 * 1024;
 /// Silence before a song, during which a DAC locks on and unmutes.
 const SONG_LEAD_IN_MS: u64 = 600;
+const SONG_LEAD_IN_MAX_MS: u64 = 8000;
+/// Live audio younger than this means that the stream is flowing.
+const FLOWING_MS: u128 = 300;
 
 struct LivePrerollRing {
     format: LiveFormat,
@@ -91,6 +94,9 @@ struct LivePrerollRing {
     max_age_ms: u64,
     max_bytes: usize,
     song_start: Option<std::time::Instant>,
+    /// The song was chosen and did not follow the one before by itself
+    song_chosen: bool,
+    last_open: Option<std::time::Instant>,
 }
 
 impl LivePrerollRing {
@@ -102,6 +108,8 @@ impl LivePrerollRing {
             max_age_ms: PREROLL_MAX_AGE_MS,
             max_bytes: PREROLL_MAX_BYTES,
             song_start: None,
+            song_chosen: false,
+            last_open: None,
         }
     }
 
@@ -1351,6 +1359,9 @@ struct AirPlayLiveQuery {
     /// 1: begin with the current song's first moment when that is recent
     #[serde(default)]
     song: Option<u8>,
+    /// Silence before a chosen song, for players that swallow the beginning of a stream
+    #[serde(default)]
+    lead_ms: Option<u64>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -1493,14 +1504,20 @@ fn subscribe_with_preroll(
         bits: src.pcm_bits.load(std::sync::atomic::Ordering::Relaxed),
     };
     let mut rx = src.pcm_tx.subscribe();
-    let Ok(ring) = src.preroll.lock() else {
+    let Ok(mut ring) = src.preroll.lock() else {
         return (None, rx);
     };
     let now = std::time::Instant::now();
+    ring.last_open = Some(now);
     let song_age = if q.song == Some(1) { ring.song_age_ms(now) } else { None };
     let age = song_age.unwrap_or_else(|| q.preroll_ms.unwrap_or(0).min(PREROLL_MAX_AGE_MS));
+    let lead_ms = match (song_age, q.lead_ms) {
+        (None, _) => 0,
+        (Some(_), Some(ms)) if ring.song_chosen => ms.min(SONG_LEAD_IN_MAX_MS),
+        _ => SONG_LEAD_IN_MS,
+    };
     let past = if accepts.takes(&format) { ring.snapshot_aligned(format, age, align, now) } else { Vec::new() };
-    tracing::info!(target: "live_audio", "Player opened a live stream; song age {song_age:?} ms, {} ms from the past", past.len() / bytes_per_ms.max(1));
+    tracing::info!(target: "live_audio", "Player opened a live stream; song age {song_age:?} ms, {lead_ms} ms of silence, {} ms from the past", past.len() / bytes_per_ms.max(1));
     if past.is_empty() {
         return (None, rx);
     }
@@ -1508,10 +1525,8 @@ fn subscribe_with_preroll(
     drop(ring);
 
     let mut out = Vec::new();
-    if song_age.is_some() {
-        let lead_in = SONG_LEAD_IN_MS as usize * bytes_per_ms;
-        out.resize(lead_in - lead_in % align, silence);
-    }
+    let lead_in = lead_ms as usize * bytes_per_ms;
+    out.resize(lead_in - lead_in % align, silence);
     out.extend_from_slice(&past);
     // Chunks sent since subscribing may be in the ring already
     let mut waiting = Vec::new();
@@ -1536,11 +1551,27 @@ pub fn capture_client_count() -> usize {
         .unwrap_or(0)
 }
 
-/// The captured audio reached the beginning of a song `ago` before now.
-pub fn mark_capture_song_start(ago: std::time::Duration) {
+/// Whether a player has been reading the captured audio for `run_in` and gets it without a hold-up.
+/// Players open a stream several times before they play it, so the latest opening counts.
+pub fn capture_player_settled(run_in: std::time::Duration) -> bool {
+    CAPTURE_RX_SOURCE.read().ok().and_then(|s| s.clone()).is_some_and(|s| is_player_settled(&s, run_in))
+}
+
+fn is_player_settled(src: &AirPlayRxLiveSource, run_in: std::time::Duration) -> bool {
+    src.active_clients.load(std::sync::atomic::Ordering::Relaxed) > 0
+        && src.preroll.lock().is_ok_and(|ring| {
+            ring.last_open.is_some_and(|t| t.elapsed() >= run_in)
+                && ring.chunks.back().is_some_and(|(t, _)| t.elapsed().as_millis() < FLOWING_MS)
+        })
+}
+
+/// The captured audio reached the beginning of a song `ago` before now. `chosen` is false for a
+/// song that followed the one before by itself.
+pub fn mark_capture_song_start(ago: std::time::Duration, chosen: bool) {
     if let Ok(guard) = CAPTURE_RX_SOURCE.read() {
         if let Some(mut ring) = guard.as_ref().and_then(|s| s.preroll.lock().ok()) {
             ring.song_start = std::time::Instant::now().checked_sub(ago);
+            ring.song_chosen = chosen;
         }
     }
 }
@@ -2010,11 +2041,13 @@ mod tests {
             }
             ring.song_start = Some(ago(4000));
         }
+        assert!(!is_player_settled(&src, std::time::Duration::ZERO));
         let query = |song| AirPlayLiveQuery {
             rate: None,
             bits: None,
             preroll_ms: Some(1300),
             song,
+            lead_ms: Some(4500),
             raw: None,
             title: None,
             artist: None,
@@ -2025,6 +2058,23 @@ mod tests {
         let pre = pre.unwrap();
         assert!(pre[..lead_in].iter().all(|&b| b == 0));
         assert_eq!(&pre[lead_in..], [[2u8; 6], [3; 6], [4; 6]].concat());
+
+        // A chosen song gets the silence that the player asked for
+        src.preroll.lock().unwrap().song_chosen = true;
+        let (pre, _) = subscribe_with_preroll(&src, &query(Some(1)), Accepts::Pcm { bits: 24 }, 6, 288, 0);
+        let (silence, song) = pre.as_ref().unwrap().split_at(4500 * 288);
+        assert!(silence.iter().all(|&b| b == 0));
+        assert_eq!(song, [[2u8; 6], [3; 6], [4; 6]].concat());
+
+        // Settled: a player reads, its latest opening is long enough ago and audio arrives
+        let settled = |ms| is_player_settled(&src, std::time::Duration::from_millis(ms));
+        assert!(!settled(0));
+        src.active_clients.store(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(settled(0));
+        assert!(!settled(60_000));
+        let chunks = std::mem::take(&mut src.preroll.lock().unwrap().chunks);
+        assert!(!settled(0));
+        src.preroll.lock().unwrap().chunks = chunks;
 
         let (pre, _) = subscribe_with_preroll(&src, &query(None), Accepts::Pcm { bits: 24 }, 6, 288, 0);
         assert_eq!(&pre.unwrap()[..], [4u8; 6]);

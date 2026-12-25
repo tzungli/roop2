@@ -1190,6 +1190,7 @@ pub async fn spotify_connect_begin_stream(
 pub async fn spotify_connect_resume_when_ready(
     ctrl: State<'_, SpotifyConnectController>,
     position_ms: u64,
+    run_in_ms: Option<u64>,
 ) -> Result<(), String> {
     use std::time::Duration;
     let ctrl = ctrl.inner().clone();
@@ -1205,14 +1206,21 @@ pub async fn spotify_connect_resume_when_ready(
             std::thread::sleep(Duration::from_millis(50));
         }
         // The player gets silence meanwhile, in which its DAC locks on and unmutes
-        std::thread::sleep(Duration::from_millis(1200));
+        let run_in = Duration::from_millis(run_in_ms.unwrap_or(1200).min(8000));
+        while !roo_streamer::capture_player_settled(run_in) && started.elapsed() < Duration::from_secs(20) {
+            if !streaming() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         if !streaming() {
             return Ok(());
         }
+        tracing::info!(target: "live_audio", "Spotify resumes {} ms after the output was started", started.elapsed().as_millis());
         if let Err(e) = ctrl.run_ctl(&["seek", &position_ms.to_string()]) {
             tracing::warn!("[SpotifyConnect] seek before resuming failed: {e}");
         }
-        roo_streamer::mark_capture_song_start(Duration::ZERO);
+        roo_streamer::mark_capture_song_start(Duration::ZERO, true);
         ctrl.run_ctl(&["play"]).map(|_| ())
     })
     .await
@@ -1684,6 +1692,9 @@ struct SongClock {
     last: Option<PositionAnchor>,
     previous_song: Option<PositionAnchor>,
     started_ms: u64,
+    duration_ms: u64,
+    /// False when the song before had reached its end
+    chosen: bool,
 }
 
 impl SongClock {
@@ -1691,6 +1702,8 @@ impl SongClock {
     const SETTLE_MS: u64 = 10_000;
     /// Kept before a start that is moved later, so that its first moment is never cut
     const MARGIN_MS: u64 = 250;
+    /// This close to its end, a song is over rather than skipped
+    const END_MS: f64 = 4000.0;
 
     fn belongs_to_previous_song(&self, a: &PositionAnchor, now_ms: u64) -> bool {
         self.previous_song.is_some_and(|old| {
@@ -1708,8 +1721,14 @@ impl SongClock {
         let new_song = !uri.is_empty() && uri != self.uri;
         if new_song {
             self.uri = uri.to_string();
+            let ended = self.last.is_some_and(|a| a.at(now_ms) + Self::END_MS >= self.duration_ms as f64);
+            self.chosen = !(ended && self.duration_ms > 0);
+            self.duration_ms = 0;
             self.previous_song = self.last.take().or(self.previous_song);
             self.started_ms = now_ms;
+        }
+        if let Some(np) = parse_soloist_now_playing(val).filter(|np| np.uri == self.uri && np.duration_ms > 0) {
+            self.duration_ms = np.duration_ms;
         }
         let anchor = PositionAnchor::parse(val).filter(|a| self.last != Some(*a));
         if let Some(a) = anchor.filter(|a| !self.belongs_to_previous_song(a, now_ms)) {
@@ -1818,8 +1837,8 @@ fn run_soloist_trace_watcher(
                         .map_or(0, |d| d.as_millis() as u64);
                     if let Some(start) = clock.update(&val, now_ms) {
                         let ago = now_ms - start;
-                        roo_streamer::mark_capture_song_start(std::time::Duration::from_millis(ago));
-                        tracing::info!(target: "live_audio", "Spotify song began {ago} ms ago; reported {:?}", PositionAnchor::parse(&val));
+                        roo_streamer::mark_capture_song_start(std::time::Duration::from_millis(ago), clock.chosen);
+                        tracing::info!(target: "live_audio", "Spotify song began {ago} ms ago, chosen: {}; reported {:?}", clock.chosen, PositionAnchor::parse(&val));
                     }
                 }
                 let _ = match parse_soloist_trace_line(&line) {
@@ -2252,6 +2271,30 @@ mod tests {
         let changed = serde_json::json!({ "type": "track_changed", "item": { "uri": "b" } });
         assert_eq!(c.update(&changed, 1_090_000), Some(1_090_000));
         assert_eq!(c.update(&state("b", 60_000, 1_060_000, 1.0), 1_090_010), None);
+    }
+
+    #[test]
+    fn test_song_clock_tells_a_chosen_song_from_the_next_one() {
+        let song = |uri: &str, pos: u64, ts: u64| {
+            serde_json::json!({
+                "type": "playback_state", "status": "playing", "is_active": true,
+                "item": { "uri": uri, "decorations": { "identity": { "name": uri }, "playback": { "duration_ms": 200_000 } } },
+                "position": { "position_ms": pos, "timestamp_ms": ts, "speed": 1.0 }
+            })
+        };
+        let mut c = SongClock::default();
+        c.update(&song("a", 0, 1_000_000), 1_000_000);
+        assert!(c.chosen, "the first song");
+        c.update(&song("b", 0, 1_200_000), 1_200_000);
+        assert!(!c.chosen, "after the end of the song before");
+        c.update(&song("c", 0, 1_260_000), 1_260_000);
+        assert!(c.chosen, "after a minute of 200 s");
+        // A change that comes without details still knows the length from before
+        let changed = serde_json::json!({ "type": "track_changed", "item": { "uri": "d" } });
+        c.update(&changed, 1_459_000);
+        assert!(!c.chosen);
+        c.update(&song("e", 0, 1_470_000), 1_470_000);
+        assert!(c.chosen, "nothing known about the song before");
     }
 
     #[test]
