@@ -9940,7 +9940,7 @@ function setArtistDetailTab(tabKey, isUserAction = false) {
   if (nextTab === 'relations' && window.RooArtistMap) window.RooArtistMap.onTab();
 }
 
-/** 資料足夠畫出關聯圖時才有這個分頁。 */
+/** 有關聯的人時才有這個分頁。 */
 function showArtistRelationsTab(isShown) {
   document.getElementById('artistTabRelations').hidden = !isShown;
   if (!isShown) return;

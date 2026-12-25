@@ -92,7 +92,7 @@
 
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Artist Page</h4>
               <ul>
-                <li><strong>Relations</strong>: draws the people who worked on the same songs as this artist. The color of a line stands for songwriting, production and arranging, performing or band membership, and a thicker line means more songs. The outer ring holds other artists reached through these people. Select a person to see the songs, or to put that person in the center. A dashed line marks a name that others may share. The tab is not shown when the library has too few credits.</li>
+                <li><strong>Relations</strong>: draws the people who worked on the same songs as this artist. The color of a line stands for songwriting, production and arranging, performing or band membership, and a thicker line means more songs. "Recorded the Same Song" is for artists who each made their own recording of a song, which does not mean they worked together. The outer ring holds other artists reached through the people who did. Select a person to see the songs, or to put that person in the center. A dashed line is matched only by a song title, or by a name others may share. The tab is not shown when the library knows of no relations.</li>
               </ul>
 
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Now Playing Screen</h4>

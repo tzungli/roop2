@@ -24697,6 +24697,7 @@ html:not([data-os="mac"]) .mac-only {
   --tie-make: #4381f1;
   --tie-perform: #67d283;
   --tie-member: #ed92e3;
+  --tie-cover: #e0cb4b;
   margin-bottom: 28px;
   container: album-relations / inline-size;
 }
@@ -24706,6 +24707,7 @@ html:not([data-os="mac"]) .mac-only {
   --tie-make: #2563eb;
   --tie-perform: #0c835a;
   --tie-member: #b5239c;
+  --tie-cover: #7d6a00;
 }
 
 .artist-map [hidden],

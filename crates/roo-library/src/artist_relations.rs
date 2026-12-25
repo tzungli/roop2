@@ -1,5 +1,6 @@
 //! Who worked with whom, judged song by song: people are related when they took part in the same
-//! recording, not when they only appear on the same album. Feeds the relation map on the artist page.
+//! recording, not when they only appear on the same album. Singers who recorded the same song apart
+//! from each other are a kind of their own. Feeds the relation map on the artist page.
 //!
 //! Everything is worked out from what the library already knows; nothing is stored.
 
@@ -16,7 +17,7 @@ use crate::explore::{is_telling_name, ArtistChoice, ArtistRelation, NS_EXPLORE, 
 use crate::genre_class::{genre_artists, is_composer_of_classical};
 use crate::han_fold::fold_han;
 use crate::links::{edition_key, is_not_a_person};
-use crate::relations::{is_company, is_han_or_kana, is_minor_part, is_single_word, RelationSources};
+use crate::relations::{is_company, is_han_or_kana, is_minor_part, is_single_word, RelationIndex, RelationSources};
 
 const ARTIST: u8 = 1;
 const COMPOSER: u8 = 2;
@@ -39,9 +40,11 @@ const ROLES: [(&str, u8); 6] = [
 const SONGS_NAMED: usize = 5;
 /// One person must not fill the outer ring.
 const FAR_PER_PERSON: usize = 3;
-/// A map with fewer people than this, or without anybody certain, says too little.
-const ENOUGH_PEOPLE: usize = 5;
-const ENOUGH_CERTAIN: usize = 2;
+/// Seats kept for artists who only recorded the same songs; more when there are free ones.
+const COVER_SEATS: usize = 3;
+/// "Tracy Huang" and "黃鶯鶯": with this many songs in common, a name in Latin letters and one in
+/// Chinese or Japanese are most likely one person whose spellings nobody has joined yet.
+const SAME_PERSON_SONGS: usize = 5;
 /// Marks a credit that names an album and not the song.
 const WHOLE_ALBUM: u32 = 1 << 31;
 
@@ -52,10 +55,12 @@ pub enum TieKind {
     Make,
     Perform,
     Member,
+    /// Recorded the same song, but not together.
+    Cover,
 }
 
 impl TieKind {
-    const SONGS: [TieKind; 3] = [TieKind::Write, TieKind::Make, TieKind::Perform];
+    const SONGS: [TieKind; 4] = [TieKind::Write, TieKind::Make, TieKind::Perform, TieKind::Cover];
 
     fn name(self) -> &'static str {
         match self {
@@ -63,6 +68,7 @@ impl TieKind {
             TieKind::Make => "make",
             TieKind::Perform => "perform",
             TieKind::Member => "member",
+            TieKind::Cover => "cover",
         }
     }
 }
@@ -81,6 +87,7 @@ pub enum TieHow {
     WroteTogether,
     MadeTogether,
     PlayedTogether,
+    RecordedToo,
 }
 
 impl TieHow {
@@ -110,6 +117,8 @@ pub struct TieReason {
     pub songs: usize,
     /// Albums whose credits do not say which song.
     pub albums: usize,
+    /// `Cover`: the writers agree, not only the titles.
+    pub verified: bool,
     pub examples: Vec<TieSong>,
 }
 
@@ -131,6 +140,7 @@ pub struct MapPerson {
 pub struct TieStrand {
     pub kind: TieKind,
     pub count: usize,
+    pub verified: bool,
 }
 
 /// What the other person is to the one in the middle, from MusicBrainz.
@@ -185,14 +195,12 @@ pub struct ArtistMap {
     pub links: Vec<(usize, usize)>,
     /// All related people, also those that do not fit on the map.
     pub total: usize,
-    /// Whether the map says something, whatever is switched off.
-    pub enough: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ArtistMapOptions {
-    /// Kinds of ties to leave out: `write`, `make`, `perform`, `member`.
+    /// Kinds of ties to leave out: `write`, `make`, `perform`, `member`, `cover`.
     pub without: Vec<String>,
     pub verified_only: bool,
     pub limit: usize,
@@ -274,12 +282,12 @@ const JOINERS: [&str; 7] = [" feat. ", " feat ", " ft. ", " ft ", " featuring ",
 fn is_role_word(name: &str) -> bool {
     let lower = name.trim().to_lowercase();
     let word = lower.split(" - ").next().unwrap_or("").trim();
-    const WORDS: [&str; 46] = [
+    const WORDS: [&str; 48] = [
         "main artist", "associated performer", "recording producer", "recording engineer", "recording", "composer", "producer", "lyricist",
         "orchestra", "organ", "soprano", "alto", "tenor", "bass", "clarinet", "oboe", "piano", "violin", "viola", "cello", "guitar", "flute",
         "chorus", "choir", "conductor", "vocal", "vocals", "performer", "performers", "artist", "strings", "original", "not applicable",
         "no artist", "n/a", "none", "null", "undefined", "classical", "soundtrack", "original soundtrack", "jvc", "演歌", "華語群星",
-        "未知歌手", "未知演出者",
+        "未知歌手", "未知演出者", "日本男歌手", "日本女歌手",
     ];
     WORDS.contains(&word)
         || lower.contains("{{")
@@ -337,6 +345,14 @@ pub(crate) fn two_spellings(name: &str) -> Option<(String, String)> {
         && latin.len() <= 29
         && (in_brackets || (latin.contains(' ') && latin.len() >= 5)))
         .then_some((wide, latin))
+}
+
+/// "Utada Hikaru" and "Hikaru Utada", "Olivia" and "Olivia Ong", a singer and the band named after
+/// them: too close to say that somebody else recorded the song.
+fn is_much_alike(a: &str, b: &str) -> bool {
+    let words = |name: &str| -> BTreeSet<String> { name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect() };
+    let (a, b) = (words(a), words(b));
+    a.is_subset(&b) || b.is_subset(&a)
 }
 
 /// Finds out which spellings are the same person.
@@ -484,20 +500,29 @@ struct Song {
     crew: Vec<Crew>,
 }
 
+/// The same song on a track of somebody else.
+struct Cover {
+    person: u32,
+    key: u32,
+    track: u32,
+    sure: bool,
+}
+
 pub struct ArtistIndex {
     people: Vec<MapPerson>,
     songs: Vec<Song>,
     parts: Vec<String>,
     songs_of: Vec<Vec<u32>>,
     members_of: Vec<Vec<(u32, MapMember)>>,
-    /// Name key → person.
+    covers_of: Vec<Vec<Cover>>,
+    /// Name key → person; "A & B" stands for A.
     by_name: HashMap<String, u32>,
 }
 
 #[derive(Default)]
 struct Way {
-    /// Song key → song.
-    songs: BTreeMap<u32, u32>,
+    /// Song key → track, when known, and album.
+    songs: BTreeMap<u32, (Option<u32>, u32)>,
     roles: u8,
     parts: HashMap<u32, usize>,
 }
@@ -507,6 +532,8 @@ struct Strand {
     weight: f32,
     songs: BTreeSet<u32>,
     ways: BTreeMap<TieHow, Way>,
+    /// Only the titles match.
+    doubtful: bool,
 }
 
 impl Strand {
@@ -524,8 +551,14 @@ struct Tie {
 }
 
 impl Tie {
+    /// The songs both worked on, or else those both recorded.
     fn songs(&self) -> BTreeSet<u32> {
-        self.strands.values().flat_map(|s| s.songs.iter().copied()).collect()
+        let cover_only = self.is_cover_only();
+        self.strands.iter().filter(|(k, _)| cover_only || **k != TieKind::Cover).flat_map(|(_, s)| s.songs.iter().copied()).collect()
+    }
+
+    fn is_cover_only(&self) -> bool {
+        self.member.is_none() && self.strands.keys().all(|k| *k == TieKind::Cover)
     }
 }
 
@@ -615,7 +648,7 @@ fn best_spelling(spellings: &HashMap<String, usize>) -> String {
 }
 
 impl ArtistIndex {
-    pub fn build(catalog: &LibraryCatalog, sources: &RelationSources, ties: &ArtistTies) -> Self {
+    pub fn build(catalog: &LibraryCatalog, sources: &RelationSources, ties: &ArtistTies, albums_index: &RelationIndex) -> Self {
         let albums = &catalog.payload.albums;
         let speakers = genre_artists(catalog, &catalog.track_records);
         // Names that only stand for a series ("100 test CDs") are nobody
@@ -786,6 +819,7 @@ impl ArtistIndex {
 
         let mut songs: Vec<Song> = Vec::new();
         let mut song_keys: HashMap<String, u32> = HashMap::new();
+        let mut key_of_track: Vec<u32> = Vec::with_capacity(on_track.len());
         let mut add_song = |crews: &Crews, key: u32, track: Option<u32>, album: usize, describe: &mut dyn FnMut(usize) -> Option<u32>| {
             let classical = albums[album].genre == "Classical";
             let mut crew = Vec::new();
@@ -808,6 +842,7 @@ impl ArtistIndex {
             let key = Some(normalize_song_key(title)).filter(|k| !k.is_empty()).unwrap_or_else(|| title.to_string());
             let next = song_keys.len() as u32;
             let key = *song_keys.entry(key).or_insert(next);
+            key_of_track.push(key);
             add_song(crews, key, Some(i as u32), catalog.track_to_album_index[i] as usize, &mut |who| describe(who, &spellings[&who], &names));
         }
         // Credits that only name the album count for the artist of that album
@@ -870,12 +905,52 @@ impl ArtistIndex {
                 members_of[me as usize].push((other, member));
             }
         }
-        let by_name = names.at.iter().filter_map(|(key, &slot)| Some((key.clone(), *person_at.get(&names.root(slot))?))).collect();
-        Self { people, songs, parts, songs_of, members_of, by_name }
+
+        let singers = |ids: &[String]| -> Vec<(u32, u32)> {
+            let tracks = ids.iter().filter_map(|id| track_at.get(id.as_str()));
+            tracks
+                .flat_map(|&t| on_track[t].iter().filter(|(_, (roles, _))| roles & ARTIST != 0).filter_map(move |(who, _)| Some((who, t))))
+                .filter_map(|(who, t)| Some((*person_at.get(who)?, t as u32)))
+                .collect()
+        };
+        let mut covers_of: Vec<Vec<Cover>> = people.iter().map(|_| Vec::new()).collect();
+        for (a, b, sure) in albums_index.songs_by_others() {
+            let (a, b) = (singers(a), singers(b));
+            if a.iter().any(|(p, _)| b.iter().any(|(q, _)| p == q)) {
+                continue;
+            }
+            for &(p, track_p) in &a {
+                for &(q, track_q) in &b {
+                    let key = key_of_track[track_p as usize];
+                    covers_of[p as usize].push(Cover { person: q, key, track: track_q, sure });
+                    covers_of[q as usize].push(Cover { person: p, key, track: track_p, sure });
+                }
+            }
+        }
+
+        let is_wide = |p: u32| people[p as usize].name.chars().any(is_han_or_kana);
+        for (me, covers) in covers_of.iter_mut().enumerate() {
+            let mut common: HashMap<u32, HashSet<u32>> = HashMap::new();
+            for c in covers.iter() {
+                common.entry(c.person).or_default().insert(c.key);
+            }
+            covers.retain(|c| {
+                !is_much_alike(&people[me].name, &people[c.person as usize].name)
+                    && (common[&c.person].len() < SAME_PERSON_SONGS || is_wide(me as u32) == is_wide(c.person))
+            });
+        }
+
+        let mut by_name: HashMap<String, u32> = names.at.iter().filter_map(|(key, &slot)| Some((key.clone(), *person_at.get(&names.root(slot))?))).collect();
+        for (raw, whole) in split_all.iter().filter(|(_, whole)| whole.len() > 1) {
+            if let Some(&first) = whole.iter().find_map(|n| by_name.get(&name_key(&without_part(n)))) {
+                by_name.entry(name_key(&without_part(raw))).or_insert(first);
+            }
+        }
+        Self { people, songs, parts, songs_of, members_of, covers_of, by_name }
     }
 
     /// Everybody related to one person, the closest first.
-    fn ties(&self, me: u32) -> Vec<Tie> {
+    fn ties(&self, catalog: &LibraryCatalog, me: u32) -> Vec<Tie> {
         let mut found: BTreeMap<u32, Tie> = BTreeMap::new();
         for &at in &self.songs_of[me as usize] {
             let song = &self.songs[at as usize];
@@ -892,7 +967,7 @@ impl ArtistIndex {
                     strand.weight = strand.weight.max(weight);
                     strand.songs.insert(song.key);
                     let way = strand.ways.entry(how).or_default();
-                    way.songs.entry(song.key).or_insert(at);
+                    way.songs.entry(song.key).or_insert((song.track, song.album));
                     let told = if how.is_mine() { mine } else { theirs };
                     way.roles |= told.roles;
                     if kind == TieKind::Perform && told.part != 0 {
@@ -900,6 +975,14 @@ impl ArtistIndex {
                     }
                 }
             }
+        }
+        for cover in &self.covers_of[me as usize] {
+            let tie = found.entry(cover.person).or_insert_with(|| Tie { person: cover.person, ..Default::default() });
+            let strand = tie.strands.entry(TieKind::Cover).or_insert_with(|| Strand { weight: 0.4, doubtful: true, ..Default::default() });
+            strand.doubtful &= !cover.sure;
+            strand.songs.insert(cover.key);
+            let album = catalog.track_to_album_index[cover.track as usize] as u32;
+            strand.ways.entry(TieHow::RecordedToo).or_default().songs.entry(cover.key).or_insert((Some(cover.track), album));
         }
         for (other, member) in &self.members_of[me as usize] {
             found.entry(*other).or_insert_with(|| Tie { person: *other, ..Default::default() }).member = Some(member.clone());
@@ -927,8 +1010,8 @@ impl ArtistIndex {
                 };
                 let mut parts: Vec<(&u32, &usize)> = way.parts.iter().collect();
                 parts.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-                let mut named: Vec<&Song> = way.songs.values().map(|&at| &self.songs[at as usize]).collect();
-                named.sort_by_key(|s| (s.track.is_none(), s.track));
+                let mut named: Vec<(Option<u32>, u32)> = way.songs.values().copied().collect();
+                named.sort_by_key(|(track, _)| (track.is_none(), *track));
                 out.push(TieReason {
                     kind,
                     how,
@@ -936,13 +1019,14 @@ impl ArtistIndex {
                     parts: parts.into_iter().take(6).map(|(p, _)| self.parts[*p as usize].clone()).collect(),
                     songs,
                     albums,
+                    verified: !strand.doubtful,
                     examples: named
                         .into_iter()
                         .take(SONGS_NAMED)
-                        .map(|s| {
-                            let album = &catalog.payload.albums[s.album as usize];
+                        .map(|(track, album)| {
+                            let album = &catalog.payload.albums[album as usize];
                             TieSong {
-                                title: s.track.map_or_else(String::new, |t| catalog.track_records[t as usize].title.trim().to_string()),
+                                title: track.map_or_else(String::new, |t| catalog.track_records[t as usize].title.trim().to_string()),
                                 album: album.title.clone(),
                                 year: album.year.filter(|y| *y > 0),
                             }
@@ -954,17 +1038,14 @@ impl ArtistIndex {
         out
     }
 
-    /// The map around one artist. `None` when the library has no songs that name anybody else.
+    /// The map around one artist. `None` when the library does not know the name.
     pub fn graph(&self, catalog: &LibraryCatalog, name: &str, options: &ArtistMapOptions) -> Option<ArtistMap> {
         let me = *self.by_name.get(&name_key(&without_part(name)))?;
-        let all = self.ties(me);
-        let certain = all.iter().filter(|t| !self.people[t.person as usize].uncertain && t.songs().len() >= 2).count();
-        let enough = all.len() >= ENOUGH_PEOPLE && certain >= ENOUGH_CERTAIN;
-
+        let all = self.ties(catalog, me);
         let is_on = |kind: TieKind| !options.without.iter().any(|w| w == kind.name());
-        let known: HashSet<u32> = all.iter().map(|t| t.person).chain([me]).collect();
+        let mut known: HashSet<u32> = all.iter().filter(|t| !t.is_cover_only()).map(|t| t.person).chain([me]).collect();
         let filtered = |mut tie: Tie| {
-            tie.strands.retain(|kind, _| is_on(*kind));
+            tie.strands.retain(|kind, s| is_on(*kind) && !(options.verified_only && s.doubtful));
             tie.member = tie.member.filter(|_| is_on(TieKind::Member));
             (!tie.strands.is_empty() || tie.member.is_some()).then_some(tie)
         };
@@ -976,17 +1057,23 @@ impl ArtistIndex {
             .collect();
         ring.sort_by(|a, b| b.0.total_cmp(&a.0));
         let total = ring.len();
-        ring.truncate(options.limit);
-        let best = ring.first().map_or(1.0, |(s, _)| *s);
+        // Those who worked together come first
+        let (mut covers, worked): (Vec<_>, Vec<_>) = ring.into_iter().partition(|(_, t)| t.is_cover_only());
+        ring = worked;
+        ring.truncate(options.limit.saturating_sub(covers.len().min(COVER_SEATS)));
+        covers.truncate(options.limit - ring.len());
+        ring.append(&mut covers);
+        known.extend(ring.iter().map(|(_, t)| t.person));
+        let best = ring.iter().map(|(s, _)| *s).fold(0.1, f32::max);
 
         let place: HashMap<u32, usize> = ring.iter().enumerate().map(|(i, (_, t))| (t.person, i)).collect();
         let mut links = Vec::new();
         let mut far: BTreeMap<u32, (f32, Vec<(usize, TieKind, Tie)>)> = BTreeMap::new();
         for (i, (score, tie)) in ring.iter().enumerate() {
-            let is_certain = !self.people[tie.person as usize].uncertain;
-            for next in self.ties(tie.person) {
+            let is_certain = !self.people[tie.person as usize].uncertain && !tie.is_cover_only();
+            for next in self.ties(catalog, tie.person) {
                 if let Some(&j) = place.get(&next.person) {
-                    if j > i && !next.strands.is_empty() {
+                    if j > i && next.strands.keys().any(|k| *k != TieKind::Cover) {
                         links.push((i, j));
                     }
                 }
@@ -1028,11 +1115,12 @@ impl ArtistIndex {
             .into_iter()
             .map(|(score, tie)| {
                 let (songs, whole_albums) = count_songs(tie.songs().into_iter());
-                let main = tie.strands.iter().max_by(|a, b| a.1.score().total_cmp(&b.1.score())).map_or(TieKind::Member, |(k, _)| *k);
+                let worked = tie.strands.iter().filter(|(k, _)| **k != TieKind::Cover).max_by(|a, b| a.1.score().total_cmp(&b.1.score()));
+                let main = worked.map_or(if tie.member.is_some() { TieKind::Member } else { TieKind::Cover }, |(k, _)| *k);
                 let mut strands: Vec<TieStrand> =
-                    TieKind::SONGS.iter().filter_map(|k| tie.strands.get(k).map(|s| TieStrand { kind: *k, count: s.songs.len() })).collect();
+                    TieKind::SONGS.iter().filter_map(|k| tie.strands.get(k).map(|s| TieStrand { kind: *k, count: s.songs.len(), verified: !s.doubtful })).collect();
                 if tie.member.is_some() {
-                    strands.push(TieStrand { kind: TieKind::Member, count: 1 });
+                    strands.push(TieStrand { kind: TieKind::Member, count: 1, verified: true });
                 }
                 MapNode {
                     person: self.people[tie.person as usize].clone(),
@@ -1046,7 +1134,7 @@ impl ArtistIndex {
                 }
             })
             .collect();
-        Some(ArtistMap { center: self.people[me as usize].clone(), nodes, far, links, total, enough })
+        Some(ArtistMap { center: self.people[me as usize].clone(), nodes, far, links, total })
     }
 }
 
@@ -1091,7 +1179,7 @@ mod tests {
 
         fn graph(&mut self, name: &str, options: &ArtistMapOptions) -> Option<ArtistMap> {
             let catalog = LibraryCatalog::build_from_tracks(&mut self.tracks);
-            ArtistIndex::build(&catalog, &self.sources, &self.ties).graph(&catalog, name, options)
+            ArtistIndex::build(&catalog, &self.sources, &self.ties, &RelationIndex::build(&catalog, &self.sources)).graph(&catalog, name, options)
         }
 
         fn around(&mut self, name: &str) -> Vec<String> {
@@ -1110,7 +1198,6 @@ mod tests {
             .credit("One-1", "Jon Webb", "engineer", "");
         let map = shelf.graph("Ann Lee", &Default::default()).unwrap();
         assert_eq!(map.nodes.len(), 3);
-        assert!(!map.enough);
         let gus = map.nodes.iter().find(|n| n.person.name == "Gus Hill").unwrap();
         assert_eq!((gus.main, gus.reasons[0].how, gus.reasons[0].roles.as_slice()), (TieKind::Write, TieHow::SangTheirSongs, &["composer"][..]));
         assert_eq!((gus.reasons[0].examples[0].title.as_str(), gus.songs), ("Dawn", 1));
@@ -1144,22 +1231,67 @@ mod tests {
     }
 
     #[test]
-    fn test_enough_needs_people_that_are_certain() {
+    fn test_people_with_common_names_can_be_left_out() {
         let mut shelf = Shelf::default();
-        shelf.album("One", "Ann Lee", &["Dawn", "Dusk"]);
-        for name in ["Taku", "Mao", "Rin", "Gus Hill", "Hal Moon"] {
+        shelf.album("One", "Ann Lee", &["Dawn"]);
+        for name in ["Taku", "Mao", "Gus Hill"] {
             shelf.credit("One-0", name, "composer", "");
         }
-        assert!(!shelf.graph("Ann Lee", &Default::default()).unwrap().enough);
-        for name in ["Gus Hill", "Hal Moon"] {
-            shelf.credit("One-1", name, "composer", "");
-        }
         let map = shelf.graph("Ann Lee", &Default::default()).unwrap();
-        assert!(map.enough);
-        assert_eq!(map.nodes.iter().filter(|n| n.person.uncertain).count(), 3);
-        // Switching something off does not take the map away
+        assert_eq!(map.nodes.iter().filter(|n| n.person.uncertain).count(), 2);
         let map = shelf.graph("Ann Lee", &ArtistMapOptions { verified_only: true, ..Default::default() }).unwrap();
-        assert_eq!((map.enough, map.nodes.len()), (true, 2));
+        assert_eq!(map.nodes.iter().map(|n| n.person.name.as_str()).collect::<Vec<_>>(), ["Gus Hill"]);
+    }
+
+    #[test]
+    fn test_artists_who_recorded_the_same_song() {
+        let mut shelf = Shelf::default();
+        shelf
+            .album("One", "Ann Lee", &["The Moon Over Town", "Dusk", "Long Way From Home"])
+            .album("Two", "Bob Ray", &["The Moon Over Town"])
+            .album("Three", "Cid Fox", &["Long Way From Home"])
+            .album("Four", "Dee Kay", &["Dusk"])
+            .credit("One-0", "Gus Hill", "composer", "")
+            .credit("Two-0", "Gus Hill", "composer", "");
+        let map = shelf.graph("Ann Lee", &Default::default()).unwrap();
+        let found: Vec<(&str, TieKind, bool)> = map.nodes.iter().map(|n| (n.person.name.as_str(), n.main, n.strands[0].verified)).collect();
+        // A short title proves nothing, a long one is a hint, and those who worked together come first
+        assert_eq!(found[0], ("Gus Hill", TieKind::Write, true));
+        assert_eq!(found[1..].iter().collect::<BTreeSet<_>>(), BTreeSet::from([&("Bob Ray", TieKind::Cover, true), &("Cid Fox", TieKind::Cover, false)]));
+        let bob = map.nodes.iter().find(|n| n.person.name == "Bob Ray").unwrap();
+        assert_eq!((bob.reasons[0].how, bob.reasons[0].examples[0].album.as_str()), (TieHow::RecordedToo, "Two"));
+        // Songs recorded apart do not count as work done together
+        let both = {
+            shelf.credit("One-1", "Bob Ray", "producer", "");
+            shelf.graph("Ann Lee", &Default::default()).unwrap().nodes.into_iter().find(|n| n.person.name == "Bob Ray").unwrap()
+        };
+        assert_eq!((both.main, both.songs, both.strands.len()), (TieKind::Make, 1, 2));
+        shelf.sources.credits.pop();
+        let sure = shelf.graph("Ann Lee", &ArtistMapOptions { verified_only: true, ..Default::default() }).unwrap();
+        assert_eq!(sure.nodes.len(), 2);
+        let off = shelf.graph("Ann Lee", &ArtistMapOptions { without: vec!["cover".into()], ..Default::default() }).unwrap();
+        assert_eq!(off.nodes.len(), 1);
+        // Bob Ray is then reached through the composer
+        assert_eq!(off.far.iter().map(|f| f.person.name.as_str()).collect::<Vec<_>>(), ["Bob Ray"]);
+    }
+
+    #[test]
+    fn test_other_spellings_did_not_record_the_song_too() {
+        let songs = ["The Moon Over Town", "Long Way From Home", "Rain On My Window", "All The Quiet Nights", "Letters To My Sister"];
+        let mut shelf = Shelf::default();
+        shelf.album("One", "Ann Lee", &songs).album("Two", "Lee Ann", &songs[..1]).album("Three", "Ann Lee Trio", &songs[..1]).album("Four", "李安", &songs);
+        assert!(shelf.around("Ann Lee").is_empty());
+        shelf.album("Five", "林白", &songs[..2]).album("Six", "Bob Ray", &songs);
+        let mut names = shelf.around("Ann Lee");
+        names.sort();
+        assert_eq!(names, ["Bob Ray", "林白"]);
+    }
+
+    #[test]
+    fn test_page_of_several_artists_shows_the_first() {
+        let mut shelf = Shelf::default();
+        shelf.album("One", "Ann Lee, Bob Ray", &["Dawn"]);
+        assert_eq!(shelf.graph("Ann Lee, Bob Ray", &Default::default()).unwrap().center.name, "Ann Lee");
     }
 
     #[test]
