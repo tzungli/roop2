@@ -40,6 +40,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../frontend/index.html");
     println!("cargo:rerun-if-changed=../frontend/style.css");
     println!("cargo:rerun-if-changed=../frontend/app.js");
+    println!("cargo:rerun-if-changed=../frontend/nav-history.js");
     println!("cargo:rerun-if-changed=../frontend/tidal-service.js");
     println!("cargo:rerun-if-changed=../frontend/tidal-artist.js");
     println!("cargo:rerun-if-changed=../frontend/missing-files.js");
