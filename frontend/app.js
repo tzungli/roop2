@@ -14819,7 +14819,10 @@ async function loadAndRenderAlbumCredits(album, options = {}) {
   const seq = ++albumCreditsRenderSeq;
   const badgeEl = document.getElementById('albumCreditsSourceBadge');
   if (window.RooIdentify) window.RooIdentify.showCorrect(album);
-  if (window.RooRelations) window.RooRelations.renderVersions(album);
+  if (window.RooRelations) {
+    window.RooRelations.renderVersions(album);
+    window.RooRelations.creditsLoading(album, true);
+  }
 
   const albumKey = canonicalAlbumKeyForJs(album);
   const trackIds = Array.isArray(album.tracks) ? album.tracks.map(t => String(t.id || '')).filter(Boolean) : [];
@@ -14921,6 +14924,8 @@ async function loadAndRenderAlbumCredits(album, options = {}) {
     }
   } catch (err) {
     console.warn('[Credits] loadAndRenderAlbumCredits error:', err);
+  } finally {
+    if (seq === albumCreditsRenderSeq && window.RooRelations) window.RooRelations.creditsLoading(album, false);
   }
 }
 
@@ -17015,6 +17020,7 @@ function openAlbumDetail(album, { replace = false } = {}) {
     const tbody = document.getElementById('detailTracklistTbody');
     if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:32px;color:#a1a1aa;"><span class="spinner"></span> 正在從 TIDAL 載入曲目清單與音訊規格...</td></tr>';
     
+    if (window.RooRelations) window.RooRelations.creditsLoading(album, true);
     window.tidalService.getAlbum(album.tidalId).then(data => {
       if (data && data.tracks && state.activeAlbumDetail === album) {
         album.tracks = data.tracks;
@@ -17028,9 +17034,12 @@ function openAlbumDetail(album, { replace = false } = {}) {
         renderAlbumMetadata(album);
         try { loadAndRenderAlbumCredits(album); } catch (_) {}
         try { renderAlbumVersions(album); } catch (_) {}
+      } else if (window.RooRelations) {
+        window.RooRelations.creditsLoading(album, false);
       }
     }).catch(err => {
       console.warn('Failed to fetch TIDAL album tracks:', err);
+      if (window.RooRelations) window.RooRelations.creditsLoading(album, false);
       if (tbody) tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:#ef4444;">無法載入曲目: ${escapeXml(err.message)}</td></tr>`;
     });
   } else {

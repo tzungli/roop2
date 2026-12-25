@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use tauri::State;
 
-use roo_library::{ArtistIndex, ArtistMap, ArtistMapOptions, LibraryCatalog, LibraryDatabase, RelationGraph, RelationIndex, RelationOptions, SongVersions};
+use roo_library::{ArtistIndex, ArtistMap, ArtistMapOptions, LibraryCatalog, LibraryDatabase, RelationGraph, RelationIndex, RelationOptions, SongVersions, TrackRecord};
 
 use crate::commands::library::LibraryState;
 
@@ -27,11 +27,23 @@ fn keep<T>(kept: &Kept<T>, catalog: &Arc<LibraryCatalog>, stamp: String, build: 
 pub struct RelationCache {
     albums: Kept<RelationIndex>,
     artists: Kept<ArtistIndex>,
+    /// The library with the album from outside that was looked at last.
+    visitor: Kept<(LibraryCatalog, RelationIndex)>,
 }
 
 impl RelationCache {
     fn get(&self, catalog: &Arc<LibraryCatalog>, db: &LibraryDatabase) -> Result<Arc<RelationIndex>, String> {
         keep(&self.albums, catalog, db.credits_stamp(), || Ok(RelationIndex::build(catalog, &db.relation_sources()?)))
+    }
+
+    fn visitor(&self, catalog: &Arc<LibraryCatalog>, db: &LibraryDatabase, tracks: Vec<TrackRecord>) -> Result<Arc<(LibraryCatalog, RelationIndex)>, String> {
+        let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        let stamp = format!("{}|{}", db.credits_stamp(), ids.join(","));
+        keep(&self.visitor, catalog, stamp, || {
+            let with = catalog.with_visitor(tracks);
+            let index = RelationIndex::build(&with, &db.relation_sources()?);
+            Ok((with, index))
+        })
     }
 
     fn artists(&self, catalog: &Arc<LibraryCatalog>, db: &LibraryDatabase) -> Result<Arc<ArtistIndex>, String> {
@@ -50,7 +62,7 @@ pub async fn library_song_versions(
     cache: State<'_, RelationCache>,
 ) -> Result<Vec<SongVersions>, String> {
     let catalog = state.get_or_build_catalog().await?;
-    let Some(album) = catalog.find_album_index(&album_id, title.as_deref(), artist.as_deref()) else { return Ok(Vec::new()) };
+    let Some(album) = catalog.find_same_album(&album_id, title.as_deref().unwrap_or(""), artist.as_deref().unwrap_or("")) else { return Ok(Vec::new()) };
     let (db, cache) = (state.db.clone(), cache.inner().clone());
     tokio::task::spawn_blocking(move || {
         let index = cache.get(&catalog, &db)?;
@@ -61,19 +73,32 @@ pub async fn library_song_versions(
     .map_err(|e| e.to_string())?
 }
 
+/// `tracks` are those of an album that is not in the library; library albums are known already.
 #[tauri::command]
 pub async fn library_album_relations(
     album_id: String,
     title: Option<String>,
     artist: Option<String>,
     options: Option<RelationOptions>,
+    tracks: Option<Vec<serde_json::Value>>,
     state: State<'_, LibraryState>,
     cache: State<'_, RelationCache>,
 ) -> Result<Option<RelationGraph>, String> {
     let catalog = state.get_or_build_catalog().await?;
-    let Some(album) = catalog.find_album_index(&album_id, title.as_deref(), artist.as_deref()) else { return Ok(None) };
     let (db, cache) = (state.db.clone(), cache.inner().clone());
-    tokio::task::spawn_blocking(move || Ok(cache.get(&catalog, &db)?.graph(&catalog, album, &options.unwrap_or_default())))
+    tokio::task::spawn_blocking(move || {
+        let (title, artist, options) = (title.unwrap_or_default(), artist.unwrap_or_default(), options.unwrap_or_default());
+        if let Some(album) = catalog.find_same_album(&album_id, &title, &artist) {
+            return Ok(cache.get(&catalog, &db)?.graph(&catalog, album, &options));
+        }
+        let tracks: Vec<TrackRecord> = tracks.unwrap_or_default().iter().map(TrackRecord::from_json_value).collect();
+        if tracks.is_empty() {
+            return Ok(None);
+        }
+        let with = cache.visitor(&catalog, &db, tracks)?;
+        let (catalog, index) = &*with;
+        Ok(catalog.find_same_album(&album_id, &title, &artist).and_then(|album| index.graph(catalog, album, &options)))
+    })
         .await
         .map_err(|e| e.to_string())?
 }

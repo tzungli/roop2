@@ -104,6 +104,18 @@
   }
 
   // ---------- 關聯圖 ----------
+  let creditsPending = null; // 正在載入曲目或製作人員的專輯
+
+  /** 不在曲庫的 TIDAL 專輯要附上曲目，後端才比對得到。 */
+  function outsideTracks(album) {
+    const tidalId = String(album.tidalId || album.tidalAlbumId || '').replace(/^tidal_(?:album_)?/, '');
+    if (!album.isTidal || !tidalId || (state.albums || []).some((a) => a === album || a.id === album.id)) return null;
+    return (album.tracks || []).map((t) => ({
+      id: t.id, tidalId: t.tidalId, isTidal: true, tidalAlbumId: tidalId, title: t.title, artist: t.artist || album.artist,
+      album: album.title, albumArtist: album.artist, genre: album.genre, year: album.year, cover: album.cover, duration: t.duration,
+    }));
+  }
+
   let page = null; // 目前專輯頁的專輯
   let center = null; // 圖中央的專輯，可以不是專輯頁的那一張
   let graph = null;
@@ -304,11 +316,12 @@
   function draw() {
     const filtered = without.size > 0 || verifiedOnly;
     const some = !!graph && graph.nodes.length > 0;
-    el('relationLoading').hidden = true;
+    const waiting = !some && creditsPending === center;
+    el('relationLoading').hidden = !waiting;
     el('relationTools').hidden = !some && !filtered;
     el('relationHome').hidden = center === page;
     el('relationBody').hidden = !some;
-    el('relationEmpty').hidden = some;
+    el('relationEmpty').hidden = some || waiting;
     if (!some) return;
     drawSide();
     drawStage();
@@ -320,20 +333,29 @@
     return width < 620 ? 10 : width < 1120 ? 14 : 18;
   }
 
-  async function load() {
+  /** 製作人員開始載入，或已經載入完成：完成後補上新找到的關聯。 */
+  function creditsLoading(album, loading) {
+    if (loading) creditsPending = album;
+    else if (creditsPending === album) creditsPending = null;
+    if (!loading && center === album && page === state.activeAlbumDetail && !el('panelAlbumRelations').hidden) load(true);
+  }
+
+  async function load(quiet = false) {
     const seq = ++graphSeq;
-    selected = null;
+    if (!quiet) selected = null;
     // 很快就好，超過一下子才顯示載入中
     const slow = setTimeout(() => {
-      if (seq !== graphSeq) return;
+      if (seq !== graphSeq || (quiet && graph && graph.nodes.length)) return;
       el('relationLoading').hidden = false;
       el('relationBody').hidden = true;
       el('relationEmpty').hidden = true;
     }, 250);
     limit = limitHere();
-    const found = await api().getAlbumRelationsNative({ ...target(center), options: { without: [...without], verifiedOnly, limit } }).catch(() => null);
+    const found = await api().getAlbumRelationsNative({ ...target(center), tracks: outsideTracks(center), options: { without: [...without], verifiedOnly, limit } }).catch(() => null);
     clearTimeout(slow);
     if (seq !== graphSeq) return;
+    if (quiet && graph && graph.nodes.length && JSON.stringify(found) === JSON.stringify(graph)) return;
+    selected = null;
     graph = found;
     draw();
   }
@@ -402,7 +424,7 @@
     }).observe(el('relationStage'));
   }
 
-  window.RooRelations = { renderVersions, onTab, spread };
+  window.RooRelations = { renderVersions, onTab, creditsLoading, spread };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

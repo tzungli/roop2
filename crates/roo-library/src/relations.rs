@@ -1003,6 +1003,26 @@ mod tests {
     }
 
     #[test]
+    fn test_graph_of_an_album_outside_the_library() {
+        let mut shelf = Shelf::new();
+        shelf
+            .album("Written", "Bob Ray", &["Aa"])
+            .album("Twin", "Cid Fox", &["Bb"])
+            .credit("Written", 0, "Ann Lee", "composer");
+        let library = LibraryCatalog::build_from_tracks(&mut shelf.tracks);
+        // "Twin" by Cid Fox is not the album asked for
+        assert_eq!(library.find_same_album("tidal_album_7", "Twin", "Ann Lee"), None);
+        assert_eq!(library.find_same_album("", "twin", "cid fox"), Some(at(&library, "Twin")));
+
+        let track = json!({ "id": "tidal_70", "title": "Cc", "artist": "Ann Lee", "albumArtist": "Ann Lee", "album": "Twin", "isTidal": true, "tidalId": "70", "tidalAlbumId": "7" });
+        let catalog = library.with_visitor(vec![TrackRecord::from_json_value(&track)]);
+        let album = catalog.find_same_album("tidal_album_7", "Twin", "Ann Lee").unwrap();
+        let index = RelationIndex::build(&catalog, &shelf.sources);
+        assert_eq!(titles(&index.graph(&catalog, album, &RelationOptions::default()).unwrap()), ["Written"]);
+        assert_eq!(library.payload.albums.len(), 2);
+    }
+
+    #[test]
     fn test_graph_doubts_single_names_and_titles() {
         let mut shelf = Shelf::new();
         shelf
