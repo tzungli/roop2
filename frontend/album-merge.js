@@ -165,10 +165,10 @@
     const found = await api().getMergeSuggestionsNative().catch((err) => { failed('尋找專輯', err); return []; });
     if (seq !== loadSeq) return;
     const byTrack = albumsByTrack();
-    const unticked = new Set(groups.filter((g) => !g.checked).map((g) => g.key));
+    const before = new Map(groups.map((g) => [g.key, g.checked]));
     groups = found.map((g) => ({
       ...g,
-      checked: g.complete && !unticked.has(g.key),
+      checked: before.get(g.key) ?? g.complete,
       discs: g.discs.map((d) => ({ album: byTrack.get(String(d.trackId)), number: d.number })).filter((d) => d.album).map((d) => toDisc(d.album, d.number)),
     })).filter((g) => new Set(g.discs.map((d) => d.album)).size > 1);
     render();
@@ -182,6 +182,7 @@
   function row(group) {
     const node = document.createElement('div');
     node.className = 'album-merge-row';
+    node._group = group;
     const artists = [...new Set(group.discs.map((d) => d.album.artist))];
     node.innerHTML = `
       <label class="album-merge-check"><input type="checkbox" ${group.checked ? 'checked' : ''} aria-label="選取"></label>
@@ -209,6 +210,19 @@
     all.textContent = busy ? '合併中…' : `合併勾選的 ${ticked} 組`;
     all.disabled = !ticked || busy;
     all.style.display = groups.length ? '' : 'none';
+    const complete = groups.filter((g) => g.complete).length;
+    const tick = el('btnAlbumMergeTick');
+    tick.textContent = ticked ? '全部取消勾選' : `勾選碟片齊全的 ${complete} 組`;
+    tick.disabled = busy;
+    tick.style.display = ticked || complete ? '' : 'none';
+  }
+
+  /** 有勾選時全部取消；都沒勾時勾回碟片齊全的組，需要確認的仍由使用者自己勾。 */
+  function toggleTicks() {
+    const none = !groups.some((g) => g.checked);
+    groups.forEach((g) => { g.checked = none && g.complete; });
+    document.querySelectorAll('#albumMergeList .album-merge-row').forEach((n) => { n.querySelector('input').checked = n._group.checked; });
+    renderHead();
   }
 
   function render() {
@@ -422,6 +436,7 @@
 
   el('btnOpenAlbumMerge').addEventListener('click', open);
   el('btnAlbumMergeAll').addEventListener('click', mergeTicked);
+  el('btnAlbumMergeTick').addEventListener('click', toggleTicks);
   el('btnAlbumMergePick').addEventListener('click', () => {
     setPicking(new Map());
     navigateTo('albums');

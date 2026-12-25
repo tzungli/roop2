@@ -26,6 +26,8 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['拆開專輯', 'Split album'],
   ['合併勾選的 ‖ 組', 'Merge ‖ selected'],
   ['手動選取專輯', 'Pick albums'],
+  ['全部取消勾選', 'Untick all'],
+  ['勾選碟片齊全的 ‖ 組', 'Tick the ‖ complete sets'],
   ['選取以合併專輯', 'Select to merge'],
   ['碟片齊全', 'All discs present'],
   ['需要確認', 'Needs checking'],
