@@ -239,10 +239,11 @@
             aria-hidden="true"
             title="正在向 TIDAL 查詢中..."
           >
-            <svg class="tidal-query-svg" viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true">
-              <circle class="tidal-query-ring-track" cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="2" />
-              <circle class="tidal-query-ring-arc" cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="18 30" />
-              <circle class="tidal-query-core" cx="10" cy="10" r="2.1" fill="currentColor" />
+            <svg class="tidal-query-svg" viewBox="0 0 14 14" width="14" height="14" fill="currentColor" aria-hidden="true">
+              <g class="tidal-query-level">
+                <path class="tidal-query-wave-back" d="M0 7Q3.5 3.8 7 7T14 7T21 7T28 7V22H0Z" />
+                <path class="tidal-query-wave" d="M0 7Q3.5 3.8 7 7T14 7T21 7T28 7V22H0Z" />
+              </g>
             </svg>
           </span>
           <span class="streaming-status-badge" id="tidalStatusBadge" title="TIDAL 未連線（未登入）">

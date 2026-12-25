@@ -13825,7 +13825,7 @@ button.np-info-chip:hover {
 }
 
 .tidal-query-indicator {
-  margin-left: 6px;
+  margin-left: 8px;
   margin-right: auto;
   width: 15px;
   height: 15px;
@@ -13833,7 +13833,7 @@ button.np-info-chip:hover {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: #94a3b8;
+  color: var(--album-accent);
   opacity: 0;
   visibility: hidden;
   transform: scale(0.8);
@@ -13842,10 +13842,6 @@ button.np-info-chip:hover {
     opacity 0.16s ease,
     transform 0.16s ease,
     visibility 0s linear 0.16s;
-}
-
-[data-theme="light"] .tidal-query-indicator {
-  color: var(--text-muted);
 }
 
 .tidal-query-indicator.is-querying {
@@ -13858,30 +13854,28 @@ button.np-info-chip:hover {
     visibility 0s linear 0s;
 }
 
+/* 潮汐：方塊裡的水面緩緩漲落。查詢提示不隨 Windows 關閉動畫而減速。 */
 .tidal-query-svg {
   display: block;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 20%, transparent);
 }
 
-.tidal-query-ring-track {
-  opacity: 0.22;
+.tidal-query-wave-back {
+  opacity: 0.42;
 }
 
-.tidal-query-indicator.is-querying .tidal-query-svg {
-  animation: tidalQuerySpin 0.85s linear infinite;
+.tidal-query-indicator.is-querying .tidal-query-level {
+  animation: tidalQueryLevel 2.6s ease-in-out infinite alternate;
 }
 
-.tidal-query-indicator.is-querying .tidal-query-core {
-  animation: tidalQueryPulse 1.3s ease-in-out infinite;
+.tidal-query-indicator.is-querying .tidal-query-wave {
+  animation: tidalQueryFlow 2.2s linear infinite;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tidal-query-indicator.is-querying .tidal-query-svg {
-    animation-duration: 6s;
-  }
-  .tidal-query-indicator.is-querying .tidal-query-core {
-    animation: none;
-    opacity: 0.85;
-  }
+.tidal-query-indicator.is-querying .tidal-query-wave-back {
+  animation: tidalQueryFlow 3.6s linear infinite reverse;
 }
 
 @media (forced-colors: active) {
@@ -13891,18 +13885,18 @@ button.np-info-chip:hover {
   }
 }
 
-@keyframes tidalQuerySpin {
+@keyframes tidalQueryLevel {
+  from {
+    transform: translateY(2.4px);
+  }
   to {
-    transform: rotate(360deg);
+    transform: translateY(-2.4px);
   }
 }
 
-@keyframes tidalQueryPulse {
-  0%, 100% {
-    opacity: 0.4;
-  }
-  50% {
-    opacity: 1;
+@keyframes tidalQueryFlow {
+  to {
+    transform: translateX(-14px);
   }
 }
 
