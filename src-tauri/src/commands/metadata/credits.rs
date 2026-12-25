@@ -871,7 +871,7 @@ pub(super) enum RatingFetchHttpOutcome<T> {
     NetworkError,
 }
 
-pub(super) fn extract_discogs_api_url_from_web_url(raw_url: &str) -> Option<(bool, String)> {
+pub(crate) fn extract_discogs_api_url_from_web_url(raw_url: &str) -> Option<(bool, String)> {
     let lower = raw_url.trim().to_ascii_lowercase();
     if !lower.contains("discogs.com/") {
         return None;
@@ -1030,6 +1030,24 @@ pub(super) async fn fetch_discogs_json(
         Ok(json) => RatingFetchHttpOutcome::Hit(json),
         Err(_) => RatingFetchHttpOutcome::Miss,
     }
+}
+
+/// One document of the Discogs API for something a person is waiting for. `missing`, `busy`,
+/// `denied` (the token is not accepted) or `failed` when there is none.
+pub(crate) async fn discogs_get(path: &str) -> Result<serde_json::Value, &'static str> {
+    let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)");
+    match fetch_discogs_json(shared_http_client(), ua, &format!("https://api.discogs.com/{path}"), false).await {
+        RatingFetchHttpOutcome::Hit(v) => Ok(v),
+        RatingFetchHttpOutcome::Miss => Err("missing"),
+        RatingFetchHttpOutcome::RateLimited => Err("busy"),
+        RatingFetchHttpOutcome::AuthFailed => Err("denied"),
+        RatingFetchHttpOutcome::NetworkError => Err("failed"),
+    }
+}
+
+/// A Discogs name without the "(2)" that tells namesakes apart and the "*" of another spelling.
+pub(crate) fn plain_discogs_name(raw: &str) -> String {
+    strip_discogs_numeric_disambiguation(raw.trim().trim_end_matches('*')).to_string()
 }
 
 pub(super) async fn fetch_discogs_rating_from_api_url(

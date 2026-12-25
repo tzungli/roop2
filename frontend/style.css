@@ -18137,6 +18137,17 @@ select.album-edit-input option {
   color: var(--album-accent);
 }
 
+.album-edit-credit-link {
+  color: inherit;
+  font-weight: 400;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.album-edit-credit-link:hover {
+  color: var(--text-main);
+}
+
 .album-edit-more {
   flex: none;
   align-self: flex-start;
