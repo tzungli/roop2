@@ -1088,12 +1088,13 @@ pub fn build_poly_ext3_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     filter
 }
 
-fn build_pure_gaussian_poly_sinc_filter(
+/// `window` gets the position from the centre (0) to the edge (1).
+fn build_windowed_poly_sinc_filter(
     fs_out: f64,
     src_rate: f64,
     l_in: i32,
     fc_ratio: f64,
-    sigma_ratio: f64,
+    window: impl Fn(f64) -> f64,
 ) -> FirFilter {
     let ratio = fs_out / src_rate;
     let integer_ratio = (ratio - ratio.round()).abs() < 1e-9;
@@ -1101,7 +1102,6 @@ fn build_pure_gaussian_poly_sinc_filter(
 
     let fc = (fc_ratio * src_rate).min(0.490 * fs_out);
     let l = (l_in as f64 * ratio).round().max(16.0) as i32;
-    let sigma = sigma_ratio * l as f64;
 
     let half = l * s as i32;
     let n = (2 * half + 2) as usize;
@@ -1113,9 +1113,7 @@ fn build_pure_gaussian_poly_sinc_filter(
         }
         let x = 2.0 * fc * t / fs_out;
         let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
-        let u = t / sigma;
-        let w = (-0.5 * u * u).exp();
-        (2.0 * fc / fs_out) * sinc * w
+        (2.0 * fc / fs_out) * sinc * window(t.abs() / l as f64)
     };
 
     for j in -half..=half {
@@ -1154,44 +1152,42 @@ fn build_pure_gaussian_poly_sinc_filter(
 /// - 截止頻率 0.476 * fs_in（44.1kHz 下約 20.99 kHz），0–20 kHz 通帶極致平坦，奈奎斯特點即達 -140 dB 以上深度阻帶抑制
 /// - 嚴格線性相位對稱，時域衝激響應呈平滑高斯包絡、無硬切邊震盪，兼顧高解析、寬鬆音場與自然瞬態
 pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFilter {
-    build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 224, 0.476, 0.17)
+    build_windowed_poly_sinc_filter(fs_out, src_rate, 224, 0.476, |u| (-0.5 * (u / 0.17).powi(2)).exp())
 }
 
-/// 高斯寬頻，線性相位 (roo-ps-gauss-long, Linear Phase)
+/// 精準寬頻，線性相位 (roo-ps-gauss-long, Linear Phase)
 ///
-/// Every number follows from three design goals and textbook window theory; nothing is fitted to
-/// another product. A Gaussian window with a standard deviation of `sigma` samples has a Gaussian
-/// spectrum with a standard deviation of `sf = fs / (2 pi sigma)`. Multiplying the ideal sinc by it
-/// smears the ideal cut-off at `fc` into `H(f) = Q((f - fc) / sf)`, where `Q` is the Gaussian tail
-/// probability. The goals, for 44.1 kHz sources (other rates scale):
+/// The shortest Kaiser-windowed sinc that meets two goals, for 44.1 kHz sources (other rates scale):
 ///
-/// 1. At most 0.0001 dB down at 21 kHz: `1 - H = 1.15e-5`, so `fc` is 4.234 `sf` above 21 kHz.
-/// 2. Images from 22.05 kHz up at -200 dB: `H = 1e-10`, so `fc` is 6.361 `sf` below 22.05 kHz.
-///    A 32-bit sample resolves about -193 dB.
-/// 3. The shortest ringing that allows both. The two distances fill the whole transition band, so
-///    `sf` = 1050 / (4.234 + 6.361) = 99.1 Hz, `sigma` = 70.8 samples and `fc` = 21,420 Hz.
+/// 1. At most 0.0001 dB down at 21 kHz.
+/// 2. Images from 22.05 kHz up at -200 dB. A 32-bit sample resolves about -193 dB.
 ///
-/// Cutting the window off at 7 `sigma` (496 samples a side, 993 taps) leaves the truncation error
-/// below goal 2; at 6 `sigma` it would limit the image suppression to -195 dB.
+/// Kaiser's formula `(A - 7.95) / (14.36 * width / fs)` puts a 200 dB filter with this 1,050 Hz
+/// transition band at about 562 taps, with a pass band as accurate as the stop band. Goal 1 is far
+/// looser than that, so the cut-off can sit below the middle of the transition band and the filter
+/// gets shorter. A search over length, beta and cut-off with the two goals as the only conditions
+/// first succeeds at 259 samples a side; 260 (521 taps) leaves about 1 dB in hand.
+///
+/// A Gaussian window needs 993 taps for the same goals and rings longer. The id dates from that
+/// version.
 ///
 /// When downsampling, the goals apply to the output rate, which is where aliases would land.
-pub fn build_roo_ps_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFilter {
+pub fn build_precise_wide_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     const PASS: f64 = 21_000.0 / 44_100.0;
     const STOP: f64 = 0.5;
-    const Z_PASS: f64 = 4.234;
-    const Z_STOP: f64 = 6.361;
-    const WINDOW_SIGMAS: f64 = 7.0;
-
-    let sf = (STOP - PASS) / (Z_PASS + Z_STOP);
-    let fc = STOP - Z_STOP * sf;
-    let sigma = 1.0 / (2.0 * PI * sf);
-    let half = (WINDOW_SIGMAS * sigma).ceil();
+    const CUTOFF_IN_TRANSITION: f64 = 0.45;
+    const HALF: f64 = 260.0;
+    const BETA: f64 = 21.3;
 
     // Source samples per sample of the lower rate. A polyphase row holds at most 8192 taps, which
-    // widens the transition band for steps of more than 8:1.
+    // widens the transition band for steps of more than 15:1.
     let step = (src_rate / fs_out).max(1.0);
-    let l_in = ((half * step).ceil() as i32).min(4095);
-    build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, l_in, fc / step, sigma / half)
+    let l_in = ((HALF * step).ceil() as i32).min(4095);
+    let fc = PASS + (STOP - PASS) * CUTOFF_IN_TRANSITION;
+    let i0_beta = bessel_i0(BETA);
+    build_windowed_poly_sinc_filter(fs_out, src_rate, l_in, fc / step, |u| {
+        bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) / i0_beta
+    })
 }
 
 pub fn build_gauss_filter(fs_out: f64, src_rate: f64, minimum_phase: bool) -> FirFilter {

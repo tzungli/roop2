@@ -1331,12 +1331,12 @@ mod tests {
             assert!(!f.minimum_phase);
             assert_eq!(f.lo, -f.hi);
             let bank = f.poly_phases.as_ref().unwrap();
-            assert!(bank.entries.iter().all(|e| (992..=993).contains(&e.t)));
+            assert!(bank.entries.iter().all(|e| (520..=521).contains(&e.t)));
             assert!(bank.entries.iter().all(|e| (e.g.iter().sum::<f64>() - 1.0).abs() < 1e-13));
             let at = src / 44_100.0;
             assert!(db(gain(&f, 21_000.0 * at)).abs() < 1.1e-4);
             for hz in [0.0, 1_000.0, 10_000.0, 18_000.0, 20_000.0] {
-                assert!((gain(&f, hz * at) - 1.0).abs() < 1e-10, "{src} {out} {hz}");
+                assert!((gain(&f, hz * at) - 1.0).abs() < 2e-10, "{src} {out} {hz}");
             }
             for hz in [22_050.0, 22_300.0, 24_000.0, 30_000.0, 44_100.0, 66_150.0] {
                 assert!(db(gain(&f, hz * at)) < -199.9, "{src} {out} {hz}: {}", db(gain(&f, hz * at)));

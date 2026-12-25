@@ -3140,7 +3140,7 @@
                     <br>• <strong>平滑・線性相位 (Spline-Lin)</strong>：高斯緩降線性相位 FIR，時域鈴振縮短約 55%。<strong>聲音特性</strong>：高頻柔和圓潤、泛音自然流暢，消除冷硬數位感，呈現寬鬆大氣的廳堂氛圍。
                     <br>• <strong>平滑・最小相位 (Spline-Min)</strong>：極短前鈴振（0.06 ms）加短後鈴振，符合人耳聽覺掩蔽效應。<strong>聲音特性</strong>：溫潤厚實、毫無數位硬邊，最接近黑膠類比系統的耐聽韻味，適合人聲與爵士。
                     <br>• <strong>高斯・長階 (Gauss-L)</strong>：純高斯窗（σ = 0.17L）搭配 449 輸入階多相 Sinc，20 kHz 內零衰減、奈奎斯特 -166.6 dB 深度抑鏡，時域呈平滑高斯包絡無硬切邊。<strong>聲音特性</strong>：兼顧高解析與寬鬆立體音場的全能首選，人聲潤澤、弦樂絲滑。
-                    <br>• <strong>高斯・寬頻 (Gauss-W)</strong>：高斯窗（σ 約 70.8 個輸入取樣）搭配 993 輸入階多相 Sinc，參數由設計目標直接推導：21 kHz 衰減不超過 0.0001 dB，22.05 kHz 以上壓到 -200 dB，再取能同時達成的最短鈴振。<strong>特性</strong>：平坦頻寬比「高斯・長階」多約 600 Hz，前後鈴振各 2.4 ms；兩者的差別都在 20 kHz 以上，一般聆聽難以分辨。
+                    <br>• <strong>精準・寬頻 (Kaiser-W)</strong>：Kaiser 窗（β = 21.3）搭配 521 輸入階多相 Sinc，是同時達成「21 kHz 衰減不超過 0.0001 dB」與「22.05 kHz 以上壓到 -200 dB」的最短設計。<strong>特性</strong>：平坦頻寬比「高斯・長階」多約 600 Hz，前後鈴振各 2.0 ms；兩者的差別都在 20 kHz 以上，一般聆聽難以分辨。
                     <br>• <strong>切趾・陡降 (Apod-3)</strong>：超長階深度切趾磚牆（4x 達 <strong>16,385 taps</strong>、16x 達 <strong>65,537 taps</strong>，As = 195 dB），採 16,384 點 Partitioned FFT 加速（4x 1 秒立體聲僅 <strong>7.65 ms</strong>），21.00 kHz 零衰減、21.60 kHz 提前直壓 <strong>-210.2 dB</strong>（22.05 kHz 達 <strong>-227.3 dB</strong>）。<strong>聲音特性</strong>：老 CD 母帶救星，徹底抹除 1980s/1990s 早期 ADC 預響鈴與數位顆粒感，背景極靜且滑順耐聽。
                     <br>• <strong>百萬階 Sinc (Sinc-1M)</strong>：採 <strong>Partitioned FFT 分段多相卷積</strong>，每相 65,535 階，總階數隨升頻倍率增加：4x 約 26 萬、8x（DSD128 至 DSD512 的第一級）約 52 萬、16x 為 <strong>1,048,545 taps</strong>。22.02 kHz 平坦延伸、22.05 kHz 直壓 -191.0 dB（4x 僅 17.0 ms）。<strong>特性</strong>：頻寬最完整，22 kHz 以下全部保留；與其他平坦到 20 kHz 的線性相位濾波器相比，差別都在 20 kHz 以上，一般聆聽難以分辨。
                   </p>
@@ -3213,14 +3213,14 @@
                           <td style="padding: 8px 10px;">-166.6 dB</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">高斯・寬頻 (Gauss-W)</td>
+                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">精準・寬頻 (Kaiser-W)</td>
                           <td style="padding: 8px 10px;">0.000 dB</td>
                           <td style="padding: 8px 10px;">0.000 dB</td>
                           <td style="padding: 8px 10px;">0.000 dB</td>
-                          <td style="padding: 8px 10px;">-200.0 dB</td>
-                          <td style="padding: 8px 10px;">-269.4 dB</td>
-                          <td style="padding: 8px 10px;">-279.3 dB</td>
-                          <td style="padding: 8px 10px;">-200.0 dB</td>
+                          <td style="padding: 8px 10px;">-208.2 dB</td>
+                          <td style="padding: 8px 10px;">-214.2 dB</td>
+                          <td style="padding: 8px 10px;">-225.1 dB</td>
+                          <td style="padding: 8px 10px;">-200.4 dB</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
                           <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">切趾・陡降 (Apod-3)</td>
@@ -3307,12 +3307,12 @@
                           <td style="padding: 8px 10px;">線性相位</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
-                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">高斯・寬頻 (Gauss-W)</td>
-                          <td style="padding: 8px 10px;">21,194 Hz</td>
-                          <td style="padding: 8px 10px;">21,366 Hz</td>
-                          <td style="padding: 8px 10px;">21,842 Hz</td>
-                          <td style="padding: 8px 10px;">2.392 ms</td>
-                          <td style="padding: 8px 10px;">2.392 ms</td>
+                          <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">精準・寬頻 (Kaiser-W)</td>
+                          <td style="padding: 8px 10px;">21,196 Hz</td>
+                          <td style="padding: 8px 10px;">21,404 Hz</td>
+                          <td style="padding: 8px 10px;">21,946 Hz</td>
+                          <td style="padding: 8px 10px;">2.012 ms</td>
+                          <td style="padding: 8px 10px;">2.012 ms</td>
                           <td style="padding: 8px 10px;">線性相位</td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">
@@ -3342,7 +3342,7 @@
                     <strong>選擇建議</strong>：以 44.1 kHz 音源來說，除了「平滑」兩款，其餘濾波器到 20 kHz 都平坦，差別只在 20 kHz 以上與鈴振長短，一般聆聽難以分辨。
                     <br>• <strong>一般聆聽</strong>：選「精準・線性相位」（預設）。平坦到約 20.5 kHz，鈴振短。
                     <br>• <strong>想要更深的鏡像抑制</strong>：選「高斯・長階」。22.05 kHz 以上殘留 -166.6 dB，鈴振只略長一些。
-                    <br>• <strong>想要較寬的平坦頻寬，又不要太長的鈴振</strong>：選「高斯・寬頻」。平坦延伸到約 21.2 kHz，22.05 kHz 以上殘留 -200 dB，鈴振不到「切趾・陡降」的一半。
+                    <br>• <strong>想要較寬的平坦頻寬，又不要太長的鈴振</strong>：選「精準・寬頻」。平坦延伸到約 21.2 kHz，22.05 kHz 以上殘留 -200 dB，鈴振約為「切趾・陡降」的三分之一。
                     <br>• <strong>想要更陡的截止</strong>：選「切趾・陡降」。平坦延伸到約 21.2 kHz，21.3 kHz 以上就切乾淨，適合早期 CD。鈴振約為「精準・線性相位」的 5 倍。
                     <br>• <strong>想要完整頻寬</strong>：選「百萬階 Sinc」。平坦延伸到約 22 kHz，鈴振最長。
                     <br>• <strong>想要最短的前鈴振</strong>：選兩款「最小相位」。其中「平滑・最小相位」的高頻會提早衰減。
