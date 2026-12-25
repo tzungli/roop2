@@ -128,7 +128,8 @@
     'about.license.b3': `<h4>3. Streaming Platform API Terms</h4>
                 <p>
                   The online catalog features use the public interfaces of KKBOX Open API and TIDAL. All track rights, cover images, and preview clips remain the property of the platforms and record labels. This program does not decrypt or record DRM-protected audio without authorization.
-                </p>`,
+                </p>
+                <p>This application uses Discogs’ API but is not affiliated with, sponsored or endorsed by Discogs. ‘Discogs’ is a trademark of Zink Media, LLC.</p>`,
 
     // ================= 免責聲明 =================
     'about.disclaimer.title': `<span class="title-icon">⚖️</span>

@@ -25,6 +25,7 @@ pub mod subsonic;
 pub mod enrich;
 pub mod explore;
 pub mod album_edit;
+pub mod discogs_release;
 pub mod album_merge;
 pub mod cover_match;
 pub mod sound_id;

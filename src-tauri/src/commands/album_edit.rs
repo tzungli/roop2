@@ -1,5 +1,5 @@
-//! Finds the release a local album was made from, for the album editor: asks iTunes, MusicBrainz and
-//! TIDAL, compares every track list with the local one, and loads all details of the chosen release.
+//! Finds the release a local album was made from, for the album editor: asks MusicBrainz, iTunes,
+//! TIDAL and Discogs, compares every track list with the local one, and loads all details of the chosen release.
 //! Nothing here changes the library; the editor shows the result and the person decides.
 
 use std::collections::HashSet;
@@ -11,16 +11,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Runtime, State};
 
+use roo_library::credits::normalize_person_name;
+use roo_library::han_traditional::{both_scripts, both_scripts_of, Script, Spellings};
 use roo_library::{
     align_release, clean_album_title_for_search, escape_lucene_term, is_cjk_char, is_collective_artist, now_unix_secs,
-    read_release_tags, release_facts, release_name_similarity, toc_query, Alignment, LocalAlbum, LocalTrack, ReleaseTags, Verdict,
+    read_release_tags, release_facts, release_name_similarity, ReleaseFacts, toc_query, Alignment, LocalAlbum, LocalTrack, ReleaseTags, Verdict,
 };
 
+use crate::commands::discogs_release;
 use crate::commands::enrich::fetch_tidal_album_credits_internal;
 use crate::commands::http::shared_http_client;
 use crate::commands::identify::{fetch_musicbrainz, release_id_from, search_queries, Fetched, EVERYTHING};
 use crate::commands::library::LibraryState;
-use crate::commands::metadata::{mb_cooldown_remaining_ms, HostError, ITUNES_LIMITER};
+use crate::commands::metadata::{extract_discogs_api_url_from_web_url, has_discogs_credentials, mb_cooldown_remaining_ms, HostError, ITUNES_LIMITER};
 use crate::commands::tidal::{TidalBgApiError, TidalState};
 
 const LISTING: &str = "recordings+artist-credits+labels+release-groups";
@@ -41,6 +44,9 @@ pub struct EditedAlbum {
     /// The first file, whose tags may already name the release.
     pub file_path: String,
     pub tracks: Vec<EditedTrack>,
+    /// How the library already writes the names of people.
+    #[serde(skip)]
+    pub known_names: Spellings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -92,6 +98,8 @@ pub struct FoundRelease {
     pub catalog_number: String,
     pub barcode: String,
     pub country: String,
+    /// CD, vinyl and so on, if the source tells.
+    pub format: String,
     pub thumb_url: String,
     pub cover_url: String,
     /// Tracks on the release, and how many of the local ones were found on it.
@@ -106,7 +114,8 @@ pub struct FoundRelease {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchOutcome {
-    /// `ok`, `busy` (try again later), `failed` or `off` (not signed in).
+    /// `ok`, `busy` (try again later), `failed`, `off` (not signed in, or no token) or
+    /// `denied` (the token is not accepted).
     pub status: &'static str,
     pub releases: Vec<FoundRelease>,
 }
@@ -346,6 +355,7 @@ fn describe(source: &'static str, release: &Value, alignment: Option<&Alignment>
         barcode: text(release, "barcode").to_string(),
         country: text(release, "country").to_string(),
         url: text(roo, "url").to_string(),
+        format: text(roo, "format").to_string(),
         thumb_url: text(roo, "thumb").to_string(),
         cover_url: text(roo, "cover").to_string(),
         track_count: roo.get("trackCount").and_then(Value::as_u64).unwrap_or(0) as usize,
@@ -391,6 +401,11 @@ fn describe(source: &'static str, release: &Value, alignment: Option<&Alignment>
     if album.year.is_some_and(|y| found.year == y.to_string()) {
         found.score += 0.1;
     }
+    // Between equals the others win: they have covers and, for MusicBrainz, links to people and works
+    if source == "discogs" {
+        found.score -= 0.1;
+    }
+    Rewriter::of(release, album).describe(&mut found);
     found
 }
 
@@ -399,6 +414,16 @@ fn rank(mut found: Vec<FoundRelease>) -> Vec<FoundRelease> {
     found.sort_by(|a, b| order(a.level).cmp(&order(b.level)).then(b.score.total_cmp(&a.score)));
     let mut seen = HashSet::new();
     found.retain(|f| seen.insert(f.id.clone()));
+    // The shops list some Chinese albums twice, in either script; written alike they are the same
+    let mut shown = HashSet::new();
+    found.retain(|f| {
+        !f.title.chars().any(is_cjk_char)
+            || shown.insert(format!("{:?}", (&f.title, &f.artist, &f.year, &f.label, &f.catalog_number, &f.barcode, &f.country, &f.format, f.track_count, f.matched)))
+    });
+    // What has nothing in common with the album only distracts from what has
+    if found.iter().any(|f| f.score >= 0.7) {
+        found.retain(|f| f.matched > 0 || f.score >= 0.3);
+    }
     found.truncate(SHOWN_PER_SOURCE);
     found
 }
@@ -412,10 +437,76 @@ fn has_good(source: &'static str, releases: &[Value], album: &EditedAlbum) -> bo
     judge(source, releases, album).first().is_some_and(|f| f.level == "good")
 }
 
-/// Whatever the person typed, or else the album name with and without the artist.
-fn shop_terms(album: &EditedAlbum, typed: &str) -> Vec<String> {
+/// Writes what a source says in traditional characters if it is in simplified ones.
+struct Rewriter {
+    script: Script,
+    titles: Spellings,
+    names: Spellings,
+}
+
+impl Rewriter {
+    /// All titles of the release decide together whether it is Chinese at all.
+    fn of(release: &Value, album: &EditedAlbum) -> Self {
+        let mut texts = vec![text(release, "title").to_string(), credited(release, &HashSet::new())];
+        texts.extend(list(release, "media").flat_map(|m| list(m, "tracks")).map(|t| text(t, "title").to_string()));
+        Rewriter {
+            script: Script::of(texts.iter().map(String::as_str)),
+            titles: Spellings::new(album.tracks.iter().map(|t| t.title.as_str()).chain([album.title.as_str()])),
+            names: Spellings::new(album.tracks.iter().map(|t| t.artist.as_str()).chain([album.artist.as_str()])).with(album.known_names.clone()),
+        }
+    }
+
+    /// The way the person already writes it wins, for it settles 后 or 後 and the like.
+    fn title(&self, raw: &str) -> String {
+        match self.titles.get(raw).filter(|_| self.script.converts(raw)) {
+            Some(own) => own.to_string(),
+            None => self.script.text(raw),
+        }
+    }
+
+    fn name(&self, raw: &str) -> String {
+        match self.names.get(raw).filter(|_| self.script.converts(raw)) {
+            Some(own) => own.to_string(),
+            None => self.script.name(raw),
+        }
+    }
+
+    fn describe(&self, found: &mut FoundRelease) {
+        found.title = self.title(&found.title);
+        found.artist = self.name(&found.artist);
+        found.label = self.script.name(&found.label);
+        found.genre = self.script.text(&found.genre);
+    }
+
+    fn facts(&self, facts: &mut ReleaseFacts) {
+        facts.title = self.title(&facts.title);
+        facts.artist = self.name(&facts.artist);
+        facts.label = self.script.name(&facts.label);
+        for credit in &mut facts.credits {
+            credit.person_name = self.name(&credit.person_name);
+            credit.person_norm = normalize_person_name(&credit.person_name);
+        }
+        for work in &mut facts.works {
+            work.title = self.title(&work.title);
+            work.main_title = self.title(&work.main_title);
+            work.composer = self.name(&work.composer);
+        }
+        // Both spellings stay known, so that the artist is found under either
+        for artist in &mut facts.artists {
+            let name = self.name(&artist.name);
+            if name != artist.name {
+                artist.names.push(name.clone());
+                artist.name = name;
+            }
+        }
+    }
+}
+
+/// Whatever the person typed, or else the album name with and without the artist. Each of them
+/// in simplified and in traditional characters if it is Chinese, to be asked for together.
+fn shop_terms(album: &EditedAlbum, typed: &str) -> Vec<Vec<String>> {
     if !typed.is_empty() {
-        return vec![typed.to_string()];
+        return vec![both_scripts(typed)];
     }
     let title = clean_album_title_for_search(&album.title);
     if title.is_empty() {
@@ -423,13 +514,13 @@ fn shop_terms(album: &EditedAlbum, typed: &str) -> Vec<String> {
     }
     let mut terms = Vec::new();
     if !is_collective_artist(&album.artist) {
-        terms.push(format!("{title} {}", album.artist.trim()));
+        terms.push(both_scripts_of(&title, album.artist.trim()).into_iter().map(|(t, a)| format!("{t} {a}")).collect());
     }
     // Files often list every work in the album name, while the shops only use the first ones
     let first = title.split([',', '，', '/', ';', '(']).next().unwrap_or("").trim().to_string();
-    terms.push(title.clone());
+    terms.push(both_scripts(&title));
     if first != title && first.chars().count() >= 6 {
-        terms.push(first);
+        terms.push(both_scripts(&first));
     }
     terms
 }
@@ -466,16 +557,21 @@ async fn search_itunes(album: &EditedAlbum, typed: &str) -> SearchOutcome {
     let mut seen: HashSet<String> = HashSet::new();
     let mut status = "ok";
     // The other shop only helps when this one does not have the album
-    'search: for (term, shop) in terms.iter().map(|t| (t, shops[0])).chain(terms.first().map(|t| (t, shops[1]))) {
-        let url = format!("https://itunes.apple.com/search?term={}&entity=album&country={shop}&limit=25", urlencoding::encode(term));
-        let found = match itunes_get(url).await {
-            Ok(reply) => reply,
-            Err(e) => {
-                status = e;
-                break;
+    'search: for (forms, shop) in terms.iter().map(|t| (t, shops[0])).chain(terms.first().map(|t| (t, shops[1]))) {
+        let mut found: Vec<Value> = Vec::new();
+        for term in forms {
+            let url = format!("https://itunes.apple.com/search?term={}&entity=album&country={shop}&limit=25", urlencoding::encode(term));
+            match itunes_get(url).await {
+                Ok(reply) => found.extend(list(&reply, "results").cloned()),
+                // What the other form found is still worth loading
+                Err(e) => status = e,
             }
-        };
-        let mut hits: Vec<(f64, String)> = list(&found, "results")
+        }
+        if found.is_empty() && status != "ok" {
+            break;
+        }
+        let mut hits: Vec<(f64, String)> = found
+            .iter()
             .filter_map(|r| {
                 let id = r.get("collectionId")?.to_string();
                 let (title, artist) = release_name_similarity(&local, &itunes_release(r, &[], shop));
@@ -530,16 +626,27 @@ async fn tags_of(path: String) -> ReleaseTags {
     tokio::time::timeout(Duration::from_secs(4), read).await.ok().and_then(Result::ok).unwrap_or_default()
 }
 
+/// Fills in the barcode and catalogue number from the tags of the first file.
+async fn add_codes(album: &mut EditedAlbum) -> ReleaseTags {
+    let tags = tags_of(album.file_path.clone()).await;
+    if album.barcode.is_empty() {
+        album.barcode = tags.barcode.clone();
+    }
+    if album.catalog_number.is_empty() {
+        album.catalog_number = tags.catalog_number.clone();
+    }
+    tags
+}
+
+fn barcode_in(typed: &str) -> Option<String> {
+    let digits: String = typed.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() >= 8 && typed.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-')).then_some(digits)
+}
+
 async fn search_musicbrainz(album: &EditedAlbum, typed: &str, known_release: Option<String>) -> SearchOutcome {
     let deadline = Instant::now() + PATIENCE;
     let mut album = album.clone();
-    let tags = tags_of(album.file_path.clone()).await;
-    if album.barcode.is_empty() {
-        album.barcode = tags.barcode;
-    }
-    if album.catalog_number.is_empty() {
-        album.catalog_number = tags.catalog_number;
-    }
+    let tags = add_codes(&mut album).await;
     let local = album.as_local();
     let mut releases: Vec<Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -589,11 +696,11 @@ async fn search_musicbrainz(album: &EditedAlbum, typed: &str, known_release: Opt
         queries.extend(search_queries(&local));
     } else {
         let words = escape_lucene_term(typed);
-        let digits: String = typed.chars().filter(char::is_ascii_digit).collect();
-        if digits.len() >= 8 && typed.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-') {
+        if let Some(digits) = barcode_in(typed) {
             queries.push(format!("barcode:{digits}"));
         } else {
-            queries.push(format!("release:({words}) OR artist:({words}) OR catno:\"{words}\""));
+            let forms = both_scripts(&words).join(") OR (");
+            queries.push(format!("release:(({forms})) OR artist:(({forms})) OR catno:\"{words}\""));
         }
     }
     for query in queries {
@@ -673,23 +780,23 @@ async fn search_tidal(tidal: &TidalState, album: &EditedAlbum, typed: &str) -> S
     let mut releases: Vec<Value> = Vec::new();
     let mut seen = HashSet::new();
     let mut status = "ok";
-    'search: for term in shop_terms(album, typed) {
-        let url = format!(
-            "https://api.tidal.com/v2/search?query={}&limit=20&types=ALBUMS&countryCode={country}",
-            urlencoding::encode(&term)
-        );
-        let reply = match tidal.bg_fetch_json(&url, TIDAL_CACHE_SECS).await {
-            Ok(reply) => reply,
-            Err(e) => {
-                status = tidal_problem(e);
-                break;
+    'search: for forms in shop_terms(album, typed) {
+        let mut found: Vec<Value> = Vec::new();
+        for term in forms {
+            let url = format!(
+                "https://api.tidal.com/v2/search?query={}&limit=20&types=ALBUMS&countryCode={country}",
+                urlencoding::encode(&term)
+            );
+            match tidal.bg_fetch_json(&url, TIDAL_CACHE_SECS).await {
+                Ok(reply) => found.extend(reply.pointer("/albums/items").and_then(Value::as_array).into_iter().flatten().cloned()),
+                Err(e) => status = tidal_problem(e),
             }
-        };
-        let mut hits: Vec<(f64, Value)> = reply
-            .pointer("/albums/items")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        }
+        if found.is_empty() && status != "ok" {
+            break;
+        }
+        let mut hits: Vec<(f64, Value)> = found
+            .iter()
             .filter(|a| seen.insert(any_id(a)))
             .map(|a| {
                 let (title, artist) = release_name_similarity(&local, &tidal_release(a, &[]));
@@ -715,14 +822,163 @@ async fn search_tidal(tidal: &TidalState, album: &EditedAlbum, typed: &str) -> S
     SearchOutcome { status: if releases.is_empty() { status } else { "ok" }, releases: judge("tidal", &releases, album) }
 }
 
+// ---------- Discogs ----------
+
+fn is_chinese(album: &EditedAlbum) -> bool {
+    let titles = album.tracks.iter().filter(|t| t.title.chars().any(is_cjk_char)).count();
+    format!("{}{}", album.title, album.artist).chars().any(is_cjk_char) || titles * 2 > album.tracks.len()
+}
+
+fn discogs_searches(album: &EditedAlbum, typed: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut add = |key: &str, forms: &[String]| out.push(forms.iter().map(|v| format!("{key}={}", urlencoding::encode(v))).collect());
+    if !typed.is_empty() {
+        match barcode_in(typed) {
+            Some(digits) => add("barcode", &[digits]),
+            None => add("q", &both_scripts(typed)),
+        }
+        return out;
+    }
+    let digits: String = album.barcode.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() >= 8 {
+        add("barcode", &[digits]);
+    }
+    if !album.catalog_number.trim().is_empty() {
+        add("catno", &[album.catalog_number.trim().to_string()]);
+    }
+    for term in shop_terms(album, "") {
+        add("q", &term);
+    }
+    out
+}
+
+/// The most promising search results. Pressings of one album share their track list, so only a few
+/// of each are worth loading, unless the barcode or catalogue number points at one.
+fn best_discogs_hits(reply: &Value, album: &EditedAlbum) -> Vec<String> {
+    let local = album.as_local();
+    let same = |a: &str, b: &str| !plain_code(a).is_empty() && plain_code(a) == plain_code(b);
+    let mut hits: Vec<(f64, bool, u64, String)> = list(reply, "results")
+        .filter(|r| matches!(text(r, "type"), "" | "release"))
+        .map(|r| {
+            let (artist, title) = text(r, "title").split_once(" - ").unwrap_or(("", text(r, "title")));
+            let names = |raw: &str| raw.split(" = ").map(crate::commands::metadata::plain_discogs_name).collect::<Vec<_>>();
+            let credit: Vec<Value> = names(artist).into_iter().map(|n| json!({ "name": n })).collect();
+            let (title, artist) = names(title)
+                .into_iter()
+                .map(|t| release_name_similarity(&local, &json!({ "title": t, "artist-credit": credit })))
+                .fold((0.0f64, 0.0f64), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+            let coded = list(r, "barcode").filter_map(Value::as_str).any(|b| same(b, &album.barcode))
+                || text(r, "catno").split(',').any(|c| same(c, &album.catalog_number));
+            let year = album.year.is_some_and(|y| text(r, "year") == y.to_string());
+            let score = title + 0.8 * artist + if coded { 1.0 } else { 0.0 } + if year { 0.2 } else { 0.0 };
+            (score, coded, r.get("master_id").and_then(Value::as_u64).unwrap_or(0), any_id(r))
+        })
+        .collect();
+    hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut of_master: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    hits.retain(|(_, coded, master, _)| {
+        let n = of_master.entry(*master).or_default();
+        *n += 1;
+        *coded || *master == 0 || *n <= 2
+    });
+    hits.into_iter().take(5).map(|(_, _, _, id)| id).collect()
+}
+
+async fn search_discogs(album: &EditedAlbum, typed: &str) -> SearchOutcome {
+    if !has_discogs_credentials() {
+        return SearchOutcome { status: "off", releases: Vec::new() };
+    }
+    let deadline = Instant::now() + PATIENCE;
+    let mut album = album.clone();
+    add_codes(&mut album).await;
+    let chinese = is_chinese(&album);
+    let mut releases: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut status = "ok";
+    let mut direct: Option<String> = None;
+    let mut searches = Vec::new();
+    match extract_discogs_api_url_from_web_url(typed) {
+        Some((is_master, url)) => {
+            let id = url.rsplit('/').next().unwrap_or("").to_string();
+            direct = if !is_master {
+                Some(id)
+            } else {
+                match discogs_release::load(&format!("masters/{id}")).await {
+                    Ok(master) => master.get("main_release").map(Value::to_string),
+                    Err(e) => {
+                        status = if e == "missing" { "ok" } else { e };
+                        None
+                    }
+                }
+            };
+        }
+        // The address of another service says nothing here
+        None if typed.contains("://") => {}
+        None => searches = discogs_searches(&album, typed),
+    }
+    let mut waiting: Vec<String> = direct.into_iter().collect();
+    let mut searches = searches.into_iter();
+    'search: loop {
+        for id in std::mem::take(&mut waiting) {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if Instant::now() > deadline {
+                break 'search;
+            }
+            match discogs_release::load(&format!("releases/{id}")).await {
+                Ok(raw) => releases.push(discogs_release::as_release(&raw, chinese, &album.barcode, &album.catalog_number)),
+                Err("missing") => {}
+                Err(e) => {
+                    status = e;
+                    break 'search;
+                }
+            }
+        }
+        if typed.is_empty() && has_good("discogs", &releases, &album) {
+            break;
+        }
+        let Some(search) = searches.next() else { break };
+        let mut found: Vec<Value> = Vec::new();
+        for form in search {
+            match discogs_release::load(&format!("database/search?{form}&type=release&per_page=25")).await {
+                Ok(reply) => {
+                    let new: Vec<Value> = list(&reply, "results").filter(|r| !found.iter().any(|f| f["id"] == r["id"])).cloned().collect();
+                    found.extend(new);
+                }
+                Err("missing") => {}
+                Err(e) => status = e,
+            }
+        }
+        if found.is_empty() && status != "ok" {
+            break;
+        }
+        waiting = best_discogs_hits(&json!({ "results": found }), &album);
+    }
+    SearchOutcome { status: if releases.is_empty() { status } else { "ok" }, releases: judge("discogs", &releases, &album) }
+}
+
+/// Read once for the sources that are searched at the same time and for what follows shortly after.
+fn known_names(library: &LibraryState) -> Spellings {
+    static KEPT: Mutex<Option<(Instant, Spellings)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, names)) = kept.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(300)) {
+        return names.clone();
+    }
+    let names = library.db.name_spellings().unwrap_or_default();
+    *kept = Some((Instant::now(), names.clone()));
+    names
+}
+
 #[tauri::command]
 pub async fn album_edit_search(
     lib_state: State<'_, LibraryState>,
     tidal: State<'_, TidalState>,
     source: String,
-    album: EditedAlbum,
+    mut album: EditedAlbum,
     query: String,
 ) -> Result<SearchOutcome, String> {
+    album.known_names = known_names(&lib_state);
     let typed = query.trim();
     if typed.is_empty() && clean_album_title_for_search(&album.title).is_empty() && source != "musicbrainz" {
         return Ok(SearchOutcome { status: "ok", releases: Vec::new() });
@@ -730,6 +986,7 @@ pub async fn album_edit_search(
     Ok(match source.as_str() {
         "itunes" => search_itunes(&album, typed).await,
         "tidal" => search_tidal(&tidal, &album, typed).await,
+        "discogs" => search_discogs(&album, typed).await,
         _ => {
             let known = lib_state.db.album_match(&album.album_key).ok().flatten().filter(|m| m.status == "matched").map(|m| m.release_id);
             search_musicbrainz(&album, typed, known).await
@@ -789,18 +1046,23 @@ fn musicbrainz_credits(release: &Value) -> Vec<RemoteCredit> {
         .collect()
 }
 
-fn details_of(source: &'static str, release: &Value, album: &EditedAlbum, credits: Vec<RemoteCredit>) -> ReleaseDetails {
+fn details_of(source: &'static str, release: &Value, album: &EditedAlbum, mut credits: Vec<RemoteCredit>) -> ReleaseDetails {
     let alignment = align_release(&album.as_local(), release);
     let composers = sleeve_only_composers(release);
     let mut tracks = Vec::new();
     let mut first_of_medium = Vec::new();
+    let write = Rewriter::of(release, album);
+    for credit in &mut credits {
+        credit.name = write.name(&credit.name);
+        credit.role_raw = write.script.text(&credit.role_raw);
+    }
     for (m, medium) in list(release, "media").enumerate() {
         first_of_medium.push(tracks.len());
         for (t, track) in list(medium, "tracks").enumerate() {
             let length = track.get("length").and_then(Value::as_f64).or_else(|| track.pointer("/recording/length").and_then(Value::as_f64));
             tracks.push(RemoteTrack {
-                title: text(track, "title").to_string(),
-                artist: track_performer(track, &composers),
+                title: write.title(text(track, "title")),
+                artist: write.name(&track_performer(track, &composers)),
                 number: track.get("position").and_then(Value::as_u64).unwrap_or(t as u64 + 1) as u32,
                 disc: medium.get("position").and_then(Value::as_u64).unwrap_or(m as u64 + 1) as u32,
                 seconds: length.unwrap_or(0.0) / 1000.0,
@@ -836,12 +1098,14 @@ pub(crate) async fn front_cover_url(release: &Value) -> String {
 
 #[tauri::command]
 pub async fn album_edit_release(
+    lib_state: State<'_, LibraryState>,
     tidal: State<'_, TidalState>,
     source: String,
     id: String,
     country: String,
-    album: EditedAlbum,
+    mut album: EditedAlbum,
 ) -> Result<ReleaseDetails, String> {
+    album.known_names = known_names(&lib_state);
     if source != "musicbrainz" && (id.is_empty() || !id.chars().all(|c| c.is_ascii_digit())) {
         return Err("NOT_FOUND".into());
     }
@@ -879,6 +1143,24 @@ pub async fn album_edit_release(
                 .collect();
             Ok(details_of("tidal", &release, &album, credits))
         }
+        "discogs" => {
+            let failed = |e: &str| if e == "missing" { "NOT_FOUND".to_string() } else { e.to_uppercase() };
+            let raw = discogs_release::load(&format!("releases/{id}")).await.map_err(failed)?;
+            let release = discogs_release::as_release(&raw, is_chinese(&album), &album.barcode, &album.catalog_number);
+            let credits = discogs_release::people(&raw)
+                .into_iter()
+                .map(|p| RemoteCredit { track: p.track, name: p.name, role: p.role.to_string(), role_raw: p.role_raw })
+                .collect();
+            let mut details = details_of("discogs", &release, &album, credits);
+            // The year of a later pressing must not replace that of the first one
+            if let Some(master) = raw.get("master_id").and_then(Value::as_u64).filter(|m| *m > 0) {
+                if let Ok(master) = discogs_release::load(&format!("masters/{master}")).await {
+                    details.release.original_year =
+                        master.get("year").and_then(Value::as_u64).filter(|y| *y > 0).map(|y| y.to_string()).unwrap_or_default();
+                }
+            }
+            Ok(details)
+        }
         _ => {
             let id = release_id_from(&id).ok_or("NOT_FOUND")?;
             let release = full_musicbrainz_release(&id).await?;
@@ -903,9 +1185,10 @@ pub async fn album_edit_link<R: Runtime>(
     app: AppHandle<R>,
     lib_state: State<'_, LibraryState>,
     id: String,
-    album: EditedAlbum,
+    mut album: EditedAlbum,
     pairs: Vec<ChosenPair>,
 ) -> Result<(), String> {
+    album.known_names = known_names(&lib_state);
     let id = release_id_from(&id).ok_or("NOT_FOUND")?;
     let release = full_musicbrainz_release(&id).await?;
     let local = album.as_local();
@@ -920,7 +1203,8 @@ pub async fn album_edit_link<R: Runtime>(
             .collect(),
         ..Default::default()
     };
-    let facts = release_facts(&local, &release, &alignment);
+    let mut facts = release_facts(&local, &release, &alignment);
+    Rewriter::of(&release, &album).facts(&mut facts);
     let earlier = lib_state.db.album_match(&album.album_key).ok().flatten().map(|m| m.candidates).unwrap_or_default();
     lib_state.db.save_album_match(&album.album_key, &facts, &earlier, true, now_unix_secs()).map_err(|e| e.to_string())?;
     let _ = app.emit("library:creditsUpdated", json!({ "albumKey": album.album_key }));
@@ -1028,12 +1312,125 @@ mod tests {
     }
 
     #[test]
+    fn test_simplified_chinese_is_rewritten() {
+        let person = |name: &str| json!([{ "name": name, "artist": { "id": name, "name": name } }]);
+        let release = |title: &str, artist: &str, titles: &[&str]| {
+            let tracks: Vec<Value> = titles.iter().enumerate().map(|(i, t)| json!({ "position": i + 1, "title": t, "length": 200000, "artist-credit": person(artist) })).collect();
+            json!({ "id": "r", "title": title, "artist-credit": person(artist), "label-info": [{ "label": { "name": "滚石唱片" } }], "media": [{ "position": 1, "tracks": tracks }] })
+        };
+        let local = |title: &str, artist: &str, titles: &[&str]| EditedAlbum {
+            title: title.into(),
+            artist: artist.into(),
+            tracks: titles.iter().enumerate().map(|(i, t)| EditedTrack { id: i.to_string(), title: t.to_string(), number: i as u32 + 1, disc: 1, seconds: 200.0, ..Default::default() }).collect(),
+            known_names: Spellings::new(["吳國樑"]),
+            ..Default::default()
+        };
+        let credit = |name: &str| vec![RemoteCredit { name: name.into(), role: "producer".into(), role_raw: "制作人".into(), ..Default::default() }];
+
+        // A traditional album on file is found, and its own spelling is kept
+        let album = local("爱与诚", "鍾鎮濤", &["頭髮亂了", "皇后", "祇有你", "Track 4"]);
+        let remote = release("爱与诚", "钟镇涛", &["头发乱了", "皇后", "只有你", "只要为你活一天"]);
+        let d = details_of("tidal", &remote, &album, credit("吴国梁"));
+        assert_eq!(d.release.level, "good");
+        assert_eq!((d.release.title.as_str(), d.release.artist.as_str(), d.release.label.as_str()), ("愛與誠", "鍾鎮濤", "滾石唱片"));
+        assert_eq!(d.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["頭髮亂了", "皇后", "祇有你", "只要為你活一天"]);
+        assert!(d.tracks.iter().all(|t| t.artist == "鍾鎮濤"));
+        assert_eq!((d.credits[0].name.as_str(), d.credits[0].role_raw.as_str()), ("吳國樑", "製作人"));
+
+        let (whole, all) = as_album_of_its_own(&remote);
+        let mut facts = release_facts(&whole, &remote, &all);
+        Rewriter::of(&remote, &album).facts(&mut facts);
+        assert_eq!((facts.title.as_str(), facts.artist.as_str(), facts.label.as_str()), ("愛與誠", "鍾鎮濤", "滾石唱片"));
+        assert!(facts.credits.iter().all(|c| c.person_name == "鍾鎮濤"));
+        assert!(facts.artists.iter().all(|a| a.name == "鍾鎮濤" && a.names.iter().any(|n| n == "钟镇涛")));
+
+        // Japanese and traditional releases come through as they are
+        for (title, artist, titles) in [
+            ("国境の南", "中島みゆき", ["時代", "悪女", "会いたい", "声"]),
+            ("皇后大道東", "羅大佑", ["皇后大道東", "千里之外", "余生", "松山"]),
+        ] {
+            let d = details_of("tidal", &release(title, artist, &titles), &album, Vec::new());
+            assert_eq!((d.release.title.as_str(), d.release.artist.as_str()), (title, artist));
+            assert_eq!(d.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), titles);
+        }
+    }
+
+    #[test]
+    fn test_chinese_albums_are_searched_in_both_scripts() {
+        let album = EditedAlbum { title: "雙生火焰".into(), artist: "鍾鎮濤".into(), ..Default::default() };
+        let both = [vec!["雙生火焰 鍾鎮濤", "双生火焰 钟镇涛"], vec!["雙生火焰", "双生火焰"]];
+        assert_eq!(shop_terms(&album, ""), both);
+        assert_eq!(shop_terms(&album, "双生火焰"), [["双生火焰", "雙生火焰"]]);
+        assert_eq!(shop_terms(&album, "天空"), [["天空"]]);
+        assert_eq!(discogs_searches(&album, "")[1].len(), 2);
+        assert_eq!(
+            search_queries(&album.as_local())[0],
+            "((release:\"雙生火焰\" AND artist:(鍾鎮濤)) OR (release:\"双生火焰\" AND artist:(钟镇涛)))"
+        );
+
+        let listed = |id: &str, title: &str| FoundRelease { id: id.into(), title: title.into(), level: "weak", ..Default::default() };
+        let ids = |found: Vec<FoundRelease>| rank(found).into_iter().map(|f| f.id).collect::<Vec<_>>();
+        assert_eq!(ids(vec![listed("1", "雙生火焰"), listed("2", "雙生火焰"), listed("1", "雙生火焰")]), ["1"]);
+        assert_eq!(ids(vec![listed("1", "Abbey Road"), listed("2", "Abbey Road")]), ["1", "2"]);
+    }
+
+    #[test]
     fn test_known_barcode_picks_the_edition() {
         let edition = |id: &str, barcode: &str| json!({ "id": id, "title": "Sibelius: Symphonies Nos. 3 & 7", "barcode": barcode, "media": [] });
         let mut album = sibelius();
         album.barcode = "0822231105121".into();
         let found = judge("musicbrainz", &[edition("a", "1"), edition("b", "822231105121")], &album);
         assert_eq!(found[0].id, "b");
+    }
+
+    #[test]
+    fn test_discogs_supplements_the_others() {
+        let mut album = sibelius();
+        album.barcode = "0822231105121".into();
+        album.catalog_number = "LSO0051".into();
+        let release = |lengths: bool| {
+            let tracks: Vec<Value> = album
+                .tracks
+                .iter()
+                .map(|t| json!({ "position": t.number.to_string(), "type_": "track", "title": &t.title[3..],
+                    "duration": if lengths { format!("{}:{:02}", t.seconds as u64 / 60, t.seconds as u64 % 60) } else { String::new() } }))
+                .collect();
+            json!({ "id": 9, "title": album.title, "artists": [{ "name": "London Symphony Orchestra", "anv": "", "join": "" }],
+                "identifiers": [{ "type": "Barcode", "value": "8 22231 10512 1" }], "labels": [{ "name": "LSO Live", "catno": "LSO0051" }], "tracklist": tracks })
+        };
+        let judged = |lengths: bool| judge("discogs", &[discogs_release::as_release(&release(lengths), false, &album.barcode, &album.catalog_number)], &album).remove(0);
+        let (with, without) = (judged(true), judged(false));
+        assert_eq!((with.level, with.matched, with.catalog_number.as_str()), ("good", 5, "LSO0051"));
+        assert_eq!((without.level, without.thumb_url.as_str(), without.cover_url.as_str()), ("good", "", ""));
+        // The same album elsewhere, with lengths but neither barcode nor catalogue number
+        let mut plain = discogs_release::as_release(&release(true), false, "", "");
+        plain["barcode"] = json!("");
+        plain["label-info"] = json!([]);
+        let other = judge("musicbrainz", &[plain], &album).remove(0);
+        assert!(other.score > without.score, "{} {}", other.score, without.score);
+        assert!(with.score > other.score, "a barcode that fits decides between equal track lists");
+    }
+
+    #[test]
+    fn test_discogs_searches_and_hits() {
+        let mut album = sibelius();
+        album.barcode = "8 22231 10512 1".into();
+        album.catalog_number = "LSO 0051".into();
+        let searches = discogs_searches(&album, "").concat();
+        assert_eq!(searches[..2], ["barcode=822231105121", "catno=LSO%200051"]);
+        assert!(searches[2].starts_with("q=Sibelius"));
+        assert_eq!(discogs_searches(&album, "4710149123456").concat(), ["barcode=4710149123456"]);
+        assert_eq!(discogs_searches(&album, "Kind of Blue").concat(), ["q=Kind%20of%20Blue"]);
+        let hit = |id: u64, title: &str, catno: &str, master: u64| json!({ "id": id, "type": "release", "title": title, "catno": catno, "master_id": master });
+        let same = "London Symphony Orchestra - Sibelius: Symphonies Nos. 3 & 7";
+        let reply = json!({ "results": [hit(1, "Somebody - Else", "", 5), hit(2, same, "", 6), hit(3, same, "", 6), hit(4, same, "", 6), hit(5, same, "LSO0051", 6)] });
+        assert_eq!(best_discogs_hits(&reply, &album), ["5", "2", "1"], "two of each album, the known pressing first");
+    }
+
+    #[tokio::test]
+    async fn test_discogs_needs_a_token() {
+        let found = search_discogs(&sibelius(), "").await;
+        assert_eq!((found.status, found.releases.len()), ("off", 0));
     }
 
     /// Asks the real services: `cargo test -p <app> album_edit -- --ignored --nocapture`
@@ -1055,5 +1452,32 @@ mod tests {
         let mut details = details_of("musicbrainz", &release, &album, musicbrainz_credits(&release));
         details.release.cover_url = front_cover_url(&release).await;
         println!("{}", serde_json::to_string_pretty(&details).unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "asks iTunes and MusicBrainz"]
+    async fn test_live_chinese_search() {
+        let tracks = ["愛在西元前", "爸我回來了", "簡單愛", "忍者", "開不了口", "上海一九四三", "對不起", "威廉古堡", "雙截棍", "安靜"];
+        for (title, artist) in [("范特西", "周杰倫"), ("范特西", "周杰伦")] {
+            let album = EditedAlbum {
+                title: title.into(),
+                artist: artist.into(),
+                tracks: tracks.iter().enumerate().map(|(i, t)| EditedTrack { id: i.to_string(), title: t.to_string(), number: i as u32 + 1, disc: 1, ..Default::default() }).collect(),
+                ..Default::default()
+            };
+            let start = Instant::now();
+            let (shop, mb) = tokio::join!(async { (search_itunes(&album, "").await, start.elapsed()) }, async { (search_musicbrainz(&album, "", None).await, start.elapsed()) });
+            for (outcome, took) in [&shop, &mb] {
+                println!("== {artist} {} {took:?}", outcome.status);
+                for f in &outcome.releases {
+                    println!("{:5} {:.2} {}/{} of {:2} | {} | {} | {} {} {} {} {} | {}", f.level, f.score, f.matched, f.local_count, f.track_count, f.title, f.artist, f.year, f.label, f.catalog_number, f.barcode, f.country, f.id);
+                }
+            }
+            if let Some(best) = mb.0.releases.first() {
+                let release = full_musicbrainz_release(&best.id).await.unwrap();
+                let d = details_of("musicbrainz", &release, &album, musicbrainz_credits(&release));
+                println!("{:?}\n{:?}", d.tracks.iter().map(|t| &t.title).collect::<Vec<_>>(), d.credits.iter().map(|c| &c.name).collect::<HashSet<_>>());
+            }
+        }
     }
 }

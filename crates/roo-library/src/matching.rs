@@ -1153,13 +1153,9 @@ pub fn build_search_queries_for_album(album_title: &str, primary_artist_raw: &st
         }
     }
 
-    let simp_title = fold_traditional_to_simplified(&clean_title);
-    let simp_artist = fold_traditional_to_simplified(&primary_artist);
-    if !simp_title.is_empty() && !simp_artist.is_empty() {
-        push_q(&format!("{} {}", simp_title, simp_artist));
-    }
-    if !simp_title.is_empty() {
-        push_q(&simp_title);
+    for (title, artist) in crate::han_traditional::both_scripts_of(&clean_title, &primary_artist) {
+        push_q(&format!("{title} {artist}"));
+        push_q(&title);
     }
     if !core_title.is_empty() {
         if !primary_artist.is_empty() {

@@ -1,4 +1,5 @@
 use super::*;
+use roo_library::han_traditional::{either_name, either_phrase};
 use super::bio::*;
 
 // =========================================================================
@@ -175,11 +176,11 @@ pub(crate) async fn fetch_online_genre(
         let art_clause = if primary_artist.is_empty() {
             String::new()
         } else {
-            format!("+AND+artist:{}", urlencoding::encode(&format!("\"{}\"", primary_artist)))
+            format!("+AND+artist:{}", urlencoding::encode(&either_name(&primary_artist)))
         };
         let mb_url = format!(
             "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}{}&fmt=json&limit=5",
-            urlencoding::encode(&format!("\"{}\"", mb_title)),
+            urlencoding::encode(&either_phrase(mb_title)),
             art_clause
         );
         let request = client
@@ -871,7 +872,7 @@ pub(super) enum RatingFetchHttpOutcome<T> {
     NetworkError,
 }
 
-pub(super) fn extract_discogs_api_url_from_web_url(raw_url: &str) -> Option<(bool, String)> {
+pub(crate) fn extract_discogs_api_url_from_web_url(raw_url: &str) -> Option<(bool, String)> {
     let lower = raw_url.trim().to_ascii_lowercase();
     if !lower.contains("discogs.com/") {
         return None;
@@ -1032,6 +1033,24 @@ pub(super) async fn fetch_discogs_json(
     }
 }
 
+/// One document of the Discogs API for something a person is waiting for. `missing`, `busy`,
+/// `denied` (the token is not accepted) or `failed` when there is none.
+pub(crate) async fn discogs_get(path: &str) -> Result<serde_json::Value, &'static str> {
+    let ua = concat!("rooPlayer/", env!("CARGO_PKG_VERSION"), " (https://github.com/tzungli/roop2)");
+    match fetch_discogs_json(shared_http_client(), ua, &format!("https://api.discogs.com/{path}"), false).await {
+        RatingFetchHttpOutcome::Hit(v) => Ok(v),
+        RatingFetchHttpOutcome::Miss => Err("missing"),
+        RatingFetchHttpOutcome::RateLimited => Err("busy"),
+        RatingFetchHttpOutcome::AuthFailed => Err("denied"),
+        RatingFetchHttpOutcome::NetworkError => Err("failed"),
+    }
+}
+
+/// A Discogs name without the "(2)" that tells namesakes apart and the "*" of another spelling.
+pub(crate) fn plain_discogs_name(raw: &str) -> String {
+    strip_discogs_numeric_disambiguation(raw.trim().trim_end_matches('*')).to_string()
+}
+
 pub(super) async fn fetch_discogs_rating_from_api_url(
     client: &reqwest::Client,
     ua: &str,
@@ -1078,11 +1097,11 @@ pub(super) async fn try_fetch_musicbrainz_rating(
     let art_clause = if pq.primary_artist.is_empty() {
         String::new()
     } else {
-        format!("+AND+artist:{}", urlencoding::encode(&format!("\"{}\"", pq.primary_artist)))
+        format!("+AND+artist:{}", urlencoding::encode(&either_name(&pq.primary_artist)))
     };
     let mb_search_url = format!(
         "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}{}&fmt=json&limit=5",
-        urlencoding::encode(&format!("\"{}\"", pq.clean_title)),
+        urlencoding::encode(&either_phrase(&pq.clean_title)),
         art_clause
     );
     let request = client
@@ -1774,13 +1793,9 @@ async fn fetch_compilation_track_credits(
         if !track_has_composer && !track_has_lyricist && mb_lookups < 5 {
             mb_lookups += 1;
             let mb_q = if tr_primary_art.is_empty() {
-                format!("recording:\"{}\"", tr_clean.replace('"', ""))
+                format!("recording:{}", either_phrase(&tr_clean))
             } else {
-                format!(
-                    "recording:\"{}\" AND artist:\"{}\"",
-                    tr_clean.replace('"', ""),
-                    tr_primary_art.replace('"', "")
-                )
+                format!("recording:{} AND artist:{}", either_phrase(&tr_clean), either_name(&tr_primary_art))
             };
             let mb_url = format!(
                 "https://musicbrainz.org/ws/2/recording/?query={}&inc=artist-rels+work-rels&fmt=json&limit=4",

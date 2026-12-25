@@ -8,7 +8,18 @@
   const text = (v) => String(v == null ? '' : v).trim();
   const norm = (v) => text(v).replace(/\s+/g, ' ').toLowerCase();
 
-  const SOURCES = { musicbrainz: 'MusicBrainz', itunes: 'iTunes', tidal: 'TIDAL' };
+  const SOURCES = { musicbrainz: 'MusicBrainz', itunes: 'iTunes', tidal: 'TIDAL', discogs: 'Discogs' };
+  // Discogs 的使用條款要求資料旁要有這段文字並連回該頁
+  const sourceTag = (r) => (r.source === 'discogs'
+    ? `<a class="album-edit-credit-link" href="${escapeXml(r.url)}" data-link data-i18n-skip>Data provided by Discogs</a>`
+    : `<span data-i18n-skip>${SOURCES[r.source]}</span>`);
+  function openLink(e) {
+    const link = e.target.closest('[data-link]');
+    if (!link) return false;
+    e.preventDefault();
+    api().openExternal(link.href);
+    return true;
+  }
   const LEVELS = { good: '相符', maybe: '可能相符', weak: '差異較大' };
   const FIELDS = {
     title: 'albumEditTitleInput', artist: 'albumEditArtistInput', year: 'albumEditYearInput', genre: 'albumEditGenreInput',
@@ -341,12 +352,12 @@
     if (hits.length) renderResults();
   }
 
-  const SOURCE_STATUS = { searching: '搜尋中', busy: '忙碌中，請稍後再試', failed: '無法連線', off: '未登入' };
+  const SOURCE_STATUS = { searching: '搜尋中', busy: '忙碌中，請稍後再試', failed: '無法連線', off: '未登入', denied: 'Token 無效' };
 
   function renderResults() {
     const states = Object.entries(SOURCES).filter(([k]) => s.search[k]).map(([k, name]) => {
       const r = s.search[k];
-      const note = SOURCE_STATUS[r.status] || `${r.releases.length} 筆`;
+      const note = (k === 'discogs' && r.status === 'off' ? '未設定 Token' : SOURCE_STATUS[r.status]) || `${r.releases.length} 筆`;
       return `<span class="album-edit-source-state${r.status === 'searching' ? ' is-busy' : ''}"><span data-i18n-skip>${name}</span> <span>${note}</span></span>`;
     });
     el('albumEditSearchStatus').innerHTML = states.join('');
@@ -365,7 +376,7 @@
     }
     s.shown = shown;
     box.innerHTML = shown.map((r, i) => {
-      const facts = [r.year, r.label, r.catalogNumber, r.country].filter(Boolean).join(' · ');
+      const facts = [r.year, r.label, r.catalogNumber, r.format, r.country].filter(Boolean).join(' · ');
       const current = s.release && s.release.id === r.id && s.release.source === r.source;
       return `<div class="album-edit-result is-${r.level}${current ? ' is-current' : ''}">
         <img src="${escapeXml(r.thumbUrl || '')}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
@@ -378,7 +389,7 @@
           <span class="album-edit-level">${LEVELS[r.level]}</span>
           ${r.sameCover ? '<span class="album-edit-same">封面相同</span>' : ''}
           <span title="這個版本共 ${r.trackCount} 首">符合 ${r.matched}/${r.localCount} 首</span>
-          <span data-i18n-skip>${SOURCES[r.source]}</span>
+          ${sourceTag(r)}
         </div>
         <button type="button" class="btn ${i === 0 && r.level === 'good' && !current ? 'btn-primary' : 'btn-secondary'} btn-compact" data-pick="${i}"${s.loading ? ' disabled' : ''}>${s.loading === r ? '讀取中' : (current ? '已帶入' : '帶入')}</button>
       </div>`;
@@ -518,7 +529,7 @@
     box.style.display = s.release ? '' : 'none';
     if (!s.release) { box.innerHTML = ''; return; }
     box.innerHTML = `
-      <div class="album-edit-release-name"><span data-i18n-skip>${escapeXml(s.release.title)}</span><span class="is-muted" data-i18n-skip>${SOURCES[s.release.source]}</span></div>
+      <div class="album-edit-release-name"><span data-i18n-skip>${escapeXml(s.release.title)}</span><span class="is-muted">${sourceTag(s.release)}</span></div>
       <div class="album-edit-release-parts">${PARTS.map(([k, name]) => `<label class="album-edit-check"><input type="checkbox" data-part="${k}"${s.parts[k] ? ' checked' : ''}${hasPart(s.release, k) ? '' : ' disabled'}><span>${name}</span></label>`).join('')}</div>
       <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumEditUndo">還原</button>`;
   }
@@ -1046,6 +1057,7 @@
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); search(); }
     });
     el('albumEditSearchResults').addEventListener('click', (e) => {
+      if (openLink(e)) return;
       if (e.target.closest('[data-more]')) { s.showWeak = true; renderResults(); return; }
       const btn = e.target.closest('[data-pick]');
       if (btn && !s.loading) pick(s.shown[Number(btn.dataset.pick)]);
@@ -1061,7 +1073,7 @@
       renderCredits();
       refreshSummary();
     });
-    el('albumEditRelease').addEventListener('click', (e) => { if (e.target.id === 'btnAlbumEditUndo') undoRelease(); });
+    el('albumEditRelease').addEventListener('click', (e) => { if (openLink(e)) return; if (e.target.id === 'btnAlbumEditUndo') undoRelease(); });
     const tabs = [...document.querySelectorAll('#albumEditTabs [data-tab]')];
     tabs.forEach((tab) => {
       tab.addEventListener('click', () => showTab(tab.dataset.tab));
