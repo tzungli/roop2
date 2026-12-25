@@ -971,7 +971,15 @@
             </div>
             <div class="album-detail-meta">
               <div class="detail-tag">ALBUM</div>
-              <h1 class="detail-title" id="detailTitle">Album Title</h1>
+              <div class="detail-title-row">
+                <h1 class="detail-title" id="detailTitle">Album Title</h1>
+                <button type="button" class="btn btn-secondary" id="btnEditAlbumDetail" style="display: none;" title="編輯專輯" aria-label="編輯專輯">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
+                    <path d="M12 20h9"/>
+                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                  </svg>
+                </button>
+              </div>
               <div class="detail-artist-line">
                 <span class="detail-artist" id="detailArtist">Artist Name</span>
               </div>
@@ -1025,12 +1033,6 @@
                   <svg class="lib-toggle-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
                     <line x1="12" y1="5" x2="12" y2="19"/>
                     <line x1="5" y1="12" x2="19" y2="12"/>
-                  </svg>
-                </button>
-                <button type="button" class="btn btn-secondary" id="btnEditAlbumDetail" style="display: none;" title="編輯專輯" aria-label="編輯專輯">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
-                    <path d="M12 20h9"/>
-                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/>
                   </svg>
                 </button>
                 <button type="button" class="btn btn-secondary" id="btnSplitAlbumDetail" style="display: none;" title="拆開專輯" aria-label="拆開專輯">
