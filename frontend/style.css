@@ -3325,6 +3325,23 @@ tr.missing-file > td,
   color: var(--text-main);
 }
 
+/* 編輯按鈕放在專輯名稱右方，與播放等常用按鈕分開；名稱換行時對齊第一行 */
+.detail-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.detail-title-row .detail-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.detail-title-row #btnEditAlbumDetail {
+  flex: none;
+  margin-top: 8px;
+}
+
 .detail-artist-line {
   display: flex;
   align-items: center;
@@ -3455,7 +3472,7 @@ tr.missing-file > td,
 .detail-actions #btnFavAlbumDetail,
 .detail-actions #btnListenLaterAlbumDetail,
 .detail-actions #btnTidalLibraryToggle,
-.detail-actions #btnEditAlbumDetail,
+.detail-title-row #btnEditAlbumDetail,
 .detail-actions #btnSplitAlbumDetail {
   width: 30px;
   height: 30px;
@@ -3479,7 +3496,7 @@ tr.missing-file > td,
 .detail-actions #btnFavAlbumDetail svg,
 .detail-actions #btnListenLaterAlbumDetail svg,
 .detail-actions #btnTidalLibraryToggle svg,
-.detail-actions #btnEditAlbumDetail svg,
+.detail-title-row #btnEditAlbumDetail svg,
 .detail-actions #btnSplitAlbumDetail svg {
   display: block;
   pointer-events: none;
@@ -19564,11 +19581,11 @@ body.roo-window-hidden *::after {
   background: var(--album-accent-hover);
 }
 
-:is(.detail-actions, .artist-detail-actions, .kkbox-detail-actions, .tidal-detail-actions) .btn-secondary {
+:is(.detail-title-row, .detail-actions, .artist-detail-actions, .kkbox-detail-actions, .tidal-detail-actions) .btn-secondary {
   color: var(--text-sub);
 }
 
-:is(.detail-actions, .artist-detail-actions, .kkbox-detail-actions, .tidal-detail-actions) .btn-secondary:hover {
+:is(.detail-title-row, .detail-actions, .artist-detail-actions, .kkbox-detail-actions, .tidal-detail-actions) .btn-secondary:hover {
   color: var(--text-main);
 }
 
