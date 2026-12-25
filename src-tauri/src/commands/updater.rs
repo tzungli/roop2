@@ -149,6 +149,12 @@ fn select_release_files(
     (picked, checksums_url)
 }
 
+/// When this program was built, only to show it. Empty in a published version; see `build.rs`.
+#[tauri::command]
+pub fn app_build_time() -> &'static str {
+    option_env!("ROOPLAYER_BUILD_TIME").unwrap_or("")
+}
+
 #[tauri::command]
 pub async fn updater_check() -> Result<serde_json::Value, String> {
     let current_ver = env!("CARGO_PKG_VERSION").to_string();

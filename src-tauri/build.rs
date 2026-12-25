@@ -30,8 +30,44 @@ fn embed_build_keys() {
     }
 }
 
+/// "2026-12-26 07:30" in Taiwan, which is UTC+8 all year.
+fn taiwan_time(unix_secs: u64) -> String {
+    let minutes = (unix_secs + 8 * 3600) / 60;
+    let (day_minutes, mut days) = (minutes % 1440, minutes / 1440);
+    let is_leap = |y: u64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let mut year = 1970;
+    while days >= 365 + u64::from(is_leap(year)) {
+        days -= 365 + u64::from(is_leap(year));
+        year += 1;
+    }
+    let lengths = [31, 28 + u64::from(is_leap(year)), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut month = 0;
+    while days >= lengths[month] {
+        days -= lengths[month];
+        month += 1;
+    }
+    format!("{year}-{:02}-{:02} {:02}:{:02}", month + 1, days + 1, day_minutes / 60, day_minutes % 60)
+}
+
+/// The player shows when it was built beside its version, so that builds of the same version can
+/// be told apart. Published versions (`--profile dist`, or built on GitHub) show the version only,
+/// and debug builds too, for they would otherwise be compiled again every time.
+fn embed_build_time() {
+    println!("cargo:rerun-if-env-changed=CI");
+    let out_dir = std::env::var("OUT_DIR").unwrap_or_default().replace('\\', "/");
+    if std::env::var_os("CI").is_some() || !out_dir.contains("/release/build/") {
+        return;
+    }
+    // A file that never exists: the time is taken anew at every build
+    println!("cargo:rerun-if-changed={out_dir}/always");
+    if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        println!("cargo:rustc-env=ROOPLAYER_BUILD_TIME={}", taiwan_time(now.as_secs()));
+    }
+}
+
 fn main() {
     embed_build_keys();
+    embed_build_time();
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=icons/icon.png");
     println!("cargo:rerun-if-changed=icons/32x32.png");

@@ -934,6 +934,7 @@
 
     // App Metadata & Auto-Updater
     getAppVersion: () => '0.2.4',
+    getBuildTime: () => invoke('app_build_time'),
     checkForUpdates: () => invoke('updater_check'),
     downloadAndInstallUpdate: (payload) => invoke('updater_download_and_install', payload),
     onUpdateProgress: (callback) => listen('updater:progress', callback),

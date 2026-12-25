@@ -37332,6 +37332,15 @@ function updateTidalUIStatus() {
   let isChecking = false;
   let isDownloading = false;
 
+  // 自行編譯的版本，在版本後面加上編譯的日期時間；正式發布的版本沒有這個時間
+  let buildTime = '';
+  if (window.electronAPI && typeof window.electronAPI.getBuildTime === 'function') {
+    window.electronAPI.getBuildTime().then((time) => {
+      buildTime = time ? ` (${time})` : '';
+      if (buildTime) document.querySelectorAll('[data-app-version]').forEach((el) => { el.textContent += buildTime; });
+    }).catch(() => {});
+  }
+
   const formatMb = (bytes) => {
     const n = Number(bytes) || 0;
     return n > 0 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : '';
@@ -37345,7 +37354,7 @@ function updateTidalUIStatus() {
   function openUpdateModal(info) {
     if (!modal || !info) return;
     latestUpdateInfo = info;
-    if (curVerEl) curVerEl.textContent = `v${info.currentVersion}`;
+    if (curVerEl) curVerEl.textContent = `v${info.currentVersion}${buildTime}`;
     if (latestVerEl) latestVerEl.textContent = `v${info.latestVersion}`;
     if (sizeEl) sizeEl.textContent = info.assetSize ? `(${formatMb(info.assetSize)})` : '';
     if (notesEl) notesEl.textContent = (info.releaseNotes || '').trim() || `新版本 v${info.latestVersion} 已發佈，包含最新功能與錯誤修正。`;

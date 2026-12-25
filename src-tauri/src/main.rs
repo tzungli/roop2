@@ -785,6 +785,7 @@ async fn main() {
             commands::media_cache::media_cache_set_dir,
             commands::media_cache::media_cache_set_limit,
             // Auto-updater commands (GitHub Releases + SHA-256 verification)
+            app_build_time,
             updater_check,
             updater_download_and_install,
             // Persistent Disk Artist Portrait Cache (20,000 LRU + local thumbnails)
