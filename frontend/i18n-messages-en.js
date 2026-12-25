@@ -699,7 +699,6 @@ window.I18N_MESSAGE_TEMPLATES = [
   ['外部音訊擷取啟動失敗：‖', 'Failed to start audio capture: ‖'],
   ['正在分析 ‖ / ‖ 首 (‖%)', 'Analyzing ‖ / ‖ tracks (‖%)'],
   ['播放音樂中，已暫停分析 (‖ / ‖ 首 • ‖%)', 'Analysis paused during playback (‖ / ‖ tracks • ‖%)'],
-  ['正在分析曲目 ReplayGain 音量 (‖ / ‖)...', 'Analyzing ReplayGain loudness (‖ / ‖)...'],
   ['✅ 掃描完成：‖', '✅ Scan complete: ‖'],
   ['❌ 掃描失敗：‖', '❌ Scan failed: ‖'],
   ['⚠️ 無法開啟 ASIO 控制台：‖', '⚠️ Cannot open ASIO Control Panel: ‖'],

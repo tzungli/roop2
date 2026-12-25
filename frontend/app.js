@@ -3758,8 +3758,8 @@ function syncReplayGainPlaybackPauseState(force = false) {
   if (window.electronAPI && typeof window.electronAPI.setReplayGainPlaybackPausedNative === 'function') {
     return window.electronAPI.setReplayGainPlaybackPausedNative(paused)
       .then((status) => {
-        if (status && typeof syncReplayGainWaveIndicator === 'function') {
-          syncReplayGainWaveIndicator(status);
+        if (status && typeof syncReplayGainScanProgress === 'function') {
+          syncReplayGainScanProgress(status);
         }
         return status;
       })
@@ -32493,7 +32493,6 @@ function bindAudioCaptureEvents() {
 
 const RG_AUTO_SCAN_STORAGE_KEY = 'rooplayer_rg_auto_scan';
 let _rgBgEventsBound = false;
-let _rgWaveHideTimer = null;
 let _rgScanScheduled = false;
 
 function getReplayGainAutoScanPref() {
@@ -32505,9 +32504,7 @@ function getReplayGainAutoScanPref() {
   }
 }
 
-function syncReplayGainWaveIndicator(payload = null) {
-  const navTracks = document.getElementById('navItemTracks');
-  const waveEl = document.getElementById('rgScanWaveIndicator');
+function syncReplayGainScanProgress(payload = null) {
   const progressTextEl = document.getElementById('rgScanProgressText');
   const p = payload || {};
   const enabled = p.enabled !== undefined ? !!p.enabled : getReplayGainAutoScanPref();
@@ -32530,38 +32527,6 @@ function syncReplayGainWaveIndicator(payload = null) {
       progressTextEl.textContent = '';
     }
   }
-
-  if (!waveEl) return;
-  if (isScanning) {
-    if (_rgWaveHideTimer) {
-      clearTimeout(_rgWaveHideTimer);
-      _rgWaveHideTimer = null;
-    }
-    if (total > 0) {
-      waveEl.title = `正在分析曲目 ReplayGain 音量 (${processed} / ${total})...`;
-    } else {
-      waveEl.title = '正在分析曲目 ReplayGain 音量...';
-    }
-    waveEl.classList.add('is-scanning');
-    waveEl.setAttribute('aria-hidden', 'false');
-    if (navTracks) navTracks.setAttribute('aria-busy', 'true');
-  } else {
-    const applyHide = () => {
-      _rgWaveHideTimer = null;
-      waveEl.classList.remove('is-scanning');
-      waveEl.setAttribute('aria-hidden', 'true');
-      if (navTracks) navTracks.removeAttribute('aria-busy');
-    };
-    if (!enabled || pausedByPlayback) {
-      if (_rgWaveHideTimer) {
-        clearTimeout(_rgWaveHideTimer);
-        _rgWaveHideTimer = null;
-      }
-      applyHide();
-    } else if (!_rgWaveHideTimer) {
-      _rgWaveHideTimer = setTimeout(applyHide, 180);
-    }
-  }
 }
 
 function setReplayGainAutoScanPref(enabled, startIfEnabled = true) {
@@ -32574,13 +32539,13 @@ function setReplayGainAutoScanPref(enabled, startIfEnabled = true) {
   if (cb) cb.checked = val;
   if (lbl) lbl.textContent = val ? '是' : '否';
   if (!val) {
-    syncReplayGainWaveIndicator({ enabled: false, scanning: false });
+    syncReplayGainScanProgress({ enabled: false, scanning: false });
   }
   const applyNative = async () => {
     await syncReplayGainPlaybackPauseState(true);
     if (window.electronAPI && typeof window.electronAPI.setReplayGainAutoScanNative === 'function') {
       const status = await window.electronAPI.setReplayGainAutoScanNative(val, startIfEnabled);
-      if (status) syncReplayGainWaveIndicator(status);
+      if (status) syncReplayGainScanProgress(status);
     }
   };
   applyNative().catch(() => {});
@@ -32591,7 +32556,7 @@ function initReplayGainBackgroundEvents() {
   _rgBgEventsBound = true;
   if (window.electronAPI && typeof window.electronAPI.onReplayGainScanState === 'function') {
     window.electronAPI.onReplayGainScanState((payload) => {
-      syncReplayGainWaveIndicator(payload);
+      syncReplayGainScanProgress(payload);
     });
   }
   if (window.electronAPI && typeof window.electronAPI.onReplayGainUpdated === 'function') {
@@ -33900,7 +33865,7 @@ function openAdvancedSettings(tabName = 'general') {
   if (window.electronAPI && typeof window.electronAPI.getReplayGainScanStatusNative === 'function') {
     window.electronAPI.getReplayGainScanStatusNative()
       .then((status) => {
-        if (status) syncReplayGainWaveIndicator(status);
+        if (status) syncReplayGainScanProgress(status);
       })
       .catch(() => {});
   }
