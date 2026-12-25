@@ -564,6 +564,25 @@ impl RelationIndex {
         Self { groups, group_of, people, songs, labels, people_on, songs_on, labels_on }
     }
 
+    /// Tracks of two albums with the same song by different performers, and whether the writers agree.
+    pub(crate) fn songs_by_others(&self) -> impl Iterator<Item = (&[String], &[String], bool)> {
+        self.songs.iter().flat_map(|song| {
+            song.on.iter().enumerate().flat_map(move |(i, a)| {
+                song.on[i + 1..].iter().filter_map(move |b| {
+                    if a.performers.is_empty() || b.performers.is_empty() || !a.performers.is_disjoint(&b.performers) {
+                        return None;
+                    }
+                    let sure = match song.same(a, b) {
+                        SameSong::ByWriters => true,
+                        SameSong::ByTitle if song.title_is_enough() => false,
+                        _ => return None,
+                    };
+                    Some((a.track_ids.as_slice(), b.track_ids.as_slice(), sure))
+                })
+            })
+        })
+    }
+
     fn person_reason(&self, id: usize, here: &Part, there: &Part, src: &Group, cand: &Group, key_is_here: bool, key_is_there: bool) -> Option<RelationReason> {
         let person = &self.people[id];
         if key_is_here && key_is_there {

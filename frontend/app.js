@@ -9921,7 +9921,7 @@ const ARTIST_DETAIL_TABS = [
 ];
 
 function setArtistDetailTab(tabKey, isUserAction = false) {
-  // 關係圖的資料還沒查完時先記下來，分頁出現後再切過去
+  // 關聯圖的資料還沒查完時先記下來，分頁出現後再切過去
   const isWaiting = tabKey === 'relations' && document.getElementById('artistTabRelations').hidden;
   artistDetailTabState.wantsRelations = isWaiting;
   const nextTab = (!isWaiting && ARTIST_DETAIL_TABS.some(([key]) => key === tabKey)) ? tabKey : 'releases';
@@ -9940,7 +9940,7 @@ function setArtistDetailTab(tabKey, isUserAction = false) {
   if (nextTab === 'relations' && window.RooArtistMap) window.RooArtistMap.onTab();
 }
 
-/** 資料足夠畫出關係圖時才有這個分頁。 */
+/** 有關聯的人時才有這個分頁。 */
 function showArtistRelationsTab(isShown) {
   document.getElementById('artistTabRelations').hidden = !isShown;
   if (!isShown) return;

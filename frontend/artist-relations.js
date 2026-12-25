@@ -1,8 +1,8 @@
-/* 藝術家頁的關係圖分頁：誰和誰參與過同一首歌。比對與計分在 crates/roo-library 的 artist_relations.rs。 */
+/* 藝術家頁的關聯圖分頁：誰和誰參與過同一首歌，以及誰也錄過同一首歌。比對與計分在 crates/roo-library 的 artist_relations.rs。 */
 (function () {
   'use strict';
 
-  const KINDS = [['write', '詞曲'], ['make', '製作與編曲'], ['perform', '同唱同奏'], ['member', '團員與團體']];
+  const KINDS = [['write', '詞曲'], ['make', '製作與編曲'], ['perform', '同唱同奏'], ['member', '團員與團體'], ['cover', '錄過同一首歌']];
   const MEMBERS = {
     member: '成員', band: '所屬團體', subgroup: '子團體', collaboration: '合作計畫', orchestra: '指揮的樂團',
     conductor: '指揮', teacher: '老師', student: '學生', support: '協力樂手',
@@ -75,6 +75,7 @@
       wroteTogether: '一起寫歌',
       madeTogether: '製作或編曲同一首歌',
       playedTogether: '在同一首歌演奏',
+      recordedToo: '各自錄過同一首歌',
     }[r.how].trim();
   }
 
@@ -86,10 +87,16 @@
   }
 
   function reasonHtml(r, me, them) {
-    const rows = r.examples.map((s) => `<li>${s.title ? `〈${escapeXml(s.title)}〉` : ''}<small>${escapeXml(s.album)}${s.year ? `・${s.year}` : ''}</small></li>`).join('');
+    const rows = r.examples.map((s) => {
+      const text = `<span>${s.title ? `〈${escapeXml(s.title)}〉` : ''}<small>${escapeXml(s.album)}${s.year ? `・${s.year}` : ''}</small></span>`;
+      return s.trackId
+        ? `<li><button type="button" class="tie-song" data-play="${escapeXml(s.trackId)}">${text}
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg></button></li>`
+        : `<li>${text}</li>`;
+    }).join('');
     const left = r.songs + r.albums - r.examples.length;
     return `<li class="relation-reason" style="--c:${colour(r.kind)}"><b>${escapeXml(sentence(r, me, them))}</b>
-      <p><span>${countText(r.songs, r.albums)}</span>${detailHtml(r)}</p>
+      <p><span>${countText(r.songs, r.albums)}</span>${detailHtml(r)}${r.verified ? '' : '<span>只比對到歌名</span>'}</p>
       <ul class="tie-songs" data-i18n-skip>${rows}</ul>${left > 0 ? `<p><span>還有 ${left} 首</span></p>` : ''}</li>`;
   }
 
@@ -116,8 +123,8 @@
     const one = picked();
     const me = graph.center.name;
     if (!one) {
-      side.innerHTML = `${headHtml(graph.center)}<p class="relation-count">共 ${graph.total} 位有合作關係</p>
-        ${graph.nodes.map((n, i) => `<button type="button" class="relation-item tie-item" data-pick="n${i}">${portraitHtml(n) || '<u></u>'}
+      side.innerHTML = `${headHtml(graph.center)}<p class="relation-count">共 ${graph.total} 位有關聯</p>
+        ${graph.nodes.map((n, i) => `${n.main === 'cover' && i > 0 && graph.nodes[i - 1].main !== 'cover' ? '<h5 class="tie-via">錄過同一首歌</h5>' : ''}<button type="button" class="relation-item tie-item" data-pick="n${i}">${portraitHtml(n) || '<u></u>'}
           <b data-i18n-skip>${escapeXml(n.name)}</b>
           <span class="tie-marks">${n.strands.map((s) => `<i style="background:${colour(s.kind)}"></i>`).join('')}
           ${n.songs + n.wholeAlbums ? `<span>${countText(n.songs, n.wholeAlbums)}</span>` : ''}</span></button>`).join('')}`;
@@ -212,7 +219,7 @@
       const widths = n.strands.map((s) => (s.kind === 'member' ? 4 : Math.min(9, 1.8 + 1.7 * Math.log2(s.count))));
       let at = -(widths.reduce((a, b) => a + b, 0) + 2 * (widths.length - 1)) / 2;
       n.strands.forEach((s, k) => {
-        lines.push(line(boxes.mid, boxes[`n${i}`], at + widths[k] / 2, n.uncertain ? 'is-doubt' : '', `stroke:${colour(s.kind)};stroke-width:${widths[k].toFixed(1)}`, `n${i}`));
+        lines.push(line(boxes.mid, boxes[`n${i}`], at + widths[k] / 2, n.uncertain || !s.verified ? 'is-doubt' : '', `stroke:${colour(s.kind)};stroke-width:${widths[k].toFixed(1)}`, `n${i}`));
         at += widths[k] + 2;
       });
     });
@@ -268,7 +275,7 @@
     draw();
   }
 
-  /** 開啟藝術家頁時先看資料夠不夠，夠了才有這個分頁。 */
+  /** 開啟藝術家頁時先看有沒有關聯的人，有才有這個分頁。 */
   async function open(name) {
     page = name;
     center = name;
@@ -279,13 +286,23 @@
     if (!api().getArtistRelationsNative) return;
     const found = await api().getArtistRelationsNative({ name, options: { limit: 1, far: 0 } }).catch(() => null);
     if (page !== name || state.currentArtistDetail !== name) return;
-    showArtistRelationsTab(!!found && found.enough);
+    showArtistRelationsTab(!!found && found.nodes.length > 0);
   }
 
   function select(what) {
     selected = selected === what ? '' : what;
     mark();
     drawSide();
+  }
+
+  /** 播放列出的那個版本，接著播同一個原因列出的其他歌。 */
+  function playSong(button) {
+    const ids = [...button.closest('ul').querySelectorAll('[data-play]')].map((b) => b.dataset.play);
+    const byId = new Map((state.tracks || []).filter((t) => ids.includes(String(t.id))).map((t) => [String(t.id), t]));
+    const tracks = ids.map((id) => byId.get(id)).filter(Boolean);
+    const at = tracks.indexOf(byId.get(button.dataset.play));
+    if (at >= 0) playTrackList(tracks, at);
+    else showToast('曲庫中找不到這首歌');
   }
 
   function init() {
@@ -301,7 +318,8 @@
         if (selected && e.target.closest('#artistMapStage')) select(selected);
         return;
       }
-      if (hit.dataset.kind) {
+      if (hit.dataset.play) playSong(hit);
+      else if (hit.dataset.kind) {
         if (!without.delete(hit.dataset.kind)) without.add(hit.dataset.kind);
         hit.setAttribute('aria-pressed', String(!without.has(hit.dataset.kind)));
         load();

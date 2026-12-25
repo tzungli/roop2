@@ -37,7 +37,8 @@ impl RelationCache {
     fn artists(&self, catalog: &Arc<LibraryCatalog>, db: &LibraryDatabase) -> Result<Arc<ArtistIndex>, String> {
         keep(&self.artists, catalog, db.artist_ties_stamp(), || {
             let (sources, ties) = db.artist_relation_sources()?;
-            Ok(ArtistIndex::build(catalog, &sources, &ties))
+            let albums = self.get(catalog, db).map_err(anyhow::Error::msg)?;
+            Ok(ArtistIndex::build(catalog, &sources, &ties, &albums))
         })
     }
 }
