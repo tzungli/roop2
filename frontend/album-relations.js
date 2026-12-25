@@ -246,7 +246,7 @@
         const far = Math.min(1, (small ? 0.62 : 0.56) + 0.5 * (1 - m.near));
         m.size = Math.round((small ? 34 : 44) + (small ? 18 : 32) * m.near);
         const wide = m.n.albumTitle.length * (/[\u3000-\u9fff]/.test(m.n.albumTitle) ? 12.5 : 7) > nodeW - 8;
-        m.box = { x: cx + Math.cos(angle) * (W / 2 - nodeW / 2) * far, y: cy + Math.sin(angle) * (H / 2 - 60) * far, w: nodeW + 6, h: m.size + (wide ? 66 : 48) };
+        m.box = { x: cx + Math.cos(angle) * (W / 2 - nodeW / 2) * Math.min(1, far * 1.3), y: cy + Math.sin(angle) * (H / 2 - 60) * far, w: nodeW + 6, h: m.size + (wide ? 60 : 44) };
         items.push(m.box);
       });
       turn += (0.35 * Math.PI * 2) / slots;
