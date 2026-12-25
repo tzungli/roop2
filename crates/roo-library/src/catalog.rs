@@ -657,7 +657,7 @@ impl LibraryCatalog {
             let alb_pos = if let Some(&existing_pos) = album_map.get(&album_key) {
                 existing_pos
             } else {
-                let init_artist = if !t.is_tidal && !t.album_artist.trim().is_empty() && !is_unknown_artist_label(&t.album_artist) {
+                let init_artist = if !t.album_artist.trim().is_empty() && !is_unknown_artist_label(&t.album_artist) {
                     t.album_artist.trim().to_string()
                 } else {
                     t.artist.clone()

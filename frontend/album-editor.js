@@ -1,4 +1,5 @@
-/* 編輯本機專輯：封面、專輯資料、曲目、製作人員，以及從線上版本整張帶入。只寫入本機資料庫。 */
+/* 編輯專輯：封面、專輯資料、曲目、製作人員，以及從線上版本整張帶入。只寫入本機資料庫。
+   音樂庫裡的 TIDAL 專輯也一樣，改過的欄位優先於 TIDAL 傳來的資料。 */
 (function () {
   'use strict';
 
@@ -543,9 +544,10 @@
 
   // ---------- 開啟、關閉、儲存 ----------
   function open(album) {
-    const tracks = ((album && !album.isTidal && album.tracks) || []).filter(isLocalTrack);
+    const tidal = !!(album && album.isTidal);
+    const tracks = ((album && album.tracks) || []).filter(tidal ? (t) => t && t.id && t.isTidal : isLocalTrack);
     if (!tracks.length) {
-      showToast('此專輯沒有可編輯的本機曲目');
+      showToast('此專輯沒有可編輯的曲目');
       return;
     }
     bind();
@@ -560,7 +562,7 @@
       seconds: Number(t.duration) || 0, pair: -1,
     }));
     s = {
-      source: album, key: canonicalAlbumKeyForJs(album), filePath: String(tracks[0].filePath || ''),
+      source: album, tidal, key: canonicalAlbumKeyForJs(album), filePath: tidal ? '' : String(tracks[0].filePath || ''),
       album: fields, tracks: rows, credits: [], cover: {}, creditsLoaded: false, release: null, before: null, parts: {},
       search: {}, searchRun: 0, shown: [], showWeak: false, loading: null, scopeOpen: null, saving: false,
       orig: copy({ album: fields, tracks: rows, credits: [] }),
@@ -571,7 +573,10 @@
     el('albumEditSyncTrackArtist').checked = new Set(rows.map((t) => norm(t.artist)).filter(Boolean)).size <= 1;
     el('albumEditSearchQuery').value = '';
     el('albumEditSearchQuery').placeholder = [fields.title, fields.artist].filter(Boolean).join(' ');
-    window.albumSound.open(rows.map((t, i) => ({
+    // 聲音辨識要讀取本機檔案
+    el('albumEditTabSound').hidden = tidal;
+    el('btnAlbumEditTidalOriginal').hidden = !RooTidalEdits.has(album);
+    window.albumSound.open((tidal ? [] : rows).map((t, i) => ({
       id: t.id, path: String(tracks[i].filePath || ''), title: t.title, artist: t.artist, album: text(tracks[i].album) || fields.title,
       albumArtist: fields.artist, number: Number(t.number) || 0, disc: Number(t.disc) || 0, seconds: t.seconds, cover: String(tracks[i].cover || ''),
     })), {
@@ -670,7 +675,8 @@
   function moveAlbumMarks(before, after) {
     const oldKey = getListenLaterKey(before);
     const newKey = getListenLaterKey(after);
-    if (oldKey !== newKey) {
+    // TIDAL 專輯的評分與稍後聆聽以專輯編號為鍵，不受改名影響
+    if (!after.isTidal && oldKey !== newKey) {
       const stars = getAlbumRating(before);
       if (stars) {
         if (!getAlbumRating(after)) setAlbumRating(after, stars);
@@ -715,17 +721,19 @@
     for (const { role } of payload.credits) if (['composer', 'lyricist', 'producer', 'arranger'].includes(role)) t[role] = null;
   }
 
+  /** 音樂庫與每個播放佇列裡的曲目；佇列裡的可能是各自的一份。 */
+  const everyTrack = () => new Set([state.tracks, state.queue, ...Object.values(state.zones || {}).map((z) => z && z.queue)].flatMap((l) => l || []));
+
   /** 把存好的內容套到畫面上的曲目與正在播放的歌。 */
   function applySaved(payload, res) {
     const coverPath = res.coverPath === null || res.coverPath === undefined ? undefined : (res.coverPath || null);
     const ids = new Set(payload.trackIds);
     const edits = new Map(payload.tracks.map((t) => [t.id, t]));
-    for (const t of state.tracks) {
-      if (t && ids.has(String(t.id)) && !t.isTidal) updateTrack(t, payload, edits.get(String(t.id)), coverPath);
+    for (const t of everyTrack()) {
+      if (t && ids.has(String(t.id))) updateTrack(t, payload, edits.get(String(t.id)), coverPath);
     }
-    const current = state.currentTrack;
-    if (current && ids.has(String(current.id)) && !current.isTidal) {
-      updateTrack(current, payload, edits.get(String(current.id)), coverPath);
+    const current = state.queue[state.currentTrackIndex];
+    if (current && ids.has(String(current.id))) {
       refreshPlayerAfterAlbumEdit(current);
     }
   }
@@ -770,9 +778,10 @@
       const ids = new Set(payload.trackIds);
       const before = { title: saving.source.title, artist: saving.source.artist };
       hide();
+      if (saving.tidal) await RooTidalEdits.load();
       rebuildLibraryCollections();
       if (heard || payload.genre !== undefined || payload.albumArtist || payload.album) await refreshGenreClasses();
-      const albums = (state.albums || []).filter((a) => a && !a.isTidal && (a.tracks || []).some((t) => ids.has(String(t.id))));
+      const albums = (state.albums || []).filter((a) => a && !!a.isTidal === saving.tidal && (a.tracks || []).some((t) => ids.has(String(t.id))));
       const album = albums[0];
       // 線上找到的封面記在專輯名稱底下，改名後要跟著走
       for (const a of payload.clearCover ? [] : albums) {
@@ -785,18 +794,69 @@
         if (albums.length === 1 || !heard) moveAlbumMarks(before, album);
         if (payload.label !== undefined || key !== saving.key) await reloadAlbumLabel(album, key, saving.key);
         if (saving.release && saving.release.source === 'musicbrainz' && saving.parts.credits) await link(saving, album, key);
-        if (state.currentView === 'albumDetail' && state.activeAlbumDetail === saving.source) {
+        if (isShown(saving)) {
           openAlbumDetail(albums.find((a) => canonicalAlbumKeyForJs(a) === saving.key) || album, { replace: true });
         }
       }
       renderAll();
-      showToast(failed ? `已更新 ${saved.size} 首曲目，其餘儲存失敗：${(failed && failed.message) || failed}` : (coverKept ? '封面無法下載，已保留原本的封面' : `已更新本機專輯資料 (${saved.size} 首曲目)`));
+      showToast(failed ? `已更新 ${saved.size} 首曲目，其餘儲存失敗：${(failed && failed.message) || failed}` : (coverKept ? '封面無法下載，已保留原本的封面' : `已更新專輯資料 (${saved.size} 首曲目)`));
     } catch (err) {
       if (s === saving) status(`儲存失敗：${(err && err.message) || err}`);
       else console.warn('[AlbumEditor]', err);
     } finally {
       saving.saving = false;
       if (s === saving) el('btnAlbumEditSave').disabled = false;
+    }
+  }
+
+  /** 專輯頁正開著這張專輯；TIDAL 專輯可能是從 TIDAL 開啟的，不是音樂庫的那一份。 */
+  const isShown = (saved) => state.currentView === 'albumDetail'
+    && (state.activeAlbumDetail === saved.source || (saved.tidal && canonicalAlbumKeyForJs(state.activeAlbumDetail) === saved.key));
+
+  /** 放棄這張 TIDAL 專輯的所有修改。 */
+  async function restoreTidalOriginal() {
+    if (!s || s.saving) return;
+    const saving = s;
+    const mine = session;
+    const go = await showAppConfirm({ title: '恢復 TIDAL 原始資料', message: '這張專輯的所有修改都會移除，改回 TIDAL 提供的資料。', confirmText: '恢復', danger: true });
+    if (!go || mine !== session) return;
+    saving.saving = true;
+    el('btnAlbumEditSave').disabled = true;
+    status('正在恢復 TIDAL 原始資料', false);
+    try {
+      if (!await api().restoreTidalOriginalNative(allTrackIds())) throw new Error('找不到這些曲目');
+      const fresh = new Map((await api().getLibraryCatalog()).tracks.filter((t) => t && t.isTidal).map((t) => [String(t.id), t]));
+      const ids = new Set(saving.tracks.map((t) => t.id));
+      const current = state.queue[state.currentTrackIndex];
+      for (const t of everyTrack()) {
+        const now = t && ids.has(String(t.id)) && fresh.get(String(t.id));
+        if (!now) continue;
+        for (const key of ['title', 'artist', 'albumArtist', 'album', 'year', 'genre', 'cover', 'trackNumber', 'diskNumber']) t[key] = now[key];
+        if ('discNumber' in t) t.discNumber = now.diskNumber;
+        for (const key of ['date', 'composer', 'lyricist', 'producer', 'arranger']) t[key] = null;
+        if (t === current) refreshPlayerAfterAlbumEdit(t);
+      }
+      const before = { title: saving.source.title, artist: saving.source.artist };
+      hide();
+      await RooTidalEdits.load();
+      rebuildLibraryCollections();
+      await refreshGenreClasses();
+      const album = RooTidalEdits.libraryAlbum(saving.source);
+      if (album) {
+        moveAlbumMarks(before, album);
+        manualAlbumLabels.delete(saving.key);
+        album.label = '';
+        await reloadAlbumLabel(album, saving.key, saving.key);
+        if (isShown(saving)) openAlbumDetail(album, { replace: true });
+      }
+      renderAll();
+      showToast('已恢復 TIDAL 原始資料');
+    } catch (err) {
+      if (s === saving) status(`恢復失敗：${(err && err.message) || err}`);
+      else console.warn('[AlbumEditor]', err);
+    } finally {
+      saving.saving = false;
+      if (s === saving) el('btnAlbumEditSave').disabled = !changeSummary().length;
     }
   }
 
@@ -968,6 +1028,7 @@
     el('btnCloseAlbumEdit').addEventListener('click', close);
     el('btnAlbumEditCancel').addEventListener('click', close);
     el('btnAlbumEditSave').addEventListener('click', save);
+    el('btnAlbumEditTidalOriginal').addEventListener('click', restoreTidalOriginal);
     bindCover();
     bindTracks();
     bindCredits();
@@ -1002,12 +1063,13 @@
     });
     el('albumEditRelease').addEventListener('click', (e) => { if (e.target.id === 'btnAlbumEditUndo') undoRelease(); });
     const tabs = [...document.querySelectorAll('#albumEditTabs [data-tab]')];
-    tabs.forEach((tab, i) => {
+    tabs.forEach((tab) => {
       tab.addEventListener('click', () => showTab(tab.dataset.tab));
       tab.addEventListener('keydown', (e) => {
         const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
         if (!step) return;
-        const next = tabs[(i + step + tabs.length) % tabs.length];
+        const shown = tabs.filter((x) => !x.hidden);
+        const next = shown[(shown.indexOf(tab) + step + shown.length) % shown.length];
         showTab(next.dataset.tab);
         next.focus();
       });

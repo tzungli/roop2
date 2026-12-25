@@ -82,7 +82,7 @@
     (state.tracks || []).forEach(update);
     (state.queue || []).forEach(update);
     for (const z of Object.values(state.zones || {})) ((z && z.queue) || []).forEach(update);
-    const current = state.currentTrack;
+    const current = state.queue[state.currentTrackIndex];
     if (current && !current.isTidal && byId.has(String(current.id))) {
       update(current);
       refreshPlayerAfterAlbumEdit(current);

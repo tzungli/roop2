@@ -902,12 +902,17 @@ impl LibraryDatabase {
             st.year,
             st.cover_path,
         ])?;
-        Ok(())
+        crate::tidal_edit::refresh_status(conn, &st.album_key)
     }
 
     fn upsert_track_with_conn(conn: &Connection, t: &TrackRecord, preserve_manual: bool) -> Result<()> {
         let eff_path = t.effective_path();
-        let is_tidal_int: i64 = if t.is_tidal || t.tidal_id.is_some() || eff_path.starts_with("tidal://") { 1 } else { 0 };
+        let is_tidal = t.is_tidal || t.tidal_id.is_some() || eff_path.starts_with("tidal://");
+        let is_tidal_int = i64::from(is_tidal);
+        // Edits of TIDAL tracks are kept per field, so that the other fields can follow TIDAL
+        let edited = if is_tidal { crate::tidal_edit::with_edits(conn, t)? } else { None };
+        let t = edited.as_ref().unwrap_or(t);
+        let preserve_manual = preserve_manual && !is_tidal;
         let (mut rg_tg, mut rg_tp, mut rg_ag, mut rg_ap, mut rg_src, mut eff_cover) = (
             t.rg_track_gain,
             t.rg_track_peak,
@@ -1082,8 +1087,8 @@ impl LibraryDatabase {
         for t in tracks {
             let preserve = manual_ids.contains(&t.id);
             Self::upsert_track_with_conn(&tx, t, preserve)?;
-            if preserve {
-                // What the file says is not what the album is called here
+            if preserve || t.is_tidal {
+                // What the file or TIDAL says is not what the album is called here
                 Self::refresh_track_meta_credits_conn(&tx, &t.id)?;
             } else {
                 for c in extract_artist_credits_from_track(t) {
@@ -1156,6 +1161,10 @@ impl LibraryDatabase {
                 keep_tidal_paths.insert(eff_path);
             }
             let _ = Self::upsert_track_with_conn(&tx, t, manual_ids.contains(&t.id));
+            if t.is_tidal {
+                let _ = Self::refresh_track_meta_credits_conn(&tx, &t.id);
+                continue;
+            }
             for c in extract_artist_credits_from_track(t) {
                 let _ = Self::upsert_credit_with_conn(&tx, &c);
             }
@@ -1774,17 +1783,21 @@ impl LibraryDatabase {
         })
     }
 
+    pub(crate) fn track_by_id(conn: &Connection, track_id: &str) -> Result<TrackRecord> {
+        Ok(conn
+            .prepare_cached(
+                "SELECT id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, COALESCE(is_tidal, 0), tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source
+                 FROM tracks WHERE id = ?1",
+            )?
+            .query_row(params![track_id], Self::row_to_track_record)?)
+    }
+
     pub(crate) fn refresh_track_meta_credits_conn(conn: &Connection, track_id: &str) -> Result<()> {
         let _ = conn.execute(
             "DELETE FROM track_credits WHERE track_id = ?1 AND source = 'track_meta'",
             params![track_id],
         );
-        if let Ok(track) = conn.query_row(
-            "SELECT id, path, title, artist, album_artist, album, year, genre, track_number, disk_number, duration, sample_rate, bits_per_sample, format, cover_path, date_added, COALESCE(is_tidal, 0), tidal_id, tidal_album_id, audio_quality, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rg_source
-             FROM tracks WHERE id = ?1",
-            params![track_id],
-            Self::row_to_track_record,
-        ) {
+        if let Ok(track) = Self::track_by_id(conn, track_id) {
             for c in extract_artist_credits_from_track(&track) {
                 let _ = Self::upsert_credit_with_conn(conn, &c);
             }
@@ -1830,19 +1843,21 @@ impl LibraryDatabase {
                 if id.is_empty() {
                     continue;
                 }
-                let open = !manual_ids.contains(id);
+                let manual = manual_ids.contains(id);
+                let own = if manual { crate::tidal_edit::changed_fields(&tx, id)? } else { None };
+                let open = |field: &str| !manual || own.as_ref().is_some_and(|f| !f.contains(field));
                 let changed = stmt.execute(params![
                     id,
-                    p.genre.as_deref().filter(|_| open),
-                    p.artist.as_deref().filter(|_| open),
-                    p.album_artist.as_deref().filter(|_| open),
-                    p.album.as_deref().filter(|_| open),
-                    p.title.as_deref().filter(|_| open),
-                    p.year.filter(|&y| y > 0 && open),
+                    p.genre.as_deref().filter(|_| open("genre")),
+                    p.artist.as_deref().filter(|_| open("artist")),
+                    p.album_artist.as_deref().filter(|_| open("albumArtist")),
+                    p.album.as_deref().filter(|_| open("album")),
+                    p.title.as_deref().filter(|_| open("title")),
+                    p.year.filter(|&y| y > 0 && open("year")),
                     p.sample_rate.filter(|&sr| sr > 0),
                     p.bits_per_sample.filter(|&bps| bps > 0),
                     p.format.as_deref(),
-                    p.cover_path.as_deref(),
+                    p.cover_path.as_deref().filter(|_| own.is_none() || open("cover")),
                     p.audio_quality.as_deref(),
                     p.rg_track_gain.filter(|v| v.is_finite()),
                     p.rg_track_peak.filter(|v| v.is_finite() && *v > 0.0),
@@ -4971,7 +4986,7 @@ mod tests {
     }
 
     #[test]
-    fn test_update_album_metadata_local_only_and_preserves_tidal() {
+    fn test_update_album_metadata_leaves_other_tracks_alone() {
         let db = LibraryDatabase::in_memory().unwrap();
         let local_t = TrackRecord {
             id: "loc_1".to_string(),
@@ -5032,7 +5047,7 @@ mod tests {
         db.bulk_upsert_tracks(&[local_t.clone(), tidal_t.clone()]).unwrap();
 
         let upd = crate::AlbumMetadataUpdate {
-            track_ids: vec!["loc_1".to_string(), "tidal_1".to_string()],
+            track_ids: vec!["loc_1".to_string()],
             album: Some("New Local Album".to_string()),
             album_artist: Some("New Artist".to_string()),
             artist: Some("New Artist".to_string()),
@@ -5043,7 +5058,7 @@ mod tests {
             ..Default::default()
         };
         let updated = db.update_album_metadata(&upd).unwrap();
-        assert_eq!(updated, 1, "Only local track must be updated, TIDAL track must be refused");
+        assert_eq!(updated, 1);
 
         let all = db.get_all_tracks().unwrap();
         let loc_after = all.iter().find(|t| t.id == "loc_1").unwrap();

@@ -17873,6 +17873,11 @@ button.np-info-chip:hover {
   color: #b91c1c;
 }
 
+.album-edit-foot [hidden],
+.album-edit-tabs [hidden] {
+  display: none;
+}
+
 .album-edit-foot .btn:disabled {
   opacity: 0.45;
   cursor: default;

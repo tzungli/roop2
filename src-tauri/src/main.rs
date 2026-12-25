@@ -683,6 +683,7 @@ async fn main() {
             library_pick_cover_image,
             library_update_album_metadata,
             library_earlier_covers,
+            library_restore_tidal_original,
             library_read_track_lyrics,
             library_export,
             library_import,

@@ -1,9 +1,10 @@
-//! Everything a person changes about a local album by hand. The audio files are never touched, and
+//! Everything a person changes about an album in the library by hand. The audio files are never touched, and
 //! neither rescans nor online lookups overwrite what is stored here.
 //!
 //! Uses rows of the existing `metadata_kv_cache` table, so no database upgrade is needed:
 //! `manual_track` (title and numbers per track), `manual_genre`, `manual_credits` (which credit roles of a track or
 //! album are the person's own), `album_label`, `album_details` and `previous_cover` (covers a track had before).
+//! For TIDAL albums `tidal_edit` keeps what TIDAL says next to it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,7 +24,7 @@ pub const SOURCE_MANUAL: &str = "manual";
 const COVERS_KEPT: usize = 5;
 
 /// Condition for `ON CONFLICT DO UPDATE` on `metadata_kv_cache`: rows a person wrote stay.
-pub(crate) const KEEP_MANUAL_ROWS: &str = "WHERE NOT (metadata_kv_cache.namespace IN ('album_label', 'album_details', 'manual_track', 'manual_genre')
+pub(crate) const KEEP_MANUAL_ROWS: &str = "WHERE NOT (metadata_kv_cache.namespace IN ('album_label', 'album_details', 'manual_track', 'manual_genre', 'tidal_edit', 'tidal_edit_album')
     AND metadata_kv_cache.value_json LIKE '%\"manual\":true%')";
 
 pub(crate) const ROLES: [&str; 7] = ["artist", "producer", "composer", "lyricist", "arranger", "musician", "engineer"];
@@ -157,11 +158,28 @@ pub(crate) fn local_track_ids(conn: &Connection, wanted: &[String]) -> Result<Ve
     Ok(out)
 }
 
+/// The tracks among `wanted` that are in the library, TIDAL ones included.
+fn library_track_ids(conn: &Connection, wanted: &[String]) -> Result<Vec<String>> {
+    let mut seen = HashSet::new();
+    let mut stmt = conn.prepare_cached("SELECT 1 FROM tracks WHERE id = ?1")?;
+    let mut out = Vec::new();
+    for id in wanted.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if seen.insert(id) && stmt.exists(params![id])? {
+            out.push(id.to_string());
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn album_key_of(conn: &Connection, track_id: &str) -> Result<String> {
-    Ok(conn.prepare_cached("SELECT album, album_artist, artist FROM tracks WHERE id = ?1")?.query_row(params![track_id], |r| {
-        let (album, album_artist, artist): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        Ok(canonical_album_key(false, None, &album, if album_artist.trim().is_empty() { &artist } else { &album_artist }))
-    })?)
+    Ok(conn
+        .prepare_cached("SELECT album, album_artist, artist, COALESCE(is_tidal, 0), tidal_album_id FROM tracks WHERE id = ?1")?
+        .query_row(params![track_id], |r| {
+            let (album, album_artist, artist): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            let album_id: Option<String> = r.get(4)?;
+            let artist = if album_artist.trim().is_empty() { &artist } else { &album_artist };
+            Ok(canonical_album_key(r.get(3)?, album_id.as_deref(), &album, artist))
+        })?)
 }
 
 /// The albums that local tracks belong to.
@@ -279,18 +297,25 @@ fn trimmed(v: &Option<String>) -> Option<&str> {
 }
 
 impl LibraryDatabase {
-    /// Stores what a person changed about a local album, all of it or nothing. Refuses TIDAL tracks.
+    /// Stores what a person changed about an album, all of it or nothing.
     pub fn update_album_metadata(&self, upd: &AlbumMetadataUpdate) -> Result<usize> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let ids = local_track_ids(&tx, &upd.track_ids)?;
+        let ids = library_track_ids(&tx, &upd.track_ids)?;
         if ids.is_empty() {
             return Ok(0);
         }
         let old_keys: Vec<String> = ids.iter().map(|id| album_key_of(&tx, id)).collect::<Result<_>>()?;
 
+        let tidal: HashSet<&str> =
+            ids.iter().filter_map(|id| crate::tidal_edit::is_tidal(&tx, id).map(|t| t.then_some(id.as_str())).transpose()).collect::<Result<_>>()?;
+        for key in ids.iter().zip(&old_keys).filter(|(id, _)| tidal.contains(id.as_str())).map(|(_, key)| key).collect::<HashSet<_>>() {
+            crate::tidal_edit::keep_album(&tx, key)?;
+        }
+
         let edits: HashMap<&str, &TrackEdit> = upd.tracks.iter().map(|t| (t.id.trim(), t)).collect();
         let mut new_artists: Vec<&String> = Vec::new();
+        let mut new_album_artist = false;
         {
             let mut stmt = tx.prepare(
                 "UPDATE tracks
@@ -313,6 +338,7 @@ impl LibraryDatabase {
                     new_artists.push(id);
                 }
                 remember_cover(&tx, id, upd)?;
+                let sent = tidal.contains(id.as_str()).then(|| Self::track_by_id(&tx, id)).transpose()?;
                 let title = edit.and_then(|e| trimmed(&e.title));
                 let chosen_genre = upd.genre.as_deref().map(|g| crate::genre_class::parse_genre_choice(g).0);
                 if let Some(g) = &upd.genre {
@@ -331,6 +357,11 @@ impl LibraryDatabase {
                     edit.and_then(|e| e.track_number),
                     edit.and_then(|e| e.disk_number),
                 ])?;
+                if let Some(sent) = &sent {
+                    let now = Self::track_by_id(&tx, id)?;
+                    new_album_artist |= now.album_artist != sent.album_artist;
+                    crate::tidal_edit::record(&tx, sent, &now)?;
+                }
                 if let Some(e) = edit.filter(|e| title.is_some() || e.track_number.is_some() || e.disk_number.is_some()) {
                     let mut kept = manual_track(&tx, id).unwrap_or_default();
                     kept.manual = true;
@@ -353,11 +384,25 @@ impl LibraryDatabase {
 
         // Another source may still name the performer the person just replaced
         for id in new_artists {
+            if tidal.contains(id.as_str()) {
+                crate::tidal_edit::keep_credits(&tx, &album_key_of(&tx, id)?, id, "artist")?;
+            }
             tx.execute(
                 "DELETE FROM track_credits WHERE track_id = ?1 AND role = 'artist' AND source NOT IN ('track_meta', 'manual')",
                 params![id],
             )?;
             write_kv(&tx, NS_CREDITS, &lock_key(id, "", "artist"), "{}")?;
+        }
+        if new_album_artist {
+            for key in album_keys.iter().filter(|k| k.starts_with("tidal:")) {
+                // TIDAL also lists the artist of the album as a whole
+                crate::tidal_edit::keep_credits(&tx, key, "", "artist")?;
+                tx.execute(
+                    "DELETE FROM track_credits WHERE track_id = '' AND album_key = ?1 AND role = 'artist' AND source NOT IN ('track_meta', 'manual')",
+                    params![key],
+                )?;
+                write_kv(&tx, NS_CREDITS, &lock_key("", key, "artist"), "{}")?;
+            }
         }
         for edit in &upd.credits {
             save_role(&tx, edit, &ids, &new_keys, &album_keys)?;
@@ -381,6 +426,9 @@ impl LibraryDatabase {
             }
         }
 
+        for key in &album_keys {
+            crate::tidal_edit::refresh_status(&tx, key)?;
+        }
         let mut manual_ids = Self::load_manual_edited_track_ids_conn(&tx);
         manual_ids.extend(ids.iter().cloned());
         save_manual_ids(&tx, manual_ids)?;
@@ -392,7 +440,7 @@ impl LibraryDatabase {
     /// Covers these tracks had before, and the one found online for their album.
     pub fn previous_covers(&self, track_ids: &[String]) -> Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
-        let ids = local_track_ids(&conn, track_ids)?;
+        let ids = library_track_ids(&conn, track_ids)?;
         let mut covers: Vec<String> = Vec::new();
         for id in &ids {
             covers.extend(previous_covers_of(&conn, id)?);
@@ -447,6 +495,9 @@ fn save_role(conn: &Connection, edit: &RoleEdit, ids: &[String], keys: &[String]
     targets.extend(album_keys.iter().map(|key| ("", *key)));
     let now = now_unix_secs();
     for (track_id, album_key) in targets {
+        if album_key.starts_with("tidal:") {
+            crate::tidal_edit::keep_credits(conn, album_key, track_id, role)?;
+        }
         // The artist fields of the track are edited there, not here
         if track_id.is_empty() {
             conn.execute("DELETE FROM track_credits WHERE track_id = '' AND album_key = ?1 AND role = ?2", params![album_key, role])?;

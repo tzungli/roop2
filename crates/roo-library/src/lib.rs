@@ -17,6 +17,7 @@ pub mod links;
 pub mod relations;
 pub mod album_edit;
 pub mod album_merge;
+pub mod tidal_edit;
 pub mod missing;
 
 pub use scanner::*;
@@ -37,4 +38,5 @@ pub use links::LinkSource;
 pub use relations::*;
 pub use album_edit::*;
 pub use album_merge::*;
+pub use tidal_edit::{NS_TIDAL_ALBUM, NS_TIDAL_TRACK};
 pub use missing::MovedTrack;

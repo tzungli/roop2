@@ -1310,7 +1310,7 @@ pub async fn library_update_album_metadata(
     payload: UpdateAlbumMetadataPayload,
 ) -> Result<serde_json::Value, String> {
     if payload.changes.track_ids.is_empty() {
-        return Err("未指定任何本機曲目".to_string());
+        return Err("未指定任何曲目".to_string());
     }
 
     let final_cover_path: Option<String> = if payload.clear_cover {
@@ -1344,6 +1344,21 @@ pub async fn library_update_album_metadata(
         "updated": updated,
         "coverPath": final_cover_path
     }))
+}
+
+/// Undoes everything a person changed about the TIDAL albums of these tracks.
+#[tauri::command]
+pub async fn library_restore_tidal_original(state: State<'_, LibraryState>, track_ids: Vec<String>) -> Result<usize, String> {
+    let db = state.db.clone();
+    let restored = tokio::task::spawn_blocking(move || {
+        let restored = db.restore_tidal_original(&track_ids).map_err(|e| e.to_string())?;
+        db.refresh_genres().map_err(|e| e.to_string())?;
+        Ok::<usize, String>(restored)
+    })
+    .await
+    .map_err(|e| format!("restore tidal original join error: {}", e))??;
+    state.invalidate_catalog();
+    Ok(restored)
 }
 
 #[tauri::command]
@@ -2115,6 +2130,8 @@ pub async fn library_export(
                 "manual_track": kv(roo_library::NS_TRACK),
                 "manual_credits": kv(roo_library::NS_CREDITS),
                 "manual_genre": kv(roo_library::NS_MANUAL_GENRE),
+                "tidal_edit": kv(roo_library::NS_TIDAL_TRACK),
+                "tidal_edit_album": kv(roo_library::NS_TIDAL_ALBUM),
                 "album_merge": kv(roo_library::NS_MERGE),
                 "album_merge_track": kv(roo_library::NS_MERGE_TRACK),
                 "album_merge_dismissed": kv(roo_library::NS_MERGE_DISMISSED),
@@ -2146,6 +2163,23 @@ pub async fn library_export(
     .map_err(|e| format!("export join error: {}", e))??;
 
     Ok(summary)
+}
+
+/// The stored edits of a TIDAL track from a backup, with a cover of its own at its place here.
+fn tidal_edit_with_restored_cover(value: &serde_json::Value, restored: &std::collections::HashMap<String, String>) -> String {
+    let mut edits = match value {
+        serde_json::Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
+        v => v.clone(),
+    };
+    let here = edits
+        .pointer("/fields/cover/now")
+        .and_then(|v| v.as_str())
+        .and_then(extract_custom_cover_filename)
+        .and_then(|name| restored.get(&name).cloned());
+    if let Some(path) = here {
+        edits["fields"]["cover"]["now"] = path.into();
+    }
+    edits.to_string()
 }
 
 /// What a person changed by hand in the library a backup was made from.
@@ -2568,6 +2602,8 @@ pub async fn library_import(
             };
             state.db.import_merges(groups, members, &from_backup, &cover).map_err(|e| format!("還原合併專輯失敗: {}", e))?;
         }
+        // Edits of TIDAL albums that are not in the library wait here until the album is added
+        let here: std::collections::HashSet<&String> = existing_tracks.values().filter(|id| !added_ids.contains(*id)).collect();
         for (ns, val) in kv_obj.iter().filter(|(ns, _)| ![roo_library::NS_MERGE, roo_library::NS_MERGE_TRACK].contains(&ns.as_str())) {
             if let Some(entries_obj) = val.as_object() {
                 let mut batch = Vec::with_capacity(entries_obj.len());
@@ -2577,7 +2613,11 @@ pub async fn library_import(
                         roo_library::NS_CREDITS => roo_library::locked_track_id(ek),
                         _ => None,
                     };
-                    if track.is_some_and(|id| !added_ids.contains(id)) {
+                    if track.is_some_and(|id| !added_ids.contains(id)) || (ns == roo_library::NS_TIDAL_TRACK && here.contains(ek)) {
+                        continue;
+                    }
+                    if ns == roo_library::NS_TIDAL_TRACK {
+                        batch.push((ek.clone(), tidal_edit_with_restored_cover(ev, &restored_covers), now_ms));
                         continue;
                     }
                     if let Some(s) = ev.as_str() {
@@ -4576,6 +4616,22 @@ mod tests {
         // A rescan of the file does not undo it
         db.bulk_upsert_tracks(&[track("here", "File Artist", "File Album")]).unwrap();
         assert_eq!(db.get_all_tracks().unwrap()[0].artist, "Right Artist");
+    }
+
+    #[test]
+    fn a_backup_brings_back_the_own_cover_of_a_tidal_track() {
+        let name = "custom_3482a104816074ba.jpg";
+        let restored = std::collections::HashMap::from([(name.to_string(), format!("E:/new/covers/{name}"))]);
+        let row = serde_json::json!({ "manual": true, "albumId": "9", "fields": {
+            "title": { "now": "Mine", "tidal": "Theirs" },
+            "cover": { "now": format!("C:/old/covers/{name}"), "tidal": "https://resources.tidal.com/x.jpg" }
+        }});
+        for value in [row.clone(), serde_json::Value::String(row.to_string())] {
+            let out: serde_json::Value = serde_json::from_str(&tidal_edit_with_restored_cover(&value, &restored)).unwrap();
+            assert_eq!(out["fields"]["cover"]["now"], format!("E:/new/covers/{name}"));
+            assert_eq!(out["fields"]["cover"]["tidal"], "https://resources.tidal.com/x.jpg");
+            assert_eq!(out["fields"]["title"], row["fields"]["title"]);
+        }
     }
 
     fn write_test_wav(path: &Path, num_frames: usize) {

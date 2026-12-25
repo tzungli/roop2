@@ -5995,7 +5995,7 @@
     </div>
   </div>
 
-  <!-- 編輯本機專輯（album-editor.js） -->
+  <!-- 編輯專輯（album-editor.js） -->
   <div id="albumEditModal" class="modal-overlay album-edit-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="albumEditModalTitle">
     <div class="modal-card album-edit-card">
       <div class="album-edit-head">
@@ -6103,6 +6103,7 @@
 
       <div class="album-edit-foot">
         <span id="albumEditStatusText" class="album-edit-status" role="status"></span>
+        <button type="button" class="btn btn-secondary" id="btnAlbumEditTidalOriginal" hidden>恢復 TIDAL 原始資料</button>
         <button type="button" class="btn btn-secondary" id="btnAlbumEditCancel">取消</button>
         <button type="button" class="btn btn-primary" id="btnAlbumEditSave" title="僅更新本機資料庫，不修改音訊檔案">儲存變更</button>
       </div>
@@ -6257,6 +6258,7 @@
   <script defer src="genre-utils.js"></script>
   <script defer src="credits-matcher.js"></script>
   <script defer src="tidal-service.js"></script>
+  <script defer src="tidal-edits.js"></script>
   <script defer src="tidal-artist.js"></script>
   <script defer src="i18n.js"></script>
   <script defer src="device-icons.js"></script>

@@ -3352,7 +3352,7 @@ async function initSqliteAppCaches() {
     }
   }
 
-  if (typeof window.electronAPI.kvCacheGetAllNative === 'function') await loadStoredAlbumLabels();
+  if (typeof window.electronAPI.kvCacheGetAllNative === 'function') await Promise.all([loadStoredAlbumLabels(), RooTidalEdits.load()]);
 
   // Schema v6 normalized SQLite migration + hydration (ledger, play stats, personal & external ratings, KV caches)
   if (typeof window.electronAPI.migrateLegacyFrontendStateNative === 'function') {
@@ -4240,6 +4240,7 @@ window.addEventListener('beforeunload', () => {
 
 function getAlbumKey(album) {
   if (!album) return '';
+  album = RooTidalEdits.names(album);
   return `${(album.title || '').trim()}___${(album.artist || '').trim()}`.toLowerCase();
 }
 
@@ -4943,7 +4944,7 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
     }
 
     if (!albumMap.has(albumKey)) {
-      const initArtist = (!t.isTidal && t.albumArtist && String(t.albumArtist).trim() && !isUnknownArtist(t.albumArtist))
+      const initArtist = (t.albumArtist && String(t.albumArtist).trim() && !isUnknownArtist(t.albumArtist))
         ? String(t.albumArtist).trim()
         : t.artist;
       albumMap.set(albumKey, {
@@ -16069,7 +16070,14 @@ function scheduleCoalescedTidalLibraryRebuild(immediate = false) {
     else if (state.currentView === 'artistDetail' && state.currentArtistDetail) {
       refreshArtistDetailLocalCollection(state.currentArtistDetail);
     } else if (state.currentView === 'albumDetail' && state.activeAlbumDetail && typeof renderAlbumVersions === 'function') {
-      renderAlbumVersions(state.activeAlbumDetail);
+      const own = RooTidalEdits.has(state.activeAlbumDetail) && RooTidalEdits.libraryAlbum(state.activeAlbumDetail);
+      // 重新加入音樂庫的專輯，先前的修改也跟著回來
+      if (own && own.tracks.length && own !== state.activeAlbumDetail) {
+        openAlbumDetail(own, { replace: true });
+      } else {
+        updateAlbumEditButton(state.activeAlbumDetail);
+        renderAlbumVersions(state.activeAlbumDetail);
+      }
     }
   };
   if (_tidalCollectionRebuildTimer) {
@@ -16172,7 +16180,7 @@ async function addTidalAlbumToLibrary(tidalAlbumId, preloadedData = null) {
         copy.cover = copy.cover || album.cover;
         copy.genre = copy.genre || album.genre || 'Pop';
         copy.addedAt = now;
-        return copy;
+        return RooTidalEdits.track(copy, true);
       });
 
       // Deduplicate against state.tracks before appending
@@ -16360,7 +16368,7 @@ async function importAllTidalFavAlbumsToLibrary() {
               tr.cover = tr.cover || alb.cover;
               tr.genre = tr.genre || alb.genre || 'Pop';
               tr.addedAt = now;
-              newTracks.push(tr);
+              newTracks.push(RooTidalEdits.track(tr, true));
             });
             successCount++;
             totalTracksAdded += albData.tracks.length;
@@ -16453,7 +16461,7 @@ async function importTidalFavTracksToLibrary() {
       if (!existingTrackKeys.has(key)) {
         t.isTidal = true;
         t.addedAt = now;
-        newTracks.push(t);
+        newTracks.push(RooTidalEdits.track(t, true));
         existingTrackKeys.add(key);
       }
     });
@@ -16514,7 +16522,19 @@ async function playTidalAlbum(tidalAlbumId) {
   }
 }
 
+// 音樂庫裡的專輯才能編輯；從 TIDAL 開啟的專輯要先加入音樂庫
+function updateAlbumEditButton(album) {
+  const btn = document.getElementById('btnEditAlbumDetail');
+  if (!btn) return;
+  const own = !album.isTidal ? album : isTidalAlbumInLibrary(album.tidalId) && RooTidalEdits.libraryAlbum(album);
+  const editable = !!(own && Array.isArray(own.tracks) && own.tracks.some(tr => tr && tr.id && (album.isTidal ? tr.isTidal
+    : !tr.isTidal && !String(tr.filePath || tr.path || '').toLowerCase().startsWith('tidal://'))));
+  btn.style.display = editable ? 'inline-flex' : 'none';
+  btn.onclick = editable ? (e) => { e.stopPropagation(); openAlbumEditModal(own); } : null;
+}
+
 function updateAlbumDetailLibraryButton(album) {
+  if (album) updateAlbumEditButton(album);
   const btn = document.getElementById('btnTidalLibraryToggle');
   if (!btn) return;
 
@@ -16954,6 +16974,7 @@ async function renderAlbumVersions(album, { forceOnline = false } = {}) {
 
 function openAlbumDetail(album, { replace = false } = {}) {
   if (!album) return;
+  album = RooTidalEdits.album(album);
   RooNav.leave();
   state.activeAlbumDetail = album;
   applyDetailCoverSize(state.detailCoverSize || 'small');
@@ -17093,20 +17114,7 @@ function openAlbumDetail(album, { replace = false } = {}) {
     };
   }
 
-  // Edit Local Album Metadata & Cover button (strictly hidden for TIDAL cloud albums)
-  const btnEditAlbum = document.getElementById('btnEditAlbumDetail');
-  if (btnEditAlbum) {
-    const hasEditableLocalTrack = !album.isTidal
-      && Array.isArray(album.tracks)
-      && album.tracks.some(tr => tr && tr.id && !tr.isTidal && !String(tr.filePath || tr.path || '').toLowerCase().startsWith('tidal://'));
-    btnEditAlbum.style.display = hasEditableLocalTrack ? 'inline-flex' : 'none';
-    btnEditAlbum.onclick = hasEditableLocalTrack
-      ? (e) => {
-          e.stopPropagation();
-          openAlbumEditModal(album);
-        }
-      : null;
-  }
+  updateAlbumEditButton(album);
 
   document.getElementById('btnSplitAlbumDetail').style.display = window.RooAlbumMerge.mergeIdOf(album) ? 'inline-flex' : 'none';
 
@@ -17280,7 +17288,7 @@ async function playAlbum(album) {
 
 function playTrackList(tracks, startIndex = 0) {
   if (typeof captureQueueSession === 'function') captureQueueSession('replace');
-  state.queue = [...tracks];
+  state.queue = [...RooTidalEdits.tracks(tracks)];
   state.currentTrackIndex = startIndex;
   if (state.isShuffle) {
     generateShuffleOrder(startIndex);
@@ -29044,6 +29052,8 @@ function setupScannerEvents() {
           } catch (_) {}
         }
 
+        await RooTidalEdits.load();
+
         // 3.66. Merge Listen Later Albums
         if (res.importedListenLater && Array.isArray(res.importedListenLater)) {
           const curLL = getListenLaterAlbums();
@@ -36231,6 +36241,7 @@ async function initTidalStreaming() {
   if (typeof TidalService !== 'undefined') {
     tidalService = new TidalService();
     window.tidalService = tidalService;
+    RooTidalEdits.follow(tidalService);
 
     // When an expired access token (HTTP 401) is detected in the TIDAL subsystem,
     // prompt re-login only while the user is actually on the TIDAL page.
@@ -37520,6 +37531,7 @@ function updateTidalUIStatus() {
 
 // 專輯編輯視窗（album-editor.js）改到正在播放的專輯時，播放列一起更新
 function refreshPlayerAfterAlbumEdit(track) {
+  if (onlineBarMode() || hasActiveExternalSource()) return;
   if (playerTitle) playerTitle.textContent = track.title;
   if (playerArtist) setPlayerArtistLine(track);
   if (!playerCoverImg) return;
