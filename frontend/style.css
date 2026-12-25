@@ -24446,6 +24446,7 @@ html:not([data-os="mac"]) .mac-only {
 .album-pick-bar .btn,
 #btnOpenAlbumMerge,
 #btnAlbumMergeAll,
+#btnAlbumMergeTick,
 #btnAlbumMergePick {
   border-radius: 2px;
 }
@@ -24458,7 +24459,8 @@ html:not([data-os="mac"]) .mac-only {
 
 .album-merge-card .btn:disabled,
 .album-pick-bar .btn:disabled,
-#btnAlbumMergeAll:disabled {
+#btnAlbumMergeAll:disabled,
+#btnAlbumMergeTick:disabled {
   opacity: 0.4;
   cursor: default;
 }
