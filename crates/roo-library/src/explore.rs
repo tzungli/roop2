@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+/// `metadata_kv_cache` namespaces: answers from MusicBrainz, and which artist a person picked.
+pub const NS_EXPLORE: &str = "explore_v1";
+pub const NS_EXPLORE_PICKED: &str = "explore_artist";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistChoice {

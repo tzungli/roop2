@@ -57,14 +57,14 @@ fn total(points: impl Iterator<Item = f32>) -> f32 {
 }
 
 /// Background singers, assistants and unnamed "performers" are a weaker link.
-fn is_minor_part(role_raw: &str) -> bool {
+pub(crate) fn is_minor_part(role_raw: &str) -> bool {
     let raw = role_raw.to_lowercase();
     ["background", "backing", "choir", "chorus", "assistant", "vocalist", "additional", "和聲", "associated performer", "studio musician", "second eng"]
         .iter()
         .any(|w| raw.contains(w))
 }
 
-fn is_company(name: &str) -> bool {
+pub(crate) fn is_company(name: &str) -> bool {
     let lower = name.to_lowercase();
     ["唱片", "公司", "有限", "著作", "出版", "音樂事業", "music publish", "publishing", "entertainment", "copyright", "public domain", "not documented"]
         .iter()
@@ -74,12 +74,12 @@ fn is_company(name: &str) -> bool {
 }
 
 /// "Satomi" may be anybody, "林夕" or "Koji Tamaki" hardly.
-fn is_single_word(name: &str) -> bool {
+pub(crate) fn is_single_word(name: &str) -> bool {
     let name = name.trim();
     name.chars().count() < 2 || (name.is_ascii() && !name.contains(' '))
 }
 
-fn is_han_or_kana(c: char) -> bool {
+pub(crate) fn is_han_or_kana(c: char) -> bool {
     matches!(c, '\u{3041}'..='\u{30fa}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')
 }
 

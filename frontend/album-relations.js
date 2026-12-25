@@ -390,7 +390,7 @@
     }).observe(el('relationStage'));
   }
 
-  window.RooRelations = { renderVersions, onTab };
+  window.RooRelations = { renderVersions, onTab, spread };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

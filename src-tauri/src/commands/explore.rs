@@ -10,15 +10,12 @@ use tauri::State;
 use roo_library::{
     artists_called, canonical_album_key, escape_lucene_term, is_collective_artist, is_telling_name, mark_owned, now_unix_secs,
     person_match_key, relations_of, releases_on_page, ArtistChoice, ArtistRelation, ArtistRelease, LibraryCatalog, LibraryDatabase,
-    OwnedAlbum,
+    OwnedAlbum, NS_EXPLORE as CACHE, NS_EXPLORE_PICKED as PICKED,
 };
 
 use crate::commands::identify::{fetch_musicbrainz, Fetched};
 use crate::commands::library::LibraryState;
 
-/// `metadata_kv_cache` namespaces: answers from MusicBrainz, and which artist a person picked.
-const CACHE: &str = "explore_v1";
-const PICKED: &str = "explore_artist";
 const KEEP_SECS: u64 = 30 * 86_400;
 const PAGE: usize = 100;
 const NOBODY: &str = "none";

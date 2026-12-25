@@ -95,14 +95,14 @@ const TO: &str = "丢并干乱亘亚汲夫伫布占徊并来仑侣局俣系侠�
 
 static TABLE: std::sync::LazyLock<Vec<(char, char)>> = std::sync::LazyLock::new(|| FROM.chars().zip(TO.chars()).collect());
 
-pub(super) fn fold_han_char(ch: char) -> char {
+pub fn fold_han_char(ch: char) -> char {
     if !('\u{4e00}'..='\u{9fff}').contains(&ch) {
         return ch;
     }
     TABLE.binary_search_by_key(&ch, |&(from, _)| from).map_or(ch, |i| TABLE[i].1)
 }
 
-pub(super) fn fold_han(text: &str) -> String {
+pub fn fold_han(text: &str) -> String {
     text.chars().map(fold_han_char).collect()
 }
 

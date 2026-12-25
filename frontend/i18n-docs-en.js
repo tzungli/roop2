@@ -90,6 +90,11 @@
                 <li><strong>Other Versions of These Songs</strong>: the same songs by other performers in your library. The writers of those marked "Same title" are not confirmed.</li>
               </ul>
 
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Artist Page</h4>
+              <ul>
+                <li><strong>Relations</strong>: draws the people who worked on the same songs as this artist. The color of a line stands for songwriting, production and arranging, performing or band membership, and a thicker line means more songs. The outer ring holds other artists reached through these people. Select a person to see the songs, or to put that person in the center. A dashed line marks a name that others may share. The tab is not shown when the library has too few credits.</li>
+              </ul>
+
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Now Playing Screen</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">Click the cover in the player bar to open it. The buttons at the top right switch between lyrics, cover, hi-fi mode, album details and track list.</p>
               <ul>

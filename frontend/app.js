@@ -9911,35 +9911,46 @@ function renderArtists() {
 
 // ----------------- Artist Detail View -----------------
 const artistDetailTabState = {
-  activeTab: 'releases', // 'releases' | 'credits'
+  activeTab: 'releases', // 'releases' | 'credits' | 'relations'
+  wantsRelations: false,
   userSwitched: false,
   localTracks: [],
   creditPlayableTracks: [],
   artistName: '',
 };
 
+const ARTIST_DETAIL_TABS = [
+  ['releases', 'artistTabReleases', 'artistTabPanelReleases'],
+  ['credits', 'artistTabCredits', 'artistTabPanelCredits'],
+  ['relations', 'artistTabRelations', 'artistTabPanelRelations'],
+];
+
 function setArtistDetailTab(tabKey, isUserAction = false) {
-  const nextTab = (tabKey === 'credits') ? 'credits' : 'releases';
+  // 關係圖的資料還沒查完時先記下來，分頁出現後再切過去
+  const isWaiting = tabKey === 'relations' && document.getElementById('artistTabRelations').hidden;
+  artistDetailTabState.wantsRelations = isWaiting;
+  const nextTab = (!isWaiting && ARTIST_DETAIL_TABS.some(([key]) => key === tabKey)) ? tabKey : 'releases';
   artistDetailTabState.activeTab = nextTab;
   if (isUserAction) artistDetailTabState.userSwitched = true;
 
-  const tabReleases = document.getElementById('artistTabReleases');
-  const tabCredits = document.getElementById('artistTabCredits');
-  const panelReleases = document.getElementById('artistTabPanelReleases');
-  const panelCredits = document.getElementById('artistTabPanelCredits');
+  for (const [key, tabId, panelId] of ARTIST_DETAIL_TABS) {
+    const tab = document.getElementById(tabId);
+    const panel = document.getElementById(panelId);
+    if (tab) {
+      tab.setAttribute('aria-selected', String(key === nextTab));
+      tab.tabIndex = key === nextTab ? 0 : -1;
+    }
+    if (panel) panel.style.display = key === nextTab ? '' : 'none';
+  }
+  if (nextTab === 'relations' && window.RooArtistMap) window.RooArtistMap.onTab();
+}
 
-  if (tabReleases) {
-    const isRel = nextTab === 'releases';
-    tabReleases.setAttribute('aria-selected', isRel ? 'true' : 'false');
-    tabReleases.tabIndex = isRel ? 0 : -1;
-  }
-  if (tabCredits) {
-    const isCred = nextTab === 'credits';
-    tabCredits.setAttribute('aria-selected', isCred ? 'true' : 'false');
-    tabCredits.tabIndex = isCred ? 0 : -1;
-  }
-  if (panelReleases) panelReleases.style.display = (nextTab === 'releases') ? '' : 'none';
-  if (panelCredits) panelCredits.style.display = (nextTab === 'credits') ? '' : 'none';
+/** 資料足夠畫出關係圖時才有這個分頁。 */
+function showArtistRelationsTab(isShown) {
+  document.getElementById('artistTabRelations').hidden = !isShown;
+  if (!isShown) return;
+  document.getElementById('artistProfileTabs').style.display = 'flex';
+  if (artistDetailTabState.wantsRelations) setArtistDetailTab('relations', true);
 }
 
 function getArtistDetailPlayableTracks() {
@@ -9997,26 +10008,20 @@ async function openArtistDetail(artistInput, options = {}) {
   artistDetailTabState.artistName = artistName;
 
   const profileTabsEl = document.getElementById('artistProfileTabs');
-  const tabReleases = document.getElementById('artistTabReleases');
-  const tabCredits = document.getElementById('artistTabCredits');
-  if (tabReleases && tabCredits) {
-    tabReleases.onclick = () => setArtistDetailTab('releases', true);
-    tabCredits.onclick = () => setArtistDetailTab('credits', true);
-    const onTabKeyDown = (e, currentKey) => {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
-        e.preventDefault();
-        const targetKey = (e.key === 'Home')
-          ? 'releases'
-          : (e.key === 'End')
-            ? 'credits'
-            : (currentKey === 'releases' ? 'credits' : 'releases');
-        setArtistDetailTab(targetKey, true);
-        const targetBtn = (targetKey === 'credits') ? tabCredits : tabReleases;
-        if (targetBtn) targetBtn.focus();
-      }
+  showArtistRelationsTab(false);
+  for (const [key, tabId] of ARTIST_DETAIL_TABS) {
+    const tab = document.getElementById(tabId);
+    if (!tab) continue;
+    tab.onclick = () => setArtistDetailTab(key, true);
+    tab.onkeydown = (e) => {
+      const shown = ARTIST_DETAIL_TABS.map(([k, id]) => [k, document.getElementById(id)]).filter(([, t]) => t && !t.hidden);
+      const at = shown.findIndex(([k]) => k === key);
+      const to = { ArrowLeft: (at || shown.length) - 1, ArrowRight: (at + 1) % shown.length, Home: 0, End: shown.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      setArtistDetailTab(shown[to][0], true);
+      shown[to][1].focus();
     };
-    tabReleases.onkeydown = (e) => onTabKeyDown(e, 'releases');
-    tabCredits.onkeydown = (e) => onTabKeyDown(e, 'credits');
   }
 
   if (initialTab === 'credits') {
@@ -10136,6 +10141,7 @@ async function openArtistDetail(artistInput, options = {}) {
 
   // 2-5: Load Credits & Collaborators (Producer / Composer / Lyricist / Arranger / Musician)
   loadArtistDetailCredits(artistName, { localAlbums, initialTab, initialRole });
+  if (window.RooArtistMap) window.RooArtistMap.open(artistName);
 
   if (window.RooExplore) window.RooExplore.renderArtist(artistName, localAlbums, missingAlbums);
 }
@@ -15041,7 +15047,8 @@ async function loadArtistDetailCredits(artistName, { localAlbums = [], initialTa
     const hasCredits = allAlbums.length > 0 || allTracks.length > 0;
 
     if (profileTabsEl) {
-      profileTabsEl.style.display = (hasCredits || initialTab === 'credits') ? 'flex' : 'none';
+      const hasMap = !document.getElementById('artistTabRelations').hidden;
+      profileTabsEl.style.display = (hasCredits || hasMap || initialTab === 'credits') ? 'flex' : 'none';
     }
     if (creditTabCountEl) {
       creditTabCountEl.textContent = allAlbums.length > 0 ? `(${allAlbums.length})` : '';

@@ -1155,7 +1155,7 @@ pub(super) fn normalize_match_str(s: &str) -> String {
 mod album_match;
 mod bio;
 mod credits;
-mod han_fold;
+use roo_library::han_fold;
 mod lyrics;
 mod lyrics_search;
 

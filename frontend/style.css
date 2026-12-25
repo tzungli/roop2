@@ -24690,6 +24690,281 @@ html:not([data-os="mac"]) .mac-only {
   }
 }
 
+/* ===== 藝術家頁的關係圖（artist-relations.js），版面沿用上面的 .relation-* ===== */
+.artist-map {
+  /* 固定的顏色，不可用隨封面改變的主色 */
+  --tie-write: #d5761d;
+  --tie-make: #4381f1;
+  --tie-perform: #67d283;
+  --tie-member: #ed92e3;
+  margin-bottom: 28px;
+  container: album-relations / inline-size;
+}
+
+[data-theme="light"] .artist-map {
+  --tie-write: #c2410c;
+  --tie-make: #2563eb;
+  --tie-perform: #0c835a;
+  --tie-member: #b5239c;
+}
+
+.artist-map [hidden],
+.artist-profile-tabs [hidden] {
+  display: none;
+}
+
+.artist-map .relation-stage line.is-far:not(.is-dim) {
+  opacity: 0.5;
+}
+
+.tie-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: 150px;
+  padding: 5px 10px 6px;
+  border: 0;
+  border-radius: 2px;
+  font: inherit;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--text-main);
+  background: var(--overview-tonal-hover);
+  box-shadow: inset 0 3px var(--c);
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.tie-node b {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tie-node i {
+  display: flex;
+  gap: 0 8px;
+  justify-content: center;
+  overflow: hidden;
+  font-size: 12px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-sub);
+}
+
+.tie-node img,
+.tie-item img,
+.artist-map .tie-head img {
+  object-fit: cover;
+  border-radius: 2px;
+  background: var(--overview-tonal);
+}
+
+.tie-node:has(img) {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  column-gap: 9px;
+  align-items: center;
+  max-width: 190px;
+  padding: 3px 10px 0 0;
+  text-align: start;
+}
+
+.tie-node img {
+  grid-row: 1 / 3;
+  width: 42px;
+  height: 42px;
+}
+
+.tie-node:has(img) b {
+  align-self: end;
+}
+
+.tie-node:has(img) i {
+  align-self: start;
+  justify-content: start;
+}
+
+.tie-node:hover {
+  background: color-mix(in srgb, var(--c) 22%, var(--overview-tonal));
+}
+
+.tie-node[aria-pressed="true"] {
+  color: var(--overview-tonal);
+  background: var(--c);
+}
+
+.tie-node[aria-pressed="true"] i {
+  color: inherit;
+}
+
+.tie-node.is-far {
+  --c: var(--text-sub);
+  background: var(--overview-tonal);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text-sub) 55%, transparent);
+}
+
+.tie-node.is-far[aria-pressed="true"] {
+  background: var(--c);
+}
+
+.tie-node.is-far:has(img) {
+  padding: 2px 10px 2px 2px;
+}
+
+.tie-node.is-center {
+  z-index: 1;
+  max-width: 180px;
+  padding: 12px 18px;
+  color: var(--album-accent-fg);
+  background: var(--album-accent);
+  box-shadow: none;
+  cursor: default;
+}
+
+.tie-node.is-center b {
+  font-size: 17px;
+}
+
+.tie-node.is-center i {
+  color: inherit;
+}
+
+.tie-node.is-center:has(img) {
+  grid-template-columns: 64px minmax(0, 1fr);
+  column-gap: 12px;
+  max-width: 240px;
+  padding: 4px 16px 4px 4px;
+}
+
+.tie-node.is-center img {
+  width: 64px;
+  height: 64px;
+}
+
+.tie-node.is-dim {
+  opacity: 0.16;
+}
+
+.artist-map .tie-head img {
+  width: 72px;
+  height: 72px;
+}
+
+.artist-map .tie-item {
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+}
+
+.tie-item img,
+.tie-item u {
+  width: 32px;
+  height: 32px;
+}
+
+.tie-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-sub);
+}
+
+.tie-marks i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.artist-map .tie-songs {
+  margin-top: 4px;
+  font-size: 13.5px;
+}
+
+.tie-songs li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.tie-songs small {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
+.tie-via {
+  margin: 16px 0 8px;
+  font-size: 14px;
+}
+
+.tie-node:focus-visible {
+  outline: 2px solid var(--album-accent);
+  outline-offset: 2px;
+}
+
+@container album-relations (max-width: 620px) {
+  .tie-node {
+    max-width: 104px;
+    padding: 5px 6px;
+  }
+
+  .tie-node b {
+    font-size: 12.5px;
+  }
+
+  .tie-node i {
+    flex-wrap: wrap;
+  }
+
+  .tie-node:not(.is-center) i > :nth-child(2) {
+    display: none;
+  }
+
+  .tie-node:has(img) {
+    grid-template-columns: 30px minmax(0, 1fr);
+    column-gap: 6px;
+    max-width: 126px;
+    padding: 3px 6px 0 0;
+  }
+
+  .tie-node img {
+    width: 30px;
+    height: 30px;
+  }
+
+  .tie-node.is-center {
+    max-width: 120px;
+    padding: 9px 10px;
+  }
+
+  .tie-node.is-center b {
+    font-size: 14.5px;
+  }
+
+  .tie-node.is-center:has(img) {
+    grid-template-columns: 44px minmax(0, 1fr);
+    column-gap: 8px;
+    max-width: 150px;
+    padding: 3px 8px 3px 3px;
+  }
+
+  .tie-node.is-center img {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tie-node {
+    transition: none;
+  }
+}
+
 /* ===== 探索曲庫以外（explore.js） ===== */
 #exploreReleasesList img {
   background: var(--overview-tonal-hover);

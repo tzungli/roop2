@@ -751,6 +751,7 @@ async fn main() {
             library_identify_reject,
             library_song_versions,
             library_album_relations,
+            library_artist_relations,
             library_start_genre_backfill,
             library_stop_genre_backfill,
             library_start_artist_resolve_backfill,
