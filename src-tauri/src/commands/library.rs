@@ -1248,6 +1248,62 @@ pub async fn library_pick_cover_image(app: AppHandle) -> Result<Option<String>, 
     Ok(picked.map(|f| f.to_string_lossy().to_string()))
 }
 
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierCovers {
+    /// Files and addresses, the latest first.
+    covers: Vec<String>,
+    /// How the files themselves name the album, under which an online cover may be known.
+    title: String,
+    artist: String,
+}
+
+/// Every cover that is still known for these tracks: replaced ones and the picture inside the files.
+#[tauri::command]
+pub async fn library_earlier_covers(state: State<'_, LibraryState>, track_ids: Vec<String>) -> Result<EarlierCovers, String> {
+    /// A box set on a network drive should not be read to its end.
+    const FILES_READ: usize = 30;
+    let db = state.db.clone();
+    let covers_dir = state.covers_dir.clone();
+    let wanted = track_ids.clone();
+    let (mut covers, paths) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let covers = db.previous_covers(&wanted).map_err(|e| e.to_string())?;
+        let tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+        let by_id: std::collections::HashMap<&str, &str> = tracks.iter().map(|t| (t.id.as_str(), t.path.as_str())).collect();
+        let paths: Vec<PathBuf> =
+            wanted.iter().filter_map(|id| by_id.get(id.as_str())).take(FILES_READ).map(PathBuf::from).collect();
+        Ok((covers, paths))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let mut found = EarlierCovers::default();
+    let read = tokio::task::spawn_blocking(move || {
+        let mut named = (String::new(), String::new());
+        for path in paths {
+            let Ok(track) = roo_library::read_file_metadata(&path, &covers_dir) else { continue };
+            if named.0.is_empty() {
+                named = (track.album, if track.album_artist.is_empty() { track.artist } else { track.album_artist });
+            }
+            if track.cover_path.is_some() {
+                return (named, track.cover_path);
+            }
+        }
+        (named, None)
+    });
+    // A sleeping network drive must not hold up the other covers
+    if let Ok(Ok((named, inside))) = tokio::time::timeout(std::time::Duration::from_secs(15), read).await {
+        (found.title, found.artist) = named;
+        let at = covers.iter().position(|c| c.starts_with("http")).unwrap_or(covers.len());
+        if let Some(inside) = inside.filter(|c| !covers.contains(c)) {
+            covers.insert(at, inside);
+        }
+    }
+    covers.retain(|c| c.starts_with("http") || Path::new(c).is_file());
+    found.covers = covers;
+    Ok(found)
+}
+
 #[tauri::command]
 pub async fn library_update_album_metadata(
     state: State<'_, LibraryState>,

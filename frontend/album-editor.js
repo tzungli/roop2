@@ -126,7 +126,7 @@
     const img = el('albumEditCoverPreview');
     const fallback = createSvgCover(s.album.title || 'Album', s.album.artist || 'Artist', '#27272a', '#18181b');
     const { filePath, dataUrl, url, clear } = s.cover;
-    img.onerror = () => { img.onerror = null; img.src = fallback; };
+    img.onerror = () => { img.onerror = null; img.src = fallback; if (url) coverFailed(url); };
     img.src = clear ? fallback : (dataUrl || url || formatCoverSrc(filePath || s.source.cover) || fallback);
     el('albumEditCoverDropzone').classList.toggle('is-changed', coverChanged());
     if (document.activeElement !== el('albumEditCoverUrl')) el('albumEditCoverUrl').value = url || '';
@@ -137,6 +137,57 @@
     renderCover();
     refreshSummary();
     compareCovers(true);
+  }
+
+  /** 這個網址沒有圖片：線上版本的封面退回原本的，還原時換下一張。 */
+  function coverFailed(url) {
+    if (!s || s.cover.url !== url) return;
+    if (s.release && s.release.coverUrl === url) {
+      s.release.coverUrl = '';
+      s.parts.cover = false;
+      applyPart('cover');
+      renderCover();
+      renderRelease();
+      refreshSummary();
+    } else if (s.earlier && s.earlier.some((c) => c.url === url)) {
+      s.earlier = s.earlier.filter((c) => c.url !== url);
+      setCover({});
+      restoreCover();
+    }
+  }
+
+  const sameCover = (a, b) => (a.filePath || a.url || '') === (b.filePath || b.url || '');
+
+  /** 依序換回：尚未儲存前的封面、先前用過的、檔案內嵌的、線上找到的。 */
+  async function restoreCover() {
+    const mine = session;
+    if (!s.earlier) {
+      if (s.findingCovers) return;
+      s.findingCovers = true;
+      status('正在尋找先前的封面', false);
+      const found = await api().earlierCoversNative(allTrackIds()).catch(() => null);
+      if (mine !== session || !s) return;
+      s.findingCovers = false;
+      refreshSummary();
+      const { covers = [], title = '', artist = '' } = found || {};
+      const online = title && !/^unknown album$/i.test(title) ? getCachedLocalOnlineCover({ title, artist }) : '';
+      const all = [ownCover(), ...[...covers, online].map((c) => (/^https?:/.test(c) ? { url: c } : { filePath: c }))]
+        .filter((c) => c.filePath || c.url);
+      const list = all.filter((c, i) => all.findIndex((o) => sameCover(o, c)) === i);
+      if (found) s.earlier = list;
+      else if (!list.length) { status('找不到先前的封面'); return; }
+      return showEarlier(list);
+    }
+    showEarlier(s.earlier);
+  }
+
+  function showEarlier(list) {
+    const own = ownCover();
+    const shown = Object.keys(s.cover).length ? s.cover : own;
+    const next = list[(list.findIndex((c) => sameCover(c, shown)) + 1) % (list.length || 1)];
+    if (!next || sameCover(next, shown)) { status('找不到先前的封面'); return; }
+    if (s.release) { s.parts.cover = false; renderRelease(); }
+    setCover(sameCover(next, own) ? {} : { ...next });
   }
 
   function markAlbumField(key) {
@@ -257,6 +308,8 @@
   function isGenericCover(path) {
     return new Set(state.tracks.filter((t) => t && t.cover === path).map((t) => norm(t.album))).size > 2;
   }
+
+  const isOnlineCover = (src) => /^https?:/.test(text(src)) && !/\/cover\?/.test(src);
 
   /** 專輯的封面是本機封面服務的網址，取回原本的檔案路徑。 */
   function ownCover() {
@@ -609,6 +662,7 @@
       payload.credits.push({ role, people });
     }
     const { filePath, dataUrl, url, clear } = s.cover;
+    payload.shownCover = ownCover().url || null;
     return Object.assign(payload, { coverFilePath: filePath || null, coverDataUrl: dataUrl || null, coverUrl: url || null, clearCover: !!clear });
   }
 
@@ -686,10 +740,20 @@
     saving.saving = true;
     el('btnAlbumEditSave').disabled = true;
     status('正在儲存變更...', false);
+    let coverKept = false;
     try {
       const saved = new Set();
       if (own) {
-        const res = await api().updateAlbumMetadata(payload);
+        let res;
+        try {
+          res = await api().updateAlbumMetadata(payload);
+        } catch (err) {
+          // 線上版本的封面下載失敗，不該擋下其他資料，也不動原本的封面
+          if (!payload.coverUrl || !saving.release || payload.coverUrl !== saving.release.coverUrl) throw err;
+          payload.coverUrl = null;
+          res = await api().updateAlbumMetadata(payload);
+          coverKept = true;
+        }
         if (!Number((res && res.updated) || 0)) throw new Error('找不到這些曲目');
         applySaved(payload, res);
         payload.trackIds.forEach((id) => saved.add(id));
@@ -710,6 +774,11 @@
       if (heard || payload.genre !== undefined || payload.albumArtist || payload.album) await refreshGenreClasses();
       const albums = (state.albums || []).filter((a) => a && !a.isTidal && (a.tracks || []).some((t) => ids.has(String(t.id))));
       const album = albums[0];
+      // 線上找到的封面記在專輯名稱底下，改名後要跟著走
+      for (const a of payload.clearCover ? [] : albums) {
+        const online = [a.cover, ...a.tracks.map((t) => t.cover), a.cover || heard ? '' : payload.shownCover].find(isOnlineCover);
+        if (online) applyOnlineCoverFallbackToAlbum(a, online);
+      }
       if (album) {
         const key = canonicalAlbumKeyForJs(album);
         // 分成好幾張專輯時，原本的評分與最愛不知道該跟哪一張走，留在原處
@@ -721,7 +790,7 @@
         }
       }
       renderAll();
-      showToast(failed ? `已更新 ${saved.size} 首曲目，其餘儲存失敗：${(failed && failed.message) || failed}` : `已更新本機專輯資料 (${saved.size} 首曲目)`);
+      showToast(failed ? `已更新 ${saved.size} 首曲目，其餘儲存失敗：${(failed && failed.message) || failed}` : (coverKept ? '封面無法下載，已保留原本的封面' : `已更新本機專輯資料 (${saved.size} 首曲目)`));
     } catch (err) {
       if (s === saving) status(`儲存失敗：${(err && err.message) || err}`);
       else console.warn('[AlbumEditor]', err);
@@ -789,6 +858,7 @@
     zone.addEventListener('click', choose);
     el('btnAlbumEditPickFile').addEventListener('click', choose);
     el('btnAlbumEditPasteCover').addEventListener('click', pasteImage);
+    el('btnAlbumEditRestoreCover').addEventListener('click', restoreCover);
     el('btnAlbumEditClearCover').addEventListener('click', () => setCover(s.source.cover ? { clear: true } : {}));
     zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('is-dragover'); });
     zone.addEventListener('dragleave', () => zone.classList.remove('is-dragover'));

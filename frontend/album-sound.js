@@ -249,6 +249,7 @@
       }
       const { title, artist, trackNumber, diskNumber } = changesOf(t);
       g.payload.trackIds.push(t.id);
+      if (/^https?:/.test(t.cover) && !/\/cover\?/.test(t.cover)) g.payload.shownCover = t.cover;
       const edit = Object.fromEntries(Object.entries({ id: t.id, title, artist, trackNumber, diskNumber }).filter(([, v]) => v !== undefined));
       if (Object.keys(edit).length > 1) g.payload.tracks.push(edit);
     }

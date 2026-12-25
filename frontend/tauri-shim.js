@@ -535,6 +535,7 @@
     dismissMergeNative: (key) => invoke('album_merge_dismiss', { key }),
     mergeAlbumsNative: (requests) => invoke('album_merge_apply', { requests }),
     splitAlbumNative: (id) => invoke('album_merge_split', { id }),
+    earlierCoversNative: (trackIds) => invoke('library_earlier_covers', { trackIds }),
     updateAlbumMetadata: (payload) => invoke('library_update_album_metadata', { payload }),
     readTrackLyrics: (filePath) => invoke('library_read_track_lyrics', { filePath }),
     fetchLyrics: (req) => invoke('metadata_fetch_lyrics', { req }),

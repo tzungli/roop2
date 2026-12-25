@@ -1260,6 +1260,8 @@
     '選擇圖片': 'Choose Image',
     '貼上圖片': 'Paste Image',
     '清除封面': 'Clear Artwork',
+    '還原封面': 'Restore Artwork',
+    '再按一次換下一張': 'Press again for the next one',
     '套用網址': 'Apply URL',
     '專輯藝術家': 'Album Artist',
     '發行年份': 'Release Year',

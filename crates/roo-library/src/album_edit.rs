@@ -3,7 +3,7 @@
 //!
 //! Uses rows of the existing `metadata_kv_cache` table, so no database upgrade is needed:
 //! `manual_track` (title and numbers per track), `manual_genre`, `manual_credits` (which credit roles of a track or
-//! album are the person's own), `album_label` and `album_details`.
+//! album are the person's own), `album_label`, `album_details` and `previous_cover` (covers a track had before).
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,7 +18,9 @@ pub const NS_TRACK: &str = "manual_track";
 pub const NS_CREDITS: &str = "manual_credits";
 pub const NS_DETAILS: &str = "album_details";
 pub const NS_LABEL: &str = "album_label";
+pub const NS_PREVIOUS_COVER: &str = "previous_cover";
 pub const SOURCE_MANUAL: &str = "manual";
+const COVERS_KEPT: usize = 5;
 
 /// Condition for `ON CONFLICT DO UPDATE` on `metadata_kv_cache`: rows a person wrote stay.
 pub(crate) const KEEP_MANUAL_ROWS: &str = "WHERE NOT (metadata_kv_cache.namespace IN ('album_label', 'album_details', 'manual_track', 'manual_genre')
@@ -39,6 +41,8 @@ pub struct AlbumMetadataUpdate {
     /// An empty text clears the genre.
     pub genre: Option<String>,
     pub cover_path: Option<String>,
+    /// The online cover that was on screen for an album without one of its own.
+    pub shown_cover: Option<String>,
     pub tracks: Vec<TrackEdit>,
     /// An empty text clears the field; the same goes for the next two.
     pub label: Option<String>,
@@ -308,6 +312,7 @@ impl LibraryDatabase {
                 if artist.is_some_and(|a| a != before) {
                     new_artists.push(id);
                 }
+                remember_cover(&tx, id, upd)?;
                 let title = edit.and_then(|e| trimmed(&e.title));
                 let chosen_genre = upd.genre.as_deref().map(|g| crate::genre_class::parse_genre_choice(g).0);
                 if let Some(g) = &upd.genre {
@@ -384,9 +389,52 @@ impl LibraryDatabase {
         Ok(ids.len())
     }
 
+    /// Covers these tracks had before, and the one found online for their album.
+    pub fn previous_covers(&self, track_ids: &[String]) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let ids = local_track_ids(&conn, track_ids)?;
+        let mut covers: Vec<String> = Vec::new();
+        for id in &ids {
+            covers.extend(previous_covers_of(&conn, id)?);
+        }
+        if let Some(id) = ids.first() {
+            let online: Option<Option<String>> = conn
+                .prepare_cached("SELECT cover_path FROM album_credit_status WHERE album_key = ?1")?
+                .query_row(params![album_key_of(&conn, id)?], |r| r.get(0))
+                .optional()?;
+            covers.extend(online.flatten().filter(|c| !c.is_empty()));
+        }
+        let mut seen = HashSet::new();
+        covers.retain(|c| seen.insert(c.clone()));
+        Ok(covers)
+    }
+
     pub fn album_details(&self, album_key: &str) -> Result<AlbumDetails> {
         read_details(&self.conn.lock().unwrap(), album_key)
     }
+}
+
+/// Keeps the cover that an edit is about to replace, the latest first.
+fn remember_cover(conn: &Connection, id: &str, upd: &AlbumMetadataUpdate) -> Result<()> {
+    let stored: Option<String> = conn.query_row("SELECT cover_path FROM tracks WHERE id = ?1", params![id], |r| r.get(0))?;
+    let stored = stored.filter(|c| !c.is_empty());
+    let leaving = match (&stored, &upd.cover_path) {
+        (Some(old), Some(new)) if old != new => old.as_str(),
+        (None, _) => match trimmed(&upd.shown_cover).filter(|c| c.starts_with("http")) {
+            Some(shown) => shown,
+            None => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    let mut kept = previous_covers_of(conn, id)?;
+    kept.retain(|c| c != leaving);
+    kept.insert(0, leaving.to_string());
+    kept.truncate(COVERS_KEPT);
+    write_kv(conn, NS_PREVIOUS_COVER, id, &serde_json::to_string(&kept)?)
+}
+
+fn previous_covers_of(conn: &Connection, id: &str) -> Result<Vec<String>> {
+    Ok(read_kv(conn, NS_PREVIOUS_COVER, id)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
 }
 
 fn read_details(conn: &Connection, album_key: &str) -> Result<AlbumDetails> {
@@ -586,6 +634,37 @@ mod tests {
         assert!(db.kv_cache_get(NS_LABEL, OLD).unwrap().is_some());
         let key_of = |id: &str| db.get_credits_for_album("", &[id.to_string()]).unwrap()[0].album_key.clone();
         assert_eq!((key_of("t1").as_str(), key_of("t2").as_str()), (NEW, OLD));
+    }
+
+    #[test]
+    fn test_replaced_covers_can_be_found_again() {
+        let db = library();
+        let ids: Vec<String> = vec!["t1".into(), "t2".into()];
+        let edit = |cover: Option<&str>, shown: Option<&str>, album: Option<&str>| {
+            db.update_album_metadata(&AlbumMetadataUpdate {
+                track_ids: ids.clone(),
+                cover_path: cover.map(Into::into),
+                shown_cover: shown.map(Into::into),
+                album: album.map(Into::into),
+                ..Default::default()
+            })
+            .unwrap();
+        };
+        assert!(db.previous_covers(&ids).unwrap().is_empty());
+        // Renaming an album whose cover only came from the internet
+        edit(None, Some("https://a/1.jpg"), Some("New Album"));
+        assert_eq!(db.previous_covers(&ids).unwrap(), ["https://a/1.jpg"]);
+        edit(Some("C:/c/custom_a.jpg"), None, None);
+        edit(Some("C:/c/custom_b.jpg"), None, None);
+        assert_eq!(db.previous_covers(&ids).unwrap(), ["C:/c/custom_a.jpg", "https://a/1.jpg"]);
+        // Clearing keeps it too, while saving the same cover or none changes nothing
+        edit(Some(""), None, None);
+        edit(None, None, Some("Newer Album"));
+        assert_eq!(db.previous_covers(&ids).unwrap(), ["C:/c/custom_b.jpg", "C:/c/custom_a.jpg", "https://a/1.jpg"]);
+        for n in 0..9 {
+            edit(Some(&format!("C:/c/custom_{n}.jpg")), None, None);
+        }
+        assert_eq!(db.previous_covers(&ids).unwrap().len(), COVERS_KEPT);
     }
 
     #[test]

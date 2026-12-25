@@ -682,6 +682,7 @@ async fn main() {
             library_genre_classes,
             library_pick_cover_image,
             library_update_album_metadata,
+            library_earlier_covers,
             library_read_track_lyrics,
             library_export,
             library_import,
