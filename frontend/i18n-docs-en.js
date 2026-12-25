@@ -84,6 +84,12 @@
                 <li><strong>Receive &amp; Capture</strong>: Turn these on in Settings → Receive &amp; Capture to send music from a phone to rooPlayer over AirPlay or DLNA<span class="win-only">, or to capture the sound of the computer or an external source</span>. The AirPlay receiver needs a key file first; the page lists the steps.</li>
               </ul>
 
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Album Page</h4>
+              <ul>
+                <li><strong>Relations</strong>: maps the albums that share producers, writers, musicians, songs, engineers or a record label. A larger cover and a thicker line mean a closer relation. Select an album to see why, or to put it in the center. A dashed line is matched only by a song title, or by a name others may share.</li>
+                <li><strong>Other Versions of These Songs</strong>: the same songs by other performers in your library. The writers of those marked "Same title" are not confirmed.</li>
+              </ul>
+
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Now Playing Screen</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">Click the cover in the player bar to open it. The buttons at the top right switch between lyrics, cover, hi-fi mode, album details and track list.</p>
               <ul>

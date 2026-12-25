@@ -34,6 +34,7 @@ use commands::album_merge::*;
 use commands::cover_match::*;
 use commands::sound_id::*;
 use commands::identify::*;
+use commands::relations::*;
 use commands::perf_offload::*;
 use commands::radio::*;
 use commands::podcast::*;
@@ -525,6 +526,7 @@ async fn main() {
             }
         })
         .manage(library_state)
+        .manage(RelationCache::default())
         .manage(exclusive_controller)
         .manage(dlna_manager)
         .manage(airplay_manager)
@@ -742,7 +744,8 @@ async fn main() {
             library_identify_album_state,
             library_identify_choose,
             library_identify_reject,
-            library_other_recordings,
+            library_song_versions,
+            library_album_relations,
             library_start_genre_backfill,
             library_stop_genre_backfill,
             library_start_artist_resolve_backfill,

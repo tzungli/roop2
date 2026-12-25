@@ -1021,6 +1021,32 @@ impl LibraryDatabase {
         .unwrap_or_default()
     }
 
+    /// Match key of every known name with the MusicBrainz artists that use it.
+    pub(crate) fn artist_name_owners(&self) -> HashMap<String, HashSet<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+        // The table is missing when an upgrade was put off
+        let Ok(mut stmt) = conn.prepare("SELECT name_key, artist_id FROM mb_artist_names") else { return out };
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            for (key, artist) in rows.flatten() {
+                out.entry(key).or_default().insert(artist);
+            }
+        }
+        out
+    }
+
+    /// Changes whenever people or their names change.
+    pub fn credits_stamp(&self) -> String {
+        let conn = self.conn.lock().unwrap();
+        let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap_or_default();
+        [
+            one("SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) || ':' || COALESCE(MAX(updated_at), 0) FROM track_credits"),
+            one("SELECT CAST(COUNT(*) AS TEXT) FROM mb_artist_names"),
+            one("SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), 0) FROM metadata_kv_cache WHERE namespace = 'album_label'"),
+        ]
+        .join("|")
+    }
+
     /// Match keys of every name that is known for this artist.
     pub fn artist_names(&self, artist: &str) -> HashSet<String> {
         let key = person_match_key(artist);

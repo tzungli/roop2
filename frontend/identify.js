@@ -1,9 +1,8 @@
-/* MusicBrainz 專輯辨識：設定列的進度與暫停、待確認與更正視窗、同一作品的其他錄音。 */
+/* MusicBrainz 專輯辨識：設定列的進度與暫停、待確認與更正視窗。 */
 (function () {
   'use strict';
 
   const PAUSED_KEY = 'rooplayer_identify_paused';
-  const WORKS_SHOWN = 6;
   const api = () => window.electronAPI || {};
   const el = (id) => document.getElementById(id);
 
@@ -11,7 +10,6 @@
   let queue = [];
   let position = 0;
   let busy = false;
-  let worksSeq = 0;
 
   function isPaused() {
     try { return localStorage.getItem(PAUSED_KEY) === '1'; } catch (_) { return false; }
@@ -175,57 +173,10 @@
     else showToast(ERRORS.ALBUM_NOT_FOUND);
   }
 
-  // ---------- 專輯頁：同一作品的其他錄音 ----------
-  function recordingRow(recording) {
-    const album = resolveLibraryOrVirtualAlbum(recording);
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'work-recording-row';
-    const cover = formatCoverSrc(recording.coverPath, 128) || createSvgCover(recording.albumTitle, recording.albumArtist, '#27272a', '#09090b');
-    const who = recording.performers.length ? recording.performers.join('、') : recording.albumArtist;
-    row.innerHTML = `
-      <img src="${escapeXml(cover)}" alt="" loading="lazy">
-      <span class="work-recording-main" data-i18n-skip>
-        <span class="work-recording-who">${escapeXml(who)}</span>
-        <span class="work-recording-album">${escapeXml(recording.albumTitle)}</span>
-      </span>
-      <span class="work-recording-year">${recording.year || ''}</span>`;
-    if (album) row.addEventListener('click', () => openAlbumDetail(album));
-    else row.disabled = true;
-    return row;
-  }
-
-  function renderWorks(works, all) {
-    const list = el('albumWorksList');
-    list.innerHTML = '';
-    (all ? works : works.slice(0, WORKS_SHOWN)).forEach((work) => {
-      const group = document.createElement('div');
-      group.className = 'work-group';
-      const head = document.createElement('div');
-      head.className = 'work-group-title';
-      head.setAttribute('data-i18n-skip', '');
-      head.textContent = work.composer ? `${work.composer}：${work.title}` : work.title;
-      const rows = document.createElement('div');
-      rows.className = 'work-recordings';
-      work.recordings.forEach((r) => rows.appendChild(recordingRow(r)));
-      group.append(head, rows);
-      list.appendChild(group);
-    });
-    const more = el('btnAlbumWorksAll');
-    more.style.display = !all && works.length > WORKS_SHOWN ? '' : 'none';
-    more.onclick = () => renderWorks(works, true);
-  }
-
-  async function renderAlbumWorks(album) {
-    const section = el('albumWorksSection');
+  /** 專輯頁的「更正」按鈕，只有本機專輯可以更正。 */
+  function showCorrect(album) {
     const correct = el('btnIdentifyCorrect');
-    const seq = ++worksSeq;
     if (correct) correct.style.display = album.isTidal ? 'none' : '';
-    if (!section || !api().getOtherRecordingsNative) return;
-    const works = album.isTidal ? [] : await api().getOtherRecordingsNative(canonicalAlbumKeyForJs(album)).catch(() => []);
-    if (seq !== worksSeq || state.activeAlbumDetail !== album) return;
-    section.style.display = works.length ? '' : 'none';
-    renderWorks(works, false);
   }
 
   function init() {
@@ -257,7 +208,7 @@
     refreshStatus();
   }
 
-  window.RooIdentify = { start, stop, renderStatus, renderAlbumWorks };
+  window.RooIdentify = { start, stop, renderStatus, showCorrect };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

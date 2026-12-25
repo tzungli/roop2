@@ -24205,7 +24205,7 @@ html:not([data-os="mac"]) .mac-only {
   outline-offset: 1px;
 }
 
-/* 同一作品的其他錄音 */
+/* 同一首歌的其他版本 */
 .album-works-list {
   display: flex;
   flex-direction: column;
@@ -24277,6 +24277,453 @@ html:not([data-os="mac"]) .mac-only {
 
 .work-recording-year {
   font-variant-numeric: tabular-nums;
+}
+
+.song-version-row {
+  gap: 0;
+  padding: 0;
+  cursor: default;
+}
+
+.song-version-open,
+.song-version-play {
+  border: 0;
+  border-radius: 2px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.song-version-open {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  padding: 8px 4px 8px 8px;
+  text-align: start;
+}
+
+.song-version-play {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  width: 44px;
+  flex-shrink: 0;
+}
+
+.song-version-play:hover {
+  color: var(--album-accent-fg);
+  background: var(--album-accent);
+}
+
+.song-version-open:focus-visible,
+.song-version-play:focus-visible {
+  outline: 2px solid var(--album-accent);
+  outline-offset: -2px;
+}
+
+.song-version-doubt {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* ===== 專輯頁的關聯圖（album-relations.js） ===== */
+#panelAlbumRelations {
+  --relation-people: var(--album-accent);
+  --relation-song: #4cc3dd;
+  --relation-engineer: #f0a94a;
+  --relation-label: #94a0b8;
+  margin-bottom: 28px;
+  container: album-relations / inline-size;
+}
+
+[data-theme="light"] #panelAlbumRelations {
+  --relation-song: #0b7a94;
+  --relation-engineer: #b45309;
+  --relation-label: #64748b;
+}
+
+#panelAlbumRelations [hidden] {
+  display: none;
+}
+
+.relation-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.relation-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 2px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-muted);
+  background: var(--overview-tonal);
+  cursor: pointer;
+}
+
+.relation-toggle:hover {
+  background: var(--overview-tonal-hover);
+}
+
+.relation-toggle[aria-pressed="true"] {
+  color: var(--text-main);
+}
+
+.relation-toggle[data-group]::before {
+  content: "";
+  width: 14px;
+  height: 3px;
+  background: var(--c);
+}
+
+.relation-toggle[data-group][aria-pressed="false"] {
+  text-decoration: line-through;
+}
+
+.relation-toggle[data-group][aria-pressed="false"]::before {
+  opacity: 0.3;
+}
+
+.relation-toggle-end {
+  margin-inline-start: auto;
+}
+
+.relation-toggle-end[aria-pressed="true"] {
+  color: var(--album-accent-fg);
+  background: var(--album-accent);
+}
+
+.relation-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 10px;
+}
+
+.relation-stage,
+.relation-side {
+  height: clamp(580px, 74vh, 860px);
+  border-radius: 2px;
+  background: var(--overview-tonal);
+}
+
+.relation-stage {
+  position: relative;
+  overflow: hidden;
+}
+
+.relation-stage svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.relation-stage line {
+  opacity: 0.75;
+}
+
+.relation-stage line.is-doubt {
+  stroke-dasharray: 5 5;
+  opacity: 0.6;
+}
+
+.relation-stage line.is-faint {
+  opacity: 0.4;
+}
+
+.relation-stage line.is-dim {
+  opacity: 0.08;
+}
+
+.relation-stage line.relation-pair {
+  display: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 4;
+}
+
+.relation-stage line.relation-pair.is-shown {
+  display: inline;
+}
+
+.relation-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 124px;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--text-main);
+  background: none;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.relation-node img {
+  object-fit: cover;
+  border-radius: 2px;
+  outline: 2px solid var(--c);
+  background: var(--overview-tonal-hover);
+}
+
+.relation-node[aria-pressed="true"] img {
+  outline-width: 4px;
+}
+
+.relation-node b,
+.relation-node i {
+  max-width: 100%;
+  padding: 0 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--overview-tonal) 82%, transparent);
+}
+
+.relation-node b {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.relation-node i {
+  font-style: normal;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--c);
+}
+
+.relation-node.is-center {
+  z-index: 1;
+  width: 146px;
+  --c: var(--album-accent);
+  cursor: default;
+}
+
+.relation-node.is-center img {
+  outline-width: 3px;
+}
+
+.relation-node.is-center i {
+  color: var(--text-sub);
+}
+
+.relation-hub {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  max-width: 170px;
+  padding: 4px 10px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--overview-tonal);
+  background: var(--c);
+  cursor: pointer;
+}
+
+.relation-node.is-dim,
+.relation-hub.is-dim {
+  opacity: 0.18;
+}
+
+.relation-side {
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.relation-side ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.relation-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.relation-head img,
+.relation-item img {
+  flex-shrink: 0;
+  object-fit: contain;
+  border-radius: 2px;
+}
+
+.relation-head > div {
+  min-width: 0;
+}
+
+.relation-head h4 {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.relation-head p,
+.relation-count {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.relation-count {
+  margin: 0 0 8px;
+}
+
+.relation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.relation-actions .btn-primary {
+  color: var(--album-accent-fg);
+  background: var(--album-accent);
+}
+
+.relation-actions .btn-secondary {
+  background: var(--overview-tonal-hover);
+}
+
+.relation-reason {
+  margin-bottom: 8px;
+  padding: 7px 0 7px 11px;
+  border-inline-start: 3px solid var(--c);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.relation-reason b {
+  font-weight: 600;
+}
+
+.relation-reason p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--text-sub);
+}
+
+.relation-reason .relation-songs {
+  flex-wrap: nowrap;
+}
+
+.relation-songs > :first-child {
+  flex-shrink: 0;
+}
+
+.relation-item {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 2px;
+  font: inherit;
+  text-align: start;
+  color: var(--text-main);
+  background: transparent;
+  cursor: pointer;
+}
+
+.relation-item:hover {
+  background: var(--overview-tonal-hover);
+}
+
+.relation-item b,
+.relation-item small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.relation-item b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.relation-item small {
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
+.relation-strength {
+  font-size: 13px;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.relation-toggle:focus-visible,
+.relation-node:focus-visible,
+.relation-hub:focus-visible,
+.relation-item:focus-visible {
+  outline: 2px solid var(--album-accent);
+  outline-offset: 2px;
+}
+
+@container album-relations (max-width: 900px) {
+  .relation-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .relation-side {
+    height: auto;
+    max-height: 560px;
+  }
+}
+
+@container album-relations (max-width: 620px) {
+  .relation-node {
+    width: 88px;
+    font-size: 12px;
+  }
+
+  .relation-node.is-center {
+    width: 112px;
+  }
+
+  .relation-hub {
+    max-width: 120px;
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .relation-node {
+    transition: none;
+  }
 }
 
 /* ===== 探索曲庫以外（explore.js） ===== */

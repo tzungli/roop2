@@ -28,6 +28,7 @@ pub mod album_merge;
 pub mod cover_match;
 pub mod sound_id;
 pub mod identify;
+pub mod relations;
 pub mod perf_offload;
 pub mod radio;
 pub mod radio_aac_mft;

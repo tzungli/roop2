@@ -13,7 +13,7 @@ use roo_library::{
     align_release, artist_fact, build_search_queries_for_album, canonical_album_key, clean_album_title_for_search,
     describe_candidate, escape_lucene_term, is_collective_artist, now_unix_secs, release_facts, release_name_similarity, toc_query,
     Alignment, AlbumMatch, LibraryCatalog, LibraryDatabase, LocalAlbum, LocalTrack, ReleaseCandidate, ReleaseFacts,
-    TrackPatch, Verdict, WorkEntry,
+    TrackPatch, Verdict,
 };
 
 use crate::commands::http::shared_http_client;
@@ -520,15 +520,6 @@ pub async fn library_identify_reject(app: AppHandle, lib_state: State<'_, Librar
     lib_state.db.reject_album_match(&album_key, now_unix_secs()).map_err(|e| e.to_string())?;
     let _ = app.emit("library:creditsUpdated", serde_json::json!({ "albumKey": album_key }));
     Ok(())
-}
-
-#[tauri::command]
-pub async fn library_other_recordings(lib_state: State<'_, LibraryState>, album_key: String) -> Result<Vec<WorkEntry>, String> {
-    let db = lib_state.db.clone();
-    tokio::task::spawn_blocking(move || db.other_recordings_of_album_works(&album_key))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

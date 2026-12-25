@@ -207,7 +207,7 @@ pub(crate) fn is_same_artist(artist: &str, other: &str, own_names: &HashSet<Stri
 }
 
 /// Credits that do not name somebody who took part: "Traditional", "Audiophile CD 100".
-fn is_not_a_person(name: &str) -> bool {
+pub(crate) fn is_not_a_person(name: &str) -> bool {
     let lower = name.trim().to_lowercase();
     is_collective_artist(name)
         || is_unknown_artist_label(name)

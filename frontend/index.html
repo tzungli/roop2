@@ -1064,13 +1064,14 @@
             </div>
           </div>
 
-          <!-- Roon-style 專輯主要內容分頁切換：曲目 / 專輯介紹 / 所有版本 / 製作團隊 / 其他音樂作品 -->
+          <!-- Roon-style 專輯主要內容分頁切換：曲目 / 專輯介紹 / 所有版本 / 製作團隊 / 其他音樂作品 / 關聯圖 -->
           <div class="album-detail-tabbar" id="albumDetailTablist" role="tablist" aria-label="專輯內容分頁">
             <button type="button" class="album-detail-tab" id="tabAlbumTracks" role="tab" data-album-tab="tracks" aria-selected="true" tabindex="0">曲目</button>
             <button type="button" class="album-detail-tab" id="tabAlbumIntro" role="tab" data-album-tab="intro" aria-selected="false" tabindex="-1">專輯介紹</button>
             <button type="button" class="album-detail-tab" id="tabAlbumVersions" role="tab" data-album-tab="versions" aria-selected="false" tabindex="-1">所有版本</button>
             <button type="button" class="album-detail-tab" id="tabAlbumCredits" role="tab" data-album-tab="credits" aria-selected="false" tabindex="-1">製作團隊</button>
             <button type="button" class="album-detail-tab" id="tabAlbumOtherWorks" role="tab" data-album-tab="otherWorks" aria-selected="false" tabindex="-1">其他音樂作品</button>
+            <button type="button" class="album-detail-tab" id="tabAlbumRelations" role="tab" data-album-tab="relations" aria-selected="false" tabindex="-1">關聯圖</button>
           </div>
 
           <div id="panelAlbumTracks" class="album-detail-tabpanel" role="tabpanel" aria-labelledby="tabAlbumTracks">
@@ -1159,10 +1160,24 @@
             </div>
           </div>
 
-          <!-- 同一作品的其他錄音（identify.js） -->
+          <!-- 關聯圖（album-relations.js） -->
+          <div id="panelAlbumRelations" class="album-detail-tabpanel" role="tabpanel" aria-labelledby="tabAlbumRelations" hidden>
+            <div class="relation-tools" id="relationTools" hidden>
+              <button type="button" class="relation-toggle relation-toggle-end" id="relationVerified" aria-pressed="false" title="不列出只比對到歌名，或可能是同名者的專輯">只看已確認</button>
+              <button type="button" class="relation-toggle" id="relationHome" hidden>回到這張專輯</button>
+            </div>
+            <div class="empty-hint" id="relationLoading" hidden><span class="spinner"></span></div>
+            <div class="empty-hint" id="relationEmpty" hidden>沒有關聯專輯</div>
+            <div class="relation-body" id="relationBody" hidden>
+              <div class="relation-stage" id="relationStage"></div>
+              <div class="relation-side" id="relationSide" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <!-- 同一首歌的其他版本（album-relations.js） -->
           <div class="album-recommendations-section" id="albumWorksSection" style="display: none;">
             <div class="section-header" style="margin-bottom: 12px;">
-              <h3 style="font-size: 16px;">同一作品的其他錄音</h3>
+              <h3 style="font-size: 16px;">同一首歌的其他版本</h3>
             </div>
             <div class="album-works-list" id="albumWorksList"></div>
             <button type="button" class="btn btn-secondary btn-compact" id="btnAlbumWorksAll" style="display: none;">顯示全部</button>
@@ -3103,6 +3118,12 @@
                     <li><strong>網路電台</strong>：除了 ReplayGain，音效都能使用。有損電台會自動柔化削波並調平音量，無損電台不做這項處理。</li>
                     <li><strong>Podcast</strong>：可調整播放速度並開啟人聲強化。輸出到 DLNA 時由設備直接讀取節目檔，這兩項不作用。</li>
                     <li><strong>接收與擷取</strong>：在「設定 → 接收與擷取」開啟後，手機可用 AirPlay 或 DLNA 把音樂送進 rooPlayer<span class="win-only">，也能擷取電腦的聲音或外接音源</span>。AirPlay 接收器需要先放入金鑰檔，步驟寫在該頁。</li>
+                  </ul>
+
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">專輯頁</h4>
+                  <ul>
+                    <li><strong>關聯圖</strong>：把因為製作人、詞曲作者、樂手、同一首歌、錄音工程或發行公司而有關聯的專輯畫在一起，封面越大、線越粗代表關聯越高。點選專輯可看原因，也可以改以那張為中心。虛線是只比對到歌名，或可能是同名者的關聯。</li>
+                    <li><strong>同一首歌的其他版本</strong>：列出曲庫中其他人演唱或演奏的同一首歌。標示「歌名相同」的，詞曲作者尚未確認。</li>
                   </ul>
 
                   <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">播放畫面</h4>
@@ -6249,6 +6270,7 @@
   <script defer src="zone-group.js"></script>
   <script defer src="signal-flow.js"></script>
   <script defer src="identify.js"></script>
+  <script defer src="album-relations.js"></script>
   <script defer src="explore.js"></script>
   <script defer src="room-correction.js"></script>
   <script defer src="room-measure.js"></script>

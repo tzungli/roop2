@@ -14092,11 +14092,13 @@ function setupAlbumDetailTabs(initialTab = 'tracks') {
   const versionsTab = document.getElementById('tabAlbumVersions');
   const creditsTab = document.getElementById('tabAlbumCredits');
   const otherWorksTab = document.getElementById('tabAlbumOtherWorks');
+  const relationsTab = document.getElementById('tabAlbumRelations');
   const tracksPanel = document.getElementById('panelAlbumTracks');
   const introPanel = document.getElementById('panelAlbumIntro');
   const versionsPanel = document.getElementById('panelAlbumVersions');
   const creditsPanel = document.getElementById('panelAlbumCredits');
   const otherWorksPanel = document.getElementById('panelAlbumOtherWorks');
+  const relationsPanel = document.getElementById('panelAlbumRelations');
   if (!tablist || !introTab || !tracksTab || !creditsTab || !introPanel || !tracksPanel || !creditsPanel) return;
 
   const entries = [
@@ -14108,6 +14110,9 @@ function setupAlbumDetailTabs(initialTab = 'tracks') {
     { key: 'credits', tab: creditsTab, panel: creditsPanel },
     ...(otherWorksTab && otherWorksPanel
       ? [{ key: 'otherWorks', tab: otherWorksTab, panel: otherWorksPanel }]
+      : []),
+    ...(relationsTab && relationsPanel
+      ? [{ key: 'relations', tab: relationsTab, panel: relationsPanel }]
       : []),
   ];
 
@@ -14157,6 +14162,9 @@ function setupAlbumDetailTabs(initialTab = 'tracks') {
 
     if (resolvedKey === 'versions' && state.activeAlbumDetail && typeof onAlbumVersionsTabActivated === 'function') {
       onAlbumVersionsTabActivated(state.activeAlbumDetail);
+    }
+    if (resolvedKey === 'relations' && state.activeAlbumDetail && window.RooRelations) {
+      window.RooRelations.onTab(state.activeAlbumDetail);
     }
   };
 
@@ -14864,7 +14872,8 @@ async function loadAndRenderAlbumCredits(album, options = {}) {
   if (!album || !window.electronAPI || !window.electronAPI.getAlbumCreditsNative) return;
   const seq = ++albumCreditsRenderSeq;
   const badgeEl = document.getElementById('albumCreditsSourceBadge');
-  if (window.RooIdentify) window.RooIdentify.renderAlbumWorks(album);
+  if (window.RooIdentify) window.RooIdentify.showCorrect(album);
+  if (window.RooRelations) window.RooRelations.renderVersions(album);
 
   const albumKey = canonicalAlbumKeyForJs(album);
   const trackIds = Array.isArray(album.tracks) ? album.tracks.map(t => String(t.id || '')).filter(Boolean) : [];

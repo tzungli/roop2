@@ -205,7 +205,7 @@ fn most_frequent<'a>(values: impl Iterator<Item = &'a str>) -> Option<(&'a str, 
     counts.into_iter().find(|(_, n)| *n == best).map(|(v, n)| (v, n, total))
 }
 
-fn is_composer_of_classical(name: &str) -> bool {
+pub(crate) fn is_composer_of_classical(name: &str) -> bool {
     const NAMES: [&str; 44] = [
         "bach", "mozart", "beethoven", "haydn", "handel", "händel", "vivaldi", "schubert", "schumann", "brahms", "mendelssohn", "chopin",
         "liszt", "tchaikovsky", "tschaikowsky", "dvorak", "dvořák", "smetana", "grieg", "sibelius", "mahler", "bruckner", "wagner", "verdi",
