@@ -3,6 +3,8 @@
 
 use crate::credits::{person_match_key, CreditRecord};
 use crate::db::LibraryDatabase;
+use crate::han_fold::fold_han;
+use crate::han_traditional::Spellings;
 use crate::matching::{
     clean_album_title_for_search, normalize_credit_match_key, normalize_musicbrainz_credit_roles,
     normalize_track_match_key,
@@ -193,6 +195,11 @@ fn similarity(a: &str, b: &str) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
+    if a == b {
+        return 1.0;
+    }
+    // Simplified, traditional and Japanese characters are the same words
+    let (a, b) = (&*fold_han(a), &*fold_han(b));
     if a == b {
         return 1.0;
     }
@@ -845,6 +852,16 @@ impl LibraryDatabase {
     }
 
     /// Artists whose other spellings have not been fetched yet, most credited first.
+    /// How the artists and people of the library are written, in traditional characters.
+    pub fn name_spellings(&self) -> Result<Spellings> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT artist FROM tracks UNION SELECT DISTINCT album_artist FROM tracks UNION SELECT DISTINCT person_name FROM track_credits",
+        )?;
+        let names: Vec<Option<String>> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Spellings::new(names.iter().flatten().map(String::as_str)))
+    }
+
     pub fn artists_without_names(&self, limit: usize) -> Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

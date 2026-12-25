@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::State;
 
+use roo_library::han_traditional::Script;
 use roo_library::{is_cjk_char, is_collective_artist, name_similarity, normalize_track_match_key, LibraryDatabase};
 
 use crate::commands::album_edit::front_cover_url;
@@ -224,6 +225,22 @@ fn read_songs(reply: &Value) -> Vec<Song> {
         }
     }
     songs
+}
+
+/// Songs in simplified Chinese are shown and saved in traditional characters.
+fn in_traditional(mut song: Song) -> Song {
+    let mut texts = vec![song.title.as_str(), song.artist.as_str()];
+    texts.extend(song.groups.iter().flat_map(|g| &g.places).map(|p| p.title.as_str()));
+    let script = Script::of(texts);
+    song.title = script.text(&song.title);
+    song.artist = script.name(&song.artist);
+    for group in &mut song.groups {
+        group.artist = script.name(&group.artist);
+        for place in &mut group.places {
+            place.title = script.text(&place.title);
+        }
+    }
+    song
 }
 
 /// "Track 7", "音軌 07", "untitled" and the like say nothing about a song.
@@ -573,7 +590,7 @@ fn heard<T>(id: &str, read: impl FnOnce(&Heard) -> T) -> Option<T> {
 }
 
 fn reply_for(songs: &[Song], track: &SoundTrack) -> SoundReply {
-    match best_song(songs, track) {
+    match best_song(songs, track).map(|(song, level)| (in_traditional(song), level)) {
         Some((song, level)) => SoundReply { status: "ok", title: song.title, artist: song.artist, level },
         None => SoundReply::only("none"),
     }
@@ -656,7 +673,7 @@ pub async fn sound_id_albums(tracks: Vec<SoundTrack>) -> Result<FolderAlbums, St
     let folder: Vec<(SoundTrack, Option<Song>)> = tracks
         .into_iter()
         .map(|t| {
-            let song = heard(&t.id, |h| best_song(&h.songs, &t)).flatten().map(|(song, _)| song);
+            let song = heard(&t.id, |h| best_song(&h.songs, &t)).flatten().map(|(song, _)| in_traditional(song));
             (t, song)
         })
         .collect();
@@ -779,6 +796,17 @@ mod tests {
         for n in 1..=5 {
             assert_eq!(found.albums[found.each[&format!("t{n}")]].title, format!("Album {n}"));
         }
+    }
+
+    #[test]
+    fn simplified_songs_are_written_in_traditional() {
+        let place = Place { title: "头发乱了".into(), ..Default::default() };
+        let group = Group { artist: "钟镇涛".into(), places: vec![place], ..Default::default() };
+        let song = in_traditional(Song { title: "只要为你活一天".into(), artist: "钟镇涛".into(), groups: vec![group], ..Default::default() });
+        assert_eq!((song.title.as_str(), song.artist.as_str()), ("只要為你活一天", "鍾鎮濤"));
+        assert_eq!((song.groups[0].artist.as_str(), song.groups[0].places[0].title.as_str()), ("鍾鎮濤", "頭髮亂了"));
+        let japanese = in_traditional(Song { title: "国境の南".into(), artist: "松山千春".into(), ..Default::default() });
+        assert_eq!(japanese.title, "国境の南");
     }
 
     #[test]

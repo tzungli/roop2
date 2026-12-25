@@ -11,9 +11,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Runtime, State};
 
+use roo_library::credits::normalize_person_name;
+use roo_library::han_traditional::{Script, Spellings};
 use roo_library::{
     align_release, clean_album_title_for_search, escape_lucene_term, is_cjk_char, is_collective_artist, now_unix_secs,
-    read_release_tags, release_facts, release_name_similarity, toc_query, Alignment, LocalAlbum, LocalTrack, ReleaseTags, Verdict,
+    read_release_tags, release_facts, release_name_similarity, ReleaseFacts, toc_query, Alignment, LocalAlbum, LocalTrack, ReleaseTags, Verdict,
 };
 
 use crate::commands::discogs_release;
@@ -42,6 +44,9 @@ pub struct EditedAlbum {
     /// The first file, whose tags may already name the release.
     pub file_path: String,
     pub tracks: Vec<EditedTrack>,
+    /// How the library already writes the names of people.
+    #[serde(skip)]
+    pub known_names: Spellings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -400,6 +405,7 @@ fn describe(source: &'static str, release: &Value, alignment: Option<&Alignment>
     if source == "discogs" {
         found.score -= 0.1;
     }
+    Rewriter::of(release, album).describe(&mut found);
     found
 }
 
@@ -419,6 +425,71 @@ fn judge(source: &'static str, releases: &[Value], album: &EditedAlbum) -> Vec<F
 
 fn has_good(source: &'static str, releases: &[Value], album: &EditedAlbum) -> bool {
     judge(source, releases, album).first().is_some_and(|f| f.level == "good")
+}
+
+/// Writes what a source says in traditional characters if it is in simplified ones.
+struct Rewriter {
+    script: Script,
+    titles: Spellings,
+    names: Spellings,
+}
+
+impl Rewriter {
+    /// All titles of the release decide together whether it is Chinese at all.
+    fn of(release: &Value, album: &EditedAlbum) -> Self {
+        let mut texts = vec![text(release, "title").to_string(), credited(release, &HashSet::new())];
+        texts.extend(list(release, "media").flat_map(|m| list(m, "tracks")).map(|t| text(t, "title").to_string()));
+        Rewriter {
+            script: Script::of(texts.iter().map(String::as_str)),
+            titles: Spellings::new(album.tracks.iter().map(|t| t.title.as_str()).chain([album.title.as_str()])),
+            names: Spellings::new(album.tracks.iter().map(|t| t.artist.as_str()).chain([album.artist.as_str()])).with(album.known_names.clone()),
+        }
+    }
+
+    /// The way the person already writes it wins, for it settles 后 or 後 and the like.
+    fn title(&self, raw: &str) -> String {
+        match self.titles.get(raw).filter(|_| self.script.converts(raw)) {
+            Some(own) => own.to_string(),
+            None => self.script.text(raw),
+        }
+    }
+
+    fn name(&self, raw: &str) -> String {
+        match self.names.get(raw).filter(|_| self.script.converts(raw)) {
+            Some(own) => own.to_string(),
+            None => self.script.name(raw),
+        }
+    }
+
+    fn describe(&self, found: &mut FoundRelease) {
+        found.title = self.title(&found.title);
+        found.artist = self.name(&found.artist);
+        found.label = self.script.name(&found.label);
+        found.genre = self.script.text(&found.genre);
+    }
+
+    fn facts(&self, facts: &mut ReleaseFacts) {
+        facts.title = self.title(&facts.title);
+        facts.artist = self.name(&facts.artist);
+        facts.label = self.script.name(&facts.label);
+        for credit in &mut facts.credits {
+            credit.person_name = self.name(&credit.person_name);
+            credit.person_norm = normalize_person_name(&credit.person_name);
+        }
+        for work in &mut facts.works {
+            work.title = self.title(&work.title);
+            work.main_title = self.title(&work.main_title);
+            work.composer = self.name(&work.composer);
+        }
+        // Both spellings stay known, so that the artist is found under either
+        for artist in &mut facts.artists {
+            let name = self.name(&artist.name);
+            if name != artist.name {
+                artist.names.push(name.clone());
+                artist.name = name;
+            }
+        }
+    }
 }
 
 /// Whatever the person typed, or else the album name with and without the artist.
@@ -868,9 +939,10 @@ pub async fn album_edit_search(
     lib_state: State<'_, LibraryState>,
     tidal: State<'_, TidalState>,
     source: String,
-    album: EditedAlbum,
+    mut album: EditedAlbum,
     query: String,
 ) -> Result<SearchOutcome, String> {
+    album.known_names = lib_state.db.name_spellings().unwrap_or_default();
     let typed = query.trim();
     if typed.is_empty() && clean_album_title_for_search(&album.title).is_empty() && source != "musicbrainz" {
         return Ok(SearchOutcome { status: "ok", releases: Vec::new() });
@@ -938,18 +1010,23 @@ fn musicbrainz_credits(release: &Value) -> Vec<RemoteCredit> {
         .collect()
 }
 
-fn details_of(source: &'static str, release: &Value, album: &EditedAlbum, credits: Vec<RemoteCredit>) -> ReleaseDetails {
+fn details_of(source: &'static str, release: &Value, album: &EditedAlbum, mut credits: Vec<RemoteCredit>) -> ReleaseDetails {
     let alignment = align_release(&album.as_local(), release);
     let composers = sleeve_only_composers(release);
     let mut tracks = Vec::new();
     let mut first_of_medium = Vec::new();
+    let write = Rewriter::of(release, album);
+    for credit in &mut credits {
+        credit.name = write.name(&credit.name);
+        credit.role_raw = write.script.text(&credit.role_raw);
+    }
     for (m, medium) in list(release, "media").enumerate() {
         first_of_medium.push(tracks.len());
         for (t, track) in list(medium, "tracks").enumerate() {
             let length = track.get("length").and_then(Value::as_f64).or_else(|| track.pointer("/recording/length").and_then(Value::as_f64));
             tracks.push(RemoteTrack {
-                title: text(track, "title").to_string(),
-                artist: track_performer(track, &composers),
+                title: write.title(text(track, "title")),
+                artist: write.name(&track_performer(track, &composers)),
                 number: track.get("position").and_then(Value::as_u64).unwrap_or(t as u64 + 1) as u32,
                 disc: medium.get("position").and_then(Value::as_u64).unwrap_or(m as u64 + 1) as u32,
                 seconds: length.unwrap_or(0.0) / 1000.0,
@@ -985,12 +1062,14 @@ pub(crate) async fn front_cover_url(release: &Value) -> String {
 
 #[tauri::command]
 pub async fn album_edit_release(
+    lib_state: State<'_, LibraryState>,
     tidal: State<'_, TidalState>,
     source: String,
     id: String,
     country: String,
-    album: EditedAlbum,
+    mut album: EditedAlbum,
 ) -> Result<ReleaseDetails, String> {
+    album.known_names = lib_state.db.name_spellings().unwrap_or_default();
     if source != "musicbrainz" && (id.is_empty() || !id.chars().all(|c| c.is_ascii_digit())) {
         return Err("NOT_FOUND".into());
     }
@@ -1070,9 +1149,10 @@ pub async fn album_edit_link<R: Runtime>(
     app: AppHandle<R>,
     lib_state: State<'_, LibraryState>,
     id: String,
-    album: EditedAlbum,
+    mut album: EditedAlbum,
     pairs: Vec<ChosenPair>,
 ) -> Result<(), String> {
+    album.known_names = lib_state.db.name_spellings().unwrap_or_default();
     let id = release_id_from(&id).ok_or("NOT_FOUND")?;
     let release = full_musicbrainz_release(&id).await?;
     let local = album.as_local();
@@ -1087,7 +1167,8 @@ pub async fn album_edit_link<R: Runtime>(
             .collect(),
         ..Default::default()
     };
-    let facts = release_facts(&local, &release, &alignment);
+    let mut facts = release_facts(&local, &release, &alignment);
+    Rewriter::of(&release, &album).facts(&mut facts);
     let earlier = lib_state.db.album_match(&album.album_key).ok().flatten().map(|m| m.candidates).unwrap_or_default();
     lib_state.db.save_album_match(&album.album_key, &facts, &earlier, true, now_unix_secs()).map_err(|e| e.to_string())?;
     let _ = app.emit("library:creditsUpdated", json!({ "albumKey": album.album_key }));
@@ -1192,6 +1273,50 @@ mod tests {
         // Somebody who sings their own songs stays the artist
         let own = classical(json!([{ "name": "Jean Sibelius", "artist": { "id": "sib" } }]));
         assert_eq!(details_of("musicbrainz", &own, &sibelius(), Vec::new()).tracks[0].artist, "Jean Sibelius");
+    }
+
+    #[test]
+    fn test_simplified_chinese_is_rewritten() {
+        let person = |name: &str| json!([{ "name": name, "artist": { "id": name, "name": name } }]);
+        let release = |title: &str, artist: &str, titles: &[&str]| {
+            let tracks: Vec<Value> = titles.iter().enumerate().map(|(i, t)| json!({ "position": i + 1, "title": t, "length": 200000, "artist-credit": person(artist) })).collect();
+            json!({ "id": "r", "title": title, "artist-credit": person(artist), "label-info": [{ "label": { "name": "滚石唱片" } }], "media": [{ "position": 1, "tracks": tracks }] })
+        };
+        let local = |title: &str, artist: &str, titles: &[&str]| EditedAlbum {
+            title: title.into(),
+            artist: artist.into(),
+            tracks: titles.iter().enumerate().map(|(i, t)| EditedTrack { id: i.to_string(), title: t.to_string(), number: i as u32 + 1, disc: 1, seconds: 200.0, ..Default::default() }).collect(),
+            known_names: Spellings::new(["吳國樑"]),
+            ..Default::default()
+        };
+        let credit = |name: &str| vec![RemoteCredit { name: name.into(), role: "producer".into(), role_raw: "制作人".into(), ..Default::default() }];
+
+        // A traditional album on file is found, and its own spelling is kept
+        let album = local("爱与诚", "鍾鎮濤", &["頭髮亂了", "皇后", "祇有你", "Track 4"]);
+        let remote = release("爱与诚", "钟镇涛", &["头发乱了", "皇后", "只有你", "只要为你活一天"]);
+        let d = details_of("tidal", &remote, &album, credit("吴国梁"));
+        assert_eq!(d.release.level, "good");
+        assert_eq!((d.release.title.as_str(), d.release.artist.as_str(), d.release.label.as_str()), ("愛與誠", "鍾鎮濤", "滾石唱片"));
+        assert_eq!(d.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["頭髮亂了", "皇后", "祇有你", "只要為你活一天"]);
+        assert!(d.tracks.iter().all(|t| t.artist == "鍾鎮濤"));
+        assert_eq!((d.credits[0].name.as_str(), d.credits[0].role_raw.as_str()), ("吳國樑", "製作人"));
+
+        let (whole, all) = as_album_of_its_own(&remote);
+        let mut facts = release_facts(&whole, &remote, &all);
+        Rewriter::of(&remote, &album).facts(&mut facts);
+        assert_eq!((facts.title.as_str(), facts.artist.as_str(), facts.label.as_str()), ("愛與誠", "鍾鎮濤", "滾石唱片"));
+        assert!(facts.credits.iter().all(|c| c.person_name == "鍾鎮濤"));
+        assert!(facts.artists.iter().all(|a| a.name == "鍾鎮濤" && a.names.iter().any(|n| n == "钟镇涛")));
+
+        // Japanese and traditional releases come through as they are
+        for (title, artist, titles) in [
+            ("国境の南", "中島みゆき", ["時代", "悪女", "会いたい", "声"]),
+            ("皇后大道東", "羅大佑", ["皇后大道東", "千里之外", "余生", "松山"]),
+        ] {
+            let d = details_of("tidal", &release(title, artist, &titles), &album, Vec::new());
+            assert_eq!((d.release.title.as_str(), d.release.artist.as_str()), (title, artist));
+            assert_eq!(d.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), titles);
+        }
     }
 
     #[test]
