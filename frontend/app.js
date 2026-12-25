@@ -31933,8 +31933,8 @@ const SPOTIFY_SOLOIST_PATH_KEY = 'rooplayer_spotify_soloist_path';
 const SPOTIFY_API_KEY_STORAGE_KEY = 'rooplayer_spotify_api_key';
 const SPOTIFY_CONNECT_ENABLED_KEY = 'rooplayer_spotify_connect_enabled';
 const SPOTIFY_DLNA_SEAMLESS_KEY = 'rooplayer_spotify_dlna_seamless';
-// Silence before a chosen song: network players such as the Eversolo T8 swallow the first seconds of a new stream
-const SPOTIFY_DLNA_LEAD_MS = 4500;
+// Silence before a chosen song. Measured on an Eversolo T8: DSD512 is mute for 2.2 to 3 s, 44.1 kHz PCM begins hurried
+const SPOTIFY_DLNA_LEAD_MS = 3500;
 let _audioCaptureDevices = [];
 let _audioCaptureActiveStreamId = 0;
 let _audioCaptureLastStatus = null;
