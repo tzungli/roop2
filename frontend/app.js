@@ -3080,7 +3080,7 @@ function restoreLastPlayedTrack() {
 // Commas and "&" also occur inside single names, so they only split when every part is an artist in the library.
 function splitArtistNames(artist) {
   const known = (name) => {
-    const key = name.trim().toLowerCase();
+    const key = RooArtists.key(name);
     return !!((state._tracksByArtistMap && state._tracksByArtistMap.has(key))
       || (state._albumsByArtistMap && state._albumsByArtistMap.has(key)));
   };
@@ -4095,7 +4095,7 @@ function applyResolvedArtistToAlbum(album, artistName) {
   }
 
   // Update in state.artists
-  let foundArt = state.artists.find(a => a.name.toLowerCase() === artistName.toLowerCase());
+  let foundArt = state.artists.find(a => RooArtists.same(a.name, artistName));
   if (!foundArt) {
     foundArt = {
       name: artistName,
@@ -4172,12 +4172,14 @@ const favoriteAlbumSnapshots = new Map();
 let _favAlbumSet = new Set();
 let _favTrackSet = new Set();
 let _favArtistSet = new Set();
+let _favArtistSetFor = 0;
 
 function rebuildFavoriteIndexSets() {
   const fav = state.favorites || { albums: [], tracks: [], artists: [] };
   _favAlbumSet = new Set((fav.albums || []).map(k => String(k).toLowerCase()));
   _favTrackSet = new Set((fav.tracks || []).map(k => String(k).toLowerCase().replace(/\\/g, '/')));
-  _favArtistSet = new Set((fav.artists || []).map(k => String(k).toLowerCase()));
+  _favArtistSet = new Set((fav.artists || []).map(RooArtists.key));
+  _favArtistSetFor = (fav.artists || []).length;
 }
 
 function initFavorites() {
@@ -4372,17 +4374,17 @@ function toggleTrackFavorite(track, triggerBtn = null) {
 
 function isArtistFavorite(artistName) {
   if (!artistName) return false;
-  if (_favArtistSet.size !== state.favorites.artists.length) rebuildFavoriteIndexSets();
-  return _favArtistSet.has(artistName.trim().toLowerCase());
+  if (_favArtistSetFor !== state.favorites.artists.length) rebuildFavoriteIndexSets();
+  return _favArtistSet.has(RooArtists.key(artistName));
 }
 
 function toggleArtistFavorite(artistName, triggerBtn = null) {
   if (!artistName) return;
   const name = artistName.trim();
-  const idx = state.favorites.artists.findIndex(a => a.toLowerCase() === name.toLowerCase());
-  const nowFav = (idx < 0);
+  const others = state.favorites.artists.filter(a => !RooArtists.same(a, name));
+  const nowFav = others.length === state.favorites.artists.length;
   if (!nowFav) {
-    state.favorites.artists.splice(idx, 1);
+    state.favorites.artists = others;
     showToast(`已從最愛藝術家移除「${name}」`);
   } else {
     state.favorites.artists.push(name);
@@ -4452,7 +4454,7 @@ function getFavoriteAlbumsList() {
   } else if (sortMode === 'title') {
     ordered.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
   } else if (sortMode === 'artist') {
-    ordered.sort((a, b) => (a.artist || '').localeCompare(b.artist || '') || (a.title || '').localeCompare(b.title || ''));
+    ordered.sort((a, b) => RooArtists.main(a.artist).localeCompare(RooArtists.main(b.artist)) || (a.title || '').localeCompare(b.title || ''));
   } else if (sortMode === 'year') {
     ordered.sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0) || (a.title || '').localeCompare(b.title || ''));
   }
@@ -4485,7 +4487,7 @@ function getFavoriteTracksList() {
   } else if (sortMode === 'title') {
     ordered.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
   } else if (sortMode === 'artist') {
-    ordered.sort((a, b) => (a.artist || '').localeCompare(b.artist || '') || (a.title || '').localeCompare(b.title || ''));
+    ordered.sort((a, b) => RooArtists.main(a.artist).localeCompare(RooArtists.main(b.artist)) || (a.title || '').localeCompare(b.title || ''));
   } else if (sortMode === 'album') {
     ordered.sort((a, b) => (a.album || '').localeCompare(b.album || '') || (a.trackNumber || 0) - (b.trackNumber || 0));
   }
@@ -4495,14 +4497,14 @@ function getFavoriteTracksList() {
 function getFavoriteArtistsList() {
   const byName = new Map();
   state.artists.forEach(art => {
-    const k = (art.name || '').toLowerCase();
+    const k = RooArtists.key(art.name);
     if (!byName.has(k)) byName.set(k, art);
   });
 
   const ordered = [];
   const seen = new Set();
   (state.favorites.artists || []).forEach(rawName => {
-    const kl = String(rawName).toLowerCase();
+    const kl = RooArtists.key(rawName);
     if (seen.has(kl)) return;
     const art = byName.get(kl);
     if (art) {
@@ -4771,6 +4773,7 @@ function resolveMergedAlbumArtist(tracks, fallbackArtist) {
 }
 
 function hydrateLibraryFromRustCatalog(catalog) {
+  learnArtistNames();
   libraryCollectionVersion++;
   if (typeof prewarmRustLibraryIndexes === 'function') {
     setTimeout(prewarmRustLibraryIndexes, 150);
@@ -4827,11 +4830,11 @@ function hydrateLibraryFromRustCatalog(catalog) {
     return albObj;
   });
 
-  const artists = (catalog.artists || []).map(ar => ({
+  const artists = RooArtists.mergeEntries((catalog.artists || []).map(ar => ({
     name: ar.name,
     albums: new Set(Array.isArray(ar.albums) ? ar.albums : []),
     tracks: Array.isArray(ar.trackIndices) ? ar.trackIndices.map(idx => state.tracks[idx]).filter(Boolean) : []
-  }));
+  })));
 
   state.albums = albums;
   state.artists = artists;
@@ -4839,7 +4842,7 @@ function hydrateLibraryFromRustCatalog(catalog) {
   const albumsByArtist = new Map();
   for (let i = 0; i < state.albums.length; i++) {
     const alb = state.albums[i];
-    const k = String((alb && alb.artist) || '').trim().toLowerCase();
+    const k = RooArtists.key(alb && alb.artist);
     if (!k) continue;
     let list = albumsByArtist.get(k);
     if (!list) {
@@ -4851,7 +4854,7 @@ function hydrateLibraryFromRustCatalog(catalog) {
   const tracksByArtist = new Map();
   for (let i = 0; i < state.tracks.length; i++) {
     const tr = state.tracks[i];
-    const k = String((tr && tr.artist) || '').trim().toLowerCase();
+    const k = RooArtists.key(tr && tr.artist);
     if (!k) continue;
     let list = tracksByArtist.get(k);
     if (!list) {
@@ -4880,6 +4883,13 @@ function hydrateLibraryFromRustCatalog(catalog) {
   setTimeout(() => autoResolveUnknownAlbumArtists(), 1000);
 }
 
+/** 曲庫有變動時，重新找出哪些藝術家只差簡繁寫法。 */
+function learnArtistNames() {
+  RooArtists.learn(state.tracks);
+  _tasteArtistKeys.clear();
+  rebuildFavoriteIndexSets();
+}
+
 function rebuildLibraryCollections(precomputedCatalog = null) {
   RooZhHant.learnSoon(state.tracks);
   if (
@@ -4891,6 +4901,7 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
     return;
   }
 
+  learnArtistNames();
   state._catalogSynced = false;
   state._rustAlbumOrders = null;
   state._rustTrackOrders = null;
@@ -5073,13 +5084,13 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
 
   CANONICAL_GENRES.forEach(p => genreSet.add(p));
   state.albums = Array.from(albumMap.values());
-  state.artists = Array.from(artistMap.values());
+  state.artists = RooArtists.mergeEntries(artistMap.values());
 
   // Build O(1) artist lookup indexes so Artist Detail never scans all tracks/albums
   const albumsByArtist = new Map();
   for (let i = 0; i < state.albums.length; i++) {
     const alb = state.albums[i];
-    const k = String((alb && alb.artist) || '').trim().toLowerCase();
+    const k = RooArtists.key(alb && alb.artist);
     if (!k) continue;
     let list = albumsByArtist.get(k);
     if (!list) {
@@ -5091,7 +5102,7 @@ function rebuildLibraryCollections(precomputedCatalog = null) {
   const tracksByArtist = new Map();
   for (let i = 0; i < state.tracks.length; i++) {
     const tr = state.tracks[i];
-    const k = String((tr && tr.artist) || '').trim().toLowerCase();
+    const k = RooArtists.key(tr && tr.artist);
     if (!k) continue;
     let list = tracksByArtist.get(k);
     if (!list) {
@@ -5286,7 +5297,7 @@ function updateBadgesAndStats() {
   // Favorites badges and headers: 直接顯示真實收藏總數，無論曲目來自本地、TIDAL 還是線上收藏，徽章即時更新
   const favAlbumsCount = (state.favorites && state.favorites.albums) ? state.favorites.albums.length : 0;
   const favTracksCount = (state.favorites && state.favorites.tracks) ? state.favorites.tracks.length : 0;
-  const favArtistsCount = (state.favorites && state.favorites.artists) ? state.favorites.artists.length : 0;
+  const favArtistsCount = new Set(((state.favorites && state.favorites.artists) || []).map(RooArtists.key)).size;
 
   const favAlbumsBadge = document.getElementById('favAlbumsCountBadge');
   if (favAlbumsBadge) favAlbumsBadge.textContent = favAlbumsCount;
@@ -5470,7 +5481,7 @@ async function renderArtistSpotlight(forceRefresh = false) {
   if (genresEl) {
     genresEl.innerHTML = '';
     const artistGenres = new Set();
-    const artistAlbums = state.albums.filter(a => (a.artist || '').toLowerCase().trim() === artistName.toLowerCase().trim());
+    const artistAlbums = state.albums.filter(a => RooArtists.same(a.artist, artistName));
     artistAlbums.forEach(a => { if (isRealGenre(a.genre)) artistGenres.add(a.genre); });
     (chosenArt.tracks || []).forEach(t => { if (isRealGenre(t.genre)) artistGenres.add(t.genre); });
 
@@ -5492,7 +5503,7 @@ async function renderArtistSpotlight(forceRefresh = false) {
   }
   if (btnPlayArtist) {
     btnPlayArtist.onclick = () => {
-      const artistTracks = state.tracks.filter(t => (t.artist || '').toLowerCase().trim() === artistName.toLowerCase().trim());
+      const artistTracks = state.tracks.filter(t => RooArtists.same(t.artist, artistName));
       if (artistTracks.length > 0) {
         playTrackList(artistTracks, 0);
         showToast(`▶ 開始播放 ${artistName} 的所有曲目`);
@@ -5511,11 +5522,11 @@ async function renderArtistSpotlight(forceRefresh = false) {
   // 2. 關聯精選專輯（依資料庫內容最多顯示 3 張；若只有 1 張就顯示 1 張，以此類推，不補其他歌手的專輯）
   if (albumsGrid) {
     albumsGrid.innerHTML = '';
-    let artistAlbums = state.albums.filter(a => (a.artist || '').toLowerCase().trim() === artistName.toLowerCase().trim());
+    let artistAlbums = state.albums.filter(a => RooArtists.same(a.artist, artistName));
     
     // 若該藝術家無獨立專輯，但有收錄在合輯/多曲目專輯中，補上包含該藝術家曲目的專輯
     if (artistAlbums.length === 0) {
-      artistAlbums = state.albums.filter(a => a.tracks && a.tracks.some(t => (t.artist || '').toLowerCase().trim() === artistName.toLowerCase().trim()));
+      artistAlbums = state.albums.filter(a => a.tracks && a.tracks.some(t => RooArtists.same(t.artist, artistName)));
     }
 
     // 依資料庫內容最多顯示 3 張，有幾張就顯示幾張（不填補其他歌手專輯）
@@ -6731,7 +6742,7 @@ function renderDailyPickCard(entry) {
       avatarPh.style.display = 'flex';
     };
 
-    const seedAlb = (state.albums || []).find(a => a && a.cover && String(a.artist || '').toLowerCase() === seedArtist.toLowerCase());
+    const seedAlb = (state.albums || []).find(a => a && a.cover && RooArtists.same(a.artist, seedArtist));
     const immediatePortrait = (typeof getImmediateArtistAvatarSrc === 'function')
       ? getImmediateArtistAvatarSrc(seedArtist, null)
       : '';
@@ -6858,7 +6869,7 @@ function tasteArtistKey(name) {
   if (key === undefined) {
     key = isUnknownArtist(name) || isVariousArtistsName(name)
       ? ''
-      : normalizeSongKey(name) || String(name).trim().toLowerCase();
+      : normalizeSongKey(RooArtists.main(name)) || String(name).trim().toLowerCase();
     _tasteArtistKeys.set(name, key);
   }
   return key;
@@ -7950,10 +7961,21 @@ function computeListeningAnalyticsJsFallback(ledger, stats) {
     currentPct += pct;
     return { name, secs, pct };
   });
-  const topArtists = Array.from(artistSecs.values()).sort((a, b) => b.secs - a.secs).slice(0, 4);
+  const topArtists = Array.from(artistSecs.values());
   const topAlbums = Array.from(albumSecs.values()).sort((a, b) => b.secs - a.secs).slice(0, 4);
 
   return { total4WeeksSecs, weeks, topGenres, topArtists, topAlbums };
+}
+
+function topArtistsByTime(list, limit) {
+  const byArtist = new Map();
+  (Array.isArray(list) ? list : []).forEach(a => {
+    const key = RooArtists.key(a.name);
+    const own = byArtist.get(key);
+    if (own) own.secs += Number(a.secs) || 0;
+    else byArtist.set(key, { name: RooArtists.main(a.name), secs: Number(a.secs) || 0 });
+  });
+  return Array.from(byArtist.values()).sort((a, b) => b.secs - a.secs).slice(0, limit);
 }
 
 function renderListeningAnalyticsDom({ total4WeeksSecs, weeks, topGenres, topArtists, topAlbums }) {
@@ -8045,13 +8067,13 @@ function renderListeningAnalyticsDom({ total4WeeksSecs, weeks, topGenres, topArt
   const topArtistsList = document.getElementById('topArtistsList');
   if (topArtistsList) {
     topArtistsList.innerHTML = '';
-    const artistsList = Array.isArray(topArtists) ? topArtists : [];
+    const artistsList = topArtistsByTime(topArtists, 4);
     if (artistsList.length === 0) {
       topArtistsList.innerHTML = '<div style="padding:16px 0; font-size:12px; color: var(--text-muted);">尚無播放統計紀錄</div>';
     } else {
       const maxSecs = Math.max(1, Number(artistsList[0].secs) || 1);
       artistsList.forEach(a => {
-        const liveArtist = (state.artists || []).find(art => norm(art.name) === norm(a.name));
+        const liveArtist = (state.artists || []).find(art => RooArtists.same(art.name, a.name));
         const avatarSrc = getImmediateArtistAvatarSrc(a.name, liveArtist);
         const fill = Math.max(8, Math.round(((Number(a.secs) || 0) / maxSecs) * 100));
         const item = document.createElement('div');
@@ -8205,8 +8227,14 @@ function resolveArtistAvatarUrl(pictureOrUrl, size = 320) {
   return '';
 }
 
+/** 照片存在哪一種寫法底下；都沒有就用代表的寫法。 */
+function portraitKeyOf(name) {
+  const keys = [name, ...RooArtists.spellings(name)].map(normArtistKey);
+  return keys.find(k => artistAvatarCache.has(k) || artistPortraitCache.has(k)) || normArtistKey(RooArtists.main(name));
+}
+
 function getImmediateArtistAvatarSrc(artistName, liveArt) {
-  const key = normArtistKey(artistName);
+  const key = portraitKeyOf(artistName);
   const cached = key ? artistAvatarCache.get(key) : '';
   const cachedUrl = resolveArtistAvatarUrl(cached, 320);
   if (cachedUrl) {
@@ -8219,8 +8247,7 @@ function getImmediateArtistAvatarSrc(artistName, liveArt) {
   }
   if (liveArt && liveArt.avatar) return formatCoverSrc(liveArt.avatar);
   // Fallback to this artist's album cover in library before generic SVG
-  const norm = (s) => String(s || '').trim().toLowerCase();
-  const alb = (state.albums || []).find(a => norm(a.artist) === norm(artistName) && a.cover);
+  const alb = (state.albums || []).find(a => a.cover && RooArtists.same(a.artist, artistName));
   if (alb && alb.cover) return formatCoverSrc(alb.cover);
   return createSvgCover(artistName, '', '#27272a', '#18181b');
 }
@@ -8376,8 +8403,8 @@ async function initPortraitDiskCache(appCachesLoaded = null) {
 }
 
 async function fetchArtistPortraitOnline(artistName) {
-  const name = String(artistName || '').trim();
-  const key = normArtistKey(name);
+  const name = RooArtists.main(artistName);
+  const key = portraitKeyOf(name);
   if (!key || isUnknownArtist(name)) return '';
 
   const cached = artistAvatarCache.get(key) || (typeof artistPortraitCache !== 'undefined' && artistPortraitCache.get(key));
@@ -8450,7 +8477,7 @@ async function fetchArtistPortraitOnline(artistName) {
 
 function hydrateSingleArtistImg(artistName, imgEl) {
   if (!artistName || !imgEl) return;
-  const key = normArtistKey(artistName);
+  const key = portraitKeyOf(artistName);
   if (!key) return;
   if (artistAvatarCache.has(key)) {
     touchArtistPortraitLru(key);
@@ -8469,7 +8496,7 @@ function renderRooRecentlyPlayedArtists(page = 0) {
 
   const MAX_ARTISTS = 10;
   const PAGE_SIZE = 5;
-  const norm = (s) => String(s || '').trim().toLowerCase();
+  const norm = RooArtists.key;
 
   // Collect real recently played artists in chronological order (most recent first)
   const orderedArtists = [];
@@ -8479,7 +8506,7 @@ function renderRooRecentlyPlayedArtists(page = 0) {
     const k = norm(clean);
     if (!k || isUnknownArtist(clean) || seen.has(k)) return;
     seen.add(k);
-    orderedArtists.push(clean);
+    orderedArtists.push(RooArtists.main(clean));
   };
 
   // 1. From real playback history (includes both local & TIDAL)
@@ -8690,7 +8717,7 @@ function renderRooRecommendedArtistsWithCues(page = 0, keepList = false) {
 
 function buildRecommendedArtistsWithCues() {
   const MAX_RECS = 10;
-  const norm = (s) => String(s || '').trim().toLowerCase();
+  const norm = RooArtists.key;
   const allArtists = state.artists || [];
   const taste = getListeningTaste();
   const liveArtOf = (name) => allArtists.find(art => norm(art.name) === norm(name));
@@ -9354,7 +9381,7 @@ function renderAlbumsJsFallback(seq) {
   } else if (sortBy === 'title') {
     filtered.sort((a, b) => a.title.localeCompare(b.title));
   } else if (sortBy === 'artist') {
-    filtered.sort((a, b) => a.artist.localeCompare(b.artist));
+    filtered.sort((a, b) => RooArtists.main(a.artist).localeCompare(RooArtists.main(b.artist)));
   } else if (sortBy === 'year') {
     filtered.sort((a, b) => (b.year || 0) - (a.year || 0));
   } else if (sortBy === 'tracks') {
@@ -9519,7 +9546,7 @@ async function hydrateArtistAvatars(container) {
   for (const card of [...container.querySelectorAll('.artist-card')]) {
     if (card.querySelector('.artist-avatar img')) continue; // 已有照片
     const name = card.dataset.artistName || '';
-    const key = normArtistKey(name);
+    const key = portraitKeyOf(name);
     if (!key) continue;
     const cached = artistAvatarCache.get(key) || (typeof artistPortraitCache !== 'undefined' && artistPortraitCache.get(key));
     if (cached) {
@@ -9573,7 +9600,7 @@ function createArtistCard(art, options = {}) {
   }
 
   let avatarHtml = `<div class="artist-avatar">${escapeXml(initial)}</div>`;
-  const artKey = normArtistKey(art.name);
+  const artKey = portraitKeyOf(art.name);
   const cachedAvatar = artKey ? (artistAvatarCache.get(artKey) || '') : '';
   let picId = art.picture || cachedAvatar || '';
   if (picId) {
@@ -9961,12 +9988,12 @@ function getArtistDetailPlayableTracks() {
 }
 
 function getArtistDetailLocalItems(artistName) {
-  const targetLower = String(artistName || '').trim().toLowerCase();
-  if (!targetLower) return { localAlbums: [], localTracks: [] };
-  const localAlbums = (state._albumsByArtistMap && state._albumsByArtistMap.get(targetLower))
-    || state.albums.filter(a => String(a && a.artist || '').trim().toLowerCase() === targetLower);
-  const localTracks = (state._tracksByArtistMap && state._tracksByArtistMap.get(targetLower))
-    || state.tracks.filter(t => String(t && t.artist || '').trim().toLowerCase() === targetLower);
+  const target = RooArtists.key(artistName);
+  if (!target) return { localAlbums: [], localTracks: [] };
+  const localAlbums = (state._albumsByArtistMap && state._albumsByArtistMap.get(target))
+    || state.albums.filter(a => a && RooArtists.key(a.artist) === target);
+  const localTracks = (state._tracksByArtistMap && state._tracksByArtistMap.get(target))
+    || state.tracks.filter(t => t && RooArtists.key(t.artist) === target);
   return { localAlbums, localTracks };
 }
 
@@ -9981,9 +10008,7 @@ function refreshArtistDetailLocalCollection(artistName) {
 }
 
 async function openArtistDetail(artistInput, options = {}) {
-  const artistName = typeof artistInput === 'string'
-    ? artistInput.trim()
-    : String((artistInput && artistInput.name) || '').trim();
+  const artistName = RooArtists.main(typeof artistInput === 'string' ? artistInput : artistInput && artistInput.name);
   if (!artistName) return;
 
   const { initialTab = 'auto', initialRole = 'all', tidalArtistId = null } = options || {};
@@ -10294,7 +10319,7 @@ function getCachedArtistBioEntry(artistName) {
   const raw = String(artistName || '').trim();
   if (!raw) return null;
   const norm = normArtistKey(raw);
-  const entry = (norm && artistBioTranslationCache.get(norm)) || artistBioTranslationCache.get(raw) || null;
+  const entry = [norm, raw, ...RooArtists.spellings(raw).map(normArtistKey)].map(k => artistBioTranslationCache.get(k)).find(Boolean) || null;
   if (!entry) return null;
   if (entry._miss) {
     if (Date.now() - (Number(entry.ts) || 0) < METADATA_MISS_TTL_MS) {
@@ -10495,6 +10520,7 @@ function extractArtistNameVariants(artistName) {
   for (const m of parenMatches) {
     add(m.slice(1, -1));
   }
+  RooArtists.spellings(raw).forEach(add);
   // Split bilingual CJK + Latin names e.g. "Natural Q 自然捲"
   const cjkPart = (noParens.match(/[\u3040-\u30ff\u3400-\u9fff]+/g) || []).join(' ').trim();
   const latinPart = noParens.replace(/[\u3040-\u30ff\u3400-\u9fff]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -10685,7 +10711,7 @@ function renderArtistRecentAlbums(artistName) {
     recent = JSON.parse((localStorage.getItem('roo_recent_albums') || localStorage.getItem(['r', 'o', 'o', 'n', '_'].join('') + 'recent_albums')) || '[]');
   } catch (e) {}
 
-  const matchingRecent = recent.filter(r => r.artist.toLowerCase() === artistName.toLowerCase());
+  const matchingRecent = recent.filter(r => RooArtists.same(r.artist, artistName));
   countBadge.textContent = `${matchingRecent.length} 張`;
 
   if (!matchingRecent.length) {
@@ -10698,7 +10724,7 @@ function renderArtistRecentAlbums(artistName) {
   container.style.display = 'grid';
 
   matchingRecent.forEach(alb => {
-    const fullAlbum = state.albums.find(a => a.title === alb.title && a.artist.toLowerCase() === artistName.toLowerCase());
+    const fullAlbum = state.albums.find(a => a.title === alb.title && RooArtists.same(a.artist, artistName));
     container.appendChild(createAlbumCard(fullAlbum || alb));
   });
 }
@@ -11148,7 +11174,7 @@ function getDisplaySortedTracksSync() {
   if (sortMode === 'title') {
     displayTracks.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
   } else if (sortMode === 'artist') {
-    displayTracks.sort((a, b) => (a.artist || '').localeCompare(b.artist || ''));
+    displayTracks.sort((a, b) => RooArtists.main(a.artist).localeCompare(RooArtists.main(b.artist)));
   } else if (sortMode === 'duration') {
     displayTracks.sort((a, b) => (b.duration || 0) - (a.duration || 0));
   }
@@ -11538,7 +11564,7 @@ async function fetchOnlineGenreTileCover(genreName) {
 function pickGenreCovers(albums, subGenres, limit = 4) {
   const known = (alb) => (['manual', 'file', 'online'].includes(alb.genreSource) ? 1 : 0);
   const plays = (alb) => ((typeof getAlbumPlayCount === 'function' && getAlbumPlayCount(alb)) || 0);
-  const artistKey = (alb) => String(alb.artist || '').trim().toLowerCase();
+  const artistKey = (alb) => RooArtists.key(alb.artist);
   const albumsOf = new Map();
   albums.forEach(alb => albumsOf.set(artistKey(alb), (albumsOf.get(artistKey(alb)) || 0) + 1));
   const typical = (alb) => {
@@ -12082,7 +12108,7 @@ function renderRgdHeroArt(sessionId) {
   const seen = new Set();
   const picks = [];
   for (const alb of genreDetailState.albums) {
-    const key = String(alb.artist || '').trim().toLowerCase();
+    const key = RooArtists.key(alb.artist);
     if (!hasRgdRealCover(alb) || seen.has(key)) continue;
     seen.add(key);
     picks.push(alb);
@@ -12410,10 +12436,10 @@ function openGenreDetail(genreName, subGenreKey = '') {
   matchingAlbums.forEach(alb => {
     const name = String(alb.artist || '').trim();
     if (!name || isUnknownArtist(name) || name.toLowerCase() === 'various artists') return;
-    const key = name.toLowerCase();
+    const key = RooArtists.key(name);
     if (!artistAgg.has(key)) {
       artistAgg.set(key, {
-        name,
+        name: RooArtists.main(name),
         albumCount: 0,
         trackCount: 0,
         fallbackCover: alb.cover ? formatCoverSrc(alb.cover) : ''
@@ -13535,7 +13561,7 @@ async function fetchLabelTidalAlbums(labelName, localMatched) {
     if (seq !== labelDetailRenderSeq) return;
 
     // 2) 循該公司在庫藝術家延伸其 TIDAL 歷年發行（最多 6 位，每步透過背景佇列自動避讓 TIDAL 播放）
-    const artistNames = [...new Set((localMatched || []).map(a => a.artist).filter(Boolean))].slice(0, 6);
+    const artistNames = [...new Set((localMatched || []).map(a => RooArtists.main(a.artist)).filter(Boolean))].slice(0, 6);
     for (const artistName of artistNames) {
       try {
         const artistObj = await runBg(() => window.tidalService.searchArtist(artistName));
@@ -13585,7 +13611,7 @@ async function openLabelDetail(labelName) {
   const inLibraryAlbums = matched;
   const tracks = [];
   inLibraryAlbums.forEach(alb => { if (Array.isArray(alb.tracks)) tracks.push(...alb.tracks); });
-  const artists = [...new Set(inLibraryAlbums.map(a => a.artist).filter(Boolean))].sort();
+  const artists = [...new Set(inLibraryAlbums.map(a => RooArtists.main(a.artist)).filter(Boolean))].sort();
 
   const nameEl = document.getElementById('labelDetailName');
   if (nameEl) nameEl.textContent = label;
@@ -13742,7 +13768,7 @@ function pickVariedAlbums(items, limit, albumOf) {
     for (const item of items) {
       if (picked.length >= limit) return picked;
       const alb = albumOf(item);
-      const artist = isVariousArtistsAlbum(alb) ? '' : normalizeSongKey(alb.artist);
+      const artist = isVariousArtistsAlbum(alb) ? '' : normalizeSongKey(RooArtists.main(alb.artist));
       const edition = albumEditionKey(alb);
       const shown = perArtist.get(artist) || 0;
       if ((artist && shown >= most) || editions.has(edition)) continue;
@@ -13835,10 +13861,9 @@ async function findTidalArtistId(album, run) {
   try {
     if (window.electronAPI.getArtistNamesNative) aliasKeys = await window.electronAPI.getArtistNamesNative(album.artist);
   } catch (_) {}
-  const artistLower = String(album.artist).toLowerCase().trim();
   return window.RooTidalArtist.find({
     album,
-    ownAlbums: (state.albums || []).filter(a => a && !a.isTidal && String(a.artist || '').toLowerCase().trim() === artistLower),
+    ownAlbums: (state.albums || []).filter(a => a && !a.isTidal && RooArtists.same(a.artist, album.artist)),
     aliasKeys,
     lookup: {
       artists: async (name) => (await run(() => tidal.search(name, 10, 'ARTISTS'))).artists || [],
@@ -28834,7 +28859,7 @@ function setupScannerEvents() {
           });
           // Merge artists
           (res.importedFavorites.artists || []).forEach(artKey => {
-            if (artKey && !state.favorites.artists.some(k => k.toLowerCase() === artKey.toLowerCase())) {
+            if (artKey && !state.favorites.artists.some(k => RooArtists.same(k, artKey))) {
               state.favorites.artists.push(artKey);
               favAddedCount++;
             }
@@ -35002,6 +35027,7 @@ function normalizeSongKey(text) {
 }
 
 function artistKeysMatch(rawA, rawB) {
+  if (RooArtists.same(rawA, rawB)) return true;
   const a = normalizeSongKey(rawA);
   const b = normalizeSongKey(rawB);
   if (!a || !b) return false;

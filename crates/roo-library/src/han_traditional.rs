@@ -275,6 +275,12 @@ fn phrases(all: Vec<String>) -> String {
 }
 
 /// Surnames that keep or have a spelling of their own.
+/// Puts the Simplified and the Traditional spelling of a name in the same place of a sorted list.
+pub fn name_sort_key(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    if lower.chars().any(simplified_only) { name_to_traditional(&lower) } else { lower }
+}
+
 const SURNAMES: &str = "钟鍾于于后后丑丑游游涂涂几几咸咸";
 
 pub fn name_to_traditional(name: &str) -> String {

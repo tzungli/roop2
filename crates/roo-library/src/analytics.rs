@@ -290,7 +290,8 @@ pub fn compute_listening_analytics(
 
     let mut artists_sorted: Vec<AnalyticsArtistRank> = artist_secs.into_values().collect();
     artists_sorted.sort_by(|a, b| b.secs.total_cmp(&a.secs).then_with(|| a.name.cmp(&b.name)));
-    artists_sorted.truncate(4);
+    // The page adds up Simplified and Traditional spellings and shows four of them
+    artists_sorted.truncate(12);
 
     let mut albums_sorted: Vec<AnalyticsAlbumRank> = album_secs.into_values().collect();
     albums_sorted.sort_by(|a, b| b.secs.total_cmp(&a.secs).then_with(|| a.title.cmp(&b.title)));

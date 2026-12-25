@@ -4,6 +4,7 @@ use crate::analytics::{artist_keys_match, normalize_song_key, SongMatchHit, Song
 use crate::credits::{canonical_album_key, person_match_key};
 use crate::db::TrackRecord;
 use crate::han_fold::search_key;
+use crate::han_traditional::name_sort_key;
 use crate::links::{
     daily_order, edition_key, genre_ignores_language, is_same_artist, is_unnamed_album, AlbumLanguage, LanguageFit,
     TitleScripts,
@@ -961,16 +962,13 @@ impl LibraryCatalog {
         });
 
         let mut album_order_artist = base_album_indices.clone();
+        let album_artist_sort: Vec<String> = albums.iter().map(|a| name_sort_key(&a.artist)).collect();
         album_order_artist.sort_by(|&a, &b| {
             let ai = a as usize;
             let bi = b as usize;
-            compare_ci_then_exact(
-                &albums[ai].artist,
-                &album_meta[ai].artist_lower,
-                &albums[bi].artist,
-                &album_meta[bi].artist_lower,
-            )
-            .then_with(|| albums[ai].title_rank.cmp(&albums[bi].title_rank))
+            album_artist_sort[ai]
+                .cmp(&album_artist_sort[bi])
+                .then_with(|| albums[ai].title_rank.cmp(&albums[bi].title_rank))
         });
 
         let mut album_order_year = base_album_indices.clone();
@@ -999,7 +997,7 @@ impl LibraryCatalog {
         let n_tracks = tracks.len();
         let track_keys_lower: Vec<(String, String)> = tracks
             .iter()
-            .map(|t| (t.title.trim().to_lowercase(), t.artist.trim().to_lowercase()))
+            .map(|t| (t.title.trim().to_lowercase(), name_sort_key(&t.artist)))
             .collect();
 
         let track_order_default: Vec<u32> = (0..n_tracks as u32).collect();
@@ -1020,13 +1018,7 @@ impl LibraryCatalog {
         track_order_artist.sort_by(|&a, &b| {
             let ai = a as usize;
             let bi = b as usize;
-            compare_ci_then_exact(
-                &tracks[ai].artist,
-                &track_keys_lower[ai].1,
-                &tracks[bi].artist,
-                &track_keys_lower[bi].1,
-            )
-            .then_with(|| {
+            track_keys_lower[ai].1.cmp(&track_keys_lower[bi].1).then_with(|| {
                 compare_ci_then_exact(
                     &tracks[ai].title,
                     &track_keys_lower[ai].0,
@@ -1972,6 +1964,24 @@ mod tests {
         assert_eq!(rec_titles, vec!["Third Field Session", "Fourth Field Session"]);
         assert_eq!(recs[0].score, 78); // 60 genre + 18 year
         assert!(recs[0].reason_label.contains("同曲風 Jazz"));
+    }
+
+    #[test]
+    fn test_order_by_artist_keeps_both_spellings_together() {
+        let mut tracks: Vec<TrackRecord> = [("孙露", "B"), ("张学友", "D"), ("孫露", "A"), ("張學友", "C"), ("Abba", "E"), ("孙露", "C2"), ("孫燕姿", "F")]
+            .iter()
+            .map(|(artist, album)| {
+                let path = format!(r"D:\Music\{album}\1.flac");
+                TrackRecord::from_json_value(&json!({ "id": path, "filePath": path, "title": album, "artist": artist, "album": album }))
+            })
+            .collect();
+        let catalog = LibraryCatalog::build_from_tracks(&mut tracks);
+        let of_albums: Vec<&str> = catalog.payload.album_orders.artist.iter().map(|&i| catalog.payload.albums[i as usize].title.as_str()).collect();
+        let of_tracks: Vec<&str> = catalog.payload.track_orders.artist.iter().map(|&i| tracks[i as usize].title.as_str()).collect();
+        assert_eq!(of_albums, ["E", "F", "A", "B", "C2", "C", "D"]);
+        assert_eq!(of_tracks, of_albums);
+        // The stored spelling stays
+        assert!(catalog.payload.albums.iter().any(|a| a.artist == "孙露"));
     }
 
     #[test]

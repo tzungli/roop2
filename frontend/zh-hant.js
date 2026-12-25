@@ -252,6 +252,11 @@
     results.clear();
   }
 
+  /** What a single character is: 'simplified', 'both' (also in Japanese or Traditional texts), 'traditional' or ''. */
+  const KIND_NAMES = { [KIND_STRONG]: 'simplified', [KIND_WEAK]: 'both', [KIND_SHARED]: 'both', [KIND_TRAD]: 'traditional' };
+  const traditionalOf = (ch) => CHARS.get(ch) || '';
+  const kindOf = (ch) => KIND_NAMES[KIND[ch.charCodeAt(0)]] || '';
+
   /** For searching: Simplified and Traditional become the same text. */
   function fold(text) {
     let out = '';
@@ -308,7 +313,7 @@
     return out;
   }
 
-  const api = { convert, convertAll, convertName, judge, learn, fold, bothForms, searchBothForms, sourceText: (el) => (el ? el.textContent : '') };
+  const api = { convert, convertAll, convertName, judge, learn, kindOf, traditionalOf, fold, bothForms, searchBothForms, sourceText: (el) => (el ? el.textContent : '') };
   root.RooZhHant = api;
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
 
