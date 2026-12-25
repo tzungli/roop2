@@ -95,6 +95,11 @@ const TO: &str = "丢并干乱亘亚汲夫伫布占徊并来仑侣局俣系侠�
 
 static TABLE: std::sync::LazyLock<Vec<(char, char)>> = std::sync::LazyLock::new(|| FROM.chars().zip(TO.chars()).collect());
 
+/// Every replaced character with the one it is replaced by.
+pub(crate) fn fold_table() -> impl Iterator<Item = (char, char)> {
+    TABLE.iter().copied()
+}
+
 pub fn fold_han_char(ch: char) -> char {
     if !('\u{4e00}'..='\u{9fff}').contains(&ch) {
         return ch;

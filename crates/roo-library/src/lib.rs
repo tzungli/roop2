@@ -18,6 +18,7 @@ pub mod relations;
 pub mod artist_relations;
 pub mod portraits;
 pub mod han_fold;
+pub mod han_traditional;
 pub mod album_edit;
 pub mod album_merge;
 pub mod tidal_edit;
