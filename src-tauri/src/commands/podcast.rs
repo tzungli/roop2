@@ -646,6 +646,7 @@ pub async fn podcast_top_charts(
         lim
     );
     let client = build_http_client(10)?;
+    let _online = crate::commands::net_activity::begin();
     let resp = client
         .get(&chart_url)
         .send()
@@ -765,6 +766,7 @@ pub async fn podcast_fetch_feed(feed_url: String) -> Result<PodcastFeedResult, S
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("僅支援 http:// 或 https:// RSS 網址".to_string());
     }
+    let _online = crate::commands::net_activity::begin_for(&url);
     let client = build_http_client(15)?;
     let resp = client
         .get(&url)

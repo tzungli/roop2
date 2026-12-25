@@ -17,6 +17,7 @@ use roo_library::{
 };
 
 use crate::commands::http::shared_http_client;
+use crate::commands::net_activity::{about, Topic};
 use crate::commands::library::{run_local_credits_backfill_batch, LibraryState};
 use crate::commands::metadata::{
     discogs_is_cooling_down, mb_is_cooling_down, mb_send, MbReply,
@@ -1983,15 +1984,8 @@ pub async fn library_enrich_album_credits(
     } else {
         None
     };
-    Ok(enrich_album_credits_core(
-        Some(&app),
-        &lib_state,
-        &tidal_state,
-        &enrich_state,
-        &req,
-        seq_guard,
-    )
-    .await)
+    let work = enrich_album_credits_core(Some(&app), &lib_state, &tidal_state, &enrich_state, &req, seq_guard);
+    Ok(about(Topic::Credits, work).await)
 }
 
 #[tauri::command]
@@ -2201,7 +2195,7 @@ pub async fn library_start_credits_backfill(
     let enrich_ctrl = enrich_state.inner().clone();
     let is_silent = silent.unwrap_or(false);
 
-    tokio::spawn(async move {
+    tokio::spawn(about(Topic::Credits, async move {
         let mut progress_guard = CreditsProgressGuard {
             flag: &enrich_ctrl.credits_backfill_running,
             app: app_h.clone(),
@@ -2493,7 +2487,7 @@ pub async fn library_start_credits_backfill(
 
         progress_guard.completed = true;
         emit_progress(false, "", summary);
-    });
+    }));
 
     Ok(serde_json::json!({ "started": true, "scanGen": scan_gen }))
 }
@@ -2552,7 +2546,7 @@ pub async fn library_start_genre_backfill(
     let tracks_cache = lib_state.tracks_cache.clone();
     let enrich_ctrl = enrich_state.inner().clone();
 
-    tokio::spawn(async move {
+    tokio::spawn(about(Topic::Genres, async move {
         let _guard = FlagGuard {
             flag: &enrich_ctrl.genre_backfill_running,
         };
@@ -2679,7 +2673,7 @@ pub async fn library_start_genre_backfill(
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         refresh().await;
-    });
+    }));
 
     Ok(serde_json::json!({ "started": true }))
 }
@@ -2706,7 +2700,7 @@ pub async fn library_start_artist_resolve_backfill(
     let covers_dir = lib_state.covers_dir.clone();
     let enrich_ctrl = enrich_state.inner().clone();
 
-    tokio::spawn(async move {
+    tokio::spawn(about(Topic::Artists, async move {
         let _guard = FlagGuard {
             flag: &enrich_ctrl.artist_resolve_running,
         };
@@ -2832,7 +2826,7 @@ pub async fn library_start_artist_resolve_backfill(
             lib_snap.invalidate_catalog();
             let _ = app_h.emit("library:artistsResolved", serde_json::json!({ "albums": resolved_items }));
         }
-    });
+    }));
 
     Ok(serde_json::json!({ "started": true }))
 }

@@ -52,6 +52,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../frontend/credits-matcher.js");
     println!("cargo:rerun-if-changed=../frontend/signal-flow.js");
     println!("cargo:rerun-if-changed=../frontend/identify.js");
+    println!("cargo:rerun-if-changed=../frontend/net-activity.js");
     println!("cargo:rerun-if-changed=../frontend/album-editor.js");
     println!("cargo:rerun-if-changed=../frontend/album-merge.js");
     println!("cargo:rerun-if-changed=../frontend/album-sound.js");

@@ -287,6 +287,8 @@
 
     // HTTP Request helper
     nativeHttpRequest: (request) => invoke('native_http_request', { request }),
+    getNetActivityNative: () => invoke('net_activity_topics'),
+    onNetActivity: (callback) => listen('net:activity', callback),
 
     // Library & File Dialogs
     selectFolder: () => invoke('dialog_select_folder'),

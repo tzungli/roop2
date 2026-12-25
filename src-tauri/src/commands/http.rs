@@ -151,6 +151,7 @@ pub async fn native_http_request(
         req_builder = req_builder.body(body);
     }
 
+    let _online = crate::commands::net_activity::begin_for(&request.url);
     let resp = match limiter_for_url(&request.url) {
         Some(limiter) => match limiter.send(req_builder, request.background).await {
             Ok(resp) => resp,

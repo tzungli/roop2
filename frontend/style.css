@@ -14592,6 +14592,71 @@ button.np-info-chip:hover {
   padding-bottom: 2px;
 }
 
+/* 背景補充與上網查詢（net-activity.js）：點陣，亮光從左上斜斜掃到右下。
+   動畫只用 opacity，不必重新排版或繪製。和 TIDAL 的潮汐一樣，不隨 Windows 關閉動畫而停止。 */
+.net-activity {
+  display: grid;
+  grid-template-columns: repeat(3, 3.6px);
+  gap: 1.6px;
+  flex: none;
+  margin-right: auto;
+  color: var(--album-accent);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.2s ease, visibility 0s linear 0.2s;
+}
+
+.net-activity.is-active {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.2s ease;
+}
+
+.net-activity i {
+  height: 3.6px;
+  border-radius: 0.8px;
+  background: currentColor;
+  opacity: 0.2;
+}
+
+.net-activity.is-active i {
+  animation: netGlow 2s ease-in-out infinite;
+}
+
+.net-activity i:is(:nth-child(2), :nth-child(4)) {
+  animation-delay: 0.17s;
+}
+
+.net-activity i:is(:nth-child(3), :nth-child(5), :nth-child(7)) {
+  animation-delay: 0.34s;
+}
+
+.net-activity i:is(:nth-child(6), :nth-child(8)) {
+  animation-delay: 0.51s;
+}
+
+.net-activity i:nth-child(9) {
+  animation-delay: 0.68s;
+}
+
+@keyframes netGlow {
+  0%,
+  70%,
+  100% {
+    opacity: 0.2;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  .net-activity {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+}
+
 .sidebar-pin-btn {
   display: inline-flex;
   align-items: center;

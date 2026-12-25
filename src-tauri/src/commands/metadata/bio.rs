@@ -1244,7 +1244,7 @@ pub async fn metadata_fetch_album_bio(
     mut req: AlbumBioRequest,
 ) -> Result<Option<AlbumBioResponse>, String> {
     req.release_group_id = recognised_release_group(&state, &req.album_key).await;
-    fetch_album_bio(req).await
+    about(Topic::Intro, fetch_album_bio(req)).await
 }
 
 pub(super) async fn fetch_album_bio(req: AlbumBioRequest) -> Result<Option<AlbumBioResponse>, String> {
@@ -1627,6 +1627,7 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
             urlencoding::encode(&pq.primary_artist),
             urlencoding::encode(&tadb_title)
         );
+        let _online = net_activity::begin();
         if let Ok(resp) = client.get(&tadb_url).timeout(std::time::Duration::from_secs(7)).send().await {
             if let Ok(json) = resp.json::<serde_json::Value>().await {
                 if let Some(hit) = json
@@ -1889,6 +1890,10 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
 
 #[tauri::command]
 pub async fn metadata_fetch_artist_portrait(artist_name: String) -> Result<Option<String>, String> {
+    about(Topic::Portraits, fetch_artist_portrait(artist_name)).await
+}
+
+async fn fetch_artist_portrait(artist_name: String) -> Result<Option<String>, String> {
     let name = artist_name.trim();
     if name.is_empty() || is_unknown_artist(name) {
         return Ok(None);
@@ -1968,6 +1973,10 @@ pub async fn metadata_fetch_artist_bio(
     artist_name: String,
     name_variants: Vec<String>,
 ) -> Result<ArtistBioResponse, String> {
+    about(Topic::Intro, fetch_artist_bio(artist_name, name_variants)).await
+}
+
+async fn fetch_artist_bio(artist_name: String, name_variants: Vec<String>) -> Result<ArtistBioResponse, String> {
     let variants: Vec<String> = if name_variants.is_empty() {
         vec![artist_name.trim().to_string()]
     } else {

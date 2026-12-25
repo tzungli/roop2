@@ -14,6 +14,7 @@ use commands::dlna::*;
 use commands::dsp::*;
 use commands::exclusive::*;
 use commands::http::*;
+use commands::net_activity::*;
 use commands::library::*;
 use commands::tidal::*;
 use commands::updater::*;
@@ -206,6 +207,7 @@ async fn main() {
             }
         }))
         .setup(move |app| {
+            register_app(app.handle().clone());
             std::thread::spawn(roo_output::restore_leftover_system_outputs);
 
             // Wire AirPlay Receiver events to frontend
@@ -546,6 +548,7 @@ async fn main() {
         .invoke_handler(tauri::generate_handler![
             // Native HTTP request command
             native_http_request,
+            net_activity_topics,
             // Window commands
             window_show,
             window_minimize,

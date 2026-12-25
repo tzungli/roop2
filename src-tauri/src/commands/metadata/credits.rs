@@ -26,7 +26,7 @@ pub async fn metadata_fetch_album_credits(
     album_key: Option<String>,
 ) -> Result<AlbumCreditsResponse, String> {
     let album_key = album_key.unwrap_or_default();
-    let bio = resolve_album_meta_and_bio(AlbumBioRequest {
+    let req = AlbumBioRequest {
         release_group_id: recognised_release_group(&state, &album_key).await,
         album_key,
         title,
@@ -34,8 +34,8 @@ pub async fn metadata_fetch_album_credits(
         year: None,
         track_titles: track_titles.unwrap_or_default(),
         track_count: 0,
-    })
-    .await;
+    };
+    let bio = about(Topic::Intro, resolve_album_meta_and_bio(req)).await;
 
     let Some(b) = bio else {
         return Ok(AlbumCreditsResponse {
@@ -73,7 +73,7 @@ pub async fn metadata_fetch_online_genre(
     album_title: String,
     artist_name: String,
 ) -> Result<Option<OnlineGenreResponse>, String> {
-    fetch_online_genre(album_title, artist_name, false).await
+    about(Topic::Genres, fetch_online_genre(album_title, artist_name, false)).await
 }
 
 pub(crate) async fn fetch_online_genre(
@@ -232,7 +232,7 @@ pub(crate) async fn fetch_online_genre(
 
 #[tauri::command]
 pub async fn metadata_find_artist_by_album(album_title: String) -> Result<Option<String>, String> {
-    find_artist_by_album(album_title, false).await
+    about(Topic::Artists, find_artist_by_album(album_title, false)).await
 }
 
 /// An error means that a service was busy or offline, so the artist may still be found later.
@@ -717,7 +717,7 @@ pub async fn metadata_fetch_wiki_album_credits(
     title: String,
     artist: String,
 ) -> Result<WikiAlbumCreditsResponse, String> {
-    fetch_wiki_album_credits(title, artist, false).await
+    about(Topic::Credits, fetch_wiki_album_credits(title, artist, false)).await
 }
 
 pub(crate) async fn fetch_wiki_album_credits(
@@ -983,6 +983,7 @@ pub(super) async fn fetch_discogs_json(
             return RatingFetchHttpOutcome::RateLimited;
         }
     }
+    let _online = (!DISCOGS_LIMITER.is_cooling_down()).then(net_activity::begin);
     if !DISCOGS_LIMITER.acquire_with_priority(background).await {
         return RatingFetchHttpOutcome::RateLimited;
     }
@@ -1336,6 +1337,15 @@ pub async fn metadata_fetch_album_rating(
     prefer_discogs: Option<bool>,
     background: Option<bool>,
 ) -> Result<serde_json::Value, String> {
+    about(Topic::Ratings, fetch_album_rating(album_title, artist_name, prefer_discogs, background)).await
+}
+
+async fn fetch_album_rating(
+    album_title: String,
+    artist_name: Option<String>,
+    prefer_discogs: Option<bool>,
+    background: Option<bool>,
+) -> Result<serde_json::Value, String> {
     let mut pq = prepare_album_query(&album_title, artist_name.as_deref().unwrap_or("")).await;
     if pq.clean_title.is_empty() {
         return Ok(serde_json::json!({ "found": false, "status": "not_found" }));
@@ -1619,6 +1629,12 @@ pub(super) fn parse_netease_lrc_credit_headers(lrc_text: &str) -> Vec<(String, &
 
 #[tauri::command]
 pub async fn metadata_fetch_compilation_track_credits(
+    req: CompilationTrackCreditsRequest,
+) -> Result<CompilationTrackCreditsResponse, String> {
+    about(Topic::Credits, fetch_compilation_track_credits(req)).await
+}
+
+async fn fetch_compilation_track_credits(
     req: CompilationTrackCreditsRequest,
 ) -> Result<CompilationTrackCreditsResponse, String> {
     let cap = req.max_tracks.unwrap_or(14).clamp(1, 20);

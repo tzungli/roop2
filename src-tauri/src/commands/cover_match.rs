@@ -106,6 +106,7 @@ async fn online_look(url: String) -> Option<Arc<Look>> {
     if let Some(known) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(&url).cloned() {
         return known;
     }
+    let _online = crate::commands::net_activity::begin_for(&url);
     let reply = shared_http_client()
         .get(&url)
         .timeout(Duration::from_secs(15))

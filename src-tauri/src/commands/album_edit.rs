@@ -817,6 +817,7 @@ fn details_of(source: &'static str, release: &Value, album: &EditedAlbum, credit
 
 /// The largest front cover the Cover Art Archive really has.
 pub(crate) async fn front_cover_url(release: &Value) -> String {
+    let _online = crate::commands::net_activity::begin();
     let mut bases = vec![format!("release/{}", any_id(release))];
     bases.extend(release.pointer("/release-group/id").and_then(Value::as_str).map(|g| format!("release-group/{g}")));
     for base in bases {

@@ -19,6 +19,7 @@ use roo_library::{
 use crate::commands::http::shared_http_client;
 use crate::commands::library::LibraryState;
 use crate::commands::metadata::{mb_send, MbReply};
+use crate::commands::net_activity::{about, Topic};
 
 const API: &str = "https://musicbrainz.org/ws/2/";
 const TRACKLIST: &str = "recordings+artist-credits+labels";
@@ -350,7 +351,7 @@ pub async fn library_identify_start(
     let control = control.inner().clone();
     let state = state_copy(&lib_state);
     let my_run = control.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    tokio::spawn(async move {
+    tokio::spawn(about(Topic::Albums, async move {
         let stopped = || control.generation.load(Ordering::SeqCst) != my_run;
         // An earlier run finishes the album it is working on first
         while control.running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
@@ -419,7 +420,7 @@ pub async fn library_identify_start(
         }
         while !stopped() && fetch_artist_names(&db, |path| fetch_musicbrainz(path, true)).await {}
         control.publish(&app, progress(&db, false, false, total - next));
-    });
+    }));
     Ok(())
 }
 
@@ -500,7 +501,7 @@ pub async fn library_identify_choose(
     let id = release_id_from(&release).ok_or("INVALID_RELEASE")?;
     let catalog = lib_state.get_or_build_catalog().await?;
     let album = find_local_album(&catalog, &album_key).ok_or("ALBUM_NOT_FOUND")?;
-    match load_release(&album, &id, &|path| fetch_musicbrainz(path, false)).await {
+    match about(Topic::Albums, load_release(&album, &id, &|path| fetch_musicbrainz(path, false))).await {
         Loaded::Facts(facts) => {
             let earlier = lib_state.db.album_match(&album_key).ok().flatten().map(|m| m.candidates).unwrap_or_default();
             if !store_facts(&lib_state, &album, &facts, &earlier, true) {

@@ -1873,6 +1873,7 @@ async fn fetch_radio_browser_json(path_and_query: &str) -> Result<Vec<RadioStati
         .build()
         .map_err(|e| e.to_string())?;
 
+    let _online = crate::commands::net_activity::begin();
     let mut last_err = String::from("無法連線至 Radio Browser 目錄");
     for mirror in RADIO_BROWSER_MIRRORS {
         let url = format!("{}{}", mirror, path_and_query);

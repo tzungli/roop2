@@ -1168,6 +1168,7 @@ pub(crate) async fn read_cover_bytes(
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err("封面網址必須以 http:// 或 https:// 開頭".to_string());
         }
+        let _online = crate::commands::net_activity::begin_for(url);
         let resp = crate::commands::http::shared_http_client()
             .get(url)
             .timeout(std::time::Duration::from_secs(12))
@@ -2892,6 +2893,7 @@ pub async fn util_translate_to_zh_tw(text: String) -> Result<String, String> {
         return Ok(String::new());
     }
 
+    let _online = crate::commands::net_activity::begin();
     let client = crate::commands::http::shared_http_client();
 
     let paragraphs: Vec<&str> = text.split("\n\n").collect();

@@ -12,6 +12,7 @@ pub mod smb;
 pub mod tidal;
 pub mod media_cache;
 pub mod http;
+pub mod net_activity;
 pub mod updater;
 pub mod metadata;
 pub mod kkbox;

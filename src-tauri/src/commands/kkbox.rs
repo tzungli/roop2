@@ -88,6 +88,7 @@ pub async fn kkbox_api(endpoint: String, _territory: Option<String>) -> Result<s
     if crate::commands::metadata::kkbox_is_cooling_down() {
         return Err("KKBOX 暫時限制查詢次數，請稍後再試".to_string());
     }
+    let _online = crate::commands::net_activity::begin();
     let token = get_kkbox_access_token().await?;
     let url = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
         endpoint

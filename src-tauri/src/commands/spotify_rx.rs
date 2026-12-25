@@ -1900,6 +1900,7 @@ async fn resolve_oembed_cover(
         urlencoding::encode(&open_url)
     );
     let client = crate::commands::http::shared_http_client();
+    let _online = crate::commands::net_activity::begin();
     let fetched = match client
         .get(&endpoint)
         .timeout(std::time::Duration::from_secs(4))

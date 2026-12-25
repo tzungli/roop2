@@ -270,7 +270,7 @@ pub async fn metadata_fetch_lyrics(
     }
 
     // 4. Online sources
-    let outcome = find_online(&req).await;
+    let outcome = about(Topic::Lyrics, find_online(&req)).await;
     // A miss is only remembered when every source gave an answer.
     if outcome.found.is_some() || outcome.complete {
         let entry = CachedLyrics { found: outcome.found };

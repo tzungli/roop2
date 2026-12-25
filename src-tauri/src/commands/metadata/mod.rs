@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::LazyLock;
 use tokio::sync::{watch, Mutex, Notify};
 use crate::commands::http::shared_http_client;
+use crate::commands::net_activity::{self, about, Topic};
 
 pub(super) fn limiter_now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -71,6 +72,8 @@ impl HostRateLimiter {
     /// Sends one request in its turn. A refusal starts a pause for every user of this service:
     /// as long as the server asks for, and longer each time it refuses again.
     pub(crate) async fn send(&self, request: reqwest::RequestBuilder, is_background: bool) -> Result<reqwest::Response, HostError> {
+        // Waiting for a turn counts too, but not a service that is left alone for a while
+        let _online = (!self.is_cooling_down()).then(net_activity::begin);
         if !self.acquire_with_priority(is_background).await {
             return Err(HostError::Busy);
         }
@@ -288,6 +291,7 @@ pub(crate) async fn mb_send(request: reqwest::RequestBuilder, background: bool) 
             }
             tokio::time::sleep(cooldown).await;
         }
+        let _online = net_activity::begin();
         if !MB_LIMITER.acquire_with_priority(background).await {
             continue;
         }
@@ -538,6 +542,7 @@ pub(super) async fn fetch_netease_json(client: &reqwest::Client, url: &str) -> O
     if !NETEASE_LIMITER.acquire().await {
         return None;
     }
+    let _online = net_activity::begin();
     let resp = client
         .get(url)
         .timeout(std::time::Duration::from_secs(6))
@@ -576,6 +581,7 @@ pub(super) async fn fetch_baidu_lemma(client: &reqwest::Client, bk_key: &str, bk
     if bk_key.trim().is_empty() || !BAIDU_LIMITER.acquire().await {
         return None;
     }
+    let _online = net_activity::begin();
     let url = format!(
         "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi?scope=103&format=json&appid=379020&bk_key={}&bk_length={}",
         urlencoding::encode(bk_key.trim()),
@@ -728,6 +734,7 @@ pub(super) async fn to_simplified_for_search(text: &str) -> String {
     if !TRANSLATE_LIMITER.acquire().await {
         return trimmed.to_string();
     }
+    let _online = net_activity::begin();
     let url = format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=zh-TW&tl=zh-CN&dt=t&q={}",
         urlencoding::encode(trimmed)

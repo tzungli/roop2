@@ -1564,7 +1564,16 @@
     const rule = SIMILAR_REASONS.find(([re]) => re.test(part));
     return rule ? part.replace(rule[0], rule[1]) : part;
   }).join(' · ');
+  const NET_TOPICS = {
+    '專輯辨識': 'album identification', '音樂類型': 'genres', '製作人員': 'credits', '專輯歌手': 'album artists',
+    '專輯評分': 'album ratings', '介紹': 'introductions', '歌手照片': 'artist pictures', '歌詞': 'lyrics', '其他資料': 'other data',
+  };
+  const translateNetTopics = (text) => text.split('、').map((part) => {
+    const [, name, left] = /^(.+?)(?:（剩餘 (\d+) 張）)?$/.exec(part);
+    return (NET_TOPICS[name] || name) + (left ? ' (' + left + ' left)' : '');
+  }).join(', ');
   const I18N_PATTERNS = [
+    [/^正在上網查詢：(.+)$/, (m, topics) => 'Looking up online: ' + translateNetTopics(topics)],
     [/^已辨識 (\d+) 張・找不到 (\d+) 張(?:・剩餘 (\d+) 張)?(・資料庫忙碌中)?$/, (m, a, b, c, w) => a + ' matched · ' + b + ' not found' + (c ? ' · ' + c + ' left' : '') + (w ? ' · database busy' : '')],
     [/^待確認 (\d+) 張$/, '$1 to confirm'],
     [/^共 (\d+) 張關聯專輯$/, '$1 related albums'],

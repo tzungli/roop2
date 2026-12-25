@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Semaphore;
 
 use crate::commands::http::shared_http_client;
+use crate::commands::net_activity::{about, begin_for, Topic};
 
 pub const MAX_PORTRAIT_ENTRIES: usize = 20_000;
 pub const TRIM_TO_PORTRAIT_ENTRIES: usize = 19_000;
@@ -311,8 +312,9 @@ impl PortraitCacheState {
         }
 
         let state_arc = Arc::clone(self);
-        tokio::spawn(async move {
+        tokio::spawn(about(Topic::Portraits, async move {
             let _permit = state_arc.download_sem.acquire().await;
+            let _online = begin_for(&download_url);
             let client = shared_http_client();
             let mut req = client
                 .get(&download_url)
@@ -386,7 +388,7 @@ impl PortraitCacheState {
             if let Ok(mut inf) = state_arc.in_flight_downloads.lock() {
                 inf.remove(&key);
             }
-        });
+        }));
     }
 }
 
