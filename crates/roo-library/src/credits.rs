@@ -87,6 +87,9 @@ pub struct PersonCreditTrackEntry {
 pub struct PersonCollaborator {
     pub person_name: String,
     pub person_norm: String,
+    /// Songs both took part in.
+    pub shared_songs: usize,
+    /// Albums that name both without telling the songs.
     pub shared_albums: usize,
     pub roles: Vec<String>,
 }

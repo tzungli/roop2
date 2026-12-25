@@ -2686,7 +2686,14 @@ impl LibraryDatabase {
         let mut albums_map: HashMap<String, AlbAcc> = HashMap::new();
         let mut tracks_list: Vec<PersonCreditTrackEntry> = Vec::new();
         let mut seen_track_roles: HashSet<(String, String)> = HashSet::new();
-        let mut raw_album_keys: HashSet<String> = HashSet::new();
+        let mut own_songs: HashSet<String> = HashSet::new();
+        #[derive(Default)]
+        struct OwnPart {
+            /// Named without telling the songs.
+            whole: bool,
+            as_artist: bool,
+        }
+        let mut own_albums: HashMap<String, OwnPart> = HashMap::new();
 
         let rows = stmt.query_map(rusqlite::params_from_iter(&names), |row| {
             Ok((
@@ -2752,7 +2759,12 @@ impl LibraryDatabase {
             };
 
             role_album_sets.entry(role.clone()).or_default().insert(eff_key.clone());
-            raw_album_keys.insert(row_album_key.clone());
+            let part = own_albums.entry(row_album_key.clone()).or_default();
+            part.whole |= track_id.is_empty();
+            part.as_artist |= role == "artist";
+            if !track_id.is_empty() {
+                own_songs.insert(track_id.clone());
+            }
 
             if !rf.is_empty() && rf != "all" && role != rf {
                 continue;
@@ -2840,16 +2852,25 @@ impl LibraryDatabase {
                 .then_with(|| a.album_title.cmp(&b.album_title))
         });
 
-        // Compute frequent collaborators across all shared albums for infinite Roon-like graph traversal
-        let mut collab_map: HashMap<String, (String, HashSet<String>, BTreeSet<String>)> = HashMap::new();
+        // Frequent collaborators took part in the same songs. Being on the same album is not enough,
+        // unless one of the two is its artist and the songs are not known.
+        #[derive(Default)]
+        struct CollabAcc {
+            name: String,
+            songs: HashSet<String>,
+            song_albums: HashSet<String>,
+            whole_albums: HashSet<String>,
+            roles: BTreeSet<String>,
+        }
+        let mut collab_map: HashMap<String, CollabAcc> = HashMap::new();
         let mut key_cache: HashMap<String, String> = HashMap::new();
-        let a_keys_vec: Vec<String> = raw_album_keys.into_iter().collect();
+        let a_keys_vec: Vec<String> = own_albums.keys().cloned().collect();
         for chunk in a_keys_vec.chunks(400) {
             if chunk.is_empty() {
                 continue;
             }
             let sql_fixed = format!(
-                "SELECT person_norm, person_name, role, album_key
+                "SELECT person_norm, person_name, role, album_key, track_id
                  FROM track_credits
                  WHERE album_key IN ({})",
                 vec!["?"; chunk.len()].join(",")
@@ -2861,9 +2882,15 @@ impl LibraryDatabase {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ))
             })?;
-            for (cn, c_disp, crole, cak) in rows.flatten() {
+            for (cn, c_disp, crole, cak, song) in rows.flatten() {
+                let same_song = own_songs.contains(&song);
+                let part = &own_albums[&cak];
+                if !same_song && !((song.is_empty() || part.whole) && (crole == "artist" || part.as_artist)) {
+                    continue;
+                }
                 let key = key_cache
                     .entry(cn)
                     .or_insert_with_key(|n| person_match_key(n))
@@ -2873,27 +2900,33 @@ impl LibraryDatabase {
                 }
                 let entry = collab_map
                     .entry(key)
-                    .or_insert_with(|| (c_disp.clone(), HashSet::new(), BTreeSet::new()));
-                if c_disp.len() > entry.0.len() {
-                    entry.0 = c_disp;
+                    .or_default();
+                if c_disp.len() > entry.name.len() {
+                    entry.name = c_disp;
                 }
-                entry.1.insert(cak);
-                entry.2.insert(crole);
+                if same_song {
+                    entry.songs.insert(song);
+                    entry.song_albums.insert(cak);
+                } else {
+                    entry.whole_albums.insert(cak);
+                }
+                entry.roles.insert(crole);
             }
         }
 
         let mut collaborators: Vec<PersonCollaborator> = collab_map
             .into_iter()
-            .map(|(_, (disp, albs, rset))| PersonCollaborator {
-                person_norm: normalize_person_name(&disp),
-                person_name: disp,
-                shared_albums: albs.len(),
-                roles: dedup_roles_sorted(rset),
+            .map(|(_, c)| PersonCollaborator {
+                person_norm: normalize_person_name(&c.name),
+                person_name: c.name,
+                shared_songs: c.songs.len(),
+                shared_albums: c.whole_albums.difference(&c.song_albums).count(),
+                roles: dedup_roles_sorted(c.roles),
             })
             .collect();
         collaborators.sort_by(|a, b| {
-            b.shared_albums
-                .cmp(&a.shared_albums)
+            (b.shared_songs + b.shared_albums)
+                .cmp(&(a.shared_songs + a.shared_albums))
                 .then_with(|| a.person_name.cmp(&b.person_name))
         });
         collaborators.truncate(16);
@@ -4527,6 +4560,36 @@ mod tests {
     }
 
     #[test]
+    fn test_collaborators_took_part_in_the_same_song() {
+        let db = LibraryDatabase::in_memory().unwrap();
+        db.upsert_credits(
+            &[
+                credit("t1", "local:a||x", "Singer", "artist", "Artist"),
+                credit("t2", "local:a||x", "Singer", "artist", "Artist"),
+                credit("t1", "local:a||x", "Ann", "composer", "Composer"),
+                credit("t2", "local:a||x", "Ann", "composer", "Composer"),
+                credit("t1", "local:a||x", "Bob", "producer", "Producer"),
+                credit("t2", "local:a||x", "Cat", "producer", "Producer"),
+                // The songs are not known
+                credit("", "local:a||x", "Dan", "producer", "Producer"),
+                credit("", "local:a||x", "Singer", "artist", "Artist"),
+                credit("", "local:a||x", "Eve", "musician", "Guitar"),
+            ],
+            &[],
+        )
+        .unwrap();
+        let with = |name: &str| -> Vec<(String, usize, usize)> {
+            let found = db.query_person_credits(name, None).unwrap().collaborators;
+            found.into_iter().map(|c| (c.person_name, c.shared_songs, c.shared_albums)).collect()
+        };
+        let row = |name: &str, songs: usize, albums: usize| (name.to_string(), songs, albums);
+        assert_eq!(with("Bob"), [row("Ann", 1, 0), row("Singer", 1, 0)]);
+        assert_eq!(with("Dan"), [row("Singer", 0, 1)], "two musicians of one album need not have met");
+        assert_eq!(with("Ann")[0], row("Singer", 2, 0));
+        assert!(with("Singer").contains(&row("Dan", 0, 1)) && with("Singer").contains(&row("Eve", 0, 1)));
+    }
+
+    #[test]
     fn test_person_lookups_ignore_spelling_differences() {
         let db = LibraryDatabase::in_memory().unwrap();
         db.upsert_credits(
@@ -4549,7 +4612,7 @@ mod tests {
         let person = db.query_person_credits("ANTONÍN DVORAK", None).unwrap();
         assert_eq!(person.albums.len(), 2);
         assert_eq!(person.collaborators.len(), 1);
-        assert_eq!(person.collaborators[0].shared_albums, 2);
+        assert_eq!((person.collaborators[0].shared_songs, person.collaborators[0].shared_albums), (2, 0));
 
         let people = db.list_credit_people(None, Some("dvorak"), 10).unwrap();
         assert_eq!(people.len(), 1);

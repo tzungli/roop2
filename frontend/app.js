@@ -15028,7 +15028,7 @@ async function loadArtistDetailCredits(artistName, { localAlbums = [], initialTa
           btn.type = 'button';
           btn.className = 'credit-person-chip';
           const rolesTxt = (col.roles || []).map(getCreditRoleLabel).slice(0, 2).join('/');
-          btn.innerHTML = `<span>${escapeXml(col.personName)}</span><span class="credit-role-detail">${escapeXml(rolesTxt)} • 合作 ${col.sharedAlbums} 張</span>`;
+          btn.innerHTML = `<span>${escapeXml(col.personName)}</span><span class="credit-role-detail">${escapeXml(rolesTxt)} • 合作 ${col.sharedSongs ? `${col.sharedSongs} 首` : `${col.sharedAlbums} 張`}</span>`;
           btn.onclick = () => openCreditPerson(col.personName, 'all');
           collabBox.appendChild(btn);
         });
