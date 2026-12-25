@@ -663,7 +663,7 @@ mod tests {
 
         // 5. Registry checks
         let list = REGISTRY.list();
-        assert_eq!(list.len(), 7);
+        assert_eq!(list.len(), 8);
         let ids: Vec<&str> = list.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -673,6 +673,7 @@ mod tests {
                 "smooth-linear",
                 "smooth-min",
                 "gauss-long",
+                "roo-ps-gauss-long",
                 "poly-ext3",
                 "sinc-m"
             ]
@@ -1307,6 +1308,51 @@ mod tests {
         assert!(db_nyq < -135.0, "Nyquist (22.05kHz) attenuation should be < -135dB, got {}", db_nyq);
         assert!(db_23k < -140.0, "23kHz stopband should be < -140dB, got {}", db_23k);
         assert!(db_30k < -140.0, "30kHz stopband should be < -140dB, got {}", db_30k);
+    }
+
+    #[test]
+    fn test_roo_ps_gauss_long_meets_its_design_goals() {
+        // Gain of the average polyphase row, and of the images, by direct transform
+        let gain = |f: &FirFilter, hz: f64| -> f64 {
+            let bank = f.poly_phases.as_ref().unwrap();
+            let (mut re, mut im) = (0.0, 0.0);
+            for (phi, e) in bank.entries.iter().enumerate() {
+                for (j, &g) in e.g.iter().enumerate() {
+                    let t = phi as f64 / f.fs_out - (e.k0 as f64 + j as f64) / f.src_rate;
+                    let w = 2.0 * std::f64::consts::PI * hz * t;
+                    re += g * w.cos();
+                    im += g * w.sin();
+                }
+            }
+            (re * re + im * im).sqrt() / bank.p as f64
+        };
+        let db = |x: f64| 20.0 * x.max(1e-15).log10();
+
+        for (src, out) in [(44_100.0, 352_800.0), (48_000.0, 384_000.0), (44_100.0, 48_000.0)] {
+            let f = REGISTRY.build_filter(out, src, "roo-ps-gauss-long").unwrap();
+            assert!(!f.minimum_phase);
+            assert_eq!(f.lo, -f.hi);
+            let bank = f.poly_phases.as_ref().unwrap();
+            assert!(bank.entries.iter().all(|e| (992..=993).contains(&e.t)));
+            assert!(bank.entries.iter().all(|e| (e.g.iter().sum::<f64>() - 1.0).abs() < 1e-13));
+            let at = src / 44_100.0;
+            assert!(db(gain(&f, 21_000.0 * at)).abs() < 1.1e-4);
+            for hz in [0.0, 1_000.0, 10_000.0, 18_000.0, 20_000.0] {
+                assert!((gain(&f, hz * at) - 1.0).abs() < 1e-10, "{src} {out} {hz}");
+            }
+            for hz in [22_050.0, 22_300.0, 24_000.0, 30_000.0, 44_100.0, 66_150.0] {
+                assert!(db(gain(&f, hz * at)) < -199.9, "{src} {out} {hz}: {}", db(gain(&f, hz * at)));
+            }
+        }
+
+        // Downsampling rejects everything that would fold back
+        for (src, out) in [(96_000.0, 44_100.0), (192_000.0, 44_100.0), (384_000.0, 48_000.0)] {
+            let f = REGISTRY.build_filter(out, src, "roo-ps-gauss-long").unwrap();
+            assert!(f.poly_phases.as_ref().unwrap().entries.iter().all(|e| e.t > 0));
+            let at = out / 44_100.0;
+            assert!((gain(&f, 20_000.0 * at) - 1.0).abs() < 1e-7, "{src} {out}");
+            assert!(db(gain(&f, 22_050.0 * at)) < -140.0, "{src} {out}: {}", db(gain(&f, 22_050.0 * at)));
+        }
     }
 
     #[test]

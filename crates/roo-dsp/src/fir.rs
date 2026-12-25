@@ -1157,6 +1157,43 @@ pub fn build_hq_poly_sinc_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFi
     build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, 224, 0.476, 0.17)
 }
 
+/// 高斯寬頻，線性相位 (roo-ps-gauss-long, Linear Phase)
+///
+/// Every number follows from three design goals and textbook window theory; nothing is fitted to
+/// another product. A Gaussian window with a standard deviation of `sigma` samples has a Gaussian
+/// spectrum with a standard deviation of `sf = fs / (2 pi sigma)`. Multiplying the ideal sinc by it
+/// smears the ideal cut-off at `fc` into `H(f) = Q((f - fc) / sf)`, where `Q` is the Gaussian tail
+/// probability. The goals, for 44.1 kHz sources (other rates scale):
+///
+/// 1. At most 0.0001 dB down at 21 kHz: `1 - H = 1.15e-5`, so `fc` is 4.234 `sf` above 21 kHz.
+/// 2. Images from 22.05 kHz up at -200 dB: `H = 1e-10`, so `fc` is 6.361 `sf` below 22.05 kHz.
+///    A 32-bit sample resolves about -193 dB.
+/// 3. The shortest ringing that allows both. The two distances fill the whole transition band, so
+///    `sf` = 1050 / (4.234 + 6.361) = 99.1 Hz, `sigma` = 70.8 samples and `fc` = 21,420 Hz.
+///
+/// Cutting the window off at 7 `sigma` (496 samples a side, 993 taps) leaves the truncation error
+/// below goal 2; at 6 `sigma` it would limit the image suppression to -195 dB.
+///
+/// When downsampling, the goals apply to the output rate, which is where aliases would land.
+pub fn build_roo_ps_gauss_long_filter(fs_out: f64, src_rate: f64) -> FirFilter {
+    const PASS: f64 = 21_000.0 / 44_100.0;
+    const STOP: f64 = 0.5;
+    const Z_PASS: f64 = 4.234;
+    const Z_STOP: f64 = 6.361;
+    const WINDOW_SIGMAS: f64 = 7.0;
+
+    let sf = (STOP - PASS) / (Z_PASS + Z_STOP);
+    let fc = STOP - Z_STOP * sf;
+    let sigma = 1.0 / (2.0 * PI * sf);
+    let half = (WINDOW_SIGMAS * sigma).ceil();
+
+    // Source samples per sample of the lower rate. A polyphase row holds at most 8192 taps, which
+    // widens the transition band for steps of more than 8:1.
+    let step = (src_rate / fs_out).max(1.0);
+    let l_in = ((half * step).ceil() as i32).min(4095);
+    build_pure_gaussian_poly_sinc_filter(fs_out, src_rate, l_in, fc / step, sigma / half)
+}
+
 pub fn build_gauss_filter(fs_out: f64, src_rate: f64, minimum_phase: bool) -> FirFilter {
     if minimum_phase {
         build_smooth_min_filter(fs_out, src_rate)

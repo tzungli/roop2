@@ -877,6 +877,8 @@ pub(crate) mod tests {
         let cases = [
             ("precise-linear", 44_100, 176_400),
             ("precise-min", 44_100, 176_400),
+            ("roo-ps-gauss-long", 44_100, 176_400),
+            ("roo-ps-gauss-long", 48_000, 176_400),
             ("sinc-m", 44_100, 176_400),
             ("sinc-m", 48_000, 176_400),
             ("precise-linear", 48_000, 176_400),

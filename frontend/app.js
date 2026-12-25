@@ -825,6 +825,7 @@ const FALLBACK_FILTER_PLUGINS = [
   { id: 'smooth-linear', label: '平滑・線性相位', sound: 'Spline-Lin：平滑滾降線性相位濾波，極低響鈴震盪，聲音寬鬆大氣、泛音自然流暢', kind: 'fir' },
   { id: 'smooth-min', label: '平滑・最小相位', sound: 'Spline-Min：平滑滾降最小相位濾波，無預響鈴且極低後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽', kind: 'fir' },
   { id: 'gauss-long', label: '高斯・長階', sound: 'Gauss-L：長階高精度高斯窗多相濾波，20kHz 內極致平坦、奈奎斯特 -140dB 深度阻帶，純高斯包絡極低自然響鈴，音場寬鬆立體', kind: 'fir' },
+  { id: 'roo-ps-gauss-long', label: '高斯・寬頻', sound: 'Gauss-W：依設計目標推導的高斯窗多相濾波（993 階），21kHz 內平坦、奈奎斯特 -200dB 阻帶，鈴振長度介於高斯・長階與切趾・陡降之間', kind: 'fir' },
   { id: 'poly-ext3', label: '切趾・陡降', sound: 'Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁', kind: 'fir' },
   { id: 'sinc-m', label: '百萬階 Sinc', sound: 'Sinc-1M：FFT 分段多相卷積磚牆（8x 約 52 萬階 / 16x 約 105 萬階），22kHz 零衰減、奈奎斯特 -191dB 垂直截止，頻寬最完整', kind: 'fir' }
 ];

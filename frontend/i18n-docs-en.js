@@ -146,7 +146,7 @@
                 <span class="spec-value">FLAC (24/192), WAV (32-bit Float), AIFF, DSF (DSD64/128/256/512), DFF, MP3, M4A, AAC, OGG</span>`,
 
     'about.tech.s2': `<span class="spec-label">PCM Upsampling Engine</span>
-                <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 7 filters including Sinc-1M, Apod-3, and Gauss-L (residue above 22.05 kHz as low as -214 dB)</span>`,
+                <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 8 filters including Sinc-1M, Apod-3, and Gauss-L (residue above 22.05 kHz as low as -214 dB)</span>`,
 
     'about.tech.s3': `<span class="spec-label">DSD Modulator</span>
                 <span class="spec-value">6 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, and EC-5/7 Ultra (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
@@ -174,15 +174,16 @@
                 <br>• <strong>Second Line of Defense (Sigma-Delta Modulator)</strong>: Utilizes 5th-order (CRFB) or 7th-order (CLANS) multi-feedback noise shaping to push 1-bit quantization noise into ultra-high frequencies.
               </p>
 
-              <!-- Section 1: 7 Core rooUpscaler SRC Filters: Principles, Sonic Character & Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">1. rooUpscaler 7 Core Sample Rate Conversion (SRC) Filters: Principles, Sonic Character &amp; Benchmarks</h4>
+              <!-- Section 1: 8 Core rooUpscaler SRC Filters: Principles, Sonic Character & Benchmarks -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">1. rooUpscaler 8 Core Sample Rate Conversion (SRC) Filters: Principles, Sonic Character &amp; Benchmarks</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                <code>rooUpscaler</code> combines four foundational orthogonal profiles (<strong>Frequency Roll-off</strong> &times; <strong>Phase Profile</strong>) with three long-tap linear-phase filters, each tuned with a distinct sonic signature:
+                <code>rooUpscaler</code> combines four foundational orthogonal profiles (<strong>Frequency Roll-off</strong> &times; <strong>Phase Profile</strong>) with four long-tap linear-phase filters, each tuned with a distinct sonic signature:
                 <br>• <strong>Kaiser-Lin</strong>: Kaiser-window linear-phase FIR (&beta; &approx; 14.47, A<sub>s</sub> &ge; 140 dB), dead-flat 0–20 kHz with absolute zero phase distortion. <strong>Sonic Character</strong>: Neutral, transparent, wide soundstage with surgical imaging—ideal for reference monitoring and orchestral works.
                 <br>• <strong>Kaiser-Min</strong>: Kaiser-window minimum-phase FIR with only 0.08 ms of pre-ringing. <strong>Sonic Character</strong>: Explosive transient snap on drums and plucked strings, tight punchy bass, and focused front-to-back impact.
                 <br>• <strong>Spline-Lin</strong>: Smooth Gaussian-roll-off linear-phase FIR cutting ringing duration by about 55%. <strong>Sonic Character</strong>: Silky treble, relaxed natural harmonics, zero digital glare, and an airy, effortless hall presence.
                 <br>• <strong>Spline-Min</strong>: Very short pre-ringing (0.06 ms) plus short post-ringing aligned with psychoacoustic masking. <strong>Sonic Character</strong>: Warm, organic, fatigue-free analog character reminiscent of classic vinyl—superb for vocals and jazz.
                 <br>• <strong>Gauss-L</strong>: Pure Gaussian window (&sigma; = 0.17L) with 449 input taps, flat through 20 kHz, -166.6 dB at Nyquist, and smooth ringing envelope with no sharp truncation edges. <strong>Sonic Character</strong>: Versatile all-rounder balancing high resolution with lush vocals and a spacious 3D stage.
+                <br>• <strong>Gauss-W</strong>: Gaussian window (&sigma; of about 70.8 input samples) with 993 input taps. Its parameters follow directly from the design goals: at most 0.0001 dB of loss at 21 kHz, -200 dB from 22.05 kHz up, and the shortest ringing that allows both. <strong>Character</strong>: Flat for about 600 Hz more than Gauss-L, with 2.4 ms of ringing on each side. The two differ only above 20 kHz, which is hard to tell apart in normal listening.
                 <br>• <strong>Apod-3</strong>: Ultra-long steep apodizing brickwall (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x, A<sub>s</sub> = 195 dB) via 16k-pt Partitioned FFT (<strong>7.65 ms/s at 4x</strong>). Flat to <strong>21.00 kHz</strong>, plunging to <strong>-210.2 dB by 21.60 kHz</strong> (-227.3 dB at 22.05 kHz). <strong>Sonic Character</strong>: Rescues 1980s/1990s CD masters by erasing legacy ADC pre-ringing and digital grain for a silky, pitch-black background.
                 <br>• <strong>Sinc-1M</strong>: <strong>Partitioned FFT Polyphase Convolution</strong> with 65,535 taps/phase. The total grows with the upsampling ratio: about 262,000 at 4x, 524,000 at 8x (the first stage of DSD128 to DSD512), and <strong>1,048,545 taps</strong> at 16x. Flat to 22.02 kHz and -191.0 dB at 22.05 kHz (17.0 ms/s at 4x). <strong>Character</strong>: The widest bandwidth, keeping everything below 22 kHz. It differs from the other linear-phase filters that are flat to 20 kHz only above that frequency, which is hard to tell apart in normal listening.
               </p>
@@ -253,6 +254,16 @@
                       <td style="padding: 8px 10px;">-210.8 dB</td>
                       <td style="padding: 8px 10px;">-217.8 dB</td>
                       <td style="padding: 8px 10px;">-166.6 dB</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-W</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-200.0 dB</td>
+                      <td style="padding: 8px 10px;">-269.4 dB</td>
+                      <td style="padding: 8px 10px;">-279.3 dB</td>
+                      <td style="padding: 8px 10px;">-200.0 dB</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-3</td>
@@ -339,6 +350,15 @@
                       <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-W</td>
+                      <td style="padding: 8px 10px;">21,194 Hz</td>
+                      <td style="padding: 8px 10px;">21,366 Hz</td>
+                      <td style="padding: 8px 10px;">21,842 Hz</td>
+                      <td style="padding: 8px 10px;">2.392 ms</td>
+                      <td style="padding: 8px 10px;">2.392 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-3</td>
                       <td style="padding: 8px 10px;">21,222 Hz</td>
                       <td style="padding: 8px 10px;">21,248 Hz</td>
@@ -365,7 +385,8 @@
                 <strong>Which to choose</strong>: with 44.1 kHz sources, every filter except the two Spline filters is flat to 20 kHz. The others differ only above 20 kHz and in ringing length, which is hard to tell apart in normal listening.
                 <br>• <strong>General listening</strong>: Kaiser-Lin (the default). Flat to about 20.5 kHz with short ringing.
                 <br>• <strong>Deeper image rejection</strong>: Gauss-L. Residue above 22.05 kHz is -166.6 dB, with only slightly longer ringing.
-                <br>• <strong>A steeper cut-off</strong>: Apod-3. Flat to about 21.2 kHz and fully cut from 21.3 kHz, which suits early CDs. Ringing is about 4 to 5 times as long as with the two above.
+                <br>• <strong>A wider flat band without very long ringing</strong>: Gauss-W. Flat to about 21.2 kHz, with a residue of -200 dB above 22.05 kHz and less than half the ringing of Apod-3.
+                <br>• <strong>A steeper cut-off</strong>: Apod-3. Flat to about 21.2 kHz and fully cut from 21.3 kHz, which suits early CDs. Ringing is about 5 times as long as with Kaiser-Lin.
                 <br>• <strong>The full bandwidth</strong>: Sinc-1M. Flat to about 22 kHz, with the longest ringing.
                 <br>• <strong>The shortest pre-ringing</strong>: the two minimum-phase filters, Kaiser-Min and Spline-Min. Spline-Min rolls off the treble early.
                 <br>• <strong>Softer treble</strong>: the two Spline filters. They start to roll off at about 18.4 kHz and reach -7.9 dB at 20 kHz.

@@ -572,6 +572,7 @@ pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
         "smooth-linear" | "intermediate" => "smooth-linear",
         "smooth-min" | "gauss-min" => "smooth-min",
         "gauss-long" | "poly-sinc-gauss-long" => "gauss-long",
+        "roo-ps-gauss-long" => "roo-ps-gauss-long",
         "gauss" | "" => "gauss",
         s if s.contains("gauss-long") => "gauss-long",
         s if s.contains("smooth") && s.contains("linear") => "smooth-linear",
@@ -2111,6 +2112,7 @@ mod tests {
         assert_eq!(resolve_realtime_filter_id("precise-linear"), "precise-linear");
         assert_eq!(resolve_realtime_filter_id("gauss-long"), "gauss-long");
         assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-long"), "gauss-long");
+        assert_eq!(resolve_realtime_filter_id("roo-ps-gauss-long"), "roo-ps-gauss-long");
         assert_eq!(resolve_realtime_filter_id("gauss-hires-lp"), "precise-linear");
         assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-hires-lp"), "precise-linear");
         assert_eq!(resolve_realtime_filter_id("uf-slot1"), "uf-slot1");

@@ -4,6 +4,7 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use crate::fir::{
     build_hq_poly_sinc_gauss_long_filter, build_poly_ext2_filter, build_poly_ext3_filter,
+    build_roo_ps_gauss_long_filter,
     build_precise_linear_filter, build_precise_min_filter, build_smooth_linear_filter,
     build_smooth_min_filter, windowed_sinc_fir_ext, FirFilter,
 };
@@ -110,6 +111,13 @@ impl FilterRegistry {
                 dsd_safe: true,
             },
             FilterDescriptor {
+                id: "roo-ps-gauss-long".to_string(),
+                label: "高斯・寬頻".to_string(),
+                sound: "Gauss-W：依設計目標推導的高斯窗多相濾波（993 階），21kHz 內平坦、奈奎斯特 -200dB 阻帶，鈴振長度介於高斯・長階與切趾・陡降之間".to_string(),
+                kind: "fir".to_string(),
+                dsd_safe: true,
+            },
+            FilterDescriptor {
                 id: "poly-ext3".to_string(),
                 label: "切趾・陡降".to_string(),
                 sound: "Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁".to_string(),
@@ -144,12 +152,13 @@ impl FilterRegistry {
     }
 
     pub fn list(&self) -> Vec<FilterDescriptor> {
-        const CORE_ORDER: [&str; 7] = [
+        const CORE_ORDER: [&str; 8] = [
             "precise-linear",
             "precise-min",
             "smooth-linear",
             "smooth-min",
             "gauss-long",
+            "roo-ps-gauss-long",
             "poly-ext3",
             "sinc-m",
         ];
@@ -195,6 +204,7 @@ impl FilterRegistry {
             "precise-linear" => Some(build_precise_linear_filter(fs_out, src_rate)),
             "precise-min" => Some(build_precise_min_filter(fs_out, src_rate)),
             "gauss-long" | "poly-sinc-gauss-long" => Some(build_hq_poly_sinc_gauss_long_filter(fs_out, src_rate)),
+            "roo-ps-gauss-long" => Some(build_roo_ps_gauss_long_filter(fs_out, src_rate)),
             // Removed filters still occur in saved settings; gauss-hires-lp gets precise-linear below
             id if crate::is_poly_ext3_phase(id) => Some(build_poly_ext3_filter(fs_out, src_rate)),
             id if crate::is_sinc_m_phase(id) => Some(build_poly_ext2_filter(fs_out, src_rate)),
