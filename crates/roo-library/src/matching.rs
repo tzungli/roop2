@@ -487,10 +487,10 @@ pub fn extract_core_work_title(clean_title: &str) -> String {
         return String::new();
     }
     let mut stripped = t.to_string();
-    if stripped.ends_with(')') && stripped.len() >= 6 {
-        let tail = &stripped[stripped.len() - 6..];
-        if tail.starts_with('(') && tail[1..5].chars().all(|c| c.is_ascii_digit()) {
-            stripped = stripped[..stripped.len() - 6].trim().to_string();
+    // A year in brackets at the end
+    if let Some((name, inside)) = t.strip_suffix(')').and_then(|t| t.rsplit_once('(')) {
+        if inside.len() == 4 && inside.chars().all(|c| c.is_ascii_digit()) {
+            stripped = name.trim().to_string();
         }
     }
     for sep in [": ", "： ", "：", ":", " - ", " – ", " — "] {
@@ -1457,5 +1457,12 @@ mod tests {
             assert!(seen.insert(k), "Duplicate Traditional key: {}", k);
             assert_ne!(k, v, "No-op T2S mapping for {}", k);
         }
+    }
+
+    #[test]
+    fn test_core_work_title_with_other_scripts() {
+        assert_eq!(extract_core_work_title("人生如歌 (翻唱)"), "");
+        assert_eq!(extract_core_work_title("歌 (2019)"), "歌");
+        assert_eq!(extract_core_work_title("(翻)"), "");
     }
 }
