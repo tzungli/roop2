@@ -189,6 +189,17 @@ pub async fn handle_display_backdrop_js() -> impl IntoResponse {
     )
 }
 
+/// Titles and lyrics in Traditional Chinese, as in the player.
+pub async fn handle_display_zh_hant_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store, must-revalidate"),
+        ],
+        concat!(include_str!("../../../frontend/zh-hant-dict.js"), include_str!("../../../frontend/zh-hant.js")),
+    )
+}
+
 pub async fn handle_display_state() -> Response {
     let snapshot = DISPLAY_STATE.read().map(|s| s.clone()).unwrap_or_default();
     let mut resp = Json(snapshot).into_response();
@@ -512,6 +523,7 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
     <div class="idle-msg" id="idleMsg">待命中，等待播放音樂...</div>
   </div>
 
+  <script src="/display/zh-hant.js"></script>
   <script src="/display/lyrics-backdrop.js"></script>
   <script>
     const NO_PICTURE = document.getElementById('nowPlayingBackdropImg').src;

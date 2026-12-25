@@ -111,6 +111,12 @@ pub fn fold_han(text: &str) -> String {
     text.chars().map(fold_han_char).collect()
 }
 
+/// The form in which a search compares: no case, and Simplified and Traditional are the same.
+pub fn search_key(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.is_ascii() { lower } else { fold_han(&lower) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

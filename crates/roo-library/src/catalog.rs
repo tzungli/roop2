@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::analytics::{artist_keys_match, normalize_song_key, SongMatchHit, SongMatchQuery};
 use crate::credits::{canonical_album_key, person_match_key};
 use crate::db::TrackRecord;
+use crate::han_fold::search_key;
 use crate::links::{
     daily_order, edition_key, genre_ignores_language, is_same_artist, is_unnamed_album, AlbumLanguage, LanguageFit,
     TitleScripts,
@@ -94,8 +95,10 @@ pub struct CatalogPayload {
 struct AlbumSearchMeta {
     title_lower: String,
     artist_lower: String,
+    title_search: String,
+    artist_search: String,
     genre_lower: String,
-    genre_zh_lower: String,
+    genre_search: String,
     is_hires: bool,
     is_flac: bool,
     is_tidal: bool,
@@ -914,8 +917,10 @@ impl LibraryCatalog {
                 AlbumSearchMeta {
                     title_lower: a.title.trim().to_lowercase(),
                     artist_lower: a.artist.trim().to_lowercase(),
+                    title_search: search_key(a.title.trim()),
+                    artist_search: search_key(a.artist.trim()),
                     genre_lower: a.genre.trim().to_lowercase(),
-                    genre_zh_lower: genre_zh.to_lowercase(),
+                    genre_search: search_key(&format!("{}\n{genre_zh}", a.genre.trim())),
                     is_hires: a.is_hires,
                     is_flac: a.is_flac,
                     is_tidal: a.is_tidal,
@@ -1605,16 +1610,15 @@ impl LibraryCatalog {
     }
 
     pub fn search_albums(&self, query: &str) -> Vec<u32> {
-        let q = query.trim().to_lowercase();
+        let q = search_key(query.trim());
         if q.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
         for (idx, meta) in self.album_meta.iter().enumerate() {
-            let hit = meta.title_lower.contains(q.as_str())
-                || meta.artist_lower.contains(q.as_str())
-                || meta.genre_lower.contains(q.as_str())
-                || meta.genre_zh_lower.contains(q.as_str());
+            let hit = meta.title_search.contains(q.as_str())
+                || meta.artist_search.contains(q.as_str())
+                || meta.genre_search.contains(q.as_str());
             if hit {
                 out.push(idx as u32);
             }
@@ -1631,13 +1635,13 @@ impl LibraryCatalog {
         composers_by_album: &HashMap<String, String>,
         limit: usize,
     ) -> TrackSearchResult {
-        let q = query.trim().to_lowercase();
+        let q = search_key(query.trim());
         if q.is_empty() {
             return TrackSearchResult::default();
         }
         let mut ranked: Vec<(u8, TrackSearchHit)> = Vec::new();
         for (idx, tr) in self.track_records.iter().enumerate() {
-            let title = tr.title.to_lowercase();
+            let title = search_key(&tr.title);
             let mut composer = None;
             let rank = if title == q {
                 0
@@ -1645,7 +1649,7 @@ impl LibraryCatalog {
                 1
             } else if title.contains(&q) {
                 2
-            } else if tr.artist.to_lowercase().contains(&q) || tr.album_artist.to_lowercase().contains(&q) {
+            } else if search_key(&tr.artist).contains(&q) || search_key(&tr.album_artist).contains(&q) {
                 3
             } else {
                 composer = composers_by_track.get(&tr.id).cloned();
@@ -1893,6 +1897,9 @@ mod tests {
         assert_eq!(title_of(by_title.hits[0].index), "串起每一刻");
         assert!(by_title.hits[0].composer.is_none());
         assert_eq!(catalog.search_tracks("張清芳", &none, &none, 50).total, 2);
+        // Typed in Simplified Chinese
+        assert_eq!(catalog.search_tracks("张清芳", &none, &none, 50).total, 2);
+        assert_eq!(catalog.search_albums("张清芳").len(), catalog.search_albums("張清芳").len());
         let limited = catalog.search_tracks("張清芳", &none, &none, 1);
         assert_eq!((limited.total, limited.hits.len()), (2, 1));
         assert_eq!(catalog.search_tracks("  ", &none, &none, 50).total, 0);

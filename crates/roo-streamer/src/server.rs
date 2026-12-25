@@ -357,6 +357,7 @@ fn build_router(state: Arc<StreamServerState>) -> Router {
         .route("/display", get(crate::display::handle_display_page))
         .route("/display/", get(crate::display::handle_display_page))
         .route("/display/lyrics-backdrop.js", get(crate::display::handle_display_backdrop_js))
+        .route("/display/zh-hant.js", get(crate::display::handle_display_zh_hant_js))
         .route("/display/state", get(crate::display::handle_display_state))
         .route("/stream/:token/:filename", get(handle_stream_token))
         .route("/stream/:token", get(handle_stream_token_simple))
@@ -2059,6 +2060,8 @@ mod tests {
         let script = get("/display/lyrics-backdrop.js".into()).await;
         assert!(script.headers()["content-type"].to_str().unwrap().starts_with("text/javascript"));
         assert!(script.text().await.unwrap().contains("window.RooLyricsBackdrop"));
+        let script = get("/display/zh-hant.js".into()).await.text().await.unwrap();
+        assert!(script.contains("ROO_ZH_HANT_DICT") && script.contains("root.RooZhHant"));
     }
 
     #[test]

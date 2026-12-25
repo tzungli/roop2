@@ -573,6 +573,14 @@ class TidalService {
     }
   }
 
+  /** What a person typed: Chinese is searched in Simplified and in Traditional. */
+  async searchTyped(query, limit = 20, types = null) {
+    return window.RooZhHant.searchBothForms(query, (form) => this.search(form, limit, types), {
+      albums: { idOf: a => String(a.tidalId || a.id || ''), likeOf: a => `${a.title}\n${a.artist}\n${a.trackCount || a.numberOfTracks || ''}` },
+      tracks: { idOf: t => String(t.tidalId || t.id || ''), likeOf: t => `${t.title}\n${t.artist}\n${t.album}` },
+    });
+  }
+
   async search(query, limit = 20, types = null) {
     if (!query || !query.trim()) return { albums: [], tracks: [], artists: [], playlists: [] };
     if (window.electronAPI && typeof window.electronAPI.tidalSearchNormalized === 'function' && this.auth?.accessToken) {

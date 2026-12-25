@@ -10,6 +10,7 @@ use crate::credits::{
     CreditStatsSummary, PersonCollaborator, PersonCreditAlbumEntry, PersonCreditTrackEntry,
     PersonCreditsBundle, SharedCreditPerson,
 };
+use crate::han_fold::fold_han;
 
 pub const CURRENT_SCHEMA_VERSION: i64 = 8;
 
@@ -2256,12 +2257,12 @@ impl LibraryDatabase {
     ) -> Result<(HashMap<String, String>, HashMap<String, String>)> {
         let mut by_track = HashMap::new();
         let mut by_album = HashMap::new();
-        let q_key = person_match_key(query);
+        let q_key = fold_han(&person_match_key(query));
         if q_key.is_empty() {
             return Ok((by_track, by_album));
         }
         let conn = self.conn.lock().unwrap();
-        let spellings = Self::person_spellings(&conn, |key| key.contains(&q_key))?;
+        let spellings = Self::person_spellings(&conn, |key| fold_han(key).contains(&q_key))?;
         let mut stmt = conn.prepare(
             "SELECT track_id, album_key, person_name FROM track_credits
              WHERE role = 'composer' AND person_norm = ?1",
@@ -2288,9 +2289,9 @@ impl LibraryDatabase {
         limit: usize,
     ) -> Result<Vec<CreditDirectoryEntry>> {
         let conn = self.conn.lock().unwrap();
-        let q_key = query.map(person_match_key).unwrap_or_default();
+        let q_key = query.map(|q| fold_han(&person_match_key(q))).unwrap_or_default();
         let rf = role_filter.unwrap_or("").trim().to_lowercase();
-        let spellings = Self::person_spellings(&conn, |key| key.contains(&q_key))?;
+        let spellings = Self::person_spellings(&conn, |key| fold_han(key).contains(&q_key))?;
         let key_of: HashMap<String, String> = spellings
             .into_iter()
             .flat_map(|(key, norms)| norms.into_iter().map(move |n| (n, key.clone())))
