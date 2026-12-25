@@ -286,12 +286,14 @@ impl ExclusiveController {
 pub(crate) const DEVICE_LOST: &str = "輸出裝置已中斷連線";
 
 /// Tells a device that has gone away from a hiccup.
+#[cfg(target_os = "windows")]
 #[derive(Default)]
 struct LostDevice {
     timeouts: u32,
     refusals: u32,
 }
 
+#[cfg(target_os = "windows")]
 impl LostDevice {
     /// The device did not ask for audio within two seconds.
     fn timed_out(&mut self, state: windows::core::Result<u32>) -> bool {
