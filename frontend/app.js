@@ -1962,7 +1962,7 @@ function initGlobalPlaybackShortcuts() {
       if (e.shiftKey) {
         playNextTrack(false);
       } else {
-        const track = state.queue && state.queue[state.currentTrackIndex];
+        const track = isSpotifyConnectActive() ? getSpotifyVirtualTrack() : soundingTrack();
         const total = onlineBarMode() ? Infinity : ((track && track.duration) || (nativeAudio && nativeAudio.duration) || 300);
         const cur = Number(getCurrentPlaybackTime()) || 0;
         seekPlaybackTo(Math.min(total, cur + 5));
@@ -3654,8 +3654,8 @@ function tickListeningTimeLedger() {
   let anyPlaying = false;
 
   // 1. Active audio zone
-  if (state.isPlaying && !onlineBarMode() && _dlnaRxActiveSessionId === 0 && state.queue && state.currentTrackIndex >= 0) {
-    const activeTrack = state.queue[state.currentTrackIndex];
+  if (state.isPlaying) {
+    const activeTrack = currentQueueTrack();
     if (activeTrack && !activeTrack.isDemo) {
       anyPlaying = true;
       const foundAlbum = (_currentTrackPlaySession.trackRef === activeTrack && _currentTrackPlaySession.albumRef)
@@ -3717,9 +3717,7 @@ function isTrackFromTidal(track) {
 }
 
 function isAnyZonePlayingTidal() {
-  if (state.isPlaying && !onlineBarMode() && Array.isArray(state.queue) && state.currentTrackIndex >= 0) {
-    if (isTrackFromTidal(state.queue[state.currentTrackIndex])) return true;
-  }
+  if (state.isPlaying && isTrackFromTidal(currentQueueTrack())) return true;
   if (state.zones && typeof state.zones === 'object') {
     for (const [zId, zState] of Object.entries(state.zones)) {
       if (zId === state.activeAudioZone) continue;
@@ -17470,6 +17468,7 @@ async function playCurrentTrack() {
     playNextTrack(true);
     return;
   }
+  clearQueueHold(track);
   cancelPendingStartupZoneRestore();
   schedulePersistPlaybackState();
 
@@ -17574,7 +17573,7 @@ async function playCurrentTrack() {
     if (track.isTidal) {
       playerArtist.textContent = `⏳ 正在取得 TIDAL 串流資訊...`;
       await resolveTidalCachedFile(track, localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS');
-      if (state.queue[state.currentTrackIndex] !== track) return;
+      if (soundingTrack() !== track) return;
       setPlayerArtistLine(track);
 
       // No cached file = nothing the DLNA streaming server can serve; fail with a clear
@@ -17610,6 +17609,7 @@ async function playCurrentTrack() {
       dlnaGaplessQueuedByZone.delete(state.activeDlnaDevice.id);
       rememberSentDsp(state.activeDlnaDevice.id, enrichedTrack, dspOptions);
       window.electronAPI.playDlnaTrack(state.activeDlnaDevice.id, enrichedTrack, 0, dspOptions).then(res => {
+        if (liveSourceSounding()) return;
         if (res && res.success) {
           clearDlnaPrepareUi();
           state.isPlaying = true;
@@ -17649,6 +17649,7 @@ async function playCurrentTrack() {
         }
       }).catch(err => {
         console.error('DLNA play error:', err);
+        if (liveSourceSounding()) return;
         clearDlnaPrepareUi();
         const errMsg = (err && err.message) ? err.message : String(err || '未知錯誤');
         showToast(`❌ 串流發送失敗: ${errMsg}`);
@@ -19513,7 +19514,6 @@ function peqScheduleReapply() {
     if (typeof syncAirplayReceiverDsp === 'function') syncAirplayReceiverDsp();
     if (typeof syncAudioCaptureDsp === 'function') syncAudioCaptureDsp();
     syncSubsonicDspProfile();
-    if (onlineBarMode()) return;
     if (!state.isPlaying) return;
     restartCurrentStreamWithDsp();
   }, 220);
@@ -20811,7 +20811,6 @@ function renderConvInfo(info) {
 // Restart the active stream with the current DSP stage configuration (conv card controls).
 // Falls back to bit-perfect passthrough when nothing is active anymore.
 async function restartCurrentStreamWithDsp() {
-  if (onlineBarMode()) return;
   const track = soundingTrack();
   if (!track || track.isDemo || !state.isPlaying) return;
   if (!track.filePath && !track.isTidal) return;
@@ -20829,7 +20828,7 @@ async function restartCurrentStreamWithDsp() {
   if (localDspActive(track) || useEx) {
     if (track.isTidal) {
       await resolveTidalCachedFile(track, 'HI_RES_LOSSLESS');
-      if (!track.filePath || state.queue[state.currentTrackIndex] !== track || !state.isPlaying) return;
+      if (!track.filePath || soundingTrack() !== track || !state.isPlaying) return;
     }
     const resumedSec = Math.floor(getCurrentPlaybackTime() || curSec);
     playSoxTrack(track, resumedSec);
@@ -21999,9 +21998,8 @@ function triggerLiveDspUpdate(options = {}) {
   } catch (e) {}
   if (typeof syncSubsonicDspProfile === 'function') syncSubsonicDspProfile();
   if (typeof syncRadioDsp === 'function') syncRadioDsp();
-  if (onlineBarMode()) return;
   if (!state.isPlaying) return;
-  const track = state.queue[state.currentTrackIndex];
+  const track = soundingTrack();
   if (!track || track.isDemo || !track.filePath) return;
   const ext = (track.formatName || '').toUpperCase();
   const isDsd = ext === 'DSF' || ext === 'DFF' || /\.(dsf|dff)$/i.test(track.filePath);
@@ -22015,7 +22013,7 @@ function triggerLiveDspUpdate(options = {}) {
   _liveDspRestartTimer = setTimeout(async () => {
     _liveDspRestartTimer = null;
     if (gen !== _liveDspRestartGen || !state.isPlaying) return;
-    const curTrack = state.queue[state.currentTrackIndex];
+    const curTrack = soundingTrack();
     if (!curTrack || curTrack.filePath !== targetTrackPath) return;
     if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
       applyDspToNetworkTrack(curTrack);
@@ -22065,7 +22063,7 @@ function initDspControls() {
       updateSignalPathUI();
 
       // If a track is currently playing, switch stream seamlessly
-      const track = state.queue[state.currentTrackIndex];
+      const track = soundingTrack();
       if (track && !track.isDemo && track.filePath && state.isPlaying && !dsfDirectActive(track)) {
         const curSec = getCurrentPlaybackTime();
         if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
@@ -22973,6 +22971,11 @@ function getCurrentPlaybackTime() {
   }
   const online = onlineBarMode();
   if (online) return online === 'podcast' ? podcastPos() : 0;
+  return playerPositionSec();
+}
+
+// 播放器本身的位置，不含 Spotify Connect、網路電台與 Podcast
+function playerPositionSec() {
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     return dlnaSmoothedPosSec(); // DLNA：連續推算的位置（裝置位置輪詢每 1 秒才一次）
   }
@@ -23758,11 +23761,7 @@ function togglePlayPause() {
   }
   if (typeof hasActiveExternalSource === 'function' && hasActiveExternalSource() && typeof yieldAirplayForAppPlayback === 'function') {
     yieldAirplayForAppPlayback().then(() => {
-      if (state.currentTrackIndex >= 0 && state.currentTrackIndex < state.queue.length) {
-        playCurrentTrack();
-      } else {
-        togglePlayPause();
-      }
+      if (!hasActiveExternalSource()) togglePlayPause();
     }).catch(() => {});
     return;
   }
@@ -23818,7 +23817,8 @@ function togglePlayPause() {
       if (window.RooZoneGroup) window.RooZoneGroup.onPause();
     } else {
       // If we were paused and have progress > 0, attempt resume first
-      if (state.dlnaCurrentSec > 0 && window.electronAPI && dspChangedSinceSent(state.activeDlnaDevice.id, currentTrack)) {
+      const held = !!currentTrack._restoredSession; // 裝置上已不是這首歌，要重新送出
+      if (!held && state.dlnaCurrentSec > 0 && window.electronAPI && dspChangedSinceSent(state.activeDlnaDevice.id, currentTrack)) {
         const sec = state.dlnaCurrentSec;
         state.isPlaying = true;
         updatePlayPauseBtnUI();
@@ -23828,7 +23828,7 @@ function togglePlayPause() {
           state.isPlaying = false;
           updatePlayPauseBtnUI();
         });
-      } else if (state.dlnaCurrentSec && state.dlnaCurrentSec > 0 && window.electronAPI && window.electronAPI.resumeDlna) {
+      } else if (!held && state.dlnaCurrentSec && state.dlnaCurrentSec > 0 && window.electronAPI && window.electronAPI.resumeDlna) {
         if (window.RooZoneGroup) window.RooZoneGroup.onResume(currentTrack, state.dlnaCurrentSec);
         window.electronAPI.resumeDlna(state.activeDlnaDevice.id)
           .then(() => {
@@ -23841,8 +23841,7 @@ function togglePlayPause() {
           });
       } else {
         // If not playing or starting from 0, properly initiate playback with URI
-        const resumeAt = Number(currentTrack._resumeAtSec) || 0;
-        delete currentTrack._resumeAtSec;
+        const resumeAt = state.dlnaCurrentSec || Number(currentTrack._resumeAtSec) || 0;
         playCurrentTrack();
         if (resumeAt > 0) seekWhenPlaying(currentTrack, resumeAt);
       }
@@ -23867,9 +23866,8 @@ function togglePlayPause() {
   } else {
     if (currentTrack._restoredSession) {
       // Restored at startup but never played this session: start it through the full flow
-      currentTrack._restoredSession = false;
       const resumeAt = Number(currentTrack._resumeAtSec) || 0;
-      delete currentTrack._resumeAtSec;
+      clearQueueHold(currentTrack);
       playCurrentTrack();
       if (resumeAt > 0) seekWhenPlaying(currentTrack, resumeAt);
       return;
@@ -24122,6 +24120,10 @@ function playPrevTrack() {
   }
   if (stepOnlineSource(-1)) return;
   if (!state.queue.length) return;
+  if (hasActiveExternalSource()) {
+    playCurrentTrack();
+    return;
+  }
 
   const track = state.queue[state.currentTrackIndex];
   const isLocalFile = track && !track.isDemo && track.filePath;
@@ -24232,15 +24234,21 @@ function pushedTrack() {
   return _dlnaRxActiveSessionId !== 0 ? _dlnaRxCurrentTrack : null;
 }
 
-// 正在發出聲音的歌：推送過來的歌不在佇列裡
+// 正在播放即時來源（Spotify Connect、AirPlay 接收、音訊擷取、網路電台、Podcast）：佇列裡的歌沒有聲音
+function liveSourceSounding() {
+  return _dlnaRxActiveSessionId === 0 && isNonQueueSourceActive();
+}
+
+// 正在發出聲音的歌：推送過來的歌不在佇列裡，即時來源沒有歌曲檔案
 function soundingTrack() {
-  return pushedTrack() || state.queue[state.currentTrackIndex];
+  if (_dlnaRxActiveSessionId !== 0) return pushedTrack();
+  return currentQueueTrack();
 }
 
 let isTrackEndingHandled = false;
 
 function onTrackEnded() {
-  if (isTrackEndingHandled || onlineBarMode()) return;
+  if (isTrackEndingHandled || liveSourceSounding()) return;
   isTrackEndingHandled = true;
   setTimeout(() => { isTrackEndingHandled = false; }, 600);
 
@@ -24431,7 +24439,7 @@ scrubberBar.addEventListener('click', (e) => {
     return;
   }
 
-  const track = state.queue[state.currentTrackIndex];
+  const track = soundingTrack();
   if (!track) return;
 
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
@@ -25494,6 +25502,7 @@ function applyExclusiveGaplessAdvanceUI() {
   }
 
   state.currentTrackIndex = nextIdx;
+  clearQueueHold(nextTrack);
   if (state.isShuffle && state.shufflePointer < state.shuffleOrder.length - 1) {
     state.shufflePointer++;
   }
@@ -25706,8 +25715,8 @@ function setExclusiveOff(note) {
   try { localStorage.setItem('rooplayer_exclusive_output', '0'); } catch (err) {}
   const resumeSec = exclusiveActive ? exclusivePosSec : 0;
   const wasRadio = _radioUsingExclusive;
-  const wasPlaying = state.isPlaying && !onlineBarMode();
-  const track = state.queue[state.currentTrackIndex];
+  const wasPlaying = state.isPlaying;
+  const track = soundingTrack();
   exclusiveStopStream();
   releaseExclusiveLineOut();
   updateExclusiveBtnState();
@@ -25868,8 +25877,8 @@ if (btnExclusive) {
         // 正在播放 → 立刻以獨佔從目前位置續播
         if (onlineBarMode()) {
           if (_radioActiveSessionId && _radioRoutedOutRate) routeRadioToActiveZone(_radioLastStatus).catch(() => {});
-        } else if (state.isPlaying && state.currentTrackIndex >= 0) {
-          const track = state.queue[state.currentTrackIndex];
+        } else if (state.isPlaying) {
+          const track = soundingTrack();
           if (track && track.filePath) {
             const at = getCurrentPlaybackTime();
             if (isDsdFilePath(track.filePath)) playDsdTrack(track, at);
@@ -29455,7 +29464,7 @@ function setupPlayerControls() {
       activeZ.currentTrackIndex = -1;
       activeZ._explicitlySavedQueue = true;
     }
-    if (onlineBarMode()) {
+    if (isNonQueueSourceActive()) {
       _queueBeforeOnline = null;
       renderQueue();
       updateQueueActiveItem();
@@ -30083,6 +30092,7 @@ function initAudioZones() {
           state.dlnaMaxProgressSec = 0;
           dlnaSetAuthoritativePos(0);
           const nextTrk = state.queue[queued.nextIdx];
+          clearQueueHold(nextTrk);
           state.dlnaTotalSec = (nextTrk && nextTrk.duration) || 0;
           const foundAlbum = findAlbumForTrack(nextTrk);
           if (foundAlbum) recordRecentlyPlayed(foundAlbum);
@@ -30918,16 +30928,46 @@ function captureExternalSourcePlayerSnapshot() {
   }
 }
 
+// 其他來源接手時，把佇列裡的歌設為待播：之後按下播放才從離開時的位置接續
+function holdInterruptedQueue() {
+  const track = state.queue[state.currentTrackIndex];
+  if (!track || track._restoredSession) return false;
+  const sec = Number(playerPositionSec()) || 0;
+  const nearEnd = track.duration > 0 && sec > track.duration - 2;
+  const held = Object.assign({}, track, { _restoredSession: true });
+  if (sec > 2 && !nearEnd) held._resumeAtSec = sec;
+  else delete held._resumeAtSec;
+  state.queue[state.currentTrackIndex] = held;
+  if (!isLocalOrAsioZone(state.activeAudioZone)) {
+    dlnaGaplessQueuedByZone.delete(state.activeAudioZone);
+    dlnaResetPosClock(0);
+    clearDlnaPrepareUi();
+  }
+  return true;
+}
+
+// 開始播放後不再是待播的歌
+function clearQueueHold(track) {
+  if (!track) return;
+  delete track._restoredSession;
+  delete track._resumeAtSec;
+}
+
 function restoreExternalSourcePlayerSnapshot(restorePlayerUi = true, clearSnapshot = false) {
   if (restorePlayerUi && _externalSourcePlayerSnapshot) {
     const snap = _externalSourcePlayerSnapshot;
     _externalSourcePlayerSnapshot = null;
+    if (state.isPlaying) return; // 已經在播放佇列裡的歌
     if (playerTitle) playerTitle.textContent = snap.title;
     if (playerArtist) playerArtist.textContent = snap.artist;
     if (playerCoverImg && snap.coverSrc) playerCoverImg.src = snap.coverSrc;
     if (signalPathBadge) {
       signalPathBadge.textContent = snap.badgeText;
       signalPathBadge.style.display = snap.badgeDisplay;
+    }
+    if (state.queue[state.currentTrackIndex] && !isNonQueueSourceActive()) {
+      if (isLocalOrAsioZone(state.activeAudioZone)) stopLocalQueueAudio();
+      showPrimedQueue();
     }
   } else {
     if (restorePlayerUi || clearSnapshot) _externalSourcePlayerSnapshot = null;
@@ -31017,6 +31057,7 @@ function buildDlnaRxExternalDetail(track, fallbackText = 'DLNA') {
 
 function pauseAppPlaybackForExternalSource(skipSrcFragment = '') {
   try {
+    if (holdInterruptedQueue() && state.isPlaying && window.RooZoneGroup) window.RooZoneGroup.onStop();
     if (isLocalOrAsioZone(state.activeAudioZone)) localPlayGen++; // 正在準備的播放不再開始
     if (nativeAudio && !nativeAudio.paused && (!skipSrcFragment || !String(nativeAudio.src || '').includes(skipSrcFragment))) {
       nativeAudio.pause();
@@ -31032,7 +31073,8 @@ function pauseAppPlaybackForExternalSource(skipSrcFragment = '') {
       window.electronAPI.pauseDlna(state.activeAudioZone).catch(() => {});
     }
     if (state.isPlaying) {
-      state.isPlaying = false;
+      // 換輸出格式時 Spotify 仍在播放
+      state.isPlaying = isSpotifyConnectActive() && _spotifyWidgetIsPlaying;
       if (typeof updatePlayPauseBtnUI === 'function') updatePlayPauseBtnUI();
     }
   } catch (_) {}
@@ -33971,7 +34013,7 @@ function saveActiveZoneSnapshot() {
   const z = ensureZoneState(zId, state.activeDlnaDevice);
   z.queue = Array.isArray(state.queue) ? state.queue.slice() : [];
   z.currentTrackIndex = state.currentTrackIndex;
-  const queueSilent = !!onlineBarMode() || _dlnaRxActiveSessionId !== 0;
+  const queueSilent = isNonQueueSourceActive();
   z.isPlaying = !!state.isPlaying && !queueSilent;
   z.volume = state.volume;
   z.lineOut = !!state.lineOut;
@@ -34381,7 +34423,7 @@ async function switchAudioZone(target, options = {}) {
     const dev = asioTarget;
     if (state.activeAudioZone !== dev.id) {
       const prevWasLocalOrAsio = isLocalOrAsioZone(state.activeAudioZone);
-      const prevWasPlaying = !!state.isPlaying && !onlineBarMode();
+      const prevWasPlaying = !!state.isPlaying && !isNonQueueSourceActive();
       const prevQueue = Array.isArray(state.queue) ? state.queue.slice() : [];
       const prevIdx = state.currentTrackIndex;
       if (prevWasLocalOrAsio) {
@@ -34444,7 +34486,7 @@ async function switchAudioZone(target, options = {}) {
     const dev = target;
     if (state.activeAudioZone !== dev.id) {
       // Multi-Zone Phase 1: keep local / other DLNA zones playing independently — just snapshot!
-      const prevWasPlaying = !!state.isPlaying && !onlineBarMode();
+      const prevWasPlaying = !!state.isPlaying && !isNonQueueSourceActive();
       const prevQueue = Array.isArray(state.queue) ? state.queue.slice() : [];
       const prevIdx = state.currentTrackIndex;
       saveActiveZoneSnapshot();
@@ -34881,7 +34923,7 @@ function handleDlnaProgress(prog) {
     return;
   }
 
-  if (isLocalOrAsioZone(state.activeAudioZone) || onlineBarMode()) return;
+  if (isLocalOrAsioZone(state.activeAudioZone) || liveSourceSounding()) return;
 
   if (dlnaPreparing) {
     clearDlnaPrepareUi();

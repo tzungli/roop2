@@ -554,6 +554,7 @@ async function stopSpotifyConnectStreaming(deactivate = true, restorePlayerUi = 
   _spotifyConnectDlnaMetaKey = '';
   _spotifyConnectDlnaSyncInFlight = false;
   _spotifyConnectPendingDlnaNp = null;
+  if (wasStreaming) state.isPlaying = false;
   if (wasStreaming || _audioCaptureActiveStreamId !== 0) {
     stopAudioCapturePlayback(restorePlayerUi);
   }
