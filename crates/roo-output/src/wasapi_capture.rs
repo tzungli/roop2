@@ -1928,7 +1928,7 @@ mod tests {
         let cfg = AudioCaptureDspConfig {
             enabled: true,
             dsd_mode: "dsd64".to_string(),
-            dsd_order: 70,
+            dsd_order: 75,
             ..Default::default()
         };
         *ctrl.dsp_config.write().unwrap() = cfg;

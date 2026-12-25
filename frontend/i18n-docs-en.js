@@ -149,7 +149,7 @@
                 <span class="spec-value">Proprietary 64-bit floating rooUpscaler polyphase FIR &amp; Partitioned FFT convolution core: 2x–16x integer upsampling, 96k–768k DXD; 7 filters including Sinc-1M, Apod-3, and Gauss-L (residue above 22.05 kHz as low as -214 dB)</span>`,
 
     'about.tech.s3': `<span class="spec-label">DSD Modulator</span>
-                <span class="spec-value">6 rooUpscaler 1-bit modulators: SDM-5/7, EC-5/7, and EC-5/7 Ultra (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
+                <span class="spec-value">4 rooUpscaler 1-bit modulators: SDM-5/7 and EC-5/7 Ultra (DSD64 to DSD512, SNR up to 232.4 dB)</span>`,
 
     'about.tech.s4': `<span class="spec-label">Dedicated rooDSP</span>
                 <span class="spec-value">Headroom (-12–0 dB), ReplayGain, 10-band PEQ (6 preset slots), ISO 226 Loudness, Crossfeed, Convolution (IR) with room measurement correction, channel delay / balance / polarity, De-Clip, Radio Enhancer (FM pilot notch &amp; harmonic BWE), Analog Character (Vinyl / Open-Reel / Cassette with adjustable noise &amp; wow/flutter)</span>`,
@@ -371,21 +371,19 @@
                 <br>• <strong>Softer treble</strong>: the two Spline filters. They start to roll off at about 18.4 kHz and reach -7.9 dB at 20 kHz.
               </p>
 
-              <!-- Section 2: rooUpscaler 6 DSD Modulators: Sonic Character & Benchmarks -->
-              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 6 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
+              <!-- Section 2: rooUpscaler 4 DSD Modulators: Sonic Character & Benchmarks -->
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">2. rooUpscaler 4 DSD Modulators: Sonic Character &amp; Benchmarks (DSD64 ~ DSD512)</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
                 rooPlayer features a pure 64-bit floating-point <strong>Three-Stage Polyphase Anti-Imaging Sigma-Delta Architecture</strong>: <strong>Stage 1</strong> upsamples to 352.8 kHz via the selected FIR / Partitioned FFT filter &rarr; <strong>Stage 1B</strong> upsamples 4x to <strong>1.4112 MHz</strong> via an <strong>AVX2 4-phase 16-tap Kaiser Anti-Imaging FIR</strong> (0.00000 dB flat 0–50 kHz, -135.44 dB image suppression) &rarr; <strong>Stage 2</strong> feeds parallel AVX2 modulators into native DSD rates:
                 <br>• <strong>SDM-5</strong>: 5th-order CRFB modulator (H<sub>&infin;</sub> = 1.55), ultra-low CPU load (3.7x real-time at DSD512). <strong>Sonic Character</strong>: Warm, full-bodied midrange with inviting analog musicality.
                 <br>• <strong>SDM-7</strong>: 7th-order CLANS modulator (H<sub>&infin;</sub> = 1.50). Each step up in DSD rate adds about <strong>45 dB</strong> of SNR (DSD64 to DSD256). <strong>Sonic Character</strong>: Pitch-black background, crisp micro-dynamics, and expanded soundstage width.
-                <br>• <strong>EC-5</strong>: High-gain 5th-order NTF (H<sub>&infin;</sub> = 1.88) with AVX2 M=4 / L=32 Trellis error compensation (20–50 kHz noise 12.6 to 12.7 dB below SDM-5 at DSD64 to DSD256). <strong>Sonic Character</strong>: Preserves 5th-order warmth while markedly improving treble clarity and tonal density.
-                <br>• <strong>EC-5 Ultra</strong>: 5th-order Trellis with stronger noise shaping (H<sub>&infin;</sub> = 1.86) that also weighs the integrator states when it chooses a path, so it stays more stable than EC-5 at full scale. Audio-band noise is about 4 dB below EC-5 at every rate (<strong>200.8 dB SNR</strong> at DSD256). <strong>Sonic Character</strong>: Smooth, musical 5th-order tone with a lower noise floor.
-                <br>• <strong>EC-7</strong>: High-gain 7th-order NTF (H<sub>&infin;</sub> = 1.78) with 4-wide AVX2 M=4 / L=32 Trellis (232.3 dB SNR at DSD256). <strong>Sonic Character</strong>: Ultra-pure transparency with lifelike room reverberation and micro-detail.
-                <br>• <strong>EC-7 Ultra</strong>: Flagship 7th-order Trellis with stronger noise shaping (H<sub>&infin;</sub> = 1.85) and the same path selection as EC-5 Ultra. Audio-band noise is about 4 dB below EC-7 at every rate (<strong>205.9 dB SNR</strong> at DSD128). At DSD64 its 50–100 kHz noise is about 6 dB above EC-7. <strong>Sonic Character</strong>: Maximum resolution and the deepest soundstage, best at DSD128 and above.
+                <br>• <strong>EC-5 Ultra</strong>: High-gain 5th-order NTF (H<sub>&infin;</sub> = 1.86) with an AVX2 M=4 / L=32 Trellis that also weighs the integrator states when it chooses a path, so it stays stable at full scale. SNR is about <strong>18 dB</strong> above SDM-5 at DSD64 to DSD256, and 20–50 kHz noise is 15 to 17 dB lower. <strong>Sonic Character</strong>: Smooth, musical 5th-order tone with a lower noise floor.
+                <br>• <strong>EC-7 Ultra</strong>: Flagship high-gain 7th-order NTF (H<sub>&infin;</sub> = 1.85) with the same Trellis and path selection as EC-5 Ultra. SNR is about <strong>25 dB</strong> above SDM-7 at DSD64 and DSD128 (<strong>205.9 dB</strong> at DSD128). At DSD64 its 50–100 kHz noise is about 14 dB above EC-5 Ultra. <strong>Sonic Character</strong>: Maximum resolution and the deepest soundstage, best at DSD128 and above.
               </p>
 
               <!-- Tables 2-1 and 2-2: DSD Modulators and DSD Headroom -->
               <div style="overflow-x: auto; margin-bottom: 16px;">
-                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 2-1: Measurements of the 6 DSD Modulators (44.1 kHz source, 1 kHz at -6 dBFS, Kaiser-Lin, full playback path)</div>
+                <div style="font-weight: 600; font-size: 12px; color: var(--text-main); margin-bottom: 4px;">Table 2-1: Measurements of the 4 DSD Modulators (44.1 kHz source, 1 kHz at -6 dBFS, Kaiser-Lin, full playback path)</div>
                 <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;">
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
@@ -399,7 +397,7 @@
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD64<br>(2.82 MHz)</td>
+                      <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD64<br>(2.82 MHz)</td>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
                       <td style="padding: 8px 10px;">116.2 dB</td>
                       <td style="padding: 8px 10px;">-136.0 dB</td>
@@ -414,25 +412,11 @@
                       <td style="padding: 8px 10px;">-153.6 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5</td>
-                      <td style="padding: 8px 10px;">130.3 dB</td>
-                      <td style="padding: 8px 10px;">-153.4 dB</td>
-                      <td style="padding: 8px 10px;">-70.6 dB</td>
-                      <td style="padding: 8px 10px;">-143.6 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
                       <td style="padding: 8px 10px;">134.5 dB</td>
                       <td style="padding: 8px 10px;">-155.1 dB</td>
                       <td style="padding: 8px 10px;">-73.2 dB</td>
                       <td style="padding: 8px 10px;">-146.9 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
-                      <td style="padding: 8px 10px;">156.6 dB</td>
-                      <td style="padding: 8px 10px;">-180.3 dB</td>
-                      <td style="padding: 8px 10px;">-71.2 dB</td>
-                      <td style="padding: 8px 10px;">-169.8 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
@@ -442,7 +426,7 @@
                       <td style="padding: 8px 10px;">-174.6 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD128<br>(5.64 MHz)</td>
+                      <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD128<br>(5.64 MHz)</td>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
                       <td style="padding: 8px 10px;">149.2 dB</td>
                       <td style="padding: 8px 10px;">-168.5 dB</td>
@@ -457,25 +441,11 @@
                       <td style="padding: 8px 10px;">-198.6 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5</td>
-                      <td style="padding: 8px 10px;">163.3 dB</td>
-                      <td style="padding: 8px 10px;">-185.8 dB</td>
-                      <td style="padding: 8px 10px;">-103.7 dB</td>
-                      <td style="padding: 8px 10px;">-175.7 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
                       <td style="padding: 8px 10px;">167.6 dB</td>
                       <td style="padding: 8px 10px;">-190.7 dB</td>
                       <td style="padding: 8px 10px;">-107.7 dB</td>
                       <td style="padding: 8px 10px;">-180.2 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
-                      <td style="padding: 8px 10px;">201.8 dB</td>
-                      <td style="padding: 8px 10px;">-226.1 dB</td>
-                      <td style="padding: 8px 10px;">-116.1 dB</td>
-                      <td style="padding: 8px 10px;">-214.8 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
@@ -485,7 +455,7 @@
                       <td style="padding: 8px 10px;">-219.3 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD256<br>(11.29 MHz)</td>
+                      <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD256<br>(11.29 MHz)</td>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
                       <td style="padding: 8px 10px;">182.4 dB</td>
                       <td style="padding: 8px 10px;">-202.2 dB</td>
@@ -500,25 +470,11 @@
                       <td style="padding: 8px 10px;">-243.7 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5</td>
-                      <td style="padding: 8px 10px;">196.5 dB</td>
-                      <td style="padding: 8px 10px;">-218.3 dB</td>
-                      <td style="padding: 8px 10px;">-136.6 dB</td>
-                      <td style="padding: 8px 10px;">-208.6 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
                       <td style="padding: 8px 10px;">200.8 dB</td>
                       <td style="padding: 8px 10px;">-223.9 dB</td>
                       <td style="padding: 8px 10px;">-141.0 dB</td>
                       <td style="padding: 8px 10px;">-213.2 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
-                      <td style="padding: 8px 10px;">232.3 dB</td>
-                      <td style="padding: 8px 10px;">-270.2 dB</td>
-                      <td style="padding: 8px 10px;">-160.0 dB</td>
-                      <td style="padding: 8px 10px;">-259.9 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
@@ -528,7 +484,7 @@
                       <td style="padding: 8px 10px;">-264.3 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td rowspan="6" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD512<br>(22.58 MHz)</td>
+                      <td rowspan="4" style="padding: 8px 10px; font-weight: 600; color: var(--text-main); vertical-align: top;">DSD512<br>(22.58 MHz)</td>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">SDM-5</td>
                       <td style="padding: 8px 10px;">215.5 dB</td>
                       <td style="padding: 8px 10px;">-233.5 dB</td>
@@ -543,25 +499,11 @@
                       <td style="padding: 8px 10px;">-288.7 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5</td>
-                      <td style="padding: 8px 10px;">227.9 dB</td>
-                      <td style="padding: 8px 10px;">-252.4 dB</td>
-                      <td style="padding: 8px 10px;">-164.4 dB</td>
-                      <td style="padding: 8px 10px;">-241.6 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-5 Ultra</td>
                       <td style="padding: 8px 10px;">230.0 dB</td>
                       <td style="padding: 8px 10px;">-255.4 dB</td>
                       <td style="padding: 8px 10px;">-165.3 dB</td>
                       <td style="padding: 8px 10px;">-246.4 dBFS</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7</td>
-                      <td style="padding: 8px 10px;">232.4 dB</td>
-                      <td style="padding: 8px 10px;">-278.0 dB</td>
-                      <td style="padding: 8px 10px;">-165.9 dB</td>
-                      <td style="padding: 8px 10px;">-302.7 dBFS</td>
                     </tr>
                     <tr>
                       <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">EC-7 Ultra</td>
@@ -690,8 +632,8 @@
                 <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128</code>. Very short pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
                 <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD128 / DSD256</code>. Velvety treble and natural harmonics without digital hardness.</li>
                 <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD64 / DSD128</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
-                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7</code> &rarr; <code>DSD128 / DSD256</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
-                <li><strong>High-Linearity Warm Balance</strong>: <code>Gauss-L</code> &rarr; <code>EC-5 or EC-5 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Transparent, natural vocals and micro-detail with less ultrasonic noise than SDM-5.</li>
+                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
+                <li><strong>High-Linearity Warm Balance</strong>: <code>Gauss-L</code> &rarr; <code>EC-5 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Transparent, natural vocals and micro-detail with less ultrasonic noise than SDM-5.</li>
                 <li><strong>Early CD Master Rescue</strong>: <code>Apod-3</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
                 <li><strong>Million-Tap Full Bandwidth</strong>: <code>Sinc-1M</code> &rarr; <code>8x / 16x PCM</code> &rarr; <code>NS-15</code>. The passband is flat to 22.02 kHz and keeps the full bandwidth of the recording.</li>
               </ul>

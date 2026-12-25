@@ -853,19 +853,17 @@ function normalizeFilterPhase(id) {
   return isValidFilterPhaseId(id) ? id : 'precise-linear';
 }
 
-// 已移除的調變器，舊設定自動改用：「7 階輕量補償」(78) → 7 階延伸補償、「7 階網格前瞻」(79) → 7 階超淨補償
+// 已移除的調變器，舊設定自動改用同階的超淨補償：「5 階延伸補償」(50)、「7 階延伸補償」(70)、「7 階輕量補償」(78)、「7 階網格前瞻」(79)
 function normalizeDsdOrder(order) {
   const n = parseInt(order, 10);
-  if (n === 78) return 70;
-  if (n === 79) return 75;
-  return [5, 7, 50, 55, 70, 75].includes(n) ? n : 5;
+  if (n === 50) return 55;
+  if ([70, 78, 79].includes(n)) return 75;
+  return [5, 7, 55, 75].includes(n) ? n : 5;
 }
 
 function dsdOrderLabel(order) {
   const n = parseInt(order, 10);
   const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
-  if (n === 50) return isEn ? 'EC-5' : '5 階延伸補償';
-  if (n === 70) return isEn ? 'EC-7' : '7 階延伸補償';
   if (n === 75) return isEn ? 'EC-7 Ultra' : '7 階超淨補償';
   if (n === 55) return isEn ? 'EC-5 Ultra' : '5 階超淨補償';
   if (n === 7) return isEn ? 'SDM-7' : '7 階標準';
