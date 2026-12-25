@@ -123,6 +123,7 @@
                   <li><strong>rusty-chromaprint</strong>: Audio fingerprints for looking up songs with <strong>AcoustID</strong>.</li>
                   <li><strong>RustFFT</strong>: Fast Fourier transforms for filters and convolution.</li>
                   <li><strong>SQLite (rusqlite)</strong>: The library database.</li>
+                  <li><strong>OpenCC</strong>: Word data for converting Simplified to Traditional Chinese, under the Apache License 2.0.</li>
                 </ul>`,
 
     'about.license.b3': `<h4>3. Streaming Platform API Terms</h4>

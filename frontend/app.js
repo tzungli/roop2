@@ -1073,8 +1073,8 @@ function createSvgCover(title, artist, primaryColor, secondaryColor) {
     <circle cx="200" cy="200" r="45" fill="#121316" stroke="rgba(255,255,255,0.2)" stroke-width="2"/>
     <circle cx="200" cy="200" r="12" fill="#fff"/>
     <rect width="400" height="400" fill="url(#metal)"/>
-    <text x="32" y="330" fill="#ffffff" font-family="Segoe UI, sans-serif" font-weight="800" font-size="24">${escapeXml(title)}</text>
-    <text x="32" y="360" fill="rgba(255,255,255,0.75)" font-family="Segoe UI, sans-serif" font-weight="600" font-size="16">${escapeXml(artist)}</text>
+    <text x="32" y="330" fill="#ffffff" font-family="Segoe UI, sans-serif" font-weight="800" font-size="24">${escapeXml(RooZhHant.convert(title))}</text>
+    <text x="32" y="360" fill="rgba(255,255,255,0.75)" font-family="Segoe UI, sans-serif" font-weight="600" font-size="16">${escapeXml(RooZhHant.convert(artist))}</text>
   </svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
@@ -2196,8 +2196,8 @@ async function initApp() {
           const titleEl = card.querySelector('.album-title');
           const artEl = card.querySelector('.album-artist');
           if (!titleEl || !artEl) return;
-          const hit = items.find(i => i.title === titleEl.textContent);
-          if (hit && isUnknownArtist(artEl.textContent)) artEl.textContent = hit.artist;
+          const hit = items.find(i => i.title === RooZhHant.sourceText(titleEl));
+          if (hit && isUnknownArtist(RooZhHant.sourceText(artEl))) artEl.textContent = hit.artist;
         });
       });
     }
@@ -3110,7 +3110,7 @@ function fillArtistLinks(el, artist, suffix = '') {
 
 function openArtistFromLink(e, artist, beforeOpen = null) {
   const hit = e && e.target && e.target.closest ? e.target.closest('.artist-link') : null;
-  const name = String(hit ? hit.textContent : splitArtistNames(artist)[0]).trim();
+  const name = String(hit ? RooZhHant.sourceText(hit) : splitArtistNames(artist)[0]).trim();
   if (!name) return;
   if (beforeOpen) beforeOpen();
   openArtistDetail(name);
@@ -4138,7 +4138,7 @@ async function autoResolveUnknownAlbumArtists() {
         const cards = document.querySelectorAll('.album-card');
         cards.forEach(card => {
           const titleEl = card.querySelector('.album-title');
-          if (titleEl && titleEl.textContent === alb.title) {
+          if (titleEl && RooZhHant.sourceText(titleEl) === alb.title) {
             const artEl = card.querySelector('.album-artist');
             if (artEl) artEl.textContent = found;
           }
@@ -4581,7 +4581,7 @@ function syncAllFavoriteUIs() {
       const titleEl = card.querySelector('.album-title');
       const artistEl = card.querySelector('.album-artist');
       if (titleEl && artistEl) {
-        album = { title: titleEl.textContent, artist: artistEl.textContent };
+        album = { title: RooZhHant.sourceText(titleEl), artist: RooZhHant.sourceText(artistEl) };
       }
     }
     if (album) {
@@ -4599,7 +4599,7 @@ function syncAllFavoriteUIs() {
   document.querySelectorAll('.artist-card').forEach(card => {
     const nameEl = card.querySelector('.artist-name');
     if (nameEl) {
-      const name = nameEl.textContent;
+      const name = RooZhHant.sourceText(nameEl);
       const isFav = isArtistFavorite(name);
       const favBtn = card.querySelector('.artist-fav-btn');
       if (favBtn) {
@@ -4619,7 +4619,7 @@ function syncAllFavoriteUIs() {
         track = row._track || row._kkboxTrack;
         if (!track) {
           const titleSpan = row.querySelector('.track-name-span') || row.querySelector('.kkbox-track-title');
-          const title = titleSpan ? titleSpan.textContent.trim() : '';
+          const title = titleSpan ? RooZhHant.sourceText(titleSpan).trim() : '';
           if (title) {
             track = state.tracks.find(t => t.title === title) || { title };
           }
@@ -4881,6 +4881,7 @@ function hydrateLibraryFromRustCatalog(catalog) {
 }
 
 function rebuildLibraryCollections(precomputedCatalog = null) {
+  RooZhHant.learnSoon(state.tracks);
   if (
     precomputedCatalog
     && Array.isArray(precomputedCatalog.albums)
@@ -6761,7 +6762,7 @@ function renderDailyPickCard(entry) {
     if (seedArtist) {
       const targetSeed = seedArtist;
       fetchArtistPortraitOnline(targetSeed).then(portraitUrl => {
-        if (portraitUrl && seedArtistEl && seedArtistEl.textContent === targetSeed) {
+        if (portraitUrl && seedArtistEl && RooZhHant.sourceText(seedArtistEl) === targetSeed) {
           setSafeAvatar(portraitUrl, seedCover || validCoverFallback);
         }
       }).catch(() => {});
@@ -22604,10 +22605,8 @@ async function translateLyricsLinesToZhTw(rawLines) {
   return out;
 }
 
-const SIMPLIFIED_ONLY_LYRICS_RE = /[这为们来时没爱说让还经样会对从现见听觉远边梦泪伤欢乐声风飞变脸离记愿约结终断紧拥轻叹问话语词编录写画书门间闻闭开关闪动响错难简单实满归恋遗忧缠绕祷赶独忆护亲软胜负输赢贵穷极绝岁纪历验证认识惊乱烦闷惨迟产业务责权损获夺抢骗谎瞒赖属击抚触谁许厌跃红蓝绿个过给发无与将当气云机国学电车马鸟鱼龙飘荡转围头长宽广连显隐挡拦坏灭买卖钱诚顺违弃视观赏评论议诗调韵鸣唤颜态质义礼荣誉骄疯镜灯烛烟雾尘剑枪钟丝银铁钢]/g;
-const TRADITIONAL_ONLY_LYRICS_RE = /[這為們來時沒愛說讓還經樣會對從現見聽覺遠邊夢淚傷歡樂聲風飛變臉離記願約結終斷緊擁輕嘆問話語詞編錄寫畫書門間聞閉開關閃動響錯難簡單實滿歸戀遺憂纏繞禱趕獨憶護親軟勝負輸贏貴窮極絕歲紀歷驗證認識驚亂煩悶慘遲產業務責權損獲奪搶騙謊瞞賴屬擊撫觸誰許厭躍紅藍綠個過給發無與將當氣雲機國學電車馬鳥魚龍飄盪轉圍頭長寬廣連顯隱擋攔壞滅買賣錢誠順違棄視觀賞評論議詩調韻鳴喚顏態質義禮榮譽驕瘋鏡燈燭煙霧塵劍槍鐘絲銀鐵鋼]/g;
-
-function isLyricsAlreadyTraditionalChinese(rawLines) {
+// Simplified lyrics too: they are shown in Traditional Chinese, so a translation would repeat every line
+function isLyricsInChinese(rawLines) {
   if (!Array.isArray(rawLines) || rawLines.length === 0) return false;
   const joined = rawLines.map(l => String(l || '').trim()).filter(Boolean).join('\n');
   if (!joined) return false;
@@ -22620,11 +22619,7 @@ function isLyricsAlreadyTraditionalChinese(rawLines) {
   const latinCount = (joined.match(/[A-Za-z]/g) || []).length;
   if (hanCount < 6 || hanCount < latinCount) return false;
 
-  const simpCount = (joined.match(SIMPLIFIED_ONLY_LYRICS_RE) || []).length;
-  const tradCount = (joined.match(TRADITIONAL_ONLY_LYRICS_RE) || []).length;
-  if (simpCount === 0) return true;
-  // Tolerate an occasional variant char only if overwhelmingly Traditional
-  return tradCount >= 6 && tradCount >= simpCount * 5;
+  return true;
 }
 
 async function applyNowPlayingLyricsTranslation() {
@@ -22644,7 +22639,7 @@ async function applyNowPlayingLyricsTranslation() {
 
   if (currentSyncedLyrics.length > 0) {
     const origLines = currentSyncedLyrics.map(l => l.text);
-    if (isLyricsAlreadyTraditionalChinese(origLines)) {
+    if (isLyricsInChinese(origLines)) {
       updateLyricsTranslateBtnUI(false);
       renderSyncedLyrics(currentSyncedLyrics, null);
       return;
@@ -22678,7 +22673,7 @@ async function applyNowPlayingLyricsTranslation() {
     renderSyncedLyrics(currentSyncedLyrics, translated);
   } else if (currentPlainLyricsText) {
     const rawLines = currentPlainLyricsText.replace(/\r\n/g, '\n').split('\n');
-    if (isLyricsAlreadyTraditionalChinese(rawLines)) {
+    if (isLyricsInChinese(rawLines)) {
       updateLyricsTranslateBtnUI(false);
       container.innerHTML = `<div class="lyrics-plain-box">${escapeXml(currentPlainLyricsText)}</div>`;
       return;
@@ -27796,7 +27791,7 @@ async function fetchOnlineStreamingAlbums(query) {
   // 1. If TIDAL is logged in, query TIDAL official catalog first!
   if (window.tidalService && window.tidalService.isLoggedIn) {
     try {
-      const tidalRes = await window.tidalService.search(cleanQ, 20);
+      const tidalRes = await window.tidalService.searchTyped(cleanQ, 20);
       if (tidalRes && tidalRes.albums && tidalRes.albums.length > 0) {
         results = tidalRes.albums;
       }
@@ -27811,13 +27806,14 @@ async function fetchOnlineStreamingAlbums(query) {
   // 2. Fallback to iTunes catalog if TIDAL returned nothing or is not logged in
   if (results.length === 0) {
     try {
-      const twUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=album&country=TW&limit=24`;
       const search = async (url) => {
         const data = await nativeFetchJson(url, {}, 9000);
         if (!data) unanswered = true;
         return data;
       };
-      let data = await search(twUrl);
+      let data = await RooZhHant.searchBothForms(cleanQ, (form) => search(`https://itunes.apple.com/search?term=${encodeURIComponent(form)}&entity=album&country=TW&limit=24`), {
+        results: { idOf: a => String(a.collectionId || ''), likeOf: a => `${a.collectionName}\n${a.artistName}` },
+      });
 
       // If no results or failed, attempt global US catalog
       if (!data || !data.results || data.results.length === 0) {
@@ -27963,14 +27959,15 @@ async function runPeopleSearch(q, searchSeq) {
 }
 
 function searchLabels(q) {
-  const wanted = normalizeLabelKey(q).toLowerCase() || q.toLowerCase();
+  const wanted = RooZhHant.fold(normalizeLabelKey(q) || q);
   const byKey = new Map();
   for (const album of state.albums) {
     const name = albumLabelValue(album);
     if (!name) continue;
     const key = normalizeLabelKey(name).toLowerCase();
-    if (!key.includes(wanted) && !name.toLowerCase().includes(q.toLowerCase())) continue;
-    const entry = byKey.get(key) || { name, key, count: 0 };
+    const searched = RooZhHant.fold(key);
+    if (!searched.includes(wanted) && !RooZhHant.fold(name).includes(RooZhHant.fold(q))) continue;
+    const entry = byKey.get(key) || { name, key: searched, count: 0 };
     entry.count++;
     byKey.set(key, entry);
   }
@@ -27981,14 +27978,14 @@ function searchLabels(q) {
 }
 
 function searchLocalTracksJs(q) {
-  const qLower = q.toLowerCase();
+  const qLower = RooZhHant.fold(q);
   const ranked = [];
   (state.tracks || []).forEach((t) => {
-    const title = String(t.title || '').toLowerCase();
+    const title = RooZhHant.fold(t.title);
     const rank = title === qLower ? 0
       : title.startsWith(qLower) ? 1
       : title.includes(qLower) ? 2
-      : `${t.artist || ''}\n${t.albumArtist || ''}`.toLowerCase().includes(qLower) ? 3 : -1;
+      : RooZhHant.fold(`${t.artist || ''}\n${t.albumArtist || ''}`).includes(qLower) ? 3 : -1;
     if (rank >= 0) ranked.push({ rank, track: t, composer: '' });
   });
   ranked.sort((a, b) => a.rank - b.rank);
@@ -28187,8 +28184,8 @@ function handleSearch(query) {
   const filterLocalJsFallback = () => {
     const qLower = q.toLowerCase();
     return state.albums.filter(a =>
-      a.title.toLowerCase().includes(qLower) ||
-      a.artist.toLowerCase().includes(qLower) ||
+      RooZhHant.fold(a.title).includes(RooZhHant.fold(q)) ||
+      RooZhHant.fold(a.artist).includes(RooZhHant.fold(q)) ||
       (a.genre && a.genre.toLowerCase().includes(qLower)) ||
       matchItemGenre(a, qLower)
     );
@@ -29155,7 +29152,7 @@ function showImportReportModal(report) {
         <div style="background: rgba(0,0,0,0.25); border-radius: 6px; padding: 8px 12px; max-height: 110px; overflow-y: auto; font-family: monospace; font-size: 11px;">
           ${report.folders.skipped.map(f => `
             <div style="margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.05);">
-              <div style="color: var(--text-main); word-break: break-all;">${escapeXml(f.path)}</div>
+              <div data-zh-source style="color: var(--text-main); word-break: break-all;">${escapeXml(f.path)}</div>
               <div style="color: var(--text-muted); font-size: 10px;">➔ ${escapeXml(f.reason)}</div>
             </div>
           `).join('')}
@@ -30885,8 +30882,8 @@ function hasActiveExternalSource() {
 function captureExternalSourcePlayerSnapshot() {
   if (!_externalSourcePlayerSnapshot) {
     _externalSourcePlayerSnapshot = {
-      title: playerTitle ? playerTitle.textContent : '未播放曲目',
-      artist: playerArtist ? playerArtist.textContent : '點選任意曲目開始聆聽',
+      title: playerTitle ? RooZhHant.sourceText(playerTitle) : '未播放曲目',
+      artist: playerArtist ? RooZhHant.sourceText(playerArtist) : '點選任意曲目開始聆聽',
       coverSrc: playerCoverImg ? playerCoverImg.getAttribute('src') : 'icon.png',
       badgeText: signalPathBadge ? signalPathBadge.textContent : '',
       badgeDisplay: signalPathBadge ? signalPathBadge.style.display : 'none',
@@ -35915,9 +35912,11 @@ function initKkboxStreaming() {
     tracksContainer.innerHTML = '<div class="kkbox-loading-indicator"><span class="spinner"></span> 正在連線 KKBOX 檢索歌曲作品...</div>';
 
     try {
-      const res = await kkboxService.search(query, ['track']);
+      const res = await RooZhHant.searchBothForms(query, async (form) => ({ tracks: (await kkboxService.search(form, ['track']))?.tracks?.data || [] }), {
+        tracks: { idOf: t => String(t.id || ''), likeOf: t => `${t.name}\n${t.album?.artist?.name || ''}\n${t.album?.name || ''}` },
+      });
       if (kkboxNav.query !== query) return;
-      const rawTracks = (res && res.tracks && res.tracks.data) ? res.tracks.data : [];
+      const rawTracks = res.tracks;
       if (!rawTracks || rawTracks.length === 0) {
         if (summary) summary.textContent = `關鍵字：「${query}」未找到相符歌曲`;
         tracksContainer.innerHTML = '<div class="empty-hint">未找到符合條件的 KKBOX 歌曲，建議換個關鍵字搜尋</div>';
@@ -37025,7 +37024,7 @@ async function loadTidalSearch(query) {
   if (albumsGrid) albumsGrid.innerHTML = '<div class="tidal-loading-indicator"><span class="spinner"></span> 正在搜尋專輯...</div>';
 
   try {
-    const res = await window.tidalService.search(query, 24, 'ALBUMS');
+    const res = await window.tidalService.searchTyped(query, 24, 'ALBUMS');
     if (currentTidalQuery !== query) return;
     const albums = res.albums || [];
 
