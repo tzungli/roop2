@@ -36246,6 +36246,8 @@ async function initTidalStreaming() {
     let rustTidalQueryActive = false;
     let browserTidalQueryActive = false;
     let tidalQueryHideTimer = null;
+    // 背景查詢之間會停頓（260 ms 以上），停留夠久才不會每筆都閃一次
+    const TIDAL_QUERY_LINGER_MS = 2200;
     const syncTidalQueryIndicator = () => {
       if (!tidalQueryIndicatorEl) return;
       const isBusy = rustTidalQueryActive || browserTidalQueryActive;
@@ -36264,7 +36266,7 @@ async function initTidalStreaming() {
           tidalQueryIndicatorEl.classList.remove('is-querying');
           tidalQueryIndicatorEl.setAttribute('aria-hidden', 'true');
           if (navItemTidalEl) navItemTidalEl.removeAttribute('aria-busy');
-        }, 160);
+        }, TIDAL_QUERY_LINGER_MS);
       }
     };
     tidalService.onQueryStateChange = (active) => {

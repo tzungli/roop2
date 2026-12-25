@@ -17,7 +17,7 @@ use roo_library::{
 };
 
 use crate::commands::http::shared_http_client;
-use crate::commands::net_activity::{about, Topic};
+use crate::commands::net_activity::{about, begin, Topic};
 use crate::commands::library::{run_local_credits_backfill_batch, LibraryState};
 use crate::commands::metadata::{
     discogs_is_cooling_down, mb_is_cooling_down, mb_send, MbReply,
@@ -2393,6 +2393,9 @@ pub async fn library_start_credits_backfill(
                             continue;
                         };
 
+                        // Held for the whole album, pause included: TIDAL is asked first, and the sign
+                        // would blink meanwhile. Albums that only ask TIDAL do not light it.
+                        let _online = eff.wiki.then(begin);
                         let mut req = queue.items[idx].req.clone();
                         req.allow_tidal = eff.tidal;
                         req.allow_wiki = eff.wiki;
