@@ -1,4 +1,4 @@
-/* 藝術家頁的關係圖分頁：誰和誰參與過同一首歌。比對與計分在 crates/roo-library 的 artist_relations.rs。 */
+/* 藝術家頁的關聯圖分頁：誰和誰參與過同一首歌。比對與計分在 crates/roo-library 的 artist_relations.rs。 */
 (function () {
   'use strict';
 

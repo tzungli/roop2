@@ -24690,7 +24690,7 @@ html:not([data-os="mac"]) .mac-only {
   }
 }
 
-/* ===== 藝術家頁的關係圖（artist-relations.js），版面沿用上面的 .relation-* ===== */
+/* ===== 藝術家頁的關聯圖（artist-relations.js），版面沿用上面的 .relation-* ===== */
 .artist-map {
   /* 固定的顏色，不可用隨封面改變的主色 */
   --tie-write: #d5761d;

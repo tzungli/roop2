@@ -976,7 +976,6 @@
     '同一首歌': 'Same Song',
     '錄音工程': 'Engineering',
     '只看已確認': 'Confirmed only',
-    '關係圖': 'Relations',
     '詞曲': 'Songwriting',
     '製作與編曲': 'Production & Arranging',
     '同唱同奏': 'Performing',
