@@ -24450,6 +24450,12 @@ html:not([data-os="mac"]) .mac-only {
   border-radius: 2px;
 }
 
+:is(.album-merge-row, .album-merge-card, .album-pick-bar) .btn-primary,
+#btnAlbumMergeAll {
+  background: var(--album-accent) !important;
+  color: var(--album-accent-fg) !important;
+}
+
 .album-merge-card .btn:disabled,
 .album-pick-bar .btn:disabled,
 #btnAlbumMergeAll:disabled {
@@ -24567,8 +24573,62 @@ html:not([data-os="mac"]) .mac-only {
   display: none;
 }
 
-.album-card.is-picked .album-art-wrap {
-  outline: 3px solid var(--album-accent);
+/* 每張封面都有勾選框，白框加深色外緣，任何封面上都看得見 */
+.album-picking .album-card .album-art-wrap::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  border: 2px solid #ffffff;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 24px;
+  text-align: center;
+}
+
+.album-picking .album-card:has(.tag-tidal, .tag-tidal-hires) .album-art-wrap::after {
+  display: none;
+}
+
+.album-picking .album-card.is-picked .album-art-wrap::after {
+  content: "✓";
+  background: var(--album-accent);
+  color: var(--album-accent-fg);
+}
+
+/* 已選的整張卡片填滿主色，不靠封面邊框辨識 */
+.album-picking .album-card.is-picked,
+.album-picking .album-card.is-picked:hover {
+  background: var(--album-accent) !important;
+}
+
+.album-picking .album-card.is-picked .album-title,
+.album-picking .album-card.is-picked .album-artist,
+.album-picking .album-card.is-picked .album-year {
+  color: var(--album-accent-fg) !important;
+}
+
+.album-picking .album-grid.cover-size-xsmall .album-art-wrap::after,
+.album-picking .album-grid.cover-size-small .album-art-wrap::after {
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  font-size: 14px;
+  line-height: 18px;
+}
+
+/* 最小尺寸的封面太窄，勾選框移到下方，避開格式標籤 */
+.album-picking .album-grid.cover-size-xsmall .album-art-wrap::after {
+  top: auto;
+  bottom: 6px;
 }
 
 /* 專輯頁的碟片分隔 */
