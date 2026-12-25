@@ -2015,11 +2015,11 @@ async function initApp() {
   // 3. Fire-and-forget secondary async warmups in background (never block library boot)
   const bgPluginsPromise = loadFilterPluginsUI().catch(() => null);
   const bgTidalPromise = initTidalStreaming().catch(() => null);
-  const bgPortraitPromise = (typeof initPortraitDiskCache === 'function')
-    ? initPortraitDiskCache().catch(() => null)
-    : Promise.resolve(null);
   const bgAppCachePromise = (typeof initSqliteAppCaches === 'function')
     ? initSqliteAppCaches().catch(() => null)
+    : Promise.resolve(null);
+  const bgPortraitPromise = (typeof initPortraitDiskCache === 'function')
+    ? initPortraitDiskCache(bgAppCachePromise).catch(() => null)
     : Promise.resolve(null);
   void bgPluginsPromise;
   void bgTidalPromise;
@@ -8286,7 +8286,7 @@ function markArtistAvatarMissed(key) {
   }
 }
 
-async function initPortraitDiskCache() {
+async function initPortraitDiskCache(appCachesLoaded = null) {
   if (!window.electronAPI || typeof window.electronAPI.loadPortraitCacheNative !== 'function') return;
   try {
     if (typeof window.electronAPI.onPortraitCached === 'function' && !initPortraitDiskCache._listenerBound) {
@@ -8350,11 +8350,6 @@ async function initPortraitDiskCache() {
 
     const res = await window.electronAPI.loadPortraitCacheNative();
     const list = (res && Array.isArray(res.entries)) ? res.entries : [];
-    // 這些名字存的是別人的照片：藝術家簡介裡記住的同一張也要拿掉
-    for (const key of (res && res.misplaced) || []) {
-      const bio = artistBioTranslationCache.get(key);
-      if (bio && !bio._miss) artistBioTranslationCache.set(key, { ...bio, avatarUrl: '', originalImageUrl: '' });
-    }
     for (const item of list) {
       if (!item || !item.key) continue;
       if (item.url || item.localPath) {
@@ -8366,6 +8361,13 @@ async function initPortraitDiskCache() {
       } else if (item.missedUntil && item.missedUntil * 1000 > Date.now()) {
         _artistPortraitMissFallback.set(item.key, item.missedUntil * 1000);
       }
+    }
+    // 這些名字存的是別人的照片：藝術家簡介裡記住的同一張也要拿掉
+    const misplaced = (res && res.misplaced) || [];
+    if (misplaced.length) await appCachesLoaded;
+    for (const key of misplaced) {
+      const bio = artistBioTranslationCache.get(key);
+      if (bio && !bio._miss) artistBioTranslationCache.set(key, { ...bio, avatarUrl: '', originalImageUrl: '' });
     }
   } catch (e) {
     console.warn('[PortraitCache] init failed:', e);
