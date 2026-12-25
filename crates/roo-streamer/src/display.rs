@@ -26,6 +26,7 @@ pub struct WebDisplayState {
     pub zone_name: String,
     pub quality_badge: String,
     pub cover_url: String,
+    pub dynamic_backdrop: bool,
     pub current_sec: f64,
     pub duration_sec: f64,
     pub updated_at_ms: u64,
@@ -45,6 +46,7 @@ impl Default for WebDisplayState {
             zone_name: "System Output".to_string(),
             quality_badge: String::new(),
             cover_url: String::new(),
+            dynamic_backdrop: true,
             current_sec: 0.0,
             duration_sec: 0.0,
             updated_at_ms: now_ms(),
@@ -75,6 +77,9 @@ pub struct WebDisplayUpdate {
     pub cover_src: String,
     #[serde(default)]
     pub file_path: String,
+    /// The player's own switch for the moving lyrics background
+    #[serde(default)]
+    pub dynamic_backdrop: bool,
     #[serde(default)]
     pub current_sec: f64,
     #[serde(default)]
@@ -86,8 +91,10 @@ pub struct WebDisplayUpdate {
 static DISPLAY_STATE: std::sync::LazyLock<RwLock<WebDisplayState>> =
     std::sync::LazyLock::new(|| RwLock::new(WebDisplayState::default()));
 
+/// The number is part of the cover's address, which browsers keep for 30 days: it starts at the
+/// current time so that it never repeats after a restart.
 static LAST_COVER_SIG: std::sync::LazyLock<RwLock<(String, u64)>> =
-    std::sync::LazyLock::new(|| RwLock::new((String::new(), 1)));
+    std::sync::LazyLock::new(|| RwLock::new((String::new(), now_ms())));
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -113,11 +120,9 @@ pub fn update_web_display_state(upd: WebDisplayUpdate) {
     let cover_src_trimmed = upd.cover_src.trim().to_string();
     let file_path_trimmed = upd.file_path.trim().to_string();
 
-    // If cover is a public http(s) URL (e.g. TIDAL), use it directly;
-    // otherwise register it under token "web_display" so any LAN browser can load /cover/web_display/cover.jpg!
-    let resolved_cover_url = if cover_src_trimmed.starts_with("http://") || cover_src_trimmed.starts_with("https://") {
-        cover_src_trimmed.clone()
-    } else if !cover_src_trimmed.is_empty() || !file_path_trimmed.is_empty() {
+    // Every cover, online ones too, is served by the player under the token "web_display": WebGL may
+    // only use pictures from the page's own address, and the page cannot ask for any other picture.
+    let resolved_cover_url = if !cover_src_trimmed.is_empty() || !file_path_trimmed.is_empty() {
         let sig = format!("{}|{}", cover_src_trimmed, file_path_trimmed);
         let rev = {
             let mut guard = LAST_COVER_SIG.write().unwrap();
@@ -156,6 +161,7 @@ pub fn update_web_display_state(upd: WebDisplayUpdate) {
         };
         w.quality_badge = upd.quality_badge;
         w.cover_url = resolved_cover_url;
+        w.dynamic_backdrop = upd.dynamic_backdrop;
         w.current_sec = upd.current_sec.max(0.0);
         w.duration_sec = upd.duration_sec.max(0.0);
         w.updated_at_ms = now_ms();
@@ -169,6 +175,17 @@ pub async fn handle_display_page() -> impl IntoResponse {
         StatusCode::OK,
         [(header::CACHE_CONTROL, "no-store, must-revalidate")],
         Html(WEB_DISPLAY_HTML),
+    )
+}
+
+/// The same scenes as in the player's own lyrics view.
+pub async fn handle_display_backdrop_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store, must-revalidate"),
+        ],
+        include_str!("../../../frontend/lyrics-backdrop.js"),
     )
 }
 
@@ -202,23 +219,37 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
     body.idle-cursor { cursor: none; }
     .bg-wrap {
       position: fixed;
-      inset: -40px;
+      inset: 0;
       z-index: 0;
       overflow: hidden;
     }
     .bg-img {
-      width: 100%;
-      height: 100%;
-      background-size: cover;
-      background-position: center;
+      position: absolute;
+      top: -40px;
+      left: -40px;
+      width: calc(100% + 80px);
+      height: calc(100% + 80px);
+      object-fit: cover;
       filter: blur(48px) saturate(1.25) brightness(0.42);
       transform: scale(1.12);
-      transition: background-image 0.9s ease;
+    }
+    .bg-scrim, .bg-edges, .bg-wrap canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    /* Dynamic scenes (lyrics-backdrop.js): the canvas covers the picture and its scrim */
+    .bg-wrap canvas {
+      display: none;
+      transition: opacity 1s ease;
+    }
+    .bg-wrap.is-leaving canvas { opacity: 0; }
+    .bg-wrap.is-scene .bg-img, .bg-wrap.is-scene .bg-scrim { visibility: hidden; }
+    .bg-edges {
+      background: linear-gradient(to bottom, rgba(8, 10, 16, 0.5) 0%, transparent 16%, transparent 78%, rgba(8, 10, 16, 0.6) 100%);
     }
     .bg-scrim {
-      position: fixed;
-      inset: 0;
-      z-index: 1;
       background: radial-gradient(circle at 28% 45%, rgba(15, 18, 28, 0.25) 0%, rgba(10, 12, 20, 0.78) 72%, rgba(8, 10, 16, 0.92) 100%);
     }
     .top-bar {
@@ -365,7 +396,7 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
     .lyric-line {
       font-size: clamp(16px, 1.8vw, 24px);
       line-height: 1.65;
-      color: rgba(255, 255, 255, 0.36);
+      color: rgba(255, 255, 255, 0.5);
       padding: 4px 0;
       transition: color 0.25s ease, transform 0.25s ease;
       transform-origin: left center;
@@ -442,8 +473,13 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <div class="bg-wrap"><div class="bg-img" id="bgImg"></div></div>
-  <div class="bg-scrim"></div>
+  <!-- lyrics-backdrop.js finds its picture, canvas and text area by the ids of the player's window -->
+  <div class="bg-wrap" id="bgWrap">
+    <img class="bg-img" id="nowPlayingBackdropImg" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="">
+    <div class="bg-scrim"></div>
+    <canvas id="nowPlayingBackdropCanvas"></canvas>
+    <div class="bg-edges"></div>
+  </div>
 
   <div class="top-bar">
     <div class="brand-pill"><span class="brand-dot"></span><span>rooPlayer</span></div>
@@ -457,7 +493,7 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
     <div class="art-col">
       <div class="cover-frame"><img id="coverImg" src="" alt=""></div>
     </div>
-    <div class="info-col">
+    <div class="info-col" id="nowPlayingLyricsContainer">
       <div class="track-title" id="trackTitle"></div>
       <div class="track-artist" id="trackArtist"></div>
       <div class="track-album" id="trackAlbum"></div>
@@ -476,7 +512,9 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
     <div class="idle-msg" id="idleMsg">待命中，等待播放音樂...</div>
   </div>
 
+  <script src="/display/lyrics-backdrop.js"></script>
   <script>
+    const NO_PICTURE = document.getElementById('nowPlayingBackdropImg').src;
     let latestState = null;
     let lastLyricsSig = '';
     let lastCoverUrl = '';
@@ -524,6 +562,22 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
       });
     }
 
+    // Browsers without WebGL2, or too slow for it, keep the blurred cover
+    function syncBackdrop(st) {
+      const shown = !!(st.enabled && st.title);
+      document.getElementById('bgWrap').style.display = shown ? '' : 'none';
+      const backdrop = window.RooLyricsBackdrop;
+      const cover = st.coverUrl || NO_PICTURE;
+      if (!backdrop) {
+        const img = document.getElementById('nowPlayingBackdropImg');
+        if (img.getAttribute('src') !== cover) img.src = cover;
+        return;
+      }
+      backdrop.setEnabled(st.dynamicBackdrop);
+      if (shown) backdrop.setTrack([st.title, st.artist, st.album].join('|'), cover, NO_PICTURE);
+      backdrop.setVisible(shown);
+    }
+
     function applyState(st) {
       latestState = st;
       const stage = document.getElementById('stage');
@@ -533,6 +587,7 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
       const zonePill = document.getElementById('zonePill');
 
       if (zonePill) zonePill.textContent = st.zoneName || 'System Output';
+      syncBackdrop(st);
 
       if (!st.enabled) {
         stage.style.display = 'none';
@@ -564,10 +619,9 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
         ? `<span class="quality-badge">${st.qualityBadge.replace(/</g, '&lt;')}</span>`
         : '';
 
-      if (st.coverUrl && st.coverUrl !== lastCoverUrl) {
+      if (st.coverUrl !== lastCoverUrl) {
         lastCoverUrl = st.coverUrl;
-        document.getElementById('coverImg').src = st.coverUrl;
-        document.getElementById('bgImg').style.backgroundImage = `url("${st.coverUrl}")`;
+        document.getElementById('coverImg').src = st.coverUrl || NO_PICTURE;
       }
 
       renderLyricsDom(st.lyrics);
@@ -629,6 +683,7 @@ const WEB_DISPLAY_HTML: &str = r##"<!DOCTYPE html>
       idleTimer = setTimeout(() => document.body.classList.add('idle-cursor'), 3000);
     });
 
+    if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.configure(() => {}, { giveUpWhenSlow: true });
     poll();
     requestAnimationFrame(tickSmooth);
   </script>

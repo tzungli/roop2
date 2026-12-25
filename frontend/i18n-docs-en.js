@@ -87,7 +87,7 @@
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Now Playing Screen</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">Click the cover in the player bar to open it. The buttons at the top right switch between lyrics, cover, hi-fi mode, album details and track list.</p>
               <ul>
-                <li><strong>Dynamic lyrics backdrop</strong>: 20 kinds, all made from the album cover, with a random one for each song. Turn off Dynamic Backdrop for a still picture.</li>
+                <li><strong>Dynamic lyrics backdrop</strong>: 30 kinds, all made from the album cover, with a random one for each song, on the Web Display too. Turn off Dynamic Backdrop for a still picture.</li>
                 <li><strong>Hi-fi mode</strong>: Five player looks (vinyl, open-reel, cassette, D-50 and PC-E) with 12 live level meters. With Auto, the look follows the Analog Character setting.</li>
               </ul>
             </div>`,

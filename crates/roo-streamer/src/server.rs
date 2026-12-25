@@ -356,6 +356,7 @@ fn build_router(state: Arc<StreamServerState>) -> Router {
     Router::new()
         .route("/display", get(crate::display::handle_display_page))
         .route("/display/", get(crate::display::handle_display_page))
+        .route("/display/lyrics-backdrop.js", get(crate::display::handle_display_backdrop_js))
         .route("/display/state", get(crate::display::handle_display_state))
         .route("/stream/:token/:filename", get(handle_stream_token))
         .route("/stream/:token", get(handle_stream_token_simple))
@@ -2018,6 +2019,46 @@ mod tests {
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let img = image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg).unwrap();
         assert_eq!((img.width(), img.height()), (800, 800));
+    }
+
+    #[tokio::test]
+    async fn test_display_page_gets_every_cover_from_the_player() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(Arc::new(StreamServerState));
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        });
+        let get = |path: String| async move { reqwest::get(format!("http://{addr}{path}")).await.unwrap() };
+        let play = |cover: String, dynamic: bool| {
+            crate::display::update_web_display_state(
+                serde_json::from_value(serde_json::json!({
+                    "title": "Song", "coverSrc": cover, "dynamicBackdrop": dynamic,
+                }))
+                .unwrap(),
+            );
+        };
+
+        // An online cover: the page never sees the address behind it
+        play(format!("http://{addr}/app-icon.jpg"), true);
+        let state: serde_json::Value = get("/display/state".into()).await.json().await.unwrap();
+        let first = state["coverUrl"].as_str().unwrap().to_string();
+        assert!(first.starts_with("/cover/web_display/cover.jpg?v="), "{first}");
+        assert_eq!(state["dynamicBackdrop"], true);
+        assert_eq!(get(first.clone()).await.bytes().await.unwrap().len(), APP_ICON_JPEG.len());
+        // The page cannot name a picture of its own
+        let other = get("/cover/web_display/cover.jpg?url=http://127.0.0.1:1/x.jpg&path=C:/x.jpg".into()).await;
+        assert_eq!(other.bytes().await.unwrap().len(), APP_ICON_JPEG.len());
+
+        // Another cover gets another address, because browsers keep the picture
+        play("C:/missing/cover.jpg".into(), false);
+        let state: serde_json::Value = get("/display/state".into()).await.json().await.unwrap();
+        assert_ne!(state["coverUrl"], first.as_str());
+        assert_eq!(state["dynamicBackdrop"], false);
+
+        let script = get("/display/lyrics-backdrop.js".into()).await;
+        assert!(script.headers()["content-type"].to_str().unwrap().starts_with("text/javascript"));
+        assert!(script.text().await.unwrap().contains("window.RooLyricsBackdrop"));
     }
 
     #[test]

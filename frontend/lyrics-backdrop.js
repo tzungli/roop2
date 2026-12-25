@@ -692,6 +692,7 @@ void main() {
   let last = 0;
   let quality = 1;
   let slowFrames = 0;
+  let giveUpWhenSlow = false;
   let offTimer = 0;
   let resizeObserver = null;
   let box = [0.2, 0.8];
@@ -800,7 +801,8 @@ void main() {
     const ctx = surface.getContext('2d');
     if (src && !src.startsWith('data:image/svg')) {
       const image = await loadImage(coverUrl(src));
-      if (image) {
+      // One pixel is the cover server's placeholder
+      if (image && image.naturalWidth > 1) {
         try {
           const side = Math.min(image.naturalWidth, image.naturalHeight);
           ctx.imageSmoothingQuality = 'high';
@@ -1023,8 +1025,13 @@ void main() {
     const gap = last ? now - last : FRAME_MS;
     last = now;
     // A machine that cannot keep up gets a smaller picture
-    slowFrames = gap > 60 && gap < 500 ? slowFrames + 1 : Math.max(0, slowFrames - 0.5);
+    slowFrames = gap > 60 && gap < (giveUpWhenSlow ? 2000 : 500) ? slowFrames + 1 : Math.max(0, slowFrames - 0.5);
     if (slowFrames > 40 && quality > 0.4) { quality *= 0.7; slowFrames = 0; sizeDirty = true; }
+    else if (slowFrames > 40 && giveUpWhenSlow) {
+      // Too weak even for the smallest picture: back to the still cover, as when the context is lost
+      const lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) { lose.loseContext(); return; }
+    }
     const dt = Math.min(gap, 100) / 1000;
     if (sizeDirty) measure();
     box = box.map((v, i) => v + (boxTarget[i] - v) * Math.min(1, dt * 1.2));
@@ -1057,7 +1064,11 @@ void main() {
   window.RooLyricsBackdrop = {
     styles: STYLES,
     // onImage(needed): whether the cover picture is on screen and may move
-    configure(onImage) { onImageNeeded = onImage; },
+    // giveUpWhenSlow: for the web display page, which also runs on weak televisions
+    configure(onImage, options = {}) {
+      onImageNeeded = onImage;
+      giveUpWhenSlow = !!options.giveUpWhenSlow;
+    },
     setTrack(key, src, fallback) {
       const songChanged = !current || current.key !== key;
       const coverChanged = !current || current.src !== src;

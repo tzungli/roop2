@@ -23345,6 +23345,7 @@ function toggleNpDynamicBackdrop() {
   } catch (e) {}
   updateNpDynamicBackdropBtnUI();
   if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setEnabled(npDynamicBackdropEnabled);
+  syncWebDisplayState();
   if (npDynamicBackdropEnabled) {
     startNpBackdropAnimation();
   } else {
@@ -33124,12 +33125,21 @@ function buildWebDisplayQualityBadge(track) {
   return parts.join(' • ');
 }
 
+// The player's own cover address only works on this computer: pass on the file or online picture behind it
+function webDisplayCoverSrc(cover) {
+  const src = formatCoverSrc(cover);
+  if (!/^https?:\/\//i.test(src)) return '';
+  if (!/^http:\/\/(127\.0\.0\.1|localhost):39840\/cover\?/i.test(src)) return src;
+  const params = new URL(src).searchParams;
+  return params.get('path') || params.get('url') || '';
+}
+
 function syncWebDisplayState(force = false) {
   if (!window.electronAPI || !window.electronAPI.updateDisplayState) return;
   if (!getWebDisplayEnabledPref() && !force) return;
 
   const online = onlineSourceTrack();
-  const track = online || (state.currentTrackIndex >= 0 && state.queue && state.queue[state.currentTrackIndex]) || null;
+  const track = online || getSpotifyVirtualTrack() || soundingTrack();
   const isPlaying = !!state.isPlaying;
   const curSec = track ? (Number(getCurrentPlaybackTime()) || 0) : 0;
   const durSec = online ? online.duration : (track ? (Number(track.duration) || Number(nativeAudio && nativeAudio.duration) || 0) : 0);
@@ -33144,16 +33154,11 @@ function syncWebDisplayState(force = false) {
     }
   }
 
-  let coverSrc = '';
-  if (track && typeof track.cover === 'string' && /^https?:\/\//i.test(track.cover)) {
-    coverSrc = track.cover;
-  } else {
-    const thumb = document.getElementById('playerThumbImg');
-    const src = thumb ? (thumb.getAttribute('src') || '') : '';
-    if (/^https?:\/\//i.test(src)) coverSrc = src;
-  }
+  const coverSrc = track ? webDisplayCoverSrc(track.cover || playerCoverImg?.getAttribute('src')) : '';
 
-  const lyrics = !online && Array.isArray(currentSyncedLyrics)
+  // The lyrics on hand can still be those of an earlier song
+  const lyricsKey = track ? `${String(track.title || '').trim().toLowerCase()}::${String(track.artist || '').trim().toLowerCase()}` : '';
+  const lyrics = !online && lyricsKey === currentLyricsLoadedKey && Array.isArray(currentSyncedLyrics)
     ? currentSyncedLyrics.map(l => ({
         timeSec: Number(l.time) || 0,
         text: String(l.text || ''),
@@ -33162,7 +33167,7 @@ function syncWebDisplayState(force = false) {
 
   // Deduplicate idle pushes so we don't spam IPC when nothing changed
   const trackKey = track ? `${track.id || track.path || track.title}|${track.artist || ''}` : 'none';
-  const sig = `${trackKey}|${isPlaying ? 1 : 0}|${zoneName}|${lyrics.length}|${isPlaying ? Math.floor(curSec) : Math.round(curSec)}`;
+  const sig = `${trackKey}|${isPlaying ? 1 : 0}|${zoneName}|${coverSrc}|${npDynamicBackdropEnabled ? 1 : 0}|${lyrics.length}|${isPlaying ? Math.floor(curSec) : Math.round(curSec)}`;
   if (!force && sig === _webDisplayLastPushSig) return;
   _webDisplayLastPushSig = sig;
 
@@ -33175,6 +33180,7 @@ function syncWebDisplayState(force = false) {
     zoneName,
     qualityBadge: buildWebDisplayQualityBadge(track),
     coverSrc,
+    dynamicBackdrop: npDynamicBackdropEnabled,
     filePath: track ? String(track.path || track.filePath || '') : '',
     currentSec: curSec,
     durationSec: durSec,
