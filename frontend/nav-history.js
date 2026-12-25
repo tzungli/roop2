@@ -81,6 +81,9 @@ window.RooNav = (() => {
         }
       }
     },
+    albumMerge: {
+      load: () => window.RooAlbumMerge.load()
+    },
     tracks: {
       save: () => ({ sort: state.trackSortBy }),
       load: (d) => {

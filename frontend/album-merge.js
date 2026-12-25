@@ -146,7 +146,7 @@
         if (own) setMark(own, mark);
       }
       renderAll();
-      if (state.currentView === 'albumDetail' && single[0]) openAlbumDetail(single[0]);
+      if (state.currentView === 'albumDetail' && state.activeAlbumDetail === album && single[0]) openAlbumDetail(single[0], { replace: true });
       if (state.currentView === 'albumMerge') load();
       showToast(`已拆成 ${single.length} 張專輯`);
     } catch (err) {
@@ -440,5 +440,5 @@
   });
   el('btnSplitAlbumDetail').addEventListener('click', () => split(state.activeAlbumDetail));
 
-  window.RooAlbumMerge = { isPicked, mergeIdOf, pick, split };
+  window.RooAlbumMerge = { load, isPicked, mergeIdOf, pick, split };
 })();

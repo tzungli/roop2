@@ -1915,7 +1915,7 @@ function showAppAlert({ title = '提示訊息', message = '', okText = '確定' 
 }
 
 function isDialogBlocking() {
-  for (const id of ['appConfirmModal', 'albumEditModal', 'playlistNameModal', 'kkboxLoginModal', 'tidalLoginModal']) {
+  for (const id of ['appConfirmModal', 'albumEditModal', 'albumMergeModal', 'playlistNameModal', 'kkboxLoginModal', 'tidalLoginModal']) {
     const el = document.getElementById(id);
     if (el && el.style.display !== 'none' && getComputedStyle(el).display !== 'none') return true;
   }
