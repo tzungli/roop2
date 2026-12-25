@@ -6518,18 +6518,69 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   padding: 12px 0;
 }
 
+/* 潮汐：方塊裡的水面緩緩漲落。不隨 Windows 關閉動畫而減速。 */
 .spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid rgba(255, 255, 255, 0.15);
-  border-top-color: var(--accent-purple);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+  position: relative;
   display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  overflow: hidden;
+  vertical-align: -2px;
+  color: var(--album-accent);
+  background: color-mix(in srgb, currentColor 20%, transparent);
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.spinner::before,
+.spinner::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 28px;
+  height: 22px;
+  background: currentColor;
+  clip-path: path('M0 7Q3.5 3.8 7 7T14 7T21 7T28 7V22H0Z');
+  animation: tideLevel 2.6s ease-in-out infinite alternate, tideFlow 2.2s linear infinite;
+  animation-play-state: inherit;
+}
+
+.spinner::before {
+  opacity: 0.42;
+  animation-duration: 2.6s, 3.6s;
+  animation-direction: alternate, reverse;
+}
+
+:is(.kkbox-loading-indicator, .tidal-loading-indicator, td) > .spinner {
+  margin-right: 6px;
+}
+
+/* 歌詞畫面不分主題都是深色背景，跟著文字顏色才看得清楚 */
+.lyrics-loading-state > .spinner {
+  color: inherit;
+}
+
+@media (forced-colors: active) {
+  .spinner {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+}
+
+@keyframes tideLevel {
+  from {
+    translate: 0 2.4px;
+  }
+  to {
+    translate: 0 -2.4px;
+  }
+}
+
+@keyframes tideFlow {
+  to {
+    transform: translateX(-14px);
+  }
 }
 
 /* ================= Zero-CPU Idle Sleep Optimization ================= */
@@ -6537,7 +6588,8 @@ body.is-music-playing .now-playing-scrubber-fill::before {
 .content-view:not(.active) :is(.spinner, .dlna-buffer-fill, .roon-scan-svg.spinning, .vol-spin),
 .modal-overlay:not([style*="display: flex"]):not([style*="display: block"]) :is(.spinner, .dlna-buffer-fill, .roon-scan-svg.spinning, .vol-spin),
 .dlna-buffer-strip[style*="display: none"] .dlna-buffer-fill,
-.streaming-loading-box[style*="display: none"] .spinner {
+.streaming-loading-box[style*="display: none"] .spinner,
+.tidal-query-indicator:not(.is-querying) .spinner {
   animation-play-state: paused !important;
 }
 
@@ -13833,7 +13885,6 @@ button.np-info-chip:hover {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--album-accent);
   opacity: 0;
   visibility: hidden;
   transform: scale(0.8);
@@ -13852,52 +13903,6 @@ button.np-info-chip:hover {
     opacity 0.14s ease,
     transform 0.14s ease,
     visibility 0s linear 0s;
-}
-
-/* 潮汐：方塊裡的水面緩緩漲落。查詢提示不隨 Windows 關閉動畫而減速。 */
-.tidal-query-svg {
-  display: block;
-  border-radius: 2px;
-  overflow: hidden;
-  background: color-mix(in srgb, currentColor 20%, transparent);
-}
-
-.tidal-query-wave-back {
-  opacity: 0.42;
-}
-
-.tidal-query-indicator.is-querying .tidal-query-level {
-  animation: tidalQueryLevel 2.6s ease-in-out infinite alternate;
-}
-
-.tidal-query-indicator.is-querying .tidal-query-wave {
-  animation: tidalQueryFlow 2.2s linear infinite;
-}
-
-.tidal-query-indicator.is-querying .tidal-query-wave-back {
-  animation: tidalQueryFlow 3.6s linear infinite reverse;
-}
-
-@media (forced-colors: active) {
-  .tidal-query-indicator {
-    forced-color-adjust: none;
-    color: CanvasText;
-  }
-}
-
-@keyframes tidalQueryLevel {
-  from {
-    transform: translateY(2.4px);
-  }
-  to {
-    transform: translateY(-2.4px);
-  }
-}
-
-@keyframes tidalQueryFlow {
-  to {
-    transform: translateX(-14px);
-  }
 }
 
 /* Shared Streaming Page Layout (Prevent negative-margin overlap with history nav) */

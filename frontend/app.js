@@ -35731,7 +35731,7 @@ function initKkboxStreaming() {
     }
 
     try {
-      tracksContainer.innerHTML = '<div class="kkbox-loading-indicator">⏳ 正在連線 KKBOX Open API 獲取官方即時排行榜...</div>';
+      tracksContainer.innerHTML = '<div class="kkbox-loading-indicator"><span class="spinner"></span> 正在連線 KKBOX Open API 獲取官方即時排行榜...</div>';
       const charts = await kkboxService.getCharts();
       if (!charts || charts.length === 0) {
         tracksContainer.innerHTML = '<div class="empty-hint">暫無排行榜資料</div>';
@@ -35766,7 +35766,7 @@ function initKkboxStreaming() {
     if (!tracksContainer) return;
 
     currentLoadedChartId = chart.id;
-    tracksContainer.innerHTML = `<div class="kkbox-loading-indicator">⏳ 正在載入《${escapeXml(chart.title)}》榜單曲目...</div>`;
+    tracksContainer.innerHTML = `<div class="kkbox-loading-indicator"><span class="spinner"></span> 正在載入《${escapeXml(chart.title)}》榜單曲目...</div>`;
 
     try {
       const rawTracks = await kkboxService.getChartTracks(chart.id);
@@ -35826,7 +35826,7 @@ function initKkboxStreaming() {
     if (!force && grid.children.length > 1) return;
 
     try {
-      grid.innerHTML = '<div class="kkbox-loading-indicator">⏳ 正在連線 KKBOX Open API 獲取官方精選推薦歌單...</div>';
+      grid.innerHTML = '<div class="kkbox-loading-indicator"><span class="spinner"></span> 正在連線 KKBOX Open API 獲取官方精選推薦歌單...</div>';
       const playlists = await kkboxService.getFeaturedPlaylists();
       if (!playlists || playlists.length === 0) {
         grid.innerHTML = '<div class="empty-hint">暫無精選歌單</div>';
@@ -35864,7 +35864,7 @@ function initKkboxStreaming() {
     if (!force && grid.children.length > 1) return;
 
     try {
-      grid.innerHTML = '<div class="kkbox-loading-indicator">⏳ 正在連線 KKBOX Open API 獲取速爆新歌歌單...</div>';
+      grid.innerHTML = '<div class="kkbox-loading-indicator"><span class="spinner"></span> 正在連線 KKBOX Open API 獲取速爆新歌歌單...</div>';
       const playlists = await kkboxService.getNewHitsPlaylists();
       if (!playlists || playlists.length === 0) {
         grid.innerHTML = '<div class="empty-hint">暫無新歌歌單</div>';
@@ -35923,7 +35923,7 @@ function initKkboxStreaming() {
     if (detailDesc) detailDesc.textContent = pl.description || 'KKBOX 官方精選主題音樂合輯。';
     if (detailType) detailType.textContent = type === 'newhits' ? 'KKBOX NEW HITS' : 'KKBOX FEATURED PLAYLIST';
     if (detailMeta) detailMeta.textContent = '正在載入曲目...';
-    if (detailTracksList) detailTracksList.innerHTML = '<div class="kkbox-loading-indicator">⏳ 正在載入歌單曲目清單...</div>';
+    if (detailTracksList) detailTracksList.innerHTML = '<div class="kkbox-loading-indicator"><span class="spinner"></span> 正在載入歌單曲目清單...</div>';
 
     try {
       let rawTracks = [];
@@ -35976,7 +35976,7 @@ function initKkboxStreaming() {
     if (!tracksContainer) return;
 
     if (summary) summary.textContent = `關鍵字：「${query}」正在檢索中...`;
-    tracksContainer.innerHTML = '<div class="kkbox-loading-indicator">⏳ 正在連線 KKBOX 檢索歌曲作品...</div>';
+    tracksContainer.innerHTML = '<div class="kkbox-loading-indicator"><span class="spinner"></span> 正在連線 KKBOX 檢索歌曲作品...</div>';
 
     try {
       const res = await kkboxService.search(query, ['track']);
@@ -36899,7 +36899,7 @@ async function loadTidalFeatured(curatedTag = 'audiophile', force = false) {
   grid.classList.add(`cover-size-${state.tidalCoverSize || 'small'}`);
   if (!force && grid.children.length > 1 && !grid.querySelector('.tidal-loading-indicator')) return;
 
-  grid.innerHTML = '<div class="tidal-loading-indicator">⏳ 正在載入 TIDAL 發燒推薦專輯...</div>';
+  grid.innerHTML = '<div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入 TIDAL 發燒推薦專輯...</div>';
 
   try {
     const albums = await window.tidalService.getHiResPicks(curatedTag, 30);
@@ -36925,7 +36925,7 @@ async function loadTidalNewReleases(force = false) {
   grid.classList.add(`cover-size-${state.tidalCoverSize || 'small'}`);
   if (!force && grid.children.length > 1 && !grid.querySelector('.tidal-loading-indicator')) return;
 
-  grid.innerHTML = '<div class="tidal-loading-indicator">⏳ 正在載入 TIDAL 最新發行專輯...</div>';
+  grid.innerHTML = '<div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入 TIDAL 最新發行專輯...</div>';
 
   try {
     const albums = await window.tidalService.getNewReleases(30);
@@ -36951,7 +36951,7 @@ async function loadTidalOfficialPlaylists(category = 'audiophile', force = false
   grid.classList.add(`cover-size-${state.tidalCoverSize || 'small'}`);
   if (!force && grid.children.length > 1 && !grid.querySelector('.tidal-loading-indicator')) return;
 
-  grid.innerHTML = '<div class="tidal-loading-indicator">⏳ 正在載入 TIDAL 官方精選歌單...</div>';
+  grid.innerHTML = '<div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入 TIDAL 官方精選歌單...</div>';
 
   try {
     const playlists = await window.tidalService.getOfficialPlaylists(category, 30);
@@ -36987,7 +36987,7 @@ async function loadTidalCollection(force = false) {
   try {
     // 1. Fetch Favorite Albums
     if (force || !tidalCachedFavorites || !tidalCachedFavorites.albums) {
-      if (albumsGrid) albumsGrid.innerHTML = '<div class="tidal-loading-indicator">⏳ 正在載入您的 TIDAL 最愛專輯...</div>';
+      if (albumsGrid) albumsGrid.innerHTML = '<div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入您的 TIDAL 最愛專輯...</div>';
       const favAlbums = await window.tidalService.getAllFavoriteAlbums(500);
       if (!tidalCachedFavorites) tidalCachedFavorites = {};
       tidalCachedFavorites.albums = favAlbums;
@@ -37083,7 +37083,7 @@ async function loadTidalSearch(query) {
   const albumsGrid = document.getElementById('tidalSearchAlbumsGrid');
 
   if (summary) summary.textContent = `關鍵字「${query}」正在檢索中...`;
-  if (albumsGrid) albumsGrid.innerHTML = '<div class="tidal-loading-indicator">⏳ 正在搜尋專輯...</div>';
+  if (albumsGrid) albumsGrid.innerHTML = '<div class="tidal-loading-indicator"><span class="spinner"></span> 正在搜尋專輯...</div>';
 
   try {
     const res = await window.tidalService.search(query, 24, 'ALBUMS');
@@ -37128,7 +37128,7 @@ async function openTidalPlaylistDetail(playlist) {
   const coverUrl = tidalService.getPlaylistCoverUrl(playlist, 640);
   if (coverImg) coverImg.src = coverUrl || 'icon.png';
 
-  if (tracksContainer) tracksContainer.innerHTML = '<div class="tidal-loading-indicator">⏳ 正在載入歌單曲目...</div>';
+  if (tracksContainer) tracksContainer.innerHTML = '<div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入歌單曲目...</div>';
 
   try {
     const tracks = await window.tidalService.getPlaylistTracks(playlist.uuid);

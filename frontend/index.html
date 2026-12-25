@@ -239,12 +239,7 @@
             aria-hidden="true"
             title="正在向 TIDAL 查詢中..."
           >
-            <svg class="tidal-query-svg" viewBox="0 0 14 14" width="14" height="14" fill="currentColor" aria-hidden="true">
-              <g class="tidal-query-level">
-                <path class="tidal-query-wave-back" d="M0 7Q3.5 3.8 7 7T14 7T21 7T28 7V22H0Z" />
-                <path class="tidal-query-wave" d="M0 7Q3.5 3.8 7 7T14 7T21 7T28 7V22H0Z" />
-              </g>
-            </svg>
+            <span class="spinner"></span>
           </span>
           <span class="streaming-status-badge" id="tidalStatusBadge" title="TIDAL 未連線（未登入）">
             <svg class="svg-connected" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="已連線" aria-hidden="true">
@@ -2046,7 +2041,7 @@
                   <!-- Dynamic Playlist Banner Header injected by JS -->
                 </div>
                 <div class="kkbox-track-list" id="kkboxChartTracksList">
-                  <div class="kkbox-loading-indicator">正在載入即時排行榜...</div>
+                  <div class="kkbox-loading-indicator"><span class="spinner"></span> 正在載入即時排行榜...</div>
                 </div>
               </div>
             </div>
@@ -2064,7 +2059,7 @@
                   </div>
                 </div>
                 <div class="kkbox-playlists-grid" id="kkboxFeaturedGrid">
-                  <div class="kkbox-loading-indicator">正在載入精選歌單...</div>
+                  <div class="kkbox-loading-indicator"><span class="spinner"></span> 正在載入精選歌單...</div>
                 </div>
               </div>
             </div>
@@ -2082,7 +2077,7 @@
                   </div>
                 </div>
                 <div class="kkbox-playlists-grid" id="kkboxNewHitsGrid">
-                  <div class="kkbox-loading-indicator">正在載入新歌歌單...</div>
+                  <div class="kkbox-loading-indicator"><span class="spinner"></span> 正在載入新歌歌單...</div>
                 </div>
               </div>
             </div>
@@ -2345,7 +2340,7 @@
                   <button class="tidal-chip-btn" data-curated="pop">西洋潮流</button>
                 </div>
                 <div class="album-grid" id="tidalFeaturedGrid">
-                  <div class="tidal-loading-indicator">正在載入發燒推薦專輯...</div>
+                  <div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入發燒推薦專輯...</div>
                 </div>
               </div>
             </div>
@@ -2363,7 +2358,7 @@
                   </div>
                 </div>
                 <div class="album-grid" id="tidalNewReleasesGrid">
-                  <div class="tidal-loading-indicator">正在載入最新發行專輯...</div>
+                  <div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入最新發行專輯...</div>
                 </div>
               </div>
             </div>
@@ -2391,7 +2386,7 @@
                   <button class="tidal-chip-btn" data-playlist-cat="top">全球熱播</button>
                 </div>
                 <div class="album-grid" id="tidalOfficialPlaylistsGrid">
-                  <div class="tidal-loading-indicator">正在載入官方歌單...</div>
+                  <div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入官方歌單...</div>
                 </div>
               </div>
             </div>
@@ -2421,7 +2416,7 @@
                     <div id="tidalFavAlbumsSyncProgress" style="font-size: 13px; color: var(--primary-color); font-weight: 500; display: none;"></div>
                   </div>
                   <div class="album-grid" id="tidalFavAlbumsGrid">
-                    <div class="tidal-loading-indicator">正在載入最愛專輯...</div>
+                    <div class="tidal-loading-indicator"><span class="spinner"></span> 正在載入最愛專輯...</div>
                   </div>
                 </div>
 
@@ -4754,7 +4749,7 @@
             </button>
             <div id="tidalLoginLoading" class="tidal-login-loading" style="display: none;">
               <div class="tidal-loading-row">
-                <span class="spinner" style="width: 14px; height: 14px; border-width: 2px;"></span>
+                <span class="spinner"></span>
                 <span>等待授權完成...</span>
               </div>
               <button id="btnTidalProbeNow" type="button" class="btn btn-secondary btn-sm">立即同步授權</button>
