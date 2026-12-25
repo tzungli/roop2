@@ -1,4 +1,5 @@
 use super::*;
+use roo_library::han_traditional::{either_name, either_phrase};
 use super::bio::*;
 
 // =========================================================================
@@ -175,11 +176,11 @@ pub(crate) async fn fetch_online_genre(
         let art_clause = if primary_artist.is_empty() {
             String::new()
         } else {
-            format!("+AND+artist:{}", urlencoding::encode(&format!("\"{}\"", primary_artist)))
+            format!("+AND+artist:{}", urlencoding::encode(&either_name(&primary_artist)))
         };
         let mb_url = format!(
             "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}{}&fmt=json&limit=5",
-            urlencoding::encode(&format!("\"{}\"", mb_title)),
+            urlencoding::encode(&either_phrase(mb_title)),
             art_clause
         );
         let request = client
@@ -1096,11 +1097,11 @@ pub(super) async fn try_fetch_musicbrainz_rating(
     let art_clause = if pq.primary_artist.is_empty() {
         String::new()
     } else {
-        format!("+AND+artist:{}", urlencoding::encode(&format!("\"{}\"", pq.primary_artist)))
+        format!("+AND+artist:{}", urlencoding::encode(&either_name(&pq.primary_artist)))
     };
     let mb_search_url = format!(
         "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}{}&fmt=json&limit=5",
-        urlencoding::encode(&format!("\"{}\"", pq.clean_title)),
+        urlencoding::encode(&either_phrase(&pq.clean_title)),
         art_clause
     );
     let request = client
@@ -1792,13 +1793,9 @@ async fn fetch_compilation_track_credits(
         if !track_has_composer && !track_has_lyricist && mb_lookups < 5 {
             mb_lookups += 1;
             let mb_q = if tr_primary_art.is_empty() {
-                format!("recording:\"{}\"", tr_clean.replace('"', ""))
+                format!("recording:{}", either_phrase(&tr_clean))
             } else {
-                format!(
-                    "recording:\"{}\" AND artist:\"{}\"",
-                    tr_clean.replace('"', ""),
-                    tr_primary_art.replace('"', "")
-                )
+                format!("recording:{} AND artist:{}", either_phrase(&tr_clean), either_name(&tr_primary_art))
             };
             let mb_url = format!(
                 "https://musicbrainz.org/ws/2/recording/?query={}&inc=artist-rels+work-rels&fmt=json&limit=4",

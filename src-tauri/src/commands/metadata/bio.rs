@@ -1,4 +1,5 @@
 use super::album_match::{baidu_keys, article_of_release_group, find_article, AlbumIdentity, Fit};
+use roo_library::han_traditional::{either_name, either_phrase};
 use super::*;
 
 // =========================================================================
@@ -728,19 +729,11 @@ pub(super) async fn reverse_lookup_mb_by_tracks(
     for idx in 0..probe_count.min(track_cands.len()) {
         let tr = track_cn.get(idx).filter(|s| !s.is_empty()).unwrap_or(&track_cands[idx]);
         let q = if !primary_artist.is_empty() {
-            format!(
-                "recording:\"{}\" AND artist:\"{}\"",
-                track_cands[idx].replace('"', ""),
-                primary_artist.replace('"', "")
-            )
+            format!("recording:{} AND artist:{}", either_phrase(&track_cands[idx]), either_name(primary_artist))
         } else if tr != &track_cands[idx] && !clean_artist_cn.is_empty() {
-            format!(
-                "recording:\"{}\" AND artist:\"{}\"",
-                tr.replace('"', ""),
-                clean_artist_cn.replace('"', "")
-            )
+            format!("recording:{} AND artist:{}", either_phrase(tr), either_name(clean_artist_cn))
         } else {
-            format!("recording:\"{}\"", track_cands[idx].replace('"', ""))
+            format!("recording:{}", either_phrase(&track_cands[idx]))
         };
         let url = format!(
             "https://musicbrainz.org/ws/2/recording/?query={}&fmt=json&limit=8",
@@ -1526,13 +1519,13 @@ pub(super) async fn resolve_album_meta_and_bio_uncached(
                 if !pq.primary_artist.is_empty() {
                     mb_queries.push(format!(
                         "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}+AND+artist:{}&fmt=json&limit=5",
-                        urlencoding::encode(&format!("\"{}\"", tv)),
-                        urlencoding::encode(&format!("\"{}\"", pq.primary_artist))
+                        urlencoding::encode(&either_phrase(tv)),
+                        urlencoding::encode(&either_name(&pq.primary_artist))
                     ));
                 }
                 mb_queries.push(format!(
                     "https://musicbrainz.org/ws/2/release-group/?query=releasegroup:{}&fmt=json&limit=8",
-                    urlencoding::encode(&format!("\"{}\"", tv))
+                    urlencoding::encode(&either_phrase(tv))
                 ));
             }
             'mb_bio_loop: for mb_url in mb_queries.into_iter().take(3) {

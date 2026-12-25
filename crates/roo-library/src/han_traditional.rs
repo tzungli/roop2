@@ -190,7 +190,9 @@ impl Script {
 
     /// For the name of a person or a band.
     pub fn name(self, name: &str) -> String {
-        if self.converts(name) { name_to_traditional(name) } else { name.to_string() }
+        let written = if self.converts(name) { name_to_traditional(name) } else { name.to_string() };
+        // Shops that convert on their own get this one wrong
+        written.replace("周傑倫", "周杰倫")
     }
 }
 
@@ -229,22 +231,46 @@ pub fn to_simplified(text: &str) -> String {
     text.chars().map(|c| if "她妳您牠祂藉".contains(c) { c } else { *TABLES.back.get(&c).unwrap_or(&c) }).collect()
 }
 
-/// Both ways to write a Chinese name or title, the given one first; one if they do not differ.
+/// A title and a name in both ways to write them, the given one first; one if they do not differ.
+pub fn both_scripts_of(title: &str, name: &str) -> Vec<(String, String)> {
+    let given = (title.to_string(), name.to_string());
+    if [title, name].iter().any(|s| s.chars().any(|c| is_kana(c) || TABLES.japanese.contains(&c))) {
+        return vec![given];
+    }
+    // Only what is simplified, for 后 and the like may already be right
+    let has_simplified = |s: &str| s.chars().any(simplified_only);
+    let simplified = (to_simplified(title), to_simplified(name));
+    let all = simplified == given;
+    let traditional = (
+        if all || has_simplified(title) { to_traditional(title) } else { given.0.clone() },
+        if all || has_simplified(name) { name_to_traditional(name) } else { given.1.clone() },
+    );
+    if simplified == traditional {
+        vec![given]
+    } else if all {
+        vec![simplified, traditional]
+    } else {
+        vec![traditional, simplified]
+    }
+}
+
 pub fn both_scripts(text: &str) -> Vec<String> {
-    let mut out = vec![text.to_string()];
-    if text.chars().any(|c| is_kana(c) || TABLES.japanese.contains(&c)) {
-        return out;
-    }
-    let simplified = to_simplified(text);
-    if simplified != text {
-        out.push(simplified);
-    } else if text.chars().any(is_han) {
-        let traditional = to_traditional(text);
-        if traditional != text {
-            out.push(traditional);
-        }
-    }
-    out
+    both_scripts_of(text, "").into_iter().map(|(t, _)| t).collect()
+}
+
+/// A phrase for a MusicBrainz query that finds the text in either script with one request.
+pub fn either_phrase(text: &str) -> String {
+    phrases(both_scripts(&text.replace('"', "")))
+}
+
+/// Like `either_phrase`, for the name of a person or a band.
+pub fn either_name(name: &str) -> String {
+    phrases(both_scripts_of("", &name.replace('"', "")).into_iter().map(|(_, n)| n).collect())
+}
+
+fn phrases(all: Vec<String>) -> String {
+    let quoted: Vec<String> = all.iter().map(|t| format!("\"{t}\"")).collect();
+    if quoted.len() == 1 { quoted.concat() } else { format!("({})", quoted.join(" OR ")) }
 }
 
 /// Surnames that keep or have a spelling of their own.
@@ -357,6 +383,7 @@ mod tests {
         assert_eq!(whole(&["回家", "国歌", "会", "台北", "一声"]), ["回家", "國歌", "會", "台北", "一聲"]);
         assert_eq!(whole(&["范特西", "爱在西元前", "声"]), ["范特西", "愛在西元前", "聲"]);
         assert_eq!(whole(&["爱你", "发现", "说谎", "ありがとう"]), ["愛你", "發現", "說謊", "ありがとう"]);
+        assert_eq!(Script::Other.name("周傑倫 & 費玉清"), "周杰倫 & 費玉清");
         // One simplified title among traditional ones
         assert_eq!(whole(&["松樹", "愛情", "余生說", "说爱"]), ["松樹", "愛情", "余生說", "說愛"]);
     }
@@ -366,6 +393,10 @@ mod tests {
         assert_eq!(both_scripts("雙生火焰"), ["雙生火焰", "双生火焰"]);
         assert_eq!(both_scripts("双生火焰 刘德华"), ["双生火焰 刘德华", "雙生火焰 劉德華"]);
         assert_eq!(both_scripts("她說"), ["她說", "她说"]);
+        assert_eq!(both_scripts_of("頭髮", "钟镇涛"), [("頭髮".into(), "鍾鎮濤".into()), ("头发".into(), "钟镇涛".to_string())]);
+        assert_eq!(either_phrase("雙生火焰"), "(\"雙生火焰\" OR \"双生火焰\")");
+        assert_eq!(either_name("钟镇涛"), "(\"钟镇涛\" OR \"鍾鎮濤\")");
+        assert_eq!(either_phrase("Love"), "\"Love\"");
         for same in ["天空", "Love", "桜の時", "夜に駆ける"] {
             assert_eq!(both_scripts(same), [same]);
         }

@@ -852,11 +852,13 @@ impl LibraryDatabase {
     }
 
     /// Artists whose other spellings have not been fetched yet, most credited first.
-    /// How the artists and people of the library are written, in traditional characters.
+    /// How the artists and people of the library are written in traditional characters; the most
+    /// frequent spelling counts.
     pub fn name_spellings(&self) -> Result<Spellings> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare_cached(
-            "SELECT DISTINCT artist FROM tracks UNION SELECT DISTINCT album_artist FROM tracks UNION SELECT DISTINCT person_name FROM track_credits",
+            "SELECT name FROM (SELECT artist AS name FROM tracks UNION ALL SELECT album_artist FROM tracks UNION ALL SELECT person_name FROM track_credits)
+             GROUP BY name ORDER BY COUNT(*) DESC, name",
         )?;
         let names: Vec<Option<String>> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(Spellings::new(names.iter().flatten().map(String::as_str)))

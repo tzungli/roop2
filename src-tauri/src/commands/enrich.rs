@@ -5,10 +5,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
+use roo_library::han_traditional::{either_name, either_phrase};
 use roo_library::{
     build_search_queries_for_album, canonical_album_key,
     clean_album_title_for_search, compute_tracklist_overlap_count, escape_lucene_term,
-    extract_core_work_title, extract_musicbrainz_release_credits, fold_traditional_to_simplified,
+    extract_core_work_title, extract_musicbrainz_release_credits,
     has_deep_credit_role, is_generic_or_unknown_artist, is_unknown_artist_label,
     map_remote_credits_to_local_tracks, normalize_credit_roles,
     normalize_person_name, now_unix_secs, score_album_candidate,
@@ -979,33 +980,19 @@ async fn enrich_local_album_from_mb_internal(
             lucene_queries.push(q);
         }
     };
+    let phrase = |t: &str| either_phrase(&escape_lucene_term(t));
+    let performer = either_name(&escape_lucene_term(&primary_artist));
     if !primary_artist.is_empty() {
-        push_lq(format!(
-            "release:\"{}\" AND artist:\"{}\"",
-            escape_lucene_term(&clean_title),
-            escape_lucene_term(&primary_artist)
-        ));
+        push_lq(format!("release:{} AND artist:{performer}", phrase(&clean_title)));
     }
-    push_lq(format!("release:\"{}\"", escape_lucene_term(&clean_title)));
+    push_lq(format!("release:{}", phrase(&clean_title)));
 
     let core_title = extract_core_work_title(&clean_title);
-    let simp_title = fold_traditional_to_simplified(&clean_title);
-    let variant_title = if !core_title.is_empty() {
-        Some(core_title)
-    } else if !simp_title.is_empty() && simp_title != clean_title {
-        Some(simp_title)
-    } else {
-        None
-    };
-    if let Some(vt) = variant_title {
+    if !core_title.is_empty() {
         if !primary_artist.is_empty() {
-            push_lq(format!(
-                "release:\"{}\" AND artist:\"{}\"",
-                escape_lucene_term(&vt),
-                escape_lucene_term(&primary_artist)
-            ));
+            push_lq(format!("release:{} AND artist:{performer}", phrase(&core_title)));
         } else {
-            push_lq(format!("release:\"{}\"", escape_lucene_term(&vt)));
+            push_lq(format!("release:{}", phrase(&core_title)));
         }
     }
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 
+use roo_library::han_traditional::both_scripts_of;
 use roo_library::{
     align_release, artist_fact, build_search_queries_for_album, canonical_album_key, clean_album_title_for_search,
     describe_candidate, escape_lucene_term, is_collective_artist, now_unix_secs, release_facts, release_name_similarity, toc_query,
@@ -63,16 +64,18 @@ pub(crate) fn search_queries(album: &LocalAlbum) -> Vec<String> {
     let artist = if is_collective_artist(&album.artist) { "" } else { album.artist.as_str() };
     let (title, primary_artist, _) = build_search_queries_for_album(&album.title, artist);
     let title = if title.is_empty() { clean_album_title_for_search(&album.title) } else { title };
-    let title = escape_lucene_term(&title);
+    // Both scripts in one request: a Chinese release may be listed in either
+    let both = both_scripts_of(&escape_lucene_term(&title), &escape_lucene_term(&primary_artist));
+    let any = |parts: Vec<String>| if parts.len() == 1 { parts.concat() } else { format!("({})", parts.join(" OR ")) };
     if title.is_empty() {
         return Vec::new();
     }
     let n = album.tracks.len();
     let mut out = Vec::new();
     if !primary_artist.is_empty() {
-        out.push(format!("release:\"{}\" AND artist:({})", title, escape_lucene_term(&primary_artist)));
+        out.push(any(both.iter().map(|(t, a)| format!("release:\"{t}\" AND artist:({a})")).map(|q| if both.len() > 1 { format!("({q})") } else { q }).collect()));
     }
-    out.push(format!("release:({}) AND tracks:[{} TO {}]", title, n.saturating_sub(2).max(1), n + 30));
+    out.push(format!("{} AND tracks:[{} TO {}]", any(both.iter().map(|(t, _)| format!("release:({t})")).collect()), n.saturating_sub(2).max(1), n + 30));
     out
 }
 

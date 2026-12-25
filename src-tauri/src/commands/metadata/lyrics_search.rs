@@ -8,6 +8,7 @@
 //!    the words (a standard, not two songs that share a title), and then as plain text.
 
 use super::han_fold::{fold_han, fold_han_char};
+use roo_library::han_traditional::both_scripts_of;
 use super::*;
 use roo_library::fold_char_ascii_diacritic;
 
@@ -667,6 +668,17 @@ const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 /// LRCLIB returns the lyrics together with the search results.
 async fn search_lrclib(session: &Session, title: &str, artist: &str) -> Vec<Entry> {
+    // A Chinese song may be listed in the other script only
+    for (title, artist) in both_scripts_of(title, artist) {
+        let found = ask_lrclib(session, &title, &artist).await;
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
+}
+
+async fn ask_lrclib(session: &Session, title: &str, artist: &str) -> Vec<Entry> {
     let mut url = format!("https://lrclib.net/api/search?track_name={}", urlencoding::encode(title));
     if !artist.is_empty() {
         url.push_str(&format!("&artist_name={}", urlencoding::encode(artist)));
