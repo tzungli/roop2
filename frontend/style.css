@@ -24332,18 +24332,20 @@ html:not([data-os="mac"]) .mac-only {
 
 /* ===== 專輯頁的關聯圖（album-relations.js） ===== */
 #panelAlbumRelations {
-  --relation-people: var(--album-accent);
-  --relation-song: #4cc3dd;
-  --relation-engineer: #f0a94a;
-  --relation-label: #94a0b8;
+  /* 固定的顏色，不可用隨封面改變的主色；四色在各種色弱下也分得開 */
+  --relation-people: #4381f1;
+  --relation-song: #d5761d;
+  --relation-engineer: #67d283;
+  --relation-label: #ed92e3;
   margin-bottom: 28px;
   container: album-relations / inline-size;
 }
 
 [data-theme="light"] #panelAlbumRelations {
-  --relation-song: #0b7a94;
-  --relation-engineer: #b45309;
-  --relation-label: #64748b;
+  --relation-people: #2563eb;
+  --relation-song: #c2410c;
+  --relation-engineer: #0c835a;
+  --relation-label: #b5239c;
 }
 
 #panelAlbumRelations [hidden] {
@@ -24376,32 +24378,37 @@ html:not([data-os="mac"]) .mac-only {
   background: var(--overview-tonal-hover);
 }
 
-.relation-toggle[aria-pressed="true"] {
-  color: var(--text-main);
+.relation-toggle[aria-pressed]::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1.5px currentColor;
 }
 
-.relation-toggle[data-group]::before {
-  content: "";
-  width: 14px;
-  height: 3px;
+.relation-toggle[aria-pressed="true"] {
+  font-weight: 600;
+  color: var(--overview-tonal);
   background: var(--c);
 }
 
-.relation-toggle[data-group][aria-pressed="false"] {
-  text-decoration: line-through;
+.relation-toggle[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--c) 86%, var(--text-main));
 }
 
-.relation-toggle[data-group][aria-pressed="false"]::before {
-  opacity: 0.3;
+.relation-toggle[aria-pressed="true"]::before {
+  box-shadow: none;
+  background: currentColor;
+  clip-path: polygon(8% 52%, 22% 38%, 40% 57%, 78% 15%, 92% 29%, 40% 85%);
 }
 
 .relation-toggle-end {
+  --c: var(--album-accent);
   margin-inline-start: auto;
 }
 
 .relation-toggle-end[aria-pressed="true"] {
   color: var(--album-accent-fg);
-  background: var(--album-accent);
 }
 
 .relation-body {
@@ -24430,12 +24437,12 @@ html:not([data-os="mac"]) .mac-only {
 }
 
 .relation-stage line {
-  opacity: 0.75;
+  opacity: 0.85;
 }
 
 .relation-stage line.is-doubt {
   stroke-dasharray: 5 5;
-  opacity: 0.6;
+  opacity: 0.8;
 }
 
 .relation-stage line.is-faint {
@@ -24514,7 +24521,7 @@ html:not([data-os="mac"]) .mac-only {
 .relation-node.is-center {
   z-index: 1;
   width: 146px;
-  --c: var(--album-accent);
+  --c: var(--text-sub);
   cursor: default;
 }
 
