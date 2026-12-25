@@ -28486,6 +28486,96 @@ function setupScannerEvents() {
     btnStopNetFolderScan.addEventListener('click', requestStopFolderScan);
   }
 
+  const sambaFolderSvg = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`;
+  const sambaHostInput = document.getElementById('sambaInputHost');
+  const sambaShareInput = document.getElementById('sambaInputShare');
+  const sambaShareChoices = document.getElementById('sambaShareChoices');
+  let sambaListSeq = 0;
+
+  // 貼上 \\\\NAS\\music 或 smb://nas/music 時，位址本身已包含共用資料夾
+  const sambaHostIncludesShare = (host) => /[\\/]+[^\\/\s]/.test(host.trim().replace(/^smb:/i, '').replace(/^[\\/]+/, ''));
+
+  // 沒有共用資料夾名稱時，按鈕先列出伺服器上的資料夾
+  function syncSambaShareSelection() {
+    const share = (sambaShareInput?.value || '').trim();
+    sambaShareChoices?.querySelectorAll('.samba-share-pill').forEach(pill => {
+      pill.setAttribute('aria-pressed', String(pill.dataset.share === share));
+    });
+    const label = btnConnectManualSamba?.querySelector('span');
+    if (label && !btnConnectManualSamba.disabled) {
+      label.textContent = (share || sambaHostIncludesShare(sambaHostInput?.value || '')) ? '連線並掃描 SAMBA 音樂庫' : '列出共用資料夾';
+    }
+  }
+
+  function hideSambaShareChoices() {
+    sambaListSeq++;
+    if (!sambaShareChoices) return;
+    sambaShareChoices.style.display = 'none';
+    sambaShareChoices.innerHTML = '';
+  }
+
+  function showSambaShareMessage(message) {
+    if (!sambaShareChoices) return;
+    sambaShareChoices.innerHTML = `<div class="samba-shares-locked"><span>${escapeXml(message)}</span></div>`;
+    sambaShareChoices.style.display = 'block';
+  }
+
+  // 只有一個資料夾時先選好，仍由使用者按下按鈕才開始掃描
+  function showSambaShareChoices(shares) {
+    if (!sambaShareChoices || !sambaShareInput) return;
+    sambaShareChoices.innerHTML = `
+      <div class="samba-shares-box">
+        <div class="samba-shares-label">${sambaFolderSvg}<span>選擇存放音樂的資料夾</span></div>
+        <div class="samba-shares-pills">
+          ${shares.map(sh => `
+            <button type="button" class="samba-share-pill" data-share="${escapeXml(sh.name)}" aria-pressed="false">
+              ${sambaFolderSvg}
+              <span class="samba-share-name" data-i18n-skip>${escapeXml(sh.name)}</span>
+              ${sh.comment ? `<span class="samba-share-comment" data-i18n-skip>(${escapeXml(sh.comment)})</span>` : ''}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+    sambaShareChoices.querySelectorAll('.samba-share-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        sambaShareInput.value = pill.dataset.share;
+        syncSambaShareSelection();
+      });
+    });
+    sambaShareChoices.style.display = 'block';
+    sambaShareInput.value = shares.length === 1 ? shares[0].name : '';
+    syncSambaShareSelection();
+  }
+
+  sambaShareInput?.addEventListener('input', syncSambaShareSelection);
+  sambaHostInput?.addEventListener('input', () => {
+    // 從前一台伺服器的清單選的資料夾，不適用於另一台
+    if (sambaShareChoices?.querySelector('.samba-share-pill[aria-pressed="true"]')) sambaShareInput.value = '';
+    hideSambaShareChoices();
+    syncSambaShareSelection();
+  });
+
+  async function listSambaShares(host, username, password) {
+    hideSambaShareChoices();
+    const seq = sambaListSeq;
+    const label = btnConnectManualSamba.querySelector('span');
+    btnConnectManualSamba.disabled = true;
+    if (label) label.textContent = '正在列出共用資料夾...';
+    let res;
+    try {
+      res = await window.electronAPI.listSambaShares({ host, username, password });
+    } catch (err) {
+      res = { success: false, error: String((err && err.message) || err) };
+    }
+    btnConnectManualSamba.disabled = false;
+    syncSambaShareSelection();
+    // 等待期間改了伺服器，或已自行填入名稱
+    if (seq !== sambaListSeq || sambaShareInput.value.trim()) return;
+    if (res && res.success) showSambaShareChoices(res.shares);
+    else showSambaShareMessage((res && res.error) || '無法列出共用資料夾');
+  }
+
   const btnAutoDiscoverSamba = document.getElementById('btnAutoDiscoverSamba');
   const discoveredServersBox = document.getElementById('discoveredServersBox');
   const discoveredServersList = document.getElementById('discoveredServersList');
@@ -28542,7 +28632,7 @@ function setupScannerEvents() {
                   </div>
                   <div class="samba-shares-pills">
                     ${srv.shares.map(sh => `
-                      <button class="samba-share-pill btn-quick-connect-share" data-unc="\\\\${srv.ip}\\${sh.name}" title="點擊直接連線 \\\\${srv.ip}\\${sh.name} 並匯入音樂庫">
+                      <button class="samba-share-pill btn-quick-connect-share" data-unc="${escapeXml(`\\\\${srv.ip}\\${sh.name}`)}" title="${escapeXml(`點擊直接連線 \\\\${srv.ip}\\${sh.name} 並匯入音樂庫`)}">
                         ${folderSvg}
                         <span class="samba-share-name">${escapeXml(sh.name)}</span>
                         ${sh.comment ? `<span class="samba-share-comment">(${escapeXml(sh.comment)})</span>` : ''}
@@ -28556,7 +28646,7 @@ function setupScannerEvents() {
               sharesHtml = `
                 <div class="samba-shares-locked">
                   ${lockSvg}
-                  <span>需帳號密碼存取或未開放公開列舉，請點擊右上方「填入連線表單」輸入共用名稱與密碼。</span>
+                  <span>需帳號密碼存取或未開放公開列舉，請點擊右上方「填入連線表單」輸入帳號與密碼。</span>
                 </div>
               `;
             }
@@ -28586,11 +28676,10 @@ function setupScannerEvents() {
                   hostInput.value = srv.ip;
                   hostInput.focus();
                 }
-                const shareInput = document.getElementById('sambaInputShare');
-                if (shareInput && srv.shares && srv.shares[0]) {
-                  shareInput.value = srv.shares[0].name;
-                }
-                showToast(`已填入伺服器 ${srv.hostName || srv.ip}，請輸入帳密或確認共用名稱`);
+                hideSambaShareChoices();
+                if (sambaShareInput) sambaShareInput.value = '';
+                if (srv.shares && srv.shares.length > 0) showSambaShareChoices(srv.shares);
+                syncSambaShareSelection();
               });
             }
 
@@ -28695,17 +28784,22 @@ function setupScannerEvents() {
       const share = (document.getElementById('sambaInputShare')?.value || '').trim();
       const subPath = (document.getElementById('sambaInputSubPath')?.value || '').trim();
       const username = (document.getElementById('sambaInputUsername')?.value || '').trim();
-      const password = (document.getElementById('sambaInputPassword')?.value || '').trim();
+      const password = document.getElementById('sambaInputPassword')?.value || '';
 
-      if (!host || !share) {
-        showToast('請輸入 SAMBA 伺服器 IP 或主機名稱，以及共用名稱 (Share Name)');
+      if (!host) {
+        showToast('請輸入伺服器 IP 或主機名稱');
+        sambaHostInput?.focus();
+        return;
+      }
+      if (!share && !sambaHostIncludesShare(host)) {
+        await listSambaShares(host, username, password);
         return;
       }
 
       if (netScanProgressBox) {
         netScanProgressBox.style.display = 'block';
         if (btnStopNetFolderScan) btnStopNetFolderScan.style.display = 'none';
-        if (netScanStatusLabel) netScanStatusLabel.textContent = `正在驗證並連線 SAMBA 伺服器: \\\\${host}\\${share}...`;
+        if (netScanStatusLabel) netScanStatusLabel.textContent = `正在驗證並連線 SAMBA 伺服器: ${host}...`;
         if (netScanProgressBar) netScanProgressBar.style.width = '10%';
         if (netScanPercentLabel) netScanPercentLabel.textContent = '10%';
       }
@@ -28722,7 +28816,7 @@ function setupScannerEvents() {
         if (netScanProgressBox) netScanProgressBox.style.display = 'none';
         await showAppAlert({
           title: 'SAMBA 連線失敗',
-          message: (connRes && connRes.error) || '無法連線至伺服器，請檢查 IP、共用名稱或帳密是否正確。'
+          message: (connRes && connRes.error) || '無法連線至伺服器，請檢查 IP、共用資料夾名稱或帳號密碼是否正確。'
         });
         return;
       }
