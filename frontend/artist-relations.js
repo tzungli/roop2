@@ -87,7 +87,13 @@
   }
 
   function reasonHtml(r, me, them) {
-    const rows = r.examples.map((s) => `<li>${s.title ? `〈${escapeXml(s.title)}〉` : ''}<small>${escapeXml(s.album)}${s.year ? `・${s.year}` : ''}</small></li>`).join('');
+    const rows = r.examples.map((s) => {
+      const text = `<span>${s.title ? `〈${escapeXml(s.title)}〉` : ''}<small>${escapeXml(s.album)}${s.year ? `・${s.year}` : ''}</small></span>`;
+      return s.trackId
+        ? `<li><button type="button" class="tie-song" data-play="${escapeXml(s.trackId)}">${text}
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg></button></li>`
+        : `<li>${text}</li>`;
+    }).join('');
     const left = r.songs + r.albums - r.examples.length;
     return `<li class="relation-reason" style="--c:${colour(r.kind)}"><b>${escapeXml(sentence(r, me, them))}</b>
       <p><span>${countText(r.songs, r.albums)}</span>${detailHtml(r)}${r.verified ? '' : '<span>只比對到歌名</span>'}</p>
@@ -289,6 +295,16 @@
     drawSide();
   }
 
+  /** 播放列出的那個版本，接著播同一個原因列出的其他歌。 */
+  function playSong(button) {
+    const ids = [...button.closest('ul').querySelectorAll('[data-play]')].map((b) => b.dataset.play);
+    const byId = new Map((state.tracks || []).filter((t) => ids.includes(String(t.id))).map((t) => [String(t.id), t]));
+    const tracks = ids.map((id) => byId.get(id)).filter(Boolean);
+    const at = tracks.indexOf(byId.get(button.dataset.play));
+    if (at >= 0) playTrackList(tracks, at);
+    else showToast('曲庫中找不到這首歌');
+  }
+
   function init() {
     const panel = el('artistTabPanelRelations');
     if (!panel) return;
@@ -302,7 +318,8 @@
         if (selected && e.target.closest('#artistMapStage')) select(selected);
         return;
       }
-      if (hit.dataset.kind) {
+      if (hit.dataset.play) playSong(hit);
+      else if (hit.dataset.kind) {
         if (!without.delete(hit.dataset.kind)) without.add(hit.dataset.kind);
         hit.setAttribute('aria-pressed', String(!without.has(hit.dataset.kind)));
         load();

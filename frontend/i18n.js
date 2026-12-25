@@ -985,6 +985,7 @@
     '回到這位藝術家': 'Back to this artist',
     '沒有關聯的人': 'No related people',
     '錄過同一首歌': 'Recorded the Same Song',
+    '曲庫中找不到這首歌': 'This song is no longer in the library',
     '各自錄過同一首歌': 'Recorded the same song separately',
     '只比對到歌名': 'Only the title matches',
     '開啟藝術家頁': 'Open Artist',

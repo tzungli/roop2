@@ -101,6 +101,8 @@ impl TieHow {
 #[serde(rename_all = "camelCase")]
 pub struct TieSong {
     /// Empty when the credits only name the album.
+    pub track_id: String,
+    /// Empty when the credits only name the album.
     pub title: String,
     pub album: String,
     pub year: Option<u32>,
@@ -1026,6 +1028,7 @@ impl ArtistIndex {
                         .map(|(track, album)| {
                             let album = &catalog.payload.albums[album as usize];
                             TieSong {
+                                track_id: track.map_or_else(String::new, |t| catalog.track_records[t as usize].id.clone()),
                                 title: track.map_or_else(String::new, |t| catalog.track_records[t as usize].title.trim().to_string()),
                                 album: album.title.clone(),
                                 year: album.year.filter(|y| *y > 0),
@@ -1259,7 +1262,7 @@ mod tests {
         assert_eq!(found[0], ("Gus Hill", TieKind::Write, true));
         assert_eq!(found[1..].iter().collect::<BTreeSet<_>>(), BTreeSet::from([&("Bob Ray", TieKind::Cover, true), &("Cid Fox", TieKind::Cover, false)]));
         let bob = map.nodes.iter().find(|n| n.person.name == "Bob Ray").unwrap();
-        assert_eq!((bob.reasons[0].how, bob.reasons[0].examples[0].album.as_str()), (TieHow::RecordedToo, "Two"));
+        assert_eq!((bob.reasons[0].how, bob.reasons[0].examples[0].album.as_str(), bob.reasons[0].examples[0].track_id.as_str()), (TieHow::RecordedToo, "Two", "Two-0"));
         // Songs recorded apart do not count as work done together
         let both = {
             shelf.credit("One-1", "Bob Ray", "producer", "");

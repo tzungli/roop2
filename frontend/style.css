@@ -24893,6 +24893,45 @@ html:not([data-os="mac"]) .mac-only {
   overflow-wrap: anywhere;
 }
 
+.tie-song {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% + 8px);
+  margin: 0 -8px 0 0;
+  padding: 3px 8px 3px 0;
+  border: 0;
+  border-radius: 2px;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tie-song span {
+  flex: 1;
+  min-width: 0;
+}
+
+.tie-song svg {
+  flex-shrink: 0;
+  color: var(--text-sub);
+}
+
+.tie-song:hover {
+  background: var(--overview-tonal-hover);
+}
+
+.tie-song:hover svg {
+  color: var(--album-accent);
+}
+
+.tie-song:focus-visible {
+  outline: 2px solid var(--album-accent);
+  outline-offset: -2px;
+}
+
 .tie-songs small {
   display: block;
   font-size: 12.5px;
