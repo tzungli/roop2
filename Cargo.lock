@@ -4000,7 +4000,7 @@ dependencies = [
 
 [[package]]
 name = "rooplayer"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "crc32fast",

@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策 — rooPlayer
 
-Effective Date / 生效日期：2026-12-24  
+Effective Date / 生效日期：2026-12-25  
 Publisher / 發行者：tzungli  
 Repository / 專案網址：https://github.com/tzungli/roop2
 
@@ -22,7 +22,7 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 
 **Automatic connections**
 - **Update check**: shortly after each start, rooPlayer asks GitHub for the latest version. The request contains the installed rooPlayer version.
-- **Library information**: rooPlayer looks up missing genres, credits, ratings, covers and artist information in the background. The requests contain album, track and artist names from your library; to recognise albums, MusicBrainz also receives the lengths of their tracks. Recipients include Apple (iTunes), MusicBrainz, Cover Art Archive, Discogs, TIDAL, KKBOX, Deezer, TheAudioDB, NetEase Cloud Music, Wikipedia and Baidu Baike.
+- **Library information**: rooPlayer looks up missing genres, credits, ratings, covers and artist information in the background. The requests contain album, track and artist names from your library; to recognise albums, MusicBrainz also receives the lengths of their tracks. Recipients include Apple (iTunes), MusicBrainz, Cover Art Archive, Discogs, TIDAL, KKBOX, Deezer, TheAudioDB, NetEase Cloud Music, Wikipedia, Wikidata and Baidu Baike.
 - **Local network discovery**: SSDP and mDNS messages find audio devices on your local network.
 
 **Connections when you use a feature**
@@ -73,7 +73,7 @@ https://github.com/tzungli/roop2/issues
 
 **自動連線**
 - **檢查更新**：每次啟動後不久，rooPlayer 會向 GitHub 查詢最新版本，請求中包含目前安裝的 rooPlayer 版本。
-- **音樂庫資料**：rooPlayer 會在背景查詢缺少的曲風、製作人員、評分、封面與藝人資料，請求中包含您音樂庫裡的專輯、曲目與藝人名稱；為了辨識專輯，還會把各曲目的長度傳送至 MusicBrainz。接收者包括 Apple（iTunes）、MusicBrainz、Cover Art Archive、Discogs、TIDAL、KKBOX、Deezer、TheAudioDB、網易雲音樂、維基百科與百度百科。
+- **音樂庫資料**：rooPlayer 會在背景查詢缺少的曲風、製作人員、評分、封面與藝人資料，請求中包含您音樂庫裡的專輯、曲目與藝人名稱；為了辨識專輯，還會把各曲目的長度傳送至 MusicBrainz。接收者包括 Apple（iTunes）、MusicBrainz、Cover Art Archive、Discogs、TIDAL、KKBOX、Deezer、TheAudioDB、網易雲音樂、維基百科、維基數據與百度百科。
 - **區域網路探索**：以 SSDP 與 mDNS 訊息尋找區域網路上的音訊裝置。
 
 **使用功能時的連線**

@@ -11,7 +11,7 @@
 [![Built with](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-dea584)](#從原始碼編譯)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.3.7 新增](#v037-新增) · [從原始碼編譯](#從原始碼編譯)
+[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.3.8 新增](#v038-新增) · [從原始碼編譯](#從原始碼編譯)
 
 <img src="docs/images/overview.webp" width="900" alt="rooPlayer 總覽頁：左側是曲庫與線上串流選單，中間是近期新增的專輯與稍後聆聽，下方是播放列">
 
@@ -23,7 +23,7 @@
 - **好看的播放畫面**：同步歌詞、黑膠與卡帶等音響外觀、VU 表，以及給電視或平板用的網頁顯示器。
 
 > [!NOTE]
-> 目前的正式版是 **v0.3.7**。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
+> 目前的正式版是 **v0.3.8**。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
 
 ## 下載與安裝
 
@@ -31,22 +31,21 @@
 
 | 系統 | 檔案 | 說明 |
 | --- | --- | --- |
-| Windows（推薦） | `rooPlayer_0.3.7_x64-setup.exe` | 安裝程式，支援程式內更新 |
-| Windows | `rooplayer-0.3.7-windows-x64-portable.exe` | 免安裝，下載後直接執行 |
-| Windows | `rooPlayer_0.3.7_x64_en-US.msi` | MSI 安裝程式 |
-| Windows（無網路） | `rooPlayer_0.3.7_x64-offline-installer.exe` | 內含 WebView2，安裝時不需網路 |
-| macOS（Apple 晶片） | `rooPlayer_0.3.7_macos_arm64.dmg` | 映像檔 |
-| macOS（Intel） | `rooPlayer_0.3.7_macos_x64.dmg` | 映像檔 |
+| Windows（推薦） | `rooPlayer_0.3.8_x64-setup.exe` | 安裝程式，支援程式內更新 |
+| Windows | `rooplayer-0.3.8-windows-x64-portable.exe` | 免安裝，下載後直接執行 |
+| Windows | `rooPlayer_0.3.8_x64_en-US.msi` | MSI 安裝程式 |
+| macOS（Apple 晶片） | `rooPlayer_0.3.8_macos_arm64.dmg` | 映像檔 |
+| macOS（Intel） | `rooPlayer_0.3.8_macos_x64.dmg` | 映像檔 |
 
 - **處理器**：Windows 版需要支援 AVX2 與 FMA 的 64 位元處理器。
 - **Windows SmartScreen 警告**：安裝檔目前沒有數位簽章，第一次執行時可能出現警告。請先用同一頁的 `SHA256SUMS.txt` 核對檔案。
-- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.7 的 macOS 版尚未在實機上測試。
-- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留。從 v0.3.5 升級時，第一次啟動會先把資料庫備份成 `library.db.bak-v6` 再升級；v0.3.6 與 v0.3.7 的資料庫格式相同。
+- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
+- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留。第一次啟動會先備份資料庫再升級：從 v0.3.6 或 v0.3.7 升級時存成 `library.db.bak-v7`，從 v0.3.5 升級時存成 `library.db.bak-v6`。
 
 <details>
 <summary>靜默安裝</summary>
 
-`setup.exe` 與離線安裝程式使用 `/S`，MSI 使用 `/quiet /norestart`。
+`setup.exe` 使用 `/S`，MSI 使用 `/quiet /norestart`。
 
 </details>
 
@@ -115,7 +114,7 @@ flowchart LR
 <img src="docs/images/lyrics.webp" width="900" alt="全螢幕同步歌詞，背景是緩慢飄動的專輯封面">
 
 - 讀取本機歌詞，或從網路尋找同步歌詞，並可對照繁體中文翻譯。
-- 每首歌會從 20 種由專輯封面組成的動態背景中挑選一種。
+- 每首歌會從 30 種由專輯封面組成的動態背景中挑選一種。
 
 ### 音響模式
 
@@ -123,7 +122,7 @@ flowchart LR
 
 - 5 種外觀：黑膠唱盤、盤帶機、卡帶機、D-50 與 PC-E。
 - 12 種即時 VU 表，包含指針、光柱、LED、示波器，以及 L-590AXII、L-509Z、MA12000、E-6000 與 Symphonia 樣式。
-- **網頁顯示器**：區域網路內的電視、平板或另一台電腦，用瀏覽器就能全螢幕顯示封面、進度與歌詞。網址在「設定 → 分享與顯示」。
+- **網頁顯示器**：區域網路內的電視、平板或另一台電腦，用瀏覽器就能全螢幕顯示封面、進度、歌詞與動態背景。網址在「設定 → 分享與顯示」。
 
 ### rooDSP 音訊處理
 
@@ -165,29 +164,35 @@ flowchart LR
 
 ### 曲庫管理
 
-- 依專輯、藝人、曲目與 21 大類音樂類型瀏覽；支援最愛、評分、播放清單（M3U／M3U8）與播放佇列編輯。
-- 自動尋找缺少的封面、曲風、製作人員、評分與藝人介紹。
+<img src="docs/images/album-relations.webp" width="900" alt="專輯關聯圖：中央是目前的專輯，四周依人員、同一首歌、錄音工程與發行公司，以不同顏色連到相關專輯">
+
+- **關聯圖**：從一張專輯出發，看哪些專輯有相同的製作人、詞曲作者、歌曲、錄音師或廠牌；專輯頁也會列出同一首歌的其他版本。
+- **合併專輯**：把分成多碟的套裝合成一張，之後可以拆開還原。
+- 依專輯、藝人、曲目與 21 大類、52 種子類型瀏覽；支援最愛、評分、播放清單（M3U／M3U8）與播放佇列編輯。
+- 自動尋找缺少的封面、曲風、製作人員、評分與藝人介紹；藝人頁可選擇顯示完整作品年表與相近藝人（預設關閉）。
+- 搬移或改名的檔案會保留最愛、歌單與修改，找不到的檔案會標示。
 - 每日精選與自動更新的個人化歌單。
 - 可編輯封面、專輯、曲目與製作人員資料，也能從 MusicBrainz、iTunes 或 TIDAL 找到相符的版本後整張帶入；沒有資料的歌曲可以用聲音指紋辨識（AcoustID）。修改只存在 rooPlayer 的資料庫，原始音樂檔不變。
 - 整個曲庫可匯出成 `.json`，搬到另一台電腦。
 - **OpenSubsonic 伺服器**：用相容的手機 App 在外面聽家裡的曲庫，可搭配 Tailscale 使用 HTTPS。
 - 繁體中文與英文介面、深色與淺色主題。
 
-## v0.3.7 新增
+## v0.3.8 新增
 
-| 項目 | v0.3.6 | v0.3.7 |
+| 項目 | v0.3.7 | v0.3.8 |
 | --- | --- | --- |
-| Squeezelite 播放器 | 無 | 支援 PCM 與 DSD，也能播放電台與 Podcast |
-| 空間校正 | 自行準備 IR 檔 | 匯入 REW 量測檔或直接用麥克風量測，自動產生校正 |
-| 參數等化器 | 6 段 | 10 段，自動預降 |
-| DSF、DFF 檔 | 掃描曲庫時會略過 | 可加入曲庫，並提供 DSF 直通 |
-| 歌詞背景 | 封面緩慢移動 | 20 種動態背景 |
-| 音訊處理流程頁 | 無 | 各來源的完整處理順序 |
-| 電台、Spotify、擷取與 AirPlay | 部分音效不作用 | 除 ReplayGain 音量平衡外，音效都能套用 |
-| 無縫播放 | 開啟部分音效時，換曲處可能不連續 | 等化器、卷積與升頻在換曲時保持連續 |
-| Spotify Connect（Windows） | 播放時靜音系統輸出 | 可指定專用的輸出裝置，只靜音該裝置 |
+| 專輯關聯圖 | 無 | 以圖形顯示共用製作人、詞曲作者、樂手、歌曲、錄音師或廠牌的專輯 |
+| 同一首歌的其他版本 | 無 | 在專輯頁列出曲庫中其他演出者的版本 |
+| 合併專輯 | 分成多碟的套裝會各自列出 | 建議可合併的專輯，也能自行選取，之後可以拆開 |
+| 專輯辨識 | 依名稱查詢 | 以曲目長度比對 MusicBrainz，藝人、年份與廠牌可以互相連結 |
+| 編輯專輯 | 部分欄位 | 全部欄位，並可用線上比對、聲音辨識與封面比對帶入資料 |
+| 搬移或刪除的檔案 | 重新掃描後視為新歌 | 搬移後保留最愛、歌單與修改，找不到的檔案會標示 |
+| 音樂類型 | 21 大類 | 加入 52 種子類型，並重新設計頁面 |
+| 歌詞背景 | 20 種 | 30 種，網頁顯示器也能使用 |
+| 更改音效設定 | 重新載入目前的歌曲 | 輸出格式不變時，在 0.3 秒內淡入，不中斷播放 |
+| 上一頁、下一頁 | 只記得頁面 | 還原離開時的內容、分頁與捲動位置 |
 
-完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.3.7)。
+完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.3.8)。
 
 ## 從原始碼編譯
 
@@ -218,17 +223,6 @@ KKBOX 功能需要 [KKBOX Open API](https://developer.kkbox.com/) 的金鑰，�
 <summary>AcoustID 金鑰（選用）</summary>
 
 聲音辨識需要 [AcoustID](https://acoustid.org/new-application) 的應用程式金鑰，同樣在編譯時寫入程式。請在 `.env` 填入 `ACOUSTID_APP_KEY`，或設定同名的環境變數。沒有金鑰仍可編譯，只是無法使用聲音辨識。AcoustID 的免費服務只限非商業用途。
-
-</details>
-
-<details>
-<summary>離線安裝程式</summary>
-
-```bash
-npx --yes @tauri-apps/cli@2 build --bundles nsis --config src-tauri/tauri.microsoftstore.conf.json -- --profile dist
-```
-
-這份設定會把 WebView2 離線安裝程式包進安裝檔。產物與一般安裝程式同名，請先移走一般安裝程式再建置。若要送審 Microsoft Store，安裝檔與其中的執行檔還必須以受信任的憑證簽章，詳見 [Microsoft Store 規定](https://learn.microsoft.com/windows/apps/publish/publish-your-app/msi/app-package-requirements)。
 
 </details>
 
