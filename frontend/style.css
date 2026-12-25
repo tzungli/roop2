@@ -2794,11 +2794,12 @@ h1, h2, h3, h4, h5, h6 {
   position: relative;
 }
 
+/* 可抓範圍 15px，以欄位分隔線為中心；看得見的線只有 2px */
 .col-resizer {
   position: absolute;
   top: 0;
-  right: 0;
-  width: 9px;
+  right: -8px;
+  width: 15px;
   height: 100%;
   cursor: col-resize;
   user-select: none;
@@ -2809,22 +2810,31 @@ h1, h2, h3, h4, h5, h6 {
 .col-resizer::after {
   content: '';
   position: absolute;
-  top: 20%;
-  bottom: 20%;
-  right: 3px;
+  top: 22%;
+  bottom: 22%;
+  left: 6px;
   width: 2px;
-  border-radius: 1px;
-  background: rgba(255, 255, 255, 0.12);
-  transition: all 0.15s ease;
+  background: color-mix(in srgb, var(--text-muted) 60%, transparent);
+  transition: background-color 0.15s ease;
 }
 
 .col-resizer:hover::after,
 .col-resizer.resizing::after {
-  background: var(--accent-purple);
-  box-shadow: 0 0 6px var(--accent-purple-glow);
-  top: 10%;
-  bottom: 10%;
-  width: 3px;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 4px;
+  background: var(--album-accent);
+}
+
+/* 置中的窄欄標題（YouTube）縮小內距，文字才不會壓到分隔線 */
+.tracklist-table thead th[style*="text-align: center"] {
+  padding-inline: 4px !important;
+}
+
+/* 拖曳中即使滑鼠經過其他分隔線，也只標示正在調整的那一條 */
+body.table-col-resizing .col-resizer:not(.resizing) {
+  pointer-events: none;
 }
 
 body.table-col-resizing {
@@ -6897,6 +6907,15 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   }
 }
 
+.roo-volume-popover.over-now-playing {
+  z-index: 2100;
+}
+
+/* 輸出裝置選單只在播放列上方開啟 */
+.roo-volume-popover.over-now-playing #popoverBtnTransfer {
+  display: none;
+}
+
 [data-theme="light"] .roo-volume-popover {
   background: #ffffff;
   border: 1px solid rgba(0, 0, 0, 0.1);
@@ -9190,7 +9209,39 @@ button.np-info-chip:hover {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 12px;
   min-width: 0;
+}
+
+.np-roon-volume-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+  min-width: 56px;
+  padding: 4px 6px;
+  background: transparent;
+  border: none;
+  border-radius: 2px;
+  color: rgba(255, 255, 255, 0.86);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.np-roon-volume-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.np-roon-volume-btn.active {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--album-accent);
 }
 
 .np-roon-zone-chip {
@@ -9244,7 +9295,15 @@ button.np-info-chip:hover {
     height: 76px;
     margin-top: -26px;
   }
+  .np-roon-bottom-left {
+    padding-right: 68px;
+  }
   .np-roon-bottom-right {
+    position: absolute;
+    top: 12px;
+    right: 16px;
+  }
+  .np-roon-zone-chip {
     display: none;
   }
 }
@@ -9343,6 +9402,19 @@ button.np-info-chip:hover {
   background: transparent;
   border-color: transparent;
   color: #475569;
+}
+
+[data-theme="light"] .np-roon-volume-btn {
+  color: #475569;
+}
+
+[data-theme="light"] .np-roon-volume-btn:hover,
+[data-theme="light"] .np-roon-volume-btn.active {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .np-roon-volume-btn.active {
+  color: var(--album-accent);
 }
 
 /* ----------------- Search Input & Results Light Theme Overrides ----------------- */

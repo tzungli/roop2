@@ -825,9 +825,6 @@ const FALLBACK_FILTER_PLUGINS = [
   { id: 'smooth-linear', label: '平滑・線性相位', sound: 'Spline-Lin：平滑滾降線性相位濾波，極低響鈴震盪，聲音寬鬆大氣、泛音自然流暢', kind: 'fir' },
   { id: 'smooth-min', label: '平滑・最小相位', sound: 'Spline-Min：平滑滾降最小相位濾波，無預響鈴且極低後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽', kind: 'fir' },
   { id: 'gauss-long', label: '高斯・長階', sound: 'Gauss-L：長階高精度高斯窗多相濾波，20kHz 內極致平坦、奈奎斯特 -140dB 深度阻帶，純高斯包絡極低自然響鈴，音場寬鬆立體', kind: 'fir' },
-  { id: 'gauss-xla', label: '高斯・極致長階', sound: 'Gauss-XL：超長階切趾高斯窗線性相位濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 內零衰減、21.7kHz 提前深壓 -195dB，自然平滑響鈴並消除老 CD 母帶殘留毛躁', kind: 'fir' },
-  { id: 'gauss-hires-lp', label: '高斯・短階', sound: 'Gauss-S：短暫態純高斯窗多相線性相位濾波，專為高解析母帶調校，極短自然響鈴與寬鬆空氣感', kind: 'fir' },
-  { id: 'poly-ext2', label: '切趾・均衡', sound: 'Apod-2：溫和切趾均衡濾波，1,281 階超陡峭磚牆，通帶延伸至 21kHz 零衰減、奈奎斯特 -170dB 徹底抑鏡，通透高密度微細節', kind: 'fir' },
   { id: 'poly-ext3', label: '切趾・陡降', sound: 'Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁', kind: 'fir' },
   { id: 'sinc-m', label: '百萬階 Sinc', sound: 'Sinc-1M：FFT 分段多相卷積磚牆（8x 約 52 萬階 / 16x 約 105 萬階），22kHz 零衰減、奈奎斯特 -191dB 垂直截止，頻寬最完整', kind: 'fir' }
 ];
@@ -842,9 +839,17 @@ function isValidFilterPhaseId(id) {
   return !(filterPlugins && filterPlugins.length) && /^uf-\d+$/.test(String(id || ''));
 }
 
-// 已移除的「兩百萬階 Sinc」(sinc-l)，舊設定自動改用百萬階 Sinc
+// 已移除的濾波器，舊設定自動改用：「兩百萬階 Sinc」→ 百萬階 Sinc、
+// 「高斯・極致長階」「切趾・均衡」→ 切趾・陡降、「高斯・短階」→ 精準・線性相位
+const REMOVED_FILTER_PHASES = {
+  'sinc-l': 'sinc-m', 'sinc-L': 'sinc-m', 'hqp-sinc-l': 'sinc-m',
+  'gauss-xla': 'poly-ext3', 'poly-sinc-gauss-xla': 'poly-ext3', 'hqp-gauss-xla': 'poly-ext3',
+  'poly-ext2': 'poly-ext3', 'hqp-ps-ext2': 'poly-ext3',
+  'gauss-hires-lp': 'precise-linear', 'poly-sinc-gauss-hires-lp': 'precise-linear', 'hqp-gauss-hires-lp': 'precise-linear'
+};
+
 function normalizeFilterPhase(id) {
-  if (['sinc-l', 'sinc-L', 'hqp-sinc-l'].includes(id)) return 'sinc-m';
+  if (Object.hasOwn(REMOVED_FILTER_PHASES, id)) return REMOVED_FILTER_PHASES[id];
   return isValidFilterPhaseId(id) ? id : 'precise-linear';
 }
 
@@ -1798,6 +1803,11 @@ function initGlobalModalDismiss() {
     if (isVisible(document.getElementById('rooSignalPathPopover')) && typeof window.toggleRooSignalPathPopover === 'function') {
       e.preventDefault();
       window.toggleRooSignalPathPopover(false);
+      return;
+    }
+    if (isVisible(document.getElementById('rooVolumePopover')) && typeof window.toggleRooVolumePopover === 'function') {
+      e.preventDefault();
+      window.toggleRooVolumePopover(false);
       return;
     }
     const albumEditModal = document.getElementById('albumEditModal');
@@ -11298,58 +11308,94 @@ function setupResizableTable(tableId, storageKey) {
   const table = typeof tableId === 'string' ? document.getElementById(tableId) : tableId;
   if (!table) return;
 
-  const headers = table.querySelectorAll('thead th');
+  const headers = Array.from(table.querySelectorAll('thead th'));
   if (!headers.length) return;
 
-  // Restore saved widths on startup
-  restoreTableColWidths(table, storageKey);
+  // 還原已儲存的欄寬前，先記住 HTML 的預設欄寬，供連按兩下重設使用
+  headers.forEach((th) => {
+    if (th.dataset.defaultWidth === undefined) th.dataset.defaultWidth = th.style.width;
+  });
 
-  headers.forEach((th, idx) => {
+  // Restore saved widths on startup（拖曳途中重新繪製清單時不可蓋掉拖曳中的寬度）
+  if (!table.querySelector('.col-resizer.resizing')) restoreTableColWidths(table, storageKey);
+
+  // 曲目名稱欄吸收剩餘寬度
+  const flexTh = headers.find((th) => !th.dataset.defaultWidth || th.classList.contains('col-track-title'));
+  const minWidthOf = (idx) => (idx <= 1 ? 28 : (idx === headers.length - 1 ? 55 : 60));
+
+  // 把目前畫面上的欄寬固定下來，分隔線才會準確跟著滑鼠移動；百分比欄位維持百分比
+  function freezeWidths() {
+    const tableWidth = table.getBoundingClientRect().width;
+    const fits = tableWidth <= table.parentElement.clientWidth + 1;
+    const measured = headers.map((th) => th.getBoundingClientRect().width);
+    const apply = (th, width) => {
+      if (fits && th === flexTh) th.style.width = 'auto';
+      else if (fits && th.style.width.endsWith('%')) th.style.width = `${(width / tableWidth * 100).toFixed(3)}%`;
+      else th.style.width = `${Math.round(width * 100) / 100}px`;
+    };
+    headers.forEach((th, idx) => apply(th, measured[idx]));
+    return { measured, apply };
+  }
+
+  // 每條分隔線調整左右兩欄；表格最右緣固定不動，因此最後一欄不需要調整點
+  headers.slice(0, -1).forEach((th, idx) => {
     if (th.querySelector('.col-resizer')) return;
-
-    // Minimum width based on column type
-    const minW = idx === 0 || idx === 1 ? 28 : (idx === headers.length - 1 ? 55 : 60);
+    const nextTh = headers[idx + 1];
 
     const resizer = document.createElement('div');
     resizer.className = 'col-resizer';
     resizer.title = '拖曳調整此欄位寬度（連按兩下重設預設值）';
     th.appendChild(resizer);
 
+    resizer.addEventListener('click', (e) => e.stopPropagation());
+
     // Double-click to reset width
     resizer.addEventListener('dblclick', (e) => {
       e.stopPropagation();
       e.preventDefault();
-      th.style.width = '';
+      [th, nextTh].forEach((cell) => { cell.style.width = cell.dataset.defaultWidth; });
+      if (flexTh) flexTh.style.width = flexTh.dataset.defaultWidth;
       saveTableColWidths(table, storageKey);
       showToast('已重設欄位寬度');
     });
 
-    resizer.addEventListener('mousedown', (e) => {
+    resizer.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
 
-      const startX = e.pageX;
-      const startWidth = th.getBoundingClientRect().width;
+      const startX = e.clientX;
+      let frozen = null;
+      resizer.setPointerCapture(e.pointerId);
       resizer.classList.add('resizing');
       document.body.classList.add('table-col-resizing');
 
-      function onMouseMove(moveEvent) {
-        moveEvent.preventDefault();
-        const diff = moveEvent.pageX - startX;
-        const newWidth = Math.max(minW, Math.round(startWidth + diff));
-        th.style.width = `${newWidth}px`;
+      function onMove(moveEvent) {
+        const diff = moveEvent.clientX - startX;
+        if (!frozen) {
+          if (Math.abs(diff) < 2) return;
+          frozen = freezeWidths();
+        }
+        const left = frozen.measured[idx];
+        const right = frozen.measured[idx + 1];
+        // 已小於下限的欄位（舊設定）只能放寬，不會因為拖曳而跳動
+        const minDiff = Math.min(0, minWidthOf(idx) - left);
+        const maxDiff = Math.max(0, right - minWidthOf(idx + 1));
+        const applied = Math.max(minDiff, Math.min(maxDiff, diff));
+        frozen.apply(th, left + applied);
+        frozen.apply(nextTh, right - applied);
       }
 
-      function onMouseUp() {
-        document.removeEventListener('mousemove', onMouseMove);
-        document.removeEventListener('mouseup', onMouseUp);
+      function onEnd() {
+        resizer.removeEventListener('pointermove', onMove);
+        resizer.removeEventListener('lostpointercapture', onEnd);
         resizer.classList.remove('resizing');
         document.body.classList.remove('table-col-resizing');
-        saveTableColWidths(table, storageKey);
+        if (frozen) saveTableColWidths(table, storageKey);
       }
 
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp);
+      resizer.addEventListener('pointermove', onMove);
+      resizer.addEventListener('lostpointercapture', onEnd);
     });
   });
 }
@@ -23635,6 +23681,7 @@ function closeNowPlayingModal() {
   const modal = document.getElementById('nowPlayingModal');
   if (!modal) return;
   if (typeof window.toggleRooSignalPathPopover === 'function') window.toggleRooSignalPathPopover(false);
+  if (typeof window.toggleRooVolumePopover === 'function') window.toggleRooVolumePopover(false);
   if (window.RooDeckVisualizer) {
     window.RooDeckVisualizer.setVisible(false);
   }
@@ -24445,6 +24492,24 @@ function onSlimFullVolumeChanged() {
   syncAirplayReceiverDsp();
 }
 
+// 播放列、全螢幕播放畫面與音量面板一律顯示目前輸出裝置的同一個音量
+function syncVolumeUI() {
+  const v = state.lineOut ? 1 : state.volume;
+  const vol100 = Math.round(v * 100);
+  for (const id of ['currentVolumeNumber', 'npVolumeNumber', 'popoverVolumeNumber']) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = vol100;
+  }
+  for (const id of ['bottomVolSvg', 'npVolSvg', 'btnVolumeIcon']) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('muted', v === 0);
+  }
+  if (volumeSlider) {
+    if (parseFloat(volumeSlider.value) !== v) volumeSlider.value = v;
+    volumeSlider.style.setProperty('--vol-percent', `${vol100}%`);
+  }
+}
+
 function applySyncedVolumeFromDevice(volPct, force = false) {
   if (typeof volPct !== 'number' || !Number.isFinite(volPct)) return;
   if (state.lineOut) return;
@@ -24463,20 +24528,7 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
   if (typeof saveZoneVolume === 'function') saveZoneVolume(activeZ, v);
   if (state.zones && state.zones[activeZ]) state.zones[activeZ].volume = v;
 
-  const currentVolumeNumber = document.getElementById('currentVolumeNumber');
-  const popoverVolumeNumber = document.getElementById('popoverVolumeNumber');
-  const bottomVolSvg = document.getElementById('bottomVolSvg');
-  const btnVolumeIcon = document.getElementById('btnVolumeIcon');
-
-  if (popoverVolumeNumber) popoverVolumeNumber.textContent = vol100;
-  if (currentVolumeNumber) currentVolumeNumber.textContent = v === 0 ? '0' : vol100;
-  if (volumeSlider) {
-    if (parseFloat(volumeSlider.value) !== v) volumeSlider.value = v;
-    volumeSlider.style.setProperty('--vol-percent', `${vol100}%`);
-  }
-  const isMuted = v === 0;
-  if (btnVolumeIcon) btnVolumeIcon.classList.toggle('muted', isMuted);
-  if (bottomVolSvg) bottomVolSvg.classList.toggle('muted', isMuted);
+  syncVolumeUI();
 }
 
 const _dlnaVolThrottle = { lastSentMs: 0, timer: null, pendingDevId: '', pendingProto: '', pendingVol: 0 };
@@ -24555,30 +24607,7 @@ function applyVolume(v) {
   }
 
   const vol100 = Math.round(v * 100);
-  const currentVolumeNumber = document.getElementById('currentVolumeNumber');
-  const popoverVolumeNumber = document.getElementById('popoverVolumeNumber');
-  const bottomVolSvg = document.getElementById('bottomVolSvg');
-  const btnVolumeIcon = document.getElementById('btnVolumeIcon');
-
-  if (state.lineOut) {
-    if (popoverVolumeNumber) popoverVolumeNumber.textContent = '100';
-    if (currentVolumeNumber) currentVolumeNumber.textContent = '100';
-    if (volumeSlider) {
-      volumeSlider.value = 1;
-      volumeSlider.style.setProperty('--vol-percent', '100%');
-    }
-  } else {
-    if (popoverVolumeNumber) popoverVolumeNumber.textContent = vol100;
-    if (currentVolumeNumber) currentVolumeNumber.textContent = v === 0 ? '0' : vol100;
-    if (volumeSlider) {
-      if (parseFloat(volumeSlider.value) !== v) volumeSlider.value = v;
-      volumeSlider.style.setProperty('--vol-percent', `${vol100}%`);
-    }
-  }
-
-  const isMuted = v === 0 && !state.lineOut;
-  if (btnVolumeIcon) btnVolumeIcon.classList.toggle('muted', isMuted);
-  if (bottomVolSvg) bottomVolSvg.classList.toggle('muted', isMuted);
+  syncVolumeUI();
 
   if (state.activeAudioZone !== 'local' && state.activeDlnaDevice) {
     const devId = state.activeDlnaDevice.id;
@@ -24656,6 +24685,7 @@ btnLineOut.addEventListener('click', () => {
 // ----------------- Floating Popover Controls -----------------
 function initRooVolumeControls() {
   const btnRooVolumeToggle = document.getElementById('btnRooVolumeToggle');
+  const btnNpVolume = document.getElementById('btnNpVolume');
   const rooVolumePopover = document.getElementById('rooVolumePopover');
   const btnVolStepDown = document.getElementById('btnVolStepDown');
   const btnVolStepUp = document.getElementById('btnVolStepUp');
@@ -24663,24 +24693,27 @@ function initRooVolumeControls() {
   const popoverBtnSignalPath = document.getElementById('popoverBtnSignalPath');
   const popoverBtnTransfer = document.getElementById('popoverBtnTransfer');
 
-  function toggleRooVolumePopover(force) {
+  // 移出播放列的堆疊層級，才能顯示在全螢幕播放畫面之上
+  if (rooVolumePopover) document.body.appendChild(rooVolumePopover);
+
+  function toggleRooVolumePopover(force, anchor = btnRooVolumeToggle) {
     if (!rooVolumePopover) return;
     const isHidden = rooVolumePopover.style.display === 'none' || !rooVolumePopover.style.display;
     const shouldOpen = (force !== undefined) ? force : isHidden;
     if (shouldOpen) {
-      if (typeof window.toggleRooOutputPopover === 'function') {
-        window.toggleRooOutputPopover(false);
-      } else {
-        const rooOutputPopover = document.getElementById('rooOutputPopover');
-        if (rooOutputPopover) rooOutputPopover.style.display = 'none';
-        const btnAudioOutput = document.getElementById('btnAudioOutput');
-        if (btnAudioOutput) btnAudioOutput.classList.remove('active');
-      }
+      if (typeof window.toggleRooOutputPopover === 'function') window.toggleRooOutputPopover(false);
+      if (typeof window.toggleRooSignalPathPopover === 'function') window.toggleRooSignalPathPopover(false);
+      const overNowPlaying = !!anchor && anchor === btnNpVolume;
+      rooVolumePopover.classList.toggle('over-now-playing', overNowPlaying);
+      rooVolumePopover.style.bottom = overNowPlaying
+        ? `${window.innerHeight - anchor.getBoundingClientRect().top + 8}px`
+        : '';
       rooVolumePopover.style.display = 'block';
-      if (btnRooVolumeToggle) btnRooVolumeToggle.classList.add('active');
+      if (anchor) anchor.classList.add('active');
     } else {
       rooVolumePopover.style.display = 'none';
       if (btnRooVolumeToggle) btnRooVolumeToggle.classList.remove('active');
+      if (btnNpVolume) btnNpVolume.classList.remove('active');
     }
   }
   window.toggleRooVolumePopover = toggleRooVolumePopover;
@@ -24692,17 +24725,18 @@ function initRooVolumeControls() {
     });
   }
 
+  if (btnNpVolume) {
+    btnNpVolume.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleRooVolumePopover(undefined, btnNpVolume);
+    });
+  }
+
   document.addEventListener('click', (e) => {
     if (rooVolumePopover && rooVolumePopover.style.display !== 'none') {
-      if (!rooVolumePopover.contains(e.target) && !btnRooVolumeToggle.contains(e.target)) {
+      if (!rooVolumePopover.contains(e.target) && !btnRooVolumeToggle.contains(e.target) && (!btnNpVolume || !btnNpVolume.contains(e.target))) {
         toggleRooVolumePopover(false);
       }
-    }
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && rooVolumePopover && rooVolumePopover.style.display !== 'none') {
-      toggleRooVolumePopover(false);
     }
   });
 
@@ -24735,9 +24769,10 @@ function initRooVolumeControls() {
   if (popoverBtnSignalPath) {
     popoverBtnSignalPath.addEventListener('click', (e) => {
       e.stopPropagation();
+      const overNowPlaying = rooVolumePopover.classList.contains('over-now-playing');
       toggleRooVolumePopover(false);
       if (typeof window.toggleRooSignalPathPopover === 'function') {
-        window.toggleRooSignalPathPopover(true);
+        window.toggleRooSignalPathPopover(true, overNowPlaying ? document.getElementById('btnNpSignalPath') : undefined);
       } else if (btnSignalPath) {
         btnSignalPath.click();
       }
@@ -24841,12 +24876,7 @@ function initRooSignalPathControls() {
       updateSignalPathUI();
       refreshWinMixerFormat();
       // Close volume popover if open so they don't overlap
-      const rooVolumePopover = document.getElementById('rooVolumePopover');
-      if (rooVolumePopover && rooVolumePopover.style.display !== 'none') {
-        rooVolumePopover.style.display = 'none';
-        const btnRooVolumeToggle = document.getElementById('btnRooVolumeToggle');
-        if (btnRooVolumeToggle) btnRooVolumeToggle.classList.remove('active');
-      }
+      if (typeof window.toggleRooVolumePopover === 'function') window.toggleRooVolumePopover(false);
 
       // Position directly above the button that opened it
       rooSignalPathPopover.classList.toggle('over-now-playing', !!anchor && anchor === btnNpSignalPath);
@@ -34072,23 +34102,7 @@ function restoreZoneSnapshot(zoneId, deviceObj = null) {
     state.dlnaMaxProgressSec = z.dlnaMaxProgressSec || 0;
   }
   // Sync volume slider UI without mutating other zone's hardware volume
-  const volPct = Math.round(state.volume * 100);
-  const volSlider = document.getElementById('volumeSlider');
-  const volFill = document.getElementById('volumeFill');
-  const curNum = document.getElementById('currentVolumeNumber');
-  const popNum = document.getElementById('popoverVolumeNumber');
-  const bottomVolSvg = document.getElementById('bottomVolSvg');
-  const btnVolIcon = document.getElementById('btnVolumeIcon');
-  if (volSlider) {
-    volSlider.value = state.lineOut ? 1 : state.volume;
-    volSlider.style.setProperty('--vol-percent', `${state.lineOut ? 100 : volPct}%`);
-  }
-  if (volFill) volFill.style.width = `${state.lineOut ? 100 : volPct}%`;
-  if (curNum) curNum.textContent = state.lineOut ? '100' : volPct;
-  if (popNum) popNum.textContent = state.lineOut ? '100' : volPct;
-  const isMuted = state.volume === 0 && !state.lineOut;
-  if (btnVolIcon) btnVolIcon.classList.toggle('muted', isMuted);
-  if (bottomVolSvg) bottomVolSvg.classList.toggle('muted', isMuted);
+  syncVolumeUI();
   syncPlayerBarForActiveZone();
 }
 
