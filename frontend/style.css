@@ -14599,7 +14599,7 @@ button.np-info-chip:hover {
   grid-template-columns: repeat(3, 3.6px);
   gap: 1.6px;
   flex: none;
-  margin-right: auto;
+  margin: 0 6px 0 auto;
   color: var(--album-accent);
   opacity: 0;
   visibility: hidden;
