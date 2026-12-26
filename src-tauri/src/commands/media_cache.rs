@@ -639,7 +639,7 @@ pub async fn media_cache_get(cache: tauri::State<'_, Arc<MediaCache>>) -> Result
 #[tauri::command]
 pub async fn media_cache_pick_dir(app: tauri::AppHandle, current: Option<String>) -> Result<Option<String>, String> {
     let picked = super::file_dialog::file_dialog(&app, move |dialog| {
-        let mut dialog = dialog.set_title("選擇快取資料夾");
+        let mut dialog = dialog.set_title(crate::ui_language::pick("選擇快取資料夾", "Choose the cache folder"));
         if let Some(dir) = current.map(PathBuf::from).filter(|d| d.is_dir()) {
             dialog = dialog.set_directory(dir);
         }

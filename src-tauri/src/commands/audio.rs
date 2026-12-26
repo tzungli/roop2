@@ -283,7 +283,7 @@ pub async fn conv_get_ir_info(ir_path: String) -> Result<IrInfo, String> {
 pub async fn conv_pick_ir_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let picked = file_dialog(&app, |dialog| {
         dialog
-            .set_title("選擇卷積濾波器脈衝響應 (IR) WAV 檔案")
+            .set_title(crate::ui_language::pick("選擇卷積濾波器脈衝響應 (IR) WAV 檔案", "Choose an impulse response (IR) WAV file for the convolution filter"))
             .add_filter("Impulse Response WAV", &["wav"])
             .pick_file()
     })

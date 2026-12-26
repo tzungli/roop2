@@ -788,7 +788,7 @@ pub async fn podcast_fetch_feed(feed_url: String) -> Result<PodcastFeedResult, S
 pub async fn podcast_import_opml(app: AppHandle) -> Result<Vec<OpmlFeedEntry>, String> {
     let picked = file_dialog(&app, |dialog| {
         dialog
-            .set_title("匯入 Podcast OPML 訂閱清單")
+            .set_title(crate::ui_language::pick("匯入 Podcast OPML 訂閱清單", "Import podcast subscriptions (OPML)"))
             .add_filter("OPML / XML", &["opml", "xml"])
             .pick_file()
     })
@@ -806,7 +806,7 @@ pub async fn podcast_export_opml(app: AppHandle, entries: Vec<OpmlFeedEntry>) ->
     let xml = build_opml(&entries);
     let saved = file_dialog(&app, |dialog| {
         dialog
-            .set_title("匯出 Podcast OPML 訂閱清單")
+            .set_title(crate::ui_language::pick("匯出 Podcast OPML 訂閱清單", "Export podcast subscriptions (OPML)"))
             .set_file_name("rooplayer-podcasts.opml")
             .add_filter("OPML", &["opml", "xml"])
             .save_file()

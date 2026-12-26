@@ -2,6 +2,7 @@
 
 mod app_log;
 mod commands;
+mod ui_language;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -314,9 +315,11 @@ async fn main() {
             }
 
             // Build Windows System Tray icon (used when "Close to System Tray" is enabled)
-            let show_item = MenuItem::with_id(app, "tray_show", "顯示 rooPlayer", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "tray_quit", "結束 rooPlayer", true, None::<&str>)?;
+            let [show_text, quit_text] = ui_language::tray_texts();
+            let show_item = MenuItem::with_id(app, "tray_show", show_text, true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray_quit", quit_text, true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            ui_language::keep_tray_items([show_item, quit_item]);
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&tray_menu)
                 .tooltip("rooPlayer")
@@ -543,6 +546,7 @@ async fn main() {
         .manage(IdentifyControl::new())
         .manage(RadioController::new())
         .invoke_handler(tauri::generate_handler![
+            ui_language::ui_language_set,
             // Native HTTP request command
             native_http_request,
             net_activity_topics,

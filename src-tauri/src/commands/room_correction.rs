@@ -139,7 +139,7 @@ pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + '
 pub async fn room_correction_pick_files(app: AppHandle) -> Result<Vec<PickedMeasurement>, String> {
     file_dialog(&app, |dialog| {
         let picked = dialog
-            .set_title("選擇 REW 量測檔 (WAV / TXT)")
+            .set_title(crate::ui_language::pick("選擇 REW 量測檔 (WAV / TXT)", "Choose REW measurement files (WAV / TXT)"))
             .add_filter("REW", &["wav", "txt", "frd", "csv"])
             .pick_files()
             .unwrap_or_default();
@@ -162,7 +162,7 @@ pub async fn room_correction_pick_files(app: AppHandle) -> Result<Vec<PickedMeas
 pub async fn room_correction_pick_cal(app: AppHandle) -> Result<Option<String>, String> {
     file_dialog(&app, |dialog| {
         dialog
-            .set_title("選擇麥克風校正檔 (TXT / CAL)")
+            .set_title(crate::ui_language::pick("選擇麥克風校正檔 (TXT / CAL)", "Choose a microphone calibration file (TXT / CAL)"))
             .add_filter("Calibration", &["txt", "cal", "frd", "csv"])
             .pick_file()
             .map(|p| p.to_string_lossy().to_string())
@@ -199,7 +199,7 @@ pub async fn room_correction_export_roon(
     file_dialog(&app, move |dialog| {
         let correction = correct(&req)?;
         let Some(path) = dialog
-            .set_title("輸出成 Roon 校正檔")
+            .set_title(crate::ui_language::pick("輸出成 Roon 校正檔", "Export the correction for Roon"))
             .set_file_name(format!("Roon-RoomCorrection-{stamp}.zip"))
             .add_filter("ZIP", &["zip"])
             .save_file()

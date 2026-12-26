@@ -1106,7 +1106,7 @@ pub async fn spotify_connect_pick_binary(
     current_path: Option<String>,
 ) -> Result<Option<String>, String> {
     let picked = super::file_dialog::file_dialog(&app, move |dialog| {
-        let mut dialog = dialog.set_title("選擇 soloist.exe").add_filter("Soloist 執行檔", &["exe"]);
+        let mut dialog = dialog.set_title(crate::ui_language::pick("選擇 soloist.exe", "Choose soloist.exe")).add_filter(crate::ui_language::pick("Soloist 執行檔", "Soloist program"), &["exe"]);
         if let Some(p) = current_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let path = Path::new(p);
             if let Some(dir) = if path.is_dir() { Some(path) } else { path.parent() } {

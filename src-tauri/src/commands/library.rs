@@ -1242,7 +1242,7 @@ async fn resolve_and_save_custom_cover(
 pub async fn library_pick_cover_image(app: AppHandle) -> Result<Option<String>, String> {
     let picked = file_dialog(&app, |dialog| {
         dialog
-            .add_filter("圖片檔案 (*.jpg, *.jpeg, *.png, *.webp)", &["jpg", "jpeg", "png", "webp"])
+            .add_filter(crate::ui_language::pick("圖片檔案 (*.jpg, *.jpeg, *.png, *.webp)", "Image files (*.jpg, *.jpeg, *.png, *.webp)"), &["jpg", "jpeg", "png", "webp"])
             .pick_file()
     })
     .await?;
@@ -2005,7 +2005,7 @@ pub async fn library_export(
 
     let picked = file_dialog(&app, move |dialog| {
         dialog
-            .add_filter("rooPlayer 資料庫備份 (*.json)", &["json"])
+            .add_filter(crate::ui_language::pick("rooPlayer 資料庫備份 (*.json)", "rooPlayer database backup (*.json)"), &["json"])
             .set_file_name(&default_name)
             .save_file()
     })
@@ -2301,7 +2301,7 @@ pub async fn library_import(
     state: State<'_, LibraryState>,
 ) -> Result<serde_json::Value, String> {
     let picked = file_dialog(&app, |dialog| {
-        dialog.add_filter("rooPlayer 資料庫備份 (*.json)", &["json"]).pick_file()
+        dialog.add_filter(crate::ui_language::pick("rooPlayer 資料庫備份 (*.json)", "rooPlayer database backup (*.json)"), &["json"]).pick_file()
     })
     .await?;
     let Some(import_path) = picked else {
@@ -2704,7 +2704,7 @@ pub async fn playlist_read_file(
     state: State<'_, LibraryState>,
 ) -> Result<serde_json::Value, String> {
     let picked = file_dialog(&app, |dialog| {
-        dialog.add_filter("播放清單 (*.m3u, *.m3u8, *.json)", &["m3u", "m3u8", "json"]).pick_file()
+        dialog.add_filter(crate::ui_language::pick("播放清單 (*.m3u, *.m3u8, *.json)", "Playlists (*.m3u, *.m3u8, *.json)"), &["m3u", "m3u8", "json"]).pick_file()
     })
     .await?;
     let Some(path) = picked else {

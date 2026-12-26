@@ -182,7 +182,7 @@ pub async fn room_measure_export(app: AppHandle, path: String) -> Result<Option<
     file_dialog(&app, move |dialog| {
         let name = source.file_name().unwrap_or_default().to_string_lossy().to_string();
         let Some(target) = dialog
-            .set_title("儲存脈衝響應 WAV")
+            .set_title(crate::ui_language::pick("儲存脈衝響應 WAV", "Save the impulse response WAV"))
             .set_file_name(name)
             .add_filter("WAV", &["wav"])
             .save_file()

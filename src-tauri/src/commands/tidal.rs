@@ -927,7 +927,7 @@ pub async fn tidal_login_with_window(
 
     let token_tx_clone = token_tx.clone();
     let win = WebviewWindowBuilder::new(&app, "tidal-login", WebviewUrl::External(login_url))
-        .title("TIDAL 官方帳號登入 — rooPlayer")
+        .title(crate::ui_language::pick("TIDAL 官方帳號登入 — rooPlayer", "Sign in to TIDAL — rooPlayer"))
         .inner_size(560.0, 780.0)
         .center()
         .user_agent(tidal_webview_user_agent())

@@ -2207,6 +2207,9 @@
     try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) {}
     document.documentElement.setAttribute('data-lang', currentLang);
     document.documentElement.setAttribute('lang', currentLang === 'en' ? 'en' : 'zh-Hant');
+    // 系統匣選單與選檔視窗不在網頁內，由 Rust 端跟著換
+    const native = window.electronAPI;
+    if (native && native.setUiLanguage) native.setUiLanguage(currentLang).catch(() => {});
     if (currentLang === 'en') {
       ensureEnglishBundlesLoaded();
     }
