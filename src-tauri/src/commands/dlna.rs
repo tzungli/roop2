@@ -1268,6 +1268,14 @@ async fn play_stream(
         );
     };
 
+    tracing::info!(
+        "[DLNA] {} ({target_ip_or_host}): '{file_path}' from {start:.1} s as {}, {stream_url}",
+        dev.as_ref().map_or(device_id, |d| d.name.as_str()),
+        match (dsd_hz, pcm_hz) {
+            (Some(hz), _) => format!("DSD {hz} Hz{}", if whole_file { ", the file itself" } else { "" }),
+            (None, hz) => format!("PCM {} Hz, {} bit", hz.unwrap_or(0), plan.pcm_bits.unwrap_or(0)),
+        }
+    );
     let begins_at = if whole_file { 0.0 } else { start };
     let (clock, on_prog, on_end, on_gap) = make_callbacks(begins_at);
     let res = manager.play(
@@ -1379,6 +1387,7 @@ async fn play_stream(
                         fb_gap,
                     ).await.is_ok() {
                         remember(&fb_token, fb_clock, true);
+                        tracing::warn!("[DLNA] {device_id} plays PCM {fb_rate} Hz instead");
                         return Ok(serde_json::json!({
                             "success": true,
                             "ok": true,

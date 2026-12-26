@@ -16,6 +16,7 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 - DSP settings, custom filters and per-zone audio profiles.
 - Discovered DLNA/UPnP and AirPlay devices, and caches of covers, artist pictures, metadata, lyrics, TIDAL and Spotify playback data, and downloaded podcast episodes.
 - Impulse responses from room measurements that you make with a microphone (`room-measurements`). They stay until you delete this folder.
+- A log for tracing problems (`logs`, at most 5 MB, old entries are deleted automatically). It contains times, output devices, local network addresses, audio formats, file paths and error messages. Passwords, keys and your Windows user name are removed. It is not sent anywhere; you decide whether to export and share it.
 - Sign-in data that you provide: TIDAL sign-in tokens, a Discogs Personal Access Token, a Spotify Soloist API key and the password of the optional Subsonic server. These are kept in local files that are not separately encrypted by rooPlayer.
 
 ### 2. Network Connections
@@ -67,6 +68,7 @@ https://github.com/tzungli/roop2/issues
 - DSP 設定、自訂濾波器與各輸出區域的音訊設定檔。
 - 找到的 DLNA／UPnP 與 AirPlay 裝置，以及封面、藝人圖片、專輯資料、歌詞、TIDAL 與 Spotify 播放資料的快取，還有下載的 Podcast 單集。
 - 您用麥克風做空間量測所得的脈衝響應（`room-measurements`），保存到您刪除該資料夾為止。
+- 用於排查問題的執行記錄（`logs`，最多 5 MB，舊內容自動刪除）。內容包含時間、輸出裝置、區域網路位址、音訊格式、檔案路徑與錯誤訊息，並會移除密碼、金鑰與您的 Windows 使用者名稱。記錄不會傳送到任何地方，是否匯出與提供給他人由您決定。
 - 您提供的登入資料：TIDAL 登入權杖、Discogs Personal Access Token、Spotify Soloist API Key，以及選用的 Subsonic 伺服器密碼。這些資料存放在本機檔案中，rooPlayer 沒有另外加密。
 
 ### 2. 網路連線

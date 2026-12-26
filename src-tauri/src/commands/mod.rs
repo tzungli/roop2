@@ -1,3 +1,4 @@
+pub mod app_log;
 pub mod window;
 pub mod audio;
 pub mod dsp;

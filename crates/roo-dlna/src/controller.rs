@@ -181,7 +181,7 @@ impl UpnpController {
         match self.send_set_av_transport_uri(control_url, st, stream_url, &didl_rich).await {
             Ok(_) => return Ok(()),
             Err(e1) => {
-                eprintln!("[DLNA] SetAVTransportURI with rich metadata failed: {}. Retrying with basic metadata...", e1);
+                tracing::warn!("[DLNA] SetAVTransportURI with rich metadata failed: {}. Retrying with basic metadata...", e1);
             }
         }
 
@@ -189,7 +189,7 @@ impl UpnpController {
         match self.send_set_av_transport_uri(control_url, st, stream_url, &didl_basic).await {
             Ok(_) => return Ok(()),
             Err(e2) => {
-                eprintln!("[DLNA] SetAVTransportURI with basic metadata failed: {}. Retrying with empty metadata...", e2);
+                tracing::warn!("[DLNA] SetAVTransportURI with basic metadata failed: {}. Retrying with empty metadata...", e2);
             }
         }
 

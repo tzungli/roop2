@@ -44,6 +44,37 @@ pub async fn asio_control_panel(device_id: String) -> Result<serde_json::Value, 
     }
 }
 
+/// Notes in the log what happens to an exclusive output, except for its progress.
+struct OutputLog {
+    device: String,
+    /// Reported interruptions, and when they were last written down
+    underruns: std::sync::Mutex<(u64, Option<std::time::Instant>)>,
+}
+
+impl OutputLog {
+    fn new(device: &str) -> Self {
+        let device = if device.is_empty() { "default device" } else { device };
+        Self { device: device.to_string(), underruns: Default::default() }
+    }
+
+    fn event(&self, event: &serde_json::Value) {
+        let device = &self.device;
+        match event["ev"].as_str().unwrap_or("") {
+            "pos" => {
+                let total = event["underruns"].as_u64().unwrap_or(0);
+                let Ok(mut last) = self.underruns.lock() else { return };
+                if total > last.0 && last.1.is_none_or(|at| at.elapsed().as_secs() >= 5) {
+                    *last = (total, Some(std::time::Instant::now()));
+                    tracing::warn!("[Output] {device}: the audio did not arrive in time, {total} times so far, at {:.1} s", event["sec"].as_f64().unwrap_or(0.0));
+                }
+            }
+            "fail" => tracing::error!("[Output] {device}: {} {}", event["code"].as_str().unwrap_or(""), event["msg"].as_str().unwrap_or("")),
+            "asio_reset" => tracing::warn!("[Output] {device}: the ASIO driver asked for a restart: {event}"),
+            _ => tracing::info!("[Output] {device}: {event}"),
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn exclusive_start(
     app: AppHandle,
@@ -51,7 +82,9 @@ pub async fn exclusive_start(
     options: ExclusiveStartOptions,
 ) -> Result<serde_json::Value, String> {
     let app_clone = app.clone();
+    let log = OutputLog::new(&options.device_id);
     let res = controller.start(options.clone(), move |event_val| {
+        log.event(&event_val);
         let _ = app_clone.emit("exclusive:status", event_val);
     });
 

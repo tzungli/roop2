@@ -569,6 +569,7 @@ impl SpotifyConnectController {
         };
 
         if let Some(err) = exited_err {
+            tracing::warn!("[SpotifyConnect] soloist has ended ({}): {}", err.0, err.1);
             self.set_last_error(Some(err));
         }
         if let Some(cap_id) = should_stop_cap_id {
@@ -710,6 +711,7 @@ impl SpotifyConnectController {
                     break (child, recent_stderr);
                 };
                 let (kind, msg) = describe_soloist_exit(exit_status, &recent_stderr);
+                tracing::warn!("[SpotifyConnect] soloist ended right after its start ({exit_status}, {kind}): {msg}");
                 if kind == "exited" && !key_on_command_line {
                     key_on_command_line = true;
                     continue;
@@ -934,6 +936,15 @@ impl SpotifyConnectController {
     }
 }
 
+/// The other lines may name the Spotify account, so they stay out of the log.
+#[cfg(target_os = "windows")]
+fn soloist_line_is_problem(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    ["error", "warn", "fail", "panic", "lost", "denied", "expired", "timed out", "timeout", "disconnect", "invalid"]
+        .iter()
+        .any(|word| line.contains(word))
+}
+
 /// Drains both pipes; returns the last error lines, without the key.
 #[cfg(target_os = "windows")]
 fn collect_soloist_output(child: &mut Child, key: &str) -> Arc<Mutex<Vec<String>>> {
@@ -948,7 +959,9 @@ fn collect_soloist_output(child: &mut Child, key: &str) -> Arc<Mutex<Vec<String>
                 if trimmed.is_empty() {
                     continue;
                 }
-                tracing::debug!("[soloist stderr] {}", trimmed);
+                if soloist_line_is_problem(&trimmed) {
+                    tracing::warn!("[soloist] {}", trimmed);
+                }
                 if let Ok(mut g) = buf_ref.lock() {
                     g.push(trimmed);
                     if g.len() > 8 {
@@ -1003,10 +1016,12 @@ fn load_config_from_db(db: &roo_library::LibraryDatabase) -> SpotifyConnectConfi
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str::<SpotifyConnectConfig>(&raw).ok())
+        .inspect(|cfg| crate::app_log::hide(&cfg.api_key))
         .unwrap_or_default()
 }
 
 fn normalize_config(soloist_path: String, api_key: String, enabled: bool) -> SpotifyConnectConfig {
+    crate::app_log::hide(&api_key);
     SpotifyConnectConfig {
         soloist_path: soloist_path.trim().trim_matches('"').to_string(),
         api_key: api_key.trim().to_string(),

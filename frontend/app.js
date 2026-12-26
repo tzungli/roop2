@@ -24000,6 +24000,7 @@ function showToast(message, action = null) {
   if (action) _toastAction = { ...action, until: Date.now() + 6000 };
   const activeAction = _toastAction && Date.now() < _toastAction.until ? _toastAction : null;
   if (!activeAction) _toastAction = null;
+  if (window.rooLog) window.rooLog(/^\s*(⚠|❌)/.test(message) ? 'warn' : 'info', 'Shown:', message);
   // 英文介面下把 Toast 訊息先翻好再顯示（找不到對應文案就保持原文）
   if (window.I18N && window.I18N.isEnglish && window.I18N.isEnglish()) {
     try { message = window.I18N.translate(message) || message; } catch (e) {}
@@ -33828,6 +33829,8 @@ function switchSettingsTab(tabName) {
     refreshWebDisplayInfo();
   } else if (tabName === 'supportedDevices') {
     renderSupportedDevicesGallery();
+  } else if (tabName === 'log') {
+    if (window.RooAppLog) window.RooAppLog.refresh();
   }
 }
 

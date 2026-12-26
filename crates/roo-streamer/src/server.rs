@@ -348,6 +348,32 @@ impl StreamServer {
     }
 }
 
+/// Notes who fetches audio. A device that stays silent often never came for the stream, or left early.
+async fn log_audio_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path();
+    let is_live = path.contains("/live.");
+    if !is_live && !path.starts_with("/stream/") && !path.ends_with("-stream") {
+        return next.run(req).await;
+    }
+    let what = match req.uri().query().filter(|_| is_live) {
+        Some(query) => format!("{} {path}?{query}", req.method()),
+        None => format!("{} {path}", req.method()),
+    };
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_canonical().to_string());
+    let header = |headers: &HeaderMap, name| headers.get(name).and_then(|v: &header::HeaderValue| v.to_str().ok()).unwrap_or("-").to_string();
+    let (range, agent) = (header(req.headers(), header::RANGE), header(req.headers(), header::USER_AGENT));
+    let resp = next.run(req).await;
+    let (status, peer) = (resp.status(), peer.unwrap_or_default());
+    // The window's own player always names the same browser
+    let agent = if peer == "127.0.0.1" { "" } else { agent.as_str() };
+    if status.is_client_error() || status.is_server_error() {
+        tracing::warn!("[Stream] {peer} {what} range {range} -> {status} {agent}");
+    } else {
+        tracing::info!("[Stream] {peer} {what} range {range} -> {} {agent}", status.as_u16());
+    }
+    resp
+}
+
 fn build_router(state: Arc<StreamServerState>) -> Router {
     let app_streams = Router::new()
         .route("/sox-stream", get(handle_stream))
@@ -378,6 +404,7 @@ fn build_router(state: Arc<StreamServerState>) -> Router {
             "/rest/:method",
             get(crate::subsonic::handle_subsonic_rest).post(crate::subsonic::handle_subsonic_rest),
         )
+        .layer(axum::middleware::from_fn(log_audio_request))
         .layer(CorsLayer::permissive())
         // Added after the CORS layer on purpose: other websites must not be able to read these
         .route("/cover", get(handle_cover))

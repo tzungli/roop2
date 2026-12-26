@@ -992,6 +992,7 @@ impl AudioCaptureController {
             st.stream_id = sid;
             st.local_ip = local_ip;
         }
+        tracing::info!("[Capture] {dev_name} ({dev_id}): {input_rate} Hz in, {} Hz out, {eff_bits} bit", if dsd_rate > 0 { dsd_rate } else { out_rate });
 
         let running_flag = self.running.clone();
         let pcm_tx = self.pcm_tx.clone();

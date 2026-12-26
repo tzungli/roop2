@@ -364,6 +364,7 @@ pub async fn samba_connect_and_scan(
     let target = SmbTarget::parse(field("host"), field("share"), field("subPath"));
     let username = field("username").trim().to_string();
     let password = field("password").to_string();
+    crate::app_log::hide(&password);
 
     let (unc_base, unc_full) = if !target.host.is_empty() && !target.share.is_empty() {
         let base = format!("\\\\{}\\{}", target.host, target.share);

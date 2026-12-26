@@ -806,7 +806,7 @@ impl AirPlayReceiverController {
                         let s_stop = loop_stop.clone();
                         tokio::spawn(async move {
                             if let Err(e) = handle_rtsp_connection(c, stream, peer, s_stop).await {
-                                tracing::debug!("AirPlay RTSP session ended ({}): {}", peer, e);
+                                tracing::info!("AirPlay RTSP session ended ({}): {}", peer, e);
                             }
                         });
                     }
@@ -931,7 +931,8 @@ async fn handle_rtsp_connection(
         let method = parts.next().unwrap_or("").to_ascii_uppercase();
         if matches!(
             method.as_str(),
-            "OPTIONS" | "ANNOUNCE" | "SETUP" | "RECORD" | "TEARDOWN" | "FLUSH"
+            // Not OPTIONS, which a phone sends every few seconds to keep the connection
+            "ANNOUNCE" | "SETUP" | "RECORD" | "TEARDOWN" | "FLUSH"
         ) {
             tracing::info!("AirPlay RTSP <- {} from {}", method, peer);
         }

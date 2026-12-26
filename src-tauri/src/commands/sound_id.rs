@@ -457,10 +457,13 @@ struct UserKey {
 async fn user_key(db: &Arc<LibraryDatabase>) -> UserKey {
     let db = db.clone();
     let raw = tokio::task::spawn_blocking(move || db.kv_cache_get(USER_KEY.0, USER_KEY.1)).await;
-    raw.ok().and_then(Result::ok).flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    let key: UserKey = raw.ok().and_then(Result::ok).flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    crate::app_log::hide(&key.key);
+    key
 }
 
 async fn save_user_key(db: &Arc<LibraryDatabase>, key: UserKey) -> Result<(), String> {
+    crate::app_log::hide(&key.key);
     let db = db.clone();
     let value = serde_json::to_string(&key).map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || db.kv_cache_set(USER_KEY.0, USER_KEY.1, &value, roo_library::now_unix_secs() as i64)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())

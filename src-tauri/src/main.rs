@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod app_log;
 mod commands;
 
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tracing_subscriber::EnvFilter;
 
+use commands::app_log::*;
 use commands::audio::*;
 use commands::dlna::*;
 use commands::dsp::*;
@@ -68,27 +70,17 @@ mod win_mem {
     }
 }
 
-/// The console gets everything; live_audio.log keeps the rare problems of live audio.
+/// The console gets everything; the log file is described in `app_log`.
 fn init_logging(app_data_dir: &std::path::Path) {
     use tracing_subscriber::prelude::*;
     let console = tracing_subscriber::fmt::layer()
         .with_filter(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()));
-    let path = app_data_dir.join("live_audio.log");
-    let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 512 * 1024);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(!too_big)
-        .truncate(too_big)
-        .open(&path)
-        .ok()
-        .map(|f| {
-            tracing_subscriber::fmt::layer()
-                .with_ansi(false)
-                .with_writer(std::sync::Mutex::new(f))
-                .with_filter(EnvFilter::new("off,roo_output::wasapi_capture=warn,roo_streamer::server=warn,live_audio=info"))
-        });
+    let file = app_log::start(app_data_dir).with_filter(app_log::filter());
     tracing_subscriber::registry().with(console).with(file).init();
+    for key in [option_env!("KKBOX_CLIENT_ID"), option_env!("KKBOX_CLIENT_SECRET"), option_env!("ACOUSTID_APP_KEY")].into_iter().flatten() {
+        app_log::hide(key);
+    }
+    app_log::hide(roo_streamer::app_stream_key());
 }
 
 #[tokio::main]
@@ -207,6 +199,7 @@ async fn main() {
             }
         }))
         .setup(move |app| {
+            app_log::begin_session();
             register_app(app.handle().clone());
             std::thread::spawn(roo_output::restore_leftover_system_outputs);
 
@@ -365,6 +358,7 @@ async fn main() {
                                 if let Some(ts) = h.try_state::<TidalState>() {
                                     ts.flush_api_cache_if_dirty();
                                 }
+                                app_log::end_session();
                                 std::process::exit(0);
                             });
                         }
@@ -549,6 +543,11 @@ async fn main() {
             // Native HTTP request command
             native_http_request,
             net_activity_topics,
+            // Log commands
+            app_log_ui,
+            app_log_read,
+            app_log_export,
+            app_log_open_folder,
             // Window commands
             window_show,
             window_minimize,
@@ -903,6 +902,7 @@ async fn main() {
                 if let Some(ts) = app.try_state::<TidalState>() {
                     ts.flush_api_cache_if_dirty();
                 }
+                app_log::end_session();
                 std::process::exit(0);
             }
         });

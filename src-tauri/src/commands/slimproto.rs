@@ -120,6 +120,7 @@ pub async fn play_track(slim: &SlimManager, device_id: &str, track: &Value, star
     let wants_dsd = request.wants_dsd();
     Ok(match slim.play(device_id, request).await {
         Ok(PlayOutcome::Playing { rate, bits }) => {
+            tracing::info!("[SlimProto] {device_id}: '{path}' from {start_sec:.1} s as {rate} Hz, {bits} bit");
             let mut res = json!({ "success": true, "ok": true, "protocol": "slimproto" });
             if bits == 1 {
                 res["dsdHz"] = json!(rate);

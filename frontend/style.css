@@ -15825,6 +15825,85 @@ button.np-info-chip:hover {
   margin-bottom: 10px;
 }
 
+.app-log-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.app-log-gap {
+  flex: 1;
+}
+
+.app-log-bar .roo-settings-action-btn.active {
+  background: var(--overview-tonal-hover) !important;
+  color: var(--album-accent);
+  font-weight: 700;
+}
+
+.app-log-list {
+  height: calc(100vh - 290px);
+  min-height: 280px;
+  overflow: auto;
+  padding: 8px 0;
+  border-radius: 2px;
+  background: var(--overview-tonal);
+  font-size: 12px;
+  line-height: 1.55;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.app-log-list:focus-visible {
+  outline: 2px solid var(--album-accent);
+  outline-offset: 2px;
+}
+
+.app-log-row {
+  display: flex;
+  gap: 14px;
+  padding: 3px 14px;
+  color: var(--text-sub);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 25px;
+}
+
+.app-log-time {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-log-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-log-row.is-warning .app-log-text {
+  color: #e0a63c;
+}
+
+.app-log-row.is-error .app-log-text {
+  color: #f87171;
+}
+
+[data-theme="light"] .app-log-row.is-warning .app-log-text {
+  color: #92600a;
+}
+
+[data-theme="light"] .app-log-row.is-error .app-log-text {
+  color: #b91c1c;
+}
+
+.app-log-empty {
+  padding: 32px 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
+  background: var(--overview-tonal);
+}
+
 .roo-settings-lead {
   margin: 0 0 18px 0;
   font-size: 13px;

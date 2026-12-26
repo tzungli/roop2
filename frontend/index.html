@@ -2534,6 +2534,7 @@
             <button type="button" class="roo-settings-tab" data-settings-tab="sharing">分享與顯示</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="supportedDevices">支援的裝置</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="signalFlow">音訊處理流程</button>
+            <button type="button" class="roo-settings-tab" data-settings-tab="log">執行記錄</button>
             <button type="button" class="roo-settings-tab" data-settings-tab="about">說明</button>
           </aside>
 
@@ -3003,6 +3004,20 @@
               <h2 class="roo-settings-section-heading">音訊處理流程</h2>
               <div class="signal-flow" id="signalFlowRoot" data-i18n-skip></div>
             </div>
+            <!-- Tab: Log (app-log.js) -->
+            <div class="roo-settings-panel" id="settingsPanelLog">
+              <h2 class="roo-settings-section-heading">執行記錄</h2>
+              <div class="app-log-bar">
+                <button type="button" class="roo-settings-action-btn active" data-app-log-filter="all" aria-pressed="true">全部</button>
+                <button type="button" class="roo-settings-action-btn" data-app-log-filter="problems" aria-pressed="false">錯誤與警告</button>
+                <span class="app-log-gap"></span>
+                <button type="button" class="roo-settings-action-btn" id="btnAppLogRefresh">重新整理</button>
+                <button type="button" class="roo-settings-action-btn" id="btnAppLogFolder">開啟資料夾</button>
+                <button type="button" class="roo-settings-action-btn" id="btnAppLogExport">匯出</button>
+              </div>
+              <div class="app-log-list" id="appLogList" tabindex="0" data-i18n-skip style="display: none;"></div>
+              <div class="app-log-empty" id="appLogEmpty" style="display: none;"></div>
+            </div>
             <!-- Tab: About & User Manual -->
             <div class="roo-settings-panel" id="settingsPanelAbout">
               <h2 class="roo-settings-section-heading">說明</h2>
@@ -3134,6 +3149,11 @@
                   <ul>
                     <li><strong>歌詞動態背景</strong>：共 30 種，以專輯封面製作，每首歌隨機換一種，網頁顯示器也會套用。想要靜止畫面時，關閉「動態背景」。</li>
                     <li><strong>音響模式</strong>：有黑膠、盤帶、卡帶、D-50 與 PC-E 五種播放機外觀，搭配 12 種即時音量表。選「自動」時，外觀會跟著類比模擬的設定切換。</li>
+                  </ul>
+
+                  <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">遇到問題時</h4>
+                  <ul>
+                    <li><strong>執行記錄</strong>：播放中斷、裝置斷線或連線失敗時，先不要急著做其他操作，到「設定 → 執行記錄」按「匯出」，把檔案附在問題回報中。記錄包含時間、輸出裝置、音訊格式、檔案路徑與錯誤訊息，不含密碼與金鑰。只存放在這台電腦，總共不超過 5 MB，舊的內容會自動刪除。</li>
                   </ul>
                 </div>
               </div>
@@ -6274,6 +6294,7 @@
   <script defer src="lyrics-backdrop.js"></script>
   <script defer src="nav-history.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="app-log.js"></script>
   <script defer src="album-editor.js"></script>
   <script defer src="album-merge.js"></script>
   <script defer src="album-sound.js"></script>

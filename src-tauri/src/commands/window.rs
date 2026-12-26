@@ -160,6 +160,7 @@ pub fn initiate_app_shutdown(window: Window) {
         let _ = window.hide();
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(1500));
+            crate::app_log::end_session();
             std::process::exit(0);
         });
         let win = window.clone();
@@ -198,9 +199,11 @@ pub fn initiate_app_shutdown(window: Window) {
             if let Some(ts) = win.try_state::<TidalState>() {
                 ts.flush_api_cache_if_dirty();
             }
+            crate::app_log::end_session();
             std::process::exit(0);
         });
     } else {
+        crate::app_log::end_session();
         std::process::exit(0);
     }
 }

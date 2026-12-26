@@ -372,6 +372,7 @@ impl DlnaManager {
         let next_tokens = self.next_tokens.clone();
         let active_tokens = self.active_tokens.clone();
         let dev_id_owned = device_id.to_string();
+        let dev_name = dev.name.clone();
 
         tokio::spawn(async move {
             let mut was_playing = false;
@@ -381,6 +382,8 @@ impl DlnaManager {
             let mut start_time = std::time::Instant::now();
             let mut last_dur = 0.0f64;
             let mut last_pos = 0.0f64;
+            let mut last_state = String::new();
+            let mut unanswered = 0u32;
 
             while !*rx.borrow() {
                 // Adaptive low-chatter polling:
@@ -393,7 +396,18 @@ impl DlnaManager {
                     break;
                 }
 
-                if let Ok((pos, dur, track_uri)) = ctrl.get_position_info_full(&av_url, &svc_type).await {
+                let answer = ctrl.get_position_info_full(&av_url, &svc_type).await;
+                if let Err(e) = &answer {
+                    unanswered += 1;
+                    if unanswered == 3 {
+                        tracing::warn!("[DLNA] {dev_name} does not answer (last state {last_state}, {last_pos:.1} of {last_dur:.1} s): {e:#}");
+                    }
+                }
+                if let Ok((pos, dur, track_uri)) = answer {
+                    if unanswered >= 3 {
+                        tracing::info!("[DLNA] {dev_name} answers again after {unanswered} attempts");
+                    }
+                    unanswered = 0;
                     let state = ctrl.get_transport_info(&av_url, &svc_type).await
                         .unwrap_or_else(|_| "PLAYING".to_string());
 
@@ -403,6 +417,10 @@ impl DlnaManager {
                     }
 
                     let state_upper = state.to_uppercase();
+                    if state_upper != last_state {
+                        tracing::info!("[DLNA] {dev_name}: {state_upper} at {pos:.1} of {dur:.1} s");
+                        last_state.clone_from(&state_upper);
+                    }
 
                     // Check if renderer seamlessly transitioned to our queued Gapless NextURI!
                     let queued_next = next_uris.read().unwrap().get(&dev_id_owned).cloned();

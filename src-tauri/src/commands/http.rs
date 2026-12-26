@@ -168,6 +168,9 @@ pub async fn native_http_request(
 
     let status = resp.status().as_u16();
     let ok = resp.status().is_success();
+    if !ok && status != 404 {
+        tracing::warn!("[Online] HTTP {status} from {}", request.url);
+    }
 
     let mut resp_headers = HashMap::new();
     for (name, val) in resp.headers() {

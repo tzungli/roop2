@@ -30,7 +30,115 @@
   // TIDAL tracks in use (see app.js): cache cleanup on the Rust side keeps these files
   const tidalProtectIds = () => (typeof window.getTidalProtectedIds === 'function' ? window.getTidalProtectedIds() : null);
 
+  // ---------------- 執行記錄（設定 → 執行記錄） ----------------
+  // 先放進佇列再分批送出，不影響畫面；金鑰、密碼與網址參數由 Rust 端移除
+  const logQueue = [];
+  let logTimer = null;
+
+  function describeForLog(value) {
+    if (typeof value === 'string') return value;
+    if (value instanceof Error) {
+      const frames = String(value.stack || '').split('\n').filter((l) => /^\s*at |@/.test(l)).slice(0, 4).map((l) => l.trim());
+      return [`${value.name}: ${value.message}`, ...frames].join(' | ');
+    }
+    try {
+      return JSON.stringify(value) || String(value);
+    } catch (_) {
+      return String(value);
+    }
+  }
+
+  function rooLog(level, ...parts) {
+    if (logQueue.length >= 200) return;
+    logQueue.push({ level, text: parts.map(describeForLog).join(' ').slice(0, 2500) });
+    if (!logTimer) logTimer = setTimeout(sendLog, 300);
+  }
+
+  function sendLog() {
+    logTimer = null;
+    const core = getTauriCore();
+    if (!core || !core.invoke) {
+      logTimer = setTimeout(sendLog, 1000);
+      return;
+    }
+    // 不經過下面的 invoke，失敗時才不會又產生記錄
+    core.invoke('app_log_ui', { lines: logQueue.splice(0) }).catch(() => {});
+  }
+
+  window.rooLog = rooLog;
+  for (const level of ['error', 'warn']) {
+    const original = console[level].bind(console);
+    console[level] = (...parts) => {
+      original(...parts);
+      rooLog(level, ...parts);
+    };
+  }
+  window.addEventListener('error', (e) => rooLog('error', e.error || e.message, `(${e.filename}:${e.lineno})`));
+  window.addEventListener('unhandledrejection', (e) => rooLog('error', 'Unhandled:', e.reason));
+
+  // 會改變播放或裝置的指令，連同參數寫進記錄。帶有帳號或金鑰的指令只記名稱
+  const trackForLog = (t) => (t ? { file: t.filePath || t.path, format: t.formatName, sampleRate: t.sampleRate, bitDepth: t.bitDepth } : null);
+  const all = (a) => a;
+  const nameOnly = () => null;
+  const LOGGED_COMMANDS = {
+    exclusive_start: (a) => a.options,
+    exclusive_pause: all,
+    exclusive_resume: all,
+    exclusive_seek: (a) => ({ streamSeconds: a.streamSeconds }),
+    exclusive_stop: all,
+    exclusive_queue_next: (a) => a.next,
+    audio_get_sox_stream_url: all,
+    audio_get_dsd_stream_url: all,
+    audio_change_dsp: all,
+    dlna_select_device: all,
+    dlna_play_track: (a) => ({ deviceId: a.deviceId, startSec: a.startSec, ...trackForLog(a.track), dsp: a.dspOptions }),
+    dlna_queue_next_track: (a) => ({ deviceId: a.deviceId, ...trackForLog(a.track), dsp: a.dspOptions }),
+    dlna_change_dsp: (a) => ({ deviceId: a.deviceId, dsp: a.dspOptions }),
+    dlna_play_live_url: (a) => ({ ...a, coverUrl: null }),
+    dlna_pause: all,
+    dlna_resume: all,
+    dlna_stop: all,
+    dlna_seek: all,
+    slim_server_start: all,
+    slim_server_stop: all,
+    slim_play_podcast: all,
+    airplay_receiver_start: all,
+    airplay_receiver_stop: all,
+    dlna_receiver_start: all,
+    dlna_receiver_stop: all,
+    audio_capture_start: all,
+    audio_capture_stop: all,
+    spotify_connect_start: nameOnly,
+    spotify_connect_stop: all,
+    spotify_connect_begin_stream: all,
+    spotify_connect_end_stream: all,
+    spotify_connect_ctl: all,
+    radio_start: all,
+    radio_stop: all,
+    tidal_logout: nameOnly,
+    asio_probe: all,
+  };
+
+  function logCommand(cmd, args) {
+    const pick = Object.prototype.hasOwnProperty.call(LOGGED_COMMANDS, cmd) && LOGGED_COMMANDS[cmd];
+    if (!pick) return;
+    try {
+      const picked = pick(args || {});
+      // 沒有設定的項目不寫，記錄才看得清楚
+      const text = picked ? JSON.stringify(picked, (_, v) => (v === null || v === '' || v === false ? undefined : v)) : '';
+      rooLog('info', text && text !== '{}' ? `${cmd} ${text.replace(/\\\\/g, '\\')}` : cmd);
+    } catch (_) {}
+  }
+
+  // 沒有丟出例外、只在結果裡回報的失敗
+  function logRefusal(cmd, res) {
+    if (!res || typeof res !== 'object' || (res.ok !== false && res.success !== false) || res.cancelled) return;
+    const why = res.error || res.msg || res.reason;
+    if (why) rooLog('warn', `${cmd} was refused:`, res.code || '', why);
+  }
+
   async function invoke(cmd, args = {}) {
+    logCommand(cmd, args);
     let core = getTauriCore();
     if (!core) {
       for (let i = 0; i < 30; i++) {
@@ -41,13 +149,15 @@
     }
     if (core && core.invoke) {
       try {
-        return await core.invoke(cmd, args);
+        const res = await core.invoke(cmd, args);
+        logRefusal(cmd, res);
+        return res;
       } catch (err) {
         console.error(`[TauriShim] invoke "${cmd}" failed:`, err);
         throw (typeof err === 'string' ? new Error(err) : err);
       }
     }
-    console.warn(`[TauriShim] invoke "${cmd}" called before Tauri initialized:`, args);
+    console.warn(`[TauriShim] invoke "${cmd}" called before Tauri initialized`);
     return null;
   }
 
@@ -931,6 +1041,11 @@
     subsonicUpdateDspProfile: (profile) => invoke('subsonic_update_dsp_profile', { profile }),
     subsonicTailscaleStatus: () => invoke('subsonic_tailscale_status'),
     subsonicTailscaleSetEnabled: (enabled) => invoke('subsonic_tailscale_set_enabled', { enabled: !!enabled }),
+
+    // Log
+    readAppLog: (problemsOnly, limit) => invoke('app_log_read', { problemsOnly: !!problemsOnly, limit }),
+    exportAppLog: (fileName, state) => invoke('app_log_export', { fileName, state }),
+    openAppLogFolder: () => invoke('app_log_open_folder'),
 
     // App Metadata & Auto-Updater
     getAppVersion: () => '0.2.4',

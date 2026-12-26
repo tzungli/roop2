@@ -405,6 +405,7 @@ pub(super) fn format_discogs_auth_header(token: &str) -> Option<String> {
 
 pub(crate) fn set_discogs_credentials_in_memory(token: &str) {
     let t = normalize_discogs_token(token);
+    crate::app_log::hide(&t);
     if let Ok(mut guard) = DISCOGS_CREDENTIALS.write() {
         *guard = t;
     }

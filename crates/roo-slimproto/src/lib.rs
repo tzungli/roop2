@@ -657,6 +657,7 @@ impl SlimManager {
             }
             p.connection = None;
         }
+        tracing::info!("[SlimProto] {device_id} disconnected");
         let (manager, id) = (self.clone(), device_id.to_string());
         tokio::spawn(async move {
             tokio::time::sleep(RECONNECT_GRACE).await;
@@ -694,6 +695,9 @@ impl SlimManager {
             },
             b"DSCO" => {
                 let reason = data.first().copied().unwrap_or(0);
+                if reason != 0 {
+                    tracing::warn!("[SlimProto] {device_id} lost the audio stream, reason {reason}");
+                }
                 self.with_connection(device_id, connection, |p| p.playback.on_disconnect(reason));
             }
             b"SETD" => {

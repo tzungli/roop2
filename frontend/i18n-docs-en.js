@@ -101,6 +101,11 @@
                 <li><strong>Dynamic lyrics backdrop</strong>: 30 kinds, all made from the album cover, with a random one for each song, on the Web Display too. Turn off Dynamic Backdrop for a still picture.</li>
                 <li><strong>Hi-fi mode</strong>: Five player looks (vinyl, open-reel, cassette, D-50 and PC-E) with 12 live level meters. With Auto, the look follows the Analog Character setting.</li>
               </ul>
+
+              <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">When Something Goes Wrong</h4>
+              <ul>
+                <li><strong>Log</strong>: When playback stops, a device drops out or a connection fails, go to Settings → Log before doing anything else, choose Export, and attach the file to your report. The log holds times, output devices, audio formats, file paths and error messages, but no passwords or keys. It stays on this computer and never takes more than 5 MB; old entries are deleted automatically.</li>
+              </ul>
             </div>`,
 
     // ================= 使用授權範圍 =================

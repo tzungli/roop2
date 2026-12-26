@@ -125,7 +125,7 @@ impl TidalState {
                 .timeout(Duration::from_secs(12))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
-            auth_data: Arc::new(RwLock::new(initial_auth)),
+            auth_data: Arc::new(RwLock::new(initial_auth.inspect(hide_tokens))),
             api_cache: Arc::new(RwLock::new(HashMap::new())),
             api_cache_dirty: Arc::new(AtomicBool::new(false)),
             api_cache_flush_scheduled: Arc::new(AtomicBool::new(false)),
@@ -613,8 +613,26 @@ pub async fn tidal_get_stored_auth(state: State<'_, TidalState>) -> Result<Optio
     Ok(state.auth_data.read().unwrap().clone())
 }
 
+/// Keeps everything in a stored login that is named a token, secret or session out of the log.
+fn hide_tokens(auth: &serde_json::Value) {
+    match auth {
+        serde_json::Value::Object(map) => {
+            for (name, value) in map {
+                let name = name.to_ascii_lowercase();
+                match value.as_str() {
+                    Some(text) if ["token", "secret", "session"].iter().any(|n| name.contains(n)) => crate::app_log::hide(text),
+                    _ => hide_tokens(value),
+                }
+            }
+        }
+        serde_json::Value::Array(list) => list.iter().for_each(hide_tokens),
+        _ => {}
+    }
+}
+
 #[tauri::command]
 pub async fn tidal_save_auth(state: State<'_, TidalState>, data: serde_json::Value) -> Result<(), String> {
+    hide_tokens(&data);
     *state.auth_data.write().unwrap() = Some(data.clone());
     if let Some(parent) = state.cache_file.parent() {
         let _ = fs::create_dir_all(parent);
@@ -849,6 +867,7 @@ fn store_verified_tidal_auth(state: &TidalState, token: &str, json: &serde_json:
         "channel": "",
         "updatedAt": now_iso
     });
+    hide_tokens(&auth_data);
     *state.auth_data.write().unwrap() = Some(auth_data.clone());
     if let Some(parent) = state.cache_file.parent() {
         let _ = fs::create_dir_all(parent);
@@ -1657,6 +1676,7 @@ pub async fn tidal_get_stream_url(
 
     protect_tidal_tracks(&state, protect_ids);
     let track = ensure_tidal_track_cached(Some(&app), &state, &safe_id, playback_info.as_ref()).await?;
+    tracing::info!("[TIDAL] Track {safe_id} is ready: {} Hz, {} bit", track.quality.sample_rate, track.quality.bit_depth);
 
     // Prefer what the file really contains: a cached copy can differ from the offered quality.
     let offered = playback_info.as_ref().map(playback_info_quality).unwrap_or_default();

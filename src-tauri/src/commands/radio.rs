@@ -1093,6 +1093,7 @@ fn set_radio_error(inner: &Arc<RadioInner>, app: &AppHandle, sid: u64, msg: Stri
         }
         st.active = false;
         st.state = "error".to_string();
+        tracing::error!("[Radio] Gave up: {msg}");
         st.error = Some(msg);
         let _ = app.emit("radio:status", st.clone());
     }
@@ -1661,6 +1662,7 @@ fn build_radio_dsp_pipeline(
     let out_rate = pipe.output_rate();
     let dsd_rate = pipe.dsd_rate();
     let pcm_bits = pipe.pcm_bits();
+    tracing::info!("[Radio] {raw_input_rate} Hz in, {} Hz out, {pcm_bits} bit", if dsd_rate > 0 { dsd_rate } else { out_rate });
     inner.output_rate.store(out_rate, Ordering::Release);
     inner.dsd_rate.store(dsd_rate, Ordering::Release);
     inner.pcm_bits.store(pcm_bits, Ordering::Release);

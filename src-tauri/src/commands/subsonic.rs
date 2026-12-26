@@ -64,6 +64,7 @@ impl SubsonicState {
                 let _ = std::fs::write(&config_path, json_str);
             }
         }
+        crate::app_log::hide(&cfg.password);
         roo_streamer::set_subsonic_config(cfg);
 
         Self {
@@ -73,6 +74,7 @@ impl SubsonicState {
     }
 
     fn save_config(&self, cfg: &roo_streamer::SubsonicConfig) -> Result<(), String> {
+        crate::app_log::hide(&cfg.password);
         let json_str = serde_json::to_string_pretty(cfg)
             .map_err(|e| format!("序列化 OpenSubsonic 設定失敗: {}", e))?;
         std::fs::write(&self.config_path, json_str)

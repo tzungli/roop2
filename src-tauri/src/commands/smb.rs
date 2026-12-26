@@ -311,6 +311,7 @@ async fn check_reachable(host: &str) -> Result<(), String> {
 }
 
 async fn list_shares(host: String, username: String, password: String) -> Result<Vec<SmbShare>, String> {
+    crate::app_log::hide(&password);
     check_reachable(&host).await?;
     let has_account = !username.is_empty();
     let server = host.clone();

@@ -167,7 +167,7 @@ impl AirPlayManager {
 
         let init_vol = self.volumes.read().unwrap().get(device_id).copied().unwrap_or(100);
         let handle = start_raop_stream(
-            dev.ip,
+            dev.ip.clone(),
             dev.port,
             Arc::new(left_i16),
             Arc::new(right_i16),
@@ -193,6 +193,7 @@ impl AirPlayManager {
             .write()
             .unwrap()
             .insert(device_id.to_string(), handle);
+        tracing::info!("[AirPlay] {} ({}:{}): '{}' from {:.1} s", dev.name, dev.ip, dev.port, dsp.file_path, dsp.start_sec);
 
         Ok(())
     }
@@ -248,7 +249,7 @@ impl AirPlayManager {
 
         let init_vol = self.volumes.read().unwrap().get(device_id).copied().unwrap_or(100);
         let handle = start_raop_live_stream(
-            dev.ip,
+            dev.ip.clone(),
             dev.port,
             rx,
             init_vol,
@@ -269,6 +270,7 @@ impl AirPlayManager {
             .write()
             .unwrap()
             .insert(device_id.to_string(), handle);
+        tracing::info!("[AirPlay] {} ({}:{}): live audio", dev.name, dev.ip, dev.port);
 
         Ok(())
     }

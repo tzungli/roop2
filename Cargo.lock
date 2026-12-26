@@ -4003,11 +4003,13 @@ name = "rooplayer"
 version = "0.3.8"
 dependencies = [
  "anyhow",
+ "chrono",
  "crc32fast",
  "dirs 5.0.1",
  "image",
  "lofty",
  "open",
+ "regex",
  "reqwest 0.12.28",
  "rfd",
  "roo-airplay",

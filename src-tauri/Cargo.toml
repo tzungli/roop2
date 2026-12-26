@@ -24,6 +24,8 @@ open = "5.3"
 dirs = "5.0"
 sha2 = "0.10"
 crc32fast = "1.5"
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Audio fingerprints as AcoustID expects them (MIT, pure Rust)
 rusty-chromaprint = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
