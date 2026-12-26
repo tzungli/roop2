@@ -189,7 +189,10 @@ async fn main() {
     let event_state_path = window_state_path.clone();
     let event_restored_flag = window_restored.clone();
 
+    // The display language of the operating system, for i18n.js to choose the language of a first run
+    let system_language = serde_json::json!(sys_locale::get_locale().unwrap_or_default());
     tauri::Builder::default()
+        .append_invoke_initialization_script(format!("\n;window.__ROO_SYSTEM_LANGUAGE = {system_language};\n"))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tracing::info!("Second instance detected — focusing existing main window");
             if let Some(win) = app.get_webview_window("main") {

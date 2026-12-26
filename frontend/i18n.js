@@ -11,9 +11,8 @@
  *    所以不需要把 app.js 裡每個字串都改成 t()。
  * 6) I18N_MESSAGE_TEMPLATES（i18n-messages-en.js）：Toast / confirm / 狀態文字這類含插值的訊息，
  *    用「‖」當插值佔位符對照英文，編譯成 ^…$ 的 regex；原生 alert / confirm 直接攔截訊息文字再翻。
- * 預設語言：使用者選過的一律記住（localStorage rooplayer_language）；沒選過時，只有系統地區是
- * 台灣 / 中國 / 香港（zh-TW、zh-HK、zh-CN 語言標籤，或台北、香港、上海等時區）預設繁體中文，
- * 其他地區預設 English。
+ * 預設語言：使用者選過的一律記住（localStorage rooplayer_language）；第一次執行時，作業系統的
+ * 顯示語言是繁體中文（zh-TW、zh-HK、zh-MO、zh-Hant）就用繁體中文，其他語言（含簡體中文）用 English。
  */
 (function () {
   'use strict';
@@ -1936,50 +1935,26 @@
   const originalAttr = new WeakMap(); // 元素 → { attr: 原文 }
   const originalHtml = new Map();     // data-i18n-html 元素 key → 原文 innerHTML
 
-  // 預設語言：使用者選過的一律記住；沒選過時，只有台灣 / 中國 / 香港預設繁體中文，其他地區預設英文。
-  const ZH_REGIONS = ['tw', 'hk', 'cn'];
-  // 台灣、中國、香港常見的 IANA 時區（Chromium 會照系統時區回報）
-  const ZH_REGION_TIMEZONES = [
-    'taipei', 'taichung', 'kaohsiung', 'taoyuan', 'tainan', 'hualien', 'taitung', 'kinmen', 'matsu',
-    'hong kong', 'kowloon',
-    'shanghai', 'beijing', 'chongqing', 'guangzhou', 'shenzhen', 'urumqi', 'kashgar', 'harbin',
-    'changchun', 'chengdu', 'wuhan', 'xiamen', 'hangzhou', 'kunming', 'dalian', 'tianjin',
-  ];
-  function safeTimezone() {
-    try { return String((Intl.DateTimeFormat() || {}).resolvedOptions().timeZone || ''); } catch (e) { return ''; }
+  // 作業系統的顯示語言，例如 zh-TW、zh-Hant-TW、en-US。由 main.rs 在網頁載入前寫入；
+  // 沒有時（例如直接用瀏覽器開啟）改看瀏覽器語言。時區與地區格式不等於顯示語言，不列入判斷。
+  function systemLanguageTag() {
+    const nav = window.navigator || {};
+    return String(window.__ROO_SYSTEM_LANGUAGE || nav.language || '').toLowerCase().replace(/_/g, '-');
   }
-  // 測試可用 window.__I18N_TEST_LOCALES / window.__I18N_TEST_TIMEZONE 覆寫系統資訊
   function detectSystemLanguage() {
-    const testLocales = Array.isArray(window.__I18N_TEST_LOCALES) ? window.__I18N_TEST_LOCALES : null;
-    const testTimezone = typeof window.__I18N_TEST_TIMEZONE === 'string' ? window.__I18N_TEST_TIMEZONE : null;
-    const tags = [];
-    try {
-      if (testLocales) tags.push.apply(tags, testLocales);
-      else {
-        const nav = window.navigator || {};
-        if (Array.isArray(nav.languages)) tags.push.apply(tags, nav.languages);
-        if (nav.language) tags.push(nav.language);
-      }
-    } catch (e) {}
-    const joined = tags.join(' ').toLowerCase().replace(/_/g, '-');
-    const timezone = String(testTimezone || safeTimezone()).toLowerCase().replace(/_/g, ' ');
-
-    const zhRegion = ZH_REGIONS.some((region) => {
-      const re = new RegExp('zh(?:-[a-z]+)?-' + region + '(?:-|$|\\s)');
-      return re.test(joined);
-    });
-    const zoneMatch = ZH_REGION_TIMEZONES.some((hint) => timezone.indexOf(hint) !== -1);
-    if (zhRegion || zoneMatch) return 'zh-TW';
-    return 'en';
+    const parts = systemLanguageTag().split('-');
+    if (parts.indexOf('hant') !== -1) return 'zh-TW';
+    if (parts[0] !== 'zh' || parts.indexOf('hans') !== -1) return 'en';
+    return ['tw', 'hk', 'mo'].some((region) => parts.indexOf(region) !== -1) ? 'zh-TW' : 'en';
   }
 
   function resolveInitialLanguage() {
     let saved = null;
     try { saved = localStorage.getItem(LANG_KEY); } catch (e) {}
-    if (saved === 'en' || saved === 'zh-TW') return saved; // 使用者選過的語言：一律記住，不再受系統地區影響
-    const defaultLang = 'zh-TW'; // 第一次執行預設：繁體中文
-    try { localStorage.setItem(LANG_KEY, defaultLang); } catch (e) {}
-    return defaultLang;
+    if (saved === 'en' || saved === 'zh-TW') return saved; // 已記住的語言優先，不再受系統語言影響
+    const detected = detectSystemLanguage();
+    try { localStorage.setItem(LANG_KEY, detected); } catch (e) {}
+    return detected;
   }
 
   let currentLang = resolveInitialLanguage();
@@ -2272,7 +2247,7 @@
 
   window.I18N = {
     getLanguage: () => currentLang,
-    // 依系統地區推得的預設語言（使用者沒選過時才會套用）
+    // 依作業系統顯示語言推得的預設語言（使用者沒選過時才會套用）
     detectSystemLanguage: detectSystemLanguage,
     // 記憶的偏好優先；沒有偏好才用 detectSystemLanguage()
     resolveInitialLanguage: resolveInitialLanguage,

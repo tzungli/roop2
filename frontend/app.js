@@ -1717,7 +1717,7 @@ function setupLanguageControls() {
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLanguageMenu(); });
   }
 
-  // 先把介面換成上次選擇的語言；沒選過的話由 i18n.js 依系統地區決定預設值（不觸發重新渲染）
+  // 先把介面換成上次選擇的語言；沒選過的話由 i18n.js 依作業系統語言決定預設值（不觸發重新渲染）
   window.I18N.applyLanguage(window.I18N.getLanguage(), { notify: false });
   updateLanguageControlUI();
 }
