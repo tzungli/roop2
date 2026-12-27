@@ -9,6 +9,7 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
 
 use crate::discovery::Found;
 use crate::session::{error_text, Format, Session, Snapshot, FRAME};
@@ -37,6 +38,8 @@ struct Start {
     live: bool,
     port: u16,
     request: Vec<u8>,
+    /// For the display of the receiver, if the start came with it.
+    song: Option<Value>,
 }
 
 struct Track {
@@ -46,6 +49,8 @@ struct Track {
     rate: u32,
     live: bool,
     sounding: bool,
+    /// It was announced with the start, so messages about live sources are not about it.
+    own_song: bool,
 }
 
 enum Report {
@@ -59,6 +64,8 @@ enum Report {
 struct Shared {
     session: Mutex<Option<Arc<Session>>>,
     gain: Mutex<u32>,
+    /// What a live source plays, and since when that is known.
+    live_song: Mutex<Option<(Value, Instant)>>,
 }
 
 fn pcm_rate(code: u8) -> Option<u32> {
@@ -92,7 +99,7 @@ fn parse_start(d: &[u8]) -> Result<Start> {
     let request = d[24..].to_vec();
     let text = String::from_utf8_lossy(&request);
     let live = text.split_whitespace().nth(1).is_some_and(|p| !p.starts_with("/stream/"));
-    Ok(Start { kind, start_ms: d[12] as u32 * 100, live, port: u16::from_be_bytes([d[18], d[19]]), request })
+    Ok(Start { kind, start_ms: d[12] as u32 * 100, live, port: u16::from_be_bytes([d[18], d[19]]), request, song: None })
 }
 
 /// Reads whole frames of 32-bit samples, or of 32 bits of DSD.
@@ -272,7 +279,18 @@ impl Fetcher {
             }
         };
         let first = session.snapshot(id).map_or(0, |s| s.written);
-        let _ = self.reports.send(Report::Began(Track { stream: id, first, rate: format.frame_rate(), live: start.live, sounding: false }));
+        match (&start.song, &*locked(&self.shared.live_song)) {
+            (Some(song), _) => session.show(id, Some(first), song),
+            (None, Some((song, since))) => {
+                let mut song = song.clone();
+                let ms = since.elapsed().as_secs_f64() * 1000.0 * song["speed"].as_f64().unwrap_or(1.0);
+                song["position_ms"] = json!(song["position_ms"].as_i64().unwrap_or(0) + ms as i64);
+                session.show(id, Some(first), &song);
+            }
+            _ => {}
+        }
+        let own_song = start.song.is_some();
+        let _ = self.reports.send(Report::Began(Track { stream: id, first, rate: format.frame_rate(), live: start.live, sounding: false, own_song }));
         let mut frames = Vec::new();
         while source.next(&mut frames)? {
             debug_assert_eq!(frames.len() % FRAME, 0);
@@ -329,6 +347,8 @@ pub struct Player {
     underruns: u32,
     ended: bool,
     last_used: Instant,
+    /// For the next start.
+    announced: Option<Value>,
 }
 
 impl Player {
@@ -384,7 +404,8 @@ impl Player {
     }
 
     fn start(&mut self, d: &[u8]) -> Result<()> {
-        let start = parse_start(d)?;
+        let song = self.announced.take();
+        let start = Start { song, ..parse_start(d)? };
         self.last_used = Instant::now();
         self.pending += 1;
         if self.run.is_none() {
@@ -437,6 +458,14 @@ impl Player {
                 answer.extend_from_slice(self.found.name.as_bytes());
                 answer.push(0);
                 self.send(b"SETD", &answer)?;
+            }
+            b"rbnp" => self.announced = serde_json::from_slice(d).ok(),
+            b"rbnl" => {
+                let Ok(song) = serde_json::from_slice::<Value>(d) else { return Ok(()) };
+                if let (Some(t), Some(s)) = (self.tracks.back().filter(|t| !t.own_song), self.session()) {
+                    s.show(t.stream, None, &song);
+                }
+                *locked(&self.shared.live_song) = Some((song, Instant::now()));
             }
             b"audg" => {
                 if let Some(g) = d.get(10..14) {
@@ -552,7 +581,7 @@ pub fn serve(found: Found, server: u16, quit: &AtomicBool, current: impl Fn() ->
     })?;
     let mut player = Player {
         found: found.clone(),
-        shared: Arc::new(Shared { session: Mutex::new(None), gain: Mutex::new(UNITY) }),
+        shared: Arc::new(Shared { session: Mutex::new(None), gain: Mutex::new(UNITY), live_song: Mutex::new(None) }),
         socket,
         run: None,
         tracks: VecDeque::new(),
@@ -562,6 +591,7 @@ pub fn serve(found: Found, server: u16, quit: &AtomicBool, current: impl Fn() ->
         underruns: 0,
         ended: false,
         last_used: Instant::now(),
+        announced: None,
     };
     player.send(b"HELO", &hello)?;
     let result = (|| {

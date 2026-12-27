@@ -33222,6 +33222,38 @@ function webDisplayCoverSrc(cover) {
   return params.get('path') || params.get('url') || '';
 }
 
+// 電台、Podcast、Spotify Connect 與其他即時來源的曲名和封面，送到 rooNAA 的畫面；音樂檔案在開始播放時就已送出
+let _bridgeSongSent = null;
+function syncBridgeSong() {
+  const dev = state.activeAudioZone !== 'local' ? state.activeDlnaDevice : null;
+  const online = onlineSourceTrack();
+  const track = dev && dev.bridge ? (online || getSpotifyVirtualTrack()) : null;
+  if (!track) {
+    _bridgeSongSent = null;
+    return;
+  }
+  const speed = online && onlineBarMode() === 'podcast' ? _podcastSpeed : 1;
+  const positionSec = Number(getCurrentPlaybackTime()) || 0;
+  const cover = webDisplayCoverSrc(track.cover);
+  const durationSec = Number(track.duration) || 0;
+  const key = JSON.stringify([dev.id, track.id, track.title, track.artist, track.album, cover, durationSec, speed]);
+  const now = Date.now();
+  const last = _bridgeSongSent;
+  const expected = last ? last.positionSec + (last.playing ? (now - last.at) / 1000 * speed : 0) : 0;
+  if (last && last.key === key && last.playing === !!state.isPlaying && (!durationSec || Math.abs(expected - positionSec) < 2.5)) return;
+  _bridgeSongSent = { key, positionSec, playing: !!state.isPlaying, at: now };
+  window.electronAPI.slimShowSong(dev.id, {
+    title: String(track.title || ''),
+    artist: String(track.artist || ''),
+    album: String(track.album || ''),
+    cover: cover || null,
+    durationSec,
+    positionSec: durationSec ? positionSec : 0,
+    speed,
+  }).catch(() => { _bridgeSongSent = null; });
+}
+setInterval(syncBridgeSong, 1500);
+
 function syncWebDisplayState(force = false) {
   if (!window.electronAPI || !window.electronAPI.updateDisplayState) return;
   if (!getWebDisplayEnabledPref() && !force) return;

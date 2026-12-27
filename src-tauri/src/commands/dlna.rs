@@ -1813,7 +1813,14 @@ pub async fn dlna_play_live_url(
         return Err("HQPlayer 指令控制只能播放音樂檔".to_string());
     }
     if SlimManager::is_slim_id(&device_id) {
-        return slimproto::play_live(&slim, &device_id, &stream_url, sample_rate);
+        let song = slimproto::LiveSong {
+            title: title.unwrap_or_default(),
+            artist: artist.unwrap_or_default(),
+            album: album.unwrap_or_default(),
+            cover: cover_url,
+            ..Default::default()
+        };
+        return slimproto::play_live(&slim, &device_id, &stream_url, sample_rate, song);
     }
     let ticket = manager.new_ticket(&device_id);
     let _turn = ticket.turn().await;

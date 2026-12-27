@@ -68,6 +68,24 @@ pub struct SlimDevice {
     takes_32_bit: bool,
 }
 
+/// What a rooNAA receiver shows. Empty fields are left out there.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SongInfo {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Of the source, for example "FLAC 44.1 kHz / 16 bit".
+    pub format: String,
+    /// Path of its address on the stream server of this program.
+    pub cover: Option<String>,
+    pub duration_ms: Option<u64>,
+    /// Only for a live source; a file has its own position.
+    pub position_ms: i64,
+    pub speed: f64,
+    /// Where the address of the cover leads to.
+    pub port: u16,
+}
+
 /// A file to play.
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -77,12 +95,13 @@ pub struct Request {
     pub direct_dsd: bool,
     /// A podcast episode. Of `opts` only `start_sec` counts then, and `file_path` holds its address.
     pub episode: Option<OnlineAudio>,
+    pub info: Option<Arc<SongInfo>>,
 }
 
 impl Request {
     pub fn episode(address: &str, audio: OnlineAudio, start_sec: f64) -> Result<Self> {
         let opts = serde_json::from_value(serde_json::json!({ "file_path": address, "start_sec": start_sec }))?;
-        Ok(Self { opts, direct_dsd: false, episode: Some(audio) })
+        Ok(Self { opts, direct_dsd: false, episode: Some(audio), info: None })
     }
 
     pub fn wants_dsd(&self) -> bool {
@@ -92,7 +111,7 @@ impl Request {
 
 impl From<DspStreamOptions> for Request {
     fn from(opts: DspStreamOptions) -> Self {
-        Self { opts, direct_dsd: false, episode: None }
+        Self { opts, direct_dsd: false, episode: None, info: None }
     }
 }
 
@@ -180,19 +199,21 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn into_stream(self, retries: u8) -> Stream {
+    fn into_stream(self, retries: u8, for_bridge: bool) -> Stream {
         let request = match self.format {
             AudioFormat::Pcm(_) if self.source.episode.is_some() => http_request(&format!("/stream/{}/audio.pcm", self.token), None),
             // The 44-byte WAV header would be heard as a click
             AudioFormat::Pcm(_) => http_request(&format!("/stream/{}/audio.wav", self.token), Some("bytes=44-")),
             AudioFormat::Dsd { .. } => http_request(&format!("/stream/{}/audio.dsf", self.token), None),
         };
+        let info = self.source.info.clone().filter(|_| for_bridge);
         let mut s = Stream::new(Some(self.token), request, self.format, Some(self.source));
         s.start_sec = self.start_sec;
         s.lead_sec = self.lead_sec;
         s.total_sec = self.total_sec;
         s.retries = retries;
         s.finished = self.finished;
+        s.info = info;
         s
     }
 }
@@ -915,7 +936,7 @@ impl SlimManager {
                         AudioFormat::Dsd { rate } => (rate, 1),
                     };
                     outcome = Ok(Some(PlayOutcome::Playing { rate, bits }));
-                    Ok(p.playback.start(new.into_stream(retries), self.inner.stream_port, Instant::now()))
+                    Ok(p.playback.start(new.into_stream(retries, p.device.bridge), self.inner.stream_port, Instant::now()))
                 }
                 Err(e) => {
                     outcome = Err(e);
@@ -972,7 +993,7 @@ impl SlimManager {
                 return Ok(Vec::new());
             }
             outcome = Some(QueueOutcome::Queued);
-            Ok(p.playback.set_next(new.into_stream(0), self.inner.stream_port, Instant::now()))
+            Ok(p.playback.set_next(new.into_stream(0, p.device.bridge), self.inner.stream_port, Instant::now()))
         });
         if let Some(token) = unused {
             roo_streamer::cancel_progressive_stream(&token);
@@ -1002,6 +1023,12 @@ impl SlimManager {
             let stream = Stream::new(None, http_request(path, None), format, None);
             Ok(p.playback.start(stream, self.inner.stream_port, Instant::now()))
         })
+    }
+
+    /// Tells a receiver what a live source or a podcast plays, from now on and for the next start.
+    pub fn show_song(&self, device_id: &str, mut info: SongInfo) -> Result<()> {
+        info.port = self.inner.stream_port;
+        self.control(device_id, |p| Ok(if p.device.bridge { vec![Action::Send(protocol::show_song(&info)?)] } else { Vec::new() }))
     }
 
     pub fn pause(&self, device_id: &str) -> Result<()> {

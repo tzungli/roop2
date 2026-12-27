@@ -211,6 +211,17 @@ pub fn set_volume(volume: u32) -> Vec<u8> {
     message(b"audg", &p)
 }
 
+/// Not part of SlimProto: only for the receivers that this program represents as players. It belongs
+/// to the next start.
+pub fn announce_song(info: &crate::SongInfo) -> Result<Vec<u8>> {
+    Ok(message(b"rbnp", &serde_json::to_vec(info)?))
+}
+
+/// The same for a live source, whose title changes while it plays.
+pub fn show_song(info: &crate::SongInfo) -> Result<Vec<u8>> {
+    Ok(message(b"rbnl", &serde_json::to_vec(info)?))
+}
+
 pub struct StreamStart<'a> {
     pub format: AudioFormat,
     /// Compressed or raw data to collect before decoding starts.

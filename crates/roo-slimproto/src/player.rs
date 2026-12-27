@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::protocol::{self, AudioFormat, Stat, StreamStart};
-use crate::Request;
+use crate::{Request, SongInfo};
 
 /// A player that has everything decoded but never starts holds less audio than it wants to buffer.
 const NEVER_STARTS: Duration = Duration::from_secs(5);
@@ -58,6 +58,8 @@ pub struct Stream {
     pub retries: u8,
     /// For a podcast episode: set once it was handed over to its end.
     pub finished: Option<Arc<AtomicBool>>,
+    /// Only for a receiver that shows it.
+    pub info: Option<Arc<SongInfo>>,
     sent_at: Option<Instant>,
     started: bool,
     decoded_at: Option<Instant>,
@@ -78,6 +80,7 @@ impl Stream {
             total_sec: 0.0,
             retries: 0,
             finished: None,
+            info: None,
             sent_at: None,
             started: false,
             decoded_at: None,
@@ -170,7 +173,16 @@ impl Playback {
         match msg {
             Ok(m) => {
                 stream.sent_at = Some(now);
-                Some(Action::Send(m))
+                let info = stream.info.as_ref().map(|i| SongInfo {
+                    position_ms: ((stream.start_sec - stream.lead_sec * stream.speed()) * 1000.0) as i64,
+                    duration_ms: i.duration_ms.or((stream.total_sec > 0.0).then_some((stream.total_sec * 1000.0) as u64)),
+                    speed: stream.speed(),
+                    port: stream_port,
+                    ..SongInfo::clone(i)
+                });
+                // In one message, so that nothing comes between
+                let announced = info.and_then(|i| protocol::announce_song(&i).ok()).unwrap_or_default();
+                Some(Action::Send([announced, m].concat()))
             }
             Err(e) => {
                 tracing::error!("[SlimProto] {e}");

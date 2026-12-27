@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use roo_bridge::session::{Format, Session};
 use roo_bridge::{discovery, wire, Bridge};
-use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, Request, SlimEvent, SlimManager};
+use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, Request, SlimEvent, SlimManager, SongInfo};
 use roo_streamer::DspStreamOptions;
 
 fn free_port() -> u16 {
@@ -113,6 +113,7 @@ impl Receiver {
             .env("ROONA_DATA", &dir.0)
             .env("ROONA_SIMULATED_DAC", &heard)
             .env("ROONA_SIMULATED_PPM", ppm.to_string())
+            .env("ROONA_MTU", "9000")
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
@@ -130,6 +131,23 @@ impl Receiver {
         let mut all = String::new();
         s.read_to_string(&mut all).unwrap();
         all.split_once("\r\n\r\n").unwrap().1.to_string()
+    }
+
+    /// What the receiver shows at the moment.
+    fn now(&self) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&self.page("/api/status")).unwrap()["now"].clone()
+    }
+
+    fn until(&self, what: &str, f: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let n = self.now();
+            if f(&n) {
+                return n;
+            }
+            assert!(Instant::now() < deadline, "{what}: {n}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 
     /// Everything the DAC got, without the silence before the first sound.
@@ -214,7 +232,7 @@ async fn dsd512_arrives_bit_for_bit() {
     let r = Receiver::start(&dir, -60, "{}");
     let s = connect(&r).await;
     let (file, want) = dir.dsf("a.dsf", 22_579_200, 22_579_200 / 8 / 4096 * 4);
-    let request = Request { opts: opts(&file), direct_dsd: true, episode: None };
+    let request = Request { opts: opts(&file), direct_dsd: true, episode: None, info: None };
     assert_eq!(s.manager.play(&s.id, request).await.unwrap(), PlayOutcome::Playing { rate: 22_579_200, bits: 1 });
     assert_eq!(s.until_end().await, [PlayerEvent::Ended]);
     same(&r.heard(0x69), &want);
@@ -258,12 +276,52 @@ async fn pause_jump_volume_and_another_rate() {
     assert!(std::fs::read(&r.heard).unwrap()[before + 200_000..].iter().all(|b| *b == 0), "silent at volume 0");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ROONA_EXE"]
+async fn songs_are_shown_while_they_are_heard() {
+    let dir = Dir::new("songs");
+    let r = Receiver::start(&dir, 0, "{}");
+    let s = connect(&r).await;
+    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontend/icon.png");
+    std::fs::create_dir_all(dir.0.join("art")).unwrap();
+    std::fs::copy(icon, dir.0.join("art/a.png")).unwrap();
+    roo_streamer::register_cover_dirs(vec![dir.0.join("art")]);
+    let song = |title: &str, file: &Path, cover: Option<&str>| {
+        let cover = cover.map(|c| dir.0.join("art").join(c).to_string_lossy().into_owned());
+        let info = SongInfo { title: title.into(), artist: "歌手".into(), format: "WAV".into(), cover: roo_streamer::register_screen_cover(cover, Some(file.to_string_lossy().into())), ..Default::default() };
+        Request { info: Some(Arc::new(info)), ..opts(file).into() }
+    };
+    let (a, b) = (dir.wav("a.wav", 48_000, 16, &noise(1, 48_000 * 4 * 5)), dir.wav("b.wav", 48_000, 16, &noise(2, 48_000 * 4 * 4)));
+    s.manager.play(&s.id, song("A", &a, Some("a.png"))).await.unwrap();
+    s.manager.queue_next(&s.id, song("B", &b, None)).await.unwrap();
+    let began = Instant::now();
+    let n = r.until("the first song", |n| n["title"] == "A" && n["cover"].is_string());
+    assert_eq!((&n["artist"], &n["duration_s"], n["format"].as_str()), (&"歌手".into(), &5.0.into(), Some("WAV")));
+    let n = r.until("the second song", |n| n["title"] == "B");
+    assert!(n["position_s"].as_f64().unwrap() < 0.5 && began.elapsed() > Duration::from_secs(3), "{n}, after {:?}", began.elapsed());
+    assert!(n["cover"].is_null());
+    s.manager.seek(&s.id, 2.0).await.unwrap();
+    r.until("the position after a jump", |n| n["title"] == "B" && n["position_s"].as_f64().is_some_and(|p| (1.9..3.0).contains(&p)));
+    s.until_end().await;
+    r.until("nothing after the end", |n| n.is_null());
+
+    // Podcasts and live sources tell their titles separately, before the start or during it
+    let live = |title: &str, position_ms| SongInfo { title: title.into(), speed: 1.0, position_ms, duration_ms: Some(60_000), ..Default::default() };
+    s.manager.show_song(&s.id, live("C", 30_000)).unwrap();
+    s.manager.play(&s.id, opts(&a)).await.unwrap();
+    r.until("a title from before the start", |n| n["title"] == "C" && n["position_s"].as_f64().is_some_and(|p| (30.0..34.0).contains(&p)));
+    s.manager.show_song(&s.id, live("D", 0)).unwrap();
+    r.until("the next title", |n| n["title"] == "D" && n["position_s"].as_f64().is_some_and(|p| p < 1.0));
+}
+
 /// Passes on UDP and TCP. Drops, repeats and reorders UDP packets, and cuts the TCP connections.
 struct BadNetwork {
     port: u16,
     cut: Arc<AtomicBool>,
     /// Holds everything back for a moment again and again, as Wi-Fi does. Milliseconds.
     stall: Arc<AtomicU64>,
+    /// Largest IP packet that gets through, as with a switch without jumbo frames.
+    limit: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -272,13 +330,14 @@ impl BadNetwork {
         use std::net::{TcpListener, TcpStream, UdpSocket};
         let port = free_port();
         let (cut, dropped, stall) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let limit = Arc::new(AtomicU64::new(9000));
         let front = UdpSocket::bind(("127.0.0.1", port)).unwrap();
         let back = UdpSocket::bind("127.0.0.1:0").unwrap();
         back.connect(("127.0.0.1", to)).unwrap();
         let sender = Arc::new(std::sync::Mutex::new(None));
         {
             let (front, back, sender) = (front.try_clone().unwrap(), back.try_clone().unwrap(), sender.clone());
-            let (dropped, cut, stall) = (dropped.clone(), cut.clone(), stall.clone());
+            let (dropped, cut, stall, limit) = (dropped.clone(), cut.clone(), stall.clone(), limit.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 9000];
                 let mut held: Option<Vec<u8>> = None;
@@ -290,6 +349,9 @@ impl BadNetwork {
                         stalled = Instant::now();
                     }
                     *sender.lock().unwrap() = Some(from);
+                    if len as u64 + 28 > limit.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     n += 1;
                     let x = n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56;
                     if x < 8 || cut.load(Ordering::SeqCst) {
@@ -341,7 +403,7 @@ impl BadNetwork {
                 });
             }
         });
-        Self { port, cut, stall, dropped }
+        Self { port, cut, stall, limit, dropped }
     }
 }
 
@@ -369,6 +431,29 @@ fn send_all(session: &Session, format: Format, bits: u16, data: &[u8], during: i
     }
 }
 
+#[test]
+#[ignore = "needs ROONA_EXE"]
+fn a_title_that_changes_during_an_interruption_is_shown_after_it() {
+    let dir = Dir::new("cut_title");
+    let r = Receiver::start(&dir, 0, "{}");
+    let net = BadNetwork::start(r.port);
+    let session = Session::connect(([127, 0, 0, 1], net.port).into(), "test").unwrap();
+    let id = session.open(Format { dsd: false, rate: 48_000 }, 16, 300, None).unwrap();
+    let song = |title: &str| serde_json::json!({ "title": title, "speed": 1.0, "position_ms": 0, "port": 1 });
+    let (stop, began) = (AtomicBool::new(false), Instant::now());
+    std::thread::scope(|t| {
+        t.spawn(|| while began.elapsed() < Duration::from_secs(15) && session.write(id, &[0; 8000], &stop) {});
+        session.show(id, Some(0), &song("before"));
+        r.until("the first title", |n| n["title"] == "before");
+        net.cut.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        session.show(id, None, &song("during"));
+        net.cut.store(false, Ordering::SeqCst);
+        r.until("the title from the interruption", |n| n["title"] == "during");
+        stop.store(true, Ordering::SeqCst);
+    });
+}
+
 /// 3% of the packets are lost, and the cable is out for a moment.
 #[test]
 #[ignore = "needs ROONA_EXE"]
@@ -387,6 +472,30 @@ fn losses_and_a_cut_connection_are_not_heard() {
     assert!(net.dropped.load(Ordering::SeqCst) > 100);
     assert_eq!(s.underruns, 0);
     same(&r.heard(0), &data);
+}
+
+/// Jumbo frames are used as far as the network carries them, otherwise smaller packets.
+#[test]
+#[ignore = "needs ROONA_EXE"]
+fn large_packets_only_where_they_arrive() {
+    let data = noise(7, 22_579_200 / 4 * 2);
+    for (limit, expected) in [(9000, 9000), (4200, 4000), (1500, 1500)] {
+        let dir = Dir::new(&format!("jumbo{limit}"));
+        let r = Receiver::start(&dir, 0, r#"{"network":{"jumbo":true},"transport":{"mtu":9000}}"#);
+        let net = BadNetwork::start(r.port);
+        net.limit.store(limit, Ordering::SeqCst);
+        let session = Session::connect(format!("127.0.0.1:{}", net.port).parse().unwrap(), "test").unwrap();
+        let mut largest = 0;
+        let s = send_all(&session, Format { dsd: true, rate: 22_579_200 }, 1, &data, || {
+            std::thread::sleep(Duration::from_millis(300));
+            let v: serde_json::Value = serde_json::from_str(&r.page("/api/status")).unwrap();
+            largest = v["stream"]["largest"].as_u64().unwrap();
+        });
+        // Only full frames are sent
+        assert!((expected - 16..=expected).contains(&largest), "{limit}: {largest}");
+        assert_eq!(s.underruns, 0);
+        same(&r.heard(0x69), &data);
+    }
 }
 
 /// The settings of 低延遲 on the page of rooNAA.

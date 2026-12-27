@@ -419,7 +419,7 @@ async fn dsd_files_arrive_untouched_from_any_position() {
     let path = std::env::temp_dir().join(format!("roo_slim_{}_direct.dsf", std::process::id()));
     std::fs::write(&path, &file).unwrap();
     let f = TempWav(path);
-    let request = roo_slimproto::Request { opts: f.opts(), direct_dsd: true, episode: None };
+    let request = roo_slimproto::Request { opts: f.opts(), direct_dsd: true, episode: None, info: None };
 
     let mut p = FakePlayer::connect(&s, 705_600).await;
     s.manager.set_volume(ID, 100).unwrap();

@@ -93,6 +93,8 @@ struct Out {
     error_avg: f64,
     drift: f64,
     steered_at: Option<Instant>,
+    /// What the receiver was told to show, to tell it again after an interruption.
+    songs: Vec<Value>,
 }
 
 impl Out {
@@ -122,6 +124,7 @@ impl Out {
             error_avg: 0.0,
             drift: 0.0,
             steered_at: None,
+            songs: Vec::new(),
         }
     }
 
@@ -214,6 +217,8 @@ struct Inner {
     /// The largest packet that is known to arrive.
     largest: u16,
     next_stream: Mutex<u32>,
+    /// The address of this computer that the receiver can reach.
+    own_ip: Mutex<IpAddr>,
 }
 
 /// Closes the connection when it is dropped.
@@ -282,6 +287,7 @@ impl Session {
         if largest < transport.mtu {
             tracing::warn!("[RooBridge] packets of {} bytes do not arrive, using {largest}", transport.mtu);
         }
+        let own_ip = socket.local_addr()?.ip();
         let (tx, answers) = mpsc::channel();
         let inner = Arc::new(Inner {
             peer,
@@ -294,6 +300,7 @@ impl Session {
             quit: AtomicBool::new(false),
             largest: largest.max(1500),
             next_stream: Mutex::new(1),
+            own_ip: Mutex::new(own_ip),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce(Arc<Inner>) + Send>| {
             let inner = inner.clone();
@@ -412,6 +419,36 @@ impl Session {
         let _ = self.inner.tell(&json!({ "op": "gain", "gain": gain }));
     }
 
+    /// Tells the receiver what plays from a frame of the stream on, or from now on. The path of the
+    /// cover becomes an address of this computer.
+    pub fn show(&self, id: u32, from: Option<u64>, song: &Value) {
+        let own = *locked(&self.inner.own_ip);
+        let cover = song["cover"].as_str().map(|c| format!("http://{}:{}{c}", own.to_canonical(), song["port"]));
+        let mut m = json!({ "op": "now_playing", "stream": id, "from": from, "cover": cover });
+        for key in ["title", "artist", "album", "format", "duration_ms", "position_ms", "speed"] {
+            if !song[key].is_null() {
+                m[key] = song[key].clone();
+            }
+        }
+        {
+            let mut shared = locked(&self.inner.shared);
+            if !shared.receiver["features"].as_array().is_some_and(|f| f.iter().any(|f| f == "now_playing")) {
+                return;
+            }
+            let Some(o) = shared.out.as_mut().filter(|o| o.id == id) else { return };
+            let mut kept = m.clone();
+            let at = from.unwrap_or(o.played_now(Instant::now()) as u64);
+            kept["from"] = json!(at);
+            o.songs.retain(|s| s["from"].as_u64() < Some(at));
+            // The one that is heard and the one behind it
+            if o.songs.len() > 1 {
+                o.songs.remove(0);
+            }
+            o.songs.push(kept);
+        }
+        let _ = self.inner.tell(&m);
+    }
+
     pub fn close(&self) {
         let id = locked(&self.inner.shared).out.take().map(|o| o.id);
         self.inner.changed.notify_all();
@@ -509,6 +546,9 @@ impl Inner {
                 Ok((socket, reader, welcome)) if welcome["resumed"] == true => {
                     tracing::info!("[RooBridge] {} is back", self.peer.ip());
                     locked(&self.shared).transport = parse_transport(&welcome["transport"]);
+                    if let Ok(a) = socket.local_addr() {
+                        *locked(&self.own_ip) = a.ip();
+                    }
                     *locked(&self.writer) = Some(socket);
                     self.tell_state();
                     return Some(reader);
@@ -534,6 +574,7 @@ impl Inner {
                 Some(o) => {
                     messages.push(json!({ "op": if o.paused { "pause" } else { "resume" }, "stream": o.id }));
                     messages.push(json!({ "op": "end", "stream": o.id, "frames": o.end }));
+                    messages.extend(o.songs.iter().cloned());
                 }
                 None => messages.push(json!({ "op": "close", "stream": latest })),
             }

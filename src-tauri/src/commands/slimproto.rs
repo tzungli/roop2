@@ -2,9 +2,10 @@
 //! differs is here.
 
 use roo_slimproto::protocol::{AudioFormat, PcmFormat};
-use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, Request, SlimDevice, SlimEvent, SlimManager, SlimStatus};
+use roo_slimproto::{PlayOutcome, PlayerEvent, QueueOutcome, Request, SlimDevice, SlimEvent, SlimManager, SlimStatus, SongInfo};
 use roo_streamer::{OnlineAudio, OnlineSource, StreamChange};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const LIVE_SOURCES: [&str; 3] = ["/radio-rx/live", "/capture-rx/live", "/airplay-receiver/live"];
@@ -118,7 +119,73 @@ fn request(path: &str, track: &Value, dsp: &Option<Value>, start_sec: f64) -> (R
             r => r,
         };
     }
-    (Request { opts, direct_dsd: plan.is_direct_dsd, episode: None }, plan.pcm_hz.filter(|_| !plan.is_dsd))
+    (Request { opts, direct_dsd: plan.is_direct_dsd, episode: None, info: Some(Arc::new(song_info(track, path))) }, plan.pcm_hz.filter(|_| !plan.is_dsd))
+}
+
+/// Chinese texts are shown in Traditional Chinese, as in the player itself.
+fn shown_texts(title: &str, artist: &str, album: &str) -> SongInfo {
+    let script = roo_library::han_traditional::Script::of([title, artist, album]);
+    SongInfo { title: script.text(title), artist: script.name(artist), album: script.text(album), speed: 1.0, ..Default::default() }
+}
+
+fn source_format(track: &Value, path: &str) -> String {
+    let number = |keys: &[&str]| keys.iter().find_map(|k| track[*k].as_f64()).unwrap_or(0.0);
+    let kind = path.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_uppercase());
+    let rate = number(&["sampleRate"]);
+    if kind == "DSF" || kind == "DFF" {
+        let base = if rate as u64 % 44_100 == 0 { 44_100.0 } else { 48_000.0 };
+        return if rate >= 2_822_400.0 { format!("{kind} DSD{}", rate / base) } else { kind };
+    }
+    let bits = number(&["bitDepth", "bitsPerSample"]);
+    match (rate > 0.0, bits > 0.0) {
+        (true, true) => format!("{kind} {} kHz / {bits} bit", rate / 1000.0),
+        (true, false) => format!("{kind} {} kHz", rate / 1000.0),
+        _ => kind,
+    }
+}
+
+/// What a rooNAA receiver shows for a file.
+fn song_info(track: &Value, path: &str) -> SongInfo {
+    let text = |key: &str| track[key].as_str().unwrap_or("");
+    let cover = [text("cover"), text("coverPath")].into_iter().find(|c| !c.is_empty()).map(str::to_string);
+    let mut info = shown_texts(text("title"), text("artist"), text("album"));
+    info.format = source_format(track, path);
+    info.duration_ms = track["duration"].as_f64().filter(|d| *d > 0.0).map(|d| (d * 1000.0) as u64);
+    info.cover = roo_streamer::register_screen_cover(cover, Some(path.to_string()));
+    info
+}
+
+/// What a live source or a podcast plays. The window sends it whenever that changes.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
+pub struct LiveSong {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub format: String,
+    pub cover: Option<String>,
+    pub duration_sec: f64,
+    pub position_sec: f64,
+    pub speed: f64,
+}
+
+impl LiveSong {
+    fn info(self) -> SongInfo {
+        let mut info = shown_texts(&self.title, &self.artist, &self.album);
+        let ms = |s: f64| if s.is_finite() && s > 0.0 { (s * 1000.0) as u64 } else { 0 };
+        info.format = self.format;
+        info.position_ms = ms(self.position_sec) as i64;
+        info.duration_ms = Some(ms(self.duration_sec)).filter(|d| *d > 0);
+        info.speed = if self.speed > 0.0 { self.speed } else { 1.0 };
+        info.cover = self.cover.and_then(|c| roo_streamer::register_screen_cover(Some(c), None));
+        info
+    }
+}
+
+#[tauri::command]
+pub fn slim_show_song(slim: State<'_, SlimManager>, device_id: String, song: LiveSong) -> Result<(), String> {
+    slim.show_song(&device_id, song.info()).map_err(|e| e.to_string())
 }
 
 fn playable_file(track: &Value) -> Result<&str, String> {
@@ -205,8 +272,9 @@ fn live_request(stream_url: &str, sample_rate: Option<u32>) -> Result<(String, A
     Ok((path, format))
 }
 
-pub fn play_live(slim: &SlimManager, device_id: &str, stream_url: &str, sample_rate: Option<u32>) -> Result<Value, String> {
+pub fn play_live(slim: &SlimManager, device_id: &str, stream_url: &str, sample_rate: Option<u32>, song: LiveSong) -> Result<Value, String> {
     let (path, format) = live_request(stream_url, sample_rate)?;
+    let _ = slim.show_song(device_id, song.info());
     slim.play_live(device_id, &path, format).map_err(|e| e.to_string())?;
     Ok(json!({ "success": true, "ok": true, "protocol": "slimproto" }))
 }

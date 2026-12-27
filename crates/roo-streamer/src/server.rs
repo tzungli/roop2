@@ -315,6 +315,24 @@ pub fn register_cover_for_token(token: &str, cover_path: Option<String>, file_pa
     write.insert(token.to_string(), (cover_path, file_path));
 }
 
+/// Covers for a receiver with a screen of its own, which are larger than those for other devices.
+const SCREEN_COVER: &str = "screen-";
+
+/// Makes a cover available to a receiver with a screen. Returns the path of its address, which stays
+/// the same for the same cover.
+pub fn register_screen_cover(cover: Option<String>, file_path: Option<String>) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let cover = cover.filter(|c| !c.trim().is_empty());
+    if cover.is_none() && file_path.is_none() {
+        return None;
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    (&cover, &file_path).hash(&mut h);
+    let token = format!("{SCREEN_COVER}{:016x}", h.finish());
+    register_cover_for_token(&token, cover, file_path);
+    Some(format!("/cover/{token}/cover.jpg"))
+}
+
 pub struct StreamServerState;
 
 pub struct StreamServer {
@@ -619,19 +637,51 @@ async fn serve_cover_for_token(token: &str) -> Response {
         let read = COVER_TOKEN_REGISTRY.read().unwrap();
         read.get(token).cloned()
     };
+    let for_screen = token.starts_with(SCREEN_COVER);
     let (cover_path, file_path) = pair.unwrap_or((None, None));
     let is_remote = cover_path.as_deref().is_some_and(|p| p.starts_with("http://") || p.starts_with("https://"));
     let q = CoverQuery {
         path: cover_path,
         url: None,
         file_path,
-        size: Some(360),
+        size: Some(if for_screen { 0 } else { 360 }),
     };
     let resp = resolve_cover_response(q).await;
+    if for_screen {
+        return fit_cover_for_screen(resp).await;
+    }
     if is_remote {
         fit_cover_for_device(resp).await
     } else {
         resp
+    }
+}
+
+/// Without a cover there is no answer, so that the receiver shows its own placeholder.
+async fn fit_cover_for_screen(resp: Response) -> Response {
+    const MAX_SIDE: u32 = 1200;
+    const MAX_BYTES: usize = 600 * 1024;
+    let data = axum::body::to_bytes(resp.into_body(), MAX_COVER_BYTES).await.unwrap_or_default();
+    let Some(mime) = sniff_image_mime(&data).filter(|_| data.as_ref() != FALLBACK_JPEG) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if mime == "image/jpeg" && data.len() <= MAX_BYTES {
+        return dlna_image_response(StatusCode::OK, mime, data.to_vec());
+    }
+    let jpeg = tokio::task::spawn_blocking(move || {
+        let mut img = image::load_from_memory(&data).ok()?;
+        if img.width().max(img.height()) > MAX_SIDE {
+            img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::CatmullRom);
+        }
+        let mut out = Vec::new();
+        // JPEG has no transparency
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+        img.to_rgb8().write_with_encoder(encoder).ok()?;
+        Some(out)
+    });
+    match jpeg.await.ok().flatten() {
+        Some(jpeg) => dlna_image_response(StatusCode::OK, "image/jpeg", jpeg),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
