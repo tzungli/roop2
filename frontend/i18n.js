@@ -1582,6 +1582,7 @@
     '透過 AirPlay 串流': 'Via AirPlay',
     '透過 DLNA / UPnP 串流': 'Via DLNA / UPnP',
     '透過 Squeezelite 串流': 'Via Squeezelite',
+    '透過 Roo Bridge 串流': 'Via Roo Bridge',
     '透過 HQPlayer 串流': 'Via HQPlayer',
     '瀏覽': 'Browse',
   };
@@ -1829,6 +1830,7 @@
     [/^正在於閒置時補抓本機專輯評分（剩餘 (\d+) 張）\.\.\.$/, 'Fetching community ratings while idle ($1 remaining)...'],
     [/^透過 AirPlay 串流, (.+)$/, 'Via AirPlay, $1'],
     [/^透過 Squeezelite 串流, (.+)$/, 'Via Squeezelite, $1'],
+    [/^透過 Roo Bridge 串流, (.+)$/, 'Via Roo Bridge, $1'],
     [/^透過 HQPlayer 串流, (.+)$/, 'Via HQPlayer, $1'],
     [/^HQPlayer（指令控制） \(HQPlayer\)$/, 'HQPlayer (Control)'],
     [/^已連線 (\d+) 台$/, '$1 connected'],

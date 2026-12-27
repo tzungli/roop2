@@ -68,6 +68,22 @@ pub fn forward_events(app: AppHandle) {
     });
 }
 
+/// rooNA receivers appear as players of the SlimProto server, also while Squeezelite is switched off.
+pub fn start_bridge(app: AppHandle) {
+    tokio::spawn(async move {
+        let started = match app.state::<SlimManager>().start_internal().await {
+            Ok(port) => roo_bridge::Bridge::start(port).map_err(anyhow::Error::from),
+            Err(e) => Err(e),
+        };
+        match started {
+            Ok(bridge) => {
+                app.manage(bridge);
+            }
+            Err(e) => tracing::error!("[RooBridge] {e:#}"),
+        }
+    });
+}
+
 pub fn unified_json(dev: &SlimDevice) -> Value {
     json!({
         "id": dev.id,
@@ -80,6 +96,8 @@ pub fn unified_json(dev: &SlimDevice) -> Value {
         "isLocal": false,
         "maxSampleRate": dev.max_sample_rate,
         "takesDsd": dev.takes_dsd,
+        "maxDsdRate": dev.max_dsd_rate,
+        "bridge": dev.bridge,
     })
 }
 

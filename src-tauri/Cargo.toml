@@ -39,6 +39,7 @@ roo-dlna = { path = "../crates/roo-dlna" }
 roo-airplay = { path = "../crates/roo-airplay" }
 roo-library = { path = "../crates/roo-library" }
 roo-slimproto = { path = "../crates/roo-slimproto" }
+roo-bridge = { path = "../crates/roo-bridge" }
 roo-hqp = { path = "../crates/roo-hqp" }
 symphonia = { workspace = true }
 

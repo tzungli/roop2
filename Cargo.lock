@@ -3900,6 +3900,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "roo-bridge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roo-slimproto",
+ "roo-streamer",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "roo-decoder"
 version = "0.1.0"
 dependencies = [
@@ -4023,6 +4037,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rfd",
  "roo-airplay",
+ "roo-bridge",
  "roo-decoder",
  "roo-dlna",
  "roo-dsp",

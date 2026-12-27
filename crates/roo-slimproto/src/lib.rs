@@ -60,6 +60,10 @@ pub struct SlimDevice {
     pub ip: String,
     pub max_sample_rate: u32,
     pub takes_dsd: bool,
+    /// Bit rate of the highest DSD.
+    pub max_dsd_rate: u32,
+    /// Reached over Roo Bridge instead of being a SlimProto player.
+    pub bridge: bool,
     #[serde(skip)]
     takes_32_bit: bool,
 }
@@ -129,6 +133,8 @@ struct Player {
     playback: Playback,
     /// Changes with every request that makes earlier preparations pointless.
     request: u64,
+    /// Belongs to this program and does not depend on the server for other players.
+    internal: bool,
 }
 
 struct Server {
@@ -143,6 +149,7 @@ struct Inner {
     players: Mutex<HashMap<String, Player>>,
     server: Mutex<Option<Server>>,
     accepting: AtomicBool,
+    internal: Mutex<Option<(u16, AbortHandle)>>,
     /// Two switches in a row must not start the server twice.
     switching: tokio::sync::Mutex<()>,
     last_error: Mutex<Option<String>>,
@@ -243,20 +250,20 @@ fn prepare(source: &Request, device: &SlimDevice, full_volume: bool, previous: O
         });
     }
     if source.wants_dsd() && full_volume && device.takes_dsd {
-        if let Some(p) = prepare_dsd(source, device.max_sample_rate, previous)? {
+        if let Some(p) = prepare_dsd(source, device.max_dsd_rate, previous)? {
             return Ok(p);
         }
     }
     prepare_pcm(source, device, previous)
 }
 
-/// `None` if the player supports none of the rates.
+/// `None` if the player supports none of the rates. `max` is a bit rate.
 fn prepare_dsd(source: &Request, max: u32, previous: Option<(&str, AudioFormat)>) -> Result<Option<Prepared>> {
     let opts = &source.opts;
     if source.direct_dsd {
         let token = new_token();
         return Ok(match roo_streamer::register_dsd_file_stream(&token, std::path::Path::new(&opts.file_path), opts.start_sec) {
-            Ok(i) if protocol::dsd_fits(i.rate, max) => {
+            Ok(i) if i.rate <= max => {
                 let format = AudioFormat::Dsd { rate: i.rate };
                 Some(Prepared { token, format, source: source.clone(), start_sec: i.start_sec, lead_sec: 0.0, total_sec: i.total_sec, finished: None })
             }
@@ -274,7 +281,7 @@ fn prepare_dsd(source: &Request, max: u32, previous: Option<(&str, AudioFormat)>
     let mode = opts.dsd_mode.as_deref().unwrap_or("").trim().to_lowercase();
     let wanted: u32 = mode.strip_prefix("dsd").and_then(|m| m.parse().ok()).unwrap_or(64);
     let base = |family_48k: bool| if family_48k { 48_000 } else { 44_100 };
-    let multiplier = |family_48k: bool| [512, 256, 128, 64].into_iter().find(|m| *m <= wanted && protocol::dsd_fits(base(family_48k) * m, max));
+    let multiplier = |family_48k: bool| [512, 256, 128, 64].into_iter().find(|m| *m <= wanted && base(family_48k) * m <= max);
     let mut family_48k = opts.dsd_48k == Some(true);
     if family_48k && multiplier(true) < multiplier(false) {
         family_48k = false;
@@ -374,6 +381,7 @@ impl SlimManager {
                 players: Mutex::new(HashMap::new()),
                 server: Mutex::new(None),
                 accepting: AtomicBool::new(false),
+                internal: Mutex::new(None),
                 switching: tokio::sync::Mutex::new(()),
                 last_error: Mutex::new(None),
                 volumes: Volumes::load(volume_file),
@@ -413,7 +421,7 @@ impl SlimManager {
         SlimStatus {
             running,
             discovery,
-            players: locked(&self.inner.players).len(),
+            players: locked(&self.inner.players).values().filter(|p| !p.internal).count(),
             error: locked(&self.inner.last_error).clone(),
         }
     }
@@ -448,7 +456,7 @@ impl SlimManager {
             }
         })?;
         self.inner.accepting.store(true, Ordering::SeqCst);
-        let mut tasks = vec![tokio::spawn(self.clone().accept(listener)).abort_handle()];
+        let mut tasks = vec![tokio::spawn(self.clone().accept(listener, false)).abort_handle()];
         let discovery = match UdpSocket::bind(("0.0.0.0", port)).await {
             Ok(socket) => {
                 tasks.push(tokio::spawn(answer_discovery(socket)).abort_handle());
@@ -463,30 +471,50 @@ impl SlimManager {
         Ok(Server { tasks, discovery })
     }
 
-    /// Stops all players and accepts no more.
+    /// Accepts players that are part of this program, on a port that only this computer can reach.
+    /// Works without the server for other players. Returns the port.
+    pub async fn start_internal(&self) -> Result<u16> {
+        let _guard = self.inner.switching.lock().await;
+        if let Some((port, _)) = &*locked(&self.inner.internal) {
+            return Ok(*port);
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let task = tokio::spawn(self.clone().accept(listener, true)).abort_handle();
+        *locked(&self.inner.internal) = Some((port, task));
+        Ok(port)
+    }
+
+    /// Stops all players and accepts no more, except for those of [`Self::start_internal`].
     pub async fn stop_server(&self) -> SlimStatus {
         let _guard = self.inner.switching.lock().await;
-        self.stop_now();
+        self.stop_now(false);
         *locked(&self.inner.last_error) = None;
         self.status()
     }
 
     /// For the end of the program: returns when the players have been told to stop.
     pub async fn shut_down(&self) {
-        if self.stop_now() {
+        if self.stop_now(true) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 
     /// `false` if there was no player.
-    fn stop_now(&self) -> bool {
+    fn stop_now(&self, internal: bool) -> bool {
+        if internal {
+            if let Some((_, task)) = locked(&self.inner.internal).take() {
+                task.abort();
+            }
+        }
         if let Some(server) = locked(&self.inner.server).take() {
             server.tasks.iter().for_each(AbortHandle::abort);
         }
         let players: Vec<(String, Player)> = {
             let mut players = locked(&self.inner.players);
             self.inner.accepting.store(false, Ordering::SeqCst);
-            players.drain().collect()
+            let ids: Vec<String> = players.iter().filter(|(_, p)| internal || !p.internal).map(|(id, _)| id.clone()).collect();
+            ids.into_iter().filter_map(|id| players.remove_entry(&id)).collect()
         };
         if players.is_empty() {
             return false;
@@ -501,7 +529,7 @@ impl SlimManager {
         true
     }
 
-    async fn accept(self, listener: TcpListener) {
+    async fn accept(self, listener: TcpListener, internal: bool) {
         loop {
             match listener.accept().await {
                 Ok((socket, peer)) => {
@@ -517,7 +545,7 @@ impl SlimManager {
                     }
                     let manager = self.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = manager.serve(socket, peer).await {
+                        if let Err(e) = manager.serve(socket, peer, internal).await {
                             tracing::info!("[SlimProto] {}: {e:#}", peer.ip());
                         }
                         manager.inner.connections.fetch_sub(1, Ordering::SeqCst);
@@ -531,7 +559,7 @@ impl SlimManager {
         }
     }
 
-    async fn serve(&self, socket: TcpStream, peer: SocketAddr) -> Result<()> {
+    async fn serve(&self, socket: TcpStream, peer: SocketAddr, internal: bool) -> Result<()> {
         let _ = socket.set_nodelay(true);
         let (mut reader, mut writer) = socket.into_split();
         let (opcode, data) = tokio::time::timeout(HELLO_TIMEOUT, read_packet(&mut reader))
@@ -544,7 +572,7 @@ impl SlimManager {
         let device_id = format!("{DEVICE_PREFIX}{}", hello.mac);
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let id = self.inner.next_connection.fetch_add(1, Ordering::Relaxed);
-        if !self.connected(&device_id, &hello, peer.ip(), Connection { id, tx }) {
+        if !self.connected(&device_id, &hello, peer.ip(), Connection { id, tx }, internal) {
             bail!("the server was switched off");
         }
         tracing::info!("[SlimProto] {} ({}) connected, up to {} Hz", device_id, hello.model, hello.max_rate);
@@ -592,7 +620,7 @@ impl SlimManager {
     }
 
     /// `false` if the server was switched off in the meantime.
-    fn connected(&self, device_id: &str, hello: &Hello, ip: IpAddr, connection: Connection) -> bool {
+    fn connected(&self, device_id: &str, hello: &Hello, ip: IpAddr, connection: Connection, internal: bool) -> bool {
         let mut greeting = vec![
             protocol::query_name(),
             protocol::enable_outputs(),
@@ -602,7 +630,8 @@ impl SlimManager {
         let episode;
         {
             let mut players = locked(&self.inner.players);
-            if !self.inner.accepting.load(Ordering::SeqCst) {
+            let open = if internal { locked(&self.inner.internal).is_some() } else { self.inner.accepting.load(Ordering::SeqCst) };
+            if !open {
                 return false;
             }
             let suffix: String = hello.mac.split(':').skip(4).collect::<String>().to_uppercase();
@@ -614,16 +643,22 @@ impl SlimManager {
                     ip: String::new(),
                     max_sample_rate: 0,
                     takes_dsd: false,
+                    max_dsd_rate: 0,
+                    bridge: internal,
                     takes_32_bit: false,
                 },
                 connection: None,
                 playback: Playback::default(),
                 request: 0,
+                internal,
             });
+            player.internal = internal;
             episode = player.playback.episode.clone();
-            player.device.ip = ip.to_string();
+            player.device.ip = hello.address.filter(|_| internal).unwrap_or(ip).to_string();
+            player.device.bridge = internal;
             player.device.max_sample_rate = hello.max_rate;
             player.device.takes_dsd = hello.takes_dsd;
+            player.device.max_dsd_rate = if hello.takes_dsd { hello.max_dsd_rate.unwrap_or(hello.max_rate.saturating_mul(32)) } else { 0 };
             player.device.takes_32_bit = hello.device_kind == SQUEEZELITE;
             if hello.reconnect && player.playback.current.is_some() {
                 player.playback.reconnected();
@@ -699,6 +734,11 @@ impl SlimManager {
                     tracing::warn!("[SlimProto] {device_id} lost the audio stream, reason {reason}");
                 }
                 self.with_connection(device_id, connection, |p| p.playback.on_disconnect(reason));
+            }
+            // Not part of SlimProto: a player of this program tells what went wrong
+            b"RBER" => {
+                let text = String::from_utf8_lossy(data).into_owned();
+                self.with_connection(device_id, connection, |p| p.playback.on_error(&text));
             }
             b"SETD" => {
                 let Some(name) = protocol::parse_name(data) else { return };
@@ -951,7 +991,7 @@ impl SlimManager {
                 AudioFormat::Pcm(f) if f.rate > max || !f.is_supported() => {
                     bail!("播放器最高支援 {} kHz，請調整取樣率轉換", max as f64 / 1000.0)
                 }
-                AudioFormat::Dsd { rate } if !p.device.takes_dsd || !protocol::dsd_fits(rate, max) => {
+                AudioFormat::Dsd { rate } if !p.device.takes_dsd || rate > p.device.max_dsd_rate => {
                     bail!("播放器不支援這個 DSD 規格")
                 }
                 AudioFormat::Dsd { .. } if !full_volume => bail!("音量 100% 時才能傳送 DSD"),

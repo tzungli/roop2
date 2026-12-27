@@ -138,6 +138,17 @@ function isSlimZone(zoneId) {
   return String(zoneId || '').startsWith('slim:');
 }
 
+// rooNA 接收端與 Squeezelite 播放器走同一條路，只有名稱不同
+function slimLabel(zoneId) {
+  const active = state.activeDlnaDevice;
+  const dev = (active && active.id === zoneId && active) || (state.availableDevices || []).find(d => d && d.id === zoneId);
+  return dev && dev.bridge ? 'Roo Bridge' : 'Squeezelite';
+}
+
+function slimTransportLabel(zoneId) {
+  return slimLabel(zoneId) === 'Squeezelite' ? 'SlimProto' : 'Roo Bridge';
+}
+
 function isActiveZoneSlim() {
   return typeof state !== 'undefined' && isSlimZone(state.activeAudioZone) && !!state.activeDlnaDevice;
 }
@@ -190,7 +201,7 @@ function slimMaxDsdRate(zoneId) {
     ? (state.lineOut || Math.round(state.volume * 100) >= 100)
     : (z.lineOut || Math.round((typeof z.volume === 'number' ? z.volume : getSavedZoneVolume(zoneId, 1.0)) * 100) >= 100);
   const dev = (active && state.activeDlnaDevice) || (state.availableDevices || []).find(d => d && d.id === zoneId);
-  return full && dev && dev.takesDsd ? (Number(dev.maxSampleRate) || 0) * 32 : 0;
+  return full && dev && dev.takesDsd ? Number(dev.maxDsdRate) || 0 : 0;
 }
 
 function slimSendsFileDsd(track, zoneId) {
@@ -17657,7 +17668,7 @@ async function playCurrentTrack() {
         } else {
           console.error('DLNA playTrack error:', res);
           clearDlnaPrepareUi();
-          showToast(`❌ ${isActiveZoneHqp() ? 'HQPlayer' : (isActiveZoneSlim() ? 'Squeezelite' : 'DLNA')} 播放失敗: ${res ? res.error : '未知錯誤'}`);
+          showToast(`❌ ${isActiveZoneHqp() ? 'HQPlayer' : (isActiveZoneSlim() ? slimLabel(state.activeAudioZone) : 'DLNA')} 播放失敗: ${res ? res.error : '未知錯誤'}`);
           state.isPlaying = false;
           updatePlayPauseBtnUI();
         }
@@ -18422,7 +18433,7 @@ function updateSignalPathUI(track = null) {
       if (isAirPlayZone) {
         signalOutputDesc.textContent = `透過區網即時傳輸 44.1kHz / 16-bit ALAC 無損串流至 ${state.activeDlnaDevice.ip} (AirPlay RAOP)`;
       } else if (isActiveZoneSlim()) {
-        signalOutputDesc.textContent = `透過區網即時串流至 ${state.activeDlnaDevice.ip} (SlimProto)`;
+        signalOutputDesc.textContent = `透過區網即時串流至 ${state.activeDlnaDevice.ip} (${slimTransportLabel(state.activeAudioZone)})`;
       } else if (isActiveZoneHqp()) {
         signalOutputDesc.textContent = '由 HQPlayer 直接開啟原始檔案';
       } else if (outDsp && outDsp.dsdTransport === 'dop' && ((outDsp.enabled && isDsdRateMode(outDsp.rateMode)) || (track && track.filePath && /\.dsf$/i.test(track.filePath)))) {
@@ -18952,7 +18963,7 @@ function updateSignalPathUI(track = null) {
       const outDot = document.getElementById('timelineOutputDot');
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
-      if (outDesc) outDesc.textContent = podSlim ? 'SlimProto 區網串流' : (podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel());
+      if (outDesc) outDesc.textContent = podSlim ? `${slimTransportLabel(state.activeAudioZone)} 區網串流` : (podDlna ? 'DLNA / OpenHome 網路串流' : sharedMixerLabel());
       return;
     }
 
@@ -19394,7 +19405,7 @@ function updateSignalPathUI(track = null) {
         const isAirPlayZone = state.activeDlnaDevice.protocol === 'airplay' || String(state.activeAudioZone || '').startsWith('airplay:');
         timelineOutputDesc.textContent = isAirPlayZone
           ? `AirPlay (RAOP) 44.1kHz ALAC 無損串流 (${state.activeDlnaDevice.ip})`
-          : isActiveZoneHqp() ? '由 HQPlayer 直接開啟原始檔案' : `${isActiveZoneSlim() ? 'SlimProto' : 'UPnP AVTransport'} 區網串流 (${state.activeDlnaDevice.ip})`;
+          : isActiveZoneHqp() ? '由 HQPlayer 直接開啟原始檔案' : `${isActiveZoneSlim() ? slimTransportLabel(state.activeAudioZone) : 'UPnP AVTransport'} 區網串流 (${state.activeDlnaDevice.ip})`;
       } else if (isLocalExclusive) {
         const spec = plan.dsd ? `${plan.dsd} 1-bit` : `${plan.dop ? 'DSD64 DoP ' : ''}${formatKhz(plan.rate)} ${plan.bits}-bit`;
         timelineOutputDesc.textContent = isAsioZone(state.activeAudioZone) ? `ASIO 原生直出 (${spec})` : `WASAPI Exclusive 獨佔模式 (${spec})`;
@@ -23094,7 +23105,7 @@ let npAlbumInfoRenderToken = 0;
 function networkProtocolLabel(dev) {
   const key = getDeviceProtocolKey(dev);
   if (key === 'hqplayer') return 'HQPlayer';
-  return key === 'airplay' ? 'AirPlay' : (key === 'slimproto' ? 'Squeezelite' : 'DLNA / UPnP');
+  return key === 'airplay' ? 'AirPlay' : (key === 'slimproto' ? (dev.bridge ? 'Roo Bridge' : 'Squeezelite') : 'DLNA / UPnP');
 }
 
 function getNowPlayingZoneLabel() {
@@ -30086,7 +30097,7 @@ function initAudioZones() {
           return;
         }
         dlnaGaplessQueuedByZone.delete(deviceId);
-        showToast(`❌ Squeezelite 播放失敗: ${error}`);
+        showToast(`❌ ${slimLabel(deviceId)} 播放失敗: ${error}`);
         const z = deviceId === state.activeAudioZone ? state : (state.zones && state.zones[deviceId]);
         if (!z) return;
         z.isPlaying = false;
@@ -30536,7 +30547,7 @@ function formatZoneDspSummary(dspObj, isLocalZone = false, isAirPlayZone = false
     const m = String((dspObj && dspObj.rateMode) || '2x').toUpperCase();
     return srcOn ? `${isDsdRateMode(m) ? m : `${m} PCM`} • ASIO` : 'ASIO';
   }
-  const proto = isSlimZone(zoneId) ? 'Squeezelite' : 'DLNA';
+  const proto = isSlimZone(zoneId) ? slimLabel(zoneId) : 'DLNA';
   const protoSuffix = isLocalZone ? '' : ` • ${proto}`;
   if (!dspObj || !dspObj.enabled) return isLocalZone ? '原生直通' : proto;
   const mode = String(shownDspForZone(dspObj, zoneId).rateMode || '2x').toLowerCase();
@@ -34634,7 +34645,7 @@ async function switchAudioZone(target, options = {}) {
         if (isAirPlayDev) {
           signalOutputDesc.textContent = `透過區網即時傳輸 44.1kHz / 16-bit ALAC 無損串流至 ${dev.ip} (AirPlay RAOP)`;
         } else if (isSlimZone(dev.id)) {
-          signalOutputDesc.textContent = `透過區網即時串流至 ${dev.ip} (SlimProto)`;
+          signalOutputDesc.textContent = `透過區網即時串流至 ${dev.ip} (${slimTransportLabel(dev.id)})`;
         } else if (isHqpZone(dev.id)) {
           signalOutputDesc.textContent = '由 HQPlayer 直接開啟原始檔案';
         } else if (state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) {
@@ -39572,7 +39583,7 @@ async function startPodcastOutput(startPos) {
       console.warn('[Podcast] push failed, falling back to local output:', err);
       _podcastOut = null;
       _podcastPending = true;
-      showToast(`${onSlim ? 'Squeezelite' : 'DLNA'} 轉送失敗，改由本機播放：${err?.message || err}`);
+      showToast(`${onSlim ? slimLabel(target) : 'DLNA'} 轉送失敗，改由本機播放：${err?.message || err}`);
       await stopOnlineDlna(target);
       if (seq !== _podcastPlaySeq) return;
       startPos = Math.max(onSlim ? out.pos : out.resumeAt, 0);

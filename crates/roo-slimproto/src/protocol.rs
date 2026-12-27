@@ -3,6 +3,8 @@
 //! Server to player: u16 length, 4-byte opcode, payload. Player to server: 4-byte opcode, u32
 //! length, payload. All numbers are big-endian.
 
+use std::net::IpAddr;
+
 use anyhow::{bail, Result};
 
 /// Longest message accepted from a player. The longest real ones carry HTTP headers (4 KiB).
@@ -91,6 +93,10 @@ pub struct Hello {
     pub model: String,
     pub max_rate: u32,
     pub takes_dsd: bool,
+    /// Bit rate, for players whose highest DSD rate does not follow from `max_rate`.
+    pub max_dsd_rate: Option<u32>,
+    /// Where the device is, if the connection only passes through this computer.
+    pub address: Option<IpAddr>,
 }
 
 impl Hello {
@@ -119,6 +125,8 @@ impl Hello {
                 .filter(|r| *r >= 44_100)
                 .unwrap_or(48_000)
                 .min(768_000),
+            max_dsd_rate: value("MaxDsdRate").and_then(|v| v.parse().ok()),
+            address: value("Address").and_then(|v| v.parse().ok()),
             takes_dsd: ["dsf", "dff"].iter().all(|k| caps.split(',').any(|c| c.trim() == *k)),
         })
     }

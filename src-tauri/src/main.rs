@@ -402,6 +402,7 @@ async fn main() {
             let handle = app.handle().clone();
             let dlna_warm_handle = app.handle().clone();
             commands::slimproto::forward_events(app.handle().clone());
+            commands::slimproto::start_bridge(app.handle().clone());
             commands::hqplayer::forward_events(app.handle().clone());
             commands::dlna::start_ssdp_notify_background(app.handle().clone());
             tokio::spawn(async move {

@@ -1,0 +1,825 @@
+//! The connection to one receiver: opens streams and sends their audio at an even pace.
+//!
+//! The DAC's clock is the master. The receiver reports what it has played, and the interval between
+//! packets is adjusted so that its buffer stays at the same level. The samples are never changed.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+
+use crate::clock::{self, Waiter};
+use crate::transport::{Pacing, Timing, Transport};
+use crate::wire::{self, Header, State, Status};
+
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
+const PING: Duration = Duration::from_secs(2);
+const SILENCE: Duration = Duration::from_secs(7);
+/// The receiver keeps a stream this long for a sender that lost the connection, and a bit more.
+const RECONNECT: Duration = Duration::from_secs(12);
+/// Audio kept for sending again, beyond the longest buffer.
+const HISTORY_MS: u64 = 6500;
+/// Audio taken from the source ahead of time.
+const AHEAD_MS: u64 = 1000;
+const RESEND_AGAIN: Duration = Duration::from_millis(4);
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Format {
+    pub dsd: bool,
+    /// For DSD the bit rate.
+    pub rate: u32,
+}
+
+/// Two channels of 32 bits: PCM little-endian, or DSD with the oldest bit first.
+pub const FRAME: usize = 8;
+
+impl Format {
+    pub fn frame_rate(&self) -> u32 {
+        if self.dsd { self.rate / 32 } else { self.rate }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub state: State,
+    /// Frames heard by now.
+    pub played: u64,
+    pub written: u64,
+    pub sent: u64,
+    pub underruns: u32,
+    pub ended: bool,
+    pub failed: Option<String>,
+    /// Difference between the clocks that the pace makes up for, in millionths.
+    pub drift_ppm: f64,
+}
+
+struct Out {
+    id: u32,
+    rate: f64,
+    ring: Vec<u8>,
+    cap: u64,
+    written: u64,
+    sent: u64,
+    /// The receiver has everything before this.
+    acked: u64,
+    end: Option<u64>,
+    paused: bool,
+    capacity: u64,
+    /// Nothing is sent before this much is there.
+    hold: u64,
+    not_before: Instant,
+    /// What the receiver should hold, if less than set there.
+    target_ms: Option<u32>,
+    status: Status,
+    played_at: Instant,
+    ended: bool,
+    failed: Option<String>,
+    resend: VecDeque<(u64, u32)>,
+    asked: Vec<(u64, Instant)>,
+    error_avg: f64,
+    drift: f64,
+    steered_at: Option<Instant>,
+}
+
+impl Out {
+    fn new(id: u32, rate: u64, cap: u64, capacity: u64) -> Self {
+        let now = Instant::now();
+        Self {
+            id,
+            rate: rate as f64,
+            ring: vec![0; cap as usize * FRAME],
+            cap,
+            written: 0,
+            sent: 0,
+            acked: 0,
+            end: None,
+            paused: false,
+            capacity,
+            hold: 0,
+            not_before: now,
+            target_ms: None,
+            status: Status::default(),
+            played_at: now,
+            ended: false,
+            failed: None,
+            resend: VecDeque::new(),
+            asked: Vec::new(),
+            error_avg: 0.0,
+            drift: 0.0,
+            steered_at: None,
+        }
+    }
+
+    fn played_now(&self, now: Instant) -> f64 {
+        let since = if self.status.state == State::Playing { now.saturating_duration_since(self.played_at).as_secs_f64().min(0.5) } else { 0.0 };
+        (self.status.played as f64 + since * self.rate).min(self.sent as f64)
+    }
+
+    fn target(&self, t: &Transport) -> f64 {
+        let ms = self.target_ms.map_or(t.buffer_ms, |m| m.min(t.buffer_ms));
+        (ms as f64 / 1000.0 * self.rate).min(self.capacity as f64 * 0.8)
+    }
+
+    fn copy(&self, from: u64, frames: usize, out: &mut Vec<u8>) {
+        out.clear();
+        let mut at = (from % self.cap) as usize * FRAME;
+        let mut left = frames * FRAME;
+        while left > 0 {
+            let n = left.min(self.ring.len() - at);
+            out.extend_from_slice(&self.ring[at..at + n]);
+            left -= n;
+            at = 0;
+        }
+    }
+
+    fn on_status(&mut self, s: Status, t: &Transport, now: Instant) {
+        let age = Duration::from_micros(s.now_us.saturating_sub(s.played_at_us).min(500_000));
+        self.played_at = now.checked_sub(age).unwrap_or(now);
+        self.acked = self.acked.max(s.contiguous.min(self.sent));
+        self.asked.retain(|a| now.duration_since(a.1) < RESEND_AGAIN);
+        for &(start, frames) in &s.missing {
+            let end = (start + frames as u64).min(self.sent);
+            if start < self.acked || start >= end || self.asked.iter().any(|a| a.0 == start) {
+                continue;
+            }
+            self.asked.push((start, now));
+            self.resend.push_back((start, (end - start) as u32));
+        }
+        // The state changes when the last frame is handed to the DAC; it is still to be heard then
+        self.ended |= s.state == State::Ended && s.played >= s.contiguous;
+        self.status = s;
+
+        // Slow and smooth, so that the packets stay evenly spaced
+        let dt = self.steered_at.map_or(0.0, |t| now.duration_since(t).as_secs_f64()).min(0.5);
+        self.steered_at = Some(now);
+        let error = (self.sent as f64 - self.played_now(now) - self.target(t)) / self.rate;
+        if self.status.state != State::Playing || error.abs() > 0.02 {
+            self.error_avg = error;
+            return;
+        }
+        self.error_avg += (error - self.error_avg) * (dt / 0.3).min(1.0);
+        // Large errors come from the start or a pause and say nothing about the clocks
+        if self.error_avg.abs() < 0.002 {
+            self.drift = (self.drift - self.error_avg * 0.05 * dt).clamp(-0.0005, 0.0005);
+        }
+    }
+
+    /// How much faster than the sample rate to send.
+    fn speed(&self, t: &Transport, now: Instant) -> f64 {
+        let error = (self.sent as f64 - self.played_now(now) - self.target(t)) / self.rate;
+        if error.abs() > 0.02 || self.status.state != State::Playing {
+            return 1.0 + (-error * 8.0).clamp(-0.5, 4.0);
+        }
+        let strength = if self.error_avg.abs() < 0.002 { 0.5 } else { 2.0 };
+        1.0 + self.drift - self.error_avg * strength
+    }
+}
+
+struct Shared {
+    out: Option<Out>,
+    transport: Transport,
+    receiver: Value,
+    gain: Option<u32>,
+    lost: bool,
+}
+
+struct Inner {
+    peer: SocketAddr,
+    name: String,
+    shared: Mutex<Shared>,
+    changed: Condvar,
+    writer: Mutex<Option<TcpStream>>,
+    token: Mutex<String>,
+    answers: Mutex<mpsc::Receiver<Value>>,
+    quit: AtomicBool,
+    /// The largest packet that is known to arrive.
+    largest: u16,
+    next_stream: Mutex<u32>,
+}
+
+/// Closes the connection when it is dropped.
+pub struct Session {
+    inner: Arc<Inner>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.inner.quit.store(true, Ordering::SeqCst);
+        self.inner.changed.notify_all();
+        if let Some(s) = locked(&self.inner.writer).take() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn read_line(reader: &mut BufReader<TcpStream>) -> Result<Value> {
+    let mut line = Vec::new();
+    if reader.by_ref().take(64 * 1024).read_until(b'\n', &mut line)? == 0 {
+        bail!("the receiver closed the connection");
+    }
+    Ok(serde_json::from_slice(&line)?)
+}
+
+fn greet(peer: SocketAddr, name: &str, resume: Option<&str>) -> Result<(TcpStream, BufReader<TcpStream>, Value)> {
+    let socket = TcpStream::connect_timeout(&peer, Duration::from_secs(3))?;
+    socket.set_nodelay(true)?;
+    socket.set_read_timeout(Some(ANSWER_TIMEOUT))?;
+    socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let hello = json!({ "op": "hello", "versions": [wire::VERSION], "name": name, "resume": resume });
+    (&socket).write_all(format!("{hello}\n").as_bytes())?;
+    let mut reader = BufReader::new(socket.try_clone()?);
+    let welcome = read_line(&mut reader)?;
+    if welcome["op"] != "welcome" {
+        bail!("{}", error_text(welcome["code"].as_str().unwrap_or("")));
+    }
+    socket.set_read_timeout(Some(SILENCE))?;
+    Ok((socket, reader, welcome))
+}
+
+/// What the person sees.
+pub fn error_text(code: &str) -> String {
+    match code {
+        "busy" => "rooNA 正由另一台電腦使用".into(),
+        "version" => "rooNA 的版本不相容，請更新 rooPlayer 或 rooNA".into(),
+        "no_device" => "rooNA 沒有找到 DAC，請確認 DAC 已開機並接上 USB".into(),
+        "format" => "DAC 不支援這個取樣率或 DSD 規格".into(),
+        "device_lost" => "DAC 已中斷連線".into(),
+        "device_error" => "rooNA 無法開啟 DAC".into(),
+        "connection" => "與 rooNA 的連線中斷".into(),
+        other => format!("rooNA 回報錯誤（{other}）"),
+    }
+}
+
+impl Session {
+    pub fn connect(peer: SocketAddr, name: &str) -> Result<Self> {
+        let (socket, reader, welcome) = greet(peer, name, None)?;
+        let transport = parse_transport(&welcome["transport"]);
+        let udp = UdpSocket::bind(if peer.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
+        udp.connect(peer)?;
+        udp.set_read_timeout(Some(Duration::from_millis(200)))?;
+        clock::forbid_fragments(&udp);
+        let largest = [transport.mtu, 4000, 1500].into_iter().find(|m| *m <= 1500 || (*m <= transport.mtu && arrives(&udp, *m))).unwrap_or(1500);
+        if largest < transport.mtu {
+            tracing::warn!("[RooBridge] packets of {} bytes do not arrive, using {largest}", transport.mtu);
+        }
+        let (tx, answers) = mpsc::channel();
+        let inner = Arc::new(Inner {
+            peer,
+            name: name.to_string(),
+            shared: Mutex::new(Shared { out: None, transport, receiver: welcome["receiver"].clone(), gain: None, lost: false }),
+            changed: Condvar::new(),
+            writer: Mutex::new(Some(socket)),
+            token: Mutex::new(welcome["session"].as_str().unwrap_or("").to_string()),
+            answers: Mutex::new(answers),
+            quit: AtomicBool::new(false),
+            largest: largest.max(1500),
+            next_stream: Mutex::new(1),
+        });
+        let spawn = |name: &str, f: Box<dyn FnOnce(Arc<Inner>) + Send>| {
+            let inner = inner.clone();
+            std::thread::Builder::new().name(name.into()).spawn(move || f(inner))
+        };
+        let session = Self { inner: inner.clone() };
+        let receive = udp.try_clone()?;
+        spawn("bridge-control", Box::new(move |i| i.control(reader, tx)))?;
+        spawn("bridge-ping", Box::new(|i| i.ping()))?;
+        spawn("bridge-status", Box::new(move |i| i.receive(receive)))?;
+        spawn("bridge-send", Box::new(move |i| i.send(udp)))?;
+        Ok(session)
+    }
+
+    pub fn is_lost(&self) -> bool {
+        locked(&self.inner.shared).lost
+    }
+
+    pub fn peer(&self) -> IpAddr {
+        self.inner.peer.ip()
+    }
+
+    fn request(&self, message: Value, done: impl Fn(&Value) -> bool) -> Result<Value> {
+        let answers = locked(&self.inner.answers);
+        while answers.try_recv().is_ok() {}
+        self.inner.tell(&message)?;
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        loop {
+            let a = answers.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| anyhow!("rooNA 沒有回應"))?;
+            if a["op"] == "error" {
+                bail!("{}", error_text(a["code"].as_str().unwrap_or("")));
+            }
+            if done(&a) {
+                return Ok(a);
+            }
+        }
+    }
+
+    /// Replaces the stream that is open. `reserve_ms` is for live sources, which give audio no faster
+    /// than it is played: this much is collected first, and half of it stays here.
+    pub fn open(&self, format: Format, bits: u16, start_ms: u32, reserve_ms: Option<u32>) -> Result<u32> {
+        let id = {
+            let mut n = locked(&self.inner.next_stream);
+            *n = n.wrapping_add(1).max(1);
+            *n
+        };
+        let t = locked(&self.inner.shared).transport.clone();
+        let target_ms = reserve_ms.map(|r| (r / 2).max(50));
+        let level = target_ms.map_or(t.buffer_ms, |m| m.min(t.buffer_ms));
+        let opened = self.request(
+            json!({
+                "op": "open", "stream": id, "encoding": if format.dsd { "dsd_u32be" } else { "s32le" }, "rate": format.rate,
+                "channels": 2, "bits": bits, "start_ms": start_ms.min(level * 4 / 5), "buffer_ms": level,
+            }),
+            |a| a["op"] == "opened" && a["stream"] == id,
+        )?;
+        let rate = format.frame_rate() as u64;
+        let cap = rate * (HISTORY_MS + reserve_ms.unwrap_or(0) as u64) / 1000;
+        let mut out = Out::new(id, rate, cap, opened["capacity"].as_u64().context("capacity")?);
+        out.hold = rate * reserve_ms.unwrap_or(0) as u64 / 1000;
+        out.not_before += Duration::from_millis(t.start_delay_ms as u64);
+        out.target_ms = target_ms;
+        locked(&self.inner.shared).out = Some(out);
+        self.inner.changed.notify_all();
+        Ok(id)
+    }
+
+    /// Takes whole frames and waits while there is no room. `Ok(false)` if `stop` was set or the
+    /// stream is not open any more.
+    pub fn write(&self, id: u32, mut data: &[u8], stop: &AtomicBool) -> bool {
+        let mut shared = locked(&self.inner.shared);
+        while !data.is_empty() {
+            if stop.load(Ordering::SeqCst) || shared.lost {
+                return false;
+            }
+            let Some(o) = shared.out.as_mut().filter(|o| o.id == id && o.failed.is_none() && !o.ended) else { return false };
+            let ahead = (o.rate as u64 * AHEAD_MS / 1000).max(o.hold * 2);
+            let room = (o.sent + ahead).min(o.acked + o.cap).saturating_sub(o.written);
+            let n = room.min((data.len() / FRAME) as u64) as usize;
+            if n == 0 {
+                shared = self.inner.changed.wait_timeout(shared, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
+                continue;
+            }
+            let at = (o.written % o.cap) as usize * FRAME;
+            let bytes = (n * FRAME).min(o.ring.len() - at);
+            o.ring[at..at + bytes].copy_from_slice(&data[..bytes]);
+            o.written += (bytes / FRAME) as u64;
+            data = &data[bytes..];
+            self.inner.changed.notify_all();
+        }
+        true
+    }
+
+    /// `true`: nothing follows. `false`: more follows after all; returns `false` if it is too late.
+    pub fn set_end(&self, id: u32, end: bool) -> bool {
+        let frames = {
+            let mut shared = locked(&self.inner.shared);
+            let Some(o) = shared.out.as_mut().filter(|o| o.id == id) else { return false };
+            o.end = end.then_some(o.written);
+            o.end
+        };
+        self.inner.changed.notify_all();
+        let r = self.request(json!({ "op": "end", "stream": id, "frames": frames }), |a| a["op"] == "end_set" && a["stream"] == id);
+        end || r.is_ok_and(|a| a["ended"] == false)
+    }
+
+    pub fn pause(&self, id: u32, paused: bool) {
+        if let Some(o) = locked(&self.inner.shared).out.as_mut().filter(|o| o.id == id) {
+            o.paused = paused;
+        }
+        let _ = self.inner.tell(&json!({ "op": if paused { "pause" } else { "resume" }, "stream": id }));
+    }
+
+    pub fn set_gain(&self, gain: u32) {
+        locked(&self.inner.shared).gain = Some(gain);
+        let _ = self.inner.tell(&json!({ "op": "gain", "gain": gain }));
+    }
+
+    pub fn close(&self) {
+        let id = locked(&self.inner.shared).out.take().map(|o| o.id);
+        self.inner.changed.notify_all();
+        if let Some(id) = id {
+            let _ = self.inner.tell(&json!({ "op": "close", "stream": id }));
+        }
+    }
+
+    pub fn snapshot(&self, id: u32) -> Option<Snapshot> {
+        let shared = locked(&self.inner.shared);
+        let o = shared.out.as_ref().filter(|o| o.id == id)?;
+        Some(Snapshot {
+            state: o.status.state,
+            played: if o.ended { o.status.played } else { o.played_now(Instant::now()) as u64 },
+            written: o.written,
+            sent: o.sent,
+            underruns: o.status.underruns,
+            ended: o.ended,
+            failed: o.failed.clone().or_else(|| shared.lost.then(|| error_text("connection"))),
+            drift_ppm: o.drift * 1e6,
+        })
+    }
+}
+
+const PACKET_OVERHEAD: usize = wire::IP_OVERHEAD + wire::HEADER + wire::TRAILER;
+
+/// Tries whether packets of this size get through the network cards and the switch.
+fn arrives(udp: &UdpSocket, mtu: u16) -> bool {
+    let size = mtu as usize - PACKET_OVERHEAD;
+    let mut packet = Vec::new();
+    let mut buf = [0u8; 2048];
+    for seq in 0..3 {
+        wire::encode(&Header { kind: wire::PROBE, stream: 0, offset: 0, seq, flags: 0 }, &vec![0; size], &mut packet);
+        if udp.send(&packet).is_err() {
+            return false;
+        }
+        while let Ok(n) = udp.recv(&mut buf) {
+            if wire::decode(&buf[..n]).is_some_and(|(h, p)| h.kind == wire::PROBE_ANSWER && p == (size as u16).to_be_bytes()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn parse_transport(v: &Value) -> Transport {
+    serde_json::from_value::<Transport>(v.clone()).unwrap_or_default().checked()
+}
+
+impl Inner {
+    fn quits(&self) -> bool {
+        self.quit.load(Ordering::SeqCst)
+    }
+
+    fn tell(&self, message: &Value) -> Result<()> {
+        let mut w = locked(&self.writer);
+        let s = w.as_mut().ok_or_else(|| anyhow!("{}", error_text("connection")))?;
+        s.write_all(format!("{message}\n").as_bytes())?;
+        Ok(())
+    }
+
+    fn ping(&self) {
+        while !self.quits() {
+            let _ = self.tell(&json!({ "op": "ping" }));
+            std::thread::sleep(PING);
+        }
+    }
+
+    fn control(&self, mut reader: BufReader<TcpStream>, answers: mpsc::Sender<Value>) {
+        loop {
+            match read_line(&mut reader) {
+                Ok(m) => self.on_message(m, &answers),
+                Err(_) if self.quits() => return,
+                Err(e) => {
+                    tracing::info!("[RooBridge] {}: {e}", self.peer.ip());
+                    *locked(&self.writer) = None;
+                    match self.reconnect() {
+                        Some(r) => reader = r,
+                        None => {
+                            locked(&self.shared).lost = true;
+                            self.changed.notify_all();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn reconnect(&self) -> Option<BufReader<TcpStream>> {
+        let deadline = Instant::now() + RECONNECT;
+        while !self.quits() && Instant::now() < deadline {
+            let token = locked(&self.token).clone();
+            match greet(self.peer, &self.name, Some(&token)) {
+                Ok((socket, reader, welcome)) if welcome["resumed"] == true => {
+                    tracing::info!("[RooBridge] {} is back", self.peer.ip());
+                    locked(&self.shared).transport = parse_transport(&welcome["transport"]);
+                    *locked(&self.writer) = Some(socket);
+                    self.tell_state();
+                    return Some(reader);
+                }
+                // It was restarted and knows nothing about the stream
+                Ok(_) => return None,
+                Err(_) => std::thread::sleep(Duration::from_millis(400)),
+            }
+        }
+        None
+    }
+
+    /// What was said while the connection was cut did not arrive.
+    fn tell_state(&self) {
+        let latest = locked(&self.next_stream).wrapping_sub(1);
+        let mut messages = Vec::new();
+        {
+            let shared = locked(&self.shared);
+            if let Some(gain) = shared.gain {
+                messages.push(json!({ "op": "gain", "gain": gain }));
+            }
+            match &shared.out {
+                Some(o) => {
+                    messages.push(json!({ "op": if o.paused { "pause" } else { "resume" }, "stream": o.id }));
+                    messages.push(json!({ "op": "end", "stream": o.id, "frames": o.end }));
+                }
+                None => messages.push(json!({ "op": "close", "stream": latest })),
+            }
+        }
+        for m in messages {
+            let _ = self.tell(&m);
+        }
+    }
+
+    fn on_message(&self, m: Value, answers: &mpsc::Sender<Value>) {
+        match m["op"].as_str().unwrap_or("") {
+            "transport" => {
+                let t = parse_transport(&m["transport"]);
+                tracing::info!("[RooBridge] {}: {t:?}", self.peer.ip());
+                locked(&self.shared).transport = t;
+            }
+            "device" => locked(&self.shared).receiver = m["receiver"].clone(),
+            op @ ("failed" | "ended") => {
+                let mut shared = locked(&self.shared);
+                if let Some(o) = shared.out.as_mut().filter(|o| m["stream"] == o.id) {
+                    if op == "ended" {
+                        o.ended = true;
+                        o.status.played = o.end.unwrap_or(o.status.played);
+                    } else {
+                        o.failed = Some(error_text(m["code"].as_str().unwrap_or("")));
+                    }
+                }
+            }
+            "opened" | "error" | "end_set" => {
+                let _ = answers.send(m);
+            }
+            _ => return,
+        }
+        self.changed.notify_all();
+    }
+
+    fn receive(&self, socket: UdpSocket) {
+        let mut buf = [0u8; 2048];
+        while !self.quits() {
+            // Windows reports here that an earlier packet was refused
+            let Ok(n) = socket.recv(&mut buf) else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            let now = Instant::now();
+            let Some((h, payload)) = wire::decode(&buf[..n]).filter(|(h, _)| h.kind == wire::STATUS) else { continue };
+            let Some(status) = Status::decode(payload) else { continue };
+            let mut shared = locked(&self.shared);
+            let t = shared.transport.clone();
+            let mut wake = false;
+            if let Some(o) = shared.out.as_mut().filter(|o| o.id == h.stream) {
+                o.on_status(status, &t, now);
+                wake = true;
+            }
+            drop(shared);
+            if wake {
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    fn send(&self, socket: UdpSocket) {
+        clock::raise_priority();
+        let waiter = Waiter::new();
+        let mut pace = Pace::default();
+        let mut cpu = -1;
+        let mut seq = 0u32;
+        let (mut payload, mut packet) = (Vec::new(), Vec::new());
+        let mut last_sent = Instant::now();
+        let mut stream = 0;
+        let mut transmit = |id: u32, offset: u64, flags: u16, payload: &[u8]| {
+            wire::encode(&Header { kind: wire::AUDIO, stream: id, offset, seq, flags }, payload, &mut packet);
+            seq = seq.wrapping_add(1);
+            let _ = socket.send(&packet);
+        };
+        while !self.quits() {
+            let mut shared = locked(&self.shared);
+            let t = shared.transport.clone();
+            let info = Duration::from_micros(t.info_us as u64);
+            let max = t.payload().min(self.largest as usize - PACKET_OVERHEAD) / FRAME;
+            let Some(o) = shared.out.as_mut().filter(|o| !o.ended && o.failed.is_none()) else {
+                drop(self.changed.wait_timeout(shared, Duration::from_millis(200)));
+                continue;
+            };
+            if o.id != stream {
+                stream = o.id;
+                pace = Pace::default();
+            }
+            if let Some((start, frames)) = o.resend.pop_front() {
+                let n = (frames as usize).min(max);
+                if start >= o.acked {
+                    o.copy(start, n, &mut payload);
+                    if frames as usize > n {
+                        o.resend.push_front((start + n as u64, frames - n as u32));
+                    }
+                    drop(shared);
+                    transmit(stream, start, wire::FLAG_RESENT, &payload);
+                }
+                continue;
+            }
+            let now = Instant::now();
+            let waiting = o.written - o.sent;
+            let fill = o.sent as f64 - o.played_now(now);
+            let target = o.target(&t);
+            let held = o.sent == 0 && (now < o.not_before || (o.written < o.hold && o.end.is_none()));
+            // A stopped DAC takes nothing, so its buffer is only filled up
+            let full = if o.status.state == State::Playing { fill > target * 1.2 } else { fill >= target };
+            let group = pace.frames(&t, o.rate, max);
+            let little = (waiting as usize) < group.min(max) && o.end.is_none();
+            if waiting == 0 || held || full || (little && last_sent.elapsed() < Duration::from_millis(20)) {
+                let sent = o.sent;
+                if last_sent.elapsed() >= info {
+                    // Tells the receiver what it should have, and keeps the path open
+                    drop(shared);
+                    transmit(stream, sent, 0, &[]);
+                    last_sent = Instant::now();
+                } else {
+                    drop(self.changed.wait_timeout(shared, info.min(Duration::from_millis(5))));
+                }
+                pace.next = None;
+                continue;
+            }
+            let speed = o.speed(&t, now);
+            let rate = o.rate;
+            drop(shared);
+
+            if t.sender_cpu != cpu {
+                cpu = t.sender_cpu;
+                clock::use_cpu(cpu);
+            }
+            let moment = pace.next.unwrap_or(now);
+            waiter.wait_until(moment, t.timing == Timing::Precise);
+            let mut left = group;
+            while left > 0 {
+                let mut shared = locked(&self.shared);
+                let Some(o) = shared.out.as_mut().filter(|o| o.id == stream) else { break };
+                let n = left.min(max).min((o.written - o.sent) as usize);
+                if n == 0 {
+                    break;
+                }
+                let from = o.sent;
+                o.copy(from, n, &mut payload);
+                o.sent += n as u64;
+                drop(shared);
+                transmit(stream, from, 0, &payload);
+                left -= n;
+            }
+            last_sent = Instant::now();
+            pace.sent(moment, (group - left) as f64 / (rate * speed), last_sent, &t);
+            self.changed.notify_all();
+        }
+    }
+}
+
+/// When to send how much.
+struct Pace {
+    next: Option<Instant>,
+    /// Part of a frame that is left over from the last interval.
+    rest: f64,
+    planned: usize,
+    random: u64,
+    /// Doubled while the computer cannot keep up.
+    groups: usize,
+    cycles: u32,
+    late: u32,
+    checked_at: Instant,
+    calm: u32,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self { next: None, rest: 0.0, planned: 0, random: 0x9E37_79B9_7F4A_7C15, groups: 1, cycles: 0, late: 0, checked_at: Instant::now(), calm: 0 }
+    }
+}
+
+impl Pace {
+    /// Frames for the next interval. The same answer until something was sent.
+    fn frames(&mut self, t: &Transport, rate: f64, max: usize) -> usize {
+        if self.planned > 0 {
+            return self.planned;
+        }
+        let limit = (t.limit_us as f64 * self.groups as f64).min(20_000.0);
+        let us = match t.pacing {
+            Pacing::Auto => {
+                let packet = max as f64 / rate * 1e6;
+                self.planned = (limit / packet - 0.05).ceil().max(1.0) as usize * max;
+                return self.planned;
+            }
+            Pacing::Fixed => t.interval_us as f64,
+            Pacing::Random => {
+                self.random ^= self.random << 13;
+                self.random ^= self.random >> 7;
+                self.random ^= self.random << 17;
+                let part = (self.random >> 11) as f64 / (1u64 << 53) as f64;
+                t.interval_min_us as f64 + part * (t.interval_us - t.interval_min_us) as f64
+            }
+        };
+        let exact = us.max(limit) * rate / 1e6 + self.rest;
+        self.planned = (exact as usize).max(1);
+        self.rest = (exact - self.planned as f64).max(0.0);
+        self.planned
+    }
+
+    fn sent(&mut self, moment: Instant, seconds: f64, now: Instant, t: &Transport) {
+        self.planned = 0;
+        let next = moment + Duration::from_secs_f64(seconds);
+        let behind = now.saturating_duration_since(next);
+        // After a long interruption the rest is not sent in one go
+        self.next = Some(if behind > Duration::from_millis(20) { now } else { next });
+
+        self.cycles += 1;
+        self.late += (behind > Duration::ZERO) as u32;
+        if now.duration_since(self.checked_at) > Duration::from_secs(1) {
+            let overloaded = self.late * 20 > self.cycles;
+            if overloaded && self.groups < 32 {
+                self.groups *= 2;
+                self.calm = 0;
+                tracing::debug!("[RooBridge] sending is late, at least {} us between packets now", t.limit_us as usize * self.groups);
+            } else if !overloaded {
+                self.calm += 1;
+                if self.calm >= 15 && self.groups > 1 {
+                    self.groups /= 2;
+                    self.calm = 0;
+                }
+            }
+            (self.cycles, self.late, self.checked_at) = (0, 0, now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A DAC that is 80 ppm fast, seen through reports with some delay.
+    #[test]
+    fn pace_follows_the_clock_of_the_dac() {
+        let t = Transport::default();
+        let rate = 705_600.0;
+        let mut o = Out::new(1, 1000, 1, 1 << 40);
+        o.rate = rate;
+        let start = Instant::now();
+        let at = |s: f64| start + Duration::from_secs_f64(s);
+        let (mut time, mut sent, mut played, mut report) = (0.0, 0.0f64, 0.0f64, 0.0);
+        let mut noise = 1u32;
+        while time < 60.0 {
+            time += 180.0 / (rate * o.speed(&t, at(time)));
+            sent += 180.0;
+            o.sent = sent as u64;
+            let playing = sent > 0.3 * rate || played > 0.0;
+            if time >= report {
+                noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let age = 0.004 * (noise >> 16 & 0xFF) as f64 / 255.0;
+                let status = Status {
+                    state: if playing { State::Playing } else { State::Buffering },
+                    played: (played - age * rate).max(0.0) as u64,
+                    played_at_us: 0,
+                    now_us: (age * 1e6) as u64,
+                    contiguous: sent as u64,
+                    ..Default::default()
+                };
+                o.on_status(status, &t, at(time));
+                report += 0.02;
+            }
+            if playing {
+                played += 180.0 * rate * 1.000_08 / (rate * o.speed(&t, at(time)));
+            }
+            if time > 30.0 {
+                assert!((sent - played - o.target(&t)).abs() < 0.001 * rate, "{} frames off at {time}", sent - played - o.target(&t));
+                assert!((o.drift * 1e6 - 80.0).abs() < 40.0, "{} ppm", o.drift * 1e6);
+                assert!((o.speed(&t, at(time)) - 1.0).abs() < 0.0008);
+            }
+        }
+    }
+
+    #[test]
+    fn packets_carry_what_the_interval_needs() {
+        let rate = 705_600.0;
+        let mut t = Transport::default();
+        let max = t.payload() / FRAME;
+        assert_eq!(max, 180);
+        let plan = |t: &Transport, p: &mut Pace, rate: f64| {
+            p.planned = 0;
+            p.frames(t, rate, max)
+        };
+        let mut p = Pace::default();
+        assert_eq!(plan(&t, &mut p, rate), 180, "255 us, above the limit");
+        t.limit_us = 300;
+        assert_eq!(plan(&t, &mut p, rate), 360);
+        t.limit_us = 200;
+        (t.pacing, t.interval_us) = (Pacing::Fixed, 1000);
+        let mut p = Pace::default();
+        let sum: usize = (0..1000).map(|_| plan(&t, &mut p, 44_100.0)).sum();
+        assert_eq!(sum, 44_100, "parts of frames are carried over");
+        (t.pacing, t.interval_min_us, t.interval_us) = (Pacing::Random, 500, 1500);
+        let n: Vec<usize> = (0..5000).map(|_| plan(&t, &mut p, rate)).collect();
+        assert!(n.iter().all(|n| (352..=1059).contains(n)));
+        assert!((n.iter().sum::<usize>() as f64 / 5000.0 - 705.6).abs() < 15.0);
+    }
+}

@@ -306,6 +306,10 @@ impl Playback {
         out
     }
 
+    pub fn on_error(&mut self, message: &str) -> Vec<Action> {
+        if self.current.is_none() { Vec::new() } else { self.fail(message) }
+    }
+
     fn advance(&mut self) -> Vec<Action> {
         let Some(mut next) = self.next.take() else { return Vec::new() };
         next.started = true;
