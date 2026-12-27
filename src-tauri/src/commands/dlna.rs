@@ -133,6 +133,13 @@ fn airplay_to_unified_json(
     })
 }
 
+/// A rooNAA also answers as a DLNA device. Its DLNA id ends in the MAC address that its Roo Bridge
+/// entry is named after.
+fn is_same_roona(dlna_id: &str, slim_id: &str) -> bool {
+    let mac: String = slim_id.trim_start_matches(roo_slimproto::DEVICE_PREFIX).split(':').collect();
+    dlna_id.strip_prefix("uuid:726f6f4e-4100-5000-8000-").is_some_and(|id| id.eq_ignore_ascii_case(&mac))
+}
+
 pub fn merged_devices_json(
     dlna: &DlnaManager,
     airplay: &AirPlayManager,
@@ -156,6 +163,7 @@ pub fn merged_devices_json(
     let mut out: Vec<serde_json::Value> = dlna_devs
         .into_iter()
         .filter(|d| !roo_dlna::is_self_rooplayer_dlna_renderer(&d.id, &d.location, &local_ip_addrs))
+        .filter(|d| !slim.devices().iter().any(|s| s.bridge && is_same_roona(&d.id, &s.id)))
         .filter_map(|d| dlna_device_to_unified_json(&d))
         .collect();
 
@@ -1917,6 +1925,14 @@ pub async fn dlna_fake_renderer_actions() -> Result<serde_json::Value, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn roona_is_not_listed_a_second_time() {
+        let id = "uuid:726f6f4e-4100-5000-8000-dca632010203";
+        assert!(is_same_roona(id, "slim:dc:a6:32:01:02:03"));
+        assert!(!is_same_roona(id, "slim:dc:a6:32:01:02:04"));
+        assert!(!is_same_roona("uuid:00000000-0000-0000-0000-dca632010203", "slim:dc:a6:32:01:02:03"));
+    }
 
     fn plan(path: &str, rate: u32, options: serde_json::Value) -> DlnaDspPlan {
         let track = json!({ "sampleRate": rate, "bitsPerSample": 1 });

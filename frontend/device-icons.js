@@ -6,9 +6,9 @@
     {
       id: 'roona',
       brand: 'rooPlayer',
-      label: 'rooNA',
-      models: 'rooNA',
-      match: /\broona\b/i,
+      label: 'rooNAA',
+      models: 'rooNAA',
+      match: /\broonaa?\b/i,
       svg: (w, h) => `<img src="assets/roona.svg" alt="" width="${w}" height="${h}">`
     },
     {

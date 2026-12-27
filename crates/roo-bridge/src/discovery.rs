@@ -31,7 +31,7 @@ pub fn parse(description: &Value, address: SocketAddr) -> Option<Found> {
     let highest = |k: &str| description["caps"][k].as_array().into_iter().flatten().filter_map(Value::as_u64).max().unwrap_or(0) as u32;
     Some(Found {
         id,
-        name: text("name").map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "rooNA".into()),
+        name: text("name").map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "rooNAA".into()),
         address,
         dac: text("dac"),
         max_pcm_rate: highest("pcm_rates"),
@@ -105,12 +105,12 @@ mod tests {
     #[test]
     fn description_is_read_and_nonsense_refused() {
         let at: SocketAddr = "192.168.1.7:39850".parse().unwrap();
-        let v = serde_json::json!({ "id": "DC:A6:32:01:02:03", "name": "rooNA", "dac": "T+A",
+        let v = serde_json::json!({ "id": "DC:A6:32:01:02:03", "name": "rooNAA", "dac": "T+A",
             "caps": { "pcm_rates": [44100, 384000], "dsd_native": [2822400, 22579200], "dsd_dop": [2822400] } });
         let f = parse(&v, at).unwrap();
         assert_eq!((f.id.as_str(), f.max_pcm_rate, f.max_dsd_rate), ("dc:a6:32:01:02:03", 384_000, 22_579_200));
         let none = parse(&serde_json::json!({ "id": "dc:a6:32:01:02:03", "caps": null }), at).unwrap();
-        assert_eq!((none.name.as_str(), none.dac, none.max_pcm_rate, none.max_dsd_rate), ("rooNA", None, 0, 0));
+        assert_eq!((none.name.as_str(), none.dac, none.max_pcm_rate, none.max_dsd_rate), ("rooNAA", None, 0, 0));
         assert_eq!(parse(&serde_json::json!({ "id": "../../x" }), at), None);
     }
 }

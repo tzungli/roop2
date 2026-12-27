@@ -68,7 +68,7 @@ pub fn forward_events(app: AppHandle) {
     });
 }
 
-/// rooNA receivers appear as players of the SlimProto server, also while Squeezelite is switched off.
+/// rooNAA receivers appear as players of the SlimProto server, also while Squeezelite is switched off.
 pub fn start_bridge(app: AppHandle) {
     tokio::spawn(async move {
         let started = match app.state::<SlimManager>().start_internal().await {

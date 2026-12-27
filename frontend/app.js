@@ -138,7 +138,7 @@ function isSlimZone(zoneId) {
   return String(zoneId || '').startsWith('slim:');
 }
 
-// rooNA 接收端與 Squeezelite 播放器走同一條路，只有名稱不同
+// rooNAA 接收端與 Squeezelite 播放器走同一條路，只有名稱不同
 function slimLabel(zoneId) {
   const active = state.activeDlnaDevice;
   const dev = (active && active.id === zoneId && active) || (state.availableDevices || []).find(d => d && d.id === zoneId);

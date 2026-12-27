@@ -536,7 +536,7 @@ pub fn serve(found: Found, server: u16, quit: &AtomicBool, current: impl Fn() ->
     let dsd = if found.max_dsd_rate > 0 { "dsf,dff," } else { "" };
     // Without a DAC the device is still shown, and playing tells what is wrong
     let rate = if found.max_pcm_rate > 0 { found.max_pcm_rate } else { 192_000 };
-    hello.extend_from_slice(format!("Model=rooNA,ModelName=rooNA,MaxSampleRate={rate},MaxDsdRate={},Address={},{dsd}pcm", found.max_dsd_rate, found.address.ip()).as_bytes());
+    hello.extend_from_slice(format!("Model=rooNAA,ModelName=rooNAA,MaxSampleRate={rate},MaxDsdRate={},Address={},{dsd}pcm", found.max_dsd_rate, found.address.ip()).as_bytes());
 
     let mut reader = socket.try_clone()?;
     let (tx, messages) = mpsc::channel();

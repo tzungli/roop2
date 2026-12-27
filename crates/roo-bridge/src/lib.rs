@@ -1,7 +1,7 @@
-//! Plays to rooNA receivers over the Roo Bridge protocol: finds them, and sends them audio in small,
+//! Plays to rooNAA receivers over the Roo Bridge protocol: finds them, and sends them audio in small,
 //! evenly spaced packets that follow the clock of the DAC.
 //!
-//! The protocol is described in PROTOCOL.md of the rooNA project. Nothing else is shared with it.
+//! The protocol is described in PROTOCOL.md of the rooNAA project. Nothing else is shared with it.
 
 pub mod clock;
 pub mod discovery;

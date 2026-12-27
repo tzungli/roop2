@@ -1,4 +1,4 @@
-//! Plays files through the real queue, stream server and network to the real rooNA program, whose
+//! Plays files through the real queue, stream server and network to the real rooNAA program, whose
 //! simulated DAC writes to a file what a DAC would get.
 //! `ROONA_EXE=<path> cargo test -p roo-bridge --test receiver -- --ignored`
 
@@ -159,7 +159,7 @@ async fn connect(r: &Receiver) -> Setup {
     });
     let bridge = Bridge::start_on(manager.start_internal().await.unwrap(), r.port).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while manager.devices().first().is_none_or(|d| d.name != "rooNA") {
+    while manager.devices().first().is_none_or(|d| !d.name.starts_with("rooNA")) {
         assert!(Instant::now() < deadline, "not in the device list");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -262,6 +262,8 @@ async fn pause_jump_volume_and_another_rate() {
 struct BadNetwork {
     port: u16,
     cut: Arc<AtomicBool>,
+    /// Holds everything back for a moment again and again, as Wi-Fi does. Milliseconds.
+    stall: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -269,18 +271,24 @@ impl BadNetwork {
     fn start(to: u16) -> Self {
         use std::net::{TcpListener, TcpStream, UdpSocket};
         let port = free_port();
-        let (cut, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let (cut, dropped, stall) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
         let front = UdpSocket::bind(("127.0.0.1", port)).unwrap();
         let back = UdpSocket::bind("127.0.0.1:0").unwrap();
         back.connect(("127.0.0.1", to)).unwrap();
         let sender = Arc::new(std::sync::Mutex::new(None));
         {
-            let (front, back, sender, dropped, cut) = (front.try_clone().unwrap(), back.try_clone().unwrap(), sender.clone(), dropped.clone(), cut.clone());
+            let (front, back, sender) = (front.try_clone().unwrap(), back.try_clone().unwrap(), sender.clone());
+            let (dropped, cut, stall) = (dropped.clone(), cut.clone(), stall.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 9000];
                 let mut held: Option<Vec<u8>> = None;
                 let mut n = 0u64;
+                let mut stalled = Instant::now();
                 while let Ok((len, from)) = front.recv_from(&mut buf) {
+                    if stalled.elapsed() > Duration::from_millis(700) {
+                        std::thread::sleep(Duration::from_millis(stall.load(Ordering::SeqCst)));
+                        stalled = Instant::now();
+                    }
                     *sender.lock().unwrap() = Some(from);
                     n += 1;
                     let x = n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56;
@@ -333,7 +341,7 @@ impl BadNetwork {
                 });
             }
         });
-        Self { port, cut, dropped }
+        Self { port, cut, stall, dropped }
     }
 }
 
@@ -377,6 +385,22 @@ fn losses_and_a_cut_connection_are_not_heard() {
         net.cut.store(false, Ordering::SeqCst);
     });
     assert!(net.dropped.load(Ordering::SeqCst) > 100);
+    assert_eq!(s.underruns, 0);
+    same(&r.heard(0), &data);
+}
+
+/// The settings of 低延遲 on the page of rooNAA.
+#[test]
+#[ignore = "needs ROONA_EXE"]
+fn low_latency_survives_the_stalls_of_wifi() {
+    let dir = Dir::new("stall");
+    let buffer = std::env::var("ROONA_BUFFER").unwrap_or("200".into());
+    let r = Receiver::start(&dir, 0, &format!(r#"{{"transport":{{"buffer_ms":{buffer},"info_us":5000}}}}"#));
+    let net = BadNetwork::start(r.port);
+    net.stall.store(80, Ordering::SeqCst);
+    let session = Session::connect(format!("127.0.0.1:{}", net.port).parse().unwrap(), "test").unwrap();
+    let data = noise(6, 192_000 * 8 * 6);
+    let s = send_all(&session, Format { dsd: false, rate: 192_000 }, 32, &data, || {});
     assert_eq!(s.underruns, 0);
     same(&r.heard(0), &data);
 }

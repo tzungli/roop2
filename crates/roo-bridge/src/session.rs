@@ -258,14 +258,15 @@ fn greet(peer: SocketAddr, name: &str, resume: Option<&str>) -> Result<(TcpStrea
 /// What the person sees.
 pub fn error_text(code: &str) -> String {
     match code {
-        "busy" => "rooNA 正由另一台電腦使用".into(),
-        "version" => "rooNA 的版本不相容，請更新 rooPlayer 或 rooNA".into(),
-        "no_device" => "rooNA 沒有找到 DAC，請確認 DAC 已開機並接上 USB".into(),
+        "busy" => "rooNAA 正由另一台電腦使用".into(),
+        "version" => "rooNAA 的版本不相容，請更新 rooPlayer 或 rooNAA".into(),
+        "no_device" => "rooNAA 沒有找到 DAC，請確認 DAC 已開機並接上 USB".into(),
         "format" => "DAC 不支援這個取樣率或 DSD 規格".into(),
         "device_lost" => "DAC 已中斷連線".into(),
-        "device_error" => "rooNA 無法開啟 DAC".into(),
-        "connection" => "與 rooNA 的連線中斷".into(),
-        other => format!("rooNA 回報錯誤（{other}）"),
+        "device_error" => "rooNAA 無法開啟 DAC".into(),
+        "taken_over" => "rooNAA 已改播其他來源".into(),
+        "connection" => "與 rooNAA 的連線中斷".into(),
+        other => format!("rooNAA 回報錯誤（{other}）"),
     }
 }
 
@@ -321,7 +322,7 @@ impl Session {
         self.inner.tell(&message)?;
         let deadline = Instant::now() + ANSWER_TIMEOUT;
         loop {
-            let a = answers.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| anyhow!("rooNA 沒有回應"))?;
+            let a = answers.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| anyhow!("rooNAA 沒有回應"))?;
             if a["op"] == "error" {
                 bail!("{}", error_text(a["code"].as_str().unwrap_or("")));
             }
