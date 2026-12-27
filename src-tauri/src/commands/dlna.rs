@@ -8,9 +8,10 @@ use roo_dlna::{
     spawn_ssdp_notify_listener, DlnaDevice, DlnaManager, PlayTicket, SsdpNotifyEvent,
 };
 use roo_airplay::{discover_airplay_devices, AirPlayDevice, AirPlayManager};
+use roo_hqp::HqpManager;
 use roo_slimproto::SlimManager;
 use roo_streamer::StreamChange;
-use super::slimproto;
+use super::{hqplayer, slimproto};
 
 fn dlna_device_to_unified_json(dev: &DlnaDevice) -> Option<serde_json::Value> {
     let mut val = serde_json::to_value(dev).ok()?;
@@ -132,7 +133,12 @@ fn airplay_to_unified_json(
     })
 }
 
-pub fn merged_devices_json(dlna: &DlnaManager, airplay: &AirPlayManager, slim: &SlimManager) -> Vec<serde_json::Value> {
+pub fn merged_devices_json(
+    dlna: &DlnaManager,
+    airplay: &AirPlayManager,
+    slim: &SlimManager,
+    hqp: &HqpManager,
+) -> Vec<serde_json::Value> {
     let dlna_devs = dlna.get_devices();
     let mut dlna_name_by_ip: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for kd in load_known_dlna_devices() {
@@ -166,11 +172,12 @@ pub fn merged_devices_json(dlna: &DlnaManager, airplay: &AirPlayManager, slim: &
         out.push(airplay_to_unified_json(&ap, &dlna_name_by_ip));
     }
     out.extend(slim.devices().iter().map(slimproto::unified_json));
+    out.extend(hqplayer::unified_json(hqp));
     out
 }
 
 pub fn emit_merged_devices(app: &AppHandle, dlna: &DlnaManager, airplay: &AirPlayManager) {
-    let merged = merged_devices_json(dlna, airplay, &app.state::<SlimManager>());
+    let merged = merged_devices_json(dlna, airplay, &app.state::<SlimManager>(), &app.state::<HqpManager>());
     let _ = app.emit("dlna:devicesChanged", &merged);
 }
 
@@ -503,8 +510,9 @@ pub async fn dlna_get_devices(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    Ok(merged_devices_json(&manager, &airplay, &slim))
+    Ok(merged_devices_json(&manager, &airplay, &slim, &hqp))
 }
 
 #[tauri::command]
@@ -513,6 +521,7 @@ pub async fn dlna_scan(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
 ) -> Result<Vec<serde_json::Value>, String> {
     // Phase 1 (< 100ms): Instantly warm-probe all remembered DLNA & AirPlay addresses in parallel
     let (fast_dlna, fast_ap) = warm_probe_all_known(&app, &manager, &airplay).await;
@@ -552,7 +561,7 @@ pub async fn dlna_scan(
     airplay.set_devices(ap_devices);
     persist_dlna_diag_log();
 
-    let all_devices = merged_devices_json(&manager, &airplay, &slim);
+    let all_devices = merged_devices_json(&manager, &airplay, &slim, &hqp);
     let _ = app.emit("dlna:devicesChanged", &all_devices);
     Ok(all_devices)
 }
@@ -563,6 +572,7 @@ pub async fn dlna_probe_ip(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
     ip: String,
 ) -> Result<serde_json::Value, String> {
     let trimmed = ip.trim().to_string();
@@ -579,7 +589,7 @@ pub async fn dlna_probe_ip(
             manager.set_devices(list);
             persist_dlna_diag_log();
 
-            let all_devices = merged_devices_json(&manager, &airplay, &slim);
+            let all_devices = merged_devices_json(&manager, &airplay, &slim, &hqp);
             let _ = app.emit("dlna:devicesChanged", &all_devices);
             let unified_dev = dlna_device_to_unified_json(&dev)
                 .unwrap_or_else(|| serde_json::json!(dev));
@@ -645,11 +655,16 @@ pub async fn dlna_select_device(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
     device_id: String,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         let _ = manager.select_device("local");
         return Ok(airplay.get_device(&device_id).is_some());
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        let _ = manager.select_device("local");
+        return Ok(hqp.product().is_some());
     }
     if SlimManager::is_slim_id(&device_id) {
         let _ = manager.select_device("local");
@@ -988,6 +1003,7 @@ pub async fn dlna_play_track(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
     device_id: String,
     track: serde_json::Value,
     start_sec: Option<f64>,
@@ -995,6 +1011,9 @@ pub async fn dlna_play_track(
 ) -> Result<serde_json::Value, String> {
     // Taken before anything else, so that the order of the calls decides which one is the latest
     let ticket = manager.new_ticket(&device_id);
+    if HqpManager::is_hqp_id(&device_id) {
+        return hqplayer::play_track(&hqp, &track, start_sec.unwrap_or(0.0)).await;
+    }
     if SlimManager::is_slim_id(&device_id) {
         return slimproto::play_track(&slim, &device_id, &track, start_sec.unwrap_or(0.0), &dsp_options).await;
     }
@@ -1477,6 +1496,9 @@ pub async fn dlna_change_dsp(
 ) -> Result<serde_json::Value, String> {
     let change = if device_id.starts_with("airplay:") {
         StreamChange::Impossible
+    } else if HqpManager::is_hqp_id(&device_id) {
+        // Nothing is processed here, so nothing changes
+        StreamChange::Superseded
     } else if SlimManager::is_slim_id(&device_id) {
         slimproto::change_effects(&slim, &device_id, &track, &dsp_options).await?
     } else {
@@ -1489,12 +1511,16 @@ pub async fn dlna_change_dsp(
 pub async fn dlna_queue_next_track(
     manager: State<'_, DlnaManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
     device_id: String,
     track: serde_json::Value,
     dsp_options: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     if device_id.starts_with("airplay:") {
         return Ok(serde_json::json!({ "ok": false, "unsupported": true }));
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        return Ok(hqplayer::queue_next(&hqp, &track).await);
     }
     if SlimManager::is_slim_id(&device_id) {
         return slimproto::queue_next(&slim, &device_id, &track, &dsp_options).await;
@@ -1607,10 +1633,14 @@ pub async fn dlna_pause(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
     device_id: String,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         return airplay.pause(&device_id).map(|_| true).map_err(|e| e.to_string());
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        return hqp.pause().await.map(|_| true).map_err(|e| e.to_string());
     }
     if SlimManager::is_slim_id(&device_id) {
         return slim.pause(&device_id).map(|_| true).map_err(|e| e.to_string());
@@ -1625,10 +1655,14 @@ pub async fn dlna_resume(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
     device_id: String,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         return airplay.resume(&device_id).map(|_| true).map_err(|e| e.to_string());
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        return hqp.resume().await.map(|_| true).map_err(|e| e.to_string());
     }
     if SlimManager::is_slim_id(&device_id) {
         return slim.resume(&device_id).await.map(|_| true).map_err(|e| e.to_string());
@@ -1641,11 +1675,15 @@ pub async fn dlna_stop(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
     device_id: String,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         airplay.stop(&device_id);
         return Ok(true);
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        return hqp.stop().await.map(|_| true).map_err(|e| e.to_string());
     }
     if SlimManager::is_slim_id(&device_id) {
         return slim.stop(&device_id).map(|_| true).map_err(|e| e.to_string());
@@ -1667,11 +1705,15 @@ pub async fn dlna_seek(
     manager: State<'_, DlnaManager>,
     airplay: State<'_, AirPlayManager>,
     slim: State<'_, SlimManager>,
+    hqp: State<'_, HqpManager>,
     device_id: String,
     seconds: f64,
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         return airplay.seek(&device_id, seconds).map(|_| true).map_err(|e| e.to_string());
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        return hqp.seek(seconds).await.map(|_| true).map_err(|e| e.to_string());
     }
     if SlimManager::is_slim_id(&device_id) {
         return slim.seek(&device_id, seconds).await.map(|_| true).map_err(|e| e.to_string());
@@ -1689,6 +1731,9 @@ pub async fn dlna_set_volume(
 ) -> Result<bool, String> {
     if device_id.starts_with("airplay:") {
         return airplay.set_volume(&device_id, volume).map(|_| true).map_err(|e| e.to_string());
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        return Err("音量請在 HQPlayer 調整".to_string());
     }
     if SlimManager::is_slim_id(&device_id) {
         return slim.set_volume(&device_id, volume).map(|_| true).map_err(|e| e.to_string());
@@ -1712,6 +1757,9 @@ pub async fn dlna_get_volume(
             "syncable": false,
             "volume": vol_opt
         }));
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        return Ok(hqplayer::volume_json());
     }
     if SlimManager::is_slim_id(&device_id) {
         return Ok(slimproto::volume_json(&slim, &device_id));
@@ -1752,6 +1800,9 @@ pub async fn dlna_play_live_url(
 ) -> Result<serde_json::Value, String> {
     if device_id.starts_with("airplay:") {
         return Err("AirPlay 輸出目標不支援即時 HTTP WAV/DSF 串流轉送".to_string());
+    }
+    if HqpManager::is_hqp_id(&device_id) {
+        return Err("HQPlayer 指令控制只能播放音樂檔".to_string());
     }
     if SlimManager::is_slim_id(&device_id) {
         return slimproto::play_live(&slim, &device_id, &stream_url, sample_rate);

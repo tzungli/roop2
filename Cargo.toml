@@ -9,6 +9,7 @@ members = [
     "crates/roo-airplay",
     "crates/roo-library",
     "crates/roo-slimproto",
+    "crates/roo-hqp",
     "src-tauri",
 ]
 

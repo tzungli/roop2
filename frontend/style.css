@@ -4999,6 +4999,10 @@ tr.missing-file > td,
   opacity: 0.42;
 }
 
+.muse-panel[inert] > :not(.muse-panel-header, .muse-panel-note) {
+  opacity: 0.5;
+}
+
 .muse-panel.is-dsp-locked #dspDsfDirectGroup .roon-src-label-main {
   opacity: 1;
 }

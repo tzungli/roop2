@@ -858,6 +858,11 @@
     slimPlayPodcast: (payload) => invoke('slim_play_podcast', payload),
     onSlimStatus: (callback) => listen('slim:status', callback),
     onSlimPlaybackFailed: (callback) => listen('slim:playbackFailed', callback),
+    hqpStart: () => invoke('hqp_start'),
+    hqpStop: () => invoke('hqp_stop'),
+    onHqpStatus: (callback) => listen('hqp:status', callback),
+    onHqpPlayState: (callback) => listen('hqp:playState', callback),
+    onHqpPlaybackFailed: (callback) => listen('hqp:playbackFailed', callback),
     getFakeDlnaRendererActions: () => invoke('dlna_fake_renderer_actions'),
 
     // WASAPI / ASIO 獨佔輸出

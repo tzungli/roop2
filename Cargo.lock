@@ -3933,6 +3933,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "roo-hqp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "roo-library"
 version = "0.1.0"
 dependencies = [
@@ -4016,6 +4026,7 @@ dependencies = [
  "roo-decoder",
  "roo-dlna",
  "roo-dsp",
+ "roo-hqp",
  "roo-library",
  "roo-output",
  "roo-slimproto",

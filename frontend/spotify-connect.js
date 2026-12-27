@@ -2,7 +2,7 @@
 function isSpotifyAllowedZoneId(zoneId) {
   const id = String(zoneId || '').trim();
   if (!id || id === 'local') return false;
-  if (id.startsWith('airplay:')) return false;
+  if (id.startsWith('airplay:') || id.startsWith('hqp:')) return false;
   if (typeof isAsioZone === 'function' && isAsioZone(id)) return true;
   return true;
 }

@@ -48,7 +48,7 @@ enum Message {
 pub fn filter() -> EnvFilter {
     EnvFilter::new(
         "warn,symphonia=error,lofty=error,rooplayer=info,roo_airplay=info,roo_decoder=info,roo_dlna=info,\
-         roo_dsp=info,roo_library=info,roo_output=info,roo_slimproto=info,roo_streamer=info,live_audio=info,ui=info",
+         roo_dsp=info,roo_hqp=info,roo_library=info,roo_output=info,roo_slimproto=info,roo_streamer=info,live_audio=info,ui=info",
     )
 }
 

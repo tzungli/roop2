@@ -8,6 +8,7 @@ pub mod file_dialog;
 pub mod room_correction;
 pub mod room_measure;
 pub mod slimproto;
+pub mod hqplayer;
 pub mod library;
 pub mod smb;
 pub mod tidal;

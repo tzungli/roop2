@@ -142,6 +142,40 @@ function isActiveZoneSlim() {
   return typeof state !== 'undefined' && isSlimZone(state.activeAudioZone) && !!state.activeDlnaDevice;
 }
 
+// HQPlayer 指令控制：直接開啟原始檔，所有處理都不作用
+function isHqpZone(zoneId) {
+  return String(zoneId || '').startsWith('hqp:');
+}
+
+function isActiveZoneHqp() {
+  return typeof state !== 'undefined' && isHqpZone(state.activeAudioZone);
+}
+
+// 所有處理都關閉的設定
+function untouchedDsp(cfg) {
+  return {
+    ...cfg,
+    enabled: false,
+    dsdTransport: 'native',
+    dsd48k: false,
+    dacBits: 0,
+    dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB,
+    declip: false,
+    headroomEnabled: false,
+    analogProcessingEnabled: false,
+    radioEnhance: 'off',
+    analogMode: 'off',
+    delayEnabled: false,
+    balanceEnabled: false,
+    polarityEnabled: false,
+    loudnessEnabled: false,
+    crossfeedEnabled: false,
+    peq: null,
+    conv: null,
+    replayGain: null
+  };
+}
+
 // Squeezelite 的 DSD 要用原生還是 DoP 由播放器自己的設定決定
 function dspForZone(cfg, zoneId) {
   if (!cfg || !isSlimZone(zoneId)) return cfg;
@@ -178,27 +212,7 @@ function effectiveDspForTrack(track, dspOverride = null) {
   const cfg = dspOverride || (typeof state !== 'undefined' && dspForZone(state.dsp, state.activeAudioZone)) || {};
   if (!dsfDirectActive(track, cfg)) return cfg;
   const exactDop = /\.dsf$/i.test(track.filePath) && (Number(track.sampleRate) || 2822400) === 2822400;
-  return {
-    ...cfg,
-    enabled: false,
-    dsdTransport: cfg.dsdTransport === 'dop' && exactDop ? 'dop' : 'native',
-    dsd48k: false,
-    dacBits: 0,
-    dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB,
-    declip: false,
-    headroomEnabled: false,
-    analogProcessingEnabled: false,
-    radioEnhance: 'off',
-    analogMode: 'off',
-    delayEnabled: false,
-    balanceEnabled: false,
-    polarityEnabled: false,
-    loudnessEnabled: false,
-    crossfeedEnabled: false,
-    peq: null,
-    conv: null,
-    replayGain: null
-  };
+  return { ...untouchedDsp(cfg), dsdTransport: cfg.dsdTransport === 'dop' && exactDop ? 'dop' : 'native' };
 }
 
 function isAnalogExclusiveMode(dspOverride = null) {
@@ -17442,7 +17456,7 @@ function prefetchNextTidalTracks(count = 2) {
     try {
       for (const t of targets) {
         const exclusiveNext = typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && isLocalOrAsioZone(state.activeAudioZone);
-        const wantHires = localDspActive(t) || exclusiveNext;
+        const wantHires = localDspActive(t) || exclusiveNext || isActiveZoneHqp();
         await resolveTidalCachedFile(t, wantHires ? 'HI_RES_LOSSLESS' : 'LOSSLESS');
       }
     } finally {
@@ -17570,7 +17584,7 @@ async function playCurrentTrack() {
     // Resolve TIDAL streamUrl and cache file for DLNA streaming
     if (track.isTidal) {
       playerArtist.textContent = `⏳ 正在取得 TIDAL 串流資訊...`;
-      await resolveTidalCachedFile(track, localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS');
+      await resolveTidalCachedFile(track, isActiveZoneHqp() || localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS');
       if (soundingTrack() !== track) return;
       setPlayerArtistLine(track);
 
@@ -17617,7 +17631,9 @@ async function playCurrentTrack() {
           }
           const dur = track.duration || 0;
           const newlyRefused = noteDsd48kResult(state.activeDlnaDevice.id, res);
-          if (newlyRefused) {
+          if (isActiveZoneHqp()) {
+            showToast(`🎵 正在以 HQPlayer 播放: ${track.title}`);
+          } else if (newlyRefused) {
             showToast(`🔄 ${state.activeDlnaDevice.name} 不支援 48k DSD，改以 ${dsdRateName(res.dsdHz)}（${res.dsdHz / 1e6} MHz）播放`);
           } else if (res && res.fallbackReason === 'volume') {
             showToast(`🔄 音量未達 100%，改以 ${formatKhz(res.fallbackRate)} PCM 播放（DSD 無法調整音量）`);
@@ -17641,7 +17657,7 @@ async function playCurrentTrack() {
         } else {
           console.error('DLNA playTrack error:', res);
           clearDlnaPrepareUi();
-          showToast(`❌ ${isActiveZoneSlim() ? 'Squeezelite' : 'DLNA'} 播放失敗: ${res ? res.error : '未知錯誤'}`);
+          showToast(`❌ ${isActiveZoneHqp() ? 'HQPlayer' : (isActiveZoneSlim() ? 'Squeezelite' : 'DLNA')} 播放失敗: ${res ? res.error : '未知錯誤'}`);
           state.isPlaying = false;
           updatePlayPauseBtnUI();
         }
@@ -18407,6 +18423,8 @@ function updateSignalPathUI(track = null) {
         signalOutputDesc.textContent = `透過區網即時傳輸 44.1kHz / 16-bit ALAC 無損串流至 ${state.activeDlnaDevice.ip} (AirPlay RAOP)`;
       } else if (isActiveZoneSlim()) {
         signalOutputDesc.textContent = `透過區網即時串流至 ${state.activeDlnaDevice.ip} (SlimProto)`;
+      } else if (isActiveZoneHqp()) {
+        signalOutputDesc.textContent = '由 HQPlayer 直接開啟原始檔案';
       } else if (outDsp && outDsp.dsdTransport === 'dop' && ((outDsp.enabled && isDsdRateMode(outDsp.rateMode)) || (track && track.filePath && /\.dsf$/i.test(track.filePath)))) {
         signalOutputDesc.textContent = `透過區網即時傳輸 DSD64 DoP (176.4kHz / 24-bit) 串流至 ${state.activeDlnaDevice.ip} (UPnP AVTransport)`;
       } else if (outDsp && outDsp.enabled && isDsdRateMode(outDsp.rateMode)) {
@@ -19376,7 +19394,7 @@ function updateSignalPathUI(track = null) {
         const isAirPlayZone = state.activeDlnaDevice.protocol === 'airplay' || String(state.activeAudioZone || '').startsWith('airplay:');
         timelineOutputDesc.textContent = isAirPlayZone
           ? `AirPlay (RAOP) 44.1kHz ALAC 無損串流 (${state.activeDlnaDevice.ip})`
-          : `${isActiveZoneSlim() ? 'SlimProto' : 'UPnP AVTransport'} 區網串流 (${state.activeDlnaDevice.ip})`;
+          : isActiveZoneHqp() ? '由 HQPlayer 直接開啟原始檔案' : `${isActiveZoneSlim() ? 'SlimProto' : 'UPnP AVTransport'} 區網串流 (${state.activeDlnaDevice.ip})`;
       } else if (isLocalExclusive) {
         const spec = plan.dsd ? `${plan.dsd} 1-bit` : `${plan.dop ? 'DSD64 DoP ' : ''}${formatKhz(plan.rate)} ${plan.bits}-bit`;
         timelineOutputDesc.textContent = isAsioZone(state.activeAudioZone) ? `ASIO 原生直出 (${spec})` : `WASAPI Exclusive 獨佔模式 (${spec})`;
@@ -21972,6 +21990,17 @@ function syncDspInteractionConstraints() {
     setDspPanelNote(panelId, analogExclusive ? '類比處理使用中，此功能已停用' : '');
   });
 
+  // 這個輸出不經任何處理，整頁只能看
+  const hqp = isActiveZoneHqp();
+  document.querySelectorAll('.muse-panel').forEach(panel => {
+    panel.inert = hqp;
+    if (hqp) setDspPanelNote(panel.id, 'HQPlayer 指令控制直接播放原始檔案，不經任何處理');
+  });
+  document.querySelectorAll('.muse-sidebar .muse-switch').forEach(el => { el.inert = hqp; });
+  document.querySelectorAll('.muse-sidebar .muse-chain-card').forEach(card => {
+    if (hqp || card.id !== 'museCardSrc') card.classList.toggle('is-dsp-locked', hqp);
+  });
+
   if (changed) {
     try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (_) {}
   }
@@ -23064,6 +23093,7 @@ let npAlbumInfoRenderToken = 0;
 
 function networkProtocolLabel(dev) {
   const key = getDeviceProtocolKey(dev);
+  if (key === 'hqplayer') return 'HQPlayer';
   return key === 'airplay' ? 'AirPlay' : (key === 'slimproto' ? 'Squeezelite' : 'DLNA / UPnP');
 }
 
@@ -24536,6 +24566,7 @@ function applySyncedVolumeFromDevice(volPct, force = false) {
 const _dlnaVolThrottle = { lastSentMs: 0, timer: null, pendingDevId: '', pendingProto: '', pendingVol: 0 };
 
 function sendDlnaVolumeThrottled(devId, devProto, targetVol) {
+  if (isHqpZone(devId)) return;
   if (!window.electronAPI || typeof window.electronAPI.setDlnaVolume !== 'function') return;
   const dispatch = (id, proto, vol) => {
     _dlnaVolThrottle.lastSentMs = performance.now();
@@ -24586,6 +24617,7 @@ function sendDlnaVolumeThrottled(devId, devProto, targetVol) {
 }
 
 function applyVolume(v) {
+  if (isActiveZoneHqp()) v = 1; // 在 HQPlayer 調整
   if (v > 0 && !state.lineOut) lastVolume = v;
   const wasFull = state.volume >= 0.995;
   state.volume = v;
@@ -24647,6 +24679,10 @@ function syncLineOutUI(enabled) {
 }
 
 btnLineOut.addEventListener('click', () => {
+  if (isActiveZoneHqp()) {
+    showToast('音量請在 HQPlayer 調整');
+    return;
+  }
   const activeZ = state.activeAudioZone || 'local';
   const z = (state.zones && state.zones[activeZ]) || null;
   if (!state.lineOut) {
@@ -30063,6 +30099,28 @@ function initAudioZones() {
       window.electronAPI.onSlimStatus(updateSqueezeliteStatusUI);
     }
 
+    if (window.electronAPI.onHqpStatus) {
+      window.electronAPI.onHqpStatus(updateHqplayerStatusUI);
+      const setPlaying = (deviceId, playing) => {
+        const z = deviceId === state.activeAudioZone ? state : (state.zones && state.zones[deviceId]);
+        if (!z) return;
+        z.isPlaying = playing;
+        if (z === state) {
+          if (!playing) clearDlnaPrepareUi();
+          updatePlayPauseBtnUI();
+        }
+        syncReplayGainPlaybackPauseState();
+        renderAudioDevicesList();
+      };
+      // 在 HQPlayer 裡按下的暫停、停止與繼續
+      window.electronAPI.onHqpPlayState(({ deviceId, playing }) => setPlaying(deviceId, playing));
+      window.electronAPI.onHqpPlaybackFailed(({ deviceId, error }) => {
+        dlnaGaplessQueuedByZone.delete(deviceId);
+        showToast(`❌ HQPlayer 播放失敗: ${error}`);
+        setPlaying(deviceId, false);
+      });
+    }
+
     if (window.electronAPI.onDlnaGaplessAdvanced) {
       window.electronAPI.onDlnaGaplessAdvanced((payload) => {
         const devId = (payload && typeof payload === 'object' && payload.deviceId) ? payload.deviceId : state.activeAudioZone;
@@ -30352,7 +30410,7 @@ function saveZoneDspProfile(zoneId, dspObj, deviceObj = null) {
 }
 
 function persistActiveZoneDsp() {
-  if (!state.dsp) return;
+  if (!state.dsp || isActiveZoneHqp()) return;
   try {
     localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
   } catch (_) {}
@@ -30360,6 +30418,7 @@ function persistActiveZoneDsp() {
 }
 
 function getZoneDspProfile(zoneId, deviceObj = null) {
+  if (isHqpZone(zoneId)) return cloneDspConfig(untouchedDsp(state.dsp));
   if (zoneId === state.activeAudioZone && state.dsp) {
     return cloneDspConfig(state.dsp);
   }
@@ -30471,6 +30530,7 @@ function syncDspControlsFromState() {
 
 function formatZoneDspSummary(dspObj, isLocalZone = false, isAirPlayZone = false, zoneId = '') {
   if (isAirPlayZone) return 'AirPlay';
+  if (isHqpZone(zoneId)) return '原始檔直送';
   if (isAsioZone(zoneId)) {
     const srcOn = !!(dspObj && dspObj.enabled && !dspObj.analogProcessingEnabled);
     const m = String((dspObj && dspObj.rateMode) || '2x').toUpperCase();
@@ -31134,8 +31194,21 @@ function isActiveZoneDlnaTarget() {
     state.activeAudioZone
     && state.activeAudioZone !== 'local'
     && !String(state.activeAudioZone).startsWith('airplay:')
+    && !isActiveZoneHqp()
     && state.activeDlnaDevice
   );
+}
+
+// HQPlayer 指令控制只能播放音樂檔；電台、Podcast 與接收的音訊改由 System Output 播放
+async function leaveHqpForLiveSource() {
+  if (!isActiveZoneHqp()) return;
+  const zoneId = state.activeAudioZone;
+  if (state.isPlaying) {
+    state.isPlaying = false;
+    window.electronAPI.pauseDlna(zoneId).catch(() => {});
+  }
+  await switchAudioZone('local');
+  showToast('HQPlayer 指令控制只能播放音樂檔，已改用 System Output');
 }
 
 function isActiveZoneAirplayTarget() {
@@ -31315,6 +31388,7 @@ async function yieldAirplayForAppPlayback() {
 }
 
 async function startAirplayReceiverPlayback(status) {
+  await leaveHqpForLiveSource();
   await yieldExternalSources('airplay');
   const sid = Number(status.streamId) || 1;
   const outRate = Number(status.outputRate) || 44100;
@@ -31581,6 +31655,45 @@ async function setAirplayReceiverEnabledPref(enabled, showFeedback = false) {
   }
 }
 
+const HQPLAYER_STORAGE_KEY = 'rooplayer_hqplayer_enabled';
+
+function getHqplayerEnabledPref() {
+  try {
+    return localStorage.getItem(HQPLAYER_STORAGE_KEY) === '1';
+  } catch (_) {
+    return false;
+  }
+}
+
+function updateHqplayerStatusUI(status) {
+  const el = document.getElementById('hqplayerStatusText');
+  if (!el) return;
+  let text = '';
+  if (status && status.error) text = `無法使用：${status.error}`;
+  else if (status && status.enabled) text = status.connected ? '已連線' : '尚未連上 HQPlayer';
+  el.textContent = text;
+  el.style.display = text ? 'block' : 'none';
+}
+
+async function setHqplayerEnabledPref(enabled) {
+  const cb = document.getElementById('toggleHqplayer');
+  const lbl = document.getElementById('toggleHqplayerLabel');
+  if (!window.electronAPI || !window.electronAPI.hqpStart) return;
+  try { localStorage.setItem(HQPLAYER_STORAGE_KEY, enabled ? '1' : '0'); } catch (_) {}
+  if (cb) {
+    cb.disabled = true;
+    cb.checked = enabled;
+  }
+  if (lbl) lbl.textContent = enabled ? '是' : '否';
+  try {
+    updateHqplayerStatusUI(await (enabled ? window.electronAPI.hqpStart() : window.electronAPI.hqpStop()));
+  } catch (err) {
+    updateHqplayerStatusUI({ error: err?.message || String(err) });
+  } finally {
+    if (cb) cb.disabled = false;
+  }
+}
+
 const SQUEEZELITE_STORAGE_KEY = 'rooplayer_squeezelite_enabled';
 let _squeezeliteToggleBusy = false;
 
@@ -31753,6 +31866,7 @@ async function routeDlnaRxTrackToActiveZone(track, startSec = 0) {
 
 async function startDlnaReceiverPlayback(loadInfo, startSec = 0) {
   if (!loadInfo || !loadInfo.uri) return;
+  await leaveHqpForLiveSource();
   await yieldExternalSources('dlna');
 
   captureExternalSourcePlayerSnapshot();
@@ -32427,6 +32541,7 @@ async function setAudioCaptureEnabled(enabled, showFeedback = false, restorePlay
       }
     }
 
+    await leaveHqpForLiveSource();
     if (cb) cb.checked = true;
     if (lbl) lbl.textContent = '是';
 
@@ -33451,6 +33566,7 @@ function initAdvancedSettingsUI() {
   setAirplayReceiverEnabledPref(getAirplayReceiverEnabledPref(), false);
   setDlnaReceiverEnabledPref(getDlnaReceiverEnabledPref(), false);
   if (getSqueezeliteEnabledPref()) setSqueezeliteEnabledPref(true);
+  if (getHqplayerEnabledPref()) setHqplayerEnabledPref(true);
   bindAudioCaptureEvents();
   bindSpotifyConnectEvents();
   // Spotify Connect 只有 Windows 版；從 Windows 匯入的設定不可在 macOS 自動啟動
@@ -33617,6 +33733,11 @@ function initAdvancedSettingsUI() {
   const cbSqueezelite = document.getElementById('toggleSqueezelite');
   if (cbSqueezelite) {
     cbSqueezelite.addEventListener('change', () => setSqueezeliteEnabledPref(cbSqueezelite.checked));
+  }
+
+  const cbHqplayer = document.getElementById('toggleHqplayer');
+  if (cbHqplayer) {
+    cbHqplayer.addEventListener('change', () => setHqplayerEnabledPref(cbHqplayer.checked));
   }
 
   const cbDlnaRx = document.getElementById('toggleDlnaReceiver');
@@ -34096,6 +34217,8 @@ function syncPlayerBarForActiveZone() {
   }
 }
 
+let _dspBeforeHqp = null; // 進入 HQPlayer 指令控制前的設定，離開後給沒有自己設定的裝置沿用
+
 function restoreZoneSnapshot(zoneId, deviceObj = null) {
   const z = ensureZoneState(zoneId, deviceObj);
   state.queue = Array.isArray(z.queue) ? z.queue.slice() : [];
@@ -34117,12 +34240,17 @@ function restoreZoneSnapshot(zoneId, deviceObj = null) {
   if (typeof updateRepeatUI === 'function') updateRepeatUI();
 
   // Restore per-zone independent rooDSP profile (matches UDN, device name, or IP)
-  const zoneDsp = z.dsp || findSavedZoneDspProfile(zoneId, deviceObj);
+  const hqp = isHqpZone(zoneId);
+  if (hqp && !_dspBeforeHqp) _dspBeforeHqp = cloneDspConfig(state.dsp);
+  const zoneDsp = hqp ? untouchedDsp(state.dsp) : (z.dsp || findSavedZoneDspProfile(zoneId, deviceObj) || _dspBeforeHqp);
+  if (!hqp) _dspBeforeHqp = null;
   if (zoneDsp && state.dsp) {
     FILTER_BYPASS_KEYS.forEach(k => { delete state.dsp[k]; });
     Object.assign(state.dsp, cloneDspConfig(zoneDsp), z.filterBypass);
     z.dsp = cloneDspConfig(state.dsp);
-    try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (_) {}
+    if (!hqp) {
+      try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (_) {}
+    }
     if (typeof syncDspControlsFromState === 'function') syncDspControlsFromState();
     else if (typeof renderDspView === 'function') renderDspView();
   }
@@ -34327,6 +34455,10 @@ async function switchAudioZone(target, options = {}) {
     showToast('⚠️ 避免音訊回授：Spotify Connect 執行中僅能選擇 DLNA 或 ASIO 設備');
     return;
   }
+  if (target && isHqpZone(target.id) && (onlineBarMode() || isNonQueueSourceActive() || _dlnaRxActiveSessionId !== 0)) {
+    showToast('HQPlayer 指令控制只能播放音樂檔，請先停止目前的來源');
+    return;
+  }
   const myZoneSwitchSeq = ++_zoneSwitchSeq;
   const zoneBeforeSwitch = state.activeAudioZone;
   const pushedAtSec = pushedTrack() ? Number(getCurrentPlaybackTime()) || 0 : 0;
@@ -34503,13 +34635,21 @@ async function switchAudioZone(target, options = {}) {
           signalOutputDesc.textContent = `透過區網即時傳輸 44.1kHz / 16-bit ALAC 無損串流至 ${dev.ip} (AirPlay RAOP)`;
         } else if (isSlimZone(dev.id)) {
           signalOutputDesc.textContent = `透過區網即時串流至 ${dev.ip} (SlimProto)`;
+        } else if (isHqpZone(dev.id)) {
+          signalOutputDesc.textContent = '由 HQPlayer 直接開啟原始檔案';
         } else if (state.dsp && state.dsp.enabled && isDsdRateMode(state.dsp.rateMode)) {
           signalOutputDesc.textContent = `透過區網即時傳輸 1-bit ${state.dsp.rateMode.toUpperCase()} DSF 串流至 ${dev.ip} (UPnP AVTransport)`;
         } else {
           signalOutputDesc.textContent = `透過區網即時串流至 ${dev.ip} (UPnP AVTransport)`;
         }
       }
-      if (isAirPlayDev) {
+      if (isHqpZone(dev.id)) {
+        state.lineOut = true;
+        state.volume = 1;
+        syncLineOutUI(true);
+        syncVolumeUI();
+      }
+      if (isAirPlayDev || isHqpZone(dev.id)) {
         stopDlnaVolumeSyncLoop();
         probeZoneVolumeCapability(dev, { applyToActive: false, force: true });
       } else {
@@ -34727,6 +34867,7 @@ async function changeStreamDsp(track, request, maxWaitSec, onChanged) {
 }
 
 async function applyDspToNetworkTrack(track) {
+  if (isActiveZoneHqp()) return;
   const zoneId = state.activeDlnaDevice.id;
   const dspOptions = buildDspOptions(track);
   const settings = JSON.stringify(state.dsp);
@@ -34935,7 +35076,7 @@ function handleDlnaProgress(prog) {
     // Front-end safety guard: trigger next track ONLY when playback genuinely progressed and reaches end
     // (When Gapless SetNextAVTransportURI is active on this renderer, let the hardware wrap seamlessly!)
     const gaplessActive = !!(dlnaGaplessQueuedByZone.get(progZoneId) && dlnaGaplessQueuedByZone.get(progZoneId).supported);
-    const reachedEnd = !gaplessActive && !isSlimZone(progZoneId) && (totalSec > 5 && maxSec >= totalSec - 1.2 && currentSec > 3);
+    const reachedEnd = !gaplessActive && !isSlimZone(progZoneId) && !isHqpZone(progZoneId) && (totalSec > 5 && maxSec >= totalSec - 1.2 && currentSec > 3);
     const stoppedNearEnd = (totalSec > 5 && (stateUpper === 'STOPPED' || stateUpper === 'NO_MEDIA_PRESENT') && (maxSec >= totalSec - 4.5 || maxSec >= totalSec * 0.94) && maxSec > 5);
 
     if (state.isPlaying && state.dlnaHasStartedPlaying && elapsedSinceStart > 4500 && (reachedEnd || stoppedNearEnd) && !isTrackEndingHandled) {
@@ -37704,7 +37845,7 @@ let _roomMeasureHeld = []; // 量測前停下的播放，關閉量測視窗時�
 function roomMeasureTargets() {
   const network = (state.availableDevices || [])
     .filter((d) => !d.isLocal && isAudioRendererDevice(d))
-    .map((d) => ({ id: d.id, name: d.name || 'UPnP MediaRenderer', type: networkProtocolLabel(d), usable: !d.id.startsWith('airplay:') }));
+    .map((d) => ({ id: d.id, name: d.name || 'UPnP MediaRenderer', type: networkProtocolLabel(d), usable: !d.id.startsWith('airplay:') && !isHqpZone(d.id) }));
   const asio = (state.asioDevices || []).map((d) => ({ id: d.id, name: d.name, type: 'ASIO', usable: true }));
   return [{ id: 'local', name: 'System Output', type: '', usable: true }, ...asio, ...network]
     .filter((d) => !isAudioDeviceDisabled(d.id));
@@ -38335,6 +38476,7 @@ async function playInternetRadioStation(station, list = null) {
     return;
   }
 
+  await leaveHqpForLiveSource();
   const seq = ++_radioStartSeq;
   rememberQueueBeforeOnline();
   cancelPendingStartupZoneRestore();
@@ -39524,6 +39666,7 @@ function playPodcastListItem(item, list) {
 
 async function playPodcastEpisode(feedUrl, showMeta, ep, seekToSec = null, list = null) {
   if (!ep || !ep.audioUrl) return;
+  await leaveHqpForLiveSource();
   const key = getPodcastEpisodeKey(feedUrl, ep);
   rememberQueueBeforeOnline();
   cancelPendingStartupZoneRestore();

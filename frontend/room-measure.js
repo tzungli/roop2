@@ -37,7 +37,7 @@
     '開始量測': 'Start Measuring', '重新量測': 'Measure Again',
     '會先後播放左、右喇叭各 10 秒。量測時不要移動麥克風或調整音量。': 'The left and then the right speaker play for 10 seconds each. Do not move the microphone or change the volume meanwhile.',
     '如果是另一邊在響，代表左右接反了。': 'If the other side is playing, left and right are swapped.',
-    '量測完成': 'Measurement finished', '已量測': 'Measured', '個位置': 'positions', '個位置 ': 'position',
+    '不支援量測': 'Not for measurements', '量測完成': 'Measurement finished', '已量測': 'Measured', '個位置': 'positions', '個位置 ': 'position',
     '麥克風往左、右、前或後移約 20 公分再量，多個位置會自動平均，結果更可靠。': 'Move the microphone about 20 cm to the left, right, front or back and measure again. The positions are averaged, which makes the result more reliable.',
     '再量一個位置': 'Measure Another Position', '儲存 WAV…': 'Save WAV…', '已儲存 WAV': 'WAV saved', '查看校正曲線': 'Show the Correction',
     '開啟麥克風權限設定': 'Open Microphone Privacy Settings',
@@ -123,7 +123,7 @@
     }).join('');
     const cal = correction.calName();
     const devices = outputs.map((o) => {
-      const type = !o.usable ? T('AirPlay 不支援') : (o.type || T('Windows 預設裝置'));
+      const type = !o.usable ? T(o.id.startsWith('hqp:') ? '不支援量測' : 'AirPlay 不支援') : (o.type || T('Windows 預設裝置'));
       return `<button type="button" role="radio" class="rm-mic" data-rm="output" data-id="${esc(o.id)}" aria-checked="${o.id === outputId}"${o.usable ? '' : ' disabled'}>`
         + `<span class="rc-file-name" title="${esc(o.name)}">${esc(o.name)}</span><span class="rm-badge">${esc(type)}</span></button>`;
     }).join('');

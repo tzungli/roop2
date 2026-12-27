@@ -28,6 +28,7 @@ use commands::portrait_cache::*;
 use commands::airplay_rx::*;
 use commands::dlna_rx::*;
 use commands::slimproto::*;
+use commands::hqplayer::{hqp_start, hqp_stop};
 use commands::capture_rx::*;
 use commands::spotify_rx::*;
 use commands::subsonic::*;
@@ -340,7 +341,8 @@ async fn main() {
                                 let dlna = h.state::<DlnaManager>();
                                 let airplay = h.state::<AirPlayManager>();
                                 airplay.stop_all();
-                                h.state::<roo_slimproto::SlimManager>().shut_down().await;
+                                let (slim, hqp) = (h.state::<roo_slimproto::SlimManager>(), h.state::<roo_hqp::HqpManager>());
+                                tokio::join!(slim.shut_down(), hqp.shut_down());
                                 let _ = tokio::time::timeout(
                                     std::time::Duration::from_millis(1200),
                                     dlna.stop_active(),
@@ -400,6 +402,7 @@ async fn main() {
             let handle = app.handle().clone();
             let dlna_warm_handle = app.handle().clone();
             commands::slimproto::forward_events(app.handle().clone());
+            commands::hqplayer::forward_events(app.handle().clone());
             commands::dlna::start_ssdp_notify_background(app.handle().clone());
             tokio::spawn(async move {
                 // Phase 1 (< 100ms): Fast parallel warm-probe of all remembered DLNA & AirPlay addresses
@@ -533,6 +536,7 @@ async fn main() {
         .manage(dlna_manager)
         .manage(airplay_manager)
         .manage(slim_manager)
+        .manage(roo_hqp::HqpManager::default())
         .manage(RoomMeasure::default())
         .manage(airplay_receiver)
         .manage(dlna_receiver)
@@ -630,6 +634,8 @@ async fn main() {
             slim_server_start,
             slim_server_stop,
             slim_play_podcast,
+            hqp_start,
+            hqp_stop,
             // Library & Samba commands
             dialog_select_folder,
             dialog_select_network_folder,

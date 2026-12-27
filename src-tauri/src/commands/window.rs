@@ -169,7 +169,8 @@ pub fn initiate_app_shutdown(window: Window) {
             let airplay = win.state::<AirPlayManager>();
             // Stop DLNA & AirPlay renderers BEFORE tearing down HTTP streams
             airplay.stop_all();
-            win.state::<roo_slimproto::SlimManager>().shut_down().await;
+            let (slim, hqp) = (win.state::<roo_slimproto::SlimManager>(), win.state::<roo_hqp::HqpManager>());
+            tokio::join!(slim.shut_down(), hqp.shut_down());
             let _ = tokio::time::timeout(
                 std::time::Duration::from_millis(800),
                 dlna.stop_active(),
