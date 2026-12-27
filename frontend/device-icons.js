@@ -4,6 +4,14 @@
 
   const HARDWARE_PROFILES = [
     {
+      id: 'roona',
+      brand: 'rooPlayer',
+      label: 'rooNA',
+      models: 'rooNA',
+      match: /\broona\b/i,
+      svg: (w, h) => `<img src="assets/roona.svg" alt="" width="${w}" height="${h}">`
+    },
+    {
       id: 'eversolo_t10',
       brand: 'Eversolo',
       label: 'Eversolo T10',

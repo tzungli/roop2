@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,8 @@ const HISTORY_MS: u64 = 6500;
 /// Audio taken from the source ahead of time.
 const AHEAD_MS: u64 = 1000;
 const RESEND_AGAIN: Duration = Duration::from_millis(4);
+/// Audio the sending thread holds itself. While it has some, no other thread can make it wait.
+const IN_HAND: f64 = 0.012;
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -68,7 +70,10 @@ struct Out {
     ring: Vec<u8>,
     cap: u64,
     written: u64,
-    sent: u64,
+    /// Handed to the sending thread.
+    taken: u64,
+    /// Really sent. Only the sending thread changes it, without the lock.
+    sent: Arc<AtomicU64>,
     /// The receiver has everything before this.
     acked: u64,
     end: Option<u64>,
@@ -99,7 +104,8 @@ impl Out {
             ring: vec![0; cap as usize * FRAME],
             cap,
             written: 0,
-            sent: 0,
+            taken: 0,
+            sent: Default::default(),
             acked: 0,
             end: None,
             paused: false,
@@ -119,9 +125,13 @@ impl Out {
         }
     }
 
+    fn sent(&self) -> u64 {
+        self.sent.load(Ordering::Acquire)
+    }
+
     fn played_now(&self, now: Instant) -> f64 {
         let since = if self.status.state == State::Playing { now.saturating_duration_since(self.played_at).as_secs_f64().min(0.5) } else { 0.0 };
-        (self.status.played as f64 + since * self.rate).min(self.sent as f64)
+        (self.status.played as f64 + since * self.rate).min(self.sent() as f64)
     }
 
     fn target(&self, t: &Transport) -> f64 {
@@ -144,10 +154,10 @@ impl Out {
     fn on_status(&mut self, s: Status, t: &Transport, now: Instant) {
         let age = Duration::from_micros(s.now_us.saturating_sub(s.played_at_us).min(500_000));
         self.played_at = now.checked_sub(age).unwrap_or(now);
-        self.acked = self.acked.max(s.contiguous.min(self.sent));
+        self.acked = self.acked.max(s.contiguous.min(self.sent()));
         self.asked.retain(|a| now.duration_since(a.1) < RESEND_AGAIN);
         for &(start, frames) in &s.missing {
-            let end = (start + frames as u64).min(self.sent);
+            let end = (start + frames as u64).min(self.sent());
             if start < self.acked || start >= end || self.asked.iter().any(|a| a.0 == start) {
                 continue;
             }
@@ -161,7 +171,7 @@ impl Out {
         // Slow and smooth, so that the packets stay evenly spaced
         let dt = self.steered_at.map_or(0.0, |t| now.duration_since(t).as_secs_f64()).min(0.5);
         self.steered_at = Some(now);
-        let error = (self.sent as f64 - self.played_now(now) - self.target(t)) / self.rate;
+        let error = (self.sent() as f64 - self.played_now(now) - self.target(t)) / self.rate;
         if self.status.state != State::Playing || error.abs() > 0.02 {
             self.error_avg = error;
             return;
@@ -175,7 +185,7 @@ impl Out {
 
     /// How much faster than the sample rate to send.
     fn speed(&self, t: &Transport, now: Instant) -> f64 {
-        let error = (self.sent as f64 - self.played_now(now) - self.target(t)) / self.rate;
+        let error = (self.sent() as f64 - self.played_now(now) - self.target(t)) / self.rate;
         if error.abs() > 0.02 || self.status.state != State::Playing {
             return 1.0 + (-error * 8.0).clamp(-0.5, 4.0);
         }
@@ -360,7 +370,7 @@ impl Session {
             }
             let Some(o) = shared.out.as_mut().filter(|o| o.id == id && o.failed.is_none() && !o.ended) else { return false };
             let ahead = (o.rate as u64 * AHEAD_MS / 1000).max(o.hold * 2);
-            let room = (o.sent + ahead).min(o.acked + o.cap).saturating_sub(o.written);
+            let room = (o.taken + ahead).min(o.acked + o.cap).saturating_sub(o.written);
             let n = room.min((data.len() / FRAME) as u64) as usize;
             if n == 0 {
                 shared = self.inner.changed.wait_timeout(shared, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
@@ -416,7 +426,7 @@ impl Session {
             state: o.status.state,
             played: if o.ended { o.status.played } else { o.played_now(Instant::now()) as u64 },
             written: o.written,
-            sent: o.sent,
+            sent: o.sent(),
             underruns: o.status.underruns,
             ended: o.ended,
             failed: o.failed.clone().or_else(|| shared.lost.then(|| error_text("connection"))),
@@ -590,96 +600,157 @@ impl Inner {
         let mut pace = Pace::default();
         let mut cpu = -1;
         let mut seq = 0u32;
-        let (mut payload, mut packet) = (Vec::new(), Vec::new());
+        let mut packet = Vec::new();
         let mut last_sent = Instant::now();
-        let mut stream = 0;
+        let mut hand = Hand::default();
         let mut transmit = |id: u32, offset: u64, flags: u16, payload: &[u8]| {
             wire::encode(&Header { kind: wire::AUDIO, stream: id, offset, seq, flags }, payload, &mut packet);
             seq = seq.wrapping_add(1);
             let _ = socket.send(&packet);
         };
         while !self.quits() {
-            let mut shared = locked(&self.shared);
-            let t = shared.transport.clone();
-            let info = Duration::from_micros(t.info_us as u64);
-            let max = t.payload().min(self.largest as usize - PACKET_OVERHEAD) / FRAME;
-            let Some(o) = shared.out.as_mut().filter(|o| !o.ended && o.failed.is_none()) else {
-                drop(self.changed.wait_timeout(shared, Duration::from_millis(200)));
-                continue;
-            };
-            if o.id != stream {
-                stream = o.id;
-                pace = Pace::default();
-            }
-            if let Some((start, frames)) = o.resend.pop_front() {
-                let n = (frames as usize).min(max);
-                if start >= o.acked {
-                    o.copy(start, n, &mut payload);
-                    if frames as usize > n {
-                        o.resend.push_front((start + n as u64, frames - n as u32));
+            if hand.groups.is_empty() || hand.frames < hand.low {
+                // Another thread may hold the lock and not run for a while, so it is only waited for
+                // when there is nothing left to send
+                let shared = if hand.groups.is_empty() { Some(locked(&self.shared)) } else { self.shared.try_lock().ok() };
+                if let Some(mut shared) = shared {
+                    let took = hand.refill(&mut shared, &mut pace, self.largest, last_sent);
+                    if !took && hand.groups.is_empty() && hand.resend.is_empty() {
+                        let id = shared.out.as_ref().filter(|o| !o.ended && o.failed.is_none()).map(|o| o.id);
+                        let info = Duration::from_micros(hand.transport.info_us as u64);
+                        pace.next = None;
+                        if let Some(id) = id.filter(|_| last_sent.elapsed() >= info) {
+                            // Tells the receiver what it should have, and keeps the path open
+                            drop(shared);
+                            transmit(id, hand.sent.load(Ordering::Acquire), 0, &[]);
+                            last_sent = Instant::now();
+                        } else {
+                            let time = if id.is_some() { info.min(Duration::from_millis(5)) } else { Duration::from_millis(200) };
+                            drop(self.changed.wait_timeout(shared, time));
+                        }
+                        continue;
                     }
                     drop(shared);
-                    transmit(stream, start, wire::FLAG_RESENT, &payload);
+                    if took {
+                        self.changed.notify_all();
+                    }
                 }
-                continue;
             }
-            let now = Instant::now();
-            let waiting = o.written - o.sent;
-            let fill = o.sent as f64 - o.played_now(now);
-            let target = o.target(&t);
-            let held = o.sent == 0 && (now < o.not_before || (o.written < o.hold && o.end.is_none()));
-            // A stopped DAC takes nothing, so its buffer is only filled up
-            let full = if o.status.state == State::Playing { fill > target * 1.2 } else { fill >= target };
-            let group = pace.frames(&t, o.rate, max);
-            let little = (waiting as usize) < group.min(max) && o.end.is_none();
-            if waiting == 0 || held || full || (little && last_sent.elapsed() < Duration::from_millis(20)) {
-                let sent = o.sent;
-                if last_sent.elapsed() >= info {
-                    // Tells the receiver what it should have, and keeps the path open
-                    drop(shared);
-                    transmit(stream, sent, 0, &[]);
-                    last_sent = Instant::now();
-                } else {
-                    drop(self.changed.wait_timeout(shared, info.min(Duration::from_millis(5))));
-                }
-                pace.next = None;
-                continue;
+            if let Some((start, data)) = hand.resend.pop_front() {
+                transmit(hand.stream, start, wire::FLAG_RESENT, &data);
             }
-            let speed = o.speed(&t, now);
-            let rate = o.rate;
-            drop(shared);
-
+            let Some((start, data)) = hand.groups.pop_front() else { continue };
+            let t = &hand.transport;
             if t.sender_cpu != cpu {
                 cpu = t.sender_cpu;
                 clock::use_cpu(cpu);
             }
-            let moment = pace.next.unwrap_or(now);
-            waiter.wait_until(moment, t.timing == Timing::Precise);
-            let mut left = group;
-            while left > 0 {
-                let mut shared = locked(&self.shared);
-                let Some(o) = shared.out.as_mut().filter(|o| o.id == stream) else { break };
-                let n = left.min(max).min((o.written - o.sent) as usize);
-                if n == 0 {
-                    break;
-                }
-                let from = o.sent;
-                o.copy(from, n, &mut payload);
-                o.sent += n as u64;
-                drop(shared);
-                transmit(stream, from, 0, &payload);
-                left -= n;
+            let moment = pace.next.unwrap_or_else(Instant::now);
+            let precise = t.timing == Timing::Precise;
+            // Lost time is made up step by step, but not where the waiting itself is coarse
+            waiter.wait_until(pace.earliest.filter(|_| precise).map_or(moment, |e| e.max(moment)), precise);
+            let began = Instant::now();
+            let mut at = start;
+            for part in data.chunks(hand.max * FRAME) {
+                transmit(hand.stream, at, 0, part);
+                at += (part.len() / FRAME) as u64;
+                hand.sent.store(at, Ordering::Release);
             }
             last_sent = Instant::now();
-            pace.sent(moment, (group - left) as f64 / (rate * speed), last_sent, &t);
-            self.changed.notify_all();
+            hand.frames -= at - start;
+            pace.sent(moment, (at - start) as f64 / (hand.rate * hand.speed), began, last_sent, &hand.transport);
+            hand.spare.push(data);
         }
+    }
+}
+
+/// What the sending thread has taken over to send.
+#[derive(Default)]
+struct Hand {
+    stream: u32,
+    transport: Transport,
+    sent: Arc<AtomicU64>,
+    rate: f64,
+    speed: f64,
+    /// Frames per packet.
+    max: usize,
+    /// First frame and samples of what is sent at one moment.
+    groups: VecDeque<(u64, Vec<u8>)>,
+    frames: u64,
+    /// More is taken below this.
+    low: u64,
+    resend: VecDeque<(u64, Vec<u8>)>,
+    spare: Vec<Vec<u8>>,
+}
+
+impl Hand {
+    /// Takes over what is due next. `false` if there was nothing to take.
+    fn refill(&mut self, shared: &mut Shared, pace: &mut Pace, largest: u16, last_sent: Instant) -> bool {
+        self.transport = shared.transport.clone();
+        let t = &self.transport;
+        self.max = t.payload().min(largest as usize - PACKET_OVERHEAD) / FRAME;
+        let out = shared.out.as_mut().filter(|o| !o.ended && o.failed.is_none());
+        if out.as_ref().is_none_or(|o| o.id != self.stream) {
+            self.groups.clear();
+            self.resend.clear();
+            (self.frames, self.low) = (0, 1);
+        }
+        let Some(o) = out else { return false };
+        if o.id != self.stream {
+            self.stream = o.id;
+            self.sent = o.sent.clone();
+            *pace = Pace::default();
+        }
+        let now = Instant::now();
+        (self.rate, self.speed) = (o.rate, o.speed(t, now));
+        self.low = ((IN_HAND * o.rate) as u64).max(1);
+
+        while self.resend.len() < 32 {
+            let Some((start, frames)) = o.resend.pop_front() else { break };
+            let n = (frames as usize).min(self.max);
+            if frames as usize > n {
+                o.resend.push_front((start + n as u64, frames - n as u32));
+            }
+            if start >= o.acked {
+                let mut data = Vec::new();
+                o.copy(start, n, &mut data);
+                self.resend.push_back((start, data));
+            }
+        }
+
+        if o.taken == 0 && (now < o.not_before || (o.written < o.hold && o.end.is_none())) {
+            return false;
+        }
+        let target = o.target(t);
+        let played = o.played_now(now);
+        // A stopped DAC takes nothing, so its buffer is only filled up
+        let most = if o.status.state == State::Playing { target * 1.2 } else { target };
+        let mut took = false;
+        while self.frames < self.low * 2 && (o.taken as f64 - played) < most {
+            let group = pace.frames(t, o.rate, self.max);
+            let waiting = (o.written - o.taken) as usize;
+            let little = waiting < group.min(self.max) && o.end.is_none();
+            if waiting == 0 || (little && (!self.groups.is_empty() || last_sent.elapsed() < Duration::from_millis(20))) {
+                break;
+            }
+            let n = group.min(waiting);
+            let mut data = self.spare.pop().unwrap_or_default();
+            o.copy(o.taken, n, &mut data);
+            self.groups.push_back((o.taken, data));
+            o.taken += n as u64;
+            self.frames += n as u64;
+            pace.planned = 0;
+            took = true;
+        }
+        took
     }
 }
 
 /// When to send how much.
 struct Pace {
     next: Option<Instant>,
+    /// Keeps some distance to the last packet when time was lost.
+    earliest: Option<Instant>,
     /// Part of a frame that is left over from the last interval.
     rest: f64,
     planned: usize,
@@ -687,14 +758,15 @@ struct Pace {
     /// Doubled while the computer cannot keep up.
     groups: usize,
     cycles: u32,
-    late: u32,
+    /// Cycles in which sending took most of the interval.
+    slow: u32,
     checked_at: Instant,
     calm: u32,
 }
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { next: None, rest: 0.0, planned: 0, random: 0x9E37_79B9_7F4A_7C15, groups: 1, cycles: 0, late: 0, checked_at: Instant::now(), calm: 0 }
+        Self { next: None, earliest: None, rest: 0.0, planned: 0, random: 0x9E37_79B9_7F4A_7C15, groups: 1, cycles: 0, slow: 0, checked_at: Instant::now(), calm: 0 }
     }
 }
 
@@ -726,21 +798,22 @@ impl Pace {
         self.planned
     }
 
-    fn sent(&mut self, moment: Instant, seconds: f64, now: Instant, t: &Transport) {
-        self.planned = 0;
+    fn sent(&mut self, moment: Instant, seconds: f64, began: Instant, now: Instant, t: &Transport) {
         let next = moment + Duration::from_secs_f64(seconds);
+        self.earliest = Some(now + Duration::from_secs_f64(seconds / 2.0));
         let behind = now.saturating_duration_since(next);
         // After a long interruption the rest is not sent in one go
         self.next = Some(if behind > Duration::from_millis(20) { now } else { next });
 
         self.cycles += 1;
-        self.late += (behind > Duration::ZERO) as u32;
+        self.slow += (now.duration_since(began).as_secs_f64() > seconds * 0.6) as u32;
         if now.duration_since(self.checked_at) > Duration::from_secs(1) {
-            let overloaded = self.late * 20 > self.cycles;
+            // Moments that were missed now and then do not count: larger groups would not help there
+            let overloaded = self.slow * 2 > self.cycles;
             if overloaded && self.groups < 32 {
                 self.groups *= 2;
                 self.calm = 0;
-                tracing::debug!("[RooBridge] sending is late, at least {} us between packets now", t.limit_us as usize * self.groups);
+                tracing::info!("[RooBridge] sending takes too long, at least {} us between packets now", t.limit_us as usize * self.groups);
             } else if !overloaded {
                 self.calm += 1;
                 if self.calm >= 15 && self.groups > 1 {
@@ -748,7 +821,7 @@ impl Pace {
                     self.calm = 0;
                 }
             }
-            (self.cycles, self.late, self.checked_at) = (0, 0, now);
+            (self.cycles, self.slow, self.checked_at) = (0, 0, now);
         }
     }
 }
@@ -771,7 +844,7 @@ mod tests {
         while time < 60.0 {
             time += 180.0 / (rate * o.speed(&t, at(time)));
             sent += 180.0;
-            o.sent = sent as u64;
+            o.sent.store(sent as u64, Ordering::Release);
             let playing = sent > 0.3 * rate || played > 0.0;
             if time >= report {
                 noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12_345);
