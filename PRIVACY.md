@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策 — rooPlayer
 
-Effective Date / 生效日期：2026-12-25  
+Effective Date / 生效日期：2026-12-28  
 Publisher / 發行者：tzungli  
 Repository / 專案網址：https://github.com/tzungli/roop2
 
@@ -24,7 +24,7 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 **Automatic connections**
 - **Update check**: shortly after each start, rooPlayer asks GitHub for the latest version. The request contains the installed rooPlayer version.
 - **Library information**: rooPlayer looks up missing genres, credits, ratings, covers and artist information in the background. The requests contain album, track and artist names from your library; to recognise albums, MusicBrainz also receives the lengths of their tracks. Recipients include Apple (iTunes), MusicBrainz, Cover Art Archive, Discogs, TIDAL, KKBOX, Deezer, TheAudioDB, NetEase Cloud Music, Wikipedia, Wikidata and Baidu Baike.
-- **Local network discovery**: SSDP and mDNS messages find audio devices on your local network.
+- **Local network discovery**: SSDP, mDNS and rooNAA search messages find audio devices on your local network.
 
 **Connections when you use a feature**
 - **Sound recognition**: only when you start it in the album editor, rooPlayer calculates audio fingerprints on your computer and sends each fingerprint and the song's length to AcoustID. The audio itself, file names and tags are not sent. If you connect an AcoustID account, its key is stored in rooPlayer's local database and sent with these requests. Covers of the albums found are loaded from Cover Art Archive.
@@ -36,7 +36,7 @@ Data is stored in the rooPlayer folder of your user profile (`%LOCALAPPDATA%\roo
 - **Internet radio and podcasts**: searches are sent to Radio Browser and Apple; stations, podcast feeds and episodes are loaded from their own servers.
 - **TIDAL and KKBOX**: searches, browsing, playback and, for TIDAL, your sign-in and favorites are handled by these services.
 - **Spotify Connect**: runs Spotify's own program, soloist.exe, which you download from Spotify. It is not part of rooPlayer and communicates with Spotify directly.
-- **Local network streaming**: audio, covers and track information are sent to the DLNA/UPnP, OpenHome, AirPlay or Squeezelite devices you select. If you turn them on, the Web Display and the Subsonic server are available to other devices on your network, and through Tailscale if you enable that. The Squeezelite connection, also off by default, is available on your local network only.
+- **Local network streaming**: audio, covers and track information are sent to the DLNA/UPnP, OpenHome, AirPlay, Squeezelite or rooNAA devices you select. If you turn them on, the Web Display and the Subsonic server are available to other devices on your network, and through Tailscale if you enable that. The Squeezelite connection, also off by default, is available on your local network only.
 
 These services handle requests according to their own privacy policies.
 
@@ -76,7 +76,7 @@ https://github.com/tzungli/roop2/issues
 **自動連線**
 - **檢查更新**：每次啟動後不久，rooPlayer 會向 GitHub 查詢最新版本，請求中包含目前安裝的 rooPlayer 版本。
 - **音樂庫資料**：rooPlayer 會在背景查詢缺少的曲風、製作人員、評分、封面與藝人資料，請求中包含您音樂庫裡的專輯、曲目與藝人名稱；為了辨識專輯，還會把各曲目的長度傳送至 MusicBrainz。接收者包括 Apple（iTunes）、MusicBrainz、Cover Art Archive、Discogs、TIDAL、KKBOX、Deezer、TheAudioDB、網易雲音樂、維基百科、維基數據與百度百科。
-- **區域網路探索**：以 SSDP 與 mDNS 訊息尋找區域網路上的音訊裝置。
+- **區域網路探索**：以 SSDP、mDNS 與 rooNAA 的搜尋訊息尋找區域網路上的音訊裝置。
 
 **使用功能時的連線**
 - **聲音辨識**：只在您於專輯編輯視窗按下開始時執行。rooPlayer 在您的電腦上計算聲音指紋，再把指紋與歌曲長度傳送至 AcoustID，不會傳送音訊、檔名或標籤。若您連結 AcoustID 帳號，其金鑰會存在 rooPlayer 的本機資料庫，並隨查詢傳送。找到的專輯封面從 Cover Art Archive 載入。
@@ -88,7 +88,7 @@ https://github.com/tzungli/roop2/issues
 - **網路電台與 Podcast**：搜尋內容會傳送至 Radio Browser 與 Apple；電台、Podcast 訂閱來源與單集由各自的伺服器載入。
 - **TIDAL 與 KKBOX**：搜尋、瀏覽與播放，以及 TIDAL 的登入與收藏，由這些服務處理。
 - **Spotify Connect**：執行您從 Spotify 下載的 soloist.exe。它是 Spotify 自己的程式，不屬於 rooPlayer，並直接與 Spotify 連線。
-- **區域網路串流**：音訊、封面與曲目資訊會傳送至您選擇的 DLNA／UPnP、OpenHome、AirPlay 或 Squeezelite 裝置。網頁顯示器與 Subsonic 伺服器開啟後，區域網路上的其他裝置可以連線；若您啟用 Tailscale，也可以經由 Tailscale 連線。Squeezelite 連線預設關閉，開啟後只供區域網路使用。
+- **區域網路串流**：音訊、封面與曲目資訊會傳送至您選擇的 DLNA／UPnP、OpenHome、AirPlay、Squeezelite 或 rooNAA 裝置。網頁顯示器與 Subsonic 伺服器開啟後，區域網路上的其他裝置可以連線；若您啟用 Tailscale，也可以經由 Tailscale 連線。Squeezelite 連線預設關閉，開啟後只供區域網路使用。
 
 這些服務依各自的隱私權政策處理請求。
 

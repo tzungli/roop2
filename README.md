@@ -11,36 +11,36 @@
 [![Built with](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-dea584)](#從原始碼編譯)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.3.8 新增](#v038-新增) · [從原始碼編譯](#從原始碼編譯)
+[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.3.9 新增](#v039-新增) · [從原始碼編譯](#從原始碼編譯)
 
 <img src="docs/images/overview.webp" width="900" alt="rooPlayer 總覽頁：左側是曲庫與線上串流選單，中間是近期新增的專輯與稍後聆聽，下方是播放列">
 
 </div>
 
 - **一個曲庫**：本機資料夾、NAS、TIDAL、網路電台與 Podcast 都在同一個介面播放。
-- **多種輸出**：WASAPI 獨佔、ASIO、DLNA／UPnP、OpenHome 與 AirPlay，也能讓多個區域一起播放。
+- **多種輸出**：WASAPI 獨佔、ASIO、DLNA／UPnP、OpenHome、AirPlay 與 rooNAA，也能讓多個區域一起播放。
 - **看得見的音訊處理**：升頻、DSD、等化器、空間校正與類比模擬都可以個別開關；全部關閉時，WASAPI 獨佔與 ASIO 可位元完美輸出。
 - **好看的播放畫面**：同步歌詞、黑膠與卡帶等音響外觀、VU 表，以及給電視或平板用的網頁顯示器。
 
 > [!NOTE]
-> 目前的正式版是 **v0.3.8**。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
+> 目前的正式版是 **v0.3.9**，macOS 版仍是 v0.3.8。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
 
 ## 下載與安裝
 
-到 [GitHub Releases](https://github.com/tzungli/roop2/releases/latest) 下載適合的檔案：
+Windows 版請到 [最新版本](https://github.com/tzungli/roop2/releases/latest) 下載，macOS 版請到 [v0.3.8](https://github.com/tzungli/roop2/releases/tag/v0.3.8) 下載：
 
 | 系統 | 檔案 | 說明 |
 | --- | --- | --- |
-| Windows（推薦） | `rooPlayer_0.3.8_x64-setup.exe` | 安裝程式，支援程式內更新 |
-| Windows | `rooplayer-0.3.8-windows-x64-portable.exe` | 免安裝，下載後直接執行 |
-| Windows | `rooPlayer_0.3.8_x64_en-US.msi` | MSI 安裝程式 |
+| Windows（推薦） | `rooPlayer_0.3.9_x64-setup.exe` | 安裝程式，支援程式內更新 |
+| Windows | `rooplayer-0.3.9-windows-x64-portable.exe` | 免安裝，下載後直接執行 |
+| Windows | `rooPlayer_0.3.9_x64_en-US.msi` | MSI 安裝程式 |
 | macOS（Apple 晶片） | `rooPlayer_0.3.8_macos_arm64.dmg` | 映像檔 |
 | macOS（Intel） | `rooPlayer_0.3.8_macos_x64.dmg` | 映像檔 |
 
 - **處理器**：Windows 版需要支援 AVX2 與 FMA 的 64 位元處理器。
 - **Windows SmartScreen 警告**：安裝檔目前沒有數位簽章，第一次執行時可能出現警告。請先用同一頁的 `SHA256SUMS.txt` 核對檔案。
-- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
-- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留。第一次啟動會先備份資料庫再升級：從 v0.3.6 或 v0.3.7 升級時存成 `library.db.bak-v7`，從 v0.3.5 升級時存成 `library.db.bak-v6`。
+- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.9 沒有 macOS 版，本頁標示為 v0.3.9 新增的功能目前只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
+- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留。從 v0.3.8 升級時，資料庫格式沒有改變。從更舊的版本升級時，第一次啟動會先備份資料庫：v0.3.6 或 v0.3.7 存成 `library.db.bak-v7`，v0.3.5 存成 `library.db.bak-v6`。
 
 <details>
 <summary>靜默安裝</summary>
@@ -76,9 +76,10 @@ flowchart LR
     K["DLNA／OpenHome"]
     L["AirPlay"]
     M["Squeezelite"]
+    N["rooNAA"]
   end
   A & B & C & D & E --> F
-  H --> I & J & K & L & M
+  H --> I & J & K & L & M & N
 ```
 
 ### 可以播放什麼
@@ -104,6 +105,9 @@ flowchart LR
 | DLNA／UPnP、OpenHome | 依裝置，最高 768 kHz | 依裝置，原生 DSD 或 DoP |
 | AirPlay | 44.1 kHz／16-bit 無損（ALAC） | 轉為 PCM |
 | Squeezelite | 依播放器 | 依播放器，音量 100% 時可送 DSD |
+| rooNAA | 依 DAC | 依 DAC，最高 DSD512 |
+
+**rooNAA** 是另一個開放原始碼專案，把樹莓派 4 變成網路音訊接收端，接上 USB DAC 就能播放。請到 [tzungli/rooNAA](https://github.com/tzungli/rooNAA) 下載映像檔；同一個網路上的 rooNAA 會自動出現在裝置清單。從 rooNAA 網頁控制播放需要 0.6.3 以上版本；在訊號路徑顯示 DAC 格式與傳輸狀態，需要比 0.6.3 更新的版本（尚未發布）。
 
 「本機＋DLNA」或多台 DLNA 可以組成群組一起播放，並分別調整延遲與音量。
 
@@ -166,33 +170,33 @@ flowchart LR
 
 <img src="docs/images/album-relations.webp" width="900" alt="專輯關聯圖：中央是目前的專輯，四周依人員、同一首歌、錄音工程與發行公司，以不同顏色連到相關專輯">
 
-- **關聯圖**：從一張專輯出發，看哪些專輯有相同的製作人、詞曲作者、歌曲、錄音師或廠牌；專輯頁也會列出同一首歌的其他版本。
+- **關聯圖**：從一張專輯出發，看哪些專輯有相同的製作人、詞曲作者、歌曲、錄音師或廠牌；專輯頁也會列出同一首歌的其他版本。藝術家頁也有關聯圖，畫出一起參與過同一首歌的人，以及錄過同一首歌的歌手。
+- **繁體中文顯示**：簡體的專輯、藝人與曲名以繁體顯示，搜尋時簡繁都找得到，也會把簡繁寫法不同的藝人視為同一位。檔案標籤與曲庫資料不變。
 - **合併專輯**：把分成多碟的套裝合成一張，之後可以拆開還原。
 - 依專輯、藝人、曲目與 21 大類、52 種子類型瀏覽；支援最愛、評分、播放清單（M3U／M3U8）與播放佇列編輯。
 - 自動尋找缺少的封面、曲風、製作人員、評分與藝人介紹；藝人頁可選擇顯示完整作品年表與相近藝人（預設關閉）。
 - 搬移或改名的檔案會保留最愛、歌單與修改，找不到的檔案會標示。
 - 每日精選與自動更新的個人化歌單。
-- 可編輯封面、專輯、曲目與製作人員資料，也能從 MusicBrainz、iTunes、TIDAL 或 Discogs（需要自己的 Token）找到相符的版本後整張帶入；沒有資料的歌曲可以用聲音指紋辨識（AcoustID）。修改只存在 rooPlayer 的資料庫，原始音樂檔不變。
+- 可編輯封面、專輯、曲目與製作人員資料，也能從 MusicBrainz、iTunes、TIDAL 或 Discogs（需要自己的 Token）找到相符的版本後整張帶入；曲庫中的 TIDAL 專輯也能編輯；沒有資料的歌曲可以用聲音指紋辨識（AcoustID）。修改只存在 rooPlayer 的資料庫，原始音樂檔不變。
 - 整個曲庫可匯出成 `.json`，搬到另一台電腦。
 - **OpenSubsonic 伺服器**：用相容的手機 App 在外面聽家裡的曲庫，可搭配 Tailscale 使用 HTTPS。
+- **執行記錄**：播放中斷或連線失敗時，可在「設定 → 執行記錄」查看與匯出，密碼與金鑰會先移除。
 - 繁體中文與英文介面、深色與淺色主題。
 
-## v0.3.8 新增
+## v0.3.9 新增
 
-| 項目 | v0.3.7 | v0.3.8 |
+| 項目 | v0.3.8 | v0.3.9 |
 | --- | --- | --- |
-| 專輯關聯圖 | 無 | 以圖形顯示共用製作人、詞曲作者、樂手、歌曲、錄音師或廠牌的專輯 |
-| 同一首歌的其他版本 | 無 | 在專輯頁列出曲庫中其他演出者的版本 |
-| 合併專輯 | 分成多碟的套裝會各自列出 | 建議可合併的專輯，也能自行選取，之後可以拆開 |
-| 專輯辨識 | 依名稱查詢 | 以曲目長度比對 MusicBrainz，藝人、年份與廠牌可以互相連結 |
-| 編輯專輯 | 部分欄位 | 全部欄位，並可用線上比對、聲音辨識與封面比對帶入資料 |
-| 搬移或刪除的檔案 | 重新掃描後視為新歌 | 搬移後保留最愛、歌單與修改，找不到的檔案會標示 |
-| 音樂類型 | 21 大類 | 加入 52 種子類型，並重新設計頁面 |
-| 歌詞背景 | 20 種 | 30 種，網頁顯示器也能使用 |
-| 更改音效設定 | 重新載入目前的歌曲 | 輸出格式不變時，在 0.3 秒內淡入，不中斷播放 |
-| 上一頁、下一頁 | 只記得頁面 | 還原離開時的內容、分頁與捲動位置 |
+| rooNAA 輸出 | 無 | 自動找到 rooNAA，傳送 PCM、DSD、封面與歌曲資訊，並在訊號路徑顯示 DAC 收到的格式與傳輸狀態 |
+| 藝術家關聯圖 | 無 | 以圖形顯示合作過的人與錄過同一首歌的歌手，點選歌曲就能播放 |
+| 簡體中文資料 | 照原樣顯示 | 以繁體顯示，搜尋與藝人比對不分簡繁 |
+| TIDAL 專輯 | 不能編輯 | 曲庫中的 TIDAL 專輯可以編輯，並能恢復原始資料 |
+| 專輯編輯的線上來源 | MusicBrainz、iTunes、TIDAL | 加入 Discogs |
+| 封面 | 專輯改名後可能遺失線上封面 | 封面跟著專輯，並可還原先前的封面 |
+| 執行記錄 | 無 | 可在設定中查看與匯出 |
+| 介面語言 | 第一次執行使用繁體中文 | 依系統語言選擇繁體中文或英文 |
 
-完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.3.8)。
+完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.3.9)。
 
 ## 從原始碼編譯
 
@@ -238,6 +242,7 @@ KKBOX 功能需要 [KKBOX Open API](https://developer.kkbox.com/) 的金鑰，�
 │   ├── roo-dlna/      # DLNA／UPnP、OpenHome 控制與接收
 │   ├── roo-airplay/   # AirPlay 輸出與接收
 │   ├── roo-slimproto/ # Squeezelite 播放器
+│   ├── roo-bridge/    # rooNAA 接收端
 │   └── roo-library/   # 曲庫掃描、標籤與 SQLite 資料庫
 ├── src-tauri/         # Tauri 主程式與指令
 └── frontend/          # 介面（HTML、CSS、JavaScript）
