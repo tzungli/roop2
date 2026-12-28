@@ -107,7 +107,7 @@ flowchart LR
 | Squeezelite | 依播放器 | 依播放器，音量 100% 時可送 DSD |
 | rooNAA | 依 DAC | 依 DAC，最高 DSD512 |
 
-**rooNAA** 是另一個開放原始碼專案，把樹莓派 4 變成網路音訊接收端，接上 USB DAC 就能播放。請到 [tzungli/rooNAA](https://github.com/tzungli/rooNAA) 下載映像檔；同一個網路上的 rooNAA 會自動出現在裝置清單。從 rooNAA 網頁控制播放需要 0.6.3 以上版本；在訊號路徑顯示 DAC 格式與傳輸狀態，需要比 0.6.3 更新的版本（尚未發布）。
+**rooNAA** 是另一個開放原始碼專案，把樹莓派 4 變成網路音訊接收端，接上 USB DAC 就能播放。請到 [tzungli/rooNAA](https://github.com/tzungli/rooNAA) 下載映像檔；同一個網路上的 rooNAA 會自動出現在裝置清單。從 rooNAA 網頁控制播放需要 0.6.3 以上版本；在訊號路徑顯示 DAC 格式與傳輸狀態，需要 0.6.4 以上版本。
 
 「本機＋DLNA」或多台 DLNA 可以組成群組一起播放，並分別調整延遲與音量。
 
