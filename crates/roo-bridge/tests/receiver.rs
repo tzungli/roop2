@@ -161,6 +161,7 @@ impl Receiver {
 struct Setup {
     manager: SlimManager,
     events: mpsc::Receiver<PlayerEvent>,
+    links: mpsc::Receiver<serde_json::Value>,
     id: String,
     _bridge: Bridge,
 }
@@ -170,10 +171,11 @@ async fn connect(r: &Receiver) -> Setup {
     tokio::spawn(async move { roo_streamer::StreamServer::new(stream).run().await.unwrap() });
     let manager = SlimManager::with_ports(free_port(), stream, None);
     let (tx, events) = mpsc::channel();
-    manager.on_event(move |e| {
-        if let SlimEvent::Player { event, .. } = e {
-            let _ = tx.send(event);
-        }
+    let (told, links) = mpsc::channel();
+    manager.on_event(move |e| match e {
+        SlimEvent::Player { event, .. } => drop(tx.send(event)),
+        SlimEvent::Link { quality, .. } => drop(told.send(quality)),
+        _ => {}
     });
     let bridge = Bridge::start_on(manager.start_internal().await.unwrap(), r.port).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -183,7 +185,7 @@ async fn connect(r: &Receiver) -> Setup {
     }
     let id = manager.devices()[0].id.clone();
     manager.set_volume(&id, 100).unwrap();
-    Setup { manager, events, id, _bridge: bridge }
+    Setup { manager, events, links, id, _bridge: bridge }
 }
 
 impl Setup {
@@ -285,6 +287,36 @@ async fn pause_jump_volume_and_another_rate() {
     s.manager.play(&s.id, opts(&dir.wav("d.wav", 48_000, 24, &b))).await.unwrap();
     s.until_end().await;
     assert!(std::fs::read(&r.heard).unwrap()[before + 200_000..].iter().all(|b| *b == 0), "silent at volume 0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ROONA_EXE"]
+async fn position_and_network_are_told_every_second() {
+    let dir = Dir::new("live");
+    let r = Receiver::start(&dir, 0, "{}");
+    let s = connect(&r).await;
+    let a = dir.wav("a.wav", 48_000, 16, &noise(1, 48_000 * 4 * 30));
+    s.manager.play(&s.id, opts(&a)).await.unwrap();
+    let begun = Instant::now();
+    let (mut positions, mut links) = (Vec::new(), Vec::new());
+    let mut jumped = false;
+    while begun.elapsed() < Duration::from_secs(12) {
+        let at = begun.elapsed().as_secs_f64();
+        if at > 6.0 && !jumped {
+            jumped = true;
+            s.manager.seek(&s.id, 20.0).await.unwrap();
+        }
+        positions.extend(s.events.try_iter().filter_map(|e| if let PlayerEvent::Progress { position, .. } = e { Some((at, position)) } else { None }));
+        links.extend(s.links.try_iter().map(|q| (at, q["level"].as_u64())));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for all in [positions.iter().map(|p| p.0).collect::<Vec<_>>(), links.iter().map(|l| l.0).collect()] {
+        // The jump takes a moment itself
+        assert!(all.len() >= 9 && all.windows(2).all(|w| w[1] - w[0] < 2.5), "{positions:?} {links:?}");
+    }
+    assert!(positions.iter().all(|p| p.1 < 7.0 || (20.0..27.0).contains(&p.1)), "{positions:?}");
+    assert!(positions.last().unwrap().1 > 23.0, "{positions:?}");
+    assert!(links.iter().filter(|l| (3.0..6.0).contains(&l.0)).all(|l| l.1 > Some(400)), "{links:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

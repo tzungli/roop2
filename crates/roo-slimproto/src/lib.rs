@@ -33,7 +33,8 @@ const MAX_CONNECTIONS: usize = 16;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// A player answers every status query, so silence means that it is gone.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(35);
-const STATUS_INTERVAL_TICKS: u32 = 5;
+/// In seconds, while nothing plays. Otherwise the display needs the position every second.
+const IDLE_STATUS_TICKS: u32 = 5;
 /// A player that lost its connection keeps playing what it has buffered and connects again.
 const RECONNECT_GRACE: Duration = Duration::from_secs(30);
 const SQUEEZELITE: u8 = 12;
@@ -631,10 +632,8 @@ impl SlimManager {
                         }
                     },
                     _ = tick.tick() => {
-                        let live = locked(&self.inner.players)
-                            .get(&device_id)
-                            .is_some_and(|p| p.playback.current.as_ref().is_some_and(player::Stream::is_live));
-                        if live || ticks % STATUS_INTERVAL_TICKS == 0 {
+                        let sounding = locked(&self.inner.players).get(&device_id).is_some_and(|p| p.playback.is_sounding());
+                        if sounding || ticks % IDLE_STATUS_TICKS == 0 {
                             writer.write_all(&protocol::query_status()).await?;
                         }
                         ticks = ticks.wrapping_add(1);

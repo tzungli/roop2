@@ -414,6 +414,15 @@ impl Playback {
                 }
             }
             b"STMo" if cur.started && cur.is_live() => self.on_live_stat(stat, now),
+            // More exact than the last report before
+            b"STMp" | b"STMr" if cur.started && !cur.is_live() => {
+                let position = cur.position_at(stat.elapsed_ms);
+                if position < cur.position {
+                    return Vec::new();
+                }
+                cur.position = position;
+                self.progress().map(Action::Emit).into_iter().collect()
+            }
             b"STMt" => {
                 if !cur.started {
                     return Vec::new();
@@ -556,6 +565,15 @@ mod tests {
             let Action::Emit(Event::Progress { position, .. }) = report(&mut p, b"STMt", ms)[0].clone() else { panic!() };
             assert!((position - pos).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn a_pause_shows_where_it_really_stopped() {
+        let mut p = playing(100.0);
+        report(&mut p, b"STMt", 10_000);
+        p.pause();
+        assert_eq!(report(&mut p, b"STMp", 10_900), [Action::Emit(Event::Progress { position: 10.9, duration: 100.0, state: "PAUSED_PLAYBACK" })]);
+        assert_eq!(report(&mut p, b"STMp", 0), []);
     }
 
     #[test]

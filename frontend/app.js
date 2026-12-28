@@ -24485,7 +24485,6 @@ scrubberBar.addEventListener('click', (e) => {
       seekNetworkZone(targetSec);
     }
     if (window.RooZoneGroup) window.RooZoneGroup.onSeek(targetSec, track);
-    dlnaSetAuthoritativePos(targetSec);
     currentTimeLabel.textContent = formatDuration(targetSec);
     setScrubberFillPercent(ratio * 100);
     return;
@@ -35062,6 +35061,8 @@ function seekNetworkZone(targetSec) {
   // 往回拖曳可能重建串流並取消已預載的下一首，接近結尾時再預載一次
   if (getDeviceProtocolKey(dev) === 'dlna') dlnaGaplessQueuedByZone.delete(dev.id);
   window.electronAPI.seekDlna(dev.id, targetSec);
+  dlnaSetAuthoritativePos(targetSec);
+  dlnaPosRate = 0; // 停在新位置，等設備真的從那裡開始播放
 }
 
 function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
@@ -35113,6 +35114,23 @@ function maybeQueueNextDlnaGapless(zoneId, currentSec, totalSec) {
     }
   }).catch(() => {});
 }
+
+function renderNetworkProgress() {
+  const total = state.dlnaTotalSec;
+  const shown = Math.min(dlnaSmoothedPosSec(), total);
+  setScrubberFillPercent((shown / total) * 100);
+  const texts = [[currentTimeLabel, formatDuration(shown)], [totalTimeLabel, formatDuration(total)]];
+  for (const [label, text] of texts) {
+    if (label.textContent !== text) label.textContent = text;
+  }
+}
+
+// 設備約每秒回報一次位置，其間用推算的位置更新
+setInterval(() => {
+  if (document.hidden || !state.isPlaying || !dlnaPosAuthMs || !(state.dlnaTotalSec > 0) || dlnaPreparing) return;
+  if (isLocalOrAsioZone(state.activeAudioZone) || !state.activeDlnaDevice || liveSourceSounding() || onlineBarMode()) return;
+  renderNetworkProgress();
+}, 250);
 
 function handleDlnaProgress(prog) {
   if (!prog) return;
@@ -35171,10 +35189,7 @@ function handleDlnaProgress(prog) {
   state.dlnaTotalSec = totalSec;
 
   if (totalSec > 0) {
-    const shownSec = dlnaSmoothedPosSec();
-    setScrubberFillPercent((shownSec / totalSec) * 100);
-    currentTimeLabel.textContent = formatDuration(shownSec);
-    totalTimeLabel.textContent = formatDuration(totalSec);
+    renderNetworkProgress();
 
     // Front-end safety guard: trigger next track ONLY when playback genuinely progressed and reaches end
     // (When Gapless SetNextAVTransportURI is active on this renderer, let the hardware wrap seamlessly!)

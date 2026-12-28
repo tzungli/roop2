@@ -19,7 +19,8 @@ use crate::wifi::{self, Radio};
 use crate::wire::{self, Header, State, Status};
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
-const PING: Duration = Duration::from_secs(2);
+/// The answer also tells how good the network of the receiver is, which is shown live.
+const PING: Duration = Duration::from_secs(1);
 const SILENCE: Duration = Duration::from_secs(7);
 /// The receiver keeps a stream this long for a sender that lost the connection, and a bit more.
 const RECONNECT: Duration = Duration::from_secs(12);
@@ -95,6 +96,10 @@ struct Out {
     target_ms: Option<u32>,
     status: Status,
     played_at: Instant,
+    /// The least audio the receiver had since this was last asked for, in frames.
+    lowest: Option<f64>,
+    /// The buffer was full once. While it fills up, only the present level counts.
+    filled: bool,
     ended: bool,
     failed: Option<String>,
     resend: VecDeque<(u64, u32)>,
@@ -132,6 +137,8 @@ impl Out {
             target_ms: None,
             status: Status::default(),
             played_at: now,
+            lowest: None,
+            filled: false,
             ended: false,
             failed: None,
             resend: VecDeque::new(),
@@ -217,6 +224,9 @@ impl Out {
         // The state changes when the last frame is handed to the DAC; it is still to be heard then
         self.ended |= s.state == State::Ended && s.played >= s.contiguous;
         self.status = s;
+        let level = (self.status.contiguous as f64 - self.played_now(now)).max(0.0);
+        self.lowest = Some(self.lowest.filter(|_| self.filled).map_or(level, |l| l.min(level)));
+        self.filled |= level > self.target(t) * 0.8;
 
         // Slow and smooth, so that the packets stay evenly spaced
         let dt = self.steered_at.map_or(0.0, |t| now.duration_since(t).as_secs_f64()).min(0.5);
@@ -535,11 +545,13 @@ impl Session {
     }
 
     /// How the DAC gets the audio, and how well it gets to the receiver. `None` while nothing is open.
+    /// `level` is the lowest since the last call.
     pub fn quality(&self) -> Option<Value> {
-        let s = locked(&self.inner.shared);
+        let mut s = locked(&self.inner.shared);
+        let lowest = s.out.as_mut()?.lowest.take();
         let o = s.out.as_ref()?;
         let ms = |frames: f64| (frames.max(0.0) * 1000.0 / o.rate).round() as u64;
-        let level = o.sent() as f64 - o.played_now(Instant::now());
+        let level = lowest.unwrap_or_else(|| o.sent() as f64 - o.played_now(Instant::now()));
         // The person's own setting comes without the buffer of the DAC, which is always there
         let usb = s.settings["buffer_ms"].as_u64().zip(s.settings["buffer_now_ms"].as_u64()).map_or(0, |(all, now)| all.saturating_sub(now));
         let device = json!({ "format": o.opened["device_format"], "rate": o.opened["device_rate"], "dop": o.opened["dop"], "exact": o.opened["exact"] });
