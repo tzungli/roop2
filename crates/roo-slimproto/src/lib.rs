@@ -47,6 +47,8 @@ pub enum SlimEvent {
         /// The address of the episode if this is about a podcast.
         episode: Option<String>,
     },
+    /// "previous", "play", "pause" or "next" was pressed on a rooNAA receiver.
+    Control { device_id: String, action: String },
 }
 
 type Sink = Arc<dyn Fn(SlimEvent) + Send + Sync>;
@@ -173,6 +175,8 @@ struct Inner {
     switching: tokio::sync::Mutex<()>,
     last_error: Mutex<Option<String>>,
     volumes: Volumes,
+    /// The one rooNAA receiver that can control the playback, and what can be pressed there.
+    controls: Mutex<Option<(String, Vec<String>)>>,
     connections: AtomicUsize,
     next_connection: AtomicU64,
 }
@@ -406,6 +410,7 @@ impl SlimManager {
                 switching: tokio::sync::Mutex::new(()),
                 last_error: Mutex::new(None),
                 volumes: Volumes::load(volume_file),
+                controls: Mutex::new(None),
                 connections: AtomicUsize::new(0),
                 next_connection: AtomicU64::new(1),
             }),
@@ -694,6 +699,9 @@ impl SlimManager {
                 player.playback = Playback::default();
                 player.request += 1;
             }
+            if internal {
+                greeting.extend(self.controls_message(device_id));
+            }
             for m in greeting {
                 let _ = connection.tx.send(m);
             }
@@ -760,6 +768,17 @@ impl SlimManager {
             b"RBER" => {
                 let text = String::from_utf8_lossy(data).into_owned();
                 self.with_connection(device_id, connection, |p| p.playback.on_error(&text));
+            }
+            b"RBCT" => {
+                let mut bridge = false;
+                self.with_connection(device_id, connection, |p| {
+                    bridge = p.device.bridge;
+                    Vec::new()
+                });
+                if bridge {
+                    let action = String::from_utf8_lossy(data).into_owned();
+                    self.emit(SlimEvent::Control { device_id: device_id.to_string(), action });
+                }
             }
             b"SETD" => {
                 let Some(name) = protocol::parse_name(data) else { return };
@@ -1029,6 +1048,24 @@ impl SlimManager {
     pub fn show_song(&self, device_id: &str, mut info: SongInfo) -> Result<()> {
         info.port = self.inner.stream_port;
         self.control(device_id, |p| Ok(if p.device.bridge { vec![Action::Send(protocol::show_song(&info)?)] } else { Vec::new() }))
+    }
+
+    /// What can be pressed on a receiver now. No other receiver can control anything then. It is
+    /// kept for a receiver that connects later.
+    pub fn set_controls(&self, device_id: Option<&str>, actions: Vec<String>) {
+        let new = device_id.map(|id| (id.to_string(), actions));
+        let old = std::mem::replace(&mut *locked(&self.inner.controls), new);
+        let old = old.map(|o| o.0).filter(|o| Some(o.as_str()) != device_id);
+        for id in old.as_deref().into_iter().chain(device_id) {
+            // The latest state is read while the player is locked, so that it is also sent last
+            let _ = self.control(id, |p| Ok(self.controls_message(id).filter(|_| p.device.bridge).map(Action::Send).into_iter().collect()));
+        }
+    }
+
+    fn controls_message(&self, device_id: &str) -> Option<Vec<u8>> {
+        let controls = locked(&self.inner.controls);
+        let actions = controls.as_ref().filter(|c| c.0 == device_id).map_or(&[][..], |c| &c.1);
+        protocol::controls(actions).ok()
     }
 
     pub fn pause(&self, device_id: &str) -> Result<()> {

@@ -4,6 +4,8 @@
 //! The protocol is described in PROTOCOL.md of the rooNAA project. Nothing else is shared with it.
 
 pub mod clock;
+#[cfg(test)]
+mod controls_tests;
 pub mod discovery;
 mod player;
 pub mod session;

@@ -23076,6 +23076,7 @@ function updatePlayPauseBtnUI() {
   if (typeof syncWebDisplayState === 'function') {
     try { syncWebDisplayState(false); } catch (_) {}
   }
+  syncBridgeControls();
 }
 
 const NP_VIEW_MODE_STORAGE_KEY = 'rooplayer_np_view_mode';
@@ -30108,6 +30109,7 @@ function initAudioZones() {
         renderAudioDevicesList();
       });
       window.electronAPI.onSlimStatus(updateSqueezeliteStatusUI);
+      window.electronAPI.onSlimControl(handleBridgeControl);
     }
 
     if (window.electronAPI.onHqpStatus) {
@@ -33253,6 +33255,62 @@ function syncBridgeSong() {
   }).catch(() => { _bridgeSongSent = null; });
 }
 setInterval(syncBridgeSong, 1500);
+
+// rooNAA 網頁上的上一首、播放／暫停、下一首：和播放列的按鈕走同一條路，只控制目前選擇的裝置
+function bridgeControls() {
+  const dev = state.activeDlnaDevice;
+  if (!dev || !dev.bridge || state.activeAudioZone !== dev.id || _roomMeasuring) return { deviceId: null, actions: [] };
+  const online = onlineBarMode();
+  let playing = !!state.isPlaying;
+  let canPlay = true;
+  let canStep = true;
+  if (isSpotifyConnectActive()) {
+    playing = _spotifyWidgetIsPlaying;
+  } else if (online === 'podcast') {
+    playing = podcastIsPlaying();
+  } else if (online === 'radio') {
+    playing = !_radioPausedStation;
+    canStep = radioStepList().length > 0;
+  } else if (hasActiveExternalSource()) {
+    // AirPlay、DLNA 推送與音訊擷取：播放列的按鈕只會改播佇列，不能控制來源
+    return { deviceId: dev.id, actions: [] };
+  } else {
+    canStep = state.queue.length > 0;
+    canPlay = state.currentTrackIndex === -1 ? state.tracks.length > 0 : !!state.queue[state.currentTrackIndex];
+  }
+  const actions = [];
+  if (canStep && !btnPrev.disabled) actions.push('previous');
+  if (playing) actions.push('pause');
+  else if (canPlay) actions.push('play');
+  if (canStep && !btnNext.disabled) actions.push('next');
+  return { deviceId: dev.id, actions };
+}
+
+let _bridgeControlsSent = '';
+function syncBridgeControls() {
+  if (!window.electronAPI || !window.electronAPI.slimSetControls) return;
+  const { deviceId, actions } = bridgeControls();
+  const key = JSON.stringify([deviceId, actions]);
+  if (key === _bridgeControlsSent) return;
+  _bridgeControlsSent = key;
+  window.electronAPI.slimSetControls(deviceId, actions).catch(() => { _bridgeControlsSent = ''; });
+}
+setInterval(syncBridgeControls, 1500);
+
+let _bridgeToggled = { action: '', at: 0 };
+function handleBridgeControl({ deviceId, action }) {
+  const now = bridgeControls();
+  if (deviceId === now.deviceId && now.actions.includes(action)) {
+    if (action === 'next') playNextTrack(false);
+    else if (action === 'previous') playPrevTrack();
+    // 繼續播放要等裝置回應，這段時間內重複按下不再送一次
+    else if (_bridgeToggled.action !== action || Date.now() - _bridgeToggled.at > 1000) {
+      _bridgeToggled = { action, at: Date.now() };
+      togglePlayPause();
+    }
+  }
+  syncBridgeControls();
+}
 
 function syncWebDisplayState(force = false) {
   if (!window.electronAPI || !window.electronAPI.updateDisplayState) return;
@@ -38319,9 +38377,13 @@ function syncRadioPlayingCardClass() {
   });
 }
 
+function radioStepList() {
+  return [_radioPlayList, _radioCurrentStations, loadRadioFavorites()].find((l) => l.length > 0) || [];
+}
+
 function stepRadioStation(delta) {
-  const list = [_radioPlayList, _radioCurrentStations, loadRadioFavorites()].find((l) => l.length > 0);
-  if (!list) return;
+  const list = radioStepList();
+  if (!list.length) return;
   const curIdx = list.findIndex(s => getRadioStationUrl(s) === radioBarStationUrl());
   const nextIdx = curIdx >= 0 ? (curIdx + delta + list.length) % list.length : (delta > 0 ? 0 : list.length - 1);
   playInternetRadioStation(list[nextIdx]);

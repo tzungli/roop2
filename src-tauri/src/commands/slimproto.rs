@@ -18,6 +18,9 @@ pub fn forward_events(app: AppHandle) {
     let handle = app.clone();
     app.state::<SlimManager>().on_event(move |event| match event {
         SlimEvent::Player { device_id, .. } if handle.state::<super::room_measure::RoomMeasure>().uses(&device_id) => {}
+        SlimEvent::Control { device_id, action } => {
+            let _ = handle.emit("slim:control", json!({ "deviceId": device_id, "action": action }));
+        }
         SlimEvent::DevicesChanged => {
             let _ = handle.emit("slim:status", handle.state::<SlimManager>().status());
             super::dlna::emit_merged_devices(&handle, &handle.state(), &handle.state());
@@ -186,6 +189,12 @@ impl LiveSong {
 #[tauri::command]
 pub fn slim_show_song(slim: State<'_, SlimManager>, device_id: String, song: LiveSong) -> Result<(), String> {
     slim.show_song(&device_id, song.info()).map_err(|e| e.to_string())
+}
+
+/// What can be pressed on the page of a rooNAA receiver. Without a device nothing can.
+#[tauri::command]
+pub fn slim_set_controls(slim: State<'_, SlimManager>, device_id: Option<String>, actions: Vec<String>) {
+    slim.set_controls(device_id.as_deref(), actions);
 }
 
 fn playable_file(track: &Value) -> Result<&str, String> {

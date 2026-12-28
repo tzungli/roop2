@@ -222,6 +222,11 @@ pub fn show_song(info: &crate::SongInfo) -> Result<Vec<u8>> {
     Ok(message(b"rbnl", &serde_json::to_vec(info)?))
 }
 
+/// What can be pressed on such a receiver now: "previous", "play", "pause" and "next".
+pub fn controls(actions: &[String]) -> Result<Vec<u8>> {
+    Ok(message(b"rbct", &serde_json::to_vec(actions)?))
+}
+
 pub struct StreamStart<'a> {
     pub format: AudioFormat,
     /// Compressed or raw data to collect before decoding starts.

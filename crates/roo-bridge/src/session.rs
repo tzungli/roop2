@@ -41,6 +41,9 @@ pub struct Format {
     pub rate: u32,
 }
 
+/// What can be pressed on the page of the receiver.
+pub const CONTROLS: [&str; 4] = ["previous", "play", "pause", "next"];
+
 /// Two channels of 32 bits: PCM little-endian, or DSD with the oldest bit first.
 pub const FRAME: usize = 8;
 
@@ -205,6 +208,12 @@ struct Shared {
     lost: bool,
 }
 
+impl Shared {
+    fn supports(&self, feature: &str) -> bool {
+        self.receiver["features"].as_array().is_some_and(|f| f.iter().any(|f| f == feature))
+    }
+}
+
 struct Inner {
     peer: SocketAddr,
     name: String,
@@ -219,6 +228,9 @@ struct Inner {
     next_stream: Mutex<u32>,
     /// The address of this computer that the receiver can reach.
     own_ip: Mutex<IpAddr>,
+    /// What can be pressed now, as far as it is known. Locked while it is sent, to keep the order.
+    controls: Mutex<Option<Vec<String>>>,
+    pressed: Mutex<VecDeque<&'static str>>,
 }
 
 /// Closes the connection when it is dropped.
@@ -301,6 +313,8 @@ impl Session {
             largest: largest.max(1500),
             next_stream: Mutex::new(1),
             own_ip: Mutex::new(own_ip),
+            controls: Mutex::new(None),
+            pressed: Default::default(),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce(Arc<Inner>) + Send>| {
             let inner = inner.clone();
@@ -419,6 +433,21 @@ impl Session {
         let _ = self.inner.tell(&json!({ "op": "gain", "gain": gain }));
     }
 
+    /// Tells the receiver which of [`CONTROLS`] can be pressed now. Older ones do not know them.
+    pub fn set_controls(&self, actions: &[String]) {
+        let mut controls = locked(&self.inner.controls);
+        if controls.as_deref() == Some(actions) {
+            return;
+        }
+        *controls = Some(actions.to_vec());
+        self.inner.tell_controls(&controls);
+    }
+
+    /// The next of [`CONTROLS`] that was pressed on the receiver.
+    pub fn take_pressed(&self) -> Option<&'static str> {
+        locked(&self.inner.pressed).pop_front()
+    }
+
     /// Tells the receiver what plays from a frame of the stream on, or from now on. The path of the
     /// cover becomes an address of this computer.
     pub fn show(&self, id: u32, from: Option<u64>, song: &Value) {
@@ -432,7 +461,7 @@ impl Session {
         }
         {
             let mut shared = locked(&self.inner.shared);
-            if !shared.receiver["features"].as_array().is_some_and(|f| f.iter().any(|f| f == "now_playing")) {
+            if !shared.supports("now_playing") {
                 return;
             }
             let Some(o) = shared.out.as_mut().filter(|o| o.id == id) else { return };
@@ -510,6 +539,12 @@ impl Inner {
         Ok(())
     }
 
+    fn tell_controls(&self, controls: &Option<Vec<String>>) {
+        if let Some(actions) = controls.as_ref().filter(|_| locked(&self.shared).supports("controls")) {
+            let _ = self.tell(&json!({ "op": "controls", "actions": actions }));
+        }
+    }
+
     fn ping(&self) {
         while !self.quits() {
             let _ = self.tell(&json!({ "op": "ping" }));
@@ -582,6 +617,7 @@ impl Inner {
         for m in messages {
             let _ = self.tell(&m);
         }
+        self.tell_controls(&locked(&self.controls));
     }
 
     fn on_message(&self, m: Value, answers: &mpsc::Sender<Value>) {
@@ -602,6 +638,12 @@ impl Inner {
                         o.failed = Some(error_text(m["code"].as_str().unwrap_or("")));
                     }
                 }
+            }
+            "control" => {
+                if let Some(action) = CONTROLS.into_iter().find(|c| m["action"] == *c) {
+                    locked(&self.pressed).push_back(action);
+                }
+                return;
             }
             "opened" | "error" | "end_set" => {
                 let _ = answers.send(m);

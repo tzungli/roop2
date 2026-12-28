@@ -66,6 +66,8 @@ struct Shared {
     gain: Mutex<u32>,
     /// What a live source plays, and since when that is known.
     live_song: Mutex<Option<(Value, Instant)>>,
+    /// What can be pressed on the receiver.
+    controls: Mutex<Vec<String>>,
 }
 
 fn pcm_rate(code: u8) -> Option<u32> {
@@ -210,6 +212,7 @@ impl Fetcher {
         let host = std::env::var("COMPUTERNAME").unwrap_or_default();
         let new = Arc::new(Session::connect(self.found.address, format!("rooPlayer {host}").trim())?);
         new.set_gain(*locked(&self.shared.gain));
+        new.set_controls(&locked(&self.shared.controls));
         *s = Some(new.clone());
         Ok(new)
     }
@@ -467,6 +470,13 @@ impl Player {
                 }
                 *locked(&self.shared.live_song) = Some((song, Instant::now()));
             }
+            b"rbct" => {
+                let Ok(actions) = serde_json::from_slice::<Vec<String>>(d) else { return Ok(()) };
+                *locked(&self.shared.controls) = actions.clone();
+                if let Some(s) = self.session() {
+                    s.set_controls(&actions);
+                }
+            }
             b"audg" => {
                 if let Some(g) = d.get(10..14) {
                     let gain = u32::from_be_bytes([g[0], g[1], g[2], g[3]]).min(UNITY);
@@ -491,6 +501,9 @@ impl Player {
         if self.pause_until.is_some_and(|t| Instant::now() >= t) {
             self.pause_until = None;
             self.set_paused(false);
+        }
+        while let Some(action) = self.session().and_then(|s| s.take_pressed()) {
+            self.send(b"RBCT", action.as_bytes())?;
         }
         while let Some(report) = self.run.as_ref().and_then(|r| r.reports.try_recv().ok()) {
             match report {
@@ -581,7 +594,7 @@ pub fn serve(found: Found, server: u16, quit: &AtomicBool, current: impl Fn() ->
     })?;
     let mut player = Player {
         found: found.clone(),
-        shared: Arc::new(Shared { session: Mutex::new(None), gain: Mutex::new(UNITY), live_song: Mutex::new(None) }),
+        shared: Arc::new(Shared { session: Mutex::new(None), gain: Mutex::new(UNITY), live_song: Mutex::new(None), controls: Default::default() }),
         socket,
         run: None,
         tracks: VecDeque::new(),
