@@ -49,6 +49,9 @@ pub enum SlimEvent {
     },
     /// "previous", "play", "pause" or "next" was pressed on a rooNAA receiver.
     Control { device_id: String, action: String },
+    /// How the DAC of a rooNAA receiver gets the audio, and how well it gets there. `Null` when
+    /// nothing plays any more.
+    Link { device_id: String, quality: serde_json::Value },
 }
 
 type Sink = Arc<dyn Fn(SlimEvent) + Send + Sync>;
@@ -769,13 +772,13 @@ impl SlimManager {
                 let text = String::from_utf8_lossy(data).into_owned();
                 self.with_connection(device_id, connection, |p| p.playback.on_error(&text));
             }
+            b"RBLK" => {
+                if let Some(quality) = serde_json::from_slice(data).ok().filter(|_| self.is_bridge(device_id, connection)) {
+                    self.emit(SlimEvent::Link { device_id: device_id.to_string(), quality });
+                }
+            }
             b"RBCT" => {
-                let mut bridge = false;
-                self.with_connection(device_id, connection, |p| {
-                    bridge = p.device.bridge;
-                    Vec::new()
-                });
-                if bridge {
+                if self.is_bridge(device_id, connection) {
                     let action = String::from_utf8_lossy(data).into_owned();
                     self.emit(SlimEvent::Control { device_id: device_id.to_string(), action });
                 }
@@ -794,6 +797,15 @@ impl SlimManager {
             }
             _ => {}
         }
+    }
+
+    fn is_bridge(&self, device_id: &str, connection: u64) -> bool {
+        let mut bridge = false;
+        self.with_connection(device_id, connection, |p| {
+            bridge = p.device.bridge;
+            Vec::new()
+        });
+        bridge
     }
 
     /// Runs `f` unless the player has a newer connection.
@@ -1060,6 +1072,11 @@ impl SlimManager {
             // The latest state is read while the player is locked, so that it is also sent last
             let _ = self.control(id, |p| Ok(self.controls_message(id).filter(|_| p.device.bridge).map(Action::Send).into_iter().collect()));
         }
+    }
+
+    /// `change` has any of `ms`, `auto` and `max_ms`. Only possible while the receiver plays.
+    pub fn set_buffer(&self, device_id: &str, change: &serde_json::Value) -> Result<()> {
+        self.control(device_id, |p| Ok(if p.device.bridge { vec![Action::Send(protocol::set_buffer(change)?)] } else { Vec::new() }))
     }
 
     fn controls_message(&self, device_id: &str) -> Option<Vec<u8>> {

@@ -6,6 +6,22 @@
  * 曲目／藝術家／專輯名稱、檔案路徑都是 ‖ 內容，本身不被翻譯。
  */
 window.I18N_MESSAGE_TEMPLATES = [
+  // ---------------- 訊號路徑裡的 rooNAA ----------------
+  ['rooNAA 直接輸出，不做任何處理', 'rooNAA outputs directly, without any processing'],
+  ['音量由 rooNAA 調整，100% 時才直接輸出', 'rooNAA applies the volume. Only 100% is direct output'],
+  ['這一版 rooNAA 仍會自行升頻，請更新 rooNAA', 'This rooNAA version still upsamples. Please update rooNAA'],
+  ['舊版 rooNAA 可能自行升頻，請更新 rooNAA', 'Older rooNAA versions may upsample. Please update rooNAA'],
+  ['‖（原樣輸出）', '‖ (output as received)'],
+  ['電腦 Wi-Fi', 'Computer Wi-Fi'],
+  ['rooNAA 有線網路', 'rooNAA wired network'],
+  ['目前緩衝', 'Buffered now'],
+  ['斷音', 'Dropouts'],
+  ['重傳封包', 'Packets sent again'],
+  ['緩衝長度', 'Buffer length'],
+  ['不穩時自動加長', 'Lengthen when unstable'],
+  ['已自動加長到 ‖ ms', 'Lengthened to ‖ ms'],
+  ['無法變更緩衝：‖', 'Could not change the buffer: ‖'],
+
   // ---------------- 佇列編輯、獨佔確認、網路電台與 Podcast ----------------
   ['已從佇列移除「‖」', 'Removed ‖ from the queue'],
   ['已清空播放佇列', 'Queue cleared'],

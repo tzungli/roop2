@@ -227,6 +227,11 @@ pub fn controls(actions: &[String]) -> Result<Vec<u8>> {
     Ok(message(b"rbct", &serde_json::to_vec(actions)?))
 }
 
+/// Another length of the buffer in such a receiver.
+pub fn set_buffer(change: &serde_json::Value) -> Result<Vec<u8>> {
+    Ok(message(b"rbbf", &serde_json::to_vec(change)?))
+}
+
 pub struct StreamStart<'a> {
     pub format: AudioFormat,
     /// Compressed or raw data to collect before decoding starts.

@@ -74,6 +74,8 @@ pub struct DlnaDevice {
     pub id: String, // udn
     pub name: String,
     pub model: String,
+    #[serde(default, rename = "modelNumber")]
+    pub model_number: String,
     pub manufacturer: String,
     pub location: String,
     pub ip: String,
@@ -1135,6 +1137,7 @@ async fn fetch_device_desc(
     let model = extract_xml_value(dev_xml, "modelName")
         .or_else(|| extract_xml_value(&xml, "modelName"))
         .unwrap_or_default();
+    let model_number = extract_xml_value(dev_xml, "modelNumber").unwrap_or_default();
     let manufacturer = extract_xml_value(dev_xml, "manufacturer")
         .or_else(|| extract_xml_value(&xml, "manufacturer"))
         .unwrap_or_default();
@@ -1217,6 +1220,7 @@ async fn fetch_device_desc(
         id: udn,
         name,
         model,
+        model_number,
         manufacturer,
         location: location.to_string(),
         ip,

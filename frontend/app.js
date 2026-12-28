@@ -24931,6 +24931,7 @@ function initRooSignalPathControls() {
       // Position directly above the button that opened it
       rooSignalPathPopover.classList.toggle('over-now-playing', !!anchor && anchor === btnNpSignalPath);
       rooSignalPathPopover.style.display = 'block';
+      if (window.RooNaaLink) window.RooNaaLink.setOpen(true);
       if (anchor) {
         anchor.classList.add('active');
         const btnRect = anchor.getBoundingClientRect();
@@ -24943,6 +24944,7 @@ function initRooSignalPathControls() {
       }
     } else {
       rooSignalPathPopover.style.display = 'none';
+      if (window.RooNaaLink) window.RooNaaLink.setOpen(false);
       if (btnSignalPath) btnSignalPath.classList.remove('active');
       if (btnNpSignalPath) btnNpSignalPath.classList.remove('active');
     }

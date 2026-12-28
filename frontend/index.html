@@ -5967,6 +5967,7 @@
                 <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
               </svg>
             </div>
+            <div class="timeline-node-line" id="timelineOutputLine" hidden></div>
           </div>
           <div class="timeline-content-col">
             <div class="timeline-step-title">
@@ -5974,6 +5975,52 @@
               <span class="signal-popover-dot green" id="timelineOutputDot"></span>
             </div>
             <div class="timeline-step-desc" id="timelineOutputDesc">作業系統混音器(OS Mixer)</div>
+          </div>
+        </div>
+
+        <!-- Node 5: rooNAA 接的 DAC -->
+        <div class="timeline-step" id="timelineStepDac" hidden>
+          <div class="timeline-node-col">
+            <div class="timeline-node-circle">DAC</div>
+          </div>
+          <div class="timeline-content-col">
+            <div class="timeline-step-title">DAC</div>
+            <div class="timeline-step-desc" id="timelineDacDesc"></div>
+            <div class="timeline-step-note" id="timelineDacNote"></div>
+            <div class="roonaa-status" id="roonaaStatus" hidden>
+              <div class="roonaa-row" id="roonaaComputerRow">
+                <span id="roonaaComputerLabel">電腦 Wi-Fi</span>
+                <span class="roonaa-value" id="roonaaComputer"></span>
+              </div>
+              <div class="roonaa-row" id="roonaaReceiverRow">
+                <span id="roonaaReceiverLabel">rooNAA Wi-Fi</span>
+                <span class="roonaa-value" id="roonaaReceiver"></span>
+              </div>
+              <div class="roonaa-row" id="roonaaLevelRow">
+                <span id="roonaaLevelLabel">目前緩衝</span>
+                <span class="roonaa-value" id="roonaaLevel"></span>
+              </div>
+              <div class="roonaa-row" id="roonaaDropoutsRow">
+                <span id="roonaaDropoutsLabel">斷音</span>
+                <span class="roonaa-value" id="roonaaDropouts"></span>
+              </div>
+              <div class="roonaa-row" id="roonaaResendsRow">
+                <span id="roonaaResendsLabel">重傳封包</span>
+                <span class="roonaa-value" id="roonaaResends"></span>
+              </div>
+              <div class="roonaa-row" id="roonaaLengthRow">
+                <span id="roonaaLengthLabel">緩衝長度</span>
+                <select id="roonaaLength" class="roo-settings-select" aria-label="緩衝長度"></select>
+              </div>
+              <div class="roonaa-row" id="roonaaAutoRow">
+                <span id="roonaaAutoLabel">不穩時自動加長</span>
+                <label class="roo-switch-wrap">
+                  <input type="checkbox" id="roonaaAuto" class="roo-switch-input" aria-label="不穩時自動加長">
+                  <span class="roo-switch-slider"></span>
+                </label>
+              </div>
+              <div class="timeline-step-note" id="roonaaGrown" hidden></div>
+            </div>
           </div>
         </div>
       </div>
@@ -6312,6 +6359,7 @@
   <script defer src="spotify-connect.js"></script>
   <script defer src="zone-group.js"></script>
   <script defer src="signal-flow.js"></script>
+  <script defer src="roonaa-link.js"></script>
   <script defer src="identify.js"></script>
   <script defer src="net-activity.js"></script>
   <script defer src="album-relations.js"></script>

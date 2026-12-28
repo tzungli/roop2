@@ -133,11 +133,13 @@ fn airplay_to_unified_json(
     })
 }
 
+const ROONAA_DLNA_ID: &str = "uuid:726f6f4e-4100-5000-8000-";
+
 /// A rooNAA also answers as a DLNA device. Its DLNA id ends in the MAC address that its Roo Bridge
 /// entry is named after.
 fn is_same_roona(dlna_id: &str, slim_id: &str) -> bool {
     let mac: String = slim_id.trim_start_matches(roo_slimproto::DEVICE_PREFIX).split(':').collect();
-    dlna_id.strip_prefix("uuid:726f6f4e-4100-5000-8000-").is_some_and(|id| id.eq_ignore_ascii_case(&mac))
+    dlna_id.strip_prefix(ROONAA_DLNA_ID).is_some_and(|id| id.eq_ignore_ascii_case(&mac))
 }
 
 pub fn merged_devices_json(
@@ -156,6 +158,13 @@ pub fn merged_devices_json(
     for d in &dlna_devs {
         if !d.ip.is_empty() && !d.name.trim().is_empty() {
             dlna_name_by_ip.insert(d.ip.clone(), d.name.clone());
+        }
+    }
+
+    // Roo Bridge is the better way to a rooNAA, so it is asked for that at its DLNA address
+    for d in dlna_devs.iter().filter(|d| d.id.starts_with(ROONAA_DLNA_ID)) {
+        if let Ok(ip) = d.ip.parse() {
+            roo_bridge::notice(ip);
         }
     }
 

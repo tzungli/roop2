@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use crate::clock::{self, Waiter};
 use crate::transport::{Pacing, Timing, Transport};
+use crate::wifi::{self, Radio};
 use crate::wire::{self, Header, State, Status};
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
@@ -22,6 +23,11 @@ const PING: Duration = Duration::from_secs(2);
 const SILENCE: Duration = Duration::from_secs(7);
 /// The receiver keeps a stream this long for a sender that lost the connection, and a bit more.
 const RECONNECT: Duration = Duration::from_secs(12);
+/// Full volume, which changes nothing.
+pub(crate) const UNITY: u32 = 65536;
+/// From silence to full volume.
+const RAMP_S: f64 = 0.01;
+const DSD_SILENCE: u8 = 0x69;
 /// Audio kept for sending again, beyond the longest buffer.
 const HISTORY_MS: u64 = 6500;
 /// Audio taken from the source ahead of time.
@@ -96,6 +102,12 @@ struct Out {
     error_avg: f64,
     drift: f64,
     steered_at: Option<Instant>,
+    format: Format,
+    bits: u16,
+    /// The volume at the last frame that was taken over, 16.16 fixed point.
+    gain: u32,
+    /// What the receiver answered: how the DAC gets the audio.
+    opened: Value,
     /// What the receiver was told to show, to tell it again after an interruption.
     songs: Vec<Value>,
 }
@@ -127,6 +139,10 @@ impl Out {
             error_avg: 0.0,
             drift: 0.0,
             steered_at: None,
+            format: Format { dsd: false, rate: rate as u32 },
+            bits: 0,
+            gain: UNITY,
+            opened: Value::Null,
             songs: Vec::new(),
         }
     }
@@ -143,6 +159,34 @@ impl Out {
     fn target(&self, t: &Transport) -> f64 {
         let ms = self.target_ms.map_or(t.buffer_ms, |m| m.min(t.buffer_ms));
         (ms as f64 / 1000.0 * self.rate).min(self.capacity as f64 * 0.8)
+    }
+
+    /// Moves the volume of the next frames to `goal`, in steps too small to be heard. The receiver only
+    /// puts out what it gets, and a frame that is sent again is the same as before. DSD can only be
+    /// muted.
+    fn adjust(&mut self, from: u64, frames: usize, goal: u32) {
+        if from == 0 {
+            self.gain = goal;
+        }
+        if self.gain == UNITY && goal == UNITY {
+            return;
+        }
+        let step = ((UNITY as f64 / (self.rate * RAMP_S)) as u32).max(1);
+        for i in 0..frames as u64 {
+            self.gain = if self.gain < goal { (self.gain + step).min(goal) } else { self.gain.saturating_sub(step).max(goal) };
+            let at = ((from + i) % self.cap) as usize * FRAME;
+            for sample in self.ring[at..at + FRAME].chunks_exact_mut(4) {
+                let value = if !self.format.dsd {
+                    let v = i32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]) as i64;
+                    (((v * self.gain as i64 + 32768) >> 16) as i32).to_le_bytes()
+                } else if goal == 0 {
+                    [DSD_SILENCE; 4]
+                } else {
+                    continue;
+                };
+                sample.copy_from_slice(&value);
+            }
+        }
     }
 
     fn copy(&self, from: u64, frames: usize, out: &mut Vec<u8>) {
@@ -203,8 +247,17 @@ impl Out {
 struct Shared {
     out: Option<Out>,
     transport: Transport,
+    /// The same as the receiver sent it, with more than what the sending needs.
+    settings: Value,
     receiver: Value,
-    gain: Option<u32>,
+    /// Since the connection was made.
+    dropouts: u32,
+    resends: u64,
+    /// The network on the side of the receiver, if it tells, and on this side.
+    link: Value,
+    radio: Option<Radio>,
+    /// The volume, applied before sending.
+    gain: u32,
     lost: bool,
 }
 
@@ -304,7 +357,7 @@ impl Session {
         let inner = Arc::new(Inner {
             peer,
             name: name.to_string(),
-            shared: Mutex::new(Shared { out: None, transport, receiver: welcome["receiver"].clone(), gain: None, lost: false }),
+            shared: Mutex::new(Shared { out: None, transport, settings: welcome["transport"].clone(), receiver: welcome["receiver"].clone(), dropouts: 0, resends: 0, link: Value::Null, radio: None, gain: UNITY, lost: false }),
             changed: Condvar::new(),
             writer: Mutex::new(Some(socket)),
             token: Mutex::new(welcome["session"].as_str().unwrap_or("").to_string()),
@@ -362,12 +415,14 @@ impl Session {
             *n
         };
         let t = locked(&self.inner.shared).transport.clone();
+        // A lower volume needs the bits below those of the source
+        let wide = if format.dsd || locked(&self.inner.shared).gain == UNITY { bits } else { bits.max(24) };
         let target_ms = reserve_ms.map(|r| (r / 2).max(50));
         let level = target_ms.map_or(t.buffer_ms, |m| m.min(t.buffer_ms));
         let opened = self.request(
             json!({
                 "op": "open", "stream": id, "encoding": if format.dsd { "dsd_u32be" } else { "s32le" }, "rate": format.rate,
-                "channels": 2, "bits": bits, "start_ms": start_ms.min(level * 4 / 5), "buffer_ms": level,
+                "channels": 2, "bits": wide, "start_ms": start_ms.min(level * 4 / 5), "buffer_ms": level,
             }),
             |a| a["op"] == "opened" && a["stream"] == id,
         )?;
@@ -377,6 +432,7 @@ impl Session {
         out.hold = rate * reserve_ms.unwrap_or(0) as u64 / 1000;
         out.not_before += Duration::from_millis(t.start_delay_ms as u64);
         out.target_ms = target_ms;
+        (out.format, out.bits, out.opened) = (format, bits, opened);
         locked(&self.inner.shared).out = Some(out);
         self.inner.changed.notify_all();
         Ok(id)
@@ -428,9 +484,9 @@ impl Session {
         let _ = self.inner.tell(&json!({ "op": if paused { "pause" } else { "resume" }, "stream": id }));
     }
 
+    /// Heard after what the receiver holds already.
     pub fn set_gain(&self, gain: u32) {
-        locked(&self.inner.shared).gain = Some(gain);
-        let _ = self.inner.tell(&json!({ "op": "gain", "gain": gain }));
+        locked(&self.inner.shared).gain = gain.min(UNITY);
     }
 
     /// Tells the receiver which of [`CONTROLS`] can be pressed now. Older ones do not know them.
@@ -476,6 +532,38 @@ impl Session {
             o.songs.push(kept);
         }
         let _ = self.inner.tell(&m);
+    }
+
+    /// How the DAC gets the audio, and how well it gets to the receiver. `None` while nothing is open.
+    pub fn quality(&self) -> Option<Value> {
+        let s = locked(&self.inner.shared);
+        let o = s.out.as_ref()?;
+        let ms = |frames: f64| (frames.max(0.0) * 1000.0 / o.rate).round() as u64;
+        let level = o.sent() as f64 - o.played_now(Instant::now());
+        // The person's own setting comes without the buffer of the DAC, which is always there
+        let usb = s.settings["buffer_ms"].as_u64().zip(s.settings["buffer_now_ms"].as_u64()).map_or(0, |(all, now)| all.saturating_sub(now));
+        let device = json!({ "format": o.opened["device_format"], "rate": o.opened["device_rate"], "dop": o.opened["dop"], "exact": o.opened["exact"] });
+        Some(json!({
+            "source": { "dsd": o.format.dsd, "rate": o.format.rate, "bits": o.bits },
+            "device": device,
+            // Older ones may do their own upsampling
+            "outputOnly": s.supports("buffer"),
+            "level": ms(level).saturating_sub(usb), "wanted": ms(o.target(&s.transport)).saturating_sub(usb),
+            "buffer": s.supports("buffer").then(|| json!({
+                "set": s.settings["buffer_set_ms"], "now": s.settings["buffer_now_ms"], "auto": s.settings["buffer_auto"],
+                "max": s.settings["buffer_max_ms"], "grown": s.settings["buffer_grown_ms"],
+            })),
+            "dropouts": s.dropouts, "resends": s.resends,
+            "receiver": s.link,
+            "computer": s.radio.map(|r| json!({ "signal": r.signal_dbm, "speed": r.speed_mbps })),
+        }))
+    }
+
+    /// `change` has any of `ms`, `auto` and `max_ms`. The receiver keeps it and tells the new length.
+    pub fn set_buffer(&self, change: &Value) {
+        if locked(&self.inner.shared).supports("buffer") {
+            let _ = self.inner.tell(&json!({ "op": "set_buffer", "ms": change["ms"], "auto": change["auto"], "max_ms": change["max_ms"] }));
+        }
     }
 
     pub fn close(&self) {
@@ -548,6 +636,8 @@ impl Inner {
     fn ping(&self) {
         while !self.quits() {
             let _ = self.tell(&json!({ "op": "ping" }));
+            let radio = wifi::radio(*locked(&self.own_ip));
+            locked(&self.shared).radio = radio;
             std::thread::sleep(PING);
         }
     }
@@ -580,7 +670,7 @@ impl Inner {
             match greet(self.peer, &self.name, Some(&token)) {
                 Ok((socket, reader, welcome)) if welcome["resumed"] == true => {
                     tracing::info!("[RooBridge] {} is back", self.peer.ip());
-                    locked(&self.shared).transport = parse_transport(&welcome["transport"]);
+                    self.set_transport(&welcome["transport"]);
                     if let Ok(a) = socket.local_addr() {
                         *locked(&self.own_ip) = a.ip();
                     }
@@ -602,9 +692,6 @@ impl Inner {
         let mut messages = Vec::new();
         {
             let shared = locked(&self.shared);
-            if let Some(gain) = shared.gain {
-                messages.push(json!({ "op": "gain", "gain": gain }));
-            }
             match &shared.out {
                 Some(o) => {
                     messages.push(json!({ "op": if o.paused { "pause" } else { "resume" }, "stream": o.id }));
@@ -620,12 +707,21 @@ impl Inner {
         self.tell_controls(&locked(&self.controls));
     }
 
+    fn set_transport(&self, settings: &Value) {
+        let mut shared = locked(&self.shared);
+        shared.transport = parse_transport(settings);
+        shared.settings = settings.clone();
+    }
+
     fn on_message(&self, m: Value, answers: &mpsc::Sender<Value>) {
         match m["op"].as_str().unwrap_or("") {
             "transport" => {
-                let t = parse_transport(&m["transport"]);
-                tracing::info!("[RooBridge] {}: {t:?}", self.peer.ip());
-                locked(&self.shared).transport = t;
+                self.set_transport(&m["transport"]);
+                tracing::info!("[RooBridge] {}: {}", self.peer.ip(), m["transport"]);
+            }
+            "pong" => {
+                locked(&self.shared).link = m["link"].clone();
+                return;
             }
             "device" => locked(&self.shared).receiver = m["receiver"].clone(),
             op @ ("failed" | "ended") => {
@@ -668,7 +764,11 @@ impl Inner {
             let t = shared.transport.clone();
             let mut wake = false;
             if let Some(o) = shared.out.as_mut().filter(|o| o.id == h.stream) {
+                let (ran_dry, waiting) = (o.status.underruns, o.resend.len());
                 o.on_status(status, &t, now);
+                let news = (o.status.underruns.saturating_sub(ran_dry), o.resend.len().saturating_sub(waiting) as u64);
+                shared.dropouts += news.0;
+                shared.resends += news.1;
                 wake = true;
             }
             drop(shared);
@@ -772,6 +872,7 @@ impl Hand {
     fn refill(&mut self, shared: &mut Shared, pace: &mut Pace, largest: u16, last_sent: Instant) -> bool {
         self.transport = shared.transport.clone();
         let t = &self.transport;
+        let gain = shared.gain;
         self.max = t.payload().min(largest as usize - PACKET_OVERHEAD) / FRAME;
         let out = shared.out.as_mut().filter(|o| !o.ended && o.failed.is_none());
         if out.as_ref().is_none_or(|o| o.id != self.stream) {
@@ -819,6 +920,7 @@ impl Hand {
             }
             let n = group.min(waiting);
             let mut data = self.spare.pop().unwrap_or_default();
+            o.adjust(o.taken, n, gain);
             o.copy(o.taken, n, &mut data);
             self.groups.push_back((o.taken, data));
             o.taken += n as u64;

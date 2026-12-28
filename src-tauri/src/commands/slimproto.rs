@@ -21,6 +21,9 @@ pub fn forward_events(app: AppHandle) {
         SlimEvent::Control { device_id, action } => {
             let _ = handle.emit("slim:control", json!({ "deviceId": device_id, "action": action }));
         }
+        SlimEvent::Link { device_id, quality } => {
+            let _ = handle.emit("slim:link", json!({ "deviceId": device_id, "quality": quality }));
+        }
         SlimEvent::DevicesChanged => {
             let _ = handle.emit("slim:status", handle.state::<SlimManager>().status());
             super::dlna::emit_merged_devices(&handle, &handle.state(), &handle.state());
@@ -195,6 +198,12 @@ pub fn slim_show_song(slim: State<'_, SlimManager>, device_id: String, song: Liv
 #[tauri::command]
 pub fn slim_set_controls(slim: State<'_, SlimManager>, device_id: Option<String>, actions: Vec<String>) {
     slim.set_controls(device_id.as_deref(), actions);
+}
+
+/// The length of the buffer in a rooNAA receiver, which keeps it.
+#[tauri::command]
+pub fn slim_set_buffer(slim: State<'_, SlimManager>, device_id: String, ms: Option<u32>, auto: Option<bool>) -> Result<(), String> {
+    slim.set_buffer(&device_id, &json!({ "ms": ms, "auto": auto })).map_err(|e| e.to_string())
 }
 
 fn playable_file(track: &Value) -> Result<&str, String> {

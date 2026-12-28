@@ -859,6 +859,8 @@
     slimPlayPodcast: (payload) => invoke('slim_play_podcast', payload),
     slimShowSong: (deviceId, song) => invoke('slim_show_song', { deviceId, song }),
     slimSetControls: (deviceId, actions) => invoke('slim_set_controls', { deviceId, actions }),
+    slimSetBuffer: (deviceId, change) => invoke('slim_set_buffer', { deviceId, ...change }),
+    onSlimLink: (callback) => listen('slim:link', callback),
     onSlimControl: (callback) => listen('slim:control', callback),
     onSlimStatus: (callback) => listen('slim:status', callback),
     onSlimPlaybackFailed: (callback) => listen('slim:playbackFailed', callback),

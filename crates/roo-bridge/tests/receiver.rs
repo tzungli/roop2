@@ -269,6 +269,17 @@ async fn pause_jump_volume_and_another_rate() {
     s.manager.queue_next(&s.id, opts(&dir.wav("c.wav", 96_000, 24, &b))).await.unwrap();
     assert_eq!(s.until_end().await, [PlayerEvent::Advanced, PlayerEvent::Ended]);
 
+    s.manager.set_volume(&s.id, 50).unwrap();
+    s.manager.play(&s.id, opts(&dir.wav("e.wav", 48_000, 24, &b))).await.unwrap();
+    assert_eq!(s.until_end().await, [PlayerEvent::Ended]);
+    let all = r.heard(0);
+    let gain = roo_slimproto::protocol::volume_gain(50) as i64;
+    let quiet: Vec<u8> = widened(&b, 3).chunks_exact(4).flat_map(|v| {
+        let v = i32::from_le_bytes([v[0], v[1], v[2], v[3]]) as i64;
+        (((v * gain + 32768) >> 16) as i32).to_le_bytes()
+    }).collect();
+    assert!(all.windows(quiet.len()).step_by(8).any(|w| w[..64] == quiet[..64] && w == quiet), "the volume is in what is sent");
+
     s.manager.set_volume(&s.id, 0).unwrap();
     let before = std::fs::metadata(&r.heard).unwrap().len() as usize;
     s.manager.play(&s.id, opts(&dir.wav("d.wav", 48_000, 24, &b))).await.unwrap();

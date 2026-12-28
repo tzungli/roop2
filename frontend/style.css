@@ -22665,6 +22665,48 @@ body.roo-window-hidden *::after {
   color: var(--text-sub);
 }
 
+/* ----------------- 訊號路徑：rooNAA 的 DAC、網路與緩衝 ----------------- */
+.roo-signal-path-popover {
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+}
+
+.timeline-step[hidden],
+.timeline-node-line[hidden],
+.roonaa-status[hidden],
+.roonaa-row[hidden] {
+  display: none;
+}
+
+.roonaa-status {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.roonaa-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+}
+
+.roonaa-row .roo-settings-select {
+  height: 24px;
+  font-size: 12px;
+}
+
+.roonaa-value {
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.roonaa-value.is-weak {
+  color: #d97706;
+}
+
 /* ----------------- 動態歌詞空狀態（播放頁背景固定為深色） ----------------- */
 .lyrics-empty-title {
   font-size: 15px;

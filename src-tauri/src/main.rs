@@ -637,6 +637,7 @@ async fn main() {
             slim_play_podcast,
             slim_show_song,
             slim_set_controls,
+            slim_set_buffer,
             hqp_start,
             hqp_stop,
             // Library & Samba commands

@@ -12,13 +12,14 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::discovery::Found;
-use crate::session::{error_text, Format, Session, Snapshot, FRAME};
+use crate::session::{error_text, Format, Session, Snapshot, FRAME, UNITY};
 use crate::wire::State;
 
 const TICK: Duration = Duration::from_millis(20);
+/// How often the program is told how well the audio gets there.
+const REPORT: Duration = Duration::from_secs(1);
 /// The receiver becomes free for other computers after this time without playback.
 const RELEASE: Duration = Duration::from_secs(30);
-const UNITY: u32 = 65536;
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -350,6 +351,7 @@ pub struct Player {
     underruns: u32,
     ended: bool,
     last_used: Instant,
+    reported: Option<Instant>,
     /// For the next start.
     announced: Option<Value>,
 }
@@ -477,6 +479,13 @@ impl Player {
                     s.set_controls(&actions);
                 }
             }
+            b"rbbf" => {
+                if let (Ok(change), Some(s)) = (serde_json::from_slice::<Value>(d), self.session()) {
+                    s.set_buffer(&change);
+                    // The answer shall not wait for its turn
+                    self.reported = self.reported.and_then(|t| t.checked_sub(REPORT * 3 / 4));
+                }
+            }
             b"audg" => {
                 if let Some(g) = d.get(10..14) {
                     let gain = u32::from_be_bytes([g[0], g[1], g[2], g[3]]).min(UNITY);
@@ -497,6 +506,19 @@ impl Player {
         self.send(b"RBER", text.as_bytes())
     }
 
+    /// `null` when playing has ended.
+    fn report_quality(&mut self) -> Result<()> {
+        if self.reported.is_some_and(|t| t.elapsed() < REPORT) {
+            return Ok(());
+        }
+        let quality = self.session().and_then(|s| s.quality());
+        if quality.is_none() && (self.reported.is_none() || self.run.is_some()) {
+            return Ok(());
+        }
+        self.reported = quality.is_some().then(Instant::now);
+        self.send(b"RBLK", json!(quality).to_string().as_bytes())
+    }
+
     fn tick(&mut self) -> Result<()> {
         if self.pause_until.is_some_and(|t| Instant::now() >= t) {
             self.pause_until = None;
@@ -505,6 +527,7 @@ impl Player {
         while let Some(action) = self.session().and_then(|s| s.take_pressed()) {
             self.send(b"RBCT", action.as_bytes())?;
         }
+        self.report_quality()?;
         while let Some(report) = self.run.as_ref().and_then(|r| r.reports.try_recv().ok()) {
             match report {
                 Report::Connected => self.stat(b"STMc")?,
@@ -604,6 +627,7 @@ pub fn serve(found: Found, server: u16, quit: &AtomicBool, current: impl Fn() ->
         underruns: 0,
         ended: false,
         last_used: Instant::now(),
+        reported: None,
         announced: None,
     };
     player.send(b"HELO", &hello)?;
