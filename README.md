@@ -11,7 +11,7 @@
 [![Built with](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-dea584)](#從原始碼編譯)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.3.10 新增](#v0310-新增) · [從原始碼編譯](#從原始碼編譯)
+[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.4.0 新增](#v040-新增) · [從原始碼編譯](#從原始碼編譯)
 
 <img src="docs/images/overview.webp" width="900" alt="rooPlayer 總覽頁：左側是曲庫與線上串流選單，中間是近期新增的專輯與稍後聆聽，下方是播放列">
 
@@ -23,7 +23,7 @@
 - **好看的播放畫面**：同步歌詞、黑膠與卡帶等音響外觀、VU 表，以及給電視或平板用的網頁顯示器。
 
 > [!NOTE]
-> 目前的正式版是 **v0.3.10**（Windows 免安裝發行版，本版不製作離線安裝檔與 macOS 版；macOS 版仍是 v0.3.8）。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
+> 目前的正式版是 **v0.4.0**（Windows 版，含安裝程式與免安裝版；macOS 版仍是 v0.3.8）。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
 
 ## 下載與安裝
 
@@ -31,14 +31,16 @@ Windows 版請到 [最新版本](https://github.com/tzungli/roop2/releases/lates
 
 | 系統 | 檔案 | 說明 |
 | --- | --- | --- |
-| Windows（v0.3.10 發行版） | `rooplayer-0.3.10-windows-x64-portable.exe` | `--profile dist` 滿血最佳化免安裝版，下載後直接執行 |
+| Windows（安裝版，推薦） | `rooPlayer_0.4.0_x64-setup.exe` | NSIS 安裝程式，支援應用程式內自動更新（`--profile dist` 最佳化） |
+| Windows（MSI） | `rooPlayer_0.4.0_x64_en-US.msi` | Windows Installer 套件，支援自動更新與企業部署 |
+| Windows（免安裝版） | `rooplayer-0.4.0-windows-x64-portable.exe` | `--profile dist` 滿血最佳化免安裝版，下載後直接執行 |
 | macOS（Apple 晶片） | `rooPlayer_0.3.8_macos_arm64.dmg` | 映像檔（v0.3.8） |
 | macOS（Intel） | `rooPlayer_0.3.8_macos_x64.dmg` | 映像檔（v0.3.8） |
 
 - **處理器**：Windows 版需要支援 AVX2 與 FMA 的 64 位元處理器。
 - **Windows SmartScreen 警告**：執行檔目前沒有數位簽章，第一次執行時可能出現警告。請先用同一頁的 `SHA256SUMS.txt` 核對檔案。
-- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.9 與 v0.3.10 沒有 macOS 版，本頁標示為 v0.3.9／v0.3.10 新增的功能目前只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
-- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留，資料庫格式沒有改變。首次啟動 v0.3.10 時，若原本 DSD 餘裕為舊預設值 `-4 dB`，會自動平滑升級為新版預設值 `-3 dB`（全 5 款調變器皆為 100% 零壓縮線性區間）。
+- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.9 與 v0.4.0 沒有 macOS 版，本頁標示為 v0.3.9／v0.4.0 新增的功能目前只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
+- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留，資料庫格式沒有改變。首次啟動 v0.4.0 時，若原本 DSD 餘裕為舊預設值 `-4 dB`，會自動平滑升級為新版預設值 `-3 dB`（全 5 款調變器皆為 100% 零壓縮線性區間）。
 
 <details>
 <summary>靜默安裝</summary>
@@ -181,7 +183,7 @@ flowchart LR
 - **執行記錄**：播放中斷或連線失敗時，可在「設定 → 執行記錄」查看與匯出，密碼與金鑰會先移除。
 - 繁體中文與英文介面、深色與淺色主題。
 
-## v0.3.10 新增
+## v0.4.0 新增
 
 | 項目 | 說明 |
 | --- | --- |
@@ -192,7 +194,7 @@ flowchart LR
 | **Roo Bridge Diretta 風格極淨微封包傳輸** | 搭配 `rooNAA 0.6.8+` 支援 `single_packet` 單微封包固定週期模式（`50–500 µs` Cycle Time、`128 B` 起跳超微封包），壓低接收端低頻電源脈衝 |
 | **設定 → 說明 實測報告全面更新** | 內建說明頁同步更新全部 9 款濾波器與 5 款 DSD 調變器之最新實測數據與發燒搭配指南 |
 
-完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.3.10)。
+完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.4.0)。
 
 ## v0.3.9 新增
 
