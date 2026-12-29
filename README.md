@@ -191,7 +191,7 @@ flowchart LR
 | **全 5 款 DSD 調變器五大音質升級** | 全線導入 OSR 自適應 `0.45 Hz` 積分器洩漏、二階高通抖動、47-tap 零配置 Stage-1B 半帶濾波器、閉迴路實體 DAC 開關非對稱（`ISI-THD`）翻轉率伺服抑制（降失真 `4~14.5 dB`），以及 `L=63` 深度回溯＋DSD64/128 `M=8` 雙 YMM 寬束 Trellis |
 | **DSD 預設餘裕升級 `-3 dB`** | 全 5 款調變器無壓縮軟膝蓋起點提升至 `0.72 (-2.85 dBFS)`，預設餘裕改為 `-3 dB`（舊用戶原 `-4 dB` 預設自動平滑遷移），移除 `-0.5 dB` 選項 |
 | **新增「高斯・最小相位 (`Gauss-Pro MP`)」與 6 項濾波器升級** | 2044 階高斯切趾最小相位（`-237.3 dB` Nyquist / `-309.5 dB` 24 kHz，原生支援跨家族 `-237 dB` 抑鏡）；`百萬階 Sinc` 阻帶深潛 `-80.9 dB`（`-271.9 dB` @ 22.05 kHz）；`平滑` 系列 20 kHz 救回 `+3.4 dB`、阻帶壓至 `-100.4 dB`；`poly-ext3 / sinc-m` 跨家族 60-tone 精確度達 `-255.7 ~ -257.8 dBFS`；即時 PCM 解鎖至 `16× (768 kHz)`；即時 ASRC 升級至 160-tap / 2048 相位（`-149.6 dB`） |
-| **Roo Bridge Diretta 風格極淨微封包傳輸** | 搭配 `rooNAA 0.6.8+` 支援 `single_packet` 單微封包固定週期模式（`50–500 µs` Cycle Time、`128 B` 起跳超微封包），壓低接收端低頻電源脈衝 |
+| **Roo Bridge Diretta 風格極淨微封包傳輸** | 搭配 [rooNAA 0.6.8+](https://github.com/tzungli/rooNAA) 支援 `single_packet` 單微封包固定週期模式（`50–500 µs` Cycle Time、`128 B` 起跳超微封包），壓低接收端低頻電源脈衝 |
 | **設定 → 說明 實測報告全面更新** | 內建說明頁同步更新全部 9 款濾波器與 5 款 DSD 調變器之最新實測數據與發燒搭配指南 |
 
 完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.4.0)。
