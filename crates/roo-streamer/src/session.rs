@@ -2204,8 +2204,8 @@ pub(crate) fn true_peak_headroom_target(opts: &DspStreamOptions, src_rate: u32) 
     }
     let extra = parse_dsp_extra(opts);
     Some(if is_dsd {
-        // The modulators compress above -3.74 dBFS
-        let db = extra.dsd_headroom_db.unwrap_or(-4.0).clamp(-6.0, -0.5);
+        // All modulators are bit-transparent up to -2.85 dBFS (0.72), so -3.0 dBTP fits cleanly without compression
+        let db = extra.dsd_headroom_db.unwrap_or(-3.0).clamp(-6.0, -0.5);
         10.0f64.powf(db / 20.0)
     } else if is_upsampling
         && matches!(
@@ -3524,9 +3524,9 @@ mod tests {
     #[test]
     fn test_default_dsd_headroom_avoids_compression_at_full_scale() {
         let default = full_scale_dsd_error_db("dsd128", 7, "precise-linear", None);
-        let less = full_scale_dsd_error_db("dsd128", 7, "precise-linear", Some(r#"{"dsdHeadroomDb":-3.0}"#));
-        assert!(default < -110.0, "default: {default:.1} dB");
-        assert!(less > -60.0, "-3 dB: {less:.1} dB");
+        let less = full_scale_dsd_error_db("dsd128", 7, "precise-linear", Some(r#"{"dsdHeadroomDb":-0.5}"#));
+        assert!(default < -110.0, "default (-3 dB): {default:.1} dB");
+        assert!(less > -60.0, "-0.5 dB: {less:.1} dB");
     }
 
     #[test]

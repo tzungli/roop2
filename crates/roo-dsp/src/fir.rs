@@ -754,7 +754,11 @@ pub fn fir_sample(input: &[f64], in_len: usize, out_idx: usize, ratio: f64, gf: 
             let j0 = j.floor() as usize;
             let frac = j - j0 as f64;
             if j0 + 1 < h.len() {
-                acc += input[k as usize] * (h[j0] + frac * (h[j0 + 1] - h[j0]));
+                let y0 = if j0 > 0 { h[j0 - 1] } else { 0.0 };
+                let y1 = h[j0];
+                let y2 = h[j0 + 1];
+                let y3 = if j0 + 2 < h.len() { h[j0 + 2] } else { 0.0 };
+                acc += input[k as usize] * catmull_rom4(y0, y1, y2, y3, frac);
             } else if j0 < h.len() {
                 acc += input[k as usize] * h[j0];
             }
@@ -904,10 +908,10 @@ pub fn build_smooth_linear_filter(fs_out: f64, src_rate: f64) -> FirFilter {
     let integer_ratio = (ratio - ratio.round()).abs() < 1e-9;
     let s = if integer_ratio { 1 } else { 32 };
 
-    let fc = (0.45 * src_rate).min(0.45 * fs_out);
-    let l_in = 32i32;
+    let fc = (0.456 * src_rate).min(0.456 * fs_out);
+    let l_in = 72i32;
     let l = (l_in as f64 * ratio).round().max(8.0) as i32;
-    let sigma = 0.35 * l as f64;
+    let sigma = 0.215 * l as f64;
 
     let half = l * s as i32;
     let n = (2 * half + 2) as usize;

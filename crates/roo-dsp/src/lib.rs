@@ -1,6 +1,8 @@
 pub mod fir;
+pub mod hqp_psg_long;
 pub mod phase;
 pub mod dsd;
+pub mod mash7;
 pub mod dither;
 pub mod peq;
 pub mod convolution;
@@ -19,8 +21,10 @@ pub mod vu_meter;
 pub mod speech;
 
 pub use fir::*;
+pub use hqp_psg_long::*;
 pub use phase::*;
 pub use dsd::*;
+pub use mash7::*;
 pub use dither::*;
 pub use peq::*;
 pub use convolution::*;
@@ -663,7 +667,7 @@ mod tests {
 
         // 5. Registry checks
         let list = REGISTRY.list();
-        assert_eq!(list.len(), 8);
+        assert_eq!(list.len(), 9);
         let ids: Vec<&str> = list.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -673,6 +677,7 @@ mod tests {
                 "smooth-linear",
                 "smooth-min",
                 "gauss-long",
+                "hqp-psg-long-mp",
                 "roo-ps-gauss-long",
                 "poly-ext3",
                 "sinc-m"

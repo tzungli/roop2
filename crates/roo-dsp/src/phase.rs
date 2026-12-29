@@ -21,20 +21,15 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
     while m < 16 * causal_len {
         m *= 2;
     }
-    if m > 524288 {
-        m = 524288;
+    if m > 1_048_576 {
+        m = 1_048_576;
     }
 
-    // 1. Pack symmetric linear-phase filter into cyclic buffer centered at 0
+    // 1. Pack full linear-phase filter into FFT buffer (using exact |H(w)| avoids mirror discontinuity
+    //    when an even-length or sub-sample-centered prototype is slightly asymmetric around `half`).
     let mut buf = vec![Complex64::new(0.0, 0.0); m];
-    for k in 0..=half {
-        if half + k < n_lin {
-            let v = lin_filter.h[half + k];
-            buf[k].re = v;
-            if k > 0 && k < m {
-                buf[m - k].re = v;
-            }
-        }
+    for j in 0..causal_len.min(n_lin) {
+        buf[j].re = lin_filter.h[j];
     }
 
     let mut planner = FftPlanner::new();
@@ -44,9 +39,12 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
     // 2. Forward FFT to obtain real zero-phase frequency spectrum
     fft_fwd.process(&mut buf);
 
-    // 3. Real cepstrum: log of magnitude
+    // 3. Real cepstrum: smooth quadrature floor (-320 dB relative to peak) eliminates log-cusp
+    //    aliasing at stopband zero-crossings while preserving stopbands down to -315+ dB.
+    let peak_mag = buf.iter().map(|c| c.norm()).fold(0.0f64, f64::max).max(1e-18);
+    let floor_sq = (peak_mag * 1e-16).powi(2);
     for k in 0..m {
-        let mag = buf[k].norm().max(1e-15);
+        let mag = (buf[k].norm_sqr() + floor_sq).sqrt().max(1e-18);
         buf[k] = Complex64::new(mag.ln(), 0.0);
     }
 
@@ -81,7 +79,7 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
 
     // 9. Extract causal impulse response of length causal_len (from 0 to 2 * half)
     let mut h_min = vec![0.0f64; causal_len + 1];
-    let taper_len = (causal_len / 25).max(8); // 4% cosine taper at trailing end suppresses truncation rebound while preserving causal onset
+    let taper_len = (causal_len / 64).max(4); // Gentle 1.5% cosine tail taper eliminates truncation step without adding passband ripple
     let taper_start = causal_len.saturating_sub(taper_len);
 
     for j in 0..causal_len {
@@ -94,13 +92,34 @@ pub fn linear_to_minimum_phase(lin_filter: &FirFilter) -> FirFilter {
         h_min[j] = v;
     }
 
-    // 10. Normalize DC gain to match original linear-phase filter
+    // 10. Normalize DC gain to match original linear-phase filter (and per-polyphase branch for integer ratios)
     let lin_sum: f64 = lin_filter.h[..(half * 2 + 1).min(n_lin)].iter().sum();
     let min_sum: f64 = h_min[..causal_len].iter().sum();
     if min_sum.abs() > 1e-12 {
         let gain = lin_sum / min_sum;
         for v in &mut h_min {
             *v *= gain;
+        }
+    }
+    if lin_filter.integer_ratio {
+        let r_int = lin_filter.ratio.round() as usize;
+        if r_int >= 2 {
+            for phi in 0..r_int {
+                let mut bsum = 0.0_f64;
+                let mut idx = phi;
+                while idx < causal_len {
+                    bsum += h_min[idx];
+                    idx += r_int;
+                }
+                if bsum.abs() > 1e-12 {
+                    let corr = 1.0 / bsum;
+                    let mut idx = phi;
+                    while idx < causal_len {
+                        h_min[idx] *= corr;
+                        idx += r_int;
+                    }
+                }
+            }
         }
     }
 

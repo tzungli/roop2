@@ -123,7 +123,7 @@ fn main() {
     let r: Vec<f64> = l.iter().map(|v| -v).collect();
     for (id, _) in &ids {
         // Minimum phase shifts the tones, so there is no waveform to compare with
-        let linear = !id.ends_with("-min");
+        let linear = !id.ends_with("-min") && !id.ends_with("-mp");
         let mut cells = Vec::new();
         for out in [352_800.0, 384_000.0, 48_000.0] {
             let ratio = out / SRC;

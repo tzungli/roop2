@@ -992,6 +992,9 @@ impl Pace {
         };
         let exact = us.max(limit) * rate / 1e6 + self.rest;
         self.planned = (exact as usize).max(1);
+        if t.single_packet {
+            self.planned = self.planned.min(max.max(1));
+        }
         self.rest = (exact - self.planned as f64).max(0.0);
         self.planned
     }
@@ -1092,5 +1095,35 @@ mod tests {
         let n: Vec<usize> = (0..5000).map(|_| plan(&t, &mut p, rate)).collect();
         assert!(n.iter().all(|n| (352..=1059).contains(n)));
         assert!((n.iter().sum::<usize>() as f64 / 5000.0 - 705.6).abs() < 15.0);
+    }
+
+    #[test]
+    fn single_packet_cycle_time_emits_one_micro_packet_per_cycle() {
+        let mut t = Transport {
+            pacing: Pacing::Fixed,
+            single_packet: true,
+            interval_us: 100,
+            limit_us: 50,
+            mtu: 1500,
+            ..Transport::default()
+        }.checked();
+        let max = t.payload() / FRAME;
+        let mut p = Pace::default();
+        let pcm_sum: usize = (0..100).map(|_| { let n = p.frames(&t, 44_100.0, max); p.planned = 0; assert!(n <= max && (4..=5).contains(&n)); n }).sum();
+        assert!((440..=442).contains(&pcm_sum), "100x100us at 44.1k should sum to 441 frames, got {pcm_sum}");
+
+        t.interval_us = 50;
+        let mut p50 = Pace::default();
+        let dsd_sum: usize = (0..100).map(|_| { let n = p50.frames(&t, 705_600.0, max); p50.planned = 0; assert!(n <= max && (35..=36).contains(&n)); n }).sum();
+        assert!((3527..=3529).contains(&dsd_sum), "100x50us at DSD512 should sum to 3528 frames, got {dsd_sum}");
+
+        t.mtu = 128;
+        t.interval_us = 1000;
+        let t = t.checked();
+        assert_eq!(t.mtu, 128);
+        let micro_max = t.payload() / FRAME;
+        assert_eq!(micro_max, 9);
+        let mut pm = Pace::default();
+        assert_eq!(pm.frames(&t, 44_100.0, micro_max), micro_max);
     }
 }

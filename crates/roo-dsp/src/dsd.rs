@@ -1,6 +1,7 @@
 use std::f64::consts::PI;
 use serde::{Deserialize, Serialize};
 use crate::fir::{fir_sample, interpolate_linear, interpolate_minimum, FirFilter, PolyphaseBank};
+use crate::mash7::{Mash7Modulator, MASH7_DEFAULT_SEED_L, MASH7_DEFAULT_SEED_R, MASH7_PIPE_CHUNK};
 pub use crate::dither::{DitherType, DsdChannelDither, DsdDitherer, Xoshiro256PlusPlus};
 
 pub const DSD_BLOCK_SIZE: usize = 4096;
@@ -61,6 +62,7 @@ pub struct Ciff5Coeffs {
     pub g1: f64,
     pub g2: f64,
     pub a: [f64; 5],
+    pub leak: f64,
 }
 
 pub fn get_ciff5_params(inv_ratio: f64) -> Ciff5Coeffs {
@@ -68,12 +70,14 @@ pub fn get_ciff5_params(inv_ratio: f64) -> Ciff5Coeffs {
 }
 
 pub fn get_ciff5_params_for_osr(ratio: f64) -> Ciff5Coeffs {
+    let leak = crate::mash7::dsd_integrator_leak_for_osr(ratio);
     if ratio >= 384.0 {
         // dsd512
         Ciff5Coeffs {
             g1: 2.6753e-5,
             g2: 1.8678e-4,
             a: [1.167550, 0.882446, 0.571927, 0.330361, 0.211115],
+            leak,
         }
     } else if ratio >= 192.0 {
         // dsd256
@@ -81,6 +85,7 @@ pub fn get_ciff5_params_for_osr(ratio: f64) -> Ciff5Coeffs {
             g1: 1.0701e-4,
             g2: 7.4710e-4,
             a: [1.167598, 0.882338, 0.571526, 0.329978, 0.210111],
+            leak,
         }
     } else if ratio >= 96.0 {
         // dsd128
@@ -88,6 +93,7 @@ pub fn get_ciff5_params_for_osr(ratio: f64) -> Ciff5Coeffs {
             g1: 4.2805e-4,
             g2: 2.9883e-3,
             a: [1.167792, 0.881907, 0.569920, 0.328447, 0.206106],
+            leak,
         }
     } else {
         // dsd64
@@ -95,6 +101,7 @@ pub fn get_ciff5_params_for_osr(ratio: f64) -> Ciff5Coeffs {
             g1: 1.7121e-3,
             g2: 1.1952e-2,
             a: [1.168565, 0.880190, 0.563485, 0.322320, 0.190215],
+            leak,
         }
     }
 }
@@ -117,6 +124,7 @@ pub fn get_ciff7_params(inv_ratio: f64) -> Ciff7Coeffs {
 }
 
 pub fn get_ciff7_params_for_osr(ratio: f64) -> Ciff7Coeffs {
+    let leak = crate::mash7::dsd_integrator_leak_for_osr(ratio);
     if ratio >= 384.0 {
         // dsd512
         Ciff7Coeffs {
@@ -124,7 +132,7 @@ pub fn get_ciff7_params_for_osr(ratio: f64) -> Ciff7Coeffs {
             g2: 9.4667e-5,
             g3: 2.9441e-4,
             a: [1.388919, 1.223895, 1.003589, 0.595969, 0.380464, 0.162117, 0.072051],
-            leak: 0.999999,
+            leak,
         }
     } else if ratio >= 192.0 {
         // dsd256
@@ -133,7 +141,7 @@ pub fn get_ciff7_params_for_osr(ratio: f64) -> Ciff7Coeffs {
             g2: 3.7867e-4,
             g3: 1.1776e-3,
             a: [1.389009, 1.223628, 1.002543, 0.594685, 0.378470, 0.161060, 0.070423],
-            leak: 0.999999,
+            leak,
         }
     } else if ratio >= 96.0 {
         // dsd128
@@ -142,7 +150,7 @@ pub fn get_ciff7_params_for_osr(ratio: f64) -> Ciff7Coeffs {
             g2: 1.5146e-3,
             g3: 4.7103e-3,
             a: [1.389371, 1.222558, 0.998359, 0.589548, 0.370519, 0.156853, 0.064007],
-            leak: 0.999999,
+            leak,
         }
     } else {
         // dsd64
@@ -151,7 +159,7 @@ pub fn get_ciff7_params_for_osr(ratio: f64) -> Ciff7Coeffs {
             g2: 6.0581e-3,
             g3: 1.8839e-2,
             a: [1.390815, 1.218295, 0.981571, 0.568986, 0.339084, 0.140386, 0.039812],
-            leak: 0.999999,
+            leak,
         }
     }
 }
@@ -162,12 +170,14 @@ pub fn get_ciff7_params_for_osr(ratio: f64) -> Ciff7Coeffs {
 /// Poles, notches and terminal cost were optimised together on the measured noise of the output bits with music,
 /// tones and overloads.
 pub fn get_asdm5ec_super512_params_for_osr(ratio: f64) -> (Ciff5Coeffs, TerminalCost<5>) {
+    let leak = crate::mash7::dsd_integrator_leak_for_osr(ratio);
     if ratio >= 384.0 {
         // dsd512
         let p = Ciff5Coeffs {
             g1: 2.314086e-5,
             g2: 1.727497e-4,
             a: [1.476273, 1.143898, 1.443468, 0.556438, 1.535153],
+            leak,
         };
         let terminal = TerminalCost {
             w: [
@@ -184,6 +194,7 @@ pub fn get_asdm5ec_super512_params_for_osr(ratio: f64) -> (Ciff5Coeffs, Terminal
             g1: 9.256321e-5,
             g2: 6.909942e-4,
             a: [1.476773, 1.144680, 1.445096, 0.557084, 1.537086],
+            leak,
         };
         let terminal = TerminalCost {
             w: [
@@ -200,6 +211,7 @@ pub fn get_asdm5ec_super512_params_for_osr(ratio: f64) -> (Ciff5Coeffs, Terminal
             g1: 3.702494e-4,
             g2: 2.763905e-3,
             a: [1.478769, 1.147808, 1.451621, 0.559678, 1.544847],
+            leak,
         };
         let terminal = TerminalCost {
             w: [
@@ -216,6 +228,7 @@ pub fn get_asdm5ec_super512_params_for_osr(ratio: f64) -> (Ciff5Coeffs, Terminal
             g1: 1.480943e-3,
             g2: 1.105448e-2,
             a: [1.482903, 1.153478, 1.460985, 0.562286, 1.541802],
+            leak,
         };
         let terminal = TerminalCost {
             w: [
@@ -233,6 +246,7 @@ pub fn get_asdm5ec_super512_params_for_osr(ratio: f64) -> (Ciff5Coeffs, Terminal
 /// Same approach as [`get_asdm5ec_super512_params_for_osr`], with the three notches
 /// in the audio band.
 pub fn get_asdm7ec_super512_params_for_osr(ratio: f64) -> (Ciff7Coeffs, TerminalCost<7>) {
+    let leak = crate::mash7::dsd_integrator_leak_for_osr(ratio);
     if ratio >= 384.0 {
         // dsd512
         let p = Ciff7Coeffs {
@@ -240,7 +254,7 @@ pub fn get_asdm7ec_super512_params_for_osr(ratio: f64) -> (Ciff7Coeffs, Terminal
             g2: 8.514199e-5,
             g3: 2.754698e-4,
             a: [1.698021, 1.932226, 2.359742, 1.691829, 1.757485, 0.840828, 1.186154],
-            leak: 0.999999,
+            leak,
         };
         let terminal = TerminalCost {
             w: [
@@ -258,7 +272,7 @@ pub fn get_asdm7ec_super512_params_for_osr(ratio: f64) -> (Ciff7Coeffs, Terminal
             g2: 3.405665e-4,
             g3: 1.101871e-3,
             a: [1.698883, 1.934295, 2.363504, 1.695009, 1.759966, 0.842087, 1.186087],
-            leak: 0.999999,
+            leak,
         };
         let terminal = TerminalCost {
             w: [
@@ -276,7 +290,7 @@ pub fn get_asdm7ec_super512_params_for_osr(ratio: f64) -> (Ciff7Coeffs, Terminal
             g2: 1.362243e-3,
             g3: 4.407364e-3,
             a: [1.702280, 1.942450, 2.378325, 1.707522, 1.769565, 0.846933, 1.185429],
-            leak: 0.999999,
+            leak,
         };
         let terminal = TerminalCost {
             w: [
@@ -294,7 +308,7 @@ pub fn get_asdm7ec_super512_params_for_osr(ratio: f64) -> (Ciff7Coeffs, Terminal
             g2: 5.448600e-3,
             g3: 1.762752e-2,
             a: [1.715089, 1.973319, 2.434438, 1.754647, 1.803254, 0.863544, 1.177134],
-            leak: 0.999999,
+            leak,
         };
         let terminal = TerminalCost {
             w: [
@@ -339,7 +353,29 @@ pub fn build_dsf_header(total_file_bytes: u64, dsd_rate: u32, total_samples_per_
 }
 
 pub const EC_BEAM_WIDTH: usize = 4;
-pub const EC_TRACEBACK: u32 = 32;
+pub const EC_MAX_BEAM: usize = 8;
+pub const EC_TRACEBACK: u32 = 63;
+
+/// Closed-loop Analog 1-Bit DAC Switch Asymmetry (ISI) Transition-Density Servo parameters.
+/// Holds local transition density constant across waveform amplitude so physical 1-bit DAC
+/// rise/fall edge-charge asymmetry cannot rectify 2nd/3rd harmonics into the audio band.
+pub(crate) const ISI_TARGET_TR_SDM: f64 = 0.615;
+pub(crate) const ISI_TARGET_TR_TRELLIS: f64 = 0.535;
+pub(crate) const ISI_K_GAIN_SDM: f64 = 0.022;
+pub(crate) const ISI_MAX_H_SDM: f64 = 0.14;
+pub(crate) const ISI_MAX_H_TRELLIS: f64 = 0.13;
+pub(crate) const ISI_TRELLIS_WEIGHT: f64 = 0.82;
+
+#[inline(always)]
+pub(crate) fn isi_trellis_k_for_osr(osr: f64) -> f64 {
+    if osr < 96.0 {
+        0.024
+    } else if osr < 192.0 {
+        0.020
+    } else {
+        0.016
+    }
+}
 
 /// Integrator level that a stable trellis modulator does not reach.
 const TRELLIS_STATE_LIMIT: f64 = 4.0;
@@ -367,13 +403,13 @@ struct TrellisPath5 {
 }
 
 impl TrellisPath5 {
-    fn init_beam() -> [Self; EC_BEAM_WIDTH] {
+    fn init_beam() -> [Self; EC_MAX_BEAM] {
         let dummy = Self {
             s1: 0.0, s2: 0.0, s3: 0.0, s4: 0.0, s5: 0.0, y: 0.0,
             cost: 1e30,
             bits: 0xAAAA_AAAA_AAAA_AAAA,
         };
-        let mut beam = [dummy; EC_BEAM_WIDTH];
+        let mut beam = [dummy; EC_MAX_BEAM];
         beam[0].cost = 0.0;
         beam
     }
@@ -387,20 +423,20 @@ struct TrellisPath7 {
 }
 
 impl TrellisPath7 {
-    fn init_beam() -> [Self; EC_BEAM_WIDTH] {
+    fn init_beam() -> [Self; EC_MAX_BEAM] {
         let dummy = Self {
             s1: 0.0, s2: 0.0, s3: 0.0, s4: 0.0, s5: 0.0, s6: 0.0, s7: 0.0, y: 0.0,
             cost: 1e30,
             bits: 0xAAAA_AAAA_AAAA_AAAA,
         };
-        let mut beam = [dummy; EC_BEAM_WIDTH];
+        let mut beam = [dummy; EC_MAX_BEAM];
         beam[0].cost = 0.0;
         beam
     }
 }
 
 pub struct DsdModulator {
-    pub order: u8, // 5, 7, 55 (ASDM5EC-super), 75 (ASDM7EC-super)
+    pub order: u8, // 5, 7, 55 (ASDM5EC-super), 72 (MASH-7), 75 (ASDM7EC-super)
     pub dither_type: DitherType,
     pub dsd_ditherer: DsdDitherer,
     pub gf: Option<FirFilter>,
@@ -419,11 +455,15 @@ pub struct DsdModulator {
     pub s6_l: f64, pub s7_l: f64,
     pub s6_r: f64, pub s7_r: f64,
 
-    // Stateful M-algorithm Trellis beams of the Ultra modulators (seamless across blocks)
-    beam5_l: [TrellisPath5; EC_BEAM_WIDTH],
-    beam5_r: [TrellisPath5; EC_BEAM_WIDTH],
-    beam7_l: [TrellisPath7; EC_BEAM_WIDTH],
-    beam7_r: [TrellisPath7; EC_BEAM_WIDTH],
+    // Stateful M-algorithm Trellis beams of the Ultra modulators (M=8 at DSD64/128, M=4 at DSD256/512)
+    beam5_l: [TrellisPath5; EC_MAX_BEAM],
+    beam5_r: [TrellisPath5; EC_MAX_BEAM],
+    beam7_l: [TrellisPath7; EC_MAX_BEAM],
+    beam7_r: [TrellisPath7; EC_MAX_BEAM],
+
+    // Stateful pipelined two-stage MASH-7 modulators (order = 72)
+    mash7_l: Option<Mash7Modulator>,
+    mash7_r: Option<Mash7Modulator>,
 
     // Reusable per-channel output buffers and lazy persistent companion worker (zero per-call alloc/spawn)
     scratch_left_out: Vec<u8>,
@@ -444,24 +484,27 @@ struct ChanState7 {
 #[inline(always)]
 fn soft_knee_dsd_msa(x: f64) -> f64 {
     let ax = x.abs();
-    if ax <= 0.65 {
+    if ax <= 0.72 {
         x
     } else {
-        // C1-continuous adaptive MSA soft-knee above -3.74 dBFS PCM (+2.26 dB SACD):
-        // 100% bit-transparent for all SACD 0 dB (-6 dBFS PCM) signals,
-        // smoothly bounding -3 dBFS..0 dBFS+ peaks within <= 0.715 (the exact 7th-order H_inf=1.75-1.90 MSA).
-        let d = ax - 0.65;
-        let out = 0.65 + (0.065 * d) / (0.065 + d);
+        // C1-continuous adaptive MSA soft-knee above -2.85 dBFS PCM (+3.15 dB SACD):
+        // 100% bit-transparent up to -3.0 dBFS (0.708), smoothly bounding 0 dBFS+ peaks within <= 0.78.
+        let d = ax - 0.72;
+        let out = 0.72 + (0.06 * d) / (0.06 + d);
         out.copysign(x)
     }
 }
 
 #[inline(always)]
-fn load_hermite_forward_diffs(pcm: &[f64], in_len: usize, cur_idx: usize, inv_w: f64, scale: f64) -> (f64, f64, f64, f64) {
-    let p1 = if cur_idx < in_len { soft_knee_dsd_msa(pcm[cur_idx]) } else { 0.0 };
-    let p2 = if cur_idx + 1 < in_len { soft_knee_dsd_msa(pcm[cur_idx + 1]) } else { 0.0 };
-    let p0 = if cur_idx > 0 && cur_idx - 1 < in_len { soft_knee_dsd_msa(pcm[cur_idx - 1]) } else { p1 };
-    let p3 = if cur_idx + 2 < in_len { soft_knee_dsd_msa(pcm[cur_idx + 2]) } else { p2 };
+fn load_hermite_forward_diffs_impl<const SOFT_KNEE: bool>(pcm: &[f64], in_len: usize, cur_idx: usize, inv_w: f64, scale: f64) -> (f64, f64, f64, f64) {
+    let sample = |idx: usize| {
+        let v = pcm[idx];
+        if SOFT_KNEE { soft_knee_dsd_msa(v) } else { v }
+    };
+    let p1 = if cur_idx < in_len { sample(cur_idx) } else { 0.0 };
+    let p2 = if cur_idx + 1 < in_len { sample(cur_idx + 1) } else { 0.0 };
+    let p0 = if cur_idx > 0 && cur_idx - 1 < in_len { sample(cur_idx - 1) } else { p1 };
+    let p3 = if cur_idx + 2 < in_len { sample(cur_idx + 2) } else { p2 };
     let m1 = 0.5 * (p2 - p0);
     let m2 = 0.5 * (p3 - p1);
 
@@ -485,6 +528,11 @@ fn load_hermite_forward_diffs(pcm: &[f64], in_len: usize, cur_idx: usize, inv_w:
     let r2 = 6.0 * a + 2.0 * b;
     let r3 = 6.0 * a;
     (r0, r1, r2, r3)
+}
+
+#[inline(always)]
+fn load_hermite_forward_diffs(pcm: &[f64], in_len: usize, cur_idx: usize, inv_w: f64, scale: f64) -> (f64, f64, f64, f64) {
+    load_hermite_forward_diffs_impl::<true>(pcm, in_len, cur_idx, inv_w, scale)
 }
 
 const DSD_GAUSS_CLT_SCALE: f64 = (0.0125 * 0.707) / 37837.22;
@@ -728,16 +776,20 @@ unsafe fn upsample_stage1b_4x_interior_neon(
     }
 }
 
-/// Stage-1B 4x polyphase FIR upsampler (`352.8 kHz -> 1.4112 MHz` or `176.4 kHz -> 705.6 kHz`).
-/// Suppresses the 330.75 kHz / 705.6 kHz / 1.058 MHz Stage-1 ultrasonic images by > 135 dB
-/// while leaving the 22.58 MHz per-bit modulator inner loop on ultra-fast 3-addition forward differences.
-pub fn upsample_stage1b_4x_slice(
+thread_local! {
+    static S1B_SCRATCH: std::cell::RefCell<(Vec<f64>, Vec<f64>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+fn upsample_stage1b_4x_into<'a>(
     pcm: &[f64],
     in_len: usize,
     start_bit: usize,
     total_bytes: usize,
     w_period: usize,
-) -> Option<(Vec<f64>, usize, usize)> {
+    buf_a: &'a mut Vec<f64>,
+    buf_b: &'a mut Vec<f64>,
+) -> Option<(&'a [f64], usize, usize)> {
     if in_len == 0 || w_period < 8 || (w_period & 3) != 0 {
         return None;
     }
@@ -748,14 +800,16 @@ pub fn upsample_stage1b_4x_slice(
         rem_w >>= 1;
         hb_stages += 1;
     }
-    let hb_margin = if hb_stages > 0 { 16usize } else { 0usize };
+    // 47-tap Kaiser halfband (beta = 11.5, >120 dB image rejection) needs 28-sample edge margin
+    let hb_margin = if hb_stages > 0 { 28usize } else { 0usize };
     let end_bit = start_bit + total_bytes * 8;
     let s1b_min = (start_bit / w_sub).saturating_sub(1 + hb_margin);
     let s1b_max = (end_bit / w_sub) + 3 + hb_margin;
     let n_start = s1b_min >> 2;
     let n_end = ((s1b_max >> 2) + 1).max(n_start + 1);
     let count_in = n_end - n_start;
-    let mut out = vec![0.0f64; count_in * 4];
+    buf_a.clear();
+    buf_a.resize(count_in * 4, 0.0);
 
     let int_begin = n_start.max(7).min(n_end);
     let int_limit = in_len.saturating_sub(8).max(int_begin).min(n_end);
@@ -783,66 +837,153 @@ pub fn upsample_stage1b_4x_slice(
 
     for n in n_start..int_begin {
         let d = (n - n_start) * 4;
-        eval_edge_sample(n, &mut out[d..d + 4]);
+        eval_edge_sample(n, &mut buf_a[d..d + 4]);
     }
 
     if int_limit > int_begin {
         #[cfg(target_arch = "x86_64")]
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             unsafe {
-                upsample_stage1b_4x_interior_avx2(pcm, int_begin, int_limit, (int_begin - n_start) * 4, &mut out);
+                upsample_stage1b_4x_interior_avx2(pcm, int_begin, int_limit, (int_begin - n_start) * 4, buf_a);
             }
         } else {
             for n in int_begin..int_limit {
                 let d = (n - n_start) * 4;
-                eval_edge_sample(n, &mut out[d..d + 4]);
+                eval_edge_sample(n, &mut buf_a[d..d + 4]);
             }
         }
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            upsample_stage1b_4x_interior_neon(pcm, int_begin, int_limit, (int_begin - n_start) * 4, &mut out);
+            upsample_stage1b_4x_interior_neon(pcm, int_begin, int_limit, (int_begin - n_start) * 4, buf_a);
         }
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         for n in int_begin..int_limit {
             let d = (n - n_start) * 4;
-            eval_edge_sample(n, &mut out[d..d + 4]);
+            eval_edge_sample(n, &mut buf_a[d..d + 4]);
         }
     }
 
     for n in int_limit..n_end {
         let d = (n - n_start) * 4;
-        eval_edge_sample(n, &mut out[d..d + 4]);
+        eval_edge_sample(n, &mut buf_a[d..d + 4]);
     }
 
-    let mut cur_out = out;
-    let mut cur_w = w_sub;
-    for _ in 0..hb_stages {
-        cur_out = crate::fir::upsample_halfband_2x_mono(&cur_out, 23);
-        cur_w >>= 1;
+    let sb_out = start_bit - n_start * w_period;
+    match hb_stages {
+        0 => Some((buf_a.as_slice(), sb_out, w_sub)),
+        1 => {
+            crate::fir::upsample_halfband_2x_mono_into(buf_a, 47, buf_b);
+            Some((buf_b.as_slice(), sb_out, w_sub >> 1))
+        }
+        _ => {
+            crate::fir::upsample_halfband_2x_mono_into(buf_a, 47, buf_b);
+            crate::fir::upsample_halfband_2x_mono_into(buf_b, 47, buf_a);
+            Some((buf_a.as_slice(), sb_out, w_sub >> 2))
+        }
     }
+}
 
-    Some((cur_out, start_bit - n_start * w_period, cur_w))
+/// Zero-allocation Stage-1B 4x + 47-tap halfband upsampler using thread-local ping-pong scratch buffers.
+#[inline]
+fn with_stage1b_4x<R>(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    total_bytes: usize,
+    w_period: usize,
+    f: impl FnOnce(&[f64], usize, usize, usize) -> R,
+) -> R {
+    S1B_SCRATCH.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            let (ref mut buf_a, ref mut buf_b) = *guard;
+            if let Some((slice, sb, wp)) =
+                upsample_stage1b_4x_into(pcm, in_len, start_bit, total_bytes, w_period, buf_a, buf_b)
+            {
+                return f(slice, slice.len(), sb, wp);
+            }
+        } else if let Some((vec_out, sb, wp)) =
+            upsample_stage1b_4x_slice(pcm, in_len, start_bit, total_bytes, w_period)
+        {
+            return f(&vec_out, vec_out.len(), sb, wp);
+        }
+        f(pcm, in_len, start_bit, w_period)
+    })
+}
+
+/// Stage-1B 4x polyphase FIR upsampler (`352.8 kHz -> 1.4112 MHz` or `176.4 kHz -> 705.6 kHz`)
+/// followed by up to two 47-tap Kaiser halfband stages (>120 dB image suppression).
+pub fn upsample_stage1b_4x_slice(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    total_bytes: usize,
+    w_period: usize,
+) -> Option<(Vec<f64>, usize, usize)> {
+    let mut buf_a = Vec::new();
+    let mut buf_b = Vec::new();
+    let (s_ptr, len, sb, wp) = {
+        let (s, sb, wp) = upsample_stage1b_4x_into(
+            pcm, in_len, start_bit, total_bytes, w_period, &mut buf_a, &mut buf_b,
+        )?;
+        (s.as_ptr(), s.len(), sb, wp)
+    };
+    let in_b = std::ptr::eq(s_ptr, buf_b.as_ptr());
+    let mut out = if in_b { buf_b } else { buf_a };
+    out.truncate(len);
+    Some((out, sb, wp))
 }
 
 #[inline(always)]
-fn next_reg_hp_gauss(rng: &mut Xoshiro256PlusPlus, prev_gauss: &mut f64) -> f64 {
+fn dsd_osr_dither_scale(osr: f64, is_trellis: bool) -> f64 {
+    if is_trellis {
+        if osr >= 384.0 {
+            0.08
+        } else if osr >= 192.0 {
+            0.15
+        } else if osr >= 96.0 {
+            0.30
+        } else {
+            0.50
+        }
+    } else if osr >= 384.0 {
+        0.25
+    } else if osr >= 192.0 {
+        0.40
+    } else if osr >= 96.0 {
+        0.65
+    } else {
+        1.00
+    }
+}
+
+/// 2nd-order high-pass `(1 - z^-1)^2` Irwin-Hall Gaussian dither scaled by `d_scale`.
+#[inline(always)]
+fn next_reg_hp_gauss(
+    rng: &mut Xoshiro256PlusPlus,
+    prev1: &mut f64,
+    prev2: &mut f64,
+    d_scale: f64,
+) -> f64 {
     let x = rng.next_u64();
     let sum = (x as i16 as i32)
         + ((x >> 16) as i16 as i32)
         + ((x >> 32) as i16 as i32)
         + ((x >> 48) as i16 as i32);
     let g = (sum as f64) * DSD_GAUSS_CLT_SCALE;
-    let hp = (g - *prev_gauss) * std::f64::consts::FRAC_1_SQRT_2;
-    *prev_gauss = g;
-    hp
+    let hp2 = (g - 2.0 * *prev1 + *prev2) * (0.4082482904638631 * d_scale);
+    *prev2 = *prev1;
+    *prev1 = g;
+    hp2
 }
 
+#[allow(clippy::too_many_arguments)]
 fn modulate_channel5(
     pcm: &[f64],
     in_len: usize,
     start_bit: usize,
     num_blocks: usize,
     inv_ratio: f64,
+    osr: f64,
     p: Ciff5Coeffs,
     dither_type: DitherType,
     ditherer: &mut DsdChannelDither,
@@ -856,83 +997,88 @@ fn modulate_channel5(
     let c1 = CIFFR_5_C[0]; let c2 = CIFFR_5_C[1]; let c3 = CIFFR_5_C[2]; let c4 = CIFFR_5_C[3]; let c5 = CIFFR_5_C[4];
     let g1 = p.g1; let g2 = p.g2;
     let a1 = p.a[0]; let a2 = p.a[1]; let a3 = p.a[2]; let a4 = p.a[3]; let a5 = p.a[4];
+    let leak = p.leak;
     let scale = CIFFR_5_SCALE;
     let clamp = CIFFR_5_CLAMP;
+    let d_scale = dsd_osr_dither_scale(osr, false);
 
     let mut s1 = st.s1; let mut s2 = st.s2; let mut s3 = st.s3; let mut s4 = st.s4; let mut s5 = st.s5; let mut y = st.y;
+    let mut h_isi = ditherer.isi_h;
     let total_bytes = num_blocks * DSD_BLOCK_SIZE;
 
     if gf.is_none() && w_period > 0 {
-        let s1b_stage = upsample_stage1b_4x_slice(pcm, in_len, start_bit, total_bytes, w_period);
-        let (pcm, in_len, start_bit, w_period) = if let Some((ref buf, sb, wp)) = s1b_stage {
-            (buf.as_slice(), buf.len(), sb, wp)
-        } else {
-            (pcm, in_len, start_bit, w_period)
-        };
-        // Ultra-fast Forward-Difference Hermite + Register-local PRNG + Per-byte stability guard
-        let inv_w = 1.0 / w_period as f64;
-        let mut cur_idx = start_bit / w_period;
-        let mut cur_phi = start_bit - cur_idx * w_period;
-        let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-        for _ in 0..cur_phi {
-            r0 += r1;
-            r1 += r2;
-            r2 += r3;
-        }
-        let mut rng = ditherer.rng;
-        let mut prev_gauss = ditherer.prev_gauss;
-        let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
-        let use_no_dither = matches!(dither_type, DitherType::None);
-
-        for byte_idx in 0..total_bytes {
-            let mut byte_val = 0u8;
-            for bit in 0..8 {
-                let u = r0;
+        with_stage1b_4x(pcm, in_len, start_bit, total_bytes, w_period, |pcm, in_len, start_bit, w_period| {
+            let inv_w = 1.0 / w_period as f64;
+            let mut cur_idx = start_bit / w_period;
+            let mut cur_phi = start_bit - cur_idx * w_period;
+            let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+            for _ in 0..cur_phi {
                 r0 += r1;
                 r1 += r2;
                 r2 += r3;
+            }
+            let mut rng = ditherer.rng;
+            let mut prev_gauss = ditherer.prev_gauss;
+            let mut prev_gauss2 = ditherer.prev_gauss2;
+            let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
+            let use_no_dither = matches!(dither_type, DitherType::None);
 
-                cur_phi += 1;
-                if cur_phi == w_period {
-                    cur_phi = 0;
-                    cur_idx += 1;
-                    let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-                    r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+            for byte_idx in 0..total_bytes {
+                let mut byte_val = 0u8;
+                for bit in 0..8 {
+                    let u = r0;
+                    r0 += r1;
+                    r1 += r2;
+                    r2 += r3;
+
+                    cur_phi += 1;
+                    if cur_phi == w_period {
+                        cur_phi = 0;
+                        cur_idx += 1;
+                        let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                        r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+                    }
+
+                    s1 = s1 * leak + c1 * (u - y);
+                    s2 = s2 * leak + c2 * s1 - g1 * s3;
+                    s3 = s3 * leak + c3 * s2;
+                    s4 = s4 * leak + c4 * s3 - g2 * s5;
+                    s5 = s5 * leak + c5 * s4;
+
+                    let dither = if use_fast_gauss {
+                        next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
+                    } else if use_no_dither {
+                        0.0
+                    } else {
+                        ditherer.next_dither(dither_type) * d_scale
+                    };
+                    let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + dither;
+                    let prev_y = y;
+                    let is_pos = (sigma + h_isi * prev_y) >= 0.0;
+                    y = if is_pos { 1.0 } else { -1.0 };
+                    let flip = if y != prev_y { 1.0 } else { 0.0 };
+                    h_isi = (h_isi + ISI_K_GAIN_SDM * (flip - ISI_TARGET_TR_SDM)).clamp(-ISI_MAX_H_SDM, ISI_MAX_H_SDM);
+                    // Sony DSF Spec v1.01 (bits_per_sample = 1): LSB-first (bit 0 = earliest sample)
+                    byte_val |= (is_pos as u8) << bit;
                 }
-
-                s1 = s1 * 0.999999 + c1 * (u - y);
-                s2 = s2 * 0.999999 + c2 * s1 - g1 * s3;
-                s3 = s3 * 0.999999 + c3 * s2;
-                s4 = s4 * 0.999999 + c4 * s3 - g2 * s5;
-                s5 = s5 * 0.999999 + c5 * s4;
-
-                let dither = if use_fast_gauss {
-                    next_reg_hp_gauss(&mut rng, &mut prev_gauss)
-                } else if use_no_dither {
-                    0.0
-                } else {
-                    ditherer.next_dither(dither_type)
-                };
-                let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + dither;
-                let is_pos = sigma >= 0.0;
-                y = if is_pos { 1.0 } else { -1.0 };
-                // Sony DSF Spec v1.01 (bits_per_sample = 1): LSB-first (bit 0 = earliest sample)
-                byte_val |= (is_pos as u8) << bit;
+                if s1.abs() > clamp || s5.abs() > clamp || !s5.is_finite() {
+                    s1 = s1.clamp(-clamp, clamp);
+                    s2 = s2.clamp(-clamp, clamp);
+                    s3 = s3.clamp(-clamp, clamp);
+                    s4 = s4.clamp(-clamp, clamp);
+                    s5 = s5.clamp(-clamp, clamp);
+                    h_isi = 0.0;
+                }
+                ch_out[byte_idx] = byte_val;
             }
-            if s1.abs() > clamp || s5.abs() > clamp || !s5.is_finite() {
-                s1 = s1.clamp(-clamp, clamp);
-                s2 = s2.clamp(-clamp, clamp);
-                s3 = s3.clamp(-clamp, clamp);
-                s4 = s4.clamp(-clamp, clamp);
-                s5 = s5.clamp(-clamp, clamp);
-            }
-            ch_out[byte_idx] = byte_val;
-        }
 
-        if use_fast_gauss {
-            ditherer.rng = rng;
-            ditherer.prev_gauss = prev_gauss;
-        }
+            if use_fast_gauss {
+                ditherer.rng = rng;
+                ditherer.prev_gauss = prev_gauss;
+                ditherer.prev_gauss2 = prev_gauss2;
+            }
+        });
+        ditherer.isi_h = h_isi;
         st.s1 = s1; st.s2 = s2; st.s3 = s3; st.s4 = s4; st.s5 = s5; st.y = y;
         return;
     }
@@ -980,31 +1126,37 @@ fn modulate_channel5(
             };
 
             let u = raw * scale;
-            s1 = (s1 * 0.999999 + c1 * (u - y)).clamp(-clamp, clamp);
-            s2 = (s2 * 0.999999 + c2 * s1 - g1 * s3).clamp(-clamp, clamp);
-            s3 = (s3 * 0.999999 + c3 * s2).clamp(-clamp, clamp);
-            s4 = (s4 * 0.999999 + c4 * s3 - g2 * s5).clamp(-clamp, clamp);
-            s5 = (s5 * 0.999999 + c5 * s4).clamp(-clamp, clamp);
+            s1 = (s1 * leak + c1 * (u - y)).clamp(-clamp, clamp);
+            s2 = (s2 * leak + c2 * s1 - g1 * s3).clamp(-clamp, clamp);
+            s3 = (s3 * leak + c3 * s2).clamp(-clamp, clamp);
+            s4 = (s4 * leak + c4 * s3 - g2 * s5).clamp(-clamp, clamp);
+            s5 = (s5 * leak + c5 * s4).clamp(-clamp, clamp);
 
-            let dither = ditherer.next_dither(dither_type);
+            let dither = ditherer.next_dither(dither_type) * d_scale;
             let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + dither;
-            let is_pos = sigma >= 0.0;
+            let prev_y = y;
+            let is_pos = (sigma + h_isi * prev_y) >= 0.0;
             y = if is_pos { 1.0 } else { -1.0 };
+            let flip = if y != prev_y { 1.0 } else { 0.0 };
+            h_isi = (h_isi + ISI_K_GAIN_SDM * (flip - ISI_TARGET_TR_SDM)).clamp(-ISI_MAX_H_SDM, ISI_MAX_H_SDM);
             // Sony DSF Spec v1.01 (bits_per_sample = 1): LSB-first (bit 0 = earliest sample)
             byte_val |= (is_pos as u8) << bit;
         }
         ch_out[byte_idx] = byte_val;
     }
 
+    ditherer.isi_h = h_isi;
     st.s1 = s1; st.s2 = s2; st.s3 = s3; st.s4 = s4; st.s5 = s5; st.y = y;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn modulate_channel7(
     pcm: &[f64],
     in_len: usize,
     start_bit: usize,
     num_blocks: usize,
     inv_ratio: f64,
+    osr: f64,
     p: Ciff7Coeffs,
     dither_type: DitherType,
     ditherer: &mut DsdChannelDither,
@@ -1019,88 +1171,93 @@ fn modulate_channel7(
     let c5 = CIFFR_7_C[4]; let c6 = CIFFR_7_C[5]; let c7 = CIFFR_7_C[6];
     let g1 = p.g1; let g2 = p.g2; let g3 = p.g3;
     let a1 = p.a[0]; let a2 = p.a[1]; let a3 = p.a[2]; let a4 = p.a[3]; let a5 = p.a[4]; let a6 = p.a[5]; let a7 = p.a[6];
+    let leak = p.leak;
     let scale = CIFFR_7_SCALE;
     let clamp = CIFFR_7_CLAMP;
+    let d_scale = dsd_osr_dither_scale(osr, false);
 
     let mut s1 = st.s1; let mut s2 = st.s2; let mut s3 = st.s3; let mut s4 = st.s4;
     let mut s5 = st.s5; let mut s6 = st.s6; let mut s7 = st.s7; let mut y = st.y;
+    let mut h_isi = ditherer.isi_h;
     let total_bytes = num_blocks * DSD_BLOCK_SIZE;
 
     if gf.is_none() && w_period > 0 {
-        let s1b_stage = upsample_stage1b_4x_slice(pcm, in_len, start_bit, total_bytes, w_period);
-        let (pcm, in_len, start_bit, w_period) = if let Some((ref buf, sb, wp)) = s1b_stage {
-            (buf.as_slice(), buf.len(), sb, wp)
-        } else {
-            (pcm, in_len, start_bit, w_period)
-        };
-        // Ultra-fast Forward-Difference Hermite + Register-local PRNG + Per-byte stability guard
-        let inv_w = 1.0 / w_period as f64;
-        let mut cur_idx = start_bit / w_period;
-        let mut cur_phi = start_bit - cur_idx * w_period;
-        let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-        for _ in 0..cur_phi {
-            r0 += r1;
-            r1 += r2;
-            r2 += r3;
-        }
-        let mut rng = ditherer.rng;
-        let mut prev_gauss = ditherer.prev_gauss;
-        let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
-        let use_no_dither = matches!(dither_type, DitherType::None);
-
-        for byte_idx in 0..total_bytes {
-            let mut byte_val = 0u8;
-            for bit in 0..8 {
-                let u = r0;
+        with_stage1b_4x(pcm, in_len, start_bit, total_bytes, w_period, |pcm, in_len, start_bit, w_period| {
+            let inv_w = 1.0 / w_period as f64;
+            let mut cur_idx = start_bit / w_period;
+            let mut cur_phi = start_bit - cur_idx * w_period;
+            let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+            for _ in 0..cur_phi {
                 r0 += r1;
                 r1 += r2;
                 r2 += r3;
+            }
+            let mut rng = ditherer.rng;
+            let mut prev_gauss = ditherer.prev_gauss;
+            let mut prev_gauss2 = ditherer.prev_gauss2;
+            let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
+            let use_no_dither = matches!(dither_type, DitherType::None);
 
-                cur_phi += 1;
-                if cur_phi == w_period {
-                    cur_phi = 0;
-                    cur_idx += 1;
-                    let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-                    r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+            for byte_idx in 0..total_bytes {
+                let mut byte_val = 0u8;
+                for bit in 0..8 {
+                    let u = r0;
+                    r0 += r1;
+                    r1 += r2;
+                    r2 += r3;
+
+                    cur_phi += 1;
+                    if cur_phi == w_period {
+                        cur_phi = 0;
+                        cur_idx += 1;
+                        let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                        r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+                    }
+
+                    s1 = s1 * leak + c1 * (u - y);
+                    s2 = s2 * leak + c2 * s1 - g1 * s3;
+                    s3 = s3 * leak + c3 * s2;
+                    s4 = s4 * leak + c4 * s3 - g2 * s5;
+                    s5 = s5 * leak + c5 * s4;
+                    s6 = s6 * leak + c6 * s5 - g3 * s7;
+                    s7 = s7 * leak + c7 * s6;
+
+                    let dither = if use_fast_gauss {
+                        next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
+                    } else if use_no_dither {
+                        0.0
+                    } else {
+                        ditherer.next_dither(dither_type) * d_scale
+                    };
+                    let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + a6 * s6 + a7 * s7 + dither;
+                    let prev_y = y;
+                    let is_pos = (sigma + h_isi * prev_y) >= 0.0;
+                    y = if is_pos { 1.0 } else { -1.0 };
+                    let flip = if y != prev_y { 1.0 } else { 0.0 };
+                    h_isi = (h_isi + ISI_K_GAIN_SDM * (flip - ISI_TARGET_TR_SDM)).clamp(-ISI_MAX_H_SDM, ISI_MAX_H_SDM);
+                    // Sony DSF Spec v1.01 (bits_per_sample = 1): LSB-first (bit 0 = earliest sample)
+                    byte_val |= (is_pos as u8) << bit;
                 }
-
-                s1 = s1 * 0.999999 + c1 * (u - y);
-                s2 = s2 * 0.999999 + c2 * s1 - g1 * s3;
-                s3 = s3 * 0.999999 + c3 * s2;
-                s4 = s4 * 0.999999 + c4 * s3 - g2 * s5;
-                s5 = s5 * 0.999999 + c5 * s4;
-                s6 = s6 * 0.999999 + c6 * s5 - g3 * s7;
-                s7 = s7 * 0.999999 + c7 * s6;
-
-                let dither = if use_fast_gauss {
-                    next_reg_hp_gauss(&mut rng, &mut prev_gauss)
-                } else if use_no_dither {
-                    0.0
-                } else {
-                    ditherer.next_dither(dither_type)
-                };
-                let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + a6 * s6 + a7 * s7 + dither;
-                let is_pos = sigma >= 0.0;
-                y = if is_pos { 1.0 } else { -1.0 };
-                // Sony DSF Spec v1.01 (bits_per_sample = 1): LSB-first (bit 0 = earliest sample)
-                byte_val |= (is_pos as u8) << bit;
+                if s1.abs() > clamp || s7.abs() > clamp || !s7.is_finite() {
+                    s1 = s1.clamp(-clamp, clamp);
+                    s2 = s2.clamp(-clamp, clamp);
+                    s3 = s3.clamp(-clamp, clamp);
+                    s4 = s4.clamp(-clamp, clamp);
+                    s5 = s5.clamp(-clamp, clamp);
+                    s6 = s6.clamp(-clamp, clamp);
+                    s7 = s7.clamp(-clamp, clamp);
+                    h_isi = 0.0;
+                }
+                ch_out[byte_idx] = byte_val;
             }
-            if s1.abs() > clamp || s7.abs() > clamp || !s7.is_finite() {
-                s1 = s1.clamp(-clamp, clamp);
-                s2 = s2.clamp(-clamp, clamp);
-                s3 = s3.clamp(-clamp, clamp);
-                s4 = s4.clamp(-clamp, clamp);
-                s5 = s5.clamp(-clamp, clamp);
-                s6 = s6.clamp(-clamp, clamp);
-                s7 = s7.clamp(-clamp, clamp);
-            }
-            ch_out[byte_idx] = byte_val;
-        }
 
-        if use_fast_gauss {
-            ditherer.rng = rng;
-            ditherer.prev_gauss = prev_gauss;
-        }
+            if use_fast_gauss {
+                ditherer.rng = rng;
+                ditherer.prev_gauss = prev_gauss;
+                ditherer.prev_gauss2 = prev_gauss2;
+            }
+        });
+        ditherer.isi_h = h_isi;
         st.s1 = s1; st.s2 = s2; st.s3 = s3; st.s4 = s4;
         st.s5 = s5; st.s6 = s6; st.s7 = s7; st.y = y;
         return;
@@ -1149,24 +1306,28 @@ fn modulate_channel7(
             };
 
             let u = raw * scale;
-            s1 = (s1 * 0.999999 + c1 * (u - y)).clamp(-clamp, clamp);
-            s2 = (s2 * 0.999999 + c2 * s1 - g1 * s3).clamp(-clamp, clamp);
-            s3 = (s3 * 0.999999 + c3 * s2).clamp(-clamp, clamp);
-            s4 = (s4 * 0.999999 + c4 * s3 - g2 * s5).clamp(-clamp, clamp);
-            s5 = (s5 * 0.999999 + c5 * s4).clamp(-clamp, clamp);
-            s6 = (s6 * 0.999999 + c6 * s5 - g3 * s7).clamp(-clamp, clamp);
-            s7 = (s7 * 0.999999 + c7 * s6).clamp(-clamp, clamp);
+            s1 = (s1 * leak + c1 * (u - y)).clamp(-clamp, clamp);
+            s2 = (s2 * leak + c2 * s1 - g1 * s3).clamp(-clamp, clamp);
+            s3 = (s3 * leak + c3 * s2).clamp(-clamp, clamp);
+            s4 = (s4 * leak + c4 * s3 - g2 * s5).clamp(-clamp, clamp);
+            s5 = (s5 * leak + c5 * s4).clamp(-clamp, clamp);
+            s6 = (s6 * leak + c6 * s5 - g3 * s7).clamp(-clamp, clamp);
+            s7 = (s7 * leak + c7 * s6).clamp(-clamp, clamp);
 
-            let dither = ditherer.next_dither(dither_type);
+            let dither = ditherer.next_dither(dither_type) * d_scale;
             let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + a6 * s6 + a7 * s7 + dither;
-            let is_pos = sigma >= 0.0;
+            let prev_y = y;
+            let is_pos = (sigma + h_isi * prev_y) >= 0.0;
             y = if is_pos { 1.0 } else { -1.0 };
+            let flip = if y != prev_y { 1.0 } else { 0.0 };
+            h_isi = (h_isi + ISI_K_GAIN_SDM * (flip - ISI_TARGET_TR_SDM)).clamp(-ISI_MAX_H_SDM, ISI_MAX_H_SDM);
             // Sony DSF Spec v1.01 (bits_per_sample = 1): LSB-first (bit 0 = earliest sample)
             byte_val |= (is_pos as u8) << bit;
         }
         ch_out[byte_idx] = byte_val;
     }
 
+    ditherer.isi_h = h_isi;
     st.s1 = s1; st.s2 = s2; st.s3 = s3; st.s4 = s4;
     st.s5 = s5; st.s6 = s6; st.s7 = s7; st.y = y;
 }
@@ -1174,8 +1335,9 @@ fn modulate_channel7(
 impl DsdModulator {
     pub fn new(order: u8, phase_name: &str, dither: DitherType, gf: Option<FirFilter>) -> Self {
         let poly_phases = gf.as_ref().and_then(|f| f.poly_phases.clone().or_else(|| crate::fir::build_fir_phases(f)));
+        let canonical = Self::canonical_order(order);
         Self {
-            order: Self::canonical_order(order),
+            order: canonical,
             dither_type: dither,
             dsd_ditherer: DsdDitherer::new(),
             gf,
@@ -1190,6 +1352,8 @@ impl DsdModulator {
             beam5_r: TrellisPath5::init_beam(),
             beam7_l: TrellisPath7::init_beam(),
             beam7_r: TrellisPath7::init_beam(),
+            mash7_l: if canonical == 72 { Some(Mash7Modulator::with_seed(MASH7_DEFAULT_SEED_L)) } else { None },
+            mash7_r: if canonical == 72 { Some(Mash7Modulator::with_seed(MASH7_DEFAULT_SEED_R)) } else { None },
             scratch_left_out: Vec::new(),
             scratch_right_out: Vec::new(),
             worker: None,
@@ -1200,6 +1364,7 @@ impl DsdModulator {
         match order {
             7 => 7,
             55 => 55, // ASDM5EC-super 512+fs (5th-order M=4/L=32 Trellis ranked with TerminalCost)
+            72 => 72, // MASH-7 (7+7 two-stage pipelined CIFF-7 + 63-tap Gaussian FIR + dual-band M=4/L=32 Trellis)
             75 => 75, // ASDM7EC-super 512+fs (7th-order M=4/L=32 Trellis ranked with TerminalCost)
             50 => 55, // Retired ASDM5EC: about 4 dB more audio-band noise than ASDM5EC-super
             70 => 75, // Retired ASDM7EC: about 4 dB more audio-band noise than ASDM7EC-super
@@ -1214,6 +1379,16 @@ impl DsdModulator {
         let order = Self::canonical_order(order);
         if order != self.order {
             self.order = order;
+            if order == 72 && (self.mash7_l.is_none() || self.mash7_r.is_none()) {
+                let mut ml = Mash7Modulator::with_seed(MASH7_DEFAULT_SEED_L);
+                let mut mr = Mash7Modulator::with_seed(MASH7_DEFAULT_SEED_R);
+                if let Some(r) = self.dsd_rate {
+                    ml.set_dsd_rate(r);
+                    mr.set_dsd_rate(r);
+                }
+                self.mash7_l = Some(ml);
+                self.mash7_r = Some(mr);
+            }
             self.reset_integrators();
         }
     }
@@ -1222,6 +1397,12 @@ impl DsdModulator {
     /// even when the PCM input has already been pre-upsampled (e.g. 352.8 kHz / 384 kHz Stage 1).
     pub fn set_dsd_rate(&mut self, dsd_rate: u32) {
         self.dsd_rate = Some(dsd_rate);
+        if let Some(m) = self.mash7_l.as_mut() {
+            m.set_dsd_rate(dsd_rate);
+        }
+        if let Some(m) = self.mash7_r.as_mut() {
+            m.set_dsd_rate(dsd_rate);
+        }
     }
 
     pub fn reset_state(&mut self) {
@@ -1234,10 +1415,18 @@ impl DsdModulator {
         self.s1_r = 0.0; self.s2_r = 0.0; self.s3_r = 0.0; self.s4_r = 0.0; self.s5_r = 0.0; self.y_r = 0.0;
         self.s6_l = 0.0; self.s7_l = 0.0;
         self.s6_r = 0.0; self.s7_r = 0.0;
+        self.dsd_ditherer.left.isi_h = 0.0;
+        self.dsd_ditherer.right.isi_h = 0.0;
         self.beam5_l = TrellisPath5::init_beam();
         self.beam5_r = TrellisPath5::init_beam();
         self.beam7_l = TrellisPath7::init_beam();
         self.beam7_r = TrellisPath7::init_beam();
+        if let Some(m) = self.mash7_l.as_mut() {
+            m.reset();
+        }
+        if let Some(m) = self.mash7_r.as_mut() {
+            m.reset();
+        }
     }
 
     /// Process input PCM stereo arrays (length `in_len`), modulating `num_blocks` DSF channel blocks (4096 bytes each).
@@ -1258,6 +1447,7 @@ impl DsdModulator {
         match self.order {
             7 => self.run_blocks7(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             55 => self.run_blocks5_ec(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
+            72 => self.run_blocks_mash7(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             75 => self.run_blocks7_ec(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             _ => self.run_blocks5(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
         }
@@ -1304,14 +1494,14 @@ impl DsdModulator {
                 worker.join(
                     || {
                         modulate_channel5(
-                            left, in_len, start_bit, num_blocks, inv_ratio, p,
+                            left, in_len, start_bit, num_blocks, inv_ratio, osr, p,
                             dither_type, dither_l, gf, poly_phases, phase_name,
                             w_period, &mut st_l, left_out,
                         );
                     },
                     || {
                         modulate_channel5(
-                            right, in_len, start_bit, num_blocks, inv_ratio, p,
+                            right, in_len, start_bit, num_blocks, inv_ratio, osr, p,
                             dither_type, dither_r, gf, poly_phases, phase_name,
                             w_period, &mut st_r, right_out,
                         );
@@ -1320,12 +1510,12 @@ impl DsdModulator {
             }
         } else {
             modulate_channel5(
-                left, in_len, start_bit, num_blocks, inv_ratio, p,
+                left, in_len, start_bit, num_blocks, inv_ratio, osr, p,
                 dither_type, dither_l, gf, poly_phases, phase_name,
                 w_period, &mut st_l, left_out,
             );
             modulate_channel5(
-                right, in_len, start_bit, num_blocks, inv_ratio, p,
+                right, in_len, start_bit, num_blocks, inv_ratio, osr, p,
                 dither_type, dither_r, gf, poly_phases, phase_name,
                 w_period, &mut st_r, right_out,
             );
@@ -1389,14 +1579,14 @@ impl DsdModulator {
                 worker.join(
                     || {
                         modulate_channel7(
-                            left, in_len, start_bit, num_blocks, inv_ratio, p,
+                            left, in_len, start_bit, num_blocks, inv_ratio, osr, p,
                             dither_type, dither_l, gf, poly_phases, phase_name,
                             w_period, &mut st_l, left_out,
                         );
                     },
                     || {
                         modulate_channel7(
-                            right, in_len, start_bit, num_blocks, inv_ratio, p,
+                            right, in_len, start_bit, num_blocks, inv_ratio, osr, p,
                             dither_type, dither_r, gf, poly_phases, phase_name,
                             w_period, &mut st_r, right_out,
                         );
@@ -1405,12 +1595,12 @@ impl DsdModulator {
             }
         } else {
             modulate_channel7(
-                left, in_len, start_bit, num_blocks, inv_ratio, p,
+                left, in_len, start_bit, num_blocks, inv_ratio, osr, p,
                 dither_type, dither_l, gf, poly_phases, phase_name,
                 w_period, &mut st_l, left_out,
             );
             modulate_channel7(
-                right, in_len, start_bit, num_blocks, inv_ratio, p,
+                right, in_len, start_bit, num_blocks, inv_ratio, osr, p,
                 dither_type, dither_r, gf, poly_phases, phase_name,
                 w_period, &mut st_r, right_out,
             );
@@ -1471,14 +1661,14 @@ impl DsdModulator {
                 worker.join(
                     || {
                         modulate_channel5_ec(
-                            left, in_len, start_bit, num_blocks, inv_ratio, p, &terminal,
+                            left, in_len, start_bit, num_blocks, inv_ratio, osr, p, &terminal,
                             dither_type, dither_l, gf, poly_phases, phase_name,
                             w_period, &mut beam_l, left_out,
                         );
                     },
                     || {
                         modulate_channel5_ec(
-                            right, in_len, start_bit, num_blocks, inv_ratio, p, &terminal,
+                            right, in_len, start_bit, num_blocks, inv_ratio, osr, p, &terminal,
                             dither_type, dither_r, gf, poly_phases, phase_name,
                             w_period, &mut beam_r, right_out,
                         );
@@ -1487,12 +1677,12 @@ impl DsdModulator {
             }
         } else {
             modulate_channel5_ec(
-                left, in_len, start_bit, num_blocks, inv_ratio, p, &terminal,
+                left, in_len, start_bit, num_blocks, inv_ratio, osr, p, &terminal,
                 dither_type, dither_l, gf, poly_phases, phase_name,
                 w_period, &mut beam_l, left_out,
             );
             modulate_channel5_ec(
-                right, in_len, start_bit, num_blocks, inv_ratio, p, &terminal,
+                right, in_len, start_bit, num_blocks, inv_ratio, osr, p, &terminal,
                 dither_type, dither_r, gf, poly_phases, phase_name,
                 w_period, &mut beam_r, right_out,
             );
@@ -1554,14 +1744,14 @@ impl DsdModulator {
                 worker.join(
                     || {
                         modulate_channel7_ec(
-                            left, in_len, start_bit, num_blocks, inv_ratio, p, &terminal,
+                            left, in_len, start_bit, num_blocks, inv_ratio, osr, p, &terminal,
                             dither_type, dither_l, gf, poly_phases, phase_name,
                             w_period, &mut beam_l, left_out,
                         );
                     },
                     || {
                         modulate_channel7_ec(
-                            right, in_len, start_bit, num_blocks, inv_ratio, p, &terminal,
+                            right, in_len, start_bit, num_blocks, inv_ratio, osr, p, &terminal,
                             dither_type, dither_r, gf, poly_phases, phase_name,
                             w_period, &mut beam_r, right_out,
                         );
@@ -1570,12 +1760,12 @@ impl DsdModulator {
             }
         } else {
             modulate_channel7_ec(
-                left, in_len, start_bit, num_blocks, inv_ratio, p, &terminal,
+                left, in_len, start_bit, num_blocks, inv_ratio, osr, p, &terminal,
                 dither_type, dither_l, gf, poly_phases, phase_name,
                 w_period, &mut beam_l, left_out,
             );
             modulate_channel7_ec(
-                right, in_len, start_bit, num_blocks, inv_ratio, p, &terminal,
+                right, in_len, start_bit, num_blocks, inv_ratio, osr, p, &terminal,
                 dither_type, dither_r, gf, poly_phases, phase_name,
                 w_period, &mut beam_r, right_out,
             );
@@ -1595,43 +1785,230 @@ impl DsdModulator {
         self.s1_r = beam_r[0].s1; self.s2_r = beam_r[0].s2; self.s3_r = beam_r[0].s3; self.s4_r = beam_r[0].s4;
         self.s5_r = beam_r[0].s5; self.s6_r = beam_r[0].s6; self.s7_r = beam_r[0].s7; self.y_r = beam_r[0].y;
     }
+
+    fn run_blocks_mash7(
+        &mut self,
+        left: &[f64],
+        right: &[f64],
+        in_len: usize,
+        start_bit: usize,
+        num_blocks: usize,
+        inv_ratio: f64,
+        out: &mut [u8],
+    ) {
+        let ratio = 1.0 / inv_ratio;
+        let is_exact_frac = (ratio - ratio.round()).abs() < 1e-9;
+        let w_period = if is_exact_frac && ratio >= 1.0 && ratio <= 1024.0 { ratio.round() as usize } else { 0 };
+
+        let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
+        self.scratch_left_out.resize(ch_bytes, 0);
+        self.scratch_right_out.resize(ch_bytes, 0);
+        if self.worker.is_none() {
+            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
+        }
+
+        let mash_l = self.mash7_l.get_or_insert_with(|| Mash7Modulator::with_seed(MASH7_DEFAULT_SEED_L));
+        let mash_r = self.mash7_r.get_or_insert_with(|| Mash7Modulator::with_seed(MASH7_DEFAULT_SEED_R));
+        let inferred_rate = self.dsd_rate.unwrap_or_else(|| (44_100.0 * ratio).round() as u32);
+        mash_l.set_dsd_rate(inferred_rate);
+        mash_r.set_dsd_rate(inferred_rate);
+
+        let gf = self.gf.as_ref();
+        let poly_phases = self.poly_phases.as_ref();
+        let phase_name = self.phase_name.as_str();
+        let left_out = &mut self.scratch_left_out[..ch_bytes];
+        let right_out = &mut self.scratch_right_out[..ch_bytes];
+
+        if let Some(ref worker) = self.worker {
+            worker.join(
+                || {
+                    modulate_channel_mash7(
+                        left, in_len, start_bit, num_blocks, inv_ratio,
+                        gf, poly_phases, phase_name, w_period,
+                        mash_l, left_out,
+                    );
+                },
+                || {
+                    modulate_channel_mash7(
+                        right, in_len, start_bit, num_blocks, inv_ratio,
+                        gf, poly_phases, phase_name, w_period,
+                        mash_r, right_out,
+                    );
+                },
+            );
+        } else {
+            modulate_channel_mash7(
+                left, in_len, start_bit, num_blocks, inv_ratio,
+                gf, poly_phases, phase_name, w_period,
+                mash_l, left_out,
+            );
+            modulate_channel_mash7(
+                right, in_len, start_bit, num_blocks, inv_ratio,
+                gf, poly_phases, phase_name, w_period,
+                mash_r, right_out,
+            );
+        }
+
+        for b in 0..num_blocks {
+            let src_off = b * DSD_BLOCK_SIZE;
+            let dst_off = b * 2 * DSD_BLOCK_SIZE;
+            out[dst_off..dst_off + DSD_BLOCK_SIZE].copy_from_slice(&left_out[src_off..src_off + DSD_BLOCK_SIZE]);
+            out[dst_off + DSD_BLOCK_SIZE..dst_off + 2 * DSD_BLOCK_SIZE].copy_from_slice(&right_out[src_off..src_off + DSD_BLOCK_SIZE]);
+        }
+    }
 }
 
-/// Stateful M-Algorithm (Beam-Search) Trellis step for EC-5 Ultra (M = 4 paths, L = 32 lookahead depth).
-/// Minimizes accumulated (1/NTF)*(u - y) energy across the Trellis horizon, ranked with [`TerminalCost`].
+#[allow(clippy::too_many_arguments)]
+fn modulate_channel_mash7(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    num_blocks: usize,
+    inv_ratio: f64,
+    gf: Option<&FirFilter>,
+    poly_phases: Option<&PolyphaseBank>,
+    phase_name: &str,
+    w_period: usize,
+    mash: &mut Mash7Modulator,
+    ch_out: &mut [u8],
+) {
+    let total_bytes = num_blocks * DSD_BLOCK_SIZE;
+    let total_samples = total_bytes * 8;
+    let mut chunk_buf = [0.0f64; MASH7_PIPE_CHUNK];
+
+    if gf.is_none() && w_period > 0 {
+        with_stage1b_4x(pcm, in_len, start_bit, total_bytes, w_period, |pcm, in_len, start_bit, w_period| {
+            let inv_w = 1.0 / w_period as f64;
+            let mut cur_idx = start_bit / w_period;
+            let mut cur_phi = start_bit - cur_idx * w_period;
+            // MASH-7 owns its own soft_knee_mash7 (bit-transparent up to |x| <= 0.72), so upstream
+            // interpolation must NOT apply soft_knee_dsd_msa.
+            let (mut r0, mut r1, mut r2, mut r3) =
+                load_hermite_forward_diffs_impl::<false>(pcm, in_len, cur_idx, inv_w, 1.0);
+            for _ in 0..cur_phi {
+                r0 += r1; r1 += r2; r2 += r3;
+            }
+            let mut byte_off = 0usize;
+            let mut rem = total_samples;
+            while rem > 0 {
+                let chunk_n = rem.min(MASH7_PIPE_CHUNK);
+                for slot in chunk_buf[..chunk_n].iter_mut() {
+                    *slot = r0;
+                    r0 += r1; r1 += r2; r2 += r3;
+                    cur_phi += 1;
+                    if cur_phi == w_period {
+                        cur_phi = 0;
+                        cur_idx += 1;
+                        let d = load_hermite_forward_diffs_impl::<false>(pcm, in_len, cur_idx, inv_w, 1.0);
+                        r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+                    }
+                }
+                mash.push_pipelined_chunk(&chunk_buf[..chunk_n], byte_off, &mut ch_out[..total_bytes]);
+                byte_off += chunk_n / 8;
+                rem -= chunk_n;
+            }
+            mash.flush_pipelined(&mut ch_out[..total_bytes]);
+        });
+    } else {
+        let ratio = 1.0 / inv_ratio;
+        let is_min_phase = phase_name.contains("min");
+        let mut sample_off = 0usize;
+        let mut byte_off = 0usize;
+        while sample_off < total_samples {
+            let chunk_n = (total_samples - sample_off).min(MASH7_PIPE_CHUNK);
+            for (i, slot) in chunk_buf[..chunk_n].iter_mut().enumerate() {
+                let out_idx = start_bit + sample_off + i;
+                *slot = if let Some(gf_ref) = gf {
+                    if let Some(phases) = poly_phases {
+                        let phi = out_idx % phases.p;
+                        let entry = &phases.entries[phi];
+                        let k_base = entry.k0 + (out_idx / phases.p) as i32 * phases.q as i32;
+                        let t = entry.t;
+                        if k_base >= 0 && (k_base as usize + t) <= in_len {
+                            let mut acc = 0.0;
+                            let start = k_base as usize;
+                            for j in 0..t {
+                                acc += pcm[start + j] * entry.g[j];
+                            }
+                            acc
+                        } else {
+                            fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
+                        }
+                    } else {
+                        fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
+                    }
+                } else {
+                    let t_src = out_idx as f64 * inv_ratio;
+                    let idx = t_src.floor() as usize;
+                    let frac = t_src - idx as f64;
+                    let p1 = if idx < in_len { pcm[idx] } else { 0.0 };
+                    let p2 = if idx + 1 < in_len { pcm[idx + 1] } else { 0.0 };
+                    let p0 = if idx > 0 && idx - 1 < in_len { pcm[idx - 1] } else { p1 };
+                    let p3 = if idx + 2 < in_len { pcm[idx + 2] } else { p2 };
+                    if is_min_phase {
+                        interpolate_minimum(p0, p1, p2, p3, frac)
+                    } else {
+                        interpolate_linear(p0, p1, p2, p3, frac)
+                    }
+                };
+            }
+            mash.push_pipelined_chunk(&chunk_buf[..chunk_n], byte_off, &mut ch_out[..total_bytes]);
+            sample_off += chunk_n;
+            byte_off += chunk_n / 8;
+        }
+        mash.flush_pipelined(&mut ch_out[..total_bytes]);
+    }
+}
+
+/// Stateful M-Algorithm (Beam-Search) Trellis step for EC-5 Ultra (`M = 4` or `8`, `L = 63`).
+/// Minimizes accumulated (1/NTF)*(u - y) energy across the Trellis horizon, ranked with [`TerminalCost`]
+/// and closed-loop Analog ISI Transition-Density Servo.
 #[inline(always)]
-fn trellis_step5(beam: &mut [TrellisPath5; EC_BEAM_WIDTH], u: f64, dither: f64, p: &Ciff5Coeffs, terminal: &TerminalCost<5>) -> u8 {
+fn trellis_step5_gen<const M: usize, const L: u32>(
+    beam: &mut [TrellisPath5; M],
+    u: f64,
+    dither: f64,
+    p: &Ciff5Coeffs,
+    terminal: &TerminalCost<5>,
+    k_isi: f64,
+    h_isi: &mut f64,
+) -> u8 {
     let c1 = CIFFR_5_C[0]; let c2 = CIFFR_5_C[1]; let c3 = CIFFR_5_C[2]; let c4 = CIFFR_5_C[3]; let c5 = CIFFR_5_C[4];
     let a1 = p.a[0]; let a2 = p.a[1]; let a3 = p.a[2]; let a4 = p.a[3]; let a5 = p.a[4];
     let g1 = p.g1; let g2 = p.g2;
+    let leak = p.leak;
+    let cur_h = *h_isi;
 
-    let mut ns1 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns2 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns3 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns4 = [0.0f64; EC_BEAM_WIDTH];
-    let mut ns5 = [0.0f64; EC_BEAM_WIDTH];
-    let mut nbits = [0u64; EC_BEAM_WIDTH];
-    let mut costs = [1e30f64; EC_BEAM_WIDTH * 2];
-    let mut ranks = costs;
+    let mut ns1 = [0.0f64; M];
+    let mut ns2 = [0.0f64; M];
+    let mut ns3 = [0.0f64; M];
+    let mut ns4 = [0.0f64; M];
+    let mut ns5 = [0.0f64; M];
+    let mut py = [0.0f64; M];
+    let mut nbits = [0u64; M];
+    let mut costs = [1e30f64; 16];
+    let mut ranks = [1e30f64; 16];
 
-    for k in 0..EC_BEAM_WIDTH {
+    for k in 0..M {
         let path = &beam[k];
+        py[k] = path.y;
         if path.cost >= 1e29 {
             continue;
         }
-        let s1 = path.s1 * 0.999999 + c1 * (u - path.y);
-        let s2 = path.s2 * 0.999999 + c2 * s1 - g1 * path.s3;
-        let s3 = path.s3 * 0.999999 + c3 * s2;
-        let s4 = path.s4 * 0.999999 + c4 * s3 - g2 * path.s5;
-        let s5 = path.s5 * 0.999999 + c5 * s4;
+        let s1 = path.s1 * leak + c1 * (u - path.y);
+        let s2 = path.s2 * leak + c2 * s1 - g1 * path.s3;
+        let s3 = path.s3 * leak + c3 * s2;
+        let s4 = path.s4 * leak + c4 * s3 - g2 * path.s5;
+        let s5 = path.s5 * leak + c5 * s4;
         let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + dither;
 
         let e_pos = sigma - 1.0;
         let e_neg = sigma + 1.0;
         ns1[k] = s1; ns2[k] = s2; ns3[k] = s3; ns4[k] = s4; ns5[k] = s5;
         nbits[k] = path.bits << 1;
-        costs[2 * k] = path.cost + e_pos * e_pos;
-        costs[2 * k + 1] = path.cost + e_neg * e_neg;
+        let pen = ISI_TRELLIS_WEIGHT * cur_h * path.y;
+        costs[2 * k] = path.cost + e_pos * e_pos + (-pen).max(0.0);
+        costs[2 * k + 1] = path.cost + e_neg * e_neg + pen.max(0.0);
         let (mut v_pos, mut v_neg) = (0.0, 0.0);
         for ((w, b), free) in terminal.w.iter().zip(terminal.b).zip(terminal.free) {
             let q = b * u + w.iter().zip([s1, s2, s3, s4, s5]).map(|(w, s)| w * s).sum::<f64>();
@@ -1642,92 +2019,7 @@ fn trellis_step5(beam: &mut [TrellisPath5; EC_BEAM_WIDTH], u: f64, dither: f64, 
         ranks[2 * k + 1] = costs[2 * k + 1] + v_neg;
     }
 
-    for out_i in 0..EC_BEAM_WIDTH {
-        let mut best_j = 0;
-        let mut best_c = ranks[0];
-        for j in 1..(EC_BEAM_WIDTH * 2) {
-            if ranks[j] < best_c {
-                best_c = ranks[j];
-                best_j = j;
-            }
-        }
-        ranks[best_j] = f64::INFINITY;
-        let pk = best_j >> 1;
-        let is_pos = (best_j & 1) == 0;
-        beam[out_i] = TrellisPath5 {
-            s1: ns1[pk], s2: ns2[pk], s3: ns3[pk], s4: ns4[pk], s5: ns5[pk],
-            y: if is_pos { 1.0 } else { -1.0 },
-            cost: costs[best_j],
-            bits: nbits[pk] | (is_pos as u64),
-        };
-    }
-
-    let out_bit = ((beam[0].bits >> (EC_TRACEBACK - 1)) & 1) as u8;
-    for path in beam.iter_mut().skip(1) {
-        if (((path.bits >> (EC_TRACEBACK - 1)) & 1) as u8) != out_bit {
-            path.cost = 1e30;
-        }
-    }
-    out_bit
-}
-
-/// Stateful M-Algorithm (Beam-Search) Trellis step for EC-7 Ultra (`M = 4, L = 32`).
-#[inline(always)]
-fn trellis_step7_gen<const M: usize, const L: u32>(
-    beam: &mut [TrellisPath7; M],
-    u: f64,
-    dither: f64,
-    p: &Ciff7Coeffs,
-    terminal: &TerminalCost<7>,
-) -> u8 {
-    let c1 = CIFFR_7_C[0]; let c2 = CIFFR_7_C[1]; let c3 = CIFFR_7_C[2]; let c4 = CIFFR_7_C[3];
-    let c5 = CIFFR_7_C[4]; let c6 = CIFFR_7_C[5]; let c7 = CIFFR_7_C[6];
-    let a1 = p.a[0]; let a2 = p.a[1]; let a3 = p.a[2]; let a4 = p.a[3];
-    let a5 = p.a[4]; let a6 = p.a[5]; let a7 = p.a[6];
-    let g1 = p.g1; let g2 = p.g2; let g3 = p.g3;
-
-    let mut ns1 = [0.0f64; M];
-    let mut ns2 = [0.0f64; M];
-    let mut ns3 = [0.0f64; M];
-    let mut ns4 = [0.0f64; M];
-    let mut ns5 = [0.0f64; M];
-    let mut ns6 = [0.0f64; M];
-    let mut ns7 = [0.0f64; M];
-    let mut nbits = [0u64; M];
-    let mut costs = [1e30f64; 16];
-    let mut ranks = costs;
-
-    for k in 0..M {
-        let path = &beam[k];
-        if path.cost >= 1e29 {
-            continue;
-        }
-        let s1 = path.s1 * 0.999999 + c1 * (u - path.y);
-        let s2 = path.s2 * 0.999999 + c2 * s1 - g1 * path.s3;
-        let s3 = path.s3 * 0.999999 + c3 * s2;
-        let s4 = path.s4 * 0.999999 + c4 * s3 - g2 * path.s5;
-        let s5 = path.s5 * 0.999999 + c5 * s4;
-        let s6 = path.s6 * 0.999999 + c6 * s5 - g3 * path.s7;
-        let s7 = path.s7 * 0.999999 + c7 * s6;
-        let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + a6 * s6 + a7 * s7 + dither;
-
-        let e_pos = sigma - 1.0;
-        let e_neg = sigma + 1.0;
-        ns1[k] = s1; ns2[k] = s2; ns3[k] = s3; ns4[k] = s4;
-        ns5[k] = s5; ns6[k] = s6; ns7[k] = s7;
-        nbits[k] = path.bits << 1;
-        costs[2 * k] = path.cost + e_pos * e_pos;
-        costs[2 * k + 1] = path.cost + e_neg * e_neg;
-        let (mut v_pos, mut v_neg) = (0.0, 0.0);
-        for ((w, b), free) in terminal.w.iter().zip(terminal.b).zip(terminal.free) {
-            let q = b * u + w.iter().zip([s1, s2, s3, s4, s5, s6, s7]).map(|(w, s)| w * s).sum::<f64>();
-            v_pos += ((q - b).abs() - free).max(0.0).powi(2);
-            v_neg += ((q + b).abs() - free).max(0.0).powi(2);
-        }
-        ranks[2 * k] = costs[2 * k] + v_pos;
-        ranks[2 * k + 1] = costs[2 * k + 1] + v_neg;
-    }
-
+    let mut head_parent = 0usize;
     for out_i in 0..M {
         let mut best_j = 0;
         let mut best_c = ranks[0];
@@ -1739,6 +2031,109 @@ fn trellis_step7_gen<const M: usize, const L: u32>(
         }
         ranks[best_j] = f64::INFINITY;
         let pk = best_j >> 1;
+        if out_i == 0 {
+            head_parent = pk;
+        }
+        let is_pos = (best_j & 1) == 0;
+        beam[out_i] = TrellisPath5 {
+            s1: ns1[pk], s2: ns2[pk], s3: ns3[pk], s4: ns4[pk], s5: ns5[pk],
+            y: if is_pos { 1.0 } else { -1.0 },
+            cost: costs[best_j],
+            bits: nbits[pk] | (is_pos as u64),
+        };
+    }
+
+    let head_flip = if (beam[0].y >= 0.0) != (py[head_parent] >= 0.0) { 1.0 } else { 0.0 };
+    *h_isi = (cur_h + k_isi * (head_flip - ISI_TARGET_TR_TRELLIS)).clamp(-ISI_MAX_H_TRELLIS, ISI_MAX_H_TRELLIS);
+
+    let out_bit = ((beam[0].bits >> (L - 1)) & 1) as u8;
+    for path in beam.iter_mut().skip(1) {
+        if (((path.bits >> (L - 1)) & 1) as u8) != out_bit {
+            path.cost = 1e30;
+        }
+    }
+    out_bit
+}
+
+/// Stateful M-Algorithm (Beam-Search) Trellis step for EC-7 Ultra (`M = 4` or `8`, `L = 63`).
+#[inline(always)]
+fn trellis_step7_gen<const M: usize, const L: u32>(
+    beam: &mut [TrellisPath7; M],
+    u: f64,
+    dither: f64,
+    p: &Ciff7Coeffs,
+    terminal: &TerminalCost<7>,
+    k_isi: f64,
+    h_isi: &mut f64,
+) -> u8 {
+    let c1 = CIFFR_7_C[0]; let c2 = CIFFR_7_C[1]; let c3 = CIFFR_7_C[2]; let c4 = CIFFR_7_C[3];
+    let c5 = CIFFR_7_C[4]; let c6 = CIFFR_7_C[5]; let c7 = CIFFR_7_C[6];
+    let a1 = p.a[0]; let a2 = p.a[1]; let a3 = p.a[2]; let a4 = p.a[3];
+    let a5 = p.a[4]; let a6 = p.a[5]; let a7 = p.a[6];
+    let g1 = p.g1; let g2 = p.g2; let g3 = p.g3;
+    let leak = p.leak;
+    let cur_h = *h_isi;
+
+    let mut ns1 = [0.0f64; M];
+    let mut ns2 = [0.0f64; M];
+    let mut ns3 = [0.0f64; M];
+    let mut ns4 = [0.0f64; M];
+    let mut ns5 = [0.0f64; M];
+    let mut ns6 = [0.0f64; M];
+    let mut ns7 = [0.0f64; M];
+    let mut py = [0.0f64; M];
+    let mut nbits = [0u64; M];
+    let mut costs = [1e30f64; 16];
+    let mut ranks = [1e30f64; 16];
+
+    for k in 0..M {
+        let path = &beam[k];
+        py[k] = path.y;
+        if path.cost >= 1e29 {
+            continue;
+        }
+        let s1 = path.s1 * leak + c1 * (u - path.y);
+        let s2 = path.s2 * leak + c2 * s1 - g1 * path.s3;
+        let s3 = path.s3 * leak + c3 * s2;
+        let s4 = path.s4 * leak + c4 * s3 - g2 * path.s5;
+        let s5 = path.s5 * leak + c5 * s4;
+        let s6 = path.s6 * leak + c6 * s5 - g3 * path.s7;
+        let s7 = path.s7 * leak + c7 * s6;
+        let sigma = u + a1 * s1 + a2 * s2 + a3 * s3 + a4 * s4 + a5 * s5 + a6 * s6 + a7 * s7 + dither;
+
+        let e_pos = sigma - 1.0;
+        let e_neg = sigma + 1.0;
+        ns1[k] = s1; ns2[k] = s2; ns3[k] = s3; ns4[k] = s4;
+        ns5[k] = s5; ns6[k] = s6; ns7[k] = s7;
+        nbits[k] = path.bits << 1;
+        let pen = ISI_TRELLIS_WEIGHT * cur_h * path.y;
+        costs[2 * k] = path.cost + e_pos * e_pos + (-pen).max(0.0);
+        costs[2 * k + 1] = path.cost + e_neg * e_neg + pen.max(0.0);
+        let (mut v_pos, mut v_neg) = (0.0, 0.0);
+        for ((w, b), free) in terminal.w.iter().zip(terminal.b).zip(terminal.free) {
+            let q = b * u + w.iter().zip([s1, s2, s3, s4, s5, s6, s7]).map(|(w, s)| w * s).sum::<f64>();
+            v_pos += ((q - b).abs() - free).max(0.0).powi(2);
+            v_neg += ((q + b).abs() - free).max(0.0).powi(2);
+        }
+        ranks[2 * k] = costs[2 * k] + v_pos;
+        ranks[2 * k + 1] = costs[2 * k + 1] + v_neg;
+    }
+
+    let mut head_parent = 0usize;
+    for out_i in 0..M {
+        let mut best_j = 0;
+        let mut best_c = ranks[0];
+        for j in 1..(M * 2) {
+            if ranks[j] < best_c {
+                best_c = ranks[j];
+                best_j = j;
+            }
+        }
+        ranks[best_j] = f64::INFINITY;
+        let pk = best_j >> 1;
+        if out_i == 0 {
+            head_parent = pk;
+        }
         let is_pos = (best_j & 1) == 0;
         beam[out_i] = TrellisPath7 {
             s1: ns1[pk], s2: ns2[pk], s3: ns3[pk], s4: ns4[pk],
@@ -1748,6 +2143,9 @@ fn trellis_step7_gen<const M: usize, const L: u32>(
             bits: nbits[pk] | (is_pos as u64),
         };
     }
+
+    let head_flip = if (beam[0].y >= 0.0) != (py[head_parent] >= 0.0) { 1.0 } else { 0.0 };
+    *h_isi = (cur_h + k_isi * (head_flip - ISI_TARGET_TR_TRELLIS)).clamp(-ISI_MAX_H_TRELLIS, ISI_MAX_H_TRELLIS);
 
     let out_bit = ((beam[0].bits >> (L - 1)) & 1) as u8;
     for path in beam.iter_mut().skip(1) {
@@ -1765,6 +2163,7 @@ fn modulate_channel5_ec(
     start_bit: usize,
     num_blocks: usize,
     inv_ratio: f64,
+    osr: f64,
     p: Ciff5Coeffs,
     terminal: &TerminalCost<5>,
     dither_type: DitherType,
@@ -1773,130 +2172,205 @@ fn modulate_channel5_ec(
     poly_phases: Option<&PolyphaseBank>,
     phase_name: &str,
     w_period: usize,
-    beam: &mut [TrellisPath5; EC_BEAM_WIDTH],
+    beam: &mut [TrellisPath5; EC_MAX_BEAM],
+    ch_out: &mut [u8],
+) {
+    if osr < 192.0 {
+        modulate_channel5_ec_gen::<EC_MAX_BEAM, EC_TRACEBACK>(
+            pcm, in_len, start_bit, num_blocks, inv_ratio, osr, p, terminal,
+            dither_type, ditherer, gf, poly_phases, phase_name, w_period, beam, ch_out,
+        );
+    } else {
+        for path in beam[EC_BEAM_WIDTH..].iter_mut() {
+            path.cost = 1e30;
+        }
+        let beam4: &mut [TrellisPath5; EC_BEAM_WIDTH] =
+            (&mut beam[..EC_BEAM_WIDTH]).try_into().unwrap();
+        modulate_channel5_ec_gen::<EC_BEAM_WIDTH, EC_TRACEBACK>(
+            pcm, in_len, start_bit, num_blocks, inv_ratio, osr, p, terminal,
+            dither_type, ditherer, gf, poly_phases, phase_name, w_period, beam4, ch_out,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modulate_channel5_ec_gen<const M: usize, const L: u32>(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    num_blocks: usize,
+    inv_ratio: f64,
+    osr: f64,
+    p: Ciff5Coeffs,
+    terminal: &TerminalCost<5>,
+    dither_type: DitherType,
+    ditherer: &mut DsdChannelDither,
+    gf: Option<&FirFilter>,
+    poly_phases: Option<&PolyphaseBank>,
+    phase_name: &str,
+    w_period: usize,
+    beam: &mut [TrellisPath5; M],
     ch_out: &mut [u8],
 ) {
     let total_bytes = num_blocks * DSD_BLOCK_SIZE;
     let scale = CIFFR_5_SCALE;
     let ratio = 1.0 / inv_ratio;
     let is_min_phase = phase_name.contains("min");
+    let d_scale = dsd_osr_dither_scale(osr, true);
+    let k_isi = isi_trellis_k_for_osr(osr);
+
+    if gf.is_none() && w_period > 0 {
+        let dispatched = with_stage1b_4x(pcm, in_len, start_bit, total_bytes, w_period, |pcm, in_len, start_bit, w_period| {
+            #[cfg(target_arch = "x86_64")]
+            if L == EC_TRACEBACK && std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+                if M == EC_MAX_BEAM {
+                    if let Ok(beam8) = <&mut [TrellisPath5; EC_MAX_BEAM]>::try_from(beam.as_mut_slice()) {
+                        unsafe {
+                            modulate_channel5_ec_avx2_m8(
+                                pcm, in_len, start_bit, total_bytes, d_scale, k_isi, p, terminal,
+                                dither_type, ditherer, w_period, beam8, ch_out,
+                            );
+                        }
+                        return true;
+                    }
+                } else if M == EC_BEAM_WIDTH {
+                    if let Ok(beam4) = <&mut [TrellisPath5; EC_BEAM_WIDTH]>::try_from(beam.as_mut_slice()) {
+                        unsafe {
+                            modulate_channel5_ec_avx2(
+                                pcm, in_len, start_bit, total_bytes, d_scale, k_isi, p, terminal,
+                                dither_type, ditherer, w_period, beam4, ch_out,
+                            );
+                        }
+                        return true;
+                    }
+                }
+            }
+
+            let mut rng = ditherer.rng;
+            let mut prev_gauss = ditherer.prev_gauss;
+            let mut prev_gauss2 = ditherer.prev_gauss2;
+            let mut h_isi = ditherer.isi_h;
+            let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
+            let use_no_dither = matches!(dither_type, DitherType::None);
+
+            let inv_w = 1.0 / w_period as f64;
+            let mut cur_idx = start_bit / w_period;
+            let mut cur_phi = start_bit - cur_idx * w_period;
+            let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+            for _ in 0..cur_phi {
+                r0 += r1; r1 += r2; r2 += r3;
+            }
+
+            for byte_idx in 0..total_bytes {
+                let mut byte_val = 0u8;
+                for bit in 0..8 {
+                    let u = r0;
+                    r0 += r1; r1 += r2; r2 += r3;
+                    cur_phi += 1;
+                    if cur_phi == w_period {
+                        cur_phi = 0;
+                        cur_idx += 1;
+                        let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                        r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+                    }
+
+                    let dither = if use_fast_gauss {
+                        next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
+                    } else if use_no_dither {
+                        0.0
+                    } else {
+                        ditherer.next_dither(dither_type) * d_scale
+                    };
+                    let b = trellis_step5_gen::<M, L>(beam, u, dither, &p, terminal, k_isi, &mut h_isi);
+                    byte_val |= b << bit;
+                }
+                if normalize_or_restart_beam5(beam) {
+                    h_isi = 0.0;
+                }
+                ch_out[byte_idx] = byte_val;
+            }
+
+            if use_fast_gauss {
+                ditherer.rng = rng;
+                ditherer.prev_gauss = prev_gauss;
+                ditherer.prev_gauss2 = prev_gauss2;
+            }
+            ditherer.isi_h = h_isi;
+            true
+        });
+        if dispatched {
+            return;
+        }
+    }
 
     let mut rng = ditherer.rng;
     let mut prev_gauss = ditherer.prev_gauss;
+    let mut prev_gauss2 = ditherer.prev_gauss2;
+    let mut h_isi = ditherer.isi_h;
     let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
     let use_no_dither = matches!(dither_type, DitherType::None);
 
-    if gf.is_none() && w_period > 0 {
-        let s1b_stage = upsample_stage1b_4x_slice(pcm, in_len, start_bit, total_bytes, w_period);
-        let (pcm, in_len, start_bit, w_period) = if let Some((ref buf, sb, wp)) = s1b_stage {
-            (buf.as_slice(), buf.len(), sb, wp)
-        } else {
-            (pcm, in_len, start_bit, w_period)
-        };
-        #[cfg(target_arch = "x86_64")]
-        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
-            // Safety: runtime-checked AVX2 + FMA support
-            unsafe {
-                modulate_channel5_ec_avx2(
-                    pcm, in_len, start_bit, total_bytes, p, terminal,
-                    dither_type, ditherer, w_period, beam, ch_out,
-                );
-            }
-            return;
-        }
-        let inv_w = 1.0 / w_period as f64;
-        let mut cur_idx = start_bit / w_period;
-        let mut cur_phi = start_bit - cur_idx * w_period;
-        let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-        for _ in 0..cur_phi {
-            r0 += r1; r1 += r2; r2 += r3;
-        }
-
-        for byte_idx in 0..total_bytes {
-            let mut byte_val = 0u8;
-            for bit in 0..8 {
-                let u = r0;
-                r0 += r1; r1 += r2; r2 += r3;
-                cur_phi += 1;
-                if cur_phi == w_period {
-                    cur_phi = 0;
-                    cur_idx += 1;
-                    let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-                    r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
-                }
-
-                let dither = if use_fast_gauss {
-                    next_reg_hp_gauss(&mut rng, &mut prev_gauss)
-                } else if use_no_dither {
-                    0.0
-                } else {
-                    ditherer.next_dither(dither_type)
-                };
-                let b = trellis_step5(beam, u, dither, &p, terminal);
-                byte_val |= b << bit;
-            }
-            normalize_or_restart_beam5(beam);
-            ch_out[byte_idx] = byte_val;
-        }
-    } else {
-        for byte_idx in 0..total_bytes {
-            let mut byte_val = 0u8;
-            let base_sample = start_bit + (byte_idx << 3);
-            for bit in 0..8 {
-                let out_idx = base_sample + bit;
-                let raw = if let Some(gf_ref) = gf {
-                    if let Some(phases) = poly_phases {
-                        let phi = out_idx % phases.p;
-                        let entry = &phases.entries[phi];
-                        let k_base = entry.k0 + (out_idx / phases.p) as i32 * phases.q as i32;
-                        let t = entry.t;
-                        if k_base >= 0 && (k_base as usize + t) <= in_len {
-                            let mut acc = 0.0;
-                            let start = k_base as usize;
-                            for j in 0..t {
-                                acc += pcm[start + j] * entry.g[j];
-                            }
-                            acc
-                        } else {
-                            fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
+    for byte_idx in 0..total_bytes {
+        let mut byte_val = 0u8;
+        let base_sample = start_bit + (byte_idx << 3);
+        for bit in 0..8 {
+            let out_idx = base_sample + bit;
+            let raw = if let Some(gf_ref) = gf {
+                if let Some(phases) = poly_phases {
+                    let phi = out_idx % phases.p;
+                    let entry = &phases.entries[phi];
+                    let k_base = entry.k0 + (out_idx / phases.p) as i32 * phases.q as i32;
+                    let t = entry.t;
+                    if k_base >= 0 && (k_base as usize + t) <= in_len {
+                        let mut acc = 0.0;
+                        let start = k_base as usize;
+                        for j in 0..t {
+                            acc += pcm[start + j] * entry.g[j];
                         }
+                        acc
                     } else {
                         fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
                     }
                 } else {
-                    let t_src = out_idx as f64 * inv_ratio;
-                    let k = t_src.floor() as usize;
-                    let frac = t_src - k as f64;
-                    let p1 = if k < in_len { pcm[k] } else { 0.0 };
-                    let p2 = if k + 1 < in_len { pcm[k + 1] } else { 0.0 };
-                    let p0 = if k > 0 && k - 1 < in_len { pcm[k - 1] } else { p1 };
-                    let p3 = if k + 2 < in_len { pcm[k + 2] } else { p2 };
-                    if is_min_phase {
-                        interpolate_minimum(p0, p1, p2, p3, frac)
-                    } else {
-                        interpolate_linear(p0, p1, p2, p3, frac)
-                    }
-                };
-                let u = raw * scale;
-                let dither = if use_fast_gauss {
-                    next_reg_hp_gauss(&mut rng, &mut prev_gauss)
-                } else if use_no_dither {
-                    0.0
+                    fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
+                }
+            } else {
+                let t_src = out_idx as f64 * inv_ratio;
+                let k = t_src.floor() as usize;
+                let frac = t_src - k as f64;
+                let p1 = if k < in_len { pcm[k] } else { 0.0 };
+                let p2 = if k + 1 < in_len { pcm[k + 1] } else { 0.0 };
+                let p0 = if k > 0 && k - 1 < in_len { pcm[k - 1] } else { p1 };
+                let p3 = if k + 2 < in_len { pcm[k + 2] } else { p2 };
+                if is_min_phase {
+                    interpolate_minimum(p0, p1, p2, p3, frac)
                 } else {
-                    ditherer.next_dither(dither_type)
-                };
-                let b = trellis_step5(beam, u, dither, &p, terminal);
-                byte_val |= b << bit;
-            }
-            normalize_or_restart_beam5(beam);
-            ch_out[byte_idx] = byte_val;
+                    interpolate_linear(p0, p1, p2, p3, frac)
+                }
+            };
+            let u = raw * scale;
+            let dither = if use_fast_gauss {
+                next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
+            } else if use_no_dither {
+                0.0
+            } else {
+                ditherer.next_dither(dither_type) * d_scale
+            };
+            let b = trellis_step5_gen::<M, L>(beam, u, dither, &p, terminal, k_isi, &mut h_isi);
+            byte_val |= b << bit;
         }
+        if normalize_or_restart_beam5(beam) {
+            h_isi = 0.0;
+        }
+        ch_out[byte_idx] = byte_val;
     }
 
     if use_fast_gauss {
         ditherer.rng = rng;
         ditherer.prev_gauss = prev_gauss;
+        ditherer.prev_gauss2 = prev_gauss2;
     }
+    ditherer.isi_h = h_isi;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1906,6 +2380,7 @@ fn modulate_channel7_ec(
     start_bit: usize,
     num_blocks: usize,
     inv_ratio: f64,
+    osr: f64,
     p: Ciff7Coeffs,
     terminal: &TerminalCost<7>,
     dither_type: DitherType,
@@ -1914,14 +2389,27 @@ fn modulate_channel7_ec(
     poly_phases: Option<&PolyphaseBank>,
     phase_name: &str,
     w_period: usize,
-    beam: &mut [TrellisPath7; EC_BEAM_WIDTH],
+    beam: &mut [TrellisPath7; EC_MAX_BEAM],
     ch_out: &mut [u8],
 ) {
-    modulate_channel7_ec_gen::<EC_BEAM_WIDTH, EC_TRACEBACK>(
-        pcm, in_len, start_bit, num_blocks, inv_ratio, p, terminal,
-        dither_type, ditherer, gf, poly_phases, phase_name,
-        w_period, beam, ch_out,
-    );
+    if osr < 192.0 {
+        modulate_channel7_ec_gen::<EC_MAX_BEAM, EC_TRACEBACK>(
+            pcm, in_len, start_bit, num_blocks, inv_ratio, osr, p, terminal,
+            dither_type, ditherer, gf, poly_phases, phase_name,
+            w_period, beam, ch_out,
+        );
+    } else {
+        for path in beam[EC_BEAM_WIDTH..].iter_mut() {
+            path.cost = 1e30;
+        }
+        let beam4: &mut [TrellisPath7; EC_BEAM_WIDTH] =
+            (&mut beam[..EC_BEAM_WIDTH]).try_into().unwrap();
+        modulate_channel7_ec_gen::<EC_BEAM_WIDTH, EC_TRACEBACK>(
+            pcm, in_len, start_bit, num_blocks, inv_ratio, osr, p, terminal,
+            dither_type, ditherer, gf, poly_phases, phase_name,
+            w_period, beam4, ch_out,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1931,6 +2419,7 @@ fn modulate_channel7_ec_gen<const M: usize, const L: u32>(
     start_bit: usize,
     num_blocks: usize,
     inv_ratio: f64,
+    osr: f64,
     p: Ciff7Coeffs,
     terminal: &TerminalCost<7>,
     dither_type: DitherType,
@@ -1946,129 +2435,165 @@ fn modulate_channel7_ec_gen<const M: usize, const L: u32>(
     let scale = CIFFR_7_SCALE;
     let ratio = 1.0 / inv_ratio;
     let is_min_phase = phase_name.contains("min");
+    let d_scale = dsd_osr_dither_scale(osr, true);
+    let k_isi = isi_trellis_k_for_osr(osr);
+
+    if gf.is_none() && w_period > 0 {
+        let dispatched = with_stage1b_4x(pcm, in_len, start_bit, total_bytes, w_period, |pcm, in_len, start_bit, w_period| {
+            #[cfg(target_arch = "x86_64")]
+            if L == EC_TRACEBACK && std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+                if M == EC_MAX_BEAM {
+                    if let Ok(beam8) = <&mut [TrellisPath7; EC_MAX_BEAM]>::try_from(beam.as_mut_slice()) {
+                        unsafe {
+                            modulate_channel7_ec_avx2_m8(
+                                pcm, in_len, start_bit, total_bytes, d_scale, k_isi, p, terminal,
+                                dither_type, ditherer, w_period, beam8, ch_out,
+                            );
+                        }
+                        return true;
+                    }
+                } else if M == EC_BEAM_WIDTH {
+                    if let Ok(beam4) = <&mut [TrellisPath7; EC_BEAM_WIDTH]>::try_from(beam.as_mut_slice()) {
+                        unsafe {
+                            modulate_channel7_ec_avx2(
+                                pcm, in_len, start_bit, total_bytes, d_scale, k_isi, p, terminal,
+                                dither_type, ditherer, w_period, beam4, ch_out,
+                            );
+                        }
+                        return true;
+                    }
+                }
+            }
+
+            let mut rng = ditherer.rng;
+            let mut prev_gauss = ditherer.prev_gauss;
+            let mut prev_gauss2 = ditherer.prev_gauss2;
+            let mut h_isi = ditherer.isi_h;
+            let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
+            let use_no_dither = matches!(dither_type, DitherType::None);
+
+            let inv_w = 1.0 / w_period as f64;
+            let mut cur_idx = start_bit / w_period;
+            let mut cur_phi = start_bit - cur_idx * w_period;
+            let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+            for _ in 0..cur_phi {
+                r0 += r1; r1 += r2; r2 += r3;
+            }
+
+            for byte_idx in 0..total_bytes {
+                let mut byte_val = 0u8;
+                for bit in 0..8 {
+                    let u = r0;
+                    r0 += r1; r1 += r2; r2 += r3;
+                    cur_phi += 1;
+                    if cur_phi == w_period {
+                        cur_phi = 0;
+                        cur_idx += 1;
+                        let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                        r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+                    }
+
+                    let dither = if use_fast_gauss {
+                        next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
+                    } else if use_no_dither {
+                        0.0
+                    } else {
+                        ditherer.next_dither(dither_type) * d_scale
+                    };
+                    let b = trellis_step7_gen::<M, L>(beam, u, dither, &p, terminal, k_isi, &mut h_isi);
+                    byte_val |= b << bit;
+                }
+                if normalize_or_restart_beam7(beam) {
+                    h_isi = 0.0;
+                }
+                ch_out[byte_idx] = byte_val;
+            }
+
+            if use_fast_gauss {
+                ditherer.rng = rng;
+                ditherer.prev_gauss = prev_gauss;
+                ditherer.prev_gauss2 = prev_gauss2;
+            }
+            ditherer.isi_h = h_isi;
+            true
+        });
+        if dispatched {
+            return;
+        }
+    }
 
     let mut rng = ditherer.rng;
     let mut prev_gauss = ditherer.prev_gauss;
+    let mut prev_gauss2 = ditherer.prev_gauss2;
+    let mut h_isi = ditherer.isi_h;
     let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
     let use_no_dither = matches!(dither_type, DitherType::None);
 
-    if gf.is_none() && w_period > 0 {
-        let s1b_stage = upsample_stage1b_4x_slice(pcm, in_len, start_bit, total_bytes, w_period);
-        let (pcm, in_len, start_bit, w_period) = if let Some((ref buf, sb, wp)) = s1b_stage {
-            (buf.as_slice(), buf.len(), sb, wp)
-        } else {
-            (pcm, in_len, start_bit, w_period)
-        };
-        #[cfg(target_arch = "x86_64")]
-        if M == EC_BEAM_WIDTH && L == EC_TRACEBACK && std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
-            if let Ok(beam4) = <&mut [TrellisPath7; EC_BEAM_WIDTH]>::try_from(beam.as_mut_slice()) {
-                // Safety: runtime-checked AVX2 + FMA support
-                unsafe {
-                    modulate_channel7_ec_avx2(
-                        pcm, in_len, start_bit, total_bytes, p, terminal,
-                        dither_type, ditherer, w_period, beam4, ch_out,
-                    );
-                }
-                return;
-            }
-        }
-        let inv_w = 1.0 / w_period as f64;
-        let mut cur_idx = start_bit / w_period;
-        let mut cur_phi = start_bit - cur_idx * w_period;
-        let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-        for _ in 0..cur_phi {
-            r0 += r1; r1 += r2; r2 += r3;
-        }
-
-        for byte_idx in 0..total_bytes {
-            let mut byte_val = 0u8;
-            for bit in 0..8 {
-                let u = r0;
-                r0 += r1; r1 += r2; r2 += r3;
-                cur_phi += 1;
-                if cur_phi == w_period {
-                    cur_phi = 0;
-                    cur_idx += 1;
-                    let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
-                    r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
-                }
-
-                let dither = if use_fast_gauss {
-                    next_reg_hp_gauss(&mut rng, &mut prev_gauss)
-                } else if use_no_dither {
-                    0.0
-                } else {
-                    ditherer.next_dither(dither_type)
-                };
-                let b = trellis_step7_gen::<M, L>(beam, u, dither, &p, terminal);
-                byte_val |= b << bit;
-            }
-            normalize_or_restart_beam7(beam);
-            ch_out[byte_idx] = byte_val;
-        }
-    } else {
-        for byte_idx in 0..total_bytes {
-            let mut byte_val = 0u8;
-            let base_sample = start_bit + (byte_idx << 3);
-            for bit in 0..8 {
-                let out_idx = base_sample + bit;
-                let raw = if let Some(gf_ref) = gf {
-                    if let Some(phases) = poly_phases {
-                        let phi = out_idx % phases.p;
-                        let entry = &phases.entries[phi];
-                        let k_base = entry.k0 + (out_idx / phases.p) as i32 * phases.q as i32;
-                        let t = entry.t;
-                        if k_base >= 0 && (k_base as usize + t) <= in_len {
-                            let mut acc = 0.0;
-                            let start = k_base as usize;
-                            for j in 0..t {
-                                acc += pcm[start + j] * entry.g[j];
-                            }
-                            acc
-                        } else {
-                            fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
+    for byte_idx in 0..total_bytes {
+        let mut byte_val = 0u8;
+        let base_sample = start_bit + (byte_idx << 3);
+        for bit in 0..8 {
+            let out_idx = base_sample + bit;
+            let raw = if let Some(gf_ref) = gf {
+                if let Some(phases) = poly_phases {
+                    let phi = out_idx % phases.p;
+                    let entry = &phases.entries[phi];
+                    let k_base = entry.k0 + (out_idx / phases.p) as i32 * phases.q as i32;
+                    let t = entry.t;
+                    if k_base >= 0 && (k_base as usize + t) <= in_len {
+                        let mut acc = 0.0;
+                        let start = k_base as usize;
+                        for j in 0..t {
+                            acc += pcm[start + j] * entry.g[j];
                         }
+                        acc
                     } else {
                         fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
                     }
                 } else {
-                    let t_src = out_idx as f64 * inv_ratio;
-                    let k = t_src.floor() as usize;
-                    let frac = t_src - k as f64;
-                    let p1 = if k < in_len { pcm[k] } else { 0.0 };
-                    let p2 = if k + 1 < in_len { pcm[k + 1] } else { 0.0 };
-                    let p0 = if k > 0 && k - 1 < in_len { pcm[k - 1] } else { p1 };
-                    let p3 = if k + 2 < in_len { pcm[k + 2] } else { p2 };
-                    if is_min_phase {
-                        interpolate_minimum(p0, p1, p2, p3, frac)
-                    } else {
-                        interpolate_linear(p0, p1, p2, p3, frac)
-                    }
-                };
-                let u = raw * scale;
-                let dither = if use_fast_gauss {
-                    next_reg_hp_gauss(&mut rng, &mut prev_gauss)
-                } else if use_no_dither {
-                    0.0
+                    fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
+                }
+            } else {
+                let t_src = out_idx as f64 * inv_ratio;
+                let k = t_src.floor() as usize;
+                let frac = t_src - k as f64;
+                let p1 = if k < in_len { pcm[k] } else { 0.0 };
+                let p2 = if k + 1 < in_len { pcm[k + 1] } else { 0.0 };
+                let p0 = if k > 0 && k - 1 < in_len { pcm[k - 1] } else { p1 };
+                let p3 = if k + 2 < in_len { pcm[k + 2] } else { p2 };
+                if is_min_phase {
+                    interpolate_minimum(p0, p1, p2, p3, frac)
                 } else {
-                    ditherer.next_dither(dither_type)
-                };
-                let b = trellis_step7_gen::<M, L>(beam, u, dither, &p, terminal);
-                byte_val |= b << bit;
-            }
-            normalize_or_restart_beam7(beam);
-            ch_out[byte_idx] = byte_val;
+                    interpolate_linear(p0, p1, p2, p3, frac)
+                }
+            };
+            let u = raw * scale;
+            let dither = if use_fast_gauss {
+                next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
+            } else if use_no_dither {
+                0.0
+            } else {
+                ditherer.next_dither(dither_type) * d_scale
+            };
+            let b = trellis_step7_gen::<M, L>(beam, u, dither, &p, terminal, k_isi, &mut h_isi);
+            byte_val |= b << bit;
         }
+        if normalize_or_restart_beam7(beam) {
+            h_isi = 0.0;
+        }
+        ch_out[byte_idx] = byte_val;
     }
 
     if use_fast_gauss {
         ditherer.rng = rng;
         ditherer.prev_gauss = prev_gauss;
+        ditherer.prev_gauss2 = prev_gauss2;
     }
+    ditherer.isi_h = h_isi;
 }
 
 #[cfg(target_arch = "x86_64")]
-const LANE_PERM_64: [i64; 4] = [
+pub(crate) const LANE_PERM_64: [i64; 4] = [
     0x0000_0001_0000_0000u64 as i64,
     0x0000_0003_0000_0002u64 as i64,
     0x0000_0005_0000_0004u64 as i64,
@@ -2076,7 +2601,7 @@ const LANE_PERM_64: [i64; 4] = [
 ];
 
 #[cfg(target_arch = "x86_64")]
-const Y_MASK_LUT: [[f64; 4]; 16] = [
+pub(crate) const Y_MASK_LUT: [[f64; 4]; 16] = [
     [-1.0, -1.0, -1.0, -1.0], [ 1.0, -1.0, -1.0, -1.0], [-1.0,  1.0, -1.0, -1.0], [ 1.0,  1.0, -1.0, -1.0],
     [-1.0, -1.0,  1.0, -1.0], [ 1.0, -1.0,  1.0, -1.0], [-1.0,  1.0,  1.0, -1.0], [ 1.0,  1.0,  1.0, -1.0],
     [-1.0, -1.0, -1.0,  1.0], [ 1.0, -1.0, -1.0,  1.0], [-1.0,  1.0, -1.0,  1.0], [ 1.0,  1.0, -1.0,  1.0],
@@ -2084,11 +2609,19 @@ const Y_MASK_LUT: [[f64; 4]; 16] = [
 ];
 
 #[cfg(target_arch = "x86_64")]
-const Y_BIT_LUT: [[i64; 4]; 16] = [
+pub(crate) const Y_BIT_LUT: [[i64; 4]; 16] = [
     [0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0], [1, 1, 0, 0],
     [0, 0, 1, 0], [1, 0, 1, 0], [0, 1, 1, 0], [1, 1, 1, 0],
     [0, 0, 0, 1], [1, 0, 0, 1], [0, 1, 0, 1], [1, 1, 0, 1],
     [0, 0, 1, 1], [1, 0, 1, 1], [0, 1, 1, 1], [1, 1, 1, 1],
+];
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) const BLEND_HI_LUT: [[f64; 4]; 16] = [
+    [ 0.0,  0.0,  0.0,  0.0], [-0.0,  0.0,  0.0,  0.0], [ 0.0, -0.0,  0.0,  0.0], [-0.0, -0.0,  0.0,  0.0],
+    [ 0.0,  0.0, -0.0,  0.0], [-0.0,  0.0, -0.0,  0.0], [ 0.0, -0.0, -0.0,  0.0], [-0.0, -0.0, -0.0,  0.0],
+    [ 0.0,  0.0,  0.0, -0.0], [-0.0,  0.0,  0.0, -0.0], [ 0.0, -0.0,  0.0, -0.0], [-0.0, -0.0,  0.0, -0.0],
+    [ 0.0,  0.0, -0.0, -0.0], [-0.0,  0.0, -0.0, -0.0], [ 0.0, -0.0, -0.0, -0.0], [-0.0, -0.0, -0.0, -0.0],
 ];
 
 #[cfg(target_arch = "x86_64")]
@@ -2100,12 +2633,106 @@ fn cmp_swap_u64(a: &mut u64, b: &mut u64) {
     *b = x.max(y);
 }
 
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn sort8_u64(v: &mut [u64; 8]) {
+    let [mut v0, mut v1, mut v2, mut v3, mut v4, mut v5, mut v6, mut v7] = *v;
+    cmp_swap_u64(&mut v0, &mut v1);
+    cmp_swap_u64(&mut v2, &mut v3);
+    cmp_swap_u64(&mut v4, &mut v5);
+    cmp_swap_u64(&mut v6, &mut v7);
+    cmp_swap_u64(&mut v0, &mut v2);
+    cmp_swap_u64(&mut v1, &mut v3);
+    cmp_swap_u64(&mut v4, &mut v6);
+    cmp_swap_u64(&mut v5, &mut v7);
+    cmp_swap_u64(&mut v1, &mut v2);
+    cmp_swap_u64(&mut v5, &mut v6);
+    cmp_swap_u64(&mut v0, &mut v4);
+    cmp_swap_u64(&mut v1, &mut v5);
+    cmp_swap_u64(&mut v2, &mut v6);
+    cmp_swap_u64(&mut v3, &mut v7);
+    cmp_swap_u64(&mut v2, &mut v4);
+    cmp_swap_u64(&mut v3, &mut v5);
+    cmp_swap_u64(&mut v1, &mut v2);
+    cmp_swap_u64(&mut v3, &mut v4);
+    cmp_swap_u64(&mut v5, &mut v6);
+    *v = [v0, v1, v2, v3, v4, v5, v6, v7];
+}
+
+/// Branchless Batcher bitonic half-cleaner selecting top 8 of 16 candidates (indices `0..7` = +1, `8..15` = -1)
+/// with `result[0]` guaranteed to be the global minimum.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) fn select_top8_of_16_fast(
+    pos_lo: [u32; 4],
+    pos_hi: [u32; 4],
+    neg_lo: [u32; 4],
+    neg_hi: [u32; 4],
+) -> [usize; 8] {
+    let mut l = [
+        ((pos_lo[0] as u64) << 4) | 0,
+        ((pos_lo[1] as u64) << 4) | 1,
+        ((pos_lo[2] as u64) << 4) | 2,
+        ((pos_lo[3] as u64) << 4) | 3,
+        ((pos_hi[0] as u64) << 4) | 4,
+        ((pos_hi[1] as u64) << 4) | 5,
+        ((pos_hi[2] as u64) << 4) | 6,
+        ((pos_hi[3] as u64) << 4) | 7,
+    ];
+    let mut h = [
+        ((neg_lo[0] as u64) << 4) | 8,
+        ((neg_lo[1] as u64) << 4) | 9,
+        ((neg_lo[2] as u64) << 4) | 10,
+        ((neg_lo[3] as u64) << 4) | 11,
+        ((neg_hi[0] as u64) << 4) | 12,
+        ((neg_hi[1] as u64) << 4) | 13,
+        ((neg_hi[2] as u64) << 4) | 14,
+        ((neg_hi[3] as u64) << 4) | 15,
+    ];
+    for i in 0..8 {
+        cmp_swap_u64(&mut l[i], &mut h[i]);
+    }
+    sort8_u64(&mut l);
+    sort8_u64(&mut h);
+    [
+        (l[0] & 15) as usize,
+        (l[1].min(h[6]) & 15) as usize,
+        (l[2].min(h[5]) & 15) as usize,
+        (l[3].min(h[4]) & 15) as usize,
+        (l[4].min(h[3]) & 15) as usize,
+        (l[5].min(h[2]) & 15) as usize,
+        (l[6].min(h[1]) & 15) as usize,
+        (l[7].min(h[0]) & 15) as usize,
+    ]
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(crate) unsafe fn permute8_pd(
+    lo: std::arch::x86_64::__m256d,
+    hi: std::arch::x86_64::__m256d,
+    perm_lo: std::arch::x86_64::__m256i,
+    perm_hi: std::arch::x86_64::__m256i,
+    blend_lo: std::arch::x86_64::__m256d,
+    blend_hi: std::arch::x86_64::__m256d,
+) -> (std::arch::x86_64::__m256d, std::arch::x86_64::__m256d) {
+    use std::arch::x86_64::*;
+    let l0 = _mm256_castsi256_pd(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(lo), perm_lo));
+    let h0 = _mm256_castsi256_pd(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(hi), perm_lo));
+    let out_lo = _mm256_blendv_pd(l0, h0, blend_lo);
+    let l1 = _mm256_castsi256_pd(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(lo), perm_hi));
+    let h1 = _mm256_castsi256_pd(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(hi), perm_hi));
+    let out_hi = _mm256_blendv_pd(l1, h1, blend_hi);
+    (out_lo, out_hi)
+}
+
 /// Ultra-fast branchless Batcher bitonic half-cleaner on u64-packed (f32_bits << 3 | idx).
 /// For non-negative f32 costs, IEEE-754 bit order is strictly monotonic; returns 4 winning indices (0..7)
 /// with result[0] guaranteed to be the global minimum.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-fn select_top4_of_8_fast(pos_bits: [u32; 4], neg_bits: [u32; 4]) -> [usize; 4] {
+pub(crate) fn select_top4_of_8_fast(pos_bits: [u32; 4], neg_bits: [u32; 4]) -> [usize; 4] {
     let mut l0 = ((pos_bits[0] as u64) << 3) | 0;
     let mut l1 = ((pos_bits[1] as u64) << 3) | 1;
     let mut l2 = ((pos_bits[2] as u64) << 3) | 2;
@@ -2143,7 +2770,7 @@ fn select_top4_of_8_fast(pos_bits: [u32; 4], neg_bits: [u32; 4]) -> [usize; 4] {
     [(w0 & 7) as usize, (w1 & 7) as usize, (w2 & 7) as usize, (w3 & 7) as usize]
 }
 
-/// AVX2 + FMA 4-wide SoA Trellis kernel for EC-5 Ultra (M = 4 paths in parallel YMM registers, L = 32).
+/// AVX2 + FMA 4-wide SoA Trellis kernel for EC-5 Ultra (`M = 4`, `L = 63`, DSD256/DSD512).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 #[allow(clippy::too_many_arguments)]
@@ -2152,6 +2779,8 @@ unsafe fn modulate_channel5_ec_avx2(
     in_len: usize,
     start_bit: usize,
     total_bytes: usize,
+    d_scale: f64,
+    k_isi: f64,
     p: Ciff5Coeffs,
     terminal: &TerminalCost<5>,
     dither_type: DitherType,
@@ -2173,10 +2802,16 @@ unsafe fn modulate_channel5_ec_avx2(
 
     let mut rng = ditherer.rng;
     let mut prev_gauss = ditherer.prev_gauss;
+    let mut prev_gauss2 = ditherer.prev_gauss2;
+    let mut h_isi = ditherer.isi_h;
     let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
     let use_no_dither = matches!(dither_type, DitherType::None);
 
-    // Load SoA state into YMM registers (lane 0..3 = beam[0..3])
+    let mut prev_ymask: usize = ((beam[0].y >= 0.0) as usize)
+        | (((beam[1].y >= 0.0) as usize) << 1)
+        | (((beam[2].y >= 0.0) as usize) << 2)
+        | (((beam[3].y >= 0.0) as usize) << 3);
+
     let mut vs1 = _mm256_setr_pd(beam[0].s1, beam[1].s1, beam[2].s1, beam[3].s1);
     let mut vs2 = _mm256_setr_pd(beam[0].s2, beam[1].s2, beam[2].s2, beam[3].s2);
     let mut vs3 = _mm256_setr_pd(beam[0].s3, beam[1].s3, beam[2].s3, beam[3].s3);
@@ -2196,7 +2831,7 @@ unsafe fn modulate_channel5_ec_avx2(
         beam[3].bits as i64,
     );
 
-    let vleak = _mm256_set1_pd(0.999999);
+    let vleak = _mm256_set1_pd(p.leak);
     let vc1 = _mm256_set1_pd(CIFFR_5_C[0]);
     let vc2 = _mm256_set1_pd(CIFFR_5_C[1]);
     let vc3 = _mm256_set1_pd(CIFFR_5_C[2]);
@@ -2235,14 +2870,13 @@ unsafe fn modulate_channel5_ec_avx2(
             }
 
             let dither = if use_fast_gauss {
-                next_reg_hp_gauss(&mut rng, &mut prev_gauss)
+                next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
             } else if use_no_dither {
                 0.0
             } else {
-                ditherer.next_dither(dither_type)
+                ditherer.next_dither(dither_type) * d_scale
             };
 
-            // Precompute leaked states & resonator feedback bases off the critical serial chain
             let vu = _mm256_set1_pd(u);
             let s1_base = _mm256_mul_pd(vs1, vleak);
             let s2_base = _mm256_fnmadd_pd(vg1, vs3, _mm256_mul_pd(vs2, vleak));
@@ -2250,24 +2884,22 @@ unsafe fn modulate_channel5_ec_avx2(
             let s4_base = _mm256_fnmadd_pd(vg2, vs5, _mm256_mul_pd(vs4, vleak));
             let s5_base = _mm256_mul_pd(vs5, vleak);
 
-            // Single-FMA serial integrator update chain
             let ns1 = _mm256_fmadd_pd(vc1, _mm256_sub_pd(vu, vy), s1_base);
             let ns2 = _mm256_fmadd_pd(vc2, ns1, s2_base);
             let ns3 = _mm256_fmadd_pd(vc3, ns2, s3_base);
             let ns4 = _mm256_fmadd_pd(vc4, ns3, s4_base);
             let ns5 = _mm256_fmadd_pd(vc5, ns4, s5_base);
 
-            // Dual-tree parallel FMA accumulation for sigma
             let sig_a = _mm256_fmadd_pd(va3, ns3, _mm256_fmadd_pd(va1, ns1, _mm256_set1_pd(u + dither)));
             let sig_b = _mm256_fmadd_pd(va4, ns4, _mm256_mul_pd(va2, ns2));
             let sigma = _mm256_fmadd_pd(va5, ns5, _mm256_add_pd(sig_a, sig_b));
 
             let e_pos = _mm256_sub_pd(sigma, vone);
             let e_neg = _mm256_add_pd(sigma, vone);
-            let vc_pos = _mm256_fmadd_pd(e_pos, e_pos, vcost);
-            let vc_neg = _mm256_fmadd_pd(e_neg, e_neg, vcost);
+            let vpen = _mm256_mul_pd(_mm256_set1_pd(ISI_TRELLIS_WEIGHT * h_isi), vy);
+            let vc_pos = _mm256_add_pd(_mm256_fmadd_pd(e_pos, e_pos, vcost), _mm256_max_pd(_mm256_sub_pd(vzero, vpen), vzero));
+            let vc_neg = _mm256_add_pd(_mm256_fmadd_pd(e_neg, e_neg, vcost), _mm256_max_pd(vpen, vzero));
 
-            // Rank by error plus terminal cost, but only the error accumulates
             let mut vr_pos = vc_pos;
             let mut vr_neg = vc_neg;
             for ((w, b), free) in vt.iter().zip(vtb).zip(vfree) {
@@ -2308,11 +2940,15 @@ unsafe fn modulate_channel5_ec_avx2(
             let y_mask = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3);
             vy = _mm256_loadu_pd(Y_MASK_LUT[y_mask].as_ptr());
 
+            let head_flip = (b0 ^ ((prev_ymask >> p0) & 1)) as f64;
+            prev_ymask = y_mask;
+            h_isi = (h_isi + k_isi * (head_flip - ISI_TARGET_TR_TRELLIS))
+                .clamp(-ISI_MAX_H_TRELLIS, ISI_MAX_H_TRELLIS);
+
             let vcp_perm = _mm256_castsi256_pd(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(vc_pos), vperm));
             let vcn_perm = _mm256_castsi256_pd(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(vc_neg), vperm));
             let vcost_sel = _mm256_blendv_pd(vcp_perm, vcn_perm, vy);
 
-            // In-register YMM 64-bit path history shift & branchless ancestor pruning
             let vbits_perm = _mm256_permutevar8x32_epi32(vbits, vperm);
             let vnew_bits = _mm256_loadu_si256(Y_BIT_LUT[y_mask].as_ptr() as *const __m256i);
             vbits = _mm256_or_si256(_mm256_add_epi64(vbits_perm, vbits_perm), vnew_bits);
@@ -2326,8 +2962,6 @@ unsafe fn modulate_channel5_ec_avx2(
             vcost = _mm256_blendv_pd(vcost_sel, vprune_cost, vprune_mask);
         }
 
-        // Per-byte cost re-zeroing (clamped >= 0.0 for monotonic f32 bit sorting) and rare stability clamp
-        // The best-ranked path need not have the smallest error
         let m = _mm256_min_pd(vcost, _mm256_permute4x64_pd(vcost, 0x4E));
         let base_c = _mm256_min_pd(m, _mm256_permute_pd(m, 0x5));
         vcost = _mm256_max_pd(_mm256_sub_pd(vcost, base_c), vzero);
@@ -2337,15 +2971,11 @@ unsafe fn modulate_channel5_ec_avx2(
             let a = _mm256_andnot_pd(vsign_mask, v);
             over = _mm256_or_pd(over, _mm256_cmp_pd(a, vlimit, _CMP_NLE_UQ));
         }
-        // Same rule as `normalize_or_restart_beam5`
         over = _mm256_and_pd(over, _mm256_cmp_pd(vcost, vprune_cost, _CMP_NGE_UQ));
         if _mm256_movemask_pd(over) != 0 {
-            vs1 = vzero;
-            vs2 = vzero;
-            vs3 = vzero;
-            vs4 = vzero;
-            vs5 = vzero;
+            vs1 = vzero; vs2 = vzero; vs3 = vzero; vs4 = vzero; vs5 = vzero;
             vcost = _mm256_setr_pd(0.0, 1e20, 1e20, 1e20);
+            h_isi = 0.0;
         }
         ch_out[byte_idx] = byte_val;
     }
@@ -2353,7 +2983,9 @@ unsafe fn modulate_channel5_ec_avx2(
     if use_fast_gauss {
         ditherer.rng = rng;
         ditherer.prev_gauss = prev_gauss;
+        ditherer.prev_gauss2 = prev_gauss2;
     }
+    ditherer.isi_h = h_isi;
 
     let mut a1 = [0.0f64; 4]; let mut a2 = [0.0f64; 4]; let mut a3 = [0.0f64; 4];
     let mut a4 = [0.0f64; 4]; let mut a5 = [0.0f64; 4];
@@ -2376,7 +3008,306 @@ unsafe fn modulate_channel5_ec_avx2(
     }
 }
 
-/// AVX2 + FMA 4-wide SoA Trellis kernel for EC-7 Ultra (M = 4 paths in parallel YMM registers, L = 32).
+/// AVX2 + FMA 8-wide (2xYMM) SoA Trellis kernel for EC-5 Ultra (`M = 8`, `L = 63`, DSD64/DSD128).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn modulate_channel5_ec_avx2_m8(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    total_bytes: usize,
+    d_scale: f64,
+    k_isi: f64,
+    p: Ciff5Coeffs,
+    terminal: &TerminalCost<5>,
+    dither_type: DitherType,
+    ditherer: &mut DsdChannelDither,
+    w_period: usize,
+    beam: &mut [TrellisPath5; EC_MAX_BEAM],
+    ch_out: &mut [u8],
+) {
+    use std::arch::x86_64::*;
+
+    let scale = CIFFR_5_SCALE;
+    let inv_w = 1.0 / w_period as f64;
+    let mut cur_idx = start_bit / w_period;
+    let mut cur_phi = start_bit - cur_idx * w_period;
+    let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+    for _ in 0..cur_phi {
+        r0 += r1; r1 += r2; r2 += r3;
+    }
+
+    let mut rng = ditherer.rng;
+    let mut prev_gauss = ditherer.prev_gauss;
+    let mut prev_gauss2 = ditherer.prev_gauss2;
+    let mut h_isi = ditherer.isi_h;
+    let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
+    let use_no_dither = matches!(dither_type, DitherType::None);
+
+    let mut prev_ymask: usize = 0;
+    for k in 0..8 {
+        prev_ymask |= ((beam[k].y >= 0.0) as usize) << k;
+    }
+
+    let mut vs1_0 = _mm256_setr_pd(beam[0].s1, beam[1].s1, beam[2].s1, beam[3].s1);
+    let mut vs1_1 = _mm256_setr_pd(beam[4].s1, beam[5].s1, beam[6].s1, beam[7].s1);
+    let mut vs2_0 = _mm256_setr_pd(beam[0].s2, beam[1].s2, beam[2].s2, beam[3].s2);
+    let mut vs2_1 = _mm256_setr_pd(beam[4].s2, beam[5].s2, beam[6].s2, beam[7].s2);
+    let mut vs3_0 = _mm256_setr_pd(beam[0].s3, beam[1].s3, beam[2].s3, beam[3].s3);
+    let mut vs3_1 = _mm256_setr_pd(beam[4].s3, beam[5].s3, beam[6].s3, beam[7].s3);
+    let mut vs4_0 = _mm256_setr_pd(beam[0].s4, beam[1].s4, beam[2].s4, beam[3].s4);
+    let mut vs4_1 = _mm256_setr_pd(beam[4].s4, beam[5].s4, beam[6].s4, beam[7].s4);
+    let mut vs5_0 = _mm256_setr_pd(beam[0].s5, beam[1].s5, beam[2].s5, beam[3].s5);
+    let mut vs5_1 = _mm256_setr_pd(beam[4].s5, beam[5].s5, beam[6].s5, beam[7].s5);
+    let mut vy_0 = _mm256_setr_pd(beam[0].y, beam[1].y, beam[2].y, beam[3].y);
+    let mut vy_1 = _mm256_setr_pd(beam[4].y, beam[5].y, beam[6].y, beam[7].y);
+    let mut vcost_0 = _mm256_setr_pd(
+        beam[0].cost.min(1e20), beam[1].cost.min(1e20), beam[2].cost.min(1e20), beam[3].cost.min(1e20),
+    );
+    let mut vcost_1 = _mm256_setr_pd(
+        beam[4].cost.min(1e20), beam[5].cost.min(1e20), beam[6].cost.min(1e20), beam[7].cost.min(1e20),
+    );
+    let mut vbits_0 = _mm256_setr_epi64x(
+        beam[0].bits as i64, beam[1].bits as i64, beam[2].bits as i64, beam[3].bits as i64,
+    );
+    let mut vbits_1 = _mm256_setr_epi64x(
+        beam[4].bits as i64, beam[5].bits as i64, beam[6].bits as i64, beam[7].bits as i64,
+    );
+
+    let vleak = _mm256_set1_pd(p.leak);
+    let vc1 = _mm256_set1_pd(CIFFR_5_C[0]);
+    let vc2 = _mm256_set1_pd(CIFFR_5_C[1]);
+    let vc3 = _mm256_set1_pd(CIFFR_5_C[2]);
+    let vc4 = _mm256_set1_pd(CIFFR_5_C[3]);
+    let vc5 = _mm256_set1_pd(CIFFR_5_C[4]);
+    let vg1 = _mm256_set1_pd(p.g1);
+    let vg2 = _mm256_set1_pd(p.g2);
+    let va1 = _mm256_set1_pd(p.a[0]);
+    let va2 = _mm256_set1_pd(p.a[1]);
+    let va3 = _mm256_set1_pd(p.a[2]);
+    let va4 = _mm256_set1_pd(p.a[3]);
+    let va5 = _mm256_set1_pd(p.a[4]);
+    let vt = terminal.w.map(|row| row.map(|w| _mm256_set1_pd(w)));
+    let vtb = terminal.b.map(|b| _mm256_set1_pd(b));
+    let vfree = terminal.free.map(|v| _mm256_set1_pd(v));
+    let vone = _mm256_set1_pd(1.0);
+    let vzero = _mm256_setzero_pd();
+    let vprune_cost = _mm256_set1_pd(1e20);
+    let vsign_mask = _mm256_set1_pd(-0.0);
+    let vlimit = _mm256_set1_pd(TRELLIS_STATE_LIMIT);
+
+    let mut pos_lo = [0u32; 4];
+    let mut pos_hi = [0u32; 4];
+    let mut neg_lo = [0u32; 4];
+    let mut neg_hi = [0u32; 4];
+
+    for byte_idx in 0..total_bytes {
+        let mut byte_val = 0u8;
+        for bit in 0..8 {
+            let u = r0;
+            r0 += r1; r1 += r2; r2 += r3;
+            cur_phi += 1;
+            if cur_phi == w_period {
+                cur_phi = 0;
+                cur_idx += 1;
+                let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+            }
+
+            let dither = if use_fast_gauss {
+                next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
+            } else if use_no_dither {
+                0.0
+            } else {
+                ditherer.next_dither(dither_type) * d_scale
+            };
+
+            let vu = _mm256_set1_pd(u);
+            let vud = _mm256_set1_pd(u + dither);
+            let vw_isi = _mm256_set1_pd(ISI_TRELLIS_WEIGHT * h_isi);
+
+            let ns1_0 = _mm256_fmadd_pd(vc1, _mm256_sub_pd(vu, vy_0), _mm256_mul_pd(vs1_0, vleak));
+            let ns2_0 = _mm256_fmadd_pd(vc2, ns1_0, _mm256_fnmadd_pd(vg1, vs3_0, _mm256_mul_pd(vs2_0, vleak)));
+            let ns3_0 = _mm256_fmadd_pd(vc3, ns2_0, _mm256_mul_pd(vs3_0, vleak));
+            let ns4_0 = _mm256_fmadd_pd(vc4, ns3_0, _mm256_fnmadd_pd(vg2, vs5_0, _mm256_mul_pd(vs4_0, vleak)));
+            let ns5_0 = _mm256_fmadd_pd(vc5, ns4_0, _mm256_mul_pd(vs5_0, vleak));
+
+            let ns1_1 = _mm256_fmadd_pd(vc1, _mm256_sub_pd(vu, vy_1), _mm256_mul_pd(vs1_1, vleak));
+            let ns2_1 = _mm256_fmadd_pd(vc2, ns1_1, _mm256_fnmadd_pd(vg1, vs3_1, _mm256_mul_pd(vs2_1, vleak)));
+            let ns3_1 = _mm256_fmadd_pd(vc3, ns2_1, _mm256_mul_pd(vs3_1, vleak));
+            let ns4_1 = _mm256_fmadd_pd(vc4, ns3_1, _mm256_fnmadd_pd(vg2, vs5_1, _mm256_mul_pd(vs4_1, vleak)));
+            let ns5_1 = _mm256_fmadd_pd(vc5, ns4_1, _mm256_mul_pd(vs5_1, vleak));
+
+            let sig_a0 = _mm256_fmadd_pd(va3, ns3_0, _mm256_fmadd_pd(va1, ns1_0, vud));
+            let sig_b0 = _mm256_fmadd_pd(va4, ns4_0, _mm256_mul_pd(va2, ns2_0));
+            let sigma_0 = _mm256_fmadd_pd(va5, ns5_0, _mm256_add_pd(sig_a0, sig_b0));
+
+            let sig_a1 = _mm256_fmadd_pd(va3, ns3_1, _mm256_fmadd_pd(va1, ns1_1, vud));
+            let sig_b1 = _mm256_fmadd_pd(va4, ns4_1, _mm256_mul_pd(va2, ns2_1));
+            let sigma_1 = _mm256_fmadd_pd(va5, ns5_1, _mm256_add_pd(sig_a1, sig_b1));
+
+            let vpen_0 = _mm256_mul_pd(vw_isi, vy_0);
+            let vpen_1 = _mm256_mul_pd(vw_isi, vy_1);
+            let ep_0 = _mm256_sub_pd(sigma_0, vone);
+            let en_0 = _mm256_add_pd(sigma_0, vone);
+            let vc_pos_0 = _mm256_add_pd(_mm256_fmadd_pd(ep_0, ep_0, vcost_0), _mm256_max_pd(_mm256_sub_pd(vzero, vpen_0), vzero));
+            let vc_neg_0 = _mm256_add_pd(_mm256_fmadd_pd(en_0, en_0, vcost_0), _mm256_max_pd(vpen_0, vzero));
+
+            let ep_1 = _mm256_sub_pd(sigma_1, vone);
+            let en_1 = _mm256_add_pd(sigma_1, vone);
+            let vc_pos_1 = _mm256_add_pd(_mm256_fmadd_pd(ep_1, ep_1, vcost_1), _mm256_max_pd(_mm256_sub_pd(vzero, vpen_1), vzero));
+            let vc_neg_1 = _mm256_add_pd(_mm256_fmadd_pd(en_1, en_1, vcost_1), _mm256_max_pd(vpen_1, vzero));
+
+            let mut vr_pos_0 = vc_pos_0;
+            let mut vr_neg_0 = vc_neg_0;
+            let mut vr_pos_1 = vc_pos_1;
+            let mut vr_neg_1 = vc_neg_1;
+
+            for ((w, b), free) in vt.iter().zip(vtb).zip(vfree) {
+                let bvu = _mm256_mul_pd(b, vu);
+                let qa0 = _mm256_fmadd_pd(w[4], ns5_0, _mm256_fmadd_pd(w[2], ns3_0, _mm256_fmadd_pd(w[0], ns1_0, bvu)));
+                let qb0 = _mm256_fmadd_pd(w[3], ns4_0, _mm256_mul_pd(w[1], ns2_0));
+                let q0 = _mm256_add_pd(qa0, qb0);
+                let qp0 = _mm256_max_pd(_mm256_sub_pd(_mm256_andnot_pd(vsign_mask, _mm256_sub_pd(q0, b)), free), vzero);
+                let qn0 = _mm256_max_pd(_mm256_sub_pd(_mm256_andnot_pd(vsign_mask, _mm256_add_pd(q0, b)), free), vzero);
+                vr_pos_0 = _mm256_fmadd_pd(qp0, qp0, vr_pos_0);
+                vr_neg_0 = _mm256_fmadd_pd(qn0, qn0, vr_neg_0);
+
+                let qa1 = _mm256_fmadd_pd(w[4], ns5_1, _mm256_fmadd_pd(w[2], ns3_1, _mm256_fmadd_pd(w[0], ns1_1, bvu)));
+                let qb1 = _mm256_fmadd_pd(w[3], ns4_1, _mm256_mul_pd(w[1], ns2_1));
+                let q1 = _mm256_add_pd(qa1, qb1);
+                let qp1 = _mm256_max_pd(_mm256_sub_pd(_mm256_andnot_pd(vsign_mask, _mm256_sub_pd(q1, b)), free), vzero);
+                let qn1 = _mm256_max_pd(_mm256_sub_pd(_mm256_andnot_pd(vsign_mask, _mm256_add_pd(q1, b)), free), vzero);
+                vr_pos_1 = _mm256_fmadd_pd(qp1, qp1, vr_pos_1);
+                vr_neg_1 = _mm256_fmadd_pd(qn1, qn1, vr_neg_1);
+            }
+
+            _mm_storeu_si128(pos_lo.as_mut_ptr() as *mut __m128i, _mm_castps_si128(_mm256_cvtpd_ps(vr_pos_0)));
+            _mm_storeu_si128(pos_hi.as_mut_ptr() as *mut __m128i, _mm_castps_si128(_mm256_cvtpd_ps(vr_pos_1)));
+            _mm_storeu_si128(neg_lo.as_mut_ptr() as *mut __m128i, _mm_castps_si128(_mm256_cvtpd_ps(vr_neg_0)));
+            _mm_storeu_si128(neg_hi.as_mut_ptr() as *mut __m128i, _mm256_castsi256_si128(_mm256_castps_si256(_mm256_castps128_ps256(_mm256_cvtpd_ps(vr_neg_1)))));
+
+            let w = select_top8_of_16_fast(pos_lo, pos_hi, neg_lo, neg_hi);
+            let perm_lo = _mm256_setr_epi64x(
+                LANE_PERM_64[w[0] & 3], LANE_PERM_64[w[1] & 3], LANE_PERM_64[w[2] & 3], LANE_PERM_64[w[3] & 3],
+            );
+            let perm_hi = _mm256_setr_epi64x(
+                LANE_PERM_64[w[4] & 3], LANE_PERM_64[w[5] & 3], LANE_PERM_64[w[6] & 3], LANE_PERM_64[w[7] & 3],
+            );
+            let hi_lo = (((w[0] >> 2) & 1) | (((w[1] >> 2) & 1) << 1) | (((w[2] >> 2) & 1) << 2) | (((w[3] >> 2) & 1) << 3)) & 15;
+            let hi_hi = (((w[4] >> 2) & 1) | (((w[5] >> 2) & 1) << 1) | (((w[6] >> 2) & 1) << 2) | (((w[7] >> 2) & 1) << 3)) & 15;
+            let blend_lo = _mm256_loadu_pd(BLEND_HI_LUT[hi_lo].as_ptr());
+            let blend_hi = _mm256_loadu_pd(BLEND_HI_LUT[hi_hi].as_ptr());
+
+            (vs1_0, vs1_1) = permute8_pd(ns1_0, ns1_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs2_0, vs2_1) = permute8_pd(ns2_0, ns2_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs3_0, vs3_1) = permute8_pd(ns3_0, ns3_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs4_0, vs4_1) = permute8_pd(ns4_0, ns4_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs5_0, vs5_1) = permute8_pd(ns5_0, ns5_1, perm_lo, perm_hi, blend_lo, blend_hi);
+
+            let y_lo = (((w[0] & 8) == 0) as usize)
+                | ((((w[1] & 8) == 0) as usize) << 1)
+                | ((((w[2] & 8) == 0) as usize) << 2)
+                | ((((w[3] & 8) == 0) as usize) << 3);
+            let y_hi = (((w[4] & 8) == 0) as usize)
+                | ((((w[5] & 8) == 0) as usize) << 1)
+                | ((((w[6] & 8) == 0) as usize) << 2)
+                | ((((w[7] & 8) == 0) as usize) << 3);
+            vy_0 = _mm256_loadu_pd(Y_MASK_LUT[y_lo].as_ptr());
+            vy_1 = _mm256_loadu_pd(Y_MASK_LUT[y_hi].as_ptr());
+
+            let p0_full = w[0] & 7;
+            let b0 = y_lo & 1;
+            let head_flip = (b0 ^ ((prev_ymask >> p0_full) & 1)) as f64;
+            prev_ymask = y_lo | (y_hi << 4);
+            h_isi = (h_isi + k_isi * (head_flip - ISI_TARGET_TR_TRELLIS))
+                .clamp(-ISI_MAX_H_TRELLIS, ISI_MAX_H_TRELLIS);
+
+            let (vcp_0, vcp_1) = permute8_pd(vc_pos_0, vc_pos_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            let (vcn_0, vcn_1) = permute8_pd(vc_neg_0, vc_neg_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            let vcsel_0 = _mm256_blendv_pd(vcp_0, vcn_0, vy_0);
+            let vcsel_1 = _mm256_blendv_pd(vcp_1, vcn_1, vy_1);
+
+            let (vbp_0, vbp_1) = permute8_pd(
+                _mm256_castsi256_pd(vbits_0), _mm256_castsi256_pd(vbits_1),
+                perm_lo, perm_hi, blend_lo, blend_hi,
+            );
+            let vb0 = _mm256_castpd_si256(vbp_0);
+            let vb1 = _mm256_castpd_si256(vbp_1);
+            vbits_0 = _mm256_or_si256(
+                _mm256_add_epi64(vb0, vb0),
+                _mm256_loadu_si256(Y_BIT_LUT[y_lo].as_ptr() as *const __m256i),
+            );
+            vbits_1 = _mm256_or_si256(
+                _mm256_add_epi64(vb1, vb1),
+                _mm256_loadu_si256(Y_BIT_LUT[y_hi].as_ptr() as *const __m256i),
+            );
+
+            let vanc_0 = _mm256_castsi256_pd(_mm256_slli_epi64(vbits_0, (64 - EC_TRACEBACK) as i32));
+            let vanc_1 = _mm256_castsi256_pd(_mm256_slli_epi64(vbits_1, (64 - EC_TRACEBACK) as i32));
+            let out_bit = (_mm256_movemask_pd(vanc_0) & 1) as u8;
+            byte_val |= out_bit << bit;
+
+            let vanc0 = _mm256_permute4x64_pd(vanc_0, 0x00);
+            vcost_0 = _mm256_blendv_pd(vcsel_0, vprune_cost, _mm256_xor_pd(vanc_0, vanc0));
+            vcost_1 = _mm256_blendv_pd(vcsel_1, vprune_cost, _mm256_xor_pd(vanc_1, vanc0));
+        }
+
+        let m01 = _mm256_min_pd(vcost_0, vcost_1);
+        let m = _mm256_min_pd(m01, _mm256_permute4x64_pd(m01, 0x4E));
+        let base_c = _mm256_min_pd(m, _mm256_permute_pd(m, 0x5));
+        vcost_0 = _mm256_max_pd(_mm256_sub_pd(vcost_0, base_c), vzero);
+        vcost_1 = _mm256_max_pd(_mm256_sub_pd(vcost_1, base_c), vzero);
+
+        let mut ov0 = vzero;
+        let mut ov1 = vzero;
+        for (v0, v1) in [(vs1_0, vs1_1), (vs2_0, vs2_1), (vs3_0, vs3_1), (vs4_0, vs4_1), (vs5_0, vs5_1)] {
+            ov0 = _mm256_or_pd(ov0, _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, v0), vlimit, _CMP_NLE_UQ));
+            ov1 = _mm256_or_pd(ov1, _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, v1), vlimit, _CMP_NLE_UQ));
+        }
+        ov0 = _mm256_and_pd(ov0, _mm256_cmp_pd(vcost_0, vprune_cost, _CMP_NGE_UQ));
+        ov1 = _mm256_and_pd(ov1, _mm256_cmp_pd(vcost_1, vprune_cost, _CMP_NGE_UQ));
+        if (_mm256_movemask_pd(ov0) | _mm256_movemask_pd(ov1)) != 0 {
+            vs1_0 = vzero; vs2_0 = vzero; vs3_0 = vzero; vs4_0 = vzero; vs5_0 = vzero;
+            vs1_1 = vzero; vs2_1 = vzero; vs3_1 = vzero; vs4_1 = vzero; vs5_1 = vzero;
+            vcost_0 = _mm256_setr_pd(0.0, 1e20, 1e20, 1e20);
+            vcost_1 = vprune_cost;
+            h_isi = 0.0;
+        }
+        ch_out[byte_idx] = byte_val;
+    }
+
+    if use_fast_gauss {
+        ditherer.rng = rng;
+        ditherer.prev_gauss = prev_gauss;
+        ditherer.prev_gauss2 = prev_gauss2;
+    }
+    ditherer.isi_h = h_isi;
+
+    let mut a1 = [0.0f64; 8]; let mut a2 = [0.0f64; 8]; let mut a3 = [0.0f64; 8];
+    let mut a4 = [0.0f64; 8]; let mut a5 = [0.0f64; 8];
+    let mut ay = [0.0f64; 8]; let mut ac = [0.0f64; 8]; let mut ab = [0u64; 8];
+    _mm256_storeu_pd(a1.as_mut_ptr(), vs1_0); _mm256_storeu_pd(a1.as_mut_ptr().add(4), vs1_1);
+    _mm256_storeu_pd(a2.as_mut_ptr(), vs2_0); _mm256_storeu_pd(a2.as_mut_ptr().add(4), vs2_1);
+    _mm256_storeu_pd(a3.as_mut_ptr(), vs3_0); _mm256_storeu_pd(a3.as_mut_ptr().add(4), vs3_1);
+    _mm256_storeu_pd(a4.as_mut_ptr(), vs4_0); _mm256_storeu_pd(a4.as_mut_ptr().add(4), vs4_1);
+    _mm256_storeu_pd(a5.as_mut_ptr(), vs5_0); _mm256_storeu_pd(a5.as_mut_ptr().add(4), vs5_1);
+    _mm256_storeu_pd(ay.as_mut_ptr(), vy_0); _mm256_storeu_pd(ay.as_mut_ptr().add(4), vy_1);
+    _mm256_storeu_pd(ac.as_mut_ptr(), vcost_0); _mm256_storeu_pd(ac.as_mut_ptr().add(4), vcost_1);
+    _mm256_storeu_si256(ab.as_mut_ptr() as *mut __m256i, vbits_0);
+    _mm256_storeu_si256(ab.as_mut_ptr().add(4) as *mut __m256i, vbits_1);
+    for k in 0..8 {
+        beam[k] = TrellisPath5 {
+            s1: a1[k], s2: a2[k], s3: a3[k], s4: a4[k], s5: a5[k],
+            y: ay[k],
+            cost: if ac[k] >= 1e19 { 1e30 } else { ac[k] },
+            bits: ab[k],
+        };
+    }
+}
+
+/// AVX2 + FMA 4-wide SoA Trellis kernel for EC-7 Ultra (`M = 4`, `L = 63`, DSD256/DSD512).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 #[allow(clippy::too_many_arguments)]
@@ -2385,6 +3316,8 @@ unsafe fn modulate_channel7_ec_avx2(
     in_len: usize,
     start_bit: usize,
     total_bytes: usize,
+    d_scale: f64,
+    k_isi: f64,
     p: Ciff7Coeffs,
     terminal: &TerminalCost<7>,
     dither_type: DitherType,
@@ -2406,8 +3339,15 @@ unsafe fn modulate_channel7_ec_avx2(
 
     let mut rng = ditherer.rng;
     let mut prev_gauss = ditherer.prev_gauss;
+    let mut prev_gauss2 = ditherer.prev_gauss2;
+    let mut h_isi = ditherer.isi_h;
     let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
     let use_no_dither = matches!(dither_type, DitherType::None);
+
+    let mut prev_ymask: usize = ((beam[0].y >= 0.0) as usize)
+        | (((beam[1].y >= 0.0) as usize) << 1)
+        | (((beam[2].y >= 0.0) as usize) << 2)
+        | (((beam[3].y >= 0.0) as usize) << 3);
 
     let mut vs1 = _mm256_setr_pd(beam[0].s1, beam[1].s1, beam[2].s1, beam[3].s1);
     let mut vs2 = _mm256_setr_pd(beam[0].s2, beam[1].s2, beam[2].s2, beam[3].s2);
@@ -2430,7 +3370,7 @@ unsafe fn modulate_channel7_ec_avx2(
         beam[3].bits as i64,
     );
 
-    let vleak = _mm256_set1_pd(0.999999);
+    let vleak = _mm256_set1_pd(p.leak);
     let vc1 = _mm256_set1_pd(CIFFR_7_C[0]);
     let vc2 = _mm256_set1_pd(CIFFR_7_C[1]);
     let vc3 = _mm256_set1_pd(CIFFR_7_C[2]);
@@ -2474,14 +3414,13 @@ unsafe fn modulate_channel7_ec_avx2(
             }
 
             let dither = if use_fast_gauss {
-                next_reg_hp_gauss(&mut rng, &mut prev_gauss)
+                next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
             } else if use_no_dither {
                 0.0
             } else {
-                ditherer.next_dither(dither_type)
+                ditherer.next_dither(dither_type) * d_scale
             };
 
-            // Precompute leaked states & resonator feedback bases in parallel off the critical serial chain
             let vu = _mm256_set1_pd(u);
             let s1_base = _mm256_mul_pd(vs1, vleak);
             let s2_base = _mm256_fnmadd_pd(vg1, vs3, _mm256_mul_pd(vs2, vleak));
@@ -2491,7 +3430,6 @@ unsafe fn modulate_channel7_ec_avx2(
             let s6_base = _mm256_fnmadd_pd(vg3, vs7, _mm256_mul_pd(vs6, vleak));
             let s7_base = _mm256_mul_pd(vs7, vleak);
 
-            // Single-FMA serial integrator update chain (1 FMA per stage instead of 3 serial ops)
             let ns1 = _mm256_fmadd_pd(vc1, _mm256_sub_pd(vu, vy), s1_base);
             let ns2 = _mm256_fmadd_pd(vc2, ns1, s2_base);
             let ns3 = _mm256_fmadd_pd(vc3, ns2, s3_base);
@@ -2500,17 +3438,16 @@ unsafe fn modulate_channel7_ec_avx2(
             let ns6 = _mm256_fmadd_pd(vc6, ns5, s6_base);
             let ns7 = _mm256_fmadd_pd(vc7, ns6, s7_base);
 
-            // Dual-tree parallel FMA accumulation for sigma
             let sig_a = _mm256_fmadd_pd(va5, ns5, _mm256_fmadd_pd(va3, ns3, _mm256_fmadd_pd(va1, ns1, _mm256_set1_pd(u + dither))));
             let sig_b = _mm256_fmadd_pd(va6, ns6, _mm256_fmadd_pd(va4, ns4, _mm256_mul_pd(va2, ns2)));
             let sigma = _mm256_fmadd_pd(va7, ns7, _mm256_add_pd(sig_a, sig_b));
 
             let e_pos = _mm256_sub_pd(sigma, vone);
             let e_neg = _mm256_add_pd(sigma, vone);
-            let vc_pos = _mm256_fmadd_pd(e_pos, e_pos, vcost);
-            let vc_neg = _mm256_fmadd_pd(e_neg, e_neg, vcost);
+            let vpen = _mm256_mul_pd(_mm256_set1_pd(ISI_TRELLIS_WEIGHT * h_isi), vy);
+            let vc_pos = _mm256_add_pd(_mm256_fmadd_pd(e_pos, e_pos, vcost), _mm256_max_pd(_mm256_sub_pd(vzero, vpen), vzero));
+            let vc_neg = _mm256_add_pd(_mm256_fmadd_pd(e_neg, e_neg, vcost), _mm256_max_pd(vpen, vzero));
 
-            // Rank by error plus terminal cost, but only the error accumulates
             let mut vr_pos = vc_pos;
             let mut vr_neg = vc_neg;
             for ((w, b), free) in vt.iter().zip(vtb).zip(vfree) {
@@ -2553,12 +3490,15 @@ unsafe fn modulate_channel7_ec_avx2(
             let y_mask = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3);
             vy = _mm256_loadu_pd(Y_MASK_LUT[y_mask].as_ptr());
 
-            // Permute vc_pos & vc_neg directly in YMM registers (eliminates c_all store-to-load stall)
+            let head_flip = (b0 ^ ((prev_ymask >> p0) & 1)) as f64;
+            prev_ymask = y_mask;
+            h_isi = (h_isi + k_isi * (head_flip - ISI_TARGET_TR_TRELLIS))
+                .clamp(-ISI_MAX_H_TRELLIS, ISI_MAX_H_TRELLIS);
+
             let vcp_perm = _mm256_castsi256_pd(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(vc_pos), vperm));
             let vcn_perm = _mm256_castsi256_pd(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(vc_neg), vperm));
             let vcost_sel = _mm256_blendv_pd(vcp_perm, vcn_perm, vy);
 
-            // In-register YMM 64-bit path history shift & branchless ancestor pruning
             let vbits_perm = _mm256_permutevar8x32_epi32(vbits, vperm);
             let vnew_bits = _mm256_loadu_si256(Y_BIT_LUT[y_mask].as_ptr() as *const __m256i);
             vbits = _mm256_or_si256(_mm256_add_epi64(vbits_perm, vbits_perm), vnew_bits);
@@ -2572,7 +3512,6 @@ unsafe fn modulate_channel7_ec_avx2(
             vcost = _mm256_blendv_pd(vcost_sel, vprune_cost, vprune_mask);
         }
 
-        // The best-ranked path need not have the smallest error
         let m = _mm256_min_pd(vcost, _mm256_permute4x64_pd(vcost, 0x4E));
         let base_c = _mm256_min_pd(m, _mm256_permute_pd(m, 0x5));
         vcost = _mm256_max_pd(_mm256_sub_pd(vcost, base_c), vzero);
@@ -2582,17 +3521,12 @@ unsafe fn modulate_channel7_ec_avx2(
             let a = _mm256_andnot_pd(vsign_mask, v);
             over = _mm256_or_pd(over, _mm256_cmp_pd(a, vlimit, _CMP_NLE_UQ));
         }
-        // Same rule as `normalize_or_restart_beam7`
         over = _mm256_and_pd(over, _mm256_cmp_pd(vcost, vprune_cost, _CMP_NGE_UQ));
         if _mm256_movemask_pd(over) != 0 {
-            vs1 = vzero;
-            vs2 = vzero;
-            vs3 = vzero;
-            vs4 = vzero;
-            vs5 = vzero;
-            vs6 = vzero;
-            vs7 = vzero;
+            vs1 = vzero; vs2 = vzero; vs3 = vzero; vs4 = vzero;
+            vs5 = vzero; vs6 = vzero; vs7 = vzero;
             vcost = _mm256_setr_pd(0.0, 1e20, 1e20, 1e20);
+            h_isi = 0.0;
         }
         ch_out[byte_idx] = byte_val;
     }
@@ -2600,7 +3534,9 @@ unsafe fn modulate_channel7_ec_avx2(
     if use_fast_gauss {
         ditherer.rng = rng;
         ditherer.prev_gauss = prev_gauss;
+        ditherer.prev_gauss2 = prev_gauss2;
     }
+    ditherer.isi_h = h_isi;
 
     let mut a1 = [0.0f64; 4]; let mut a2 = [0.0f64; 4]; let mut a3 = [0.0f64; 4];
     let mut a4 = [0.0f64; 4]; let mut a5 = [0.0f64; 4]; let mut a6 = [0.0f64; 4];
@@ -2626,12 +3562,334 @@ unsafe fn modulate_channel7_ec_avx2(
     }
 }
 
+/// AVX2 + FMA 8-wide (2xYMM) SoA Trellis kernel for EC-7 Ultra (`M = 8`, `L = 63`, DSD64/DSD128).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn modulate_channel7_ec_avx2_m8(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    total_bytes: usize,
+    d_scale: f64,
+    k_isi: f64,
+    p: Ciff7Coeffs,
+    terminal: &TerminalCost<7>,
+    dither_type: DitherType,
+    ditherer: &mut DsdChannelDither,
+    w_period: usize,
+    beam: &mut [TrellisPath7; EC_MAX_BEAM],
+    ch_out: &mut [u8],
+) {
+    use std::arch::x86_64::*;
+
+    let scale = CIFFR_7_SCALE;
+    let inv_w = 1.0 / w_period as f64;
+    let mut cur_idx = start_bit / w_period;
+    let mut cur_phi = start_bit - cur_idx * w_period;
+    let (mut r0, mut r1, mut r2, mut r3) = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+    for _ in 0..cur_phi {
+        r0 += r1; r1 += r2; r2 += r3;
+    }
+
+    let mut rng = ditherer.rng;
+    let mut prev_gauss = ditherer.prev_gauss;
+    let mut prev_gauss2 = ditherer.prev_gauss2;
+    let mut h_isi = ditherer.isi_h;
+    let use_fast_gauss = matches!(dither_type, DitherType::Gauss);
+    let use_no_dither = matches!(dither_type, DitherType::None);
+
+    let mut prev_ymask: usize = 0;
+    for k in 0..8 {
+        prev_ymask |= ((beam[k].y >= 0.0) as usize) << k;
+    }
+
+    let mut vs1_0 = _mm256_setr_pd(beam[0].s1, beam[1].s1, beam[2].s1, beam[3].s1);
+    let mut vs1_1 = _mm256_setr_pd(beam[4].s1, beam[5].s1, beam[6].s1, beam[7].s1);
+    let mut vs2_0 = _mm256_setr_pd(beam[0].s2, beam[1].s2, beam[2].s2, beam[3].s2);
+    let mut vs2_1 = _mm256_setr_pd(beam[4].s2, beam[5].s2, beam[6].s2, beam[7].s2);
+    let mut vs3_0 = _mm256_setr_pd(beam[0].s3, beam[1].s3, beam[2].s3, beam[3].s3);
+    let mut vs3_1 = _mm256_setr_pd(beam[4].s3, beam[5].s3, beam[6].s3, beam[7].s3);
+    let mut vs4_0 = _mm256_setr_pd(beam[0].s4, beam[1].s4, beam[2].s4, beam[3].s4);
+    let mut vs4_1 = _mm256_setr_pd(beam[4].s4, beam[5].s4, beam[6].s4, beam[7].s4);
+    let mut vs5_0 = _mm256_setr_pd(beam[0].s5, beam[1].s5, beam[2].s5, beam[3].s5);
+    let mut vs5_1 = _mm256_setr_pd(beam[4].s5, beam[5].s5, beam[6].s5, beam[7].s5);
+    let mut vs6_0 = _mm256_setr_pd(beam[0].s6, beam[1].s6, beam[2].s6, beam[3].s6);
+    let mut vs6_1 = _mm256_setr_pd(beam[4].s6, beam[5].s6, beam[6].s6, beam[7].s6);
+    let mut vs7_0 = _mm256_setr_pd(beam[0].s7, beam[1].s7, beam[2].s7, beam[3].s7);
+    let mut vs7_1 = _mm256_setr_pd(beam[4].s7, beam[5].s7, beam[6].s7, beam[7].s7);
+    let mut vy_0 = _mm256_setr_pd(beam[0].y, beam[1].y, beam[2].y, beam[3].y);
+    let mut vy_1 = _mm256_setr_pd(beam[4].y, beam[5].y, beam[6].y, beam[7].y);
+    let mut vcost_0 = _mm256_setr_pd(
+        beam[0].cost.min(1e20), beam[1].cost.min(1e20), beam[2].cost.min(1e20), beam[3].cost.min(1e20),
+    );
+    let mut vcost_1 = _mm256_setr_pd(
+        beam[4].cost.min(1e20), beam[5].cost.min(1e20), beam[6].cost.min(1e20), beam[7].cost.min(1e20),
+    );
+    let mut vbits_0 = _mm256_setr_epi64x(
+        beam[0].bits as i64, beam[1].bits as i64, beam[2].bits as i64, beam[3].bits as i64,
+    );
+    let mut vbits_1 = _mm256_setr_epi64x(
+        beam[4].bits as i64, beam[5].bits as i64, beam[6].bits as i64, beam[7].bits as i64,
+    );
+
+    let vleak = _mm256_set1_pd(p.leak);
+    let vc1 = _mm256_set1_pd(CIFFR_7_C[0]);
+    let vc2 = _mm256_set1_pd(CIFFR_7_C[1]);
+    let vc3 = _mm256_set1_pd(CIFFR_7_C[2]);
+    let vc4 = _mm256_set1_pd(CIFFR_7_C[3]);
+    let vc5 = _mm256_set1_pd(CIFFR_7_C[4]);
+    let vc6 = _mm256_set1_pd(CIFFR_7_C[5]);
+    let vc7 = _mm256_set1_pd(CIFFR_7_C[6]);
+    let vg1 = _mm256_set1_pd(p.g1);
+    let vg2 = _mm256_set1_pd(p.g2);
+    let vg3 = _mm256_set1_pd(p.g3);
+    let va1 = _mm256_set1_pd(p.a[0]);
+    let va2 = _mm256_set1_pd(p.a[1]);
+    let va3 = _mm256_set1_pd(p.a[2]);
+    let va4 = _mm256_set1_pd(p.a[3]);
+    let va5 = _mm256_set1_pd(p.a[4]);
+    let va6 = _mm256_set1_pd(p.a[5]);
+    let va7 = _mm256_set1_pd(p.a[6]);
+    let vt = terminal.w.map(|row| row.map(|w| _mm256_set1_pd(w)));
+    let vtb = terminal.b.map(|b| _mm256_set1_pd(b));
+    let vfree = terminal.free.map(|v| _mm256_set1_pd(v));
+    let vone = _mm256_set1_pd(1.0);
+    let vzero = _mm256_setzero_pd();
+    let vprune_cost = _mm256_set1_pd(1e20);
+    let vsign_mask = _mm256_set1_pd(-0.0);
+    let vlimit = _mm256_set1_pd(TRELLIS_STATE_LIMIT);
+
+    let mut pos_lo = [0u32; 4];
+    let mut pos_hi = [0u32; 4];
+    let mut neg_lo = [0u32; 4];
+    let mut neg_hi = [0u32; 4];
+
+    for byte_idx in 0..total_bytes {
+        let mut byte_val = 0u8;
+        for bit in 0..8 {
+            let u = r0;
+            r0 += r1; r1 += r2; r2 += r3;
+            cur_phi += 1;
+            if cur_phi == w_period {
+                cur_phi = 0;
+                cur_idx += 1;
+                let d = load_hermite_forward_diffs(pcm, in_len, cur_idx, inv_w, scale);
+                r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+            }
+
+            let dither = if use_fast_gauss {
+                next_reg_hp_gauss(&mut rng, &mut prev_gauss, &mut prev_gauss2, d_scale)
+            } else if use_no_dither {
+                0.0
+            } else {
+                ditherer.next_dither(dither_type) * d_scale
+            };
+
+            let vu = _mm256_set1_pd(u);
+            let vud = _mm256_set1_pd(u + dither);
+            let vw_isi = _mm256_set1_pd(ISI_TRELLIS_WEIGHT * h_isi);
+
+            let ns1_0 = _mm256_fmadd_pd(vc1, _mm256_sub_pd(vu, vy_0), _mm256_mul_pd(vs1_0, vleak));
+            let ns2_0 = _mm256_fmadd_pd(vc2, ns1_0, _mm256_fnmadd_pd(vg1, vs3_0, _mm256_mul_pd(vs2_0, vleak)));
+            let ns3_0 = _mm256_fmadd_pd(vc3, ns2_0, _mm256_mul_pd(vs3_0, vleak));
+            let ns4_0 = _mm256_fmadd_pd(vc4, ns3_0, _mm256_fnmadd_pd(vg2, vs5_0, _mm256_mul_pd(vs4_0, vleak)));
+            let ns5_0 = _mm256_fmadd_pd(vc5, ns4_0, _mm256_mul_pd(vs5_0, vleak));
+            let ns6_0 = _mm256_fmadd_pd(vc6, ns5_0, _mm256_fnmadd_pd(vg3, vs7_0, _mm256_mul_pd(vs6_0, vleak)));
+            let ns7_0 = _mm256_fmadd_pd(vc7, ns6_0, _mm256_mul_pd(vs7_0, vleak));
+
+            let ns1_1 = _mm256_fmadd_pd(vc1, _mm256_sub_pd(vu, vy_1), _mm256_mul_pd(vs1_1, vleak));
+            let ns2_1 = _mm256_fmadd_pd(vc2, ns1_1, _mm256_fnmadd_pd(vg1, vs3_1, _mm256_mul_pd(vs2_1, vleak)));
+            let ns3_1 = _mm256_fmadd_pd(vc3, ns2_1, _mm256_mul_pd(vs3_1, vleak));
+            let ns4_1 = _mm256_fmadd_pd(vc4, ns3_1, _mm256_fnmadd_pd(vg2, vs5_1, _mm256_mul_pd(vs4_1, vleak)));
+            let ns5_1 = _mm256_fmadd_pd(vc5, ns4_1, _mm256_mul_pd(vs5_1, vleak));
+            let ns6_1 = _mm256_fmadd_pd(vc6, ns5_1, _mm256_fnmadd_pd(vg3, vs7_1, _mm256_mul_pd(vs6_1, vleak)));
+            let ns7_1 = _mm256_fmadd_pd(vc7, ns6_1, _mm256_mul_pd(vs7_1, vleak));
+
+            let sig_a0 = _mm256_fmadd_pd(va5, ns5_0, _mm256_fmadd_pd(va3, ns3_0, _mm256_fmadd_pd(va1, ns1_0, vud)));
+            let sig_b0 = _mm256_fmadd_pd(va6, ns6_0, _mm256_fmadd_pd(va4, ns4_0, _mm256_mul_pd(va2, ns2_0)));
+            let sigma_0 = _mm256_fmadd_pd(va7, ns7_0, _mm256_add_pd(sig_a0, sig_b0));
+
+            let sig_a1 = _mm256_fmadd_pd(va5, ns5_1, _mm256_fmadd_pd(va3, ns3_1, _mm256_fmadd_pd(va1, ns1_1, vud)));
+            let sig_b1 = _mm256_fmadd_pd(va6, ns6_1, _mm256_fmadd_pd(va4, ns4_1, _mm256_mul_pd(va2, ns2_1)));
+            let sigma_1 = _mm256_fmadd_pd(va7, ns7_1, _mm256_add_pd(sig_a1, sig_b1));
+
+            let vpen_0 = _mm256_mul_pd(vw_isi, vy_0);
+            let vpen_1 = _mm256_mul_pd(vw_isi, vy_1);
+            let ep_0 = _mm256_sub_pd(sigma_0, vone);
+            let en_0 = _mm256_add_pd(sigma_0, vone);
+            let vc_pos_0 = _mm256_add_pd(_mm256_fmadd_pd(ep_0, ep_0, vcost_0), _mm256_max_pd(_mm256_sub_pd(vzero, vpen_0), vzero));
+            let vc_neg_0 = _mm256_add_pd(_mm256_fmadd_pd(en_0, en_0, vcost_0), _mm256_max_pd(vpen_0, vzero));
+
+            let ep_1 = _mm256_sub_pd(sigma_1, vone);
+            let en_1 = _mm256_add_pd(sigma_1, vone);
+            let vc_pos_1 = _mm256_add_pd(_mm256_fmadd_pd(ep_1, ep_1, vcost_1), _mm256_max_pd(_mm256_sub_pd(vzero, vpen_1), vzero));
+            let vc_neg_1 = _mm256_add_pd(_mm256_fmadd_pd(en_1, en_1, vcost_1), _mm256_max_pd(vpen_1, vzero));
+
+            let mut vr_pos_0 = vc_pos_0;
+            let mut vr_neg_0 = vc_neg_0;
+            let mut vr_pos_1 = vc_pos_1;
+            let mut vr_neg_1 = vc_neg_1;
+
+            for ((w, b), free) in vt.iter().zip(vtb).zip(vfree) {
+                let bvu = _mm256_mul_pd(b, vu);
+                let qa0 = _mm256_fmadd_pd(w[6], ns7_0, _mm256_fmadd_pd(w[4], ns5_0, _mm256_fmadd_pd(w[2], ns3_0, _mm256_fmadd_pd(w[0], ns1_0, bvu))));
+                let qb0 = _mm256_fmadd_pd(w[5], ns6_0, _mm256_fmadd_pd(w[3], ns4_0, _mm256_mul_pd(w[1], ns2_0)));
+                let q0 = _mm256_add_pd(qa0, qb0);
+                let qp0 = _mm256_max_pd(_mm256_sub_pd(_mm256_andnot_pd(vsign_mask, _mm256_sub_pd(q0, b)), free), vzero);
+                let qn0 = _mm256_max_pd(_mm256_sub_pd(_mm256_andnot_pd(vsign_mask, _mm256_add_pd(q0, b)), free), vzero);
+                vr_pos_0 = _mm256_fmadd_pd(qp0, qp0, vr_pos_0);
+                vr_neg_0 = _mm256_fmadd_pd(qn0, qn0, vr_neg_0);
+
+                let qa1 = _mm256_fmadd_pd(w[6], ns7_1, _mm256_fmadd_pd(w[4], ns5_1, _mm256_fmadd_pd(w[2], ns3_1, _mm256_fmadd_pd(w[0], ns1_1, bvu))));
+                let qb1 = _mm256_fmadd_pd(w[5], ns6_1, _mm256_fmadd_pd(w[3], ns4_1, _mm256_mul_pd(w[1], ns2_1)));
+                let q1 = _mm256_add_pd(qa1, qb1);
+                let qp1 = _mm256_max_pd(_mm256_sub_pd(_mm256_andnot_pd(vsign_mask, _mm256_sub_pd(q1, b)), free), vzero);
+                let qn1 = _mm256_max_pd(_mm256_sub_pd(_mm256_andnot_pd(vsign_mask, _mm256_add_pd(q1, b)), free), vzero);
+                vr_pos_1 = _mm256_fmadd_pd(qp1, qp1, vr_pos_1);
+                vr_neg_1 = _mm256_fmadd_pd(qn1, qn1, vr_neg_1);
+            }
+
+            _mm_storeu_si128(pos_lo.as_mut_ptr() as *mut __m128i, _mm_castps_si128(_mm256_cvtpd_ps(vr_pos_0)));
+            _mm_storeu_si128(pos_hi.as_mut_ptr() as *mut __m128i, _mm_castps_si128(_mm256_cvtpd_ps(vr_pos_1)));
+            _mm_storeu_si128(neg_lo.as_mut_ptr() as *mut __m128i, _mm_castps_si128(_mm256_cvtpd_ps(vr_neg_0)));
+            _mm_storeu_si128(neg_hi.as_mut_ptr() as *mut __m128i, _mm_castps_si128(_mm256_cvtpd_ps(vr_neg_1)));
+
+            let w = select_top8_of_16_fast(pos_lo, pos_hi, neg_lo, neg_hi);
+            let perm_lo = _mm256_setr_epi64x(
+                LANE_PERM_64[w[0] & 3], LANE_PERM_64[w[1] & 3], LANE_PERM_64[w[2] & 3], LANE_PERM_64[w[3] & 3],
+            );
+            let perm_hi = _mm256_setr_epi64x(
+                LANE_PERM_64[w[4] & 3], LANE_PERM_64[w[5] & 3], LANE_PERM_64[w[6] & 3], LANE_PERM_64[w[7] & 3],
+            );
+            let hi_lo = (((w[0] >> 2) & 1) | (((w[1] >> 2) & 1) << 1) | (((w[2] >> 2) & 1) << 2) | (((w[3] >> 2) & 1) << 3)) & 15;
+            let hi_hi = (((w[4] >> 2) & 1) | (((w[5] >> 2) & 1) << 1) | (((w[6] >> 2) & 1) << 2) | (((w[7] >> 2) & 1) << 3)) & 15;
+            let blend_lo = _mm256_loadu_pd(BLEND_HI_LUT[hi_lo].as_ptr());
+            let blend_hi = _mm256_loadu_pd(BLEND_HI_LUT[hi_hi].as_ptr());
+
+            (vs1_0, vs1_1) = permute8_pd(ns1_0, ns1_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs2_0, vs2_1) = permute8_pd(ns2_0, ns2_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs3_0, vs3_1) = permute8_pd(ns3_0, ns3_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs4_0, vs4_1) = permute8_pd(ns4_0, ns4_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs5_0, vs5_1) = permute8_pd(ns5_0, ns5_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs6_0, vs6_1) = permute8_pd(ns6_0, ns6_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            (vs7_0, vs7_1) = permute8_pd(ns7_0, ns7_1, perm_lo, perm_hi, blend_lo, blend_hi);
+
+            let y_lo = (((w[0] & 8) == 0) as usize)
+                | ((((w[1] & 8) == 0) as usize) << 1)
+                | ((((w[2] & 8) == 0) as usize) << 2)
+                | ((((w[3] & 8) == 0) as usize) << 3);
+            let y_hi = (((w[4] & 8) == 0) as usize)
+                | ((((w[5] & 8) == 0) as usize) << 1)
+                | ((((w[6] & 8) == 0) as usize) << 2)
+                | ((((w[7] & 8) == 0) as usize) << 3);
+            vy_0 = _mm256_loadu_pd(Y_MASK_LUT[y_lo].as_ptr());
+            vy_1 = _mm256_loadu_pd(Y_MASK_LUT[y_hi].as_ptr());
+
+            let p0_full = w[0] & 7;
+            let b0 = y_lo & 1;
+            let head_flip = (b0 ^ ((prev_ymask >> p0_full) & 1)) as f64;
+            prev_ymask = y_lo | (y_hi << 4);
+            h_isi = (h_isi + k_isi * (head_flip - ISI_TARGET_TR_TRELLIS))
+                .clamp(-ISI_MAX_H_TRELLIS, ISI_MAX_H_TRELLIS);
+
+            let (vcp_0, vcp_1) = permute8_pd(vc_pos_0, vc_pos_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            let (vcn_0, vcn_1) = permute8_pd(vc_neg_0, vc_neg_1, perm_lo, perm_hi, blend_lo, blend_hi);
+            let vcsel_0 = _mm256_blendv_pd(vcp_0, vcn_0, vy_0);
+            let vcsel_1 = _mm256_blendv_pd(vcp_1, vcn_1, vy_1);
+
+            let (vbp_0, vbp_1) = permute8_pd(
+                _mm256_castsi256_pd(vbits_0), _mm256_castsi256_pd(vbits_1),
+                perm_lo, perm_hi, blend_lo, blend_hi,
+            );
+            let vb0 = _mm256_castpd_si256(vbp_0);
+            let vb1 = _mm256_castpd_si256(vbp_1);
+            vbits_0 = _mm256_or_si256(
+                _mm256_add_epi64(vb0, vb0),
+                _mm256_loadu_si256(Y_BIT_LUT[y_lo].as_ptr() as *const __m256i),
+            );
+            vbits_1 = _mm256_or_si256(
+                _mm256_add_epi64(vb1, vb1),
+                _mm256_loadu_si256(Y_BIT_LUT[y_hi].as_ptr() as *const __m256i),
+            );
+
+            let vanc_0 = _mm256_castsi256_pd(_mm256_slli_epi64(vbits_0, (64 - EC_TRACEBACK) as i32));
+            let vanc_1 = _mm256_castsi256_pd(_mm256_slli_epi64(vbits_1, (64 - EC_TRACEBACK) as i32));
+            let out_bit = (_mm256_movemask_pd(vanc_0) & 1) as u8;
+            byte_val |= out_bit << bit;
+
+            let vanc0 = _mm256_permute4x64_pd(vanc_0, 0x00);
+            vcost_0 = _mm256_blendv_pd(vcsel_0, vprune_cost, _mm256_xor_pd(vanc_0, vanc0));
+            vcost_1 = _mm256_blendv_pd(vcsel_1, vprune_cost, _mm256_xor_pd(vanc_1, vanc0));
+        }
+
+        let m01 = _mm256_min_pd(vcost_0, vcost_1);
+        let m = _mm256_min_pd(m01, _mm256_permute4x64_pd(m01, 0x4E));
+        let base_c = _mm256_min_pd(m, _mm256_permute_pd(m, 0x5));
+        vcost_0 = _mm256_max_pd(_mm256_sub_pd(vcost_0, base_c), vzero);
+        vcost_1 = _mm256_max_pd(_mm256_sub_pd(vcost_1, base_c), vzero);
+
+        let mut ov0 = vzero;
+        let mut ov1 = vzero;
+        for (v0, v1) in [
+            (vs1_0, vs1_1), (vs2_0, vs2_1), (vs3_0, vs3_1), (vs4_0, vs4_1),
+            (vs5_0, vs5_1), (vs6_0, vs6_1), (vs7_0, vs7_1),
+        ] {
+            ov0 = _mm256_or_pd(ov0, _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, v0), vlimit, _CMP_NLE_UQ));
+            ov1 = _mm256_or_pd(ov1, _mm256_cmp_pd(_mm256_andnot_pd(vsign_mask, v1), vlimit, _CMP_NLE_UQ));
+        }
+        ov0 = _mm256_and_pd(ov0, _mm256_cmp_pd(vcost_0, vprune_cost, _CMP_NGE_UQ));
+        ov1 = _mm256_and_pd(ov1, _mm256_cmp_pd(vcost_1, vprune_cost, _CMP_NGE_UQ));
+        if (_mm256_movemask_pd(ov0) | _mm256_movemask_pd(ov1)) != 0 {
+            vs1_0 = vzero; vs2_0 = vzero; vs3_0 = vzero; vs4_0 = vzero;
+            vs5_0 = vzero; vs6_0 = vzero; vs7_0 = vzero;
+            vs1_1 = vzero; vs2_1 = vzero; vs3_1 = vzero; vs4_1 = vzero;
+            vs5_1 = vzero; vs6_1 = vzero; vs7_1 = vzero;
+            vcost_0 = _mm256_setr_pd(0.0, 1e20, 1e20, 1e20);
+            vcost_1 = vprune_cost;
+            h_isi = 0.0;
+        }
+        ch_out[byte_idx] = byte_val;
+    }
+
+    if use_fast_gauss {
+        ditherer.rng = rng;
+        ditherer.prev_gauss = prev_gauss;
+        ditherer.prev_gauss2 = prev_gauss2;
+    }
+    ditherer.isi_h = h_isi;
+
+    let mut a1 = [0.0f64; 8]; let mut a2 = [0.0f64; 8]; let mut a3 = [0.0f64; 8];
+    let mut a4 = [0.0f64; 8]; let mut a5 = [0.0f64; 8]; let mut a6 = [0.0f64; 8];
+    let mut a7 = [0.0f64; 8]; let mut ay = [0.0f64; 8]; let mut ac = [0.0f64; 8]; let mut ab = [0u64; 8];
+    _mm256_storeu_pd(a1.as_mut_ptr(), vs1_0); _mm256_storeu_pd(a1.as_mut_ptr().add(4), vs1_1);
+    _mm256_storeu_pd(a2.as_mut_ptr(), vs2_0); _mm256_storeu_pd(a2.as_mut_ptr().add(4), vs2_1);
+    _mm256_storeu_pd(a3.as_mut_ptr(), vs3_0); _mm256_storeu_pd(a3.as_mut_ptr().add(4), vs3_1);
+    _mm256_storeu_pd(a4.as_mut_ptr(), vs4_0); _mm256_storeu_pd(a4.as_mut_ptr().add(4), vs4_1);
+    _mm256_storeu_pd(a5.as_mut_ptr(), vs5_0); _mm256_storeu_pd(a5.as_mut_ptr().add(4), vs5_1);
+    _mm256_storeu_pd(a6.as_mut_ptr(), vs6_0); _mm256_storeu_pd(a6.as_mut_ptr().add(4), vs6_1);
+    _mm256_storeu_pd(a7.as_mut_ptr(), vs7_0); _mm256_storeu_pd(a7.as_mut_ptr().add(4), vs7_1);
+    _mm256_storeu_pd(ay.as_mut_ptr(), vy_0); _mm256_storeu_pd(ay.as_mut_ptr().add(4), vy_1);
+    _mm256_storeu_pd(ac.as_mut_ptr(), vcost_0); _mm256_storeu_pd(ac.as_mut_ptr().add(4), vcost_1);
+    _mm256_storeu_si256(ab.as_mut_ptr() as *mut __m256i, vbits_0);
+    _mm256_storeu_si256(ab.as_mut_ptr().add(4) as *mut __m256i, vbits_1);
+    for k in 0..8 {
+        beam[k] = TrellisPath7 {
+            s1: a1[k], s2: a2[k], s3: a3[k], s4: a4[k],
+            s5: a5[k], s6: a6[k], s7: a7[k],
+            y: ay[k],
+            cost: if ac[k] >= 1e19 { 1e30 } else { ac[k] },
+            bits: ab[k],
+        };
+    }
+}
+
 /// Re-zeroes the path costs and restarts the integrators once a path has diverged.
 ///
 /// A diverged high-order loop never settles by itself: limiting its states only traps it in a loud
 /// limit cycle, which goes on even when the input is silent.
 #[inline(always)]
-fn normalize_or_restart_beam5<const N: usize>(beam: &mut [TrellisPath5; N]) {
+fn normalize_or_restart_beam5<const N: usize>(beam: &mut [TrellisPath5; N]) -> bool {
     let base_cost = beam.iter().map(|path| path.cost).fold(f64::INFINITY, f64::min);
     let mut diverged = false;
     for path in beam.iter_mut() {
@@ -2652,6 +3910,7 @@ fn normalize_or_restart_beam5<const N: usize>(beam: &mut [TrellisPath5; N]) {
             };
         }
     }
+    diverged
 }
 
 /// Re-zeroes the path costs and restarts the integrators once a path has diverged.
@@ -2659,7 +3918,7 @@ fn normalize_or_restart_beam5<const N: usize>(beam: &mut [TrellisPath5; N]) {
 /// A diverged high-order loop never settles by itself: limiting its states only traps it in a loud
 /// limit cycle, which goes on even when the input is silent.
 #[inline(always)]
-fn normalize_or_restart_beam7<const N: usize>(beam: &mut [TrellisPath7; N]) {
+fn normalize_or_restart_beam7<const N: usize>(beam: &mut [TrellisPath7; N]) -> bool {
     let base_cost = beam.iter().map(|path| path.cost).fold(f64::INFINITY, f64::min);
     let mut diverged = false;
     for path in beam.iter_mut() {
@@ -2680,6 +3939,7 @@ fn normalize_or_restart_beam7<const N: usize>(beam: &mut [TrellisPath7; N]) {
             };
         }
     }
+    diverged
 }
 
 #[cfg(test)]
@@ -2707,7 +3967,7 @@ mod tests {
                 if i < LOUD_BLOCKS * bits_per_block / ratio { level } else { 0.0 }
             })
             .collect();
-        for order in [5u8, 7, 55, 75] {
+        for order in [5u8, 7, 55, 72, 75] {
             let mut m = DsdModulator::new(order, "precise-linear", DitherType::Gauss, None);
             m.set_dsd_rate(dsd_rate);
             let mut out = vec![0u8; BLOCKS * 2 * DSD_BLOCK_SIZE];
@@ -2860,8 +4120,14 @@ mod tests {
     #[test]
     fn test_ultra_stays_stable_at_high_level() {
         for (rate, blocks) in [(2_822_400u32, 4usize), (5_644_800, 8), (11_289_600, 8), (22_579_200, 8)] {
-            let (snr_hi, _, _, _, _) = eval_dsd_20khz_snr_and_isi(75, rate, blocks, 0.65);
-            assert!(snr_hi > 100.0, "{rate} at 0.65: {snr_hi:.2} dB");
+            // -3 dBFS (0.7079): bit-transparent across all modulators with zero soft-knee compression
+            for order in [5u8, 7, 55, 72, 75] {
+                let (snr_hi, _, _, _, _) = eval_dsd_20khz_snr_and_isi(order, rate, blocks, 0.707946);
+                assert!(snr_hi > 115.0, "{rate} order {order} at -3 dBFS: {snr_hi:.2} dB");
+            }
+            // 0 dBFS (1.0): soft-knee bounds peak cleanly without instability (SNDR ~20 dB from soft-knee harmonics)
+            let (snr_0db, _, _, _, _) = eval_dsd_20khz_snr_and_isi(75, rate, blocks, 1.0);
+            assert!(snr_0db > 15.0, "{rate} EC-7 at 0 dBFS: {snr_0db:.2} dB");
         }
     }
 }

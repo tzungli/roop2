@@ -111,6 +111,13 @@ impl FilterRegistry {
                 dsd_safe: true,
             },
             FilterDescriptor {
+                id: "hqp-psg-long-mp".to_string(),
+                label: "高斯・最小相位".to_string(),
+                sound: "Gauss-Pro MP：精確 2044 階高斯多相內插最小相位版，保留 -237/-271 dB 深度切趾與抑鏡，預振鈴完全歸零、瞬態更近類比".to_string(),
+                kind: "fir".to_string(),
+                dsd_safe: true,
+            },
+            FilterDescriptor {
                 id: "roo-ps-gauss-long".to_string(),
                 label: "精準・寬頻".to_string(),
                 sound: "Kaiser-W：同規格下最短的 Kaiser 窗多相濾波（521 階），21kHz 內平坦、奈奎斯特 -200dB 阻帶，鈴振長度介於高斯・長階與切趾・陡降之間".to_string(),
@@ -152,12 +159,13 @@ impl FilterRegistry {
     }
 
     pub fn list(&self) -> Vec<FilterDescriptor> {
-        const CORE_ORDER: [&str; 8] = [
+        const CORE_ORDER: [&str; 9] = [
             "precise-linear",
             "precise-min",
             "smooth-linear",
             "smooth-min",
             "gauss-long",
+            "hqp-psg-long-mp",
             "roo-ps-gauss-long",
             "poly-ext3",
             "sinc-m",
@@ -204,6 +212,7 @@ impl FilterRegistry {
             "precise-linear" => Some(build_precise_linear_filter(fs_out, src_rate)),
             "precise-min" => Some(build_precise_min_filter(fs_out, src_rate)),
             "gauss-long" | "poly-sinc-gauss-long" => Some(build_hq_poly_sinc_gauss_long_filter(fs_out, src_rate)),
+            "hqp-psg-long-mp" | "hqp-psg-mp" => Some(crate::hqp_psg_long::build_hqp_psg_long_mp_filter(fs_out, src_rate)),
             "roo-ps-gauss-long" => Some(build_precise_wide_filter(fs_out, src_rate)),
             // Removed filters still occur in saved settings; gauss-hires-lp gets precise-linear below
             id if crate::is_poly_ext3_phase(id) => Some(build_poly_ext3_filter(fs_out, src_rate)),

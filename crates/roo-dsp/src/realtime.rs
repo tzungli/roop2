@@ -15,12 +15,12 @@ use crate::peq::{PeqBand, PeqChain, PeqState};
 use crate::registry::REGISTRY;
 use crate::sinc_m::{LiveFftUpsampler, SincLongPreset};
 
-const DSD_LEAD_PAD: usize = 24;
-const DSD_TAIL_PAD: usize = 26;
-const ASRC_HALF_TAPS: usize = 48;
+const DSD_LEAD_PAD: usize = 32;
+const DSD_TAIL_PAD: usize = 34;
+const ASRC_HALF_TAPS: usize = 80;
 const ASRC_TAPS: usize = ASRC_HALF_TAPS * 2;
-const ASRC_PHASES: usize = 1024;
-const ASRC_BETA: f64 = 14.5;
+const ASRC_PHASES: usize = 2048;
+const ASRC_BETA: f64 = 15.5;
 
 /// 64-bit floating-point 1st-order ~2.5 Hz high-pass DC blocker for analog / ADC inputs.
 /// Eliminates sub-Hz DC offsets from phono preamps or USB ADCs before upsampling or DSD modulation.
@@ -261,9 +261,9 @@ pub struct StreamingHermiteResampler {
 impl StreamingHermiteResampler {
     fn build_kaiser_sinc_table(base_step: f64) -> Vec<f64> {
         let cutoff = if base_step > 1.0 {
-            (0.95 / base_step).min(0.95)
+            (0.930 / base_step).min(0.930)
         } else {
-            0.96
+            0.930
         };
         let inv_i0_beta = 1.0 / bessel_i0(ASRC_BETA);
         let half_f = ASRC_HALF_TAPS as f64;
@@ -572,8 +572,10 @@ pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
         "smooth-linear" | "intermediate" => "smooth-linear",
         "smooth-min" | "gauss-min" => "smooth-min",
         "gauss-long" | "poly-sinc-gauss-long" => "gauss-long",
+        "hqp-psg-long-mp" | "hqp-psg-mp" => "hqp-psg-long-mp",
         "roo-ps-gauss-long" => "roo-ps-gauss-long",
         "gauss" | "" => "gauss",
+        s if s.contains("hqp-psg-long-mp") || s.contains("hqp-psg-mp") => "hqp-psg-long-mp",
         s if s.contains("gauss-long") => "gauss-long",
         s if s.contains("smooth") && s.contains("linear") => "smooth-linear",
         s if s.contains("smooth") => "smooth-min",
@@ -763,12 +765,12 @@ impl RealtimeDspPipeline {
             return (base_in, 0, 1, false);
         }
 
-        let target = cfg.target_rate.min(384_000);
+        let target = cfg.target_rate.min(768_000);
         let raw_factor = ((target as f64) / (base_in as f64)).round() as u32;
-        let candidates = [8u32, 4, 2, 1];
+        let candidates = [16u32, 8, 4, 2, 1];
         let mut chosen = 1u32;
         for f in candidates {
-            if raw_factor >= f && base_in.saturating_mul(f) <= 384_000 {
+            if raw_factor >= f && base_in.saturating_mul(f) <= 768_000 {
                 chosen = f;
                 break;
             }
@@ -2268,5 +2270,43 @@ mod tests {
         let mut out32 = Vec::new();
         dsp32.process_to_output_into(&hot[..256], &hot[..256], 1.0, &mut out32);
         assert_eq!(out32.len(), 256 * 2 * 8);
+    }
+
+    #[test]
+    fn test_upgraded_asrc_stopband_and_16x_pcm_cap() {
+        // 1. Verify 16x live PCM support (48k -> 768k, 44.1k -> 705.6k)
+        let cfg_768 = RealtimeDspConfig {
+            enabled: true,
+            target_rate: 768_000,
+            filter_name: "gauss-long".to_string(),
+            headroom_db: -3.0,
+            ..Default::default()
+        };
+        let dsp_768 = RealtimeDspPipeline::new(48_000, &cfg_768);
+        assert_eq!(dsp_768.output_rate(), 768_000);
+        let dsp_705 = RealtimeDspPipeline::new(44_100, &cfg_768);
+        assert_eq!(dsp_705.output_rate(), 705_600);
+
+        // 2. Verify upgraded 160-tap / 2048-phase ASRC stopband at 96k -> 44.1k
+        let mut asrc = StreamingHermiteResampler::new(96_000, 44_100);
+        let n = 16_384usize;
+        let in_pass: Vec<f64> = (0..n)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 18_000.0 * i as f64 / 96_000.0).sin())
+            .collect();
+        let in_stop: Vec<f64> = (0..n)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 24_000.0 * i as f64 / 96_000.0).sin())
+            .collect();
+        let (mut ol, mut or) = (Vec::new(), Vec::new());
+        asrc.process(&in_pass, &in_stop, &mut ol, &mut or);
+        let trim = 256usize;
+        let rms = |s: &[f64]| -> f64 {
+            (s.iter().map(|v| v * v).sum::<f64>() / s.len() as f64).sqrt()
+        };
+        let ref_rms = 0.5 / std::f64::consts::SQRT_2;
+        let pass_db = 20.0 * (rms(&ol[trim..ol.len() - trim]) / ref_rms).max(1e-18).log10();
+        let stop_db = 20.0 * (rms(&or[trim..or.len() - trim]) / ref_rms).max(1e-18).log10();
+        println!("ASRC 96k->44.1k: 18kHz={pass_db:+.4}dB, 24kHz_alias={stop_db:.1}dB");
+        assert!(pass_db.abs() < 0.05, "ASRC 18kHz passband droop: {pass_db:.4} dB");
+        assert!(stop_db < -130.0, "ASRC 24kHz stopband alias too high: {stop_db:.1} dB");
     }
 }

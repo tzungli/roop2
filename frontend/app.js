@@ -231,20 +231,20 @@ function isAnalogExclusiveMode(dspOverride = null) {
   return !!cfg.analogProcessingEnabled;
 }
 
-// 調變器從 -3.74 dBFS 起壓縮波形，-4 dB 剛好不會碰到
-const DEFAULT_DSD_HEADROOM_DB = -4;
+// 所有調變器皆支援至 -2.85 dBFS 位元透明，預設採 SACD 標準 -3 dBTP 餘裕不觸發壓縮
+const DEFAULT_DSD_HEADROOM_DB = -3;
 
 function normalizeDsdHeadroomDb(db) {
   const n = Number(db);
-  return [-6, -4, -3, -0.5].includes(n) ? n : DEFAULT_DSD_HEADROOM_DB;
+  return [-3, -4, -6].includes(n) ? n : DEFAULT_DSD_HEADROOM_DB;
 }
 
-// 舊版預設的 -3 dB 換成新預設值，只做一次，之後仍可選回 -3 dB
+// 舊版因 -3.74 dBFS 門檻曾自動遷移至 -4 dB；現已全面支援 -3 dBFS 無壓縮，將未手動改動者升回 -3 dB（僅一次）
 function migrateDsdHeadroomDefault() {
-  const doneKey = 'rooplayer_dsd_headroom_default_v2';
+  const doneKey = 'rooplayer_dsd_headroom_default_v3';
   if (localStorage.getItem(doneKey)) return;
   const upgrade = (dsp) => {
-    if (dsp && typeof dsp === 'object' && Number(dsp.dsdHeadroomDb) === -3) dsp.dsdHeadroomDb = DEFAULT_DSD_HEADROOM_DB;
+    if (dsp && typeof dsp === 'object' && Number(dsp.dsdHeadroomDb) === -4) dsp.dsdHeadroomDb = DEFAULT_DSD_HEADROOM_DB;
   };
   updateSavedDspSettings(upgrade);
   localStorage.setItem(doneKey, '1');
@@ -850,6 +850,7 @@ const FALLBACK_FILTER_PLUGINS = [
   { id: 'smooth-linear', label: '平滑・線性相位', sound: 'Spline-Lin：平滑滾降線性相位濾波，極低響鈴震盪，聲音寬鬆大氣、泛音自然流暢', kind: 'fir' },
   { id: 'smooth-min', label: '平滑・最小相位', sound: 'Spline-Min：平滑滾降最小相位濾波，無預響鈴且極低後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽', kind: 'fir' },
   { id: 'gauss-long', label: '高斯・長階', sound: 'Gauss-L：長階高精度高斯窗多相濾波，20kHz 內極致平坦、奈奎斯特 -140dB 深度阻帶，純高斯包絡極低自然響鈴，音場寬鬆立體', kind: 'fir' },
+  { id: 'hqp-psg-long-mp', label: '高斯・最小相位', sound: 'Gauss-Pro MP：精確 2044 階高斯多相內插最小相位版，保留 -237/-271 dB 深度切趾與抑鏡，預振鈴完全歸零、瞬態更近類比', kind: 'fir' },
   { id: 'roo-ps-gauss-long', label: '精準・寬頻', sound: 'Kaiser-W：同規格下最短的 Kaiser 窗多相濾波（521 階），21kHz 內平坦、奈奎斯特 -200dB 阻帶，鈴振長度介於高斯・長階與切趾・陡降之間', kind: 'fir' },
   { id: 'poly-ext3', label: '切趾・陡降', sound: 'Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁', kind: 'fir' },
   { id: 'sinc-m', label: '百萬階 Sinc', sound: 'Sinc-1M：FFT 分段多相卷積磚牆（8x 約 52 萬階 / 16x 約 105 萬階），22kHz 零衰減、奈奎斯特 -191dB 垂直截止，頻寬最完整', kind: 'fir' }
@@ -884,13 +885,14 @@ function normalizeDsdOrder(order) {
   const n = parseInt(order, 10);
   if (n === 50) return 55;
   if ([70, 78, 79].includes(n)) return 75;
-  return [5, 7, 55, 75].includes(n) ? n : 5;
+  return [5, 7, 55, 72, 75].includes(n) ? n : 5;
 }
 
 function dsdOrderLabel(order) {
   const n = parseInt(order, 10);
   const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
   if (n === 75) return isEn ? 'EC-7 Ultra' : '7 階超淨補償';
+  if (n === 72) return isEn ? 'MASH-7' : '7 階雙級管線';
   if (n === 55) return isEn ? 'EC-5 Ultra' : '5 階超淨補償';
   if (n === 7) return isEn ? 'SDM-7' : '7 階標準';
   return isEn ? 'SDM-5' : '5 階標準';
@@ -21772,7 +21774,7 @@ function syncDspInteractionConstraints() {
     toggle48k.classList.toggle('active', !!(state.dsp.dsd48k && !lock48k));
   }
 
-  // DSD Headroom buttons (-4 / -3 / -6 / -0.5 dB) apply to DSD only
+  // DSD Headroom buttons (-3 / -4 / -6 dB) apply to DSD only
   document.querySelectorAll('#dspDsdHeadroomSelector .dsp-pill[data-dsd-headroom]').forEach(p => {
     setDspPillDisabled(p, !isDsd, msg('DSD 餘裕僅套用於 1-bit DSD 調變', 'DSD headroom applies to 1-bit DSD modulation only'));
   });
@@ -22359,7 +22361,7 @@ function initDspControls() {
     });
   }
 
-  // DSD 餘裕 (-4 / -3 / -6 / -0.5 dB)
+  // DSD 餘裕 (-3 / -4 / -6 dB)
   const dspDsdHeadroomSelector = document.getElementById('dspDsdHeadroomSelector');
   if (dspDsdHeadroomSelector) {
     dspDsdHeadroomSelector.addEventListener('click', (e) => {

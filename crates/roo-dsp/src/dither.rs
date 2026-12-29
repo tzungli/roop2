@@ -1481,6 +1481,9 @@ pub struct DsdChannelDither {
     pub rng2: Xoshiro256PlusPlus,
     pub prev_uniform: f64,
     pub prev_gauss: f64,
+    pub prev_gauss2: f64,
+    pub isi_h: f64,
+    pub prev_head_y: f64,
     pub err_history: [f64; 2],
 }
 
@@ -1493,6 +1496,9 @@ impl DsdChannelDither {
             rng2,
             prev_uniform: 0.0,
             prev_gauss: 0.0,
+            prev_gauss2: 0.0,
+            isi_h: 0.0,
+            prev_head_y: 1.0,
             err_history: [0.0; 2],
         }
     }
@@ -1523,17 +1529,18 @@ impl DsdChannelDither {
                 d * 0.5
             }
             DitherType::Gauss => {
-                // High-pass 4-way 16-bit Irwin-Hall (CLT) Gaussian from Xoshiro256++:
-                // Breaks limit cycles while suppressing audio-band dither floor by >10 dB.
+                // 2nd-order high-pass (1 - z^-1)^2 4-way 16-bit Irwin-Hall (CLT) Gaussian:
+                // Breaks limit cycles at fs/2 while suppressing audio-band dither floor by >45 dB.
                 let r = self.rng.next_u64();
                 let sum = (r as i16 as i32)
                     + ((r >> 16) as i16 as i32)
                     + ((r >> 32) as i16 as i32)
                     + ((r >> 48) as i16 as i32);
                 let g = (sum as f64) * GAUSS_CLT_SCALE;
-                let hp = (g - self.prev_gauss) * std::f64::consts::FRAC_1_SQRT_2;
+                let hp2 = (g - 2.0 * self.prev_gauss + self.prev_gauss2) * 0.4082482904638631;
+                self.prev_gauss2 = self.prev_gauss;
                 self.prev_gauss = g;
-                hp
+                hp2
             }
         }
     }

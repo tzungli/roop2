@@ -88,19 +88,20 @@ use crate::fir::{
     bessel_i0, build_fir_phases_exact, fir_sample, polyphase_dot_product_stereo, FirFilter,
 };
 
-/// Build a dedicated high-precision Kaiser-18 rational polyphase Stage-2 filter for
-/// cross-family non-integer `SincMFftResampler` upsampling (`> -175 dB` stopband, `0.0000 dB` audio passband).
+/// Build a dedicated high-precision Kaiser rational polyphase Stage-2 filter for
+/// cross-family non-integer `SincMFftResampler` upsampling (`> -220 dB` stopband, `0.0000 dB` audio passband).
 fn build_stage2_rational_filter(fs_out: f64, s1_rate: f64) -> FirFilter {
     let ratio = fs_out / s1_rate;
     let integer_ratio = (ratio - ratio.round()).abs() < 1e-9;
     let s = if integer_ratio { 1 } else { 32 };
 
-    let as_db = 195.0;
+    let as_db = 225.0;
     let beta = 0.1102 * (as_db - 8.7);
     let fc = (0.30 * s1_rate).min(0.47 * fs_out);
-    let l_in = 96i32;
-    // Keep at least 64 half-taps (129 total) so small non-integer ratios like 44.1k->48k maintain flat passband to 20kHz
-    let l = (l_in as f64 * ratio).round().max(64.0) as i32;
+    let l_in = 144i32;
+    // Keep at least 112 half-taps (225 total) so narrow non-integer ratios like 44.1k->48k maintain
+    // full -255 dB waveform accuracy across the entire 20–22 kHz passband.
+    let l = (l_in as f64 * ratio).round().max(112.0) as i32;
 
     let i0_beta = bessel_i0(beta);
     let half = l * s as i32;
@@ -152,8 +153,8 @@ pub const SINC_M_HALF_IN: i32 = 32767;
 pub const SINC_M_TAPS_PER_PHASE: usize = (2 * SINC_M_HALF_IN + 1) as usize;
 pub const SINC_M_BLOCK_IN: usize = 65536;
 pub const SINC_M_FFT_SIZE: usize = 131072; // 2 * SINC_M_BLOCK_IN > (T - 1) + B
-const SINC_M_AS_DB: f64 = 175.0;
-const SINC_M_FC_RATIO: f64 = 0.4994; // 22,023.5 Hz at 44.1 kHz (flat to 22.00 kHz, < -175 dB at 22.05 kHz)
+const SINC_M_AS_DB: f64 = 240.0;
+const SINC_M_FC_RATIO: f64 = 0.4994; // 22,023.5 Hz at 44.1 kHz (flat to 22.00 kHz, < -245 dB at 22.05 kHz)
 
 /// Half-length of each polyphase branch in input-rate samples for `poly-ext3`.
 /// Total taps per phase = 2 * 2048 + 1 = 4,097 (16,385 taps at 4x, 65,537 taps at 16x).
@@ -252,7 +253,7 @@ struct SincMKernel {
     fft_inv: Arc<dyn Fft<f64>>,
 }
 
-const SINC_DISK_CACHE_MAGIC: &[u8; 8] = b"ROOSINC1";
+const SINC_DISK_CACHE_MAGIC: &[u8; 8] = b"ROOSINC2";
 
 fn sinc_disk_cache_path(preset: SincLongPreset, p: usize) -> Option<std::path::PathBuf> {
     let tag = match preset {
@@ -263,7 +264,7 @@ fn sinc_disk_cache_path(preset: SincLongPreset, p: usize) -> Option<std::path::P
     Some(
         std::env::temp_dir()
             .join("rooplayer_sinc_cache")
-            .join(format!("v1_{}_p{}.bin", tag, p)),
+            .join(format!("v2_{}_p{}.bin", tag, p)),
     )
 }
 

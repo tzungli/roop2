@@ -35,7 +35,7 @@
                 <li><strong>Sample Rate Conversion</strong>: Upsamples on the computer before the DAC. If you are unsure, use 4x with Kaiser-Lin.
                   <br>• <strong>DSF Direct</strong>: Sends .dsf and .dff files to the output without any effects, even when Sample Rate Conversion is off. Outputs that cannot carry DSD receive PCM.
                   <br>• <strong>DSD Upsampling</strong>: For DACs and network players that support DSD. Start with the highest rate your device supports. If playback stutters, choose a lower rate or the SDM-5 or SDM-7 modulator.
-                  <br>• <strong>DSD Headroom</strong>: Keep the default of -4 dB. -3 dB and -0.5 dB are louder, but passages close to full scale are distorted.
+                  <br>• <strong>DSD Headroom</strong>: Defaults to -3 dB (SACD standard, clip-free at full scale). Choose -4 dB or -6 dB for extra margin.
                   <br>• <strong>De-Clip</strong>: Repairs waveforms that were cut flat because the recording is too loud, and lowers the volume in return. It only works on lossless music, and also with Sample Rate Conversion off.
                   <br>• <strong>DAC Bit Depth and Dithering</strong>: Auto and TPDF suit most cases. Choose a bit depth only for an R2R DAC with 16, 18 or 20 bits.</li>
                 <li><strong>Analog Processing &amp; Emulation</strong>: Use the Radio Enhancer when a low-bitrate station sounds dull, or Analog Character for the sound of vinyl, open-reel tape or cassette. Only one of the two can be on.</li>

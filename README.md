@@ -11,7 +11,7 @@
 [![Built with](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-dea584)](#從原始碼編譯)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.3.9 新增](#v039-新增) · [從原始碼編譯](#從原始碼編譯)
+[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.3.10 新增](#v0310-新增) · [從原始碼編譯](#從原始碼編譯)
 
 <img src="docs/images/overview.webp" width="900" alt="rooPlayer 總覽頁：左側是曲庫與線上串流選單，中間是近期新增的專輯與稍後聆聽，下方是播放列">
 
@@ -23,7 +23,7 @@
 - **好看的播放畫面**：同步歌詞、黑膠與卡帶等音響外觀、VU 表，以及給電視或平板用的網頁顯示器。
 
 > [!NOTE]
-> 目前的正式版是 **v0.3.9**，macOS 版仍是 v0.3.8。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
+> 目前的正式版是 **v0.3.10**（Windows 免安裝發行版，本版不製作離線安裝檔與 macOS 版；macOS 版仍是 v0.3.8）。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
 
 ## 下載與安裝
 
@@ -31,16 +31,14 @@ Windows 版請到 [最新版本](https://github.com/tzungli/roop2/releases/lates
 
 | 系統 | 檔案 | 說明 |
 | --- | --- | --- |
-| Windows（推薦） | `rooPlayer_0.3.9_x64-setup.exe` | 安裝程式，支援程式內更新 |
-| Windows | `rooplayer-0.3.9-windows-x64-portable.exe` | 免安裝，下載後直接執行 |
-| Windows | `rooPlayer_0.3.9_x64_en-US.msi` | MSI 安裝程式 |
-| macOS（Apple 晶片） | `rooPlayer_0.3.8_macos_arm64.dmg` | 映像檔 |
-| macOS（Intel） | `rooPlayer_0.3.8_macos_x64.dmg` | 映像檔 |
+| Windows（v0.3.10 發行版） | `rooplayer-0.3.10-windows-x64-portable.exe` | `--profile dist` 滿血最佳化免安裝版，下載後直接執行 |
+| macOS（Apple 晶片） | `rooPlayer_0.3.8_macos_arm64.dmg` | 映像檔（v0.3.8） |
+| macOS（Intel） | `rooPlayer_0.3.8_macos_x64.dmg` | 映像檔（v0.3.8） |
 
 - **處理器**：Windows 版需要支援 AVX2 與 FMA 的 64 位元處理器。
-- **Windows SmartScreen 警告**：安裝檔目前沒有數位簽章，第一次執行時可能出現警告。請先用同一頁的 `SHA256SUMS.txt` 核對檔案。
-- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.9 沒有 macOS 版，本頁標示為 v0.3.9 新增的功能目前只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
-- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留。從 v0.3.8 升級時，資料庫格式沒有改變。從更舊的版本升級時，第一次啟動會先備份資料庫：v0.3.6 或 v0.3.7 存成 `library.db.bak-v7`，v0.3.5 存成 `library.db.bak-v6`。
+- **Windows SmartScreen 警告**：執行檔目前沒有數位簽章，第一次執行時可能出現警告。請先用同一頁的 `SHA256SUMS.txt` 核對檔案。
+- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.9 與 v0.3.10 沒有 macOS 版，本頁標示為 v0.3.9／v0.3.10 新增的功能目前只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
+- **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留，資料庫格式沒有改變。首次啟動 v0.3.10 時，若原本 DSD 餘裕為舊預設值 `-4 dB`，會自動平滑升級為新版預設值 `-3 dB`（全 5 款調變器皆為 100% 零壓縮線性區間）。
 
 <details>
 <summary>靜默安裝</summary>
@@ -132,7 +130,7 @@ flowchart LR
 
 <img src="docs/images/roodsp.webp" width="900" alt="rooDSP 的取樣率轉換頁：PCM 與 DSD 升頻、轉換濾波器、調變器、位元深度與抖動">
 
-- **升頻**：PCM 最高 768 kHz，或轉為 DSD64 至 DSD512。提供 8 種轉換濾波器與 4 種 DSD 調變器，內部以 64-bit 浮點運算。
+- **升頻**：PCM 最高 768 kHz（16× 即時支援），或轉為 DSD64 至 DSD512。提供 **9 種轉換濾波器**（含旗艦「高斯・最小相位」與 240 dB「百萬階 Sinc」）與 **5 種 DSD 調變器**（含「7 階雙級管線 MASH-7」與「7 階超淨補償 EC-7 Ultra」），內部以 64-bit 浮點運算。
 - **音量與保護**：ReplayGain 音量平衡、動態餘量、真峰值保護與削波修復。
 - **耳機與聆聽**：Crossfeed、ISO 226 等響度、聲道延遲、平衡與極性。
 - **類比模擬**：黑膠、盤帶與卡帶音色，以及適合低位元率電台的音質強化。
@@ -182,6 +180,19 @@ flowchart LR
 - **OpenSubsonic 伺服器**：用相容的手機 App 在外面聽家裡的曲庫，可搭配 Tailscale 使用 HTTPS。
 - **執行記錄**：播放中斷或連線失敗時，可在「設定 → 執行記錄」查看與匯出，密碼與金鑰會先移除。
 - 繁體中文與英文介面、深色與淺色主題。
+
+## v0.3.10 新增
+
+| 項目 | 說明 |
+| --- | --- |
+| **新增 7 階雙級管線調變器 (`MASH-7`)** | 4 執行緒平行雙級 7 階架構（Stage 1 CIFF-7 + 63-tap 高斯窗級間 FIR 誤差回授 + Stage 2 旗艦 7 階 Trellis），DSD512 達 `282.4 dB` SNR 與全場最低實體 DAC `ISI-THD (-91.4 dB)` |
+| **全 5 款 DSD 調變器五大音質升級** | 全線導入 OSR 自適應 `0.45 Hz` 積分器洩漏、二階高通抖動、47-tap 零配置 Stage-1B 半帶濾波器、閉迴路實體 DAC 開關非對稱（`ISI-THD`）翻轉率伺服抑制（降失真 `4~14.5 dB`），以及 `L=63` 深度回溯＋DSD64/128 `M=8` 雙 YMM 寬束 Trellis |
+| **DSD 預設餘裕升級 `-3 dB`** | 全 5 款調變器無壓縮軟膝蓋起點提升至 `0.72 (-2.85 dBFS)`，預設餘裕改為 `-3 dB`（舊用戶原 `-4 dB` 預設自動平滑遷移），移除 `-0.5 dB` 選項 |
+| **新增「高斯・最小相位 (`Gauss-Pro MP`)」與 6 項濾波器升級** | 2044 階高斯切趾最小相位（`-237.3 dB` Nyquist / `-309.5 dB` 24 kHz，原生支援跨家族 `-237 dB` 抑鏡）；`百萬階 Sinc` 阻帶深潛 `-80.9 dB`（`-271.9 dB` @ 22.05 kHz）；`平滑` 系列 20 kHz 救回 `+3.4 dB`、阻帶壓至 `-100.4 dB`；`poly-ext3 / sinc-m` 跨家族 60-tone 精確度達 `-255.7 ~ -257.8 dBFS`；即時 PCM 解鎖至 `16× (768 kHz)`；即時 ASRC 升級至 160-tap / 2048 相位（`-149.6 dB`） |
+| **Roo Bridge Diretta 風格極淨微封包傳輸** | 搭配 `rooNAA 0.6.8+` 支援 `single_packet` 單微封包固定週期模式（`50–500 µs` Cycle Time、`128 B` 起跳超微封包），壓低接收端低頻電源脈衝 |
+| **設定 → 說明 實測報告全面更新** | 內建說明頁同步更新全部 9 款濾波器與 5 款 DSD 調變器之最新實測數據與發燒搭配指南 |
+
+完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.3.10)。
 
 ## v0.3.9 新增
 

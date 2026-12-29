@@ -24,6 +24,9 @@ pub enum Timing {
 #[serde(default)]
 pub struct Transport {
     pub pacing: Pacing,
+    /// When true (with `Pacing::Fixed`), caps each cycle to at most one micro-packet sized to
+    /// `interval_us` (Diretta-style Cycle Time noise-frequency tuning).
+    pub single_packet: bool,
     pub interval_us: u32,
     pub interval_min_us: u32,
     pub limit_us: u32,
@@ -39,6 +42,7 @@ impl Default for Transport {
     fn default() -> Self {
         Self {
             pacing: Pacing::Auto,
+            single_packet: false,
             interval_us: 1000,
             interval_min_us: 300,
             limit_us: 200,
@@ -55,10 +59,10 @@ impl Default for Transport {
 impl Transport {
     /// The receiver is another device, so nothing it says is taken without a limit.
     pub fn checked(mut self) -> Self {
-        self.interval_us = self.interval_us.clamp(100, 100_000);
-        self.interval_min_us = self.interval_min_us.clamp(100, self.interval_us);
+        self.interval_us = self.interval_us.clamp(50, 100_000);
+        self.interval_min_us = self.interval_min_us.clamp(50, self.interval_us);
         self.limit_us = self.limit_us.clamp(50, 10_000);
-        self.mtu = self.mtu.clamp(576, 9000);
+        self.mtu = self.mtu.clamp(128, 9000);
         self.buffer_ms = self.buffer_ms.clamp(50, 4000);
         self.info_us = self.info_us.clamp(2000, 500_000);
         self.start_delay_ms = self.start_delay_ms.min(5000);
