@@ -3,10 +3,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use crate::fir::{
-    build_hq_poly_sinc_gauss_long_filter, build_poly_ext2_filter, build_poly_ext3_filter,
-    build_precise_wide_filter,
-    build_precise_linear_filter, build_precise_min_filter, build_smooth_linear_filter,
-    build_smooth_min_filter, windowed_sinc_fir_ext, FirFilter,
+    build_poly_ext2_filter, build_poly_ext3_filter,
+    build_smooth_linear_filter, build_smooth_min_filter, windowed_sinc_fir_ext, FirFilter,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,65 +88,58 @@ impl FilterRegistry {
         let mut map = self.plugins.write().unwrap();
         let cores = vec![
             FilterDescriptor {
-                id: "precise-linear".to_string(),
-                label: "精準・線性相位".to_string(),
-                sound: "Kaiser-Lin：Kaiser 窗線性相位 FIR，極陡峭滾降、-140dB 深度阻帶抑制，絕對零相位失真（旗艦預設推薦）".to_string(),
+                id: "roo-gauss-pro".to_string(),
+                label: "高斯精粹・線性".to_string(),
+                sound: "Roo-Gauss Lin：原創 Slepian–Gaussian 混合窗線性相位濾波（641 階），20kHz 近零滾降、21kHz 溫和切趾、22.05kHz 全阻帶直壓 -300dB 以下，絲絨高斯聽感與全倍率 64-bit 精度，DSD 自動直上 ×16 第一級（旗艦預設推薦）".to_string(),
                 kind: "fir".to_string(),
                 dsd_safe: true,
             },
             FilterDescriptor {
-                id: "precise-min".to_string(),
-                label: "精準・最小相位".to_string(),
-                sound: "Kaiser-Min：Kaiser 窗最小相位 FIR，極陡峭滾降且零預響鈴，打擊樂瞬態衝擊力強、結像鮮明凝聚".to_string(),
-                kind: "fir".to_string(),
-                dsd_safe: true,
-            },
-            FilterDescriptor {
-                id: "gauss-long".to_string(),
-                label: "高斯・長階".to_string(),
-                sound: "Gauss-L：長階高精度高斯窗多相濾波，20kHz 內極致平坦、奈奎斯特 -140dB 深度阻帶，純高斯包絡極低自然響鈴，音場寬鬆立體".to_string(),
+                id: "roo-gauss-pro-mid".to_string(),
+                label: "高斯精粹・中間".to_string(),
+                sound: "Roo-Gauss Mid：原創 Slepian–Gaussian 混合窗中間相位版（641 階，50% 線性 × 50% 最小相位譜分解），20kHz 近零滾降、奈奎斯特直壓 -317.5dB（全阻帶 < -301dB），前鈴振僅 0.215ms 且後鈴振比最小相位更緊緻，兼顧類比活生與寬鬆音場".to_string(),
                 kind: "fir".to_string(),
                 dsd_safe: true,
             },
             FilterDescriptor {
                 id: "hqp-psg-long-mp".to_string(),
-                label: "高斯・最小相位".to_string(),
-                sound: "Gauss-Pro MP：精確 2044 階高斯多相內插最小相位版，保留 -237/-271 dB 深度切趾與抑鏡，預振鈴完全歸零、瞬態更近類比".to_string(),
+                label: "高斯精粹・最小".to_string(),
+                sound: "Roo-Gauss Min：原創 Slepian–Gaussian 混合窗最小相位版（641 階），20kHz 近零滾降（-135dB 誤差）、21kHz 溫和切趾、奈奎斯特 -280dB 全阻帶抑制，預振鈴完全歸零、瞬態自然凝聚".to_string(),
                 kind: "fir".to_string(),
                 dsd_safe: true,
             },
             FilterDescriptor {
-                id: "roo-ps-gauss-long".to_string(),
-                label: "精準・寬頻".to_string(),
-                sound: "Kaiser-W：同規格下最短的 Kaiser 窗多相濾波（521 階），21kHz 內平坦、奈奎斯特 -200dB 阻帶，鈴振長度介於高斯・長階與切趾・陡降之間".to_string(),
-                kind: "fir".to_string(),
-                dsd_safe: true,
-            },
-            FilterDescriptor {
-                id: "poly-ext3".to_string(),
-                label: "切趾・陡降".to_string(),
-                sound: "Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁".to_string(),
-                kind: "fir".to_string(),
-                dsd_safe: true,
-            },
-            FilterDescriptor {
-                id: "sinc-m".to_string(),
-                label: "百萬階 Sinc".to_string(),
-                sound: "Sinc-1M：FFT 分段多相卷積磚牆（8x 約 52 萬階 / 16x 約 105 萬階），22kHz 零衰減、奈奎斯特 -191dB 垂直截止，頻寬最完整".to_string(),
+                id: "roo-gauss-short-mid".to_string(),
+                label: "高斯短階・中間".to_string(),
+                sound: "Roo-Gauss Short：短階高斯主導微中間相位濾波（321 階，35% 線性 × 65% 最小相位譜分解），20kHz 僅 -0.21dB 保留完整空氣感、22.05kHz 直壓 -170.4dB（30kHz -278dB），前鈴振僅 0.170ms、後鈴振 2.21ms，兼具頂級黑膠溫潤鬆弛與開闊立體音場".to_string(),
                 kind: "fir".to_string(),
                 dsd_safe: true,
             },
             FilterDescriptor {
                 id: "smooth-linear".to_string(),
-                label: "平滑・線性相位".to_string(),
-                sound: "Spline-Lin：平滑滾降線性相位濾波，極低響鈴震盪，聲音寬鬆大氣、泛音自然流暢".to_string(),
+                label: "柔順緩降・線性".to_string(),
+                sound: "Gauss-Smooth Lin：145 階純高斯緩降線性相位 FIR，超短 0.74ms 鈴振、-100dB 阻帶抑鏡，聲音寬鬆大氣、泛音自然流暢".to_string(),
                 kind: "fir".to_string(),
                 dsd_safe: true,
             },
             FilterDescriptor {
                 id: "smooth-min".to_string(),
-                label: "平滑・最小相位".to_string(),
-                sound: "Spline-Min：平滑滾降最小相位濾波，無預響鈴且極低後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽".to_string(),
+                label: "柔順緩降・最小".to_string(),
+                sound: "Gauss-Smooth Min：145 階純高斯緩降最小相位 FIR，無預響鈴且超短後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽".to_string(),
+                kind: "fir".to_string(),
+                dsd_safe: true,
+            },
+            FilterDescriptor {
+                id: "poly-ext3".to_string(),
+                label: "深度切趾・長階".to_string(),
+                sound: "Kaiser-Apod FFT：4,097 階分段 FFT 深度切趾磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.5kHz 提前直壓 -280dB（奈奎斯特 -289.3dB），徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁".to_string(),
+                kind: "fir".to_string(),
+                dsd_safe: true,
+            },
+            FilterDescriptor {
+                id: "sinc-m".to_string(),
+                label: "百萬階・磚牆".to_string(),
+                sound: "Kaiser-1M FFT：65,535 階分段 FFT 磚牆濾波（8x 約 52 萬階 / 16x 約 105 萬階），22.02kHz 零衰減、奈奎斯特 -280.5dB 垂直截止，頻寬最完整".to_string(),
                 kind: "fir".to_string(),
                 dsd_safe: true,
             },
@@ -159,14 +150,13 @@ impl FilterRegistry {
     }
 
     pub fn list(&self) -> Vec<FilterDescriptor> {
-        const CORE_ORDER: [&str; 9] = [
-            "precise-linear",
-            "precise-min",
+        const CORE_ORDER: [&str; 8] = [
+            "roo-gauss-pro",
+            "roo-gauss-pro-mid",
+            "hqp-psg-long-mp",
+            "roo-gauss-short-mid",
             "smooth-linear",
             "smooth-min",
-            "gauss-long",
-            "hqp-psg-long-mp",
-            "roo-ps-gauss-long",
             "poly-ext3",
             "sinc-m",
         ];
@@ -209,30 +199,39 @@ impl FilterRegistry {
 
     fn build_filter_uncached(&self, fs_out: f64, src_rate: f64, phase_id: &str) -> Option<FirFilter> {
         match phase_id {
-            "precise-linear" => Some(build_precise_linear_filter(fs_out, src_rate)),
-            "precise-min" => Some(build_precise_min_filter(fs_out, src_rate)),
-            "gauss-long" | "poly-sinc-gauss-long" => Some(build_hq_poly_sinc_gauss_long_filter(fs_out, src_rate)),
-            "hqp-psg-long-mp" | "hqp-psg-mp" => Some(crate::hqp_psg_long::build_hqp_psg_long_mp_filter(fs_out, src_rate)),
-            "roo-ps-gauss-long" => Some(build_precise_wide_filter(fs_out, src_rate)),
-            // Removed filters still occur in saved settings; gauss-hires-lp gets precise-linear below
+            "roo-gauss-pro"
+            | "gauss-pro"
+            | "precise-linear"
+            | "linear"
+            | "pure-flat"
+            | "gauss-long"
+            | "poly-sinc-gauss-long"
+            | "roo-ps-gauss-long" => {
+                Some(crate::roo_gauss_pro::build_roo_gauss_pro_filter(fs_out, src_rate))
+            }
+            "roo-gauss-pro-mid" | "gauss-pro-mid" | "roo-gauss-mid" | "hqp-psg-long-ip" => {
+                Some(crate::roo_gauss_pro::build_roo_gauss_pro_mid_filter(fs_out, src_rate))
+            }
+            "roo-gauss-short-mid" | "gauss-short-mid" | "roo-gauss-short" => {
+                Some(crate::roo_gauss_pro::build_roo_gauss_short_mid_filter(fs_out, src_rate))
+            }
+            "hqp-psg-long-mp" | "hqp-psg-mp" | "roo-gauss-pro-mp" | "precise-min" | "minimum" => {
+                Some(crate::roo_gauss_pro::build_roo_gauss_pro_mp_filter(fs_out, src_rate))
+            }
+            // Removed filters still occur in saved settings; gauss-hires-lp falls through to roo-gauss-pro below
             id if crate::is_poly_ext3_phase(id) => Some(build_poly_ext3_filter(fs_out, src_rate)),
             id if crate::is_sinc_m_phase(id) => Some(build_poly_ext2_filter(fs_out, src_rate)),
-            "smooth-linear" => Some(build_smooth_linear_filter(fs_out, src_rate)),
-            "smooth-min" => Some(build_smooth_min_filter(fs_out, src_rate)),
-            // 舊版過渡別名相容
-            "linear" | "pure-flat" => Some(build_precise_linear_filter(fs_out, src_rate)),
-            "minimum" => Some(build_precise_min_filter(fs_out, src_rate)),
-            "intermediate" => Some(build_smooth_linear_filter(fs_out, src_rate)),
-            "gauss-min" => Some(build_smooth_min_filter(fs_out, src_rate)),
+            "smooth-linear" | "intermediate" => Some(build_smooth_linear_filter(fs_out, src_rate)),
+            "smooth-min" | "gauss-min" => Some(build_smooth_min_filter(fs_out, src_rate)),
             id if id.starts_with("uf-") => {
                 let slots = self.user_slots.read().unwrap();
                 match slots.get(id) {
                     Some(spec) => self.build_user_filter(fs_out, src_rate, spec),
                     // The output rate is already promised, so playing without a filter would change the speed
-                    None => Some(build_precise_linear_filter(fs_out, src_rate)),
+                    None => Some(crate::roo_gauss_pro::build_roo_gauss_pro_filter(fs_out, src_rate)),
                 }
             }
-            _ => Some(build_precise_linear_filter(fs_out, src_rate)),
+            _ => Some(crate::roo_gauss_pro::build_roo_gauss_pro_filter(fs_out, src_rate)),
         }
     }
 
@@ -330,7 +329,7 @@ mod tests {
     #[test]
     fn missing_user_filter_falls_back_to_the_default() {
         let registry = FilterRegistry::new();
-        let default = registry.build_filter(176_400.0, 44_100.0, "precise-linear").unwrap();
+        let default = registry.build_filter(176_400.0, 44_100.0, "roo-gauss-pro").unwrap();
         let missing = registry.build_filter(176_400.0, 44_100.0, "uf-1").unwrap();
         assert_eq!(missing.h, default.h);
 

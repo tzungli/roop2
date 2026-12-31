@@ -565,22 +565,36 @@ pub fn resolve_realtime_filter_id(filter_name: &str) -> &str {
         return trimmed;
     }
     match trimmed.to_ascii_lowercase().as_str() {
-        // gauss-hires-lp was removed and still occurs in saved settings
-        "precise-linear" | "linear" | "pure-flat" | "gauss-hires-lp" | "poly-sinc-gauss-hires-lp"
-        | "hqp-gauss-hires-lp" => "precise-linear",
-        "precise-min" | "minimum" => "precise-min",
+        // Retired filters migrate seamlessly to their canonical replacements
+        "roo-gauss-pro"
+        | "gauss-pro"
+        | "precise-linear"
+        | "linear"
+        | "pure-flat"
+        | "gauss-hires-lp"
+        | "poly-sinc-gauss-hires-lp"
+        | "hqp-gauss-hires-lp"
+        | "gauss-long"
+        | "poly-sinc-gauss-long"
+        | "roo-ps-gauss-long" => "roo-gauss-pro",
+        "roo-gauss-pro-mid" | "gauss-pro-mid" | "roo-gauss-mid" | "hqp-psg-long-ip" => {
+            "roo-gauss-pro-mid"
+        }
+        "roo-gauss-short-mid" | "gauss-short-mid" | "roo-gauss-short" => "roo-gauss-short-mid",
+        "hqp-psg-long-mp" | "hqp-psg-mp" | "roo-gauss-pro-mp" | "precise-min" | "minimum" => {
+            "hqp-psg-long-mp"
+        }
         "smooth-linear" | "intermediate" => "smooth-linear",
         "smooth-min" | "gauss-min" => "smooth-min",
-        "gauss-long" | "poly-sinc-gauss-long" => "gauss-long",
-        "hqp-psg-long-mp" | "hqp-psg-mp" => "hqp-psg-long-mp",
-        "roo-ps-gauss-long" => "roo-ps-gauss-long",
         "gauss" | "" => "gauss",
-        s if s.contains("hqp-psg-long-mp") || s.contains("hqp-psg-mp") => "hqp-psg-long-mp",
-        s if s.contains("gauss-long") => "gauss-long",
+        s if s.contains("roo-gauss-short") || s.contains("gauss-short") => "roo-gauss-short-mid",
+        s if s.contains("roo-gauss-pro-mid") || s.contains("gauss-pro-mid") || s.contains("roo-gauss-mid") => "roo-gauss-pro-mid",
+        s if s.contains("hqp-psg-long-mp") || s.contains("hqp-psg-mp") || s.contains("roo-gauss-pro-mp") => "hqp-psg-long-mp",
+        s if s.contains("roo-gauss-pro") || s.contains("gauss-pro") || s.contains("gauss-long") => "roo-gauss-pro",
         s if s.contains("smooth") && s.contains("linear") => "smooth-linear",
         s if s.contains("smooth") => "smooth-min",
-        s if s.contains("precise") && s.contains("min") => "precise-min",
-        s if s.contains("precise") || s.contains("linear") => "precise-linear",
+        s if s.contains("precise") && s.contains("min") => "hqp-psg-long-mp",
+        s if s.contains("precise") || s.contains("linear") => "roo-gauss-pro",
         _ => "gauss",
     }
 }
@@ -715,7 +729,27 @@ pub struct RealtimeDspPipeline {
 impl RealtimeDspPipeline {
     #[inline]
     fn compute_pre_rate(base_in: u32, stage1_target: u32) -> u32 {
-        if stage1_target == 352_800 {
+        if stage1_target == 705_600 {
+            if base_in >= 352_800 {
+                352_800
+            } else if base_in >= 176_400 {
+                176_400
+            } else if base_in > 44_100 {
+                88_200
+            } else {
+                44_100
+            }
+        } else if stage1_target == 768_000 {
+            if base_in >= 384_000 {
+                384_000
+            } else if base_in >= 192_000 {
+                192_000
+            } else if base_in > 48_000 {
+                96_000
+            } else {
+                48_000
+            }
+        } else if stage1_target == 352_800 {
             if base_in >= 176_400 {
                 176_400
             } else if base_in > 44_100 {
@@ -747,13 +781,20 @@ impl RealtimeDspPipeline {
             0
         };
         if dsd_rate > 0 {
-            let stage1_target = if use_48k_dsd { 384_000 } else { 352_800 };
+            let is_dual_16x = crate::uses_dual_path_gauss_16x(resolve_realtime_filter_id(&cfg.filter_name));
+            let stage1_target = if is_dual_16x {
+                if use_48k_dsd { 768_000 } else { 705_600 }
+            } else if use_48k_dsd {
+                384_000
+            } else {
+                352_800
+            };
             let direct_factor = if stage1_target % base_in == 0 {
                 stage1_target / base_in
             } else {
                 0
             };
-            if matches!(direct_factor, 1 | 2 | 4 | 8) {
+            if matches!(direct_factor, 1 | 2 | 4 | 8 | 16) && (is_dual_16x || direct_factor <= 8) {
                 return (stage1_target, dsd_rate, direct_factor as usize, false);
             }
             let pre_rate = Self::compute_pre_rate(base_in, stage1_target);
@@ -834,7 +875,12 @@ impl RealtimeDspPipeline {
             _ => 0,
         };
 
-        if factor <= 1 {
+        let dual_gauss_pcm_1x = cfg.enabled
+            && dsd_rate == 0
+            && factor == 1
+            && crate::uses_dual_path_gauss_16x(resolve_realtime_filter_id(&cfg.filter_name));
+
+        if factor <= 1 && !dual_gauss_pcm_1x {
             return Self {
                 cfg: cfg.clone(),
                 fade: None,
@@ -1515,7 +1561,7 @@ fn upsample_stage1_f64(
     if n == 0 {
         return;
     }
-    let Some(worker_bank) = bank.filter(|b| factor > 1 && max_taps > 0 && b.as_bank().is_some()) else {
+    let Some(worker_bank) = bank.filter(|b| factor >= 1 && max_taps > 0 && b.as_bank().is_some()) else {
         out_l.reserve(n);
         out_r.reserve(n);
         for i in 0..n {
@@ -2110,13 +2156,18 @@ mod tests {
     fn test_resolve_realtime_filter_id_bugfixes() {
         assert_eq!(resolve_realtime_filter_id("smooth-linear"), "smooth-linear");
         assert_eq!(resolve_realtime_filter_id("smooth-min"), "smooth-min");
-        assert_eq!(resolve_realtime_filter_id("precise-min"), "precise-min");
-        assert_eq!(resolve_realtime_filter_id("precise-linear"), "precise-linear");
-        assert_eq!(resolve_realtime_filter_id("gauss-long"), "gauss-long");
-        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-long"), "gauss-long");
-        assert_eq!(resolve_realtime_filter_id("roo-ps-gauss-long"), "roo-ps-gauss-long");
-        assert_eq!(resolve_realtime_filter_id("gauss-hires-lp"), "precise-linear");
-        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-hires-lp"), "precise-linear");
+        assert_eq!(resolve_realtime_filter_id("precise-min"), "hqp-psg-long-mp");
+        assert_eq!(resolve_realtime_filter_id("minimum"), "hqp-psg-long-mp");
+        assert_eq!(resolve_realtime_filter_id("precise-linear"), "roo-gauss-pro");
+        assert_eq!(resolve_realtime_filter_id("gauss-long"), "roo-gauss-pro");
+        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-long"), "roo-gauss-pro");
+        assert_eq!(resolve_realtime_filter_id("roo-ps-gauss-long"), "roo-gauss-pro");
+        assert_eq!(resolve_realtime_filter_id("roo-gauss-pro"), "roo-gauss-pro");
+        assert_eq!(resolve_realtime_filter_id("roo-gauss-pro-mid"), "roo-gauss-pro-mid");
+        assert_eq!(resolve_realtime_filter_id("roo-gauss-short-mid"), "roo-gauss-short-mid");
+        assert_eq!(resolve_realtime_filter_id("hqp-psg-long-mp"), "hqp-psg-long-mp");
+        assert_eq!(resolve_realtime_filter_id("gauss-hires-lp"), "roo-gauss-pro");
+        assert_eq!(resolve_realtime_filter_id("poly-sinc-gauss-hires-lp"), "roo-gauss-pro");
         assert_eq!(resolve_realtime_filter_id("uf-slot1"), "uf-slot1");
         assert_eq!(resolve_realtime_filter_id("gauss"), "gauss");
     }

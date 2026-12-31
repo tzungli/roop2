@@ -1,8 +1,9 @@
 pub mod fir;
-pub mod hqp_psg_long;
+pub mod roo_gauss_pro;
 pub mod phase;
 pub mod dsd;
 pub mod mash7;
+pub mod cascade7;
 pub mod dither;
 pub mod peq;
 pub mod convolution;
@@ -21,10 +22,38 @@ pub mod vu_meter;
 pub mod speech;
 
 pub use fir::*;
-pub use hqp_psg_long::*;
+pub use roo_gauss_pro::*;
 pub use phase::*;
+
+/// Returns `true` if `phase_id` selects the original Slepian–Gaussian hybrid filter family
+/// (`roo-gauss-pro` / 高斯精粹・線性, intermediate-phase `roo-gauss-pro-mid`, or minimum-phase `hqp-psg-long-mp`).
+#[inline]
+pub fn is_roo_gauss_pro_phase(phase_id: &str) -> bool {
+    matches!(
+        phase_id.trim().to_ascii_lowercase().as_str(),
+        "roo-gauss-pro"
+            | "gauss-pro"
+            | "roo-gauss-pro-mid"
+            | "gauss-pro-mid"
+            | "roo-gauss-mid"
+            | "hqp-psg-long-ip"
+            | "roo-gauss-short-mid"
+            | "gauss-short-mid"
+            | "roo-gauss-short"
+            | "roo-gauss-pro-mp"
+            | "hqp-psg-long-mp"
+            | "hqp-psg-mp"
+    )
+}
+
+/// Returns `true` if `phase_id` uses dual-path Gaussian routing (PCM 1:1 symmetric FIR + DSD ×16 Stage-1).
+#[inline]
+pub fn uses_dual_path_gauss_16x(phase_id: &str) -> bool {
+    is_roo_gauss_pro_phase(phase_id)
+}
 pub use dsd::*;
 pub use mash7::*;
+pub use cascade7::*;
 pub use dither::*;
 pub use peq::*;
 pub use convolution::*;
@@ -665,24 +694,34 @@ mod tests {
         assert!(s_min.minimum_phase);
         assert_eq!(s_min.lo, 0);
 
-        // 5. Registry checks
+        // 5. Registry checks (8-filter ultimate golden lineup)
         let list = REGISTRY.list();
-        assert_eq!(list.len(), 9);
+        assert_eq!(list.len(), 8);
         let ids: Vec<&str> = list.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
-                "precise-linear",
-                "precise-min",
+                "roo-gauss-pro",
+                "roo-gauss-pro-mid",
+                "hqp-psg-long-mp",
+                "roo-gauss-short-mid",
                 "smooth-linear",
                 "smooth-min",
-                "gauss-long",
-                "hqp-psg-long-mp",
-                "roo-ps-gauss-long",
                 "poly-ext3",
                 "sinc-m"
             ]
         );
+        // Retired IDs cleanly migrate to Roo-Gauss Lin / Min
+        let f_pl = REGISTRY.build_filter(dst_rate, src_rate, "precise-linear").unwrap();
+        let f_gl = REGISTRY.build_filter(dst_rate, src_rate, "gauss-long").unwrap();
+        let f_rgp = REGISTRY.build_filter(dst_rate, src_rate, "roo-gauss-pro").unwrap();
+        let f_wide = REGISTRY.build_filter(dst_rate, src_rate, "roo-ps-gauss-long").unwrap();
+        assert_eq!(f_pl.h, f_rgp.h);
+        assert_eq!(f_gl.h, f_rgp.h);
+        assert_eq!(f_wide.h, f_rgp.h);
+        let f_pm = REGISTRY.build_filter(dst_rate, src_rate, "precise-min").unwrap();
+        let f_mp = REGISTRY.build_filter(dst_rate, src_rate, "hqp-psg-long-mp").unwrap();
+        assert_eq!(f_pm.h, f_mp.h);
     }
 
     #[test]
@@ -1041,7 +1080,8 @@ mod tests {
         }
         for (new, ids) in [
             ("poly-ext3", &["poly-ext2", "hqp-ps-ext2", "gauss-xla", "poly-sinc-gauss-xla", "hqp-gauss-xla"][..]),
-            ("precise-linear", &["gauss-hires-lp", "poly-sinc-gauss-hires-lp", "hqp-gauss-hires-lp"][..]),
+            ("roo-gauss-pro", &["precise-linear", "gauss-long", "roo-ps-gauss-long", "gauss-hires-lp", "poly-sinc-gauss-hires-lp", "hqp-gauss-hires-lp"][..]),
+            ("hqp-psg-long-mp", &["precise-min", "minimum"][..]),
         ] {
             for id in ids {
                 assert!(REGISTRY.get(id).is_none());
@@ -1332,7 +1372,7 @@ mod tests {
         let db = |x: f64| 20.0 * x.max(1e-15).log10();
 
         for (src, out) in [(44_100.0, 352_800.0), (48_000.0, 384_000.0), (44_100.0, 48_000.0)] {
-            let f = REGISTRY.build_filter(out, src, "roo-ps-gauss-long").unwrap();
+            let f = build_precise_wide_filter(out, src);
             assert!(!f.minimum_phase);
             assert_eq!(f.lo, -f.hi);
             let bank = f.poly_phases.as_ref().unwrap();
@@ -1350,7 +1390,7 @@ mod tests {
 
         // Downsampling rejects everything that would fold back
         for (src, out) in [(96_000.0, 44_100.0), (192_000.0, 44_100.0), (384_000.0, 48_000.0)] {
-            let f = REGISTRY.build_filter(out, src, "roo-ps-gauss-long").unwrap();
+            let f = build_precise_wide_filter(out, src);
             assert!(f.poly_phases.as_ref().unwrap().entries.iter().all(|e| e.t > 0));
             let at = out / 44_100.0;
             assert!((gain(&f, 20_000.0 * at) - 1.0).abs() < 1e-7, "{src} {out}");

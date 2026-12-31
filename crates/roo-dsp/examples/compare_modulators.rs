@@ -199,6 +199,7 @@ fn main() {
         (55u8, "EC-5 Ultra"),
         (75u8, "EC-7 Ultra"),
         (72u8, "MASH-7"),
+        (73u8, "CASCADE-7"),
     ];
     let rates = [
         (2_822_400u32, "DSD64", 18usize, 262_144usize),

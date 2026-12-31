@@ -1839,7 +1839,8 @@ pub fn start_progressive_stream_after(
             file.flush()?;
         }
 
-        let gf = if target_rate != src_rate {
+        let psg_long_1x = opts.target_rate > 0 && target_rate == src_rate && roo_dsp::uses_dual_path_gauss_16x(&opts.filter_phase);
+        let gf = if target_rate != src_rate || psg_long_1x {
             StageResampler::build(target_rate as f64, src_rate as f64, &opts.filter_phase)
         } else {
             None
@@ -2035,7 +2036,8 @@ pub fn start_progressive_stream_after(
 
 fn is_bit_perfect(opts: &DspStreamOptions, src_rate: u32) -> bool {
     let same_rate = opts.target_rate == 0 || opts.target_rate == src_rate;
-    same_rate && !has_active_dsp_or_gain(opts) && !is_dsd_source(opts)
+    let psg_1x = opts.target_rate > 0 && opts.target_rate == src_rate && roo_dsp::uses_dual_path_gauss_16x(&opts.filter_phase);
+    same_rate && !psg_1x && !has_active_dsp_or_gain(opts) && !is_dsd_source(opts)
 }
 
 /// Everything behind the source of a PCM stream that its settings decide about.
@@ -2269,7 +2271,7 @@ pub(crate) fn apply_gain_db_stereo(left: &mut [f64], right: &mut [f64], gain_db:
 
 fn default_rate() -> u32 { 0 }
 fn default_order() -> u8 { 5 }
-fn default_phase() -> String { "precise-linear".to_string() }
+fn default_phase() -> String { "roo-gauss-pro".to_string() }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2574,7 +2576,9 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         let ratio = dsd_rate as f64 / src_rate as f64;
         let inv_ratio = 1.0 / ratio;
 
-        let stage1_rate: u32 = if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
+        let stage1_rate: u32 = if roo_dsp::uses_dual_path_gauss_16x(&opts.filter_phase) {
+            dsd_base * 16
+        } else if dsd_multiplier == 64 && src_rate < dsd_base * 4 {
             dsd_base * 4
         } else {
             dsd_base * 8
@@ -2699,9 +2703,10 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
             })
         }
     } else {
-        // PCM path: if target_rate is 0 or matches source, keep original rate (bit-perfect pass-through)
+        // PCM path: if target_rate is 0 or matches source (except unified psg-long 1:1 filter), keep original rate
         let target_rate = if opts.target_rate == 0 { src_rate } else { opts.target_rate };
-        let (mut up_l, mut up_r) = if target_rate == src_rate {
+        let psg_long_1x = opts.target_rate > 0 && target_rate == src_rate && roo_dsp::uses_dual_path_gauss_16x(&opts.filter_phase);
+        let (mut up_l, mut up_r) = if target_rate == src_rate && !psg_long_1x {
             (left, right)
         } else {
             let ratio = target_rate as f64 / src_rate as f64;
@@ -2722,7 +2727,7 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
         };
 
         // E2: Post-upsample 8x True-Peak safety guard for non-bit-perfect DSP paths
-        let is_bit_perfect = target_rate == src_rate && !has_active_dsp_or_gain(opts) && !is_dsd_source(opts);
+        let is_bit_perfect = target_rate == src_rate && !psg_long_1x && !has_active_dsp_or_gain(opts) && !is_dsd_source(opts);
         if !is_bit_perfect {
             let mut post_lim =
                 roo_dsp::StereoTruePeakLimiter::new(POST_UPSAMPLE_CEILING, target_rate as f64);

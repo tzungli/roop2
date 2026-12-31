@@ -41,6 +41,9 @@ roo-library = { path = "../crates/roo-library" }
 roo-slimproto = { path = "../crates/roo-slimproto" }
 roo-bridge = { path = "../crates/roo-bridge" }
 roo-hqp = { path = "../crates/roo-hqp" }
+roo-score = { path = "../crates/roo-score" }
+roo-karaoke = { path = "../crates/roo-karaoke" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 symphonia = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

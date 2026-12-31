@@ -1,0 +1,12 @@
+[package]
+name = "roo-karaoke"
+version = "0.1.0"
+edition = "2021"
+description = "UVR MDX-Net ONNX vocal removal (Karaoke) with DirectML GPU acceleration for rooPlayer"
+
+[dependencies]
+anyhow = { workspace = true }
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic", "directml"] }
+rustfft = { workspace = true }
+serde = { workspace = true }
+symphonia = { workspace = true }

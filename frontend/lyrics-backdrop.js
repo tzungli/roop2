@@ -396,41 +396,6 @@ void main() {
       float x = p.x + p.y * .4 - R.x / R.y * .6 * sin(T * .11 + S.w * 6.);
       return c * (.72 + .45 * exp(-x * x * 6.));
     }`,
-    // Whole covers going round on a merry-go-round
-    carousel: `vec3 scene(vec2 uv, vec2 p) {
-      float w = R.x / R.y, x = T * .08 + S.x * 8., f = x - floor(x + .5), s = f > 0. ? -1. : 1.;
-      vec3 c = base(p) * .7;
-      vec2 g = (p + vec2(0., .23)) / vec2(w * .4, .13);
-      c += mix(C0, C3, .4) * .22 * exp(-dot(g, g) * 1.1);
-      // From the farthest to the nearest
-      for (int i = 0; i < 8; i++) {
-        float n = float(i), k = (i % 2 == 1 ? s * (n + 1.) : -s * n) * .5, a = (k + f) * .7854, z = .5 - .5 * cos(a);
-        vec2 o = vec2(sin(a) * w * .37, mix(.17, -.05, z) + .012 * sin(T * .3 + n));
-        put(c, p, o, mix(.075, .27, z * z), 0., 1.6 * (1. - z), mix(.3, 1.05, z));
-      }
-      return c;
-    }`,
-    // The cover as a moon: a wandering light takes it through its phases, a small one circles it
-    moon: `void ball(inout vec3 c, vec2 q, float r, vec3 sun, float blur) {
-      float d = length(q); vec3 n = vec3(q / r, sqrt(max(1. - d * d / (r * r), 0.)));
-      float lit = smoothstep(-.12, .55, dot(n, sun));
-      c += C3 * .55 * exp(-max(d - r, 0.) * 15. / (r * 3.)) * smoothstep(-.7, 1., dot(q / max(d, 1e-4), sun.xy)) * step(r, d);
-      c = mix(c, pic(.5 + q * .5 / r, blur) * (.1 + 1.1 * lit), smoothstep(.0015, -.0015, d - r));
-    }
-    vec3 scene(vec2 uv, vec2 p) {
-      float w = R.x / R.y, a = 1.35 * sin(T * .15 + S.x * 6.), b = T * .16 + S.y * 6.;
-      vec2 o = vec2(w * .12 * sin(T * .06 + S.z * 6.), .02 * sin(T * .17));
-      vec3 sun = normalize(vec3(sin(a), .3, cos(a))), c = base(p) * .55;
-      vec2 m = o + rot(.3) * vec2(cos(b) * w * .36, sin(b) * .13), e = rot(-.3) * (p - o) / vec2(w * .36, .13);
-      float path = abs(length(e) - 1.) * .13;
-      vec3 track = C3 * .16 * smoothstep(.004, .0, path);
-      c += track;
-      if (sin(b) > 0.) ball(c, p - m, .075, sun, 1.2);
-      ball(c, p - o, .37, sun, 0.);
-      if (e.y < 0.) c += track;
-      if (sin(b) <= 0.) ball(c, p - m, .095, sun, 1.);
-      return c;
-    }`,
     // A hand of covers that opens and closes like a fan
     fan: `vec3 scene(vec2 uv, vec2 p) {
       float w = R.x / R.y, open = .165 + .105 * sin(T * .17 + S.x * 6.), sway = .1 * sin(T * .11 + S.y * 6.);
@@ -673,6 +638,7 @@ void main() {
   const programs = new Map();
 
   let enabled = false;
+  let suppressed = false;
   let visible = false;
   let lyricsMode = true;
   let onScreen = true;
@@ -923,15 +889,16 @@ void main() {
 
   // Shows or hides the cover, starts or stops the drawing: everything follows from the state here
   function refresh() {
-    const hideImage = enabled && settledScene();
-    if (canvas) canvas.style.display = (enabled || offTimer) && layers.some((l) => l.style !== DRIFT) ? 'block' : 'none';
+    const active = enabled && !suppressed;
+    const hideImage = active && settledScene();
+    if (canvas) canvas.style.display = (active || (offTimer && !suppressed)) && layers.some((l) => l.style !== DRIFT) ? 'block' : 'none';
     if (root) {
       root.classList.toggle('is-scene', hideImage);
-      root.classList.toggle('is-leaving', !!offTimer);
+      root.classList.toggle('is-leaving', !!offTimer && !suppressed);
     }
-    onImageNeeded(!hideImage && onScreen);
+    onImageNeeded(!hideImage && onScreen && !suppressed);
     watchScreen();
-    const run = enabled && visible && onScreen && !document.hidden && !!gl && (fading() || (lyricsMode && settledScene()));
+    const run = active && visible && onScreen && !document.hidden && !!gl && (fading() || (lyricsMode && settledScene()));
     if (run) startLoop(); else stopLoop();
   }
 
@@ -1112,7 +1079,17 @@ void main() {
       lyricsMode = !!on;
       refresh();
     },
-    coversImage: () => enabled && settledScene(),
+    setSuppressed(on) {
+      const next = !!on;
+      if (suppressed === next) return;
+      suppressed = next;
+      if (!suppressed && enabled && current && !layers.length) {
+        if (!current.style) current.style = nextStyle();
+        transition(current.style, current.src, FADE_OPEN_S);
+      }
+      refresh();
+    },
+    coversImage: () => enabled && !suppressed && settledScene(),
     // For previews and measurements
     preview(style, src) {
       current = { key: `preview:${style}`, src, style };

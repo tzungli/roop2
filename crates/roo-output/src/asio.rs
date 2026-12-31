@@ -47,11 +47,20 @@ pub const ASIO_ST_DSD_INT8_LSB1: i32 = 32;
 pub const ASIO_ST_DSD_INT8_MSB1: i32 = 33;
 pub const ASIO_ST_DSD_INT8_NER8: i32 = 40;
 
+pub const ASE_SUCCESS: i32 = 0x3f48_47a0;
+
 pub const K_ASIO_SET_IO_FORMAT: i32 = 0x2311_1961;
 pub const K_ASIO_GET_IO_FORMAT: i32 = 0x2311_1983;
 pub const K_ASIO_CAN_DO_IO_FORMAT: i32 = 0x2311_2004;
 pub const K_ASIO_PCM_FORMAT: i32 = 0;
 pub const K_ASIO_DSD_FORMAT: i32 = 1;
+
+/// Per Steinberg ASIO 2.2 spec, `IASIO::future()` returns `ASE_SUCCESS` (`0x3f4847a0`) on success,
+/// while some third-party drivers return `ASE_OK` (`0`). Accept both.
+#[inline]
+fn asio_future_ok(code: i32) -> bool {
+    code == 0 || code == ASE_SUCCESS
+}
 
 #[repr(C)]
 pub struct AsioIoFormat {
@@ -981,22 +990,23 @@ pub fn probe_asio_device(device_id_or_name: &str) -> ProbeResult {
                     });
                 }
 
-                // Probe Steinberg ASIO 2.2+ Native DSD mode (kAsioCanDoIoFormat / kAsioSetIoFormat)
+                // Probe Steinberg ASIO 2.2+ Native DSD mode.
+                // Some USB DAC ASIO drivers do not implement kAsioCanDoIoFormat and return
+                // ASE_NotPresent even though kAsioSetIoFormat(kAsioDSDFormat) succeeds directly.
                 let mut dsd_fmt = AsioIoFormat {
                     format_type: K_ASIO_DSD_FORMAT,
                     future: [0u8; 508],
                 };
-                if (driver.vtbl().future)(
+                let _ = (driver.vtbl().future)(
                     driver.raw,
                     K_ASIO_CAN_DO_IO_FORMAT,
                     &mut dsd_fmt as *mut _ as *mut c_void,
-                ) == 0
-                    && (driver.vtbl().future)(
-                        driver.raw,
-                        K_ASIO_SET_IO_FORMAT,
-                        &mut dsd_fmt as *mut _ as *mut c_void,
-                    ) == 0
-                {
+                );
+                if asio_future_ok((driver.vtbl().future)(
+                    driver.raw,
+                    K_ASIO_SET_IO_FORMAT,
+                    &mut dsd_fmt as *mut _ as *mut c_void,
+                )) {
                     let dsd_rates = [
                         24_576_000u32,
                         22_579_200,
@@ -1975,7 +1985,7 @@ where
                         K_ASIO_SET_IO_FORMAT,
                         &mut dsd_fmt as *mut _ as *mut c_void,
                     );
-                    if set_io != 0 {
+                    if !asio_future_ok(set_io) {
                         return Err(driver.driver_error(
                             "ASIO driver rejected Native DSD IO format (kAsioSetIoFormat)",
                             set_io,
@@ -2008,12 +2018,34 @@ where
                 if bs_res != 0 {
                     return Err(driver.driver_error("ASIO getBufferSize failed", bs_res));
                 }
-                let buf_frames = if pref_sz > 0 {
-                    pref_sz.clamp(64, 16384) as usize
+                let is_dsd = dsf_meta.is_some();
+                // Per Steinberg ASIO 2.2 DSD specification, getBufferSize() and createBuffers()
+                // express DSD buffer size in 1-bit DSD samples (8 bits = 1 byte per channel).
+                let asio_buf_samples = if is_dsd {
+                    let lo = min_sz.max(512);
+                    let hi = if max_sz >= lo { max_sz.min(524_288) } else { 524_288 };
+                    let raw = if pref_sz > 0 {
+                        pref_sz.clamp(lo, hi)
+                    } else if max_sz > 0 {
+                        max_sz.clamp(lo, hi)
+                    } else {
+                        16_384
+                    };
+                    ((raw as usize) & !7).max(512)
+                } else if pref_sz > 0 {
+                    let lo = min_sz.max(64);
+                    let hi = if max_sz >= lo { max_sz.min(16_384) } else { 16_384 };
+                    pref_sz.clamp(lo, hi) as usize
                 } else if max_sz > 0 {
                     max_sz.clamp(64, 4096) as usize
                 } else {
                     512usize
+                };
+                // Processing units per callback: PCM frames (PCM mode) or DSD octets/bytes (DSD mode).
+                let buf_frames = if is_dsd {
+                    asio_buf_samples / 8
+                } else {
+                    asio_buf_samples
                 };
 
                 let mut ch_l = AsioChannelInfo {
@@ -2132,7 +2164,7 @@ where
                     driver.raw,
                     buf_infos.as_mut_ptr(),
                     2,
-                    buf_frames as i32,
+                    asio_buf_samples as i32,
                     &mut callbacks,
                 );
                 if cb_res != 0 {
@@ -2144,7 +2176,6 @@ where
 
                 let use_output_ready = (driver.vtbl().output_ready)(driver.raw) == 0;
                 let initial_stream_pos = initial_start;
-                let is_dsd = dsf_meta.is_some();
                 let sig = (info.name.clone(), rate, is_dsd);
                 let rate_or_mode_changed = {
                     let mut guard = LAST_ASIO_SIG.lock().unwrap();
@@ -2235,7 +2266,7 @@ where
                     "bits": if dsf_meta.is_some() { 1 } else { detected_pcm_bits },
                     "dsdNative": dsf_meta.is_some(),
                     "driver": info.name,
-                    "bufferFrames": buf_frames,
+                    "bufferFrames": asio_buf_samples,
                     "sampleType": ch_l.sample_type
                 }));
 

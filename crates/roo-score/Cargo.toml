@@ -1,0 +1,11 @@
+[package]
+name = "roo-score"
+version = "0.1.0"
+edition = "2021"
+description = "Built-in Spotify Basic Pitch ONNX note transcription & Piano Jianpu engine for rooPlayer"
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+symphonia = { workspace = true }
+tract-onnx = "0.21"

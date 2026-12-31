@@ -98,7 +98,7 @@
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">Now Playing Screen</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">Click the cover in the player bar to open it. The buttons at the top right switch between lyrics, cover, hi-fi mode, album details and track list.</p>
               <ul>
-                <li><strong>Dynamic lyrics backdrop</strong>: 30 kinds, all made from the album cover, with a random one for each song, on the Web Display too. Turn off Dynamic Backdrop for a still picture.</li>
+                <li><strong>Dynamic lyrics backdrop</strong>: 28 kinds, all made from the album cover, with a random one for each song, on the Web Display too. Turn off Dynamic Backdrop for a still picture.</li>
                 <li><strong>Hi-fi mode</strong>: Five player looks (vinyl, open-reel, cassette, D-50 and PC-E) with 12 live level meters. With Auto, the look follows the Analog Character setting.</li>
               </ul>
 
@@ -195,15 +195,15 @@
               <!-- Section 1: 8 Core rooUpscaler SRC Filters: Principles, Sonic Character & Benchmarks -->
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">1. rooUpscaler 8 Core Sample Rate Conversion (SRC) Filters: Principles, Sonic Character &amp; Benchmarks</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                <code>rooUpscaler</code> combines four foundational orthogonal profiles (<strong>Frequency Roll-off</strong> &times; <strong>Phase Profile</strong>) with four long-tap linear-phase filters, each tuned with a distinct sonic signature:
-                <br>• <strong>Kaiser-Lin</strong>: Kaiser-window linear-phase FIR (&beta; &approx; 14.47, A<sub>s</sub> &ge; 140 dB), dead-flat 0–20 kHz with absolute zero phase distortion. <strong>Sonic Character</strong>: Neutral, transparent, wide soundstage with surgical imaging—ideal for reference monitoring and orchestral works.
-                <br>• <strong>Kaiser-Min</strong>: Kaiser-window minimum-phase FIR with only 0.08 ms of pre-ringing. <strong>Sonic Character</strong>: Explosive transient snap on drums and plucked strings, tight punchy bass, and focused front-to-back impact.
-                <br>• <strong>Spline-Lin</strong>: Smooth Gaussian-roll-off linear-phase FIR cutting ringing duration by about 55%. <strong>Sonic Character</strong>: Silky treble, relaxed natural harmonics, zero digital glare, and an airy, effortless hall presence.
-                <br>• <strong>Spline-Min</strong>: Very short pre-ringing (0.06 ms) plus short post-ringing aligned with psychoacoustic masking. <strong>Sonic Character</strong>: Warm, organic, fatigue-free analog character reminiscent of classic vinyl—superb for vocals and jazz.
-                <br>• <strong>Gauss-L</strong>: Pure Gaussian window (&sigma; = 0.17L) with 449 input taps, flat through 20 kHz, -166.6 dB at Nyquist, and smooth ringing envelope with no sharp truncation edges. <strong>Sonic Character</strong>: Versatile all-rounder balancing high resolution with lush vocals and a spacious 3D stage.
-                <br>• <strong>Kaiser-W</strong>: Kaiser window (&beta; = 21.3) with 521 input taps, the shortest design with at most 0.0001 dB of loss at 21 kHz and -200 dB from 22.05 kHz up. <strong>Character</strong>: Flat for about 600 Hz more than Gauss-L, with 2.0 ms of ringing on each side. The two differ only above 20 kHz, which is hard to tell apart in normal listening.
-                <br>• <strong>Apod-3</strong>: Ultra-long steep apodizing brickwall (<strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x, A<sub>s</sub> = 195 dB) via 16k-pt Partitioned FFT (<strong>7.65 ms/s at 4x</strong>). Flat to <strong>21.00 kHz</strong>, plunging to <strong>-210.2 dB by 21.60 kHz</strong> (-227.3 dB at 22.05 kHz). <strong>Sonic Character</strong>: Rescues 1980s/1990s CD masters by erasing legacy ADC pre-ringing and digital grain for a silky, pitch-black background.
-                <br>• <strong>Sinc-1M</strong>: <strong>Partitioned FFT Polyphase Convolution</strong> with 65,535 taps/phase. The total grows with the upsampling ratio: about 262,000 at 4x, 524,000 at 8x (the first stage of DSD128 to DSD512), and <strong>1,048,545 taps</strong> at 16x. Flat to 22.02 kHz and -191.0 dB at 22.05 kHz (17.0 ms/s at 4x). <strong>Character</strong>: The widest bandwidth, keeping everything below 22 kHz. It differs from the other linear-phase filters that are flat to 20 kHz only above that frequency, which is hard to tell apart in normal listening.
+                <code>rooUpscaler</code> offers <strong>8 distinct core algorithms</strong> spanning our flagship Slepian–Gaussian hybrid trio (Linear / Intermediate / Minimum), short-tap Roo-Gauss Short, pure Gaussian slow roll-off pair, and two partitioned-FFT brickwalls:
+                <br>• <strong>Roo-Gauss Lin</strong>: Original 641-tap Slepian–Gaussian hybrid linear-phase FIR (fc = 0.4720, flagship default), flat to 20 kHz (-135.4 dB error), gentle apodizing at 21 kHz (-17.8 dB), and -303.0 dB at Nyquist (all stopband &lt; -290.1 dB), with automatic 16x Stage-1 for DSD. <strong>Sonic Character</strong>: Flagship all-rounder balancing velvety Gaussian ease with a pitch-black background.
+                <br>• <strong>Roo-Gauss Mid</strong>: Spectral-factorized 641-tap Slepian–Gaussian intermediate-phase FIR (50% linear &times; 50% minimum phase), flat to 20 kHz (-0.000027 dB), -317.5 dB at Nyquist (&lt; -301.6 dB across the full stopband), cutting pre-ringing to 0.215 ms while keeping post-ringing tighter than pure minimum phase. <strong>Sonic Character</strong>: Golden middle ground with lively analog attack and open, natural staging.
+                <br>• <strong>Roo-Gauss Min</strong>: Strict minimum-phase derivative of the 641-tap Slepian–Gaussian hybrid (-135.4 dB passband error to 20 kHz, -280.0 dB at Nyquist, zero negative pre-ringing with 0.096 ms pre-peak). <strong>Sonic Character</strong>: Explosive, natural analog transients with deep apodizing clarity.
+                <br>• <strong>Roo-Gauss Short</strong>: Compact 321-tap Gaussian-dominant intermediate-phase FIR (35% linear &times; 65% minimum phase), only -0.21 dB at 20 kHz to preserve full air, -170.4 dB at Nyquist (-277.9 dB at 30 kHz), with ultra-short 0.170 ms pre-ringing and tight 2.211 ms post-ringing at half the CPU cost (1.52%). <strong>Sonic Character</strong>: Organic vinyl-like warmth and ease without sacrificing top-end air or open soundstage width.
+                <br>• <strong>Gauss-Smooth Lin</strong>: 145-tap pure Gaussian slow roll-off linear-phase FIR (-4.50 dB at 20 kHz, -100.4 dB at Nyquist, 0.74 ms ringing). <strong>Sonic Character</strong>: Silky treble, relaxed natural harmonics, zero digital glare, and effortless hall presence.
+                <br>• <strong>Gauss-Smooth Min</strong>: 145-tap pure Gaussian slow roll-off minimum-phase FIR (0.079 ms pre-ringing, 1.48 ms post-ringing, -100.4 dB at Nyquist). <strong>Sonic Character</strong>: Warm, organic, fatigue-free analog character reminiscent of classic vinyl—superb for vocals and jazz.
+                <br>• <strong>Kaiser-Apod FFT</strong>: 4,097-tap/phase partitioned-FFT deep apodizing brickwall (A<sub>s</sub> = 275 dB, <strong>16,385 taps</strong> at 4x / <strong>65,537 taps</strong> at 16x), -283.5 dB passband error to 20 kHz, flat to <strong>21.00 kHz</strong>, and -289.3 dB at Nyquist (-301.1 dB at 24 kHz). <strong>Sonic Character</strong>: Rescues early CD masters by erasing legacy ADC pre-ringing and digital grain.
+                <br>• <strong>Kaiser-1M FFT</strong>: 65,535-tap/phase <strong>Partitioned FFT Polyphase Convolution</strong> (A<sub>s</sub> = 270 dB, ~524k taps at 8x / <strong>1,048,545 taps</strong> at 16x), flat to 22.02 kHz and -280.5 dB at Nyquist (-304.9 dB at 24 kHz) at under 1% wall time. <strong>Character</strong>: Widest possible bandwidth, preserving everything below 22 kHz.
               </p>
 
               <!-- Tables 1-1 and 1-2: Frequency Response and Ringing -->
@@ -213,95 +213,95 @@
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-main);">
                       <th style="padding: 8px 10px;">SRC Filter</th>
-                      <th style="padding: 8px 10px;">18 kHz</th>
                       <th style="padding: 8px 10px;">20 kHz</th>
                       <th style="padding: 8px 10px;">21 kHz</th>
                       <th style="padding: 8px 10px;">22.05 kHz (Nyquist)</th>
                       <th style="padding: 8px 10px;">24 kHz</th>
                       <th style="padding: 8px 10px;">30 kHz</th>
                       <th style="padding: 8px 10px;">Highest residue above 22.05 kHz</th>
+                      <th style="padding: 8px 10px;">60-Tone Cross-Family (&rarr;384k)</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Lin</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Roo-Gauss Lin</td>
                       <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-5.373 dB</td>
-                      <td style="padding: 8px 10px;">-142.6 dB</td>
-                      <td style="padding: 8px 10px;">-150.7 dB</td>
-                      <td style="padding: 8px 10px;">-160.5 dB</td>
-                      <td style="padding: 8px 10px;">-141.2 dB</td>
+                      <td style="padding: 8px 10px;">-17.75 dB</td>
+                      <td style="padding: 8px 10px;">-303.0 dB</td>
+                      <td style="padding: 8px 10px;">-293.2 dB</td>
+                      <td style="padding: 8px 10px;">-295.9 dB</td>
+                      <td style="padding: 8px 10px;">-290.1 dB</td>
+                      <td style="padding: 8px 10px;">-222.6 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Min</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Roo-Gauss Mid</td>
                       <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-5.373 dB</td>
-                      <td style="padding: 8px 10px;">-142.4 dB</td>
-                      <td style="padding: 8px 10px;">-152.3 dB</td>
-                      <td style="padding: 8px 10px;">-163.4 dB</td>
-                      <td style="padding: 8px 10px;">-141.1 dB</td>
+                      <td style="padding: 8px 10px;">-14.36 dB</td>
+                      <td style="padding: 8px 10px;">-317.5 dB</td>
+                      <td style="padding: 8px 10px;">-306.5 dB</td>
+                      <td style="padding: 8px 10px;">-306.0 dB</td>
+                      <td style="padding: 8px 10px;">-301.6 dB</td>
+                      <td style="padding: 8px 10px;">Intermediate phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Spline-Lin</td>
-                      <td style="padding: 8px 10px;">-0.016 dB</td>
-                      <td style="padding: 8px 10px;">-7.902 dB</td>
-                      <td style="padding: 8px 10px;">-29.8 dB</td>
-                      <td style="padding: 8px 10px;">-77.6 dB</td>
-                      <td style="padding: 8px 10px;">-73.4 dB</td>
-                      <td style="padding: 8px 10px;">-84.7 dB</td>
-                      <td style="padding: 8px 10px;">-70.5 dB</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Roo-Gauss Min</td>
+                      <td style="padding: 8px 10px;">0.000 dB</td>
+                      <td style="padding: 8px 10px;">-17.75 dB</td>
+                      <td style="padding: 8px 10px;">-280.0 dB</td>
+                      <td style="padding: 8px 10px;">-274.2 dB</td>
+                      <td style="padding: 8px 10px;">-277.8 dB</td>
+                      <td style="padding: 8px 10px;">-273.8 dB</td>
+                      <td style="padding: 8px 10px;">Minimum phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Spline-Min</td>
-                      <td style="padding: 8px 10px;">-0.016 dB</td>
-                      <td style="padding: 8px 10px;">-7.902 dB</td>
-                      <td style="padding: 8px 10px;">-29.8 dB</td>
-                      <td style="padding: 8px 10px;">-77.1 dB</td>
-                      <td style="padding: 8px 10px;">-73.5 dB</td>
-                      <td style="padding: 8px 10px;">-87.7 dB</td>
-                      <td style="padding: 8px 10px;">-70.4 dB</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Roo-Gauss Short</td>
+                      <td style="padding: 8px 10px;">-0.211 dB</td>
+                      <td style="padding: 8px 10px;">-23.50 dB</td>
+                      <td style="padding: 8px 10px;">-170.4 dB</td>
+                      <td style="padding: 8px 10px;">-249.7 dB</td>
+                      <td style="padding: 8px 10px;">-277.9 dB</td>
+                      <td style="padding: 8px 10px;">-170.4 dB</td>
+                      <td style="padding: 8px 10px;">Intermediate phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-L</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-6.339 dB</td>
-                      <td style="padding: 8px 10px;">-166.6 dB</td>
-                      <td style="padding: 8px 10px;">-210.8 dB</td>
-                      <td style="padding: 8px 10px;">-217.8 dB</td>
-                      <td style="padding: 8px 10px;">-166.6 dB</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-Smooth Lin</td>
+                      <td style="padding: 8px 10px;">-4.502 dB</td>
+                      <td style="padding: 8px 10px;">-32.12 dB</td>
+                      <td style="padding: 8px 10px;">-100.4 dB</td>
+                      <td style="padding: 8px 10px;">-150.2 dB</td>
+                      <td style="padding: 8px 10px;">-149.9 dB</td>
+                      <td style="padding: 8px 10px;">-100.4 dB</td>
+                      <td style="padding: 8px 10px;">-65.0 dBFS</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-W</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-208.2 dB</td>
-                      <td style="padding: 8px 10px;">-214.2 dB</td>
-                      <td style="padding: 8px 10px;">-225.1 dB</td>
-                      <td style="padding: 8px 10px;">-200.4 dB</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-Smooth Min</td>
+                      <td style="padding: 8px 10px;">-4.502 dB</td>
+                      <td style="padding: 8px 10px;">-32.12 dB</td>
+                      <td style="padding: 8px 10px;">-100.4 dB</td>
+                      <td style="padding: 8px 10px;">-148.8 dB</td>
+                      <td style="padding: 8px 10px;">-151.1 dB</td>
+                      <td style="padding: 8px 10px;">-100.4 dB</td>
+                      <td style="padding: 8px 10px;">Minimum phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-3</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Apod FFT</td>
                       <td style="padding: 8px 10px;">0.000 dB</td>
                       <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-227.3 dB</td>
-                      <td style="padding: 8px 10px;">-229.6 dB</td>
-                      <td style="padding: 8px 10px;">-235.5 dB</td>
-                      <td style="padding: 8px 10px;">-214.4 dB</td>
+                      <td style="padding: 8px 10px;">-289.3 dB</td>
+                      <td style="padding: 8px 10px;">-301.1 dB</td>
+                      <td style="padding: 8px 10px;">-298.2 dB</td>
+                      <td style="padding: 8px 10px;">-284.8 dB</td>
+                      <td style="padding: 8px 10px;">-257.5 dBFS</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Sinc-1M</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-1M FFT</td>
                       <td style="padding: 8px 10px;">0.000 dB</td>
                       <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">0.000 dB</td>
-                      <td style="padding: 8px 10px;">-191.0 dB</td>
-                      <td style="padding: 8px 10px;">-226.7 dB</td>
-                      <td style="padding: 8px 10px;">-237.2 dB</td>
-                      <td style="padding: 8px 10px;">-191.0 dB</td>
+                      <td style="padding: 8px 10px;">-280.5 dB</td>
+                      <td style="padding: 8px 10px;">-304.9 dB</td>
+                      <td style="padding: 8px 10px;">-291.1 dB</td>
+                      <td style="padding: 8px 10px;">-264.1 dB</td>
+                      <td style="padding: 8px 10px;">-257.5 dBFS</td>
                     </tr>
                   </tbody>
                 </table>
@@ -323,75 +323,75 @@
                   </thead>
                   <tbody>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Lin</td>
-                      <td style="padding: 8px 10px;">20,519 Hz</td>
-                      <td style="padding: 8px 10px;">20,896 Hz</td>
-                      <td style="padding: 8px 10px;">21,840 Hz</td>
-                      <td style="padding: 8px 10px;">1.247 ms</td>
-                      <td style="padding: 8px 10px;">1.247 ms</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Roo-Gauss Lin</td>
+                      <td style="padding: 8px 10px;">20,444 Hz</td>
+                      <td style="padding: 8px 10px;">20,726 Hz</td>
+                      <td style="padding: 8px 10px;">21,502 Hz</td>
+                      <td style="padding: 8px 10px;">1.644 ms</td>
+                      <td style="padding: 8px 10px;">1.644 ms</td>
                       <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Min</td>
-                      <td style="padding: 8px 10px;">20,519 Hz</td>
-                      <td style="padding: 8px 10px;">20,896 Hz</td>
-                      <td style="padding: 8px 10px;">21,840 Hz</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Roo-Gauss Mid</td>
+                      <td style="padding: 8px 10px;">20,494 Hz</td>
+                      <td style="padding: 8px 10px;">20,778 Hz</td>
+                      <td style="padding: 8px 10px;">21,481 Hz</td>
+                      <td style="padding: 8px 10px;">0.215 ms</td>
+                      <td style="padding: 8px 10px;">3.571 ms</td>
+                      <td style="padding: 8px 10px;">Intermediate phase</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Roo-Gauss Min</td>
+                      <td style="padding: 8px 10px;">20,444 Hz</td>
+                      <td style="padding: 8px 10px;">20,726 Hz</td>
+                      <td style="padding: 8px 10px;">21,502 Hz</td>
+                      <td style="padding: 8px 10px;">0.096 ms</td>
+                      <td style="padding: 8px 10px;">4.580 ms</td>
+                      <td style="padding: 8px 10px;">Minimum phase</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Roo-Gauss Short</td>
+                      <td style="padding: 8px 10px;">19,905 Hz</td>
+                      <td style="padding: 8px 10px;">20,432 Hz</td>
+                      <td style="padding: 8px 10px;">21,695 Hz</td>
+                      <td style="padding: 8px 10px;">0.170 ms</td>
+                      <td style="padding: 8px 10px;">2.211 ms</td>
+                      <td style="padding: 8px 10px;">Intermediate phase</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-Smooth Lin</td>
+                      <td style="padding: 8px 10px;">19,078 Hz</td>
+                      <td style="padding: 8px 10px;">19,862 Hz</td>
+                      <td style="padding: 8px 10px;">22,045 Hz</td>
+                      <td style="padding: 8px 10px;">0.737 ms</td>
+                      <td style="padding: 8px 10px;">0.737 ms</td>
+                      <td style="padding: 8px 10px;">Linear phase</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid var(--border-color);">
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-Smooth Min</td>
+                      <td style="padding: 8px 10px;">19,078 Hz</td>
+                      <td style="padding: 8px 10px;">19,862 Hz</td>
+                      <td style="padding: 8px 10px;">22,045 Hz</td>
                       <td style="padding: 8px 10px;">0.079 ms</td>
-                      <td style="padding: 8px 10px;">2.925 ms</td>
+                      <td style="padding: 8px 10px;">1.480 ms</td>
                       <td style="padding: 8px 10px;">Minimum phase</td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Spline-Lin</td>
-                      <td style="padding: 8px 10px;">18,409 Hz</td>
-                      <td style="padding: 8px 10px;">19,501 Hz</td>
-                      <td style="padding: 8px 10px;">21,980 Hz</td>
-                      <td style="padding: 8px 10px;">0.567 ms</td>
-                      <td style="padding: 8px 10px;">0.567 ms</td>
-                      <td style="padding: 8px 10px;">Linear phase</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Spline-Min</td>
-                      <td style="padding: 8px 10px;">18,409 Hz</td>
-                      <td style="padding: 8px 10px;">19,501 Hz</td>
-                      <td style="padding: 8px 10px;">22,375 Hz</td>
-                      <td style="padding: 8px 10px;">0.062 ms</td>
-                      <td style="padding: 8px 10px;">0.947 ms</td>
-                      <td style="padding: 8px 10px;">Minimum phase</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Gauss-L</td>
-                      <td style="padding: 8px 10px;">20,572 Hz</td>
-                      <td style="padding: 8px 10px;">20,891 Hz</td>
-                      <td style="padding: 8px 10px;">21,778 Hz</td>
-                      <td style="padding: 8px 10px;">1.536 ms</td>
-                      <td style="padding: 8px 10px;">1.536 ms</td>
-                      <td style="padding: 8px 10px;">Linear phase</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-W</td>
-                      <td style="padding: 8px 10px;">21,196 Hz</td>
-                      <td style="padding: 8px 10px;">21,404 Hz</td>
-                      <td style="padding: 8px 10px;">21,946 Hz</td>
-                      <td style="padding: 8px 10px;">2.012 ms</td>
-                      <td style="padding: 8px 10px;">2.012 ms</td>
-                      <td style="padding: 8px 10px;">Linear phase</td>
-                    </tr>
-                    <tr style="border-bottom: 1px solid var(--border-color);">
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Apod-3</td>
-                      <td style="padding: 8px 10px;">21,222 Hz</td>
-                      <td style="padding: 8px 10px;">21,248 Hz</td>
-                      <td style="padding: 8px 10px;">21,315 Hz</td>
-                      <td style="padding: 8px 10px;">6.173 ms</td>
-                      <td style="padding: 8px 10px;">6.173 ms</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-Apod FFT</td>
+                      <td style="padding: 8px 10px;">21,237 Hz</td>
+                      <td style="padding: 8px 10px;">21,268 Hz</td>
+                      <td style="padding: 8px 10px;">21,352 Hz</td>
+                      <td style="padding: 8px 10px;">5.862 ms</td>
+                      <td style="padding: 8px 10px;">5.862 ms</td>
                       <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
                     <tr>
-                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Sinc-1M</td>
-                      <td style="padding: 8px 10px;">22,022 Hz</td>
-                      <td style="padding: 8px 10px;">22,023 Hz</td>
-                      <td style="padding: 8px 10px;">22,027 Hz</td>
-                      <td style="padding: 8px 10px;">6.774 ms</td>
-                      <td style="padding: 8px 10px;">6.774 ms</td>
+                      <td style="padding: 8px 10px; font-weight: 600; color: var(--text-main);">Kaiser-1M FFT</td>
+                      <td style="padding: 8px 10px;">22,017 Hz</td>
+                      <td style="padding: 8px 10px;">22,019 Hz</td>
+                      <td style="padding: 8px 10px;">22,024 Hz</td>
+                      <td style="padding: 8px 10px;">7.075 ms</td>
+                      <td style="padding: 8px 10px;">7.075 ms</td>
                       <td style="padding: 8px 10px;">Linear phase</td>
                     </tr>
                   </tbody>
@@ -400,14 +400,14 @@
 
               <!-- Choosing a filter -->
               <p style="font-size: 12.5px; margin-bottom: 8px;">
-                <strong>Which to choose</strong>: with 44.1 kHz sources, every filter except the two Spline filters is flat to 20 kHz. The others differ only above 20 kHz and in ringing length, which is hard to tell apart in normal listening.
-                <br>• <strong>General listening</strong>: Kaiser-Lin (the default). Flat to about 20.5 kHz with short ringing.
-                <br>• <strong>Deeper image rejection</strong>: Gauss-L. Residue above 22.05 kHz is -166.6 dB, with only slightly longer ringing.
-                <br>• <strong>A wider flat band without very long ringing</strong>: Kaiser-W. Flat to about 21.2 kHz, with a residue of -200 dB above 22.05 kHz and about a third of the ringing of Apod-3.
-                <br>• <strong>A steeper cut-off</strong>: Apod-3. Flat to about 21.2 kHz and fully cut from 21.3 kHz, which suits early CDs. Ringing is about 5 times as long as with Kaiser-Lin.
-                <br>• <strong>The full bandwidth</strong>: Sinc-1M. Flat to about 22 kHz, with the longest ringing.
-                <br>• <strong>The shortest pre-ringing</strong>: the two minimum-phase filters, Kaiser-Min and Spline-Min. Spline-Min rolls off the treble early.
-                <br>• <strong>Softer treble</strong>: the two Spline filters. They start to roll off at about 18.4 kHz and reach -7.9 dB at 20 kHz.
+                <strong>Which to choose</strong>: with 44.1 kHz sources, every filter except the two Gauss-Smooth filters is flat to 20 kHz. The others differ above 20 kHz, in phase response, and in ringing length:
+                <br>• <strong>Flagship all-rounder (Default)</strong>: Roo-Gauss Lin. Flat to 20 kHz, -303 dB at Nyquist, velvety Gaussian smoothness with automatic 16x DSD Stage-1.
+                <br>• <strong>Balanced intermediate phase</strong>: Roo-Gauss Mid. Ultra-short 0.215 ms pre-ringing, -317.5 dB at Nyquist (< -301 dB full stopband), combining lively attack with natural soundstage width.
+                <br>• <strong>Zero pre-ringing &amp; analog snap</strong>: Roo-Gauss Min. Flat to 20 kHz (-135.4 dB error), -280 dB at Nyquist, zero negative pre-ringing.
+                <br>• <strong>Vinyl-like ease with full air &amp; open stage</strong>: Roo-Gauss Short. Compact 321-tap Gaussian envelope (2.21 ms post-ringing), only -0.21 dB at 20 kHz, -170.4 dB Nyquist rejection.
+                <br>• <strong>Steep pre-Nyquist apodizing</strong>: Kaiser-Apod FFT. Flat to 21.2 kHz and fully cut from 21.3 kHz, ideal for early CD masters.
+                <br>• <strong>Fullest bandwidth</strong>: Kaiser-1M FFT. Flat to 22.02 kHz with -280.5 dB Nyquist attenuation (-304.9 dB at 24 kHz).
+                <br>• <strong>Softer, warmer treble</strong>: Gauss-Smooth Lin / Min. Gentle pure-Gaussian roll-off starting at ~19.1 kHz (-4.5 dB at 20 kHz) with -100 dB stopband suppression.
               </p>
 
               <!-- Section 2: rooUpscaler 4 DSD Modulators: Sonic Character & Benchmarks -->
@@ -666,15 +666,14 @@
               <h4 style="color: var(--text-main); margin-top: 22px; margin-bottom: 8px;">4. Full-Chain Audiophile Acoustic Synergy Matching Guide</h4>
               <p style="font-size: 12.5px; margin-bottom: 8px;">DSD pairings list the resampling filter, the modulator and the DSD rate. PCM pairings list the resampling filter, the rate and the dither.</p>
               <ul>
-                <li><strong>Ultimate Master Monitoring</strong>: <code>Kaiser-Lin</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128 / DSD256</code>. Absolute zero phase distortion, &gt;140 dB stopband rejection, pitch-black background, and surgical imaging for orchestral works.</li>
-                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Kaiser-Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15</code>. High-order psychoacoustic shaping digs deep into the audible floor to expose delicate hall decay.</li>
-                <li><strong>Rhythmic Drive &amp; Percussion Attack</strong>: <code>Kaiser-Min</code> &rarr; <code>SDM-7</code> &rarr; <code>DSD128</code>. Very short pre-ringing concentrates energy right at transient onset for tight, punchy bass and explosive slam.</li>
-                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Spline-Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD128 / DSD256</code>. Velvety treble and natural harmonics without digital hardness.</li>
-                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Spline-Min</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD64 / DSD128</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
-                <li><strong>Versatile Spacious Synergy</strong>: <code>Gauss-L</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Smooth Gaussian envelope paired with 7th-order Trellis for natural timbre and wide 3D staging.</li>
-                <li><strong>High-Linearity Warm Balance</strong>: <code>Gauss-L</code> &rarr; <code>EC-5 Ultra</code> &rarr; <code>DSD128 / DSD256</code>. Transparent, natural vocals and micro-detail with less ultrasonic noise than SDM-5.</li>
-                <li><strong>Early CD Master Rescue</strong>: <code>Apod-3</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
-                <li><strong>Million-Tap Full Bandwidth</strong>: <code>Sinc-1M</code> &rarr; <code>8x / 16x PCM</code> &rarr; <code>NS-15</code>. The passband is flat to 22.02 kHz and keeps the full bandwidth of the recording.</li>
+                <li><strong>Flagship All-Round Synergy (Default Recommended)</strong>: <code>Roo-Gauss Lin</code> &rarr; <code>MASH-7</code> or <code>EC-7 Ultra</code> &rarr; <code>DSD256 / DSD512</code>. Flat to 20 kHz with -303 dB Nyquist rejection and automatic 16x Stage-1 for velvety ease and a pitch-black background.</li>
+                <li><strong>Balanced Intermediate-Phase Synergy</strong>: <code>Roo-Gauss Mid</code> &rarr; <code>MASH-7</code> &rarr; <code>DSD256 / DSD512</code>. Ultra-short 0.215 ms pre-ringing and deepest -317.5 dB Nyquist stopband for lively transients and natural soundstage width.</li>
+                <li><strong>Zero Pre-Ringing Analog Snap</strong>: <code>Roo-Gauss Min</code> &rarr; <code>MASH-7</code> &rarr; <code>DSD256 / DSD512</code>. Zero negative pre-ringing paired with minimal analog switching distortion for vivid, natural transients.</li>
+                <li><strong>Inky Black Background &amp; Micro-Detail (PCM / R2R)</strong>: <code>Roo-Gauss Lin</code> &rarr; <code>4x / 8x PCM</code> &rarr; <code>NS-15</code>. High-order psychoacoustic shaping digs deep into the audible floor to expose delicate hall decay.</li>
+                <li><strong>Lush Vocals &amp; Acoustic Strings</strong>: <code>Gauss-Smooth Lin</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD128 / DSD256</code>. Ultra-short pure-Gaussian ringing for velvety treble and natural harmonics without digital hardness.</li>
+                <li><strong>Classic Analog &amp; Vinyl Warmth</strong>: <code>Gauss-Smooth Min</code> &rarr; <code>SDM-5</code> &rarr; <code>DSD64 / DSD128</code>. Very short pre-ringing plus short post-ringing for organic, fatigue-free warmth.</li>
+                <li><strong>Early CD Master Rescue</strong>: <code>Kaiser-Apod FFT</code> &rarr; <code>EC-7 Ultra</code> &rarr; <code>DSD256</code>. Deep pre-Nyquist apodizing erases legacy ADC ringing and harshness.</li>
+                <li><strong>Million-Tap Full Bandwidth</strong>: <code>Kaiser-1M FFT</code> &rarr; <code>8x / 16x PCM</code> &rarr; <code>NS-15</code>. Passband flat to 22.02 kHz to keep the full bandwidth of the recording.</li>
               </ul>
 
               <!-- Section 5: Radio Enhancer & Analog Character Modules -->

@@ -8756,6 +8756,106 @@ body.is-music-playing .now-playing-scrubber-fill::before {
   margin-inline: auto;
 }
 
+/* Fullscreen Synced Piano Jianpu (Basic Pitch ONNX) */
+.np-stage-lyrics {
+  flex-direction: column;
+  align-items: center;
+}
+
+.np-stage-lyrics .now-playing-lyrics-container.np-roon-lyrics-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
+}
+
+.np-jianpu-bar {
+  flex: 0 0 auto;
+  width: min(94%, 980px);
+  margin: 8px auto 4px;
+  padding: 8px 14px 10px;
+  border-radius: 14px;
+  background: rgba(14, 15, 24, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+}
+
+.np-jianpu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.np-jianpu-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.np-jianpu-title {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.np-jianpu-key {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(167, 139, 250, 0.24);
+  border: 1px solid rgba(167, 139, 250, 0.42);
+  color: #e9d5ff;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.np-jianpu-mode-btn {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.np-jianpu-mode-btn:hover {
+  background: rgba(167, 139, 250, 0.3);
+  border-color: rgba(167, 139, 250, 0.55);
+}
+
+.np-jianpu-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+
+.np-jianpu-status.is-loading {
+  color: #c4b5fd;
+}
+
+.np-jianpu-status.is-dim {
+  color: rgba(255, 255, 255, 0.55);
+  font-weight: 400;
+}
+
+.np-jianpu-canvas {
+  display: block;
+  width: 100%;
+  height: 94px;
+  border-radius: 8px;
+}
+
+.np-jianpu-bar.is-staff .np-jianpu-canvas {
+  height: 114px;
+}
+
 .np-roon-stage-body.has-tracklist .np-stage-tracklist.active {
   flex: 0 0 clamp(290px, 26vw, 380px);
   width: clamp(290px, 26vw, 380px);

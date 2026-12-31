@@ -2,6 +2,7 @@ use std::f64::consts::PI;
 use serde::{Deserialize, Serialize};
 use crate::fir::{fir_sample, interpolate_linear, interpolate_minimum, FirFilter, PolyphaseBank};
 use crate::mash7::{Mash7Modulator, MASH7_DEFAULT_SEED_L, MASH7_DEFAULT_SEED_R, MASH7_PIPE_CHUNK};
+use crate::cascade7::{Cascade7Modulator, CASCADE7_CHUNK_SAMPLES, CASCADE7_DEFAULT_SEED_L, CASCADE7_DEFAULT_SEED_R};
 pub use crate::dither::{DitherType, DsdChannelDither, DsdDitherer, Xoshiro256PlusPlus};
 
 pub const DSD_BLOCK_SIZE: usize = 4096;
@@ -436,7 +437,7 @@ impl TrellisPath7 {
 }
 
 pub struct DsdModulator {
-    pub order: u8, // 5, 7, 55 (ASDM5EC-super), 72 (MASH-7), 75 (ASDM7EC-super)
+    pub order: u8, // 5, 7, 55 (ASDM5EC-super), 72 (MASH-7), 73 (CASCADE-7), 75 (ASDM7EC-super)
     pub dither_type: DitherType,
     pub dsd_ditherer: DsdDitherer,
     pub gf: Option<FirFilter>,
@@ -464,6 +465,10 @@ pub struct DsdModulator {
     // Stateful pipelined two-stage MASH-7 modulators (order = 72)
     mash7_l: Option<Mash7Modulator>,
     mash7_r: Option<Mash7Modulator>,
+
+    // Stateful 7th-order cascaded leaky-integrator CASCADE-7 modulators (order = 73)
+    cascade7_l: Option<Cascade7Modulator>,
+    cascade7_r: Option<Cascade7Modulator>,
 
     // Reusable per-channel output buffers and lazy persistent companion worker (zero per-call alloc/spawn)
     scratch_left_out: Vec<u8>,
@@ -1354,6 +1359,8 @@ impl DsdModulator {
             beam7_r: TrellisPath7::init_beam(),
             mash7_l: if canonical == 72 { Some(Mash7Modulator::with_seed(MASH7_DEFAULT_SEED_L)) } else { None },
             mash7_r: if canonical == 72 { Some(Mash7Modulator::with_seed(MASH7_DEFAULT_SEED_R)) } else { None },
+            cascade7_l: if canonical == 73 { Some(Cascade7Modulator::with_seeds(CASCADE7_DEFAULT_SEED_L)) } else { None },
+            cascade7_r: if canonical == 73 { Some(Cascade7Modulator::with_seeds(CASCADE7_DEFAULT_SEED_R)) } else { None },
             scratch_left_out: Vec::new(),
             scratch_right_out: Vec::new(),
             worker: None,
@@ -1365,6 +1372,7 @@ impl DsdModulator {
             7 => 7,
             55 => 55, // ASDM5EC-super 512+fs (5th-order M=4/L=32 Trellis ranked with TerminalCost)
             72 => 72, // MASH-7 (7+7 two-stage pipelined CIFF-7 + 63-tap Gaussian FIR + dual-band M=4/L=32 Trellis)
+            73 => 73, // CASCADE-7 (7-stage cascaded leaky-integrator ΔΣ + -1/448 leak + adaptive XOR-shift dither)
             75 => 75, // ASDM7EC-super 512+fs (7th-order M=4/L=32 Trellis ranked with TerminalCost)
             50 => 55, // Retired ASDM5EC: about 4 dB more audio-band noise than ASDM5EC-super
             70 => 75, // Retired ASDM7EC: about 4 dB more audio-band noise than ASDM7EC-super
@@ -1389,6 +1397,16 @@ impl DsdModulator {
                 self.mash7_l = Some(ml);
                 self.mash7_r = Some(mr);
             }
+            if order == 73 && (self.cascade7_l.is_none() || self.cascade7_r.is_none()) {
+                let mut cl = Cascade7Modulator::with_seeds(CASCADE7_DEFAULT_SEED_L);
+                let mut cr = Cascade7Modulator::with_seeds(CASCADE7_DEFAULT_SEED_R);
+                if let Some(r) = self.dsd_rate {
+                    cl.set_dsd_rate(r);
+                    cr.set_dsd_rate(r);
+                }
+                self.cascade7_l = Some(cl);
+                self.cascade7_r = Some(cr);
+            }
             self.reset_integrators();
         }
     }
@@ -1402,6 +1420,12 @@ impl DsdModulator {
         }
         if let Some(m) = self.mash7_r.as_mut() {
             m.set_dsd_rate(dsd_rate);
+        }
+        if let Some(c) = self.cascade7_l.as_mut() {
+            c.set_dsd_rate(dsd_rate);
+        }
+        if let Some(c) = self.cascade7_r.as_mut() {
+            c.set_dsd_rate(dsd_rate);
         }
     }
 
@@ -1427,6 +1451,12 @@ impl DsdModulator {
         if let Some(m) = self.mash7_r.as_mut() {
             m.reset();
         }
+        if let Some(c) = self.cascade7_l.as_mut() {
+            c.reset();
+        }
+        if let Some(c) = self.cascade7_r.as_mut() {
+            c.reset();
+        }
     }
 
     /// Process input PCM stereo arrays (length `in_len`), modulating `num_blocks` DSF channel blocks (4096 bytes each).
@@ -1448,6 +1478,7 @@ impl DsdModulator {
             7 => self.run_blocks7(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             55 => self.run_blocks5_ec(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             72 => self.run_blocks_mash7(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
+            73 => self.run_blocks_cascade7(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             75 => self.run_blocks7_ec(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
             _ => self.run_blocks5(left, right, in_len, start_bit, num_blocks, inv_ratio, out),
         }
@@ -1854,6 +1885,175 @@ impl DsdModulator {
             let dst_off = b * 2 * DSD_BLOCK_SIZE;
             out[dst_off..dst_off + DSD_BLOCK_SIZE].copy_from_slice(&left_out[src_off..src_off + DSD_BLOCK_SIZE]);
             out[dst_off + DSD_BLOCK_SIZE..dst_off + 2 * DSD_BLOCK_SIZE].copy_from_slice(&right_out[src_off..src_off + DSD_BLOCK_SIZE]);
+        }
+    }
+
+    fn run_blocks_cascade7(
+        &mut self,
+        left: &[f64],
+        right: &[f64],
+        in_len: usize,
+        start_bit: usize,
+        num_blocks: usize,
+        inv_ratio: f64,
+        out: &mut [u8],
+    ) {
+        let ratio = 1.0 / inv_ratio;
+        let is_exact_frac = (ratio - ratio.round()).abs() < 1e-9;
+        let w_period = if is_exact_frac && ratio >= 1.0 && ratio <= 1024.0 { ratio.round() as usize } else { 0 };
+
+        let ch_bytes = num_blocks * DSD_BLOCK_SIZE;
+        self.scratch_left_out.resize(ch_bytes, 0);
+        self.scratch_right_out.resize(ch_bytes, 0);
+        if self.worker.is_none() {
+            self.worker = Some(crate::CompanionWorker::new("roo-dsd-worker"));
+        }
+
+        let cas_l = self.cascade7_l.get_or_insert_with(|| Cascade7Modulator::with_seeds(CASCADE7_DEFAULT_SEED_L));
+        let cas_r = self.cascade7_r.get_or_insert_with(|| Cascade7Modulator::with_seeds(CASCADE7_DEFAULT_SEED_R));
+        let inferred_rate = self.dsd_rate.unwrap_or_else(|| (44_100.0 * ratio).round() as u32);
+        cas_l.set_dsd_rate(inferred_rate);
+        cas_r.set_dsd_rate(inferred_rate);
+
+        let gf = self.gf.as_ref();
+        let poly_phases = self.poly_phases.as_ref();
+        let phase_name = self.phase_name.as_str();
+        let left_out = &mut self.scratch_left_out[..ch_bytes];
+        let right_out = &mut self.scratch_right_out[..ch_bytes];
+
+        if let Some(ref worker) = self.worker {
+            worker.join(
+                || {
+                    modulate_channel_cascade7(
+                        left, in_len, start_bit, num_blocks, inv_ratio,
+                        gf, poly_phases, phase_name, w_period,
+                        cas_l, left_out,
+                    );
+                },
+                || {
+                    modulate_channel_cascade7(
+                        right, in_len, start_bit, num_blocks, inv_ratio,
+                        gf, poly_phases, phase_name, w_period,
+                        cas_r, right_out,
+                    );
+                },
+            );
+        } else {
+            modulate_channel_cascade7(
+                left, in_len, start_bit, num_blocks, inv_ratio,
+                gf, poly_phases, phase_name, w_period,
+                cas_l, left_out,
+            );
+            modulate_channel_cascade7(
+                right, in_len, start_bit, num_blocks, inv_ratio,
+                gf, poly_phases, phase_name, w_period,
+                cas_r, right_out,
+            );
+        }
+
+        for b in 0..num_blocks {
+            let src_off = b * DSD_BLOCK_SIZE;
+            let dst_off = b * 2 * DSD_BLOCK_SIZE;
+            out[dst_off..dst_off + DSD_BLOCK_SIZE].copy_from_slice(&left_out[src_off..src_off + DSD_BLOCK_SIZE]);
+            out[dst_off + DSD_BLOCK_SIZE..dst_off + 2 * DSD_BLOCK_SIZE].copy_from_slice(&right_out[src_off..src_off + DSD_BLOCK_SIZE]);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modulate_channel_cascade7(
+    pcm: &[f64],
+    in_len: usize,
+    start_bit: usize,
+    num_blocks: usize,
+    inv_ratio: f64,
+    gf: Option<&FirFilter>,
+    poly_phases: Option<&PolyphaseBank>,
+    phase_name: &str,
+    w_period: usize,
+    cas: &mut Cascade7Modulator,
+    ch_out: &mut [u8],
+) {
+    let total_bytes = num_blocks * DSD_BLOCK_SIZE;
+    let total_samples = total_bytes * 8;
+    let mut chunk_buf = [0.0f64; CASCADE7_CHUNK_SAMPLES];
+
+    if gf.is_none() && w_period > 0 {
+        with_stage1b_4x(pcm, in_len, start_bit, total_bytes, w_period, |pcm, in_len, start_bit, w_period| {
+            let inv_w = 1.0 / w_period as f64;
+            let mut cur_idx = start_bit / w_period;
+            let mut cur_phi = start_bit - cur_idx * w_period;
+            let (mut r0, mut r1, mut r2, mut r3) =
+                load_hermite_forward_diffs_impl::<false>(pcm, in_len, cur_idx, inv_w, 1.0);
+            for _ in 0..cur_phi {
+                r0 += r1; r1 += r2; r2 += r3;
+            }
+            let mut byte_off = 0usize;
+            let mut rem = total_samples;
+            while rem > 0 {
+                let chunk_n = rem.min(CASCADE7_CHUNK_SAMPLES);
+                for slot in chunk_buf[..chunk_n].iter_mut() {
+                    *slot = r0;
+                    r0 += r1; r1 += r2; r2 += r3;
+                    cur_phi += 1;
+                    if cur_phi == w_period {
+                        cur_phi = 0;
+                        cur_idx += 1;
+                        let d = load_hermite_forward_diffs_impl::<false>(pcm, in_len, cur_idx, inv_w, 1.0);
+                        r0 = d.0; r1 = d.1; r2 = d.2; r3 = d.3;
+                    }
+                }
+                let wrote = cas.process_pcm_chunk(&chunk_buf[..chunk_n], &mut ch_out[byte_off..total_bytes]);
+                byte_off += wrote;
+                rem -= chunk_n;
+            }
+        });
+    } else {
+        let ratio = 1.0 / inv_ratio;
+        let is_min_phase = phase_name.contains("min");
+        let mut sample_off = 0usize;
+        let mut byte_off = 0usize;
+        while sample_off < total_samples {
+            let chunk_n = (total_samples - sample_off).min(CASCADE7_CHUNK_SAMPLES);
+            for (i, slot) in chunk_buf[..chunk_n].iter_mut().enumerate() {
+                let out_idx = start_bit + sample_off + i;
+                *slot = if let Some(gf_ref) = gf {
+                    if let Some(phases) = poly_phases {
+                        let phi = out_idx % phases.p;
+                        let entry = &phases.entries[phi];
+                        let k_base = entry.k0 + (out_idx / phases.p) as i32 * phases.q as i32;
+                        let t = entry.t;
+                        if k_base >= 0 && (k_base as usize + t) <= in_len {
+                            let mut acc = 0.0;
+                            let start = k_base as usize;
+                            for j in 0..t {
+                                acc += pcm[start + j] * entry.g[j];
+                            }
+                            acc
+                        } else {
+                            fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
+                        }
+                    } else {
+                        fir_sample(pcm, in_len, out_idx, ratio, gf_ref)
+                    }
+                } else {
+                    let t_src = out_idx as f64 * inv_ratio;
+                    let idx = t_src.floor() as usize;
+                    let frac = t_src - idx as f64;
+                    let p1 = if idx < in_len { pcm[idx] } else { 0.0 };
+                    let p2 = if idx + 1 < in_len { pcm[idx + 1] } else { 0.0 };
+                    let p0 = if idx > 0 && idx - 1 < in_len { pcm[idx - 1] } else { p1 };
+                    let p3 = if idx + 2 < in_len { pcm[idx + 2] } else { p2 };
+                    if is_min_phase {
+                        interpolate_minimum(p0, p1, p2, p3, frac)
+                    } else {
+                        interpolate_linear(p0, p1, p2, p3, frac)
+                    }
+                };
+            }
+            let wrote = cas.process_pcm_chunk(&chunk_buf[..chunk_n], &mut ch_out[byte_off..total_bytes]);
+            sample_off += chunk_n;
+            byte_off += wrote;
         }
     }
 }

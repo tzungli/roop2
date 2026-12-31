@@ -178,7 +178,13 @@ pub(crate) fn resampled_rate(opts: &DspStreamOptions, src_rate: u32) -> u32 {
         (0, rate, _) => rate,
         (dsd_rate, ..) => {
             let base = if dsd_rate % 48_000 == 0 { 48_000 } else { 44_100 };
-            if dsd_rate == base * 64 && src_rate < base * 4 { base * 4 } else { base * 8 }
+            if roo_dsp::uses_dual_path_gauss_16x(&opts.filter_phase) {
+                base * 16
+            } else if dsd_rate == base * 64 && src_rate < base * 4 {
+                base * 4
+            } else {
+                base * 8
+            }
         }
     }
 }
@@ -205,7 +211,8 @@ fn has_filters(opts: &DspStreamOptions) -> bool {
 fn continues(opts: &DspStreamOptions, src_rate: u32) -> bool {
     let extra = parse_dsp_extra(opts);
     let analog = roo_dsp::AnalogMode::from_str_lossy(&extra.analog_mode).is_active();
-    !analog && (resampled_rate(opts, src_rate) != src_rate || has_filters(opts))
+    let psg_1x = opts.target_rate > 0 && roo_dsp::uses_dual_path_gauss_16x(&opts.filter_phase);
+    !analog && (resampled_rate(opts, src_rate) != src_rate || psg_1x || has_filters(opts))
 }
 
 /// The stream that `opts` continues without a gap, if both can be joined and leave in one format.

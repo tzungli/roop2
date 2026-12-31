@@ -845,15 +845,14 @@ function localDspActive(track = null, dspOverride = null, zone = null) {
 // filter-plugins/ 放一個檔案，本檔不需要任何修改。IPC 不可用时退回內建清單。
 let filterPlugins = null;
 const FALLBACK_FILTER_PLUGINS = [
-  { id: 'precise-linear', label: '精準・線性相位', sound: 'Kaiser-Lin：Kaiser 窗線性相位 FIR，極陡峭滾降、-140dB 深度阻帶抑制，絕對零相位失真（旗艦預設推薦）', kind: 'fir' },
-  { id: 'precise-min', label: '精準・最小相位', sound: 'Kaiser-Min：Kaiser 窗最小相位 FIR，極陡峭滾降且零預響鈴，打擊樂瞬態衝擊力強、結像鮮明凝聚', kind: 'fir' },
-  { id: 'smooth-linear', label: '平滑・線性相位', sound: 'Spline-Lin：平滑滾降線性相位濾波，極低響鈴震盪，聲音寬鬆大氣、泛音自然流暢', kind: 'fir' },
-  { id: 'smooth-min', label: '平滑・最小相位', sound: 'Spline-Min：平滑滾降最小相位濾波，無預響鈴且極低後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽', kind: 'fir' },
-  { id: 'gauss-long', label: '高斯・長階', sound: 'Gauss-L：長階高精度高斯窗多相濾波，20kHz 內極致平坦、奈奎斯特 -140dB 深度阻帶，純高斯包絡極低自然響鈴，音場寬鬆立體', kind: 'fir' },
-  { id: 'hqp-psg-long-mp', label: '高斯・最小相位', sound: 'Gauss-Pro MP：精確 2044 階高斯多相內插最小相位版，保留 -237/-271 dB 深度切趾與抑鏡，預振鈴完全歸零、瞬態更近類比', kind: 'fir' },
-  { id: 'roo-ps-gauss-long', label: '精準・寬頻', sound: 'Kaiser-W：同規格下最短的 Kaiser 窗多相濾波（521 階），21kHz 內平坦、奈奎斯特 -200dB 阻帶，鈴振長度介於高斯・長階與切趾・陡降之間', kind: 'fir' },
-  { id: 'poly-ext3', label: '切趾・陡降', sound: 'Apod-3：深度切趾高解析磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.6kHz 提前直壓 -210dB，徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁', kind: 'fir' },
-  { id: 'sinc-m', label: '百萬階 Sinc', sound: 'Sinc-1M：FFT 分段多相卷積磚牆（8x 約 52 萬階 / 16x 約 105 萬階），22kHz 零衰減、奈奎斯特 -191dB 垂直截止，頻寬最完整', kind: 'fir' }
+  { id: 'roo-gauss-pro', label: '高斯精粹・線性', sound: 'Roo-Gauss Lin：原創 Slepian–Gaussian 混合窗線性相位濾波（641 階），20kHz 近零滾降、21kHz 溫和切趾、22.05kHz 全阻帶直壓 -300dB 以下，絲絨高斯聽感與全倍率 64-bit 精度，DSD 自動直上 ×16 第一級（旗艦預設推薦）', kind: 'fir' },
+  { id: 'roo-gauss-pro-mid', label: '高斯精粹・中間', sound: 'Roo-Gauss Mid：原創 Slepian–Gaussian 混合窗中間相位版（641 階，50% 線性 × 50% 最小相位譜分解），20kHz 近零滾降、奈奎斯特直壓 -317.5dB（全阻帶 < -301dB），前鈴振僅 0.215ms 且後鈴振比最小相位更緊緻，兼顧類比活生與寬鬆音場', kind: 'fir' },
+  { id: 'hqp-psg-long-mp', label: '高斯精粹・最小', sound: 'Roo-Gauss Min：原創 Slepian–Gaussian 混合窗最小相位版（641 階），20kHz 近零滾降（-135dB 誤差）、21kHz 溫和切趾、奈奎斯特 -280dB 全阻帶抑制，預振鈴完全歸零、瞬態自然凝聚', kind: 'fir' },
+  { id: 'roo-gauss-short-mid', label: '高斯短階・中間', sound: 'Roo-Gauss Short：短階高斯主導微中間相位濾波（321 階，35% 線性 × 65% 最小相位譜分解），20kHz 僅 -0.21dB 保留完整空氣感、22.05kHz 直壓 -170.4dB（30kHz -278dB），前鈴振僅 0.170ms、後鈴振 2.21ms，兼具頂級黑膠溫潤鬆弛與開闊立體音場', kind: 'fir' },
+  { id: 'smooth-linear', label: '柔順緩降・線性', sound: 'Gauss-Smooth Lin：145 階純高斯緩降線性相位 FIR，超短 0.74ms 鈴振、-100dB 阻帶抑鏡，聲音寬鬆大氣、泛音自然流暢', kind: 'fir' },
+  { id: 'smooth-min', label: '柔順緩降・最小', sound: 'Gauss-Smooth Min：145 階純高斯緩降最小相位 FIR，無預響鈴且超短後響鈴，符合人耳聽覺掩蔽效應，類比黑膠般溫潤耐聽', kind: 'fir' },
+  { id: 'poly-ext3', label: '深度切趾・長階', sound: 'Kaiser-Apod FFT：4,097 階分段 FFT 深度切趾磚牆濾波（4x 達 16,385 階 / 16x 達 65,537 階），21kHz 零衰減、21.5kHz 提前直壓 -280dB（奈奎斯特 -289.3dB），徹底消除老 CD 母帶 ADC 響鈴與數碼毛躁', kind: 'fir' },
+  { id: 'sinc-m', label: '百萬階・磚牆', sound: 'Kaiser-1M FFT：65,535 階分段 FFT 磚牆濾波（8x 約 52 萬階 / 16x 約 105 萬階），22.02kHz 零衰減、奈奎斯特 -280.5dB 垂直截止，頻寬最完整', kind: 'fir' }
 ];
 
 function filterPluginList() {
@@ -866,18 +865,24 @@ function isValidFilterPhaseId(id) {
   return !(filterPlugins && filterPlugins.length) && /^uf-\d+$/.test(String(id || ''));
 }
 
-// 已移除的濾波器，舊設定自動改用：「兩百萬階 Sinc」→ 百萬階 Sinc、
-// 「高斯・極致長階」「切趾・均衡」→ 切趾・陡降、「高斯・短階」→ 精準・線性相位
+// 已移除的濾波器，舊設定自動改用對應的現代主力濾波器：
+// 「精準標準・線性」「高斯・長階」「精準・寬頻」「高斯・短階」→ 高斯精粹・線性、
+// 「精準・最小相位」→ 高斯精粹・最小、「兩百萬階 Sinc」→ 百萬階・磚牆、
+// 「高斯・極致長階」「切趾・均衡」→ 深度切趾・長階
 const REMOVED_FILTER_PHASES = {
+  'precise-linear': 'roo-gauss-pro', 'linear': 'roo-gauss-pro', 'pure-flat': 'roo-gauss-pro',
+  'gauss-long': 'roo-gauss-pro', 'poly-sinc-gauss-long': 'roo-gauss-pro',
+  'roo-ps-gauss-long': 'roo-gauss-pro',
+  'gauss-hires-lp': 'roo-gauss-pro', 'poly-sinc-gauss-hires-lp': 'roo-gauss-pro', 'hqp-gauss-hires-lp': 'roo-gauss-pro',
+  'precise-min': 'hqp-psg-long-mp', 'minimum': 'hqp-psg-long-mp',
   'sinc-l': 'sinc-m', 'sinc-L': 'sinc-m', 'hqp-sinc-l': 'sinc-m',
   'gauss-xla': 'poly-ext3', 'poly-sinc-gauss-xla': 'poly-ext3', 'hqp-gauss-xla': 'poly-ext3',
-  'poly-ext2': 'poly-ext3', 'hqp-ps-ext2': 'poly-ext3',
-  'gauss-hires-lp': 'precise-linear', 'poly-sinc-gauss-hires-lp': 'precise-linear', 'hqp-gauss-hires-lp': 'precise-linear'
+  'poly-ext2': 'poly-ext3', 'hqp-ps-ext2': 'poly-ext3'
 };
 
 function normalizeFilterPhase(id) {
   if (Object.hasOwn(REMOVED_FILTER_PHASES, id)) return REMOVED_FILTER_PHASES[id];
-  return isValidFilterPhaseId(id) ? id : 'precise-linear';
+  return isValidFilterPhaseId(id) ? id : 'roo-gauss-pro';
 }
 
 // 已移除的調變器，舊設定自動改用同階的超淨補償：「5 階延伸補償」(50)、「7 階延伸補償」(70)、「7 階輕量補償」(78)、「7 階網格前瞻」(79)
@@ -885,13 +890,14 @@ function normalizeDsdOrder(order) {
   const n = parseInt(order, 10);
   if (n === 50) return 55;
   if ([70, 78, 79].includes(n)) return 75;
-  return [5, 7, 55, 72, 75].includes(n) ? n : 5;
+  return [5, 7, 55, 72, 73, 75].includes(n) ? n : 5;
 }
 
 function dsdOrderLabel(order) {
   const n = parseInt(order, 10);
   const isEn = !!(window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish());
   if (n === 75) return isEn ? 'EC-7 Ultra' : '7 階超淨補償';
+  if (n === 73) return isEn ? 'CASCADE-7' : '7 階級聯';
   if (n === 72) return isEn ? 'MASH-7' : '7 階雙級管線';
   if (n === 55) return isEn ? 'EC-5 Ultra' : '5 階超淨補償';
   if (n === 7) return isEn ? 'SDM-7' : '7 階標準';
@@ -900,7 +906,7 @@ function dsdOrderLabel(order) {
 
 function filterLabel(id) {
   const p = filterPluginList().find(x => x.id === id);
-  const raw = p ? p.label : '精準・線性相位';
+  const raw = p ? p.label : '高斯精粹・線性';
   if (window.I18N && typeof window.I18N.isEnglish === 'function' && window.I18N.isEnglish() && typeof window.I18N.translate === 'function') {
     return window.I18N.translate(raw) || raw;
   }
@@ -911,7 +917,7 @@ function filterLabel(id) {
 function renderFilterPhaseSelector() {
   const sel = document.getElementById('dspPhaseSelector');
   if (!sel) return;
-  const curPhase = state.dsp.filterPhase || 'precise-linear';
+  const curPhase = state.dsp.filterPhase || 'roo-gauss-pro';
   sel.innerHTML = '';
   for (const p of filterPluginList()) {
     const btn = document.createElement('button');
@@ -1074,7 +1080,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'precise-linear', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB, ...normalizeHeadroomPage(null), declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'roo-gauss-pro', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB, ...normalizeHeadroomPage(null), declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -17493,6 +17499,15 @@ async function playCurrentTrack() {
     playNextTrack(true);
     return;
   }
+  if (window.RooPianoJianpu && typeof window.RooPianoJianpu.onTrackStarted === 'function') {
+    const nextTrack = state.queue[state.currentTrackIndex + 1] || (state.repeatMode === 'all' ? state.queue[0] : null);
+    const origCur = track._karaokeOrigPath || track.filePath || '';
+    const origNext = nextTrack ? (nextTrack._karaokeOrigPath || nextTrack.filePath || '') : '';
+    window.RooPianoJianpu.onTrackStarted(origCur, origNext);
+  }
+  if (window.RooKaraoke && typeof window.RooKaraoke.onTrackStarted === 'function') {
+    window.RooKaraoke.onTrackStarted(track._karaokeOrigPath || track.filePath || '', track.filePath || '');
+  }
   clearQueueHold(track);
   cancelPendingStartupZoneRestore();
   schedulePersistPlaybackState();
@@ -17595,7 +17610,8 @@ async function playCurrentTrack() {
     }
 
     // Resolve TIDAL streamUrl and cache file for DLNA streaming
-    if (track.isTidal) {
+    // (Skip when Karaoke mode has already swapped track.filePath to a local instrumental WAV)
+    if (track.isTidal && !track._karaokeOrigPath) {
       playerArtist.textContent = `⏳ 正在取得 TIDAL 串流資訊...`;
       await resolveTidalCachedFile(track, isActiveZoneHqp() || localDspActive(track) ? 'HI_RES_LOSSLESS' : 'LOSSLESS');
       if (soundingTrack() !== track) return;
@@ -17690,9 +17706,9 @@ async function playCurrentTrack() {
 
   // Play audio
   const ext = (track.formatName || '').toUpperCase();
-  const isDsd = ext === 'DSF' || ext === 'DFF' || (track.fileName && /\.(dsf|dff)$/i.test(track.fileName)) || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath));
+  const isDsd = !track._karaokeOrigPath && (ext === 'DSF' || ext === 'DFF' || (track.fileName && /\.(dsf|dff)$/i.test(track.fileName)) || (track.filePath && /\.(dsf|dff)$/i.test(track.filePath)));
 
-  if (track.isTidal) {
+  if (track.isTidal && !track._karaokeOrigPath) {
     isCurrentDsd = false;
     isCurrentSox = false;
     currentDsdOffset = 0;
@@ -18278,7 +18294,7 @@ async function playSoxTrack(track, startSec = 0, opts = {}) {
     const isDsd = false;
     const dsdMode = '';
     const dsdOrder = dsp.dsdOrder || 5;
-    const filterPhase = dsp.filterPhase || 'precise-linear';
+    const filterPhase = dsp.filterPhase || 'roo-gauss-pro';
     const dither = dsp.dither || 'tpdf';
     const rgInfo = computeReplayGainInfo(track, dsp, play.zone);
     const rgGainDb = (rgInfo.active && rgInfo.hasGainOffset) ? rgInfo.gainDb : null;
@@ -18487,7 +18503,7 @@ function updateSignalPathUI(track = null) {
   }
 
   const curOrder = state.dsp.dsdOrder || 5;
-  const curPhase = state.dsp.filterPhase || 'precise-linear';
+  const curPhase = state.dsp.filterPhase || 'roo-gauss-pro';
   const curDsdTransport = state.dsp.dsdTransport === 'dop' ? 'dop' : 'native';
 
   const dsdTransportPill = document.querySelector(`#dspDsdTransportSelector .dsp-pill[data-dsd-transport="${curDsdTransport}"]`);
@@ -20350,10 +20366,32 @@ function updateLocalDsdNotice() {
   }
   const notice = document.getElementById('dspLocalDsdNotice');
   if (!notice) return;
+  const isAsio = typeof isAsioZone === 'function' && isAsioZone(state.activeAudioZone);
   const isLocal = !(state.activeAudioZone !== 'local' && state.activeDlnaDevice);
+  const isDsdSelected = !!(state.dsp && isDsdRateMode(state.dsp.rateMode));
   const canLocalDop = !!(state.dsp && state.dsp.dsdTransport === 'dop' && typeof exclusiveShouldUse === 'function' && exclusiveShouldUse() && typeof exclusiveZoneOk === 'function' && exclusiveZoneOk() && typeof exclusiveSupportedRates === 'function' && exclusiveSupportedRates().includes(176400));
-  const canAsioNativeDsd = !!(isAsioZone(state.activeAudioZone) && state.dsp && state.dsp.dsdTransport !== 'dop' && typeof exclusiveSupportedDsdRates === 'function' && exclusiveSupportedDsdRates().length > 0);
-  const show = isLocal && !!(state.dsp && isDsdRateMode(state.dsp.rateMode)) && !canLocalDop && !canAsioNativeDsd;
+
+  if (isAsio) {
+    const capMatches = !!(exclusiveCapChecked && exclusiveCap && exclusiveCap.deviceId === state.activeAudioZone);
+    if (!capMatches) {
+      if (typeof exclusiveEnsureCapability === 'function') exclusiveEnsureCapability(false, state.activeAudioZone);
+      notice.style.display = 'none';
+      return;
+    }
+    const canAsioNativeDsd = !!(state.dsp && state.dsp.dsdTransport !== 'dop' && typeof exclusiveSupportedDsdRates === 'function' && exclusiveSupportedDsdRates().length > 0);
+    const showAsioNotice = isDsdSelected && !canLocalDop && !canAsioNativeDsd;
+    if (showAsioNotice) {
+      const devName = (state.activeAsioDevice && state.activeAsioDevice.name) || 'ASIO';
+      notice.textContent = `目前為 ASIO 輸出（${devName}），驅動未回報原生 DSD 能力；若 DAC 支援 DoP，請將「DSD 傳輸方式」切為 DoP（DSD64），否則將以 ASIO PCM 輸出。`;
+    }
+    notice.style.display = showAsioNotice ? '' : 'none';
+    return;
+  }
+
+  notice.textContent = window.rooIsMac
+    ? '目前為本機輸出（System Output），播放時將自動以 2x PCM（最高 96kHz）升頻並保留所選濾波器；原生 DSD 升頻於 DLNA 設備生效。'
+    : '目前為本機輸出（System Output），播放時將自動以 2x PCM（最高 96kHz，獨佔模式可達 4x）升頻並保留所選濾波器；原生 DSD 升頻於 DLNA 設備生效。';
+  const show = isLocal && isDsdSelected && !canLocalDop;
   notice.style.display = show ? '' : 'none';
 }
 
@@ -21007,7 +21045,7 @@ function renderUserFilterChips() {
     row.appendChild(empty);
     return;
   }
-  const curPhase = state.dsp.filterPhase || 'precise-linear';
+  const curPhase = state.dsp.filterPhase || 'roo-gauss-pro';
   for (const s of ufSlots) {
     const chip = document.createElement('span');
     chip.className = 'uf-chip' + (s.id === curPhase ? ' active' : '');
@@ -21536,7 +21574,7 @@ async function ufDeleteFlow(slotId) {
   }
   ufSlots = Array.isArray(r.slots) ? r.slots : (Array.isArray(r) ? r : ufSlots);
   if (state.dsp.filterPhase === slotId) {
-    state.dsp.filterPhase = 'precise-linear';
+    state.dsp.filterPhase = 'roo-gauss-pro';
     try { localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp)); } catch (e) {}
     await loadFilterPluginsUI();
     renderFilterPhaseSelector();
@@ -22843,6 +22881,9 @@ async function loadLyricsForNowPlaying(track) {
     currentSyncedLyrics = (Array.isArray(lyricData.lines) && lyricData.lines.length > 0) ? lyricData.lines : parseLrc(lyricData.synced);
     currentLyricsLoadedKey = trackKey;
     renderSyncedLyrics(currentSyncedLyrics);
+    if (window.RooPianoJianpu && typeof window.RooPianoJianpu.setLyrics === 'function') {
+      window.RooPianoJianpu.setLyrics(currentSyncedLyrics);
+    }
     if (npLyricsTranslateEnabled) {
       applyNowPlayingLyricsTranslation();
     }
@@ -22951,6 +22992,9 @@ function updateNowPlayingPlaybackProgress() {
 
   const currentSec = getCurrentPlaybackTime();
   const totalSec = track.duration || (nativeAudio.duration || 300);
+  if (window.RooPianoJianpu) {
+    window.RooPianoJianpu.setTime(currentSec, !!state.isPlaying);
+  }
 
   const npScrubberEl = document.getElementById('nowPlayingScrubber');
   if (npScrubberEl && npScrubberEl._isDragging) return;
@@ -23168,6 +23212,7 @@ function applyNowPlayingStageState() {
     window.RooDeckVisualizer.setVisible(modalOpen && mainMode === 'deck');
   }
   if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setLyricsMode(mainMode === 'lyrics');
+  if (window.RooPianoJianpu) window.RooPianoJianpu.setLyricsMode(mainMode === 'lyrics');
 
   const fontControls = document.getElementById('npLyricsFontControls');
   if (fontControls) {
@@ -23546,6 +23591,12 @@ function updateNowPlayingModalContent() {
   } else {
     coverImgIds.push('nowPlayingBackdropImg');
   }
+  if (window.RooPianoJianpu) {
+    const nextTrack = (state.queue && state.currentTrackIndex >= 0) ? state.queue[state.currentTrackIndex + 1] : null;
+    const origCur = track._karaokeOrigPath || track.filePath || '';
+    const origNext = nextTrack ? (nextTrack._karaokeOrigPath || nextTrack.filePath || '') : '';
+    window.RooPianoJianpu.setTrack(origCur, origNext);
+  }
   coverImgIds.forEach((imgId) => {
     const imgEl = document.getElementById(imgId);
     if (imgEl) {
@@ -23705,6 +23756,7 @@ function openNowPlayingModal() {
   updateNowPlayingModalContent();
   applyNowPlayingStageState();
   if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setVisible(true);
+  if (window.RooPianoJianpu) window.RooPianoJianpu.setVisible(true);
   if (npDynamicBackdropEnabled) {
     startNpBackdropAnimation();
   }
@@ -23726,6 +23778,7 @@ function closeNowPlayingModal() {
     window.RooDeckVisualizer.setVisible(false);
   }
   if (window.RooLyricsBackdrop) window.RooLyricsBackdrop.setVisible(false);
+  if (window.RooPianoJianpu) window.RooPianoJianpu.setVisible(false);
   stopNpBackdropAnimation(false);
   modal.style.display = 'none';
   if (nowPlayingSyncInterval) {
@@ -24629,6 +24682,56 @@ function sendDlnaVolumeThrottled(devId, devProto, targetVol) {
   }
 }
 
+window.RooKaraokeHost = {
+  getCurrentTrack() {
+    const track = getActiveNowPlayingTrack();
+    if (!track) return null;
+    const nextTrack = (state.queue && state.currentTrackIndex >= 0)
+      ? (state.queue[state.currentTrackIndex + 1] || (state.repeatMode === 'all' ? state.queue[0] : null))
+      : null;
+    return {
+      origPath: track._karaokeOrigPath || track.filePath || '',
+      activePath: track.filePath || '',
+      timeSec: getCurrentPlaybackTime(),
+      nextOrigPath: nextTrack ? (nextTrack._karaokeOrigPath || nextTrack.filePath || '') : '',
+    };
+  },
+  swapTrackFile(newPath, origPath, seekSec) {
+    const track = getActiveNowPlayingTrack();
+    if (!track || !newPath) return;
+    if (origPath) {
+      track._karaokeOrigPath = origPath;
+    } else {
+      delete track._karaokeOrigPath;
+    }
+    track.filePath = newPath;
+    const targetSec = Number.isFinite(seekSec) && seekSec > 0.5 ? seekSec : 0;
+    playCurrentTrack().then(() => {
+      if (targetSec > 0 && typeof seekPlaybackTo === 'function') {
+        setTimeout(() => seekPlaybackTo(targetSec), 220);
+      }
+    }).catch(() => {});
+  },
+  notify(msg) {
+    if (typeof showToast === 'function') showToast(msg);
+  },
+};
+
+window.RooPianoJianpuHost = {
+  setSoloMuted(muted) {
+    if (muted) {
+      if (window._jianpuSavedVol == null) {
+        window._jianpuSavedVol = state.volume;
+        applyVolume(0);
+      }
+    } else if (window._jianpuSavedVol != null) {
+      const prev = window._jianpuSavedVol;
+      window._jianpuSavedVol = null;
+      applyVolume(prev);
+    }
+  }
+};
+
 function applyVolume(v) {
   if (isActiveZoneHqp()) v = 1; // 在 HQPlayer 調整
   if (v > 0 && !state.lineOut) lastVolume = v;
@@ -25168,6 +25271,7 @@ async function exclusiveEnsureCapability(force = false, zoneId = state.activeAud
       exclusiveCap = result;
       exclusiveCapChecked = true;
       updateExclusiveBtnState();
+      if (typeof updateLocalDsdNotice === 'function') updateLocalDsdNotice();
       updateSignalPathUI(); // until now it showed what the previous device supports
     }
     return result;
@@ -25444,7 +25548,7 @@ async function maybeQueueExclusiveGapless(currentSec, totalSec) {
     const extraActive = hasActiveDspExtra(dsp);
     const wantDop = dsp.dsdTransport === 'dop';
     const dsdOrder = (state.dsp && state.dsp.dsdOrder) || 5;
-    const filterPhase = (state.dsp && state.dsp.filterPhase) || 'precise-linear';
+    const filterPhase = (state.dsp && state.dsp.filterPhase) || 'roo-gauss-pro';
     const dither = (state.dsp && state.dsp.dither) || 'tpdf';
     const dsd48k = !!(state.dsp && state.dsp.dsd48k);
     let nextUrl = null;
@@ -30502,7 +30606,7 @@ function syncDspControlsFromState() {
     dsd48kBtn.classList.toggle('active', !!(state.dsp.dsd48k && curDsdTransport !== 'dop'));
   }
 
-  const curPhase = String(state.dsp.filterPhase || 'precise-linear');
+  const curPhase = String(state.dsp.filterPhase || 'roo-gauss-pro');
   document.querySelectorAll('#dspPhaseSelector .dsp-pill').forEach(p => {
     const active = p.getAttribute('data-phase') === curPhase;
     p.classList.toggle('active', active);
@@ -31293,7 +31397,7 @@ function buildLiveReceiverDspConfig(inputRate = 44100, { sharedMaxRate = 88200, 
       invertR: fx.invertR,
     },
     targetRate: effTargetRate,
-    filterName: dsp.filterPhase || 'precise-linear',
+    filterName: dsp.filterPhase || 'roo-gauss-pro',
     headroomDb: liveBaseHeadroomDb(!analogProcOn && dsp.headroomEnabled ? normalizeHeadroomDb(dsp.headroomDb) : null, effEnabled, !!effDsdMode),
     dsdMode: effDsdMode,
     dsdOrder,
@@ -35013,7 +35117,7 @@ async function applyDspToLocalTrack(track) {
     () => window.electronAPI.changeLocalDsp({
       filePath: track.filePath,
       dsdOrder: isDsd ? null : (dsp.dsdOrder || 5),
-      filterPhase: isDsd ? null : (dsp.filterPhase || 'precise-linear'),
+      filterPhase: isDsd ? null : (dsp.filterPhase || 'roo-gauss-pro'),
       dither: isDsd ? null : (dsp.dither || 'tpdf'),
       peqJson: peqPayloadJson(dsp),
       convJson: convPayloadJson(dsp),

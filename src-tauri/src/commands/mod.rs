@@ -37,3 +37,5 @@ pub mod perf_offload;
 pub mod radio;
 pub mod radio_aac_mft;
 pub mod podcast;
+pub mod score;
+pub mod karaoke;

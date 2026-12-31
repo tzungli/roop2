@@ -11,6 +11,8 @@ members = [
     "crates/roo-slimproto",
     "crates/roo-hqp",
     "crates/roo-bridge",
+    "crates/roo-score",
+    "crates/roo-karaoke",
     "src-tauri",
 ]
 
