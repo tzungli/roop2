@@ -353,6 +353,140 @@ pub fn build_dsf_header(total_file_bytes: u64, dsd_rate: u32, total_samples_per_
     header
 }
 
+/// Build a Philips DSDIFF 1.5 (`.dff`) header (big-endian, stereo, byte-interleaved MSB-first).
+/// Used for DLNA renderers such as Aurender / MPD that prefer DFF over 4096-byte planar DSF.
+pub fn build_dff_header(dsd_rate: u32, data_bytes: u64) -> Vec<u8> {
+    let channels: u16 = 2;
+    let mut prop_body = Vec::with_capacity(80);
+    prop_body.extend_from_slice(b"SND ");
+
+    // FS chunk (16 bytes)
+    prop_body.extend_from_slice(b"FS  ");
+    prop_body.extend_from_slice(&4u64.to_be_bytes());
+    prop_body.extend_from_slice(&dsd_rate.to_be_bytes());
+
+    // CHNL chunk (stereo SLFT + SRGT)
+    prop_body.extend_from_slice(b"CHNL");
+    prop_body.extend_from_slice(&(2u64 + (channels as u64) * 4).to_be_bytes());
+    prop_body.extend_from_slice(&channels.to_be_bytes());
+    prop_body.extend_from_slice(b"SLFT");
+    prop_body.extend_from_slice(b"SRGT");
+
+    // CMPR chunk: ckDataSize = 4 ("DSD ") + 1 (len=14) + 14 ("not compressed") = 19 bytes,
+    // followed by 1 IFF even-alignment pad byte (not counted in ckDataSize per DSDIFF 1.5).
+    prop_body.extend_from_slice(b"CMPR");
+    prop_body.extend_from_slice(&19u64.to_be_bytes());
+    prop_body.extend_from_slice(b"DSD ");
+    prop_body.push(14u8);
+    prop_body.extend_from_slice(b"not compressed");
+    prop_body.push(0u8);
+
+    let header_len = 16u64 + 16 + 12 + prop_body.len() as u64 + 12;
+    let frm8_size = (header_len - 12).saturating_add(data_bytes);
+
+    let mut h = Vec::with_capacity(header_len as usize);
+    h.extend_from_slice(b"FRM8");
+    h.extend_from_slice(&frm8_size.to_be_bytes());
+    h.extend_from_slice(b"DSD ");
+
+    h.extend_from_slice(b"FVER");
+    h.extend_from_slice(&4u64.to_be_bytes());
+    h.extend_from_slice(&0x0105_0000u32.to_be_bytes());
+
+    h.extend_from_slice(b"PROP");
+    h.extend_from_slice(&(prop_body.len() as u64).to_be_bytes());
+    h.extend_from_slice(&prop_body);
+
+    h.extend_from_slice(b"DSD ");
+    h.extend_from_slice(&data_bytes.to_be_bytes());
+    h
+}
+
+/// Convert stereo 4096-byte-per-channel planar LSB-first DSF blocks (`N * 8192` bytes)
+/// into byte-interleaved MSB-first DSDIFF (`.dff`) payload bytes (`L0, R0, L1, R1, ...`).
+pub fn dsf_blocks_to_dff(dsf_blocks: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(dsf_blocks.len());
+    for block in dsf_blocks.chunks_exact(8192) {
+        let (left, right) = block.split_at(4096);
+        for i in 0..4096 {
+            out.push(left[i].reverse_bits());
+            out.push(right[i].reverse_bits());
+        }
+    }
+    out
+}
+
+/// Generate a gentle low-volume (-20 dBFS, 440 Hz) stereo DSD test tone wrapped as either
+/// Sony DSF (`.dsf`, LSB-first 4096B planar) or Philips DSDIFF 1.5 (`.dff`, MSB-first interleaved).
+/// Includes 400 ms leading silence + 50 ms cosine fade-in/out so hardware DACs unmute cleanly.
+pub fn generate_dsd_test_tone_stream(dsd_rate: u32, as_dff: bool, duration_secs: f64) -> Vec<u8> {
+    let rate = dsd_rate.max(2_822_400);
+    let secs = duration_secs.clamp(0.5, 5.0);
+    let lead_secs = 0.4;
+    let total_secs = lead_secs + secs;
+    let samples_per_block = 32_768usize;
+    let num_blocks = ((total_secs * rate as f64) / samples_per_block as f64).ceil().max(1.0) as usize;
+    let total_samples = num_blocks * samples_per_block;
+    let lead_samples = (lead_secs * rate as f64) as usize;
+    let fade_samples = (0.05 * rate as f64) as usize;
+    let amp = 0.05_f64;
+    let omega = std::f64::consts::TAU * 440.0 / (rate as f64);
+
+    let mut s1 = 0.0_f64;
+    let mut s2 = 0.0_f64;
+    let mut y = 0.0_f64;
+    let mut dsf_data = vec![0u8; num_blocks * 8192];
+
+    for b in 0..num_blocks {
+        let base_sample = b * samples_per_block;
+        let blk_off = b * 8192;
+        for byte_i in 0..4096 {
+            let mut lsb_byte = 0u8;
+            let s_base = base_sample + byte_i * 8;
+            for bit in 0..8 {
+                let idx = s_base + bit;
+                let x = if idx < lead_samples {
+                    0.0
+                } else {
+                    let t_idx = idx - lead_samples;
+                    let active_len = total_samples.saturating_sub(lead_samples);
+                    let env = if t_idx < fade_samples {
+                        0.5 * (1.0 - (std::f64::consts::PI * t_idx as f64 / fade_samples as f64).cos())
+                    } else if t_idx + fade_samples > active_len {
+                        let rem = active_len.saturating_sub(t_idx);
+                        0.5 * (1.0 - (std::f64::consts::PI * rem as f64 / fade_samples as f64).cos())
+                    } else {
+                        1.0
+                    };
+                    amp * env * (omega * t_idx as f64).sin()
+                };
+                s1 += x - y;
+                s2 += s1 - y;
+                if s2 >= 0.0 {
+                    y = 1.0;
+                    lsb_byte |= 1u8 << bit;
+                } else {
+                    y = -1.0;
+                }
+            }
+            dsf_data[blk_off + byte_i] = lsb_byte;
+            dsf_data[blk_off + 4096 + byte_i] = lsb_byte;
+        }
+    }
+
+    if as_dff {
+        let dff_payload = dsf_blocks_to_dff(&dsf_data);
+        let mut out = build_dff_header(rate, dff_payload.len() as u64);
+        out.extend_from_slice(&dff_payload);
+        out
+    } else {
+        let total_bytes = 92 + dsf_data.len() as u64;
+        let mut out = build_dsf_header(total_bytes, rate, total_samples as u64, 4096);
+        out.extend_from_slice(&dsf_data);
+        out
+    }
+}
+
 pub const EC_BEAM_WIDTH: usize = 4;
 pub const EC_MAX_BEAM: usize = 8;
 pub const EC_TRACEBACK: u32 = 63;

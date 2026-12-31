@@ -409,10 +409,16 @@ fn build_router(state: Arc<StreamServerState>) -> Router {
         .route("/cover/:token", get(handle_cover_token_simple))
         .route("/airplay-receiver/live.wav", get(handle_airplay_receiver_live_wav))
         .route("/airplay-receiver/live.dsf", get(handle_airplay_receiver_live_dsf))
+        .route("/airplay-receiver/live.dff", get(handle_airplay_receiver_live_dff))
+        .route("/airplay-receiver/q/:qs/live.dff", get(handle_airplay_receiver_live_dff_path))
         .route("/capture-rx/live.wav", get(handle_capture_live_wav))
         .route("/capture-rx/live.dsf", get(handle_capture_live_dsf))
+        .route("/capture-rx/live.dff", get(handle_capture_live_dff))
+        .route("/capture-rx/q/:qs/live.dff", get(handle_capture_live_dff_path))
         .route("/radio-rx/live.wav", get(handle_radio_live_wav))
         .route("/radio-rx/live.dsf", get(handle_radio_live_dsf))
+        .route("/radio-rx/live.dff", get(handle_radio_live_dff))
+        .route("/radio-rx/q/:qs/live.dff", get(handle_radio_live_dff_path))
         .route("/dlna-rx/device.xml", get(handle_dlna_rx_device_xml))
         .route("/dlna-rx/scpd/:name", get(handle_dlna_rx_scpd))
         .route("/dlna-rx/control/:svc", post(handle_dlna_rx_control))
@@ -1501,17 +1507,57 @@ fn build_airplay_live_stream_response(
     accepts: Accepts,
     content_type: &'static str,
 ) -> Response {
+    build_airplay_live_stream_response_ex(
+        header,
+        preroll_bytes,
+        rx,
+        active_clients,
+        accepts,
+        content_type,
+        None,
+        None,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_airplay_live_stream_response_ex(
+    header: Option<bytes::Bytes>,
+    preroll_bytes: Option<bytes::Bytes>,
+    rx: tokio::sync::broadcast::Receiver<LiveChunk>,
+    active_clients: Arc<std::sync::atomic::AtomicUsize>,
+    accepts: Accepts,
+    content_type: &'static str,
+    virtual_total: Option<u64>,
+    range_start: Option<u64>,
+    convert_dsf_to_dff: bool,
+) -> Response {
+    let sliced_header = match (header, range_start) {
+        (Some(h), Some(start)) if start > 0 => {
+            if (start as usize) < h.len() {
+                Some(h.slice(start as usize..))
+            } else {
+                None
+            }
+        }
+        (h, _) => h,
+    };
     active_clients.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let client_guard = LiveClientGuard(active_clients);
     let stream = futures_util::stream::unfold(
-        (header, preroll_bytes, rx, false, client_guard),
+        (sliced_header, preroll_bytes, rx, false, client_guard),
         move |(mut pending_header, mut pending_preroll, mut rx, mut ended, guard)| async move {
             if let Some(h) = pending_header.take() {
                 return Some((Ok::<bytes::Bytes, std::io::Error>(h), (None, pending_preroll, rx, false, guard)));
             }
             if let Some(pre) = pending_preroll.take() {
                 if !pre.is_empty() {
-                    return Some((Ok::<bytes::Bytes, std::io::Error>(pre), (None, None, rx, false, guard)));
+                    let pre_out = if convert_dsf_to_dff {
+                        bytes::Bytes::from(roo_dsp::dsf_blocks_to_dff(&pre))
+                    } else {
+                        pre
+                    };
+                    return Some((Ok::<bytes::Bytes, std::io::Error>(pre_out), (None, None, rx, false, guard)));
                 }
             }
             // An empty chunk marks the end of the source's stream. After a change of the format the
@@ -1541,7 +1587,12 @@ fn build_airplay_live_stream_response(
                                 Err(_) => break,
                             }
                         }
-                        return Some((Ok(bytes::Bytes::from(chunk)), (None, None, rx, ended, guard)));
+                        let out = if convert_dsf_to_dff {
+                            roo_dsp::dsf_blocks_to_dff(&chunk)
+                        } else {
+                            chunk
+                        };
+                        return Some((Ok(bytes::Bytes::from(out)), (None, None, rx, ended, guard)));
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => rx = skip_to_live(rx, n),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
@@ -1552,11 +1603,29 @@ fn build_airplay_live_stream_response(
     );
 
     let mut resp = Response::new(axum::body::Body::from_stream(stream));
-    *resp.status_mut() = StatusCode::OK;
+    *resp.status_mut() = if virtual_total.is_some() && range_start.is_some() {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
     let headers = resp.headers_mut();
+    if let Some(total) = virtual_total {
+        if let Some(start) = range_start {
+            let content_len = total.saturating_sub(start);
+            headers.insert(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{}/{total}", total.saturating_sub(1)).parse().unwrap(),
+            );
+            headers.insert(header::CONTENT_LENGTH, content_len.to_string().parse().unwrap());
+        } else {
+            headers.insert(header::CONTENT_LENGTH, total.to_string().parse().unwrap());
+        }
+        headers.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+    } else {
+        headers.insert(header::ACCEPT_RANGES, "none".parse().unwrap());
+    }
     headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    headers.insert(header::ACCEPT_RANGES, "none".parse().unwrap());
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
     headers.insert("transferMode.dlna.org", "Streaming".parse().unwrap());
     headers.insert(
@@ -1655,9 +1724,120 @@ pub fn mark_capture_song_start(ago: std::time::Duration, chosen: bool) {
     }
 }
 
+/// Live streams cannot seek to an arbitrary mid-stream offset, but DLNA renderers routinely
+/// probe headers (`Range: bytes=0-0` on Eversolo T8 okhttp) or near-EOF ID3 regions (`>= 64 MB`
+/// on MPD / Aurender). Handle those probes cleanly without subscribing to `pcm_tx` or resetting
+/// `ring.last_open`, while streaming full live audio on no-Range or `Range: bytes=0-`.
+enum LiveRangeAction {
+    /// Stream live audio; `range_start` is `None` for 200 OK or `Some(start)` (`0..=header.len()`) for 206 Partial Content.
+    StreamFull { range_start: Option<u64> },
+    Immediate(Response),
+}
+
+fn evaluate_live_range(
+    req_headers: &HeaderMap,
+    header_bytes: &[u8],
+    virtual_total: u64,
+    content_type: &'static str,
+    silence_byte: u8,
+) -> LiveRangeAction {
+    let Some(raw) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return LiveRangeAction::StreamFull { range_start: None };
+    };
+    let Some((start, end)) = parse_range_header(raw.trim(), virtual_total) else {
+        let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+        resp.headers_mut()
+            .insert(header::CONTENT_RANGE, format!("bytes */{virtual_total}").parse().unwrap());
+        resp.headers_mut()
+            .insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+        return LiveRangeAction::Immediate(resp);
+    };
+
+    let len = end.saturating_sub(start).saturating_add(1);
+    // Tiny probe (e.g. T8 okhttp `bytes=0-0` or header read): answer immediately without opening live tap
+    if start <= header_bytes.len() as u64 && len <= 65_536 {
+        let mut body = Vec::with_capacity(len as usize);
+        if (start as usize) < header_bytes.len() {
+            let avail = &header_bytes[start as usize..];
+            let hdr_take = avail.len().min(len as usize);
+            body.extend_from_slice(&avail[..hdr_take]);
+        }
+        if body.len() < len as usize {
+            body.resize(len as usize, silence_byte);
+        }
+        let mut resp = (StatusCode::PARTIAL_CONTENT, body).into_response();
+        let h = resp.headers_mut();
+        h.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+        h.insert(header::CONTENT_LENGTH, len.to_string().parse().unwrap());
+        h.insert(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{virtual_total}").parse().unwrap(),
+        );
+        h.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+        h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        return LiveRangeAction::Immediate(resp);
+    }
+
+    // Near-EOF probe (e.g. MPD / Aurender checking for trailing ID3 tags): return zeros cleanly
+    if start >= 64_000_000 {
+        let cap_len = len.min(65_536);
+        let cap_end = start + cap_len - 1;
+        let body = vec![0u8; cap_len as usize];
+        let mut resp = (StatusCode::PARTIAL_CONTENT, body).into_response();
+        let h = resp.headers_mut();
+        h.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+        h.insert(header::CONTENT_LENGTH, cap_len.to_string().parse().unwrap());
+        h.insert(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{cap_end}/{virtual_total}").parse().unwrap(),
+        );
+        h.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+        h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        return LiveRangeAction::Immediate(resp);
+    }
+
+    // MPD (Aurender ACS10) opens connection #1 to parse the header, then opens playback
+    // connection #2 with `Range: bytes=<header.len()>-` (44 for WAV, 92 for DSF, 130 for DFF)
+    // to skip past the header straight into the audio payload.
+    if start <= header_bytes.len() as u64 {
+        return LiveRangeAction::StreamFull { range_start: Some(start) };
+    }
+
+    let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_RANGE, format!("bytes */{virtual_total}").parse().unwrap());
+    resp.headers_mut()
+        .insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+    LiveRangeAction::Immediate(resp)
+}
+
+fn is_nonzero_range_request(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let s = raw.trim();
+    let Some(rest) = s.strip_prefix("bytes=").or_else(|| s.strip_prefix("BYTES=")) else {
+        return false;
+    };
+    let first = rest.split(',').next().unwrap_or("").trim();
+    if first.starts_with('-') {
+        return true;
+    }
+    let start_str = first.split('-').next().unwrap_or("").trim();
+    matches!(start_str.parse::<u64>(), Ok(start) if start > 0)
+}
+
+fn live_range_not_satisfiable() -> Response {
+    let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    resp.headers_mut()
+        .insert(header::ACCEPT_RANGES, "none".parse().unwrap());
+    resp
+}
+
 fn serve_live_wav(
     src_lock: &RwLock<Option<AirPlayRxLiveSource>>,
     q: AirPlayLiveQuery,
+    req_headers: &HeaderMap,
     min_rate: u32,
     uninit_msg: &'static str,
 ) -> Response {
@@ -1676,7 +1856,7 @@ fn serve_live_wav(
     let has_meta = q.title.as_deref().is_some_and(|s| !s.trim().is_empty())
         || q.artist.as_deref().is_some_and(|s| !s.trim().is_empty())
         || q.album.as_deref().is_some_and(|s| !s.trim().is_empty());
-    let header = bytes::Bytes::from(if has_meta {
+    let header_vec = if has_meta {
         let meta = crate::wav_id3::WavMetadata {
             title: q.title.as_deref().unwrap_or(""),
             artist: q.artist.as_deref().unwrap_or(""),
@@ -1695,19 +1875,66 @@ fn serve_live_wav(
         build_streaming_wav32_header(sample_rate)
     } else {
         build_streaming_wav24_header(sample_rate)
-    });
+    };
+
+    let (virtual_total, range_start) = if q.raw == Some(1) {
+        if is_nonzero_range_request(req_headers) {
+            return live_range_not_satisfiable();
+        }
+        (None, None)
+    } else {
+        // Exact match to WAV placeholder `data_sz = 0x7FFF_F000` so MPD / Aurender sees EOF right
+        // after `data` and never loops trying to seek past the data chunk.
+        let total = header_vec.len() as u64 + 0x7FFF_F000u64;
+        match evaluate_live_range(req_headers, &header_vec, total, "audio/wav", 0x00) {
+            LiveRangeAction::Immediate(resp) => return resp,
+            LiveRangeAction::StreamFull { range_start } => (Some(total), range_start),
+        }
+    };
+
+    let header = bytes::Bytes::from(header_vec);
     ensure_capture_preroll_tap(&src);
     let align = if bits == 32 { 8usize } else { 6usize };
     let accepts = Accepts::Pcm { bits: if bits == 32 { 32 } else { 24 } };
     let (preroll_bytes, rx) = subscribe_with_preroll(&src, &q, accepts, align, sample_rate as usize * align / 1000, 0);
     let header = (q.raw != Some(1)).then_some(header);
-    build_airplay_live_stream_response(header, preroll_bytes, rx, Arc::clone(&src.active_clients), accepts, "audio/wav")
+    build_airplay_live_stream_response_ex(
+        header,
+        preroll_bytes,
+        rx,
+        Arc::clone(&src.active_clients),
+        accepts,
+        "audio/wav",
+        virtual_total,
+        range_start,
+        false,
+    )
 }
 
 fn serve_live_dsf(
     src_lock: &RwLock<Option<AirPlayRxLiveSource>>,
     q: AirPlayLiveQuery,
+    req_headers: &HeaderMap,
     uninit_msg: &'static str,
+) -> Response {
+    serve_live_dsd_inner(src_lock, q, req_headers, uninit_msg, false)
+}
+
+fn serve_live_dff(
+    src_lock: &RwLock<Option<AirPlayRxLiveSource>>,
+    q: AirPlayLiveQuery,
+    req_headers: &HeaderMap,
+    uninit_msg: &'static str,
+) -> Response {
+    serve_live_dsd_inner(src_lock, q, req_headers, uninit_msg, true)
+}
+
+fn serve_live_dsd_inner(
+    src_lock: &RwLock<Option<AirPlayRxLiveSource>>,
+    q: AirPlayLiveQuery,
+    req_headers: &HeaderMap,
+    uninit_msg: &'static str,
+    as_dff: bool,
 ) -> Response {
     let src = src_lock.read().unwrap().clone();
     let Some(src) = src else {
@@ -1720,43 +1947,151 @@ fn serve_live_dsf(
             let active = src.dsd_rate.load(std::sync::atomic::Ordering::Relaxed);
             if active >= 2_822_400 { active } else { 11_289_600 }
         });
-    // 12-hour streaming DSF placeholder aligned to 4096-byte/ch (32768-bit) blocks
+    // 12-hour streaming placeholder aligned to 4096-byte/ch (32768-bit) blocks
     let num_blocks = ((dsd_rate as u64) * 3600 * 12) / 32_768;
-    let total_samples_per_ch = num_blocks * 32_768;
-    let total_file_bytes = 92 + num_blocks * 8192;
-    let header = bytes::Bytes::from(roo_dsp::build_dsf_header(
-        total_file_bytes,
-        dsd_rate,
-        total_samples_per_ch,
-        4096,
-    ));
+    let data_bytes = num_blocks * 8192;
+    let (header_vec, content_type) = if as_dff {
+        (roo_dsp::build_dff_header(dsd_rate, data_bytes), "audio/x-dff")
+    } else {
+        let total_samples_per_ch = num_blocks * 32_768;
+        let total_file_bytes = 92 + data_bytes;
+        (
+            roo_dsp::build_dsf_header(total_file_bytes, dsd_rate, total_samples_per_ch, 4096),
+            "audio/x-dsf",
+        )
+    };
+    let virtual_total = header_vec.len() as u64 + data_bytes;
+    let range_start = match evaluate_live_range(req_headers, &header_vec, virtual_total, content_type, 0x69) {
+        LiveRangeAction::Immediate(resp) => return resp,
+        LiveRangeAction::StreamFull { range_start } => range_start,
+    };
+
+    let header = bytes::Bytes::from(header_vec);
     ensure_capture_preroll_tap(&src);
     let (preroll_bytes, rx) = subscribe_with_preroll(&src, &q, Accepts::Dsd, 8192, dsd_rate as usize / 4000, 0x69);
-    build_airplay_live_stream_response(Some(header), preroll_bytes, rx, Arc::clone(&src.active_clients), Accepts::Dsd, "audio/x-dsf")
+    build_airplay_live_stream_response_ex(
+        Some(header),
+        preroll_bytes,
+        rx,
+        Arc::clone(&src.active_clients),
+        Accepts::Dsd,
+        content_type,
+        Some(virtual_total),
+        range_start,
+        as_dff,
+    )
 }
 
-async fn handle_airplay_receiver_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
-    serve_live_wav(&AIRPLAY_RX_SOURCE, q, 44100, "AirPlay receiver not initialized")
+async fn handle_airplay_receiver_live_wav(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_wav(&AIRPLAY_RX_SOURCE, q, &req_headers, 44100, "AirPlay receiver not initialized")
 }
 
-async fn handle_airplay_receiver_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
-    serve_live_dsf(&AIRPLAY_RX_SOURCE, q, "AirPlay receiver not initialized")
+async fn handle_airplay_receiver_live_dsf(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dsf(&AIRPLAY_RX_SOURCE, q, &req_headers, "AirPlay receiver not initialized")
 }
 
-async fn handle_capture_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
-    serve_live_wav(&CAPTURE_RX_SOURCE, q, 8000, "Audio capture not initialized")
+async fn handle_airplay_receiver_live_dff(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dff(&AIRPLAY_RX_SOURCE, q, &req_headers, "AirPlay receiver not initialized")
 }
 
-async fn handle_capture_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
-    serve_live_dsf(&CAPTURE_RX_SOURCE, q, "Audio capture not initialized")
+async fn handle_capture_live_wav(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_wav(&CAPTURE_RX_SOURCE, q, &req_headers, 8000, "Audio capture not initialized")
 }
 
-async fn handle_radio_live_wav(Query(q): Query<AirPlayLiveQuery>) -> Response {
-    serve_live_wav(&RADIO_RX_SOURCE, q, 8000, "Internet radio not initialized")
+async fn handle_capture_live_dsf(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dsf(&CAPTURE_RX_SOURCE, q, &req_headers, "Audio capture not initialized")
 }
 
-async fn handle_radio_live_dsf(Query(q): Query<AirPlayLiveQuery>) -> Response {
-    serve_live_dsf(&RADIO_RX_SOURCE, q, "Internet radio not initialized")
+async fn handle_capture_live_dff(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dff(&CAPTURE_RX_SOURCE, q, &req_headers, "Audio capture not initialized")
+}
+
+async fn handle_radio_live_wav(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_wav(&RADIO_RX_SOURCE, q, &req_headers, 8000, "Internet radio not initialized")
+}
+
+async fn handle_radio_live_dsf(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dsf(&RADIO_RX_SOURCE, q, &req_headers, "Internet radio not initialized")
+}
+
+fn parse_live_query_from_path(qs: &str) -> AirPlayLiveQuery {
+    let mut q = AirPlayLiveQuery {
+        rate: None,
+        bits: None,
+        preroll_ms: None,
+        song: None,
+        lead_ms: None,
+        title: None,
+        artist: None,
+        album: None,
+        raw: None,
+    };
+    for pair in qs.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            match k {
+                "rate" => q.rate = v.parse().ok(),
+                "bits" => q.bits = v.parse().ok(),
+                "preroll_ms" => q.preroll_ms = v.parse().ok(),
+                "song" => q.song = v.parse().ok(),
+                "lead_ms" => q.lead_ms = v.parse().ok(),
+                "raw" => q.raw = v.parse().ok(),
+                _ => {}
+            }
+        }
+    }
+    q
+}
+
+async fn handle_airplay_receiver_live_dff_path(
+    Path(qs): Path<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dff(&AIRPLAY_RX_SOURCE, parse_live_query_from_path(&qs), &req_headers, "AirPlay receiver not initialized")
+}
+
+async fn handle_capture_live_dff_path(
+    Path(qs): Path<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dff(&CAPTURE_RX_SOURCE, parse_live_query_from_path(&qs), &req_headers, "Audio capture not initialized")
+}
+
+async fn handle_radio_live_dff_path(
+    Path(qs): Path<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dff(&RADIO_RX_SOURCE, parse_live_query_from_path(&qs), &req_headers, "Internet radio not initialized")
+}
+
+async fn handle_radio_live_dff(
+    Query(q): Query<AirPlayLiveQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    serve_live_dff(&RADIO_RX_SOURCE, q, &req_headers, "Internet radio not initialized")
 }
 
 fn dispatch_dlna_rx_http(path: &str, soap_action: Option<&str>, body: &str) -> Response {
@@ -2381,5 +2716,33 @@ mod tests {
         assert_eq!((part.status().as_u16(), part.bytes().await.unwrap().len()), (206, 100));
 
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn test_live_stream_rejects_nonzero_range_requests() {
+        let mut h = HeaderMap::new();
+        assert!(!is_nonzero_range_request(&h));
+
+        h.insert(header::RANGE, "bytes=0-".parse().unwrap());
+        assert!(!is_nonzero_range_request(&h));
+
+        h.insert(header::RANGE, "bytes=0-65535".parse().unwrap());
+        assert!(!is_nonzero_range_request(&h));
+
+        h.insert(header::RANGE, "bytes=2147479772-".parse().unwrap());
+        assert!(is_nonzero_range_request(&h));
+
+        h.insert(header::RANGE, "bytes=-128".parse().unwrap());
+        assert!(is_nonzero_range_request(&h));
+
+        // MPD (Aurender ACS10) skips right past the 130-byte DFF header (or 44-byte WAV header)
+        let dff_hdr = roo_dsp::build_dff_header(22_579_200, 8192 * 1000);
+        assert_eq!(dff_hdr.len(), 130);
+        let mut h_dff = HeaderMap::new();
+        h_dff.insert(header::RANGE, "bytes=130-".parse().unwrap());
+        assert!(matches!(
+            evaluate_live_range(&h_dff, &dff_hdr, 130 + 8192 * 1000, "audio/x-dff", 0x69),
+            LiveRangeAction::StreamFull { range_start: Some(130) }
+        ));
     }
 }

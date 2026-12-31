@@ -818,8 +818,17 @@ pub(super) fn resolve_dlna_dsp_plan(
     } else {
         None
     };
+    let wants_dff = dsp_extra_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.get("dsdWire").and_then(|w| w.as_str()).map(|s| s.eq_ignore_ascii_case("dff")))
+        .unwrap_or(false);
     let stream_filename = if is_dsd && !use_dop {
-        if is_native_dff && !is_dsd_upsample { "audio.dff" } else { "audio.dsf" }
+        if (is_native_dff && !is_dsd_upsample) || (is_dsd_upsample && wants_dff) {
+            "audio.dff"
+        } else {
+            "audio.dsf"
+        }
     } else {
         "audio.wav"
     };
@@ -927,16 +936,234 @@ fn with_dsd_44k(mut options: Option<serde_json::Value>) -> Option<serde_json::Va
     options
 }
 
-/// The options without what this device has refused. Switching the option off forgets the refusal.
-fn options_for_device(device_id: &str, options: &Option<serde_json::Value>) -> Option<serde_json::Value> {
+static PROBED_DSD_WIRE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+static DEVICE_DSD_WIRE_PREF: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+fn infer_dsd_wire_from_sink(sink: &str) -> (bool, bool, Option<&'static str>) {
+    let lower = sink.to_ascii_lowercase();
+    let has_dsf = lower.contains("audio/x-dsf") || lower.contains("audio/dsf");
+    let has_dff = lower.contains("audio/x-dff") || lower.contains("audio/dff");
+    let rec = match (has_dsf, has_dff) {
+        (false, true) => Some("dff"),
+        (true, false) => Some("dsf"),
+        _ => None,
+    };
+    (has_dsf, has_dff, rec)
+}
+
+fn heuristic_prefers_dff(manager: &DlnaManager, device_id: &str) -> bool {
+    manager.get_devices().into_iter().any(|d| {
+        if d.id != device_id {
+            return false;
+        }
+        let mfr = d.manufacturer.to_ascii_lowercase();
+        let name = d.name.to_ascii_lowercase();
+        let model = d.model.to_ascii_lowercase();
+        mfr.contains("aurender")
+            || name.contains("aurender")
+            || model.contains("upmpd")
+            || name.contains("mpd")
+    })
+}
+
+/// Resolve whether a DLNA device should receive DSDIFF (`.dff`) or Sony DSF (`.dsf`):
+/// 1) Explicit per-device user override (`"dff"` / `"dsf"`) wins;
+/// 2) Cached `ConnectionManager:GetProtocolInfo` single-format probe result;
+/// 3) Known-renderer heuristic (Aurender / MPD → DFF, others → DSF).
+fn device_prefers_dff(manager: &DlnaManager, device_id: &str) -> bool {
+    if let Some(pref) = DEVICE_DSD_WIRE_PREF.lock().unwrap().get(device_id) {
+        if pref.eq_ignore_ascii_case("dff") {
+            return true;
+        }
+        if pref.eq_ignore_ascii_case("dsf") {
+            return false;
+        }
+    }
+    if let Some(probed) = PROBED_DSD_WIRE.lock().unwrap().get(device_id) {
+        if probed.eq_ignore_ascii_case("dff") {
+            return true;
+        }
+        if probed.eq_ignore_ascii_case("dsf") {
+            return false;
+        }
+    }
+    heuristic_prefers_dff(manager, device_id)
+}
+
+fn with_dsd_wire(options: Option<serde_json::Value>, wire: &str) -> Option<serde_json::Value> {
+    let mut opts = options?;
+    if let Some(o) = opts.as_object_mut() {
+        let mut extra = match o.get("dspExtra") {
+            Some(serde_json::Value::Object(m)) => m.clone(),
+            Some(serde_json::Value::String(s)) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).unwrap_or_default(),
+            _ => serde_json::Map::new(),
+        };
+        // Respect explicit user choice already present in dspExtra ("dsf" / "dff")
+        let explicit = extra
+            .get("dsdWire")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_ascii_lowercase());
+        if explicit.as_deref() != Some("dsf") && explicit.as_deref() != Some("dff") {
+            extra.insert("dsdWire".to_string(), serde_json::json!(wire));
+        }
+        o.insert("dspExtra".to_string(), serde_json::Value::Object(extra));
+    }
+    Some(opts)
+}
+
+/// The options without what this device has refused, plus renderer-specific wire quirks.
+fn options_for_device(
+    manager: &DlnaManager,
+    device_id: &str,
+    options: &Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
     let mut refuses = REFUSES_DSD_48K.lock().unwrap();
     if options.as_ref().and_then(|o| o.get("dsd48k")).and_then(|v| v.as_bool()) == Some(false) {
         refuses.remove(device_id);
     }
-    match refuses.contains(device_id) {
+    let out = match refuses.contains(device_id) {
         true => with_dsd_44k(options.clone()),
         false => options.clone(),
+    };
+    let wire = if device_prefers_dff(manager, device_id) { "dff" } else { "dsf" };
+    with_dsd_wire(out, wire)
+}
+
+/// Probe a DLNA device's `ConnectionManager:GetProtocolInfo` `<Sink>` to detect DSD wire support.
+#[tauri::command]
+pub async fn dlna_probe_dsd_wire(
+    manager: State<'_, DlnaManager>,
+    device_id: String,
+) -> Result<serde_json::Value, String> {
+    let heur = if heuristic_prefers_dff(&manager, &device_id) { "dff" } else { "dsf" };
+    match manager.get_protocol_info(&device_id).await {
+        Ok(sink) => {
+            let (has_dsf, has_dff, inferred) = infer_dsd_wire_from_sink(&sink);
+            if let Some(rec) = inferred {
+                PROBED_DSD_WIRE.lock().unwrap().insert(device_id.clone(), rec.to_string());
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "recommended": rec,
+                    "source": "protocol_info",
+                    "sinkHasDsf": has_dsf,
+                    "sinkHasDff": has_dff,
+                }))
+            } else {
+                PROBED_DSD_WIRE.lock().unwrap().remove(&device_id);
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "recommended": heur,
+                    "source": "heuristic",
+                    "sinkHasDsf": has_dsf,
+                    "sinkHasDff": has_dff,
+                }))
+            }
+        }
+        Err(e) => Ok(serde_json::json!({
+            "ok": false,
+            "recommended": heur,
+            "source": "heuristic",
+            "sinkHasDsf": false,
+            "sinkHasDff": false,
+            "error": e.to_string(),
+        })),
     }
+}
+
+/// Persist the user's per-device DSD wire preference (`"auto"` | `"dsf"` | `"dff"`) in backend state
+/// so both file playback and live streams (Spotify / AirPlay / Radio) honor it immediately.
+#[tauri::command]
+pub fn dlna_set_dsd_wire(device_id: String, mode: String) -> Result<serde_json::Value, String> {
+    let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+        "dff" => "dff",
+        "dsf" => "dsf",
+        _ => "auto",
+    };
+    let mut map = DEVICE_DSD_WIRE_PREF.lock().unwrap();
+    if normalized == "auto" {
+        map.remove(&device_id);
+    } else {
+        map.insert(device_id, normalized.to_string());
+    }
+    Ok(serde_json::json!({ "ok": true, "mode": normalized }))
+}
+
+/// Play a gentle 2-second -20 dBFS 440 Hz DSD test tone in either `.dsf` or `.dff` to let the user
+/// verify by ear which wire format the DLNA renderer plays cleanly without noise.
+#[tauri::command]
+pub async fn dlna_test_dsd_wire(
+    manager: State<'_, DlnaManager>,
+    device_id: String,
+    wire: String,
+    dsd_mode: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let as_dff = wire.trim().eq_ignore_ascii_case("dff");
+    let mode_str = dsd_mode.as_deref().unwrap_or("dsd64");
+    let dsd_rate = roo_dsp::get_dsd_rate_for_family(mode_str, false);
+    let ticket = manager.new_ticket(&device_id);
+    let _turn = ticket.turn().await;
+    if !ticket.is_latest() {
+        return Ok(serde_json::json!({ "ok": false, "cancelled": true }));
+    }
+
+    let token = format!(
+        "dsd-test-{}-{}",
+        if as_dff { "dff" } else { "dsf" },
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let token_bg = token.clone();
+    let mime: &'static str = if as_dff { "audio/x-dff" } else { "audio/x-dsf" };
+    let ext = if as_dff { "dff" } else { "dsf" };
+    tokio::task::spawn_blocking(move || {
+        let data = roo_dsp::generate_dsd_test_tone_stream(dsd_rate, as_dff, 2.0);
+        roo_streamer::register_memory_stream(&token_bg, mime, ext, &data)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    if let Some(old_tok) = manager.replace_device_token(&device_id, token.clone()) {
+        roo_streamer::cancel_progressive_stream(&old_tok);
+    }
+    let target = manager
+        .get_devices()
+        .into_iter()
+        .find(|d| d.id == device_id)
+        .map(|d| if d.ip.is_empty() { d.location } else { d.ip })
+        .unwrap_or_default();
+    let local_ip = resolve_local_ip_for_target(&target);
+    let stream_url = format!("http://{}:39840/stream/{}/test.{}", local_ip, token, ext);
+    let label = if as_dff { "DFF" } else { "DSF" };
+    let title = format!("rooPlayer DSD {} Test Tone (440 Hz, -20 dBFS)", label);
+    manager
+        .play(
+            Some(&ticket),
+            &device_id,
+            &stream_url,
+            &title,
+            "rooPlayer",
+            "DSD Format Check",
+            None,
+            Some(dsd_rate),
+            None,
+            None,
+            Some(2.4),
+            0.0,
+            |_, _, _| {},
+            || {},
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "wire": if as_dff { "dff" } else { "dsf" },
+        "dsdHz": dsd_rate,
+    }))
 }
 
 static DLNA_STREAMS: LazyLock<Mutex<HashMap<String, DlnaStream>>> = LazyLock::new(Default::default);
@@ -1146,7 +1373,7 @@ async fn play_file(
     let _turn = ticket.turn().await;
     let file_path = track.get("filePath").or_else(|| track.get("path")).and_then(|v| v.as_str()).unwrap_or("");
     let wants_48k = resolve_dlna_dsp_plan(file_path, &track, &dsp_options, start).is_dsd_48k();
-    let options = options_for_device(device_id, &dsp_options);
+    let options = options_for_device(manager, device_id, &dsp_options);
     let mut res = play_stream(manager, emit.clone(), &ticket, device_id, track.clone(), start, options.clone()).await?;
     if res["refusedDsd48k"] == true {
         res = play_stream(manager, emit, &ticket, device_id, track, start, with_dsd_44k(options)).await?;
@@ -1457,7 +1684,7 @@ async fn change_file_effects(
 ) -> StreamChange {
     let file_path = track.get("filePath").or_else(|| track.get("path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let Some(token) = manager.device_token(device_id) else { return StreamChange::Impossible };
-    let plan = resolve_dlna_dsp_plan(&file_path, track, &options_for_device(device_id, &dsp_options), 0.0);
+    let plan = resolve_dlna_dsp_plan(&file_path, track, &options_for_device(manager, device_id, &dsp_options), 0.0);
     if file_path.is_empty() || plan.is_direct_dsd {
         return StreamChange::Impossible;
     }
@@ -1585,7 +1812,7 @@ async fn queue_file(
         Some(file_path.to_string()),
     );
 
-    let plan = resolve_dlna_dsp_plan(file_path, &track, &options_for_device(&device_id, &dsp_options), 0.0);
+    let plan = resolve_dlna_dsp_plan(file_path, &track, &options_for_device(&manager, &device_id, &dsp_options), 0.0);
     let dsd_hz = plan.dsd_hz;
     let pcm_hz = plan.pcm_hz;
     let stream_url = format!("http://{}:39840/stream/{}/{}", local_ip, stream_token, plan.stream_filename);
@@ -1875,6 +2102,20 @@ pub async fn dlna_play_live_url(
             format!("http://{}/cover/{}/cover.jpg", origin, live_token)
         }
         None => app_icon_url,
+    };
+
+    // Aurender / MPD renderers match the native `dsdiff` decoder plugin by URL suffix `.dff`
+    // (ignoring query-string stripping on some builds) and DIDL-Lite `audio/x-dff`.
+    // Rewriting `/live.dsf?<qs>` -> `/q/<qs>/live.dff` gives a clean `.dff` suffix with zero
+    // trailing query string so MPD uses native DSD512 instead of falling back to FFmpeg 384k PCM.
+    let stream_url = if device_prefers_dff(&manager, &device_id) && stream_url.contains("/live.dsf") {
+        if let Some((base, qs)) = stream_url.split_once("/live.dsf?") {
+            format!("{}/q/{}/live.dff", base, qs)
+        } else {
+            stream_url.replace("/live.dsf", "/live.dff")
+        }
+    } else {
+        stream_url
     };
 
     // Podcast episodes have a position and an end; live streams do not ask for these events.

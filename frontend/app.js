@@ -414,8 +414,12 @@ function buildDspExtraPayload(dspOverride = null) {
       analogAir
     };
   }
+  const dsdWire = ['dsf', 'dff'].includes(String(cfg.dsdWire || '').toLowerCase())
+    ? String(cfg.dsdWire).toLowerCase()
+    : undefined;
   return {
     dsdHeadroomDb,
+    ...(dsdWire ? { dsdWire } : {}),
     headroomDb: cfg.headroomEnabled ? normalizeHeadroomDb(cfg.headroomDb) : 0,
     declip: !!cfg.declip,
     delayLMs: cfg.delayEnabled ? numClamp(cfg.delayLMs, 0, 0, 20) : 0,
@@ -1052,6 +1056,7 @@ const state = {
         rateMode: saved.rateMode || '4x',
         dsdOrder: parsedDsdOrder,
         dsdTransport: saved.dsdTransport === 'dop' ? 'dop' : 'native',
+        dsdWire: ['dsf', 'dff'].includes(String(saved.dsdWire || '').toLowerCase()) ? String(saved.dsdWire).toLowerCase() : 'auto',
         dsfDirect: saved.dsfDirect === true,
         dsd48k: saved.dsd48k === true,
         filterPhase: normalizeFilterPhase(saved.filterPhase),
@@ -1080,7 +1085,7 @@ const state = {
         replayGain: normalizeReplayGainSettings(saved.replayGain)
       };
     } catch (e) {
-      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsfDirect: false, dsd48k: false, filterPhase: 'roo-gauss-pro', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB, ...normalizeHeadroomPage(null), declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
+      return { enabled: false, rateMode: '4x', dsdOrder: 5, dsdTransport: 'native', dsdWire: 'auto', dsfDirect: false, dsd48k: false, filterPhase: 'roo-gauss-pro', dither: 'tpdf', dacBits: 0, dsdHeadroomDb: DEFAULT_DSD_HEADROOM_DB, ...normalizeHeadroomPage(null), declip: false, analogProcessingEnabled: false, radioEnhance: 'off', analogMode: 'off', analogAmount: 0.65, analogWarmth: 0.65, analogAir: 0.0, analogCore: 0.65, analogHarmonics: 0.65, analogNoise: 0.0, analogWow: 0.0, analogTexture: false, analogModeParams: normalizeAnalogModeParamsMap(null, 'off', null), crossfeedEnabled: false, crossfeedPreset: 'chumoy', crossfeedLevel: 5, peq: normalizePeqSettings(null), conv: normalizeConvSettings(null), replayGain: normalizeReplayGainSettings(null) };
     }
   })()
 };
@@ -18517,6 +18522,7 @@ function updateSignalPathUI(track = null) {
     dsd48kBtn.classList.toggle('active', is48kActive);
     dsd48kBtn.disabled = curDsdTransport === 'dop';
   }
+  if (typeof syncDsdWireUiAndProbe === 'function') syncDsdWireUiAndProbe();
 
   const orderPill = document.querySelector(`#dspOrderSelector .dsp-pill[data-order="${curOrder}"]`);
   const dspActiveOrderHint = document.getElementById('dspActiveOrderHint');
@@ -18879,11 +18885,35 @@ function updateSignalPathUI(track = null) {
       const stepRg = document.getElementById('timelineStepRg');
       if (stepRg) stepRg.style.display = 'none';
       const stepCrossfeed = document.getElementById('timelineStepCrossfeed');
-      if (stepCrossfeed) stepCrossfeed.style.display = crossfeedOn ? 'flex' : 'none';
+      const cfDesc = document.getElementById('timelineCrossfeedDesc');
+      if (stepCrossfeed) {
+        stepCrossfeed.style.display = crossfeedOn ? 'flex' : 'none';
+        if (crossfeedOn && cfDesc) {
+          const cfPresetMap = { chumoy: 'Chu Moy（中）', bauer: 'Bauer（強）', meier: 'Jan Meier（弱）' };
+          const pName = cfPresetMap[liveCfg.crossfeed.preset] || cfPresetMap.chumoy;
+          const lv = parseCrossfeedLevelNum(liveCfg.crossfeed.level);
+          cfDesc.textContent = `${pName} • 強度 ${lv}`;
+        }
+      }
       const stepPeq = document.getElementById('timelineStepPeq');
-      if (stepPeq) stepPeq.style.display = peqOn ? 'flex' : 'none';
+      const peqDesc = document.getElementById('timelinePeqDesc');
+      if (stepPeq) {
+        stepPeq.style.display = peqOn ? 'flex' : 'none';
+        if (peqOn && peqDesc) {
+          const preDb = Number.isFinite(Number(liveCfg.peq?.preGainDb)) ? Number(liveCfg.peq.preGainDb) : peqHeadroomDb(state.dsp);
+          const linTag = liveCfg.peq && liveCfg.peq.linearPhase ? ' • 線性相位 FIR' : '';
+          peqDesc.textContent = `${peqN} 段啟用（預降 ${preDb.toFixed(1)} dB${linTag}）`;
+        }
+      }
       const stepConv = document.getElementById('timelineStepConv');
-      if (stepConv) stepConv.style.display = convOn ? 'flex' : 'none';
+      const convDesc = document.getElementById('timelineConvDesc');
+      if (stepConv) {
+        stepConv.style.display = convOn ? 'flex' : 'none';
+        if (convOn && convDesc) {
+          const irName = String(liveCfg.irPath || '').replace(/\\/g, '/').split('/').pop() || 'IR';
+          convDesc.textContent = `分割式頻域卷積（${irName}）`;
+        }
+      }
       const stepAnalog = document.getElementById('timelineStepAnalog');
       if (stepAnalog) {
         if (analogModePop) {
@@ -18902,8 +18932,22 @@ function updateSignalPathUI(track = null) {
       if (stepDsp) {
         if (srcChanged) {
           stepDsp.style.display = 'flex';
+          const c = document.getElementById('timelineDspCircle');
+          const t = document.getElementById('timelineDspTitle');
           const d = document.getElementById('timelineDspDesc');
-          if (d) d.textContent = isDsdOut ? `PCM ${inKhz} → ${outLabel} 調變` : `PCM 升頻 ${inKhz} → ${outLabel}`;
+          const phaseName = filterLabel(liveCfg.filterName || 'roo-gauss-pro');
+          if (c) c.textContent = isDsdOut ? 'DSD' : 'PCM';
+          if (t) t.textContent = '取樣率轉換';
+          if (d) {
+            if (isDsdOut) {
+              const mhz = `${(dsdRate / 1e6).toFixed(2)} MHz`;
+              const orderStr = dsdOrderLabel(liveCfg.dsdOrder);
+              d.textContent = `64-bit 浮點即時超取樣調變 ➔ ${outLabel} (1-bit / ${mhz} • ${orderStr} • ${phaseName})`;
+            } else {
+              const outBitsLabel = liveCfg.pcmBits || 24;
+              d.textContent = `64-bit 浮點即時超取樣升頻 ➔ ${formatKhz(outRate)} ${outBitsLabel}bit (${phaseName})`;
+            }
+          }
         } else {
           stepDsp.style.display = 'none';
         }
@@ -18916,8 +18960,18 @@ function updateSignalPathUI(track = null) {
       if (outDot) outDot.className = `signal-popover-dot ${dotColor}`;
       const outDesc = document.getElementById('timelineOutputDesc');
       if (outDesc) {
+        let dlnaWireLabel = outLabel;
+        if (isDlna && isDsdOut) {
+          const pref = String(state.dsp?.dsdWire || 'auto').toLowerCase();
+          const probed = state.activeDlnaDevice && _dlnaDsdWireProbeCache.get(state.activeDlnaDevice.id);
+          const isAurender = state.activeDlnaDevice && `${state.activeDlnaDevice.manufacturer || ''} ${state.activeDlnaDevice.name || ''}`.toLowerCase().includes('aurender');
+          const effWire = (pref === 'dsf' || pref === 'dff')
+            ? pref
+            : (probed && probed.recommended ? String(probed.recommended).toLowerCase() : (isAurender ? 'dff' : 'dsf'));
+          dlnaWireLabel = `${outLabel} ${effWire.toUpperCase()}`;
+        }
         outDesc.textContent = isDlna
-          ? `DLNA / OpenHome 網路串流 (${outLabel})`
+          ? `DLNA / OpenHome 網路串流 (${dlnaWireLabel})`
           : (isAsio ? `ASIO 硬體獨佔輸出 (${outLabel})` : outLabel);
         if (softVolume < 100) outDesc.textContent += ` • 音量 ${softVolume}%`;
       }
@@ -22254,6 +22308,53 @@ function initDspControls() {
       localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
       updateLocalDsdNotice();
   if (typeof syncDspInteractionConstraints === 'function') syncDspInteractionConstraints();
+      updateSignalPathUI();
+      triggerLiveDspUpdate({ forceNativeDsdRestart: true });
+    });
+  }
+
+  // Per-device DLNA DSD wire format selector (Auto / DSF / DFF) + 2s low-volume test tone
+  const dspDsdWireSelector = document.getElementById('dspDsdWireSelector');
+  if (dspDsdWireSelector) {
+    dspDsdWireSelector.addEventListener('click', async (e) => {
+      const testBtn = e.target.closest('#dspTestDsfBtn, #dspTestDffBtn');
+      if (testBtn) {
+        if (testBtn.disabled) return;
+        const dev = state.activeDlnaDevice;
+        const zoneId = state.activeAudioZone;
+        if (!dev || !zoneId || zoneId === 'local' || zoneId.startsWith('airplay:') || zoneId.startsWith('slim:') || zoneId.startsWith('hqp:')) {
+          showToast('請先選擇一台 DLNA 播放裝置再執行試音');
+          return;
+        }
+        const wire = testBtn.id === 'dspTestDffBtn' ? 'dff' : 'dsf';
+        const dsdMode = isDsdRateMode(state.dsp.rateMode) ? state.dsp.rateMode : 'dsd64';
+        testBtn.disabled = true;
+        try {
+          showToast(`🔊 正在送出 2 秒 ${dsdMode.toUpperCase()} ${wire.toUpperCase()} 測試音（-20 dBFS / 440 Hz）至 ${dev.name}...`);
+          await window.electronAPI.dlnaTestDsdWire(dev.id, wire, dsdMode);
+        } catch (err) {
+          showToast(`⚠️ ${wire.toUpperCase()} 試音失敗：${err?.message || err}`);
+        } finally {
+          setTimeout(() => { testBtn.disabled = false; }, 1200);
+        }
+        return;
+      }
+      const btn = e.target.closest('.dsp-pill[data-dsd-wire]');
+      if (!btn || btn.disabled) return;
+      const mode = ['dsf', 'dff'].includes(btn.getAttribute('data-dsd-wire')) ? btn.getAttribute('data-dsd-wire') : 'auto';
+      state.dsp.dsdWire = mode;
+      dspDsdWireSelector.querySelectorAll('.dsp-pill[data-dsd-wire]').forEach(p => {
+        p.classList.toggle('active', p.getAttribute('data-dsd-wire') === mode);
+      });
+      if (typeof persistActiveZoneDsp === 'function') {
+        persistActiveZoneDsp();
+      } else {
+        localStorage.setItem('rooplayer_dsp_settings', JSON.stringify(state.dsp));
+      }
+      if (state.activeDlnaDevice && window.electronAPI && typeof window.electronAPI.dlnaSetDsdWire === 'function') {
+        window.electronAPI.dlnaSetDsdWire(state.activeDlnaDevice.id, mode).catch(() => {});
+      }
+      if (typeof syncDsdWireUiAndProbe === 'function') syncDsdWireUiAndProbe();
       updateSignalPathUI();
       triggerLiveDspUpdate({ forceNativeDsdRestart: true });
     });
@@ -30451,6 +30552,7 @@ function cloneDspConfig(dspObj) {
     rateMode: src.rateMode || '2x',
     dsdOrder: normalizeDsdOrder(src.dsdOrder),
     dsdTransport: src.dsdTransport === 'dop' ? 'dop' : 'native',
+    dsdWire: ['dsf', 'dff'].includes(String(src.dsdWire || '').toLowerCase()) ? String(src.dsdWire).toLowerCase() : 'auto',
     dsfDirect: src.dsfDirect === true,
     dsd48k: !!src.dsd48k,
     filterPhase: normalizeFilterPhase(src.filterPhase),
@@ -30561,6 +30663,78 @@ function findSavedZoneDspProfile(zoneId, deviceObj = null) {
   return null;
 }
 
+const _dlnaDsdWireProbeCache = new Map();
+
+function syncDsdWireUiAndProbe() {
+  const group = document.getElementById('dspDsdWireGroup');
+  const selector = document.getElementById('dspDsdWireSelector');
+  const hint = document.getElementById('dspDsdWireHint');
+  if (!group || !selector) return;
+
+  const zoneId = String(state.activeAudioZone || 'local');
+  const isDlnaZone = zoneId !== 'local'
+    && !zoneId.startsWith('asio:')
+    && !zoneId.startsWith('airplay:')
+    && !zoneId.startsWith('slim:')
+    && !zoneId.startsWith('hqp:')
+    && !!state.activeDlnaDevice;
+  const isDop = state.dsp && state.dsp.dsdTransport === 'dop';
+
+  group.style.display = isDlnaZone ? '' : 'none';
+  const curWire = ['dsf', 'dff'].includes(String(state.dsp && state.dsp.dsdWire || '').toLowerCase())
+    ? String(state.dsp.dsdWire).toLowerCase()
+    : 'auto';
+
+  selector.querySelectorAll('.dsp-pill[data-dsd-wire]').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-dsd-wire') === curWire);
+    p.disabled = isDop;
+  });
+  const testDsf = document.getElementById('dspTestDsfBtn');
+  const testDff = document.getElementById('dspTestDffBtn');
+  if (testDsf) testDsf.disabled = isDop || !isDlnaZone;
+  if (testDff) testDff.disabled = isDop || !isDlnaZone;
+
+  if (!isDlnaZone) return;
+  const devId = state.activeDlnaDevice.id;
+  if (window.electronAPI && typeof window.electronAPI.dlnaSetDsdWire === 'function') {
+    window.electronAPI.dlnaSetDsdWire(devId, curWire).catch(() => {});
+  }
+
+  const renderHint = (info) => {
+    if (!hint) return;
+    if (curWire !== 'auto') {
+      hint.textContent = `此裝置鎖定：${curWire.toUpperCase()}`;
+      return;
+    }
+    if (!info) {
+      hint.textContent = '探測裝置協定中...';
+      return;
+    }
+    const rec = String(info.recommended || 'dsf').toUpperCase();
+    if (info.source === 'protocol_info') {
+      hint.textContent = `UPnP 協定探測：僅支援 ${rec}`;
+    } else if (info.sinkHasDsf && info.sinkHasDff) {
+      hint.textContent = `UPnP 支援 DSF+DFF，自動選用 ${rec}`;
+    } else {
+      hint.textContent = `自動特徵判定：${rec}`;
+    }
+  };
+
+  if (_dlnaDsdWireProbeCache.has(devId)) {
+    renderHint(_dlnaDsdWireProbeCache.get(devId));
+    return;
+  }
+  renderHint(null);
+  if (window.electronAPI && typeof window.electronAPI.dlnaProbeDsdWire === 'function') {
+    window.electronAPI.dlnaProbeDsdWire(devId).then((res) => {
+      if (res) _dlnaDsdWireProbeCache.set(devId, res);
+      if (state.activeDlnaDevice && state.activeDlnaDevice.id === devId) {
+        renderHint(res);
+      }
+    }).catch(() => {});
+  }
+}
+
 function syncDspControlsFromState() {
   if (!state.dsp) return;
   const toggleSoxDsp = document.getElementById('toggleSoxDsp');
@@ -30605,6 +30779,7 @@ function syncDspControlsFromState() {
     dsd48kBtn.disabled = curDsdTransport === 'dop';
     dsd48kBtn.classList.toggle('active', !!(state.dsp.dsd48k && curDsdTransport !== 'dop'));
   }
+  syncDsdWireUiAndProbe();
 
   const curPhase = String(state.dsp.filterPhase || 'roo-gauss-pro');
   document.querySelectorAll('#dspPhaseSelector .dsp-pill').forEach(p => {

@@ -139,6 +139,21 @@ impl DlnaManager {
         self.devices.read().unwrap().clone()
     }
 
+    /// Query `ConnectionManager:GetProtocolInfo` `<Sink>` for a discovered device.
+    pub async fn get_protocol_info(&self, device_id: &str) -> Result<String> {
+        let dev = self
+            .get_devices()
+            .into_iter()
+            .find(|d| d.id == device_id)
+            .ok_or_else(|| anyhow::anyhow!("DLNA device not found: {}", device_id))?;
+        if !dev.connection_manager_url.starts_with("http") {
+            anyhow::bail!("Device has no ConnectionManager control URL");
+        }
+        self.controller
+            .get_protocol_info(&dev.connection_manager_url, &dev.connection_manager_service_type)
+            .await
+    }
+
     pub fn select_device(&self, device_id: &str) -> bool {
         if device_id == "local" || device_id.is_empty() {
             *self.selected_device_id.write().unwrap() = None;

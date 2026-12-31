@@ -81,10 +81,14 @@ pub struct DlnaDevice {
     pub ip: String,
     pub av_transport_url: String,
     pub rendering_control_url: String,
+    #[serde(default)]
+    pub connection_manager_url: String,
     #[serde(default = "default_av_transport_service_type")]
     pub av_transport_service_type: String,
     #[serde(default = "default_rendering_control_service_type")]
     pub rendering_control_service_type: String,
+    #[serde(default = "default_connection_manager_service_type")]
+    pub connection_manager_service_type: String,
 }
 
 fn default_av_transport_service_type() -> String {
@@ -93,6 +97,10 @@ fn default_av_transport_service_type() -> String {
 
 fn default_rendering_control_service_type() -> String {
     "urn:schemas-upnp-org:service:RenderingControl:1".to_string()
+}
+
+fn default_connection_manager_service_type() -> String {
+    "urn:schemas-upnp-org:service:ConnectionManager:1".to_string()
 }
 
 /// Returns `true` if the IPv4 address lies inside RFC 6598 CGNAT (`100.64.0.0/10`),
@@ -1208,6 +1216,11 @@ async fn fetch_device_desc(
             (fallback_url, default_rendering_control_service_type())
         });
 
+    let (connection_manager_url, connection_manager_service_type) =
+        extract_service(dev_xml, "ConnectionManager", &base_url)
+            .or_else(|| extract_service(&xml, "ConnectionManager", &base_url))
+            .unwrap_or_else(|| (String::new(), default_connection_manager_service_type()));
+
     push_dlna_diag(
         "INFO",
         format!(
@@ -1226,8 +1239,10 @@ async fn fetch_device_desc(
         ip,
         av_transport_url,
         rendering_control_url,
+        connection_manager_url,
         av_transport_service_type,
         rendering_control_service_type,
+        connection_manager_service_type,
     })
 }
 

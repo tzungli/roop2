@@ -1,16 +1,28 @@
-//! Waiting for an exact moment.
+//! Waiting for an exact moment and low-jitter UDP socket tuning.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-/// Waits shorter than this are spent spinning, because the system may wake a thread late.
+/// Adaptive spin bounds: keeps microsecond pacing accuracy without burning a full CPU core
+/// when `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` wakes cleanly on Windows.
 #[cfg(windows)]
-const SPIN: Duration = Duration::from_micros(1200);
+const SPIN_MIN_US: u64 = 250;
+#[cfg(windows)]
+const SPIN_INIT_US: u64 = 450;
+#[cfg(windows)]
+const SPIN_MAX_US: u64 = 1200;
+
 #[cfg(not(windows))]
-const SPIN: Duration = Duration::from_micros(200);
+const SPIN_MIN_US: u64 = 120;
+#[cfg(not(windows))]
+const SPIN_INIT_US: u64 = 200;
+#[cfg(not(windows))]
+const SPIN_MAX_US: u64 = 400;
 
 pub struct Waiter {
     #[cfg(windows)]
     timer: Option<windows::Win32::Foundation::HANDLE>,
+    spin_us: Cell<u64>,
 }
 
 impl Waiter {
@@ -20,10 +32,11 @@ impl Waiter {
             use windows::Win32::System::Threading::{CreateWaitableTimerExW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS};
             // Windows 10 1803 and later. Without it `sleep` is used, which is coarser.
             let timer = unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }.ok();
-            Self { timer }
+            let init = if timer.is_some() { SPIN_INIT_US } else { SPIN_MAX_US };
+            Self { timer, spin_us: Cell::new(init) }
         }
         #[cfg(not(windows))]
-        Self {}
+        Self { spin_us: Cell::new(SPIN_INIT_US) }
     }
 
     pub fn sleep(&self, time: Duration) {
@@ -41,9 +54,10 @@ impl Waiter {
         std::thread::sleep(time);
     }
 
-    /// `precise` keeps the processor busy for the last part.
+    /// `precise` keeps the processor busy only for the adaptive residual margin.
     pub fn wait_until(&self, moment: Instant, precise: bool) {
-        let left = moment.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        let left = moment.saturating_duration_since(now);
         if left.is_zero() {
             return;
         }
@@ -51,8 +65,23 @@ impl Waiter {
             self.sleep(left);
             return;
         }
-        if left > SPIN {
-            self.sleep(left - SPIN);
+        let spin = Duration::from_micros(self.spin_us.get());
+        if left > spin {
+            let ask = left - spin;
+            let before = Instant::now();
+            self.sleep(ask);
+            let actual = before.elapsed();
+            let cur = self.spin_us.get();
+            if actual > ask {
+                let over_us = (actual - ask).as_micros() as u64;
+                if over_us + 80 > cur {
+                    self.spin_us.set((over_us + 120).min(SPIN_MAX_US));
+                } else if cur > SPIN_MIN_US {
+                    self.spin_us.set(cur.saturating_sub(2).max(SPIN_MIN_US));
+                }
+            } else if cur > SPIN_MIN_US {
+                self.spin_us.set(cur.saturating_sub(2).max(SPIN_MIN_US));
+            }
         }
         while Instant::now() < moment {
             std::hint::spin_loop();
@@ -79,6 +108,26 @@ pub fn forbid_fragments(socket: &std::net::UdpSocket) {
     }
     #[cfg(not(windows))]
     let _ = socket;
+}
+
+/// Tune UDP audio socket for low-jitter LAN/Wi-Fi delivery:
+/// - `IP_DONTFRAGMENT`: prevent silent IP fragmentation
+/// - `IP_TOS` = `0xB8` (DSCP EF 46): switch & Wi-Fi WMM Voice priority queueing
+/// - `SO_SNDBUF` = 2 MiB: prevent kernel TX queue drops during DSD512 bursts or resends
+pub fn tune_udp_socket(socket: &std::net::UdpSocket) {
+    forbid_fragments(socket);
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::AsRawSocket;
+        use windows::Win32::Networking::WinSock::{
+            setsockopt, IPPROTO_IP, IP_TOS, SOCKET, SOL_SOCKET, SO_SNDBUF,
+        };
+        let raw = SOCKET(socket.as_raw_socket() as usize);
+        let dscp_ef: u32 = 0xB8; // DSCP EF (46 << 2)
+        let _ = setsockopt(raw, IPPROTO_IP.0, IP_TOS, Some(&dscp_ef.to_ne_bytes()));
+        let sndbuf: i32 = 2 << 20;
+        let _ = setsockopt(raw, SOL_SOCKET, SO_SNDBUF, Some(&sndbuf.to_ne_bytes()));
+    }
 }
 
 /// For the sending thread. `cpu` below zero lets the system choose.

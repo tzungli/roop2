@@ -48,6 +48,7 @@ impl UpnpController {
         let album_esc = xml_escape(album);
         let stream_url_esc = xml_escape(stream_url);
         let url_lower = stream_url.to_ascii_lowercase();
+        let path_lower = url_lower.split('?').next().unwrap_or(&url_lower);
         let bits = match pcm_bits {
             Some(16) => 16,
             Some(32) => 32,
@@ -61,7 +62,7 @@ impl UpnpController {
             .unwrap_or_default();
 
         let res_tags = if let Some(hz) = dsd_hz {
-            if url_lower.ends_with(".dff") {
+            if path_lower.ends_with(".dff") {
                 format!(
                     "<res protocolInfo=\"http-get:*:audio/x-dff:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
                      <res protocolInfo=\"http-get:*:audio/dff:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\" sampleFrequency=\"{}\" bitsPerSample=\"1\" nrAudioChannels=\"2\"{}>{}</res>\
@@ -83,7 +84,7 @@ impl UpnpController {
                 Some(hz) if hz > 0 => format!(" sampleFrequency=\"{}\" bitsPerSample=\"{}\" nrAudioChannels=\"2\"", hz, bits),
                 _ => format!(" bitsPerSample=\"{}\" nrAudioChannels=\"2\"", bits),
             };
-            if url_lower.ends_with(".flac") {
+            if path_lower.ends_with(".flac") {
                 format!(
                     "<res protocolInfo=\"http-get:*:audio/flac:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\"{}{}>{}</res>\
                      <res protocolInfo=\"http-get:*:audio/x-flac:*\"{}{}>{}</res>",
@@ -703,6 +704,39 @@ impl UpnpController {
         let state = extract_xml_value(&resp, "CurrentTransportState")
             .unwrap_or_else(|| "UNKNOWN".to_string());
         Ok(state)
+    }
+
+    /// Query `ConnectionManager:GetProtocolInfo` and return the raw `<Sink>` protocol list.
+    pub async fn get_protocol_info(&self, control_url: &str, service_type: &str) -> Result<String> {
+        let st = if service_type.trim().is_empty() {
+            "urn:schemas-upnp-org:service:ConnectionManager:1"
+        } else {
+            service_type.trim()
+        };
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+            <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+            <s:Body>\
+            <u:GetProtocolInfo xmlns:u=\"{}\"/>\
+            </s:Body>\
+            </s:Envelope>",
+            st
+        );
+        let resp = self
+            .client
+            .post(control_url)
+            .timeout(Duration::from_secs(2))
+            .header("SOAPAction", format!("\"{}#GetProtocolInfo\"", st))
+            .header("Content-Type", "text/xml; charset=\"utf-8\"")
+            .header("User-Agent", "rooPlayer/0.1.0 UPnP/1.0 DLNADOC/1.50")
+            .body(body)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            bail!("GetProtocolInfo HTTP {}", resp.status());
+        }
+        let text = resp.text().await?;
+        Ok(extract_xml_value(&text, "Sink").unwrap_or_default())
     }
 
     async fn soap_action(&self, url: &str, action: &str, body: &str) -> Result<()> {

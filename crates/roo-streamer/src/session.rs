@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Once, RwLock};
 use roo_dsp::live_bridge::{register_live_reader_factory, LiveByteReader};
 use roo_dsp::{
-    build_dsf_header, DsdModulator, DitherType,
+    build_dff_header, build_dsf_header, dsf_blocks_to_dff, DsdModulator, DitherType,
     PeqBand, PeqChain, PreparedIr, REGISTRY,
 };
 use roo_decoder::{
@@ -570,6 +570,38 @@ pub fn register_direct_file_stream(
         0,
         &[],
         false,
+    );
+    insert_progressive_session(token, session.clone());
+    Ok(session)
+}
+
+/// Register a short self-contained generated stream (e.g. 2-second DSD test tone)
+/// backed by a temporary file that is automatically deleted when the session drops.
+pub fn register_memory_stream(
+    token: &str,
+    mime_type: &'static str,
+    ext: &str,
+    data: &[u8],
+) -> Result<Arc<ProgressiveSession>> {
+    cancel_progressive_stream(token);
+    let cache_dir = std::env::temp_dir().join("rooplayer_progressive");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let path = cache_dir.join(format!("test_{}.{}", token, ext));
+    std::fs::write(&path, data)?;
+    let total_bytes = data.len() as u64;
+    let session = ProgressiveSession::build(
+        token,
+        path,
+        mime_type,
+        total_bytes,
+        Arc::new(AtomicU64::new(total_bytes)),
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(tokio::sync::Notify::new()),
+        Vec::new(),
+        0,
+        &[],
+        true,
     );
     insert_progressive_session(token, session.clone());
     Ok(session)
@@ -1540,6 +1572,7 @@ pub fn start_progressive_stream_after(
         let samples_per_block = 32768usize;
         let num_blocks = (total_dsd_samples + samples_per_block - 1) / samples_per_block;
         let total_dop_frames = (total_dsd_samples + 15) / 16;
+        let use_dff = !use_dop && wants_dsd_dff(opts);
 
         let (header, header_len, total_file_bytes, temp_file_path, mime_type): (Vec<u8>, u64, u64, PathBuf, &'static str) = if use_dop {
             let carrier_rate = dsd_rate / 16; // 176400 Hz
@@ -1551,6 +1584,17 @@ pub fn start_progressive_stream_after(
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
             ));
             (hdr, 44, total_bytes, path, "audio/wav")
+        } else if use_dff {
+            let data_bytes = (num_blocks * 8192) as u64;
+            let hdr = build_dff_header(dsd_rate, data_bytes);
+            let hdr_len = hdr.len() as u64;
+            let total_bytes = hdr_len + data_bytes;
+            let path = cache_dir.join(format!(
+                "stream_{}_{}.dff",
+                token,
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+            ));
+            (hdr, hdr_len, total_bytes, path, "audio/x-dff")
         } else {
             let total_bytes = 92 + (num_blocks * 8192) as u64;
             // Without the padding of the last block, which would be a pause before a following track
@@ -1640,6 +1684,12 @@ pub fn start_progressive_stream_after(
                 file.write_all(&dop_buf)?;
                 let written = header_len + (initial_dop_frames as u64) * 6;
                 initial_payload_ram = dop_buf;
+                written
+            } else if use_dff {
+                let dff_init = dsf_blocks_to_dff(&initial_data);
+                file.write_all(&dff_init)?;
+                let written = header_len + dff_init.len() as u64;
+                initial_payload_ram = dff_init;
                 written
             } else {
                 file.write_all(&initial_data)?;
@@ -1753,6 +1803,15 @@ pub fn start_progressive_stream_after(
                         curr_block += blocks_to_run;
                         publish_progressive_chunk(&bg_session, chunk_offset, &dop_buf);
                         header_len + (frames_written as u64) * 6
+                    } else if use_dff {
+                        let chunk_offset = header_len + (curr_block * 8192) as u64;
+                        let dff_chunk = dsf_blocks_to_dff(slice);
+                        if file.write_all(&dff_chunk).is_err() {
+                            return;
+                        }
+                        curr_block += blocks_to_run;
+                        publish_progressive_chunk(&bg_session, chunk_offset, &dff_chunk);
+                        header_len + (curr_block * 8192) as u64
                     } else {
                         let chunk_offset = header_len + (curr_block * 8192) as u64;
                         if file.write_all(slice).is_err() {
@@ -2095,6 +2154,14 @@ impl PcmStages {
             self.dac_bits = 0;
         }
     }
+}
+
+fn wants_dsd_dff(opts: &DspStreamOptions) -> bool {
+    opts.dsp_extra_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.get("dsdWire").and_then(|w| w.as_str()).map(|s| s.eq_ignore_ascii_case("dff")))
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2685,6 +2752,19 @@ pub fn generate_audio_stream(opts: &DspStreamOptions) -> Result<GeneratedStream>
 
             Ok(GeneratedStream {
                 mime_type: "audio/wav",
+                total_bytes: total_file_bytes,
+                data: Arc::new(out_buf),
+            })
+        } else if wants_dsd_dff(opts) {
+            let dff_payload = dsf_blocks_to_dff(&block_data);
+            let dff_header = build_dff_header(dsd_rate, dff_payload.len() as u64);
+            let total_file_bytes = (dff_header.len() + dff_payload.len()) as u64;
+            let mut out_buf = Vec::with_capacity(total_file_bytes as usize);
+            out_buf.extend_from_slice(&dff_header);
+            out_buf.extend_from_slice(&dff_payload);
+
+            Ok(GeneratedStream {
+                mime_type: "audio/x-dff",
                 total_bytes: total_file_bytes,
                 data: Arc::new(out_buf),
             })

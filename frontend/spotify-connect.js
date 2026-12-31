@@ -664,8 +664,9 @@ function buildSpotifyDlnaMetaKey(np) {
   ].join('|');
 }
 
+// Spotify DLNA 一律採無縫長連線（不重連、不吃前奏），固定開啟且不開放切換
 function isSpotifyDlnaSeamless() {
-  try { return localStorage.getItem(SPOTIFY_DLNA_SEAMLESS_KEY) === '1'; } catch (_) { return false; }
+  return true;
 }
 
 // Players may stop where the 4 GB that a WAV header can announce end, so renew the stream
@@ -1123,15 +1124,9 @@ function bindSpotifyConnectEvents() {
   const seamlessCb = document.getElementById('toggleSpotifyDlnaSeamless');
   const seamlessLbl = document.getElementById('toggleSpotifyDlnaSeamlessLabel');
   if (seamlessCb) {
-    const showSeamless = () => {
-      seamlessCb.checked = isSpotifyDlnaSeamless();
-      if (seamlessLbl) seamlessLbl.textContent = seamlessCb.checked ? '是' : '否';
-    };
-    showSeamless();
-    seamlessCb.addEventListener('change', () => {
-      try { localStorage.setItem(SPOTIFY_DLNA_SEAMLESS_KEY, seamlessCb.checked ? '1' : '0'); } catch (_) {}
-      showSeamless();
-    });
+    seamlessCb.checked = true;
+    seamlessCb.disabled = true;
+    if (seamlessLbl) seamlessLbl.textContent = '是';
   }
 
   const outputSelect = document.getElementById('spotifyOutputDevice');

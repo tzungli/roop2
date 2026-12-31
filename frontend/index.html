@@ -2555,7 +2555,7 @@
                   </div>
                   <div class="roo-settings-core-info">
                     <div class="roo-settings-core-name">此 電腦</div>
-                    <div class="roo-settings-core-sub" data-app-version>rooPlayer v0.4.0</div>
+                    <div class="roo-settings-core-sub" data-app-version>rooPlayer v0.4.1</div>
                   </div>
                 </div>
               </div>
@@ -2795,15 +2795,15 @@
                     <option value="">系統預設（播放時靜音）</option>
                   </select>
                 </div>
-                <div class="roo-settings-row roo-settings-row-no-divider">
+                <div class="roo-settings-row roo-settings-row-no-divider" style="display:none;">
                   <div class="roo-settings-row-text">
                     <div class="roo-settings-row-label">Spotify 換歌不中斷（DLNA）</div>
                     <div class="roo-settings-row-desc">換歌時不重新連線，但播放器上不會顯示歌名與封面</div>
                   </div>
                   <label class="roo-switch-wrap">
-                    <input type="checkbox" id="toggleSpotifyDlnaSeamless" class="roo-switch-input">
+                    <input type="checkbox" id="toggleSpotifyDlnaSeamless" class="roo-switch-input" checked disabled>
                     <span class="roo-switch-slider"></span>
-                    <span class="roo-switch-state" id="toggleSpotifyDlnaSeamlessLabel">否</span>
+                    <span class="roo-switch-state" id="toggleSpotifyDlnaSeamlessLabel">是</span>
                   </label>
                 </div>
                 <div class="roo-settings-row roo-settings-row-no-divider">
@@ -3040,7 +3040,7 @@
                   <div class="app-info-titles">
                     <div class="app-title-row">
                       <h2>rooPlayer</h2>
-                      <span class="version-tag" data-app-version>v0.4.0</span>
+                      <span class="version-tag" data-app-version>v0.4.1</span>
                     </div>
                     <div class="app-meta-badges">
                       <span class="meta-badge">Rust Native Kernel</span>
@@ -4528,9 +4528,24 @@
                       <span class="roon-src-label-main">DSD 傳輸方式</span>
                     </div>
                     <div class="dsp-pill-selector" id="dspDsdTransportSelector">
-                      <button class="dsp-pill pill-dsd active" data-dsd-transport="native" title="原生 DSF 串流（DLNA 原生支援 DSD64～DSD512）">Native DSD</button>
+                      <button class="dsp-pill pill-dsd active" data-dsd-transport="native" title="原生 DSD 串流（DLNA 原生支援 DSD64～DSD512）">Native DSD</button>
                       <button class="dsp-pill pill-dsd" data-dsd-transport="dop" title="DoP v1.1 封裝於 176.4kHz / 24-bit 無損 PCM（適用僅支援 DoP 之 DAC 與 WASAPI 獨佔模式）">DSD64 DoP</button>
                       <button class="dsp-pill pill-dsd" id="dspDsd48kToggle" type="button" title="48k/96k/192k 啟用原生整數倍 48k 家族 DSD (3.072–24.576 MHz，需 DAC 支援)">48k DSD</button>
+                    </div>
+                  </div>
+
+                  <!-- 9b. Per-device DLNA DSD Wire Format (Auto Probe / DSF / DFF + Test Tone) -->
+                  <div class="dsp-option-group roon-src-row" id="dspDsdWireGroup">
+                    <div class="dsp-option-label roon-src-label">
+                      <span class="roon-src-label-main">DLNA DSD 封裝</span>
+                      <span class="roon-src-label-sub" id="dspDsdWireHint" style="font-size:11px;opacity:0.72;">依裝置自動偵測</span>
+                    </div>
+                    <div class="dsp-pill-selector" id="dspDsdWireSelector">
+                      <button class="dsp-pill pill-dsd active" type="button" data-dsd-wire="auto" title="自動透過 UPnP GetProtocolInfo 與裝置特徵選擇 DSF 或 DFF">自動</button>
+                      <button class="dsp-pill pill-dsd" type="button" data-dsd-wire="dsf" title="強制使用 Sony DSF（LSB-first，適用 Eversolo 等多數串流機）">DSF</button>
+                      <button class="dsp-pill pill-dsd" type="button" data-dsd-wire="dff" title="強制使用 Philips DSDIFF DFF（MSB-first，適用 Aurender / MPD）">DFF</button>
+                      <button class="dsp-pill" type="button" id="dspTestDsfBtn" title="送出 2 秒 -20 dBFS 440Hz 柔和測試音驗證 DSF 是否正常出聲">試音 DSF</button>
+                      <button class="dsp-pill" type="button" id="dspTestDffBtn" title="送出 2 秒 -20 dBFS 440Hz 柔和測試音驗證 DFF 是否正常出聲">試音 DFF</button>
                     </div>
                   </div>
 
@@ -5466,9 +5481,9 @@
         <div>
           <h3 class="update-modal-title">✨ 發現新版本 rooPlayer</h3>
           <div class="update-version-row">
-            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.4.0</span>
+            <span class="update-ver-pill old" id="updateCurrentVerLabel">v0.4.1</span>
             <span class="update-ver-arrow">➔</span>
-            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.4.0</span>
+            <span class="update-ver-pill new" id="updateLatestVerLabel">v0.4.1</span>
             <span class="update-size-label" id="updateAssetSizeLabel"></span>
           </div>
         </div>

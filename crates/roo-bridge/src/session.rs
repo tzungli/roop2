@@ -20,8 +20,12 @@ use crate::wire::{self, Header, State, Status};
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
 /// The answer also tells how good the network of the receiver is, which is shown live.
-const PING: Duration = Duration::from_secs(1);
+const PING_IDLE: Duration = Duration::from_secs(1);
+/// During steady playback, relax TCP ping to reduce receiver control-plane wakeups & JSON allocs.
+const PING_PLAYING: Duration = Duration::from_secs(3);
 const SILENCE: Duration = Duration::from_secs(7);
+/// Keep adaptive XOR FEC active for this long after any packet loss on wired links.
+const FEC_LOSS_HOLD: Duration = Duration::from_secs(60);
 /// The receiver keeps a stream this long for a sender that lost the connection, and a bit more.
 const RECONNECT: Duration = Duration::from_secs(12);
 /// Full volume, which changes nothing.
@@ -109,6 +113,8 @@ struct Out {
     steered_at: Option<Instant>,
     format: Format,
     bits: u16,
+    /// Bytes per audio frame on the wire (6 for `s24le3`, 8 for `s32le` / `dsd_u32be`).
+    wire_frame_bytes: usize,
     /// The volume at the last frame that was taken over, 16.16 fixed point.
     gain: u32,
     /// What the receiver answered: how the DAC gets the audio.
@@ -148,6 +154,7 @@ impl Out {
             steered_at: None,
             format: Format { dsd: false, rate: rate as u32 },
             bits: 0,
+            wire_frame_bytes: FRAME,
             gain: UNITY,
             opened: Value::Null,
             songs: Vec::new(),
@@ -196,15 +203,31 @@ impl Out {
         }
     }
 
-    fn copy(&self, from: u64, frames: usize, out: &mut Vec<u8>) {
+    fn copy_wire(&self, from: u64, frames: usize, out: &mut Vec<u8>) {
         out.clear();
-        let mut at = (from % self.cap) as usize * FRAME;
-        let mut left = frames * FRAME;
-        while left > 0 {
-            let n = left.min(self.ring.len() - at);
-            out.extend_from_slice(&self.ring[at..at + n]);
-            left -= n;
-            at = 0;
+        if self.wire_frame_bytes == FRAME {
+            let mut at = (from % self.cap) as usize * FRAME;
+            let mut left = frames * FRAME;
+            while left > 0 {
+                let n = left.min(self.ring.len() - at);
+                out.extend_from_slice(&self.ring[at..at + n]);
+                left -= n;
+                at = 0;
+            }
+        } else {
+            // Pack 24-bit PCM (`s24le3`: upper 3 bytes of each little-endian i32 sample) -> 25% less wire bandwidth
+            out.reserve(frames * 6);
+            let mut pos = (from % self.cap) as usize;
+            let cap = self.cap as usize;
+            for _ in 0..frames {
+                let at = pos * FRAME;
+                out.extend_from_slice(&self.ring[at + 1..at + 4]);
+                out.extend_from_slice(&self.ring[at + 5..at + 8]);
+                pos += 1;
+                if pos == cap {
+                    pos = 0;
+                }
+            }
         }
     }
 
@@ -263,6 +286,7 @@ struct Shared {
     /// Since the connection was made.
     dropouts: u32,
     resends: u64,
+    last_loss_at: Option<Instant>,
     /// The network on the side of the receiver, if it tells, and on this side.
     link: Value,
     radio: Option<Radio>,
@@ -274,6 +298,20 @@ struct Shared {
 impl Shared {
     fn supports(&self, feature: &str) -> bool {
         self.receiver["features"].as_array().is_some_and(|f| f.iter().any(|f| f == feature))
+    }
+
+    fn supports_encoding(&self, enc: &str) -> bool {
+        self.receiver["encodings"].as_array().is_some_and(|e| e.iter().any(|e| e == enc))
+    }
+
+    fn should_use_fec(&self, now: Instant) -> bool {
+        if !self.supports("fec") {
+            return false;
+        }
+        let receiver_wifi = self.link["wifi"].as_bool().unwrap_or(false);
+        let sender_wifi = self.radio.is_some();
+        let recent_loss = self.last_loss_at.is_some_and(|t| now.saturating_duration_since(t) < FEC_LOSS_HOLD);
+        receiver_wifi || sender_wifi || recent_loss
     }
 }
 
@@ -356,9 +394,9 @@ impl Session {
         let transport = parse_transport(&welcome["transport"]);
         let udp = UdpSocket::bind(if peer.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
         udp.connect(peer)?;
+        clock::tune_udp_socket(&udp);
+        let largest = probe_mtu(&udp, transport.mtu);
         udp.set_read_timeout(Some(Duration::from_millis(200)))?;
-        clock::forbid_fragments(&udp);
-        let largest = [transport.mtu, 4000, 1500].into_iter().find(|m| *m <= 1500 || (*m <= transport.mtu && arrives(&udp, *m))).unwrap_or(1500);
         if largest < transport.mtu {
             tracing::warn!("[RooBridge] packets of {} bytes do not arrive, using {largest}", transport.mtu);
         }
@@ -367,13 +405,25 @@ impl Session {
         let inner = Arc::new(Inner {
             peer,
             name: name.to_string(),
-            shared: Mutex::new(Shared { out: None, transport, settings: welcome["transport"].clone(), receiver: welcome["receiver"].clone(), dropouts: 0, resends: 0, link: Value::Null, radio: None, gain: UNITY, lost: false }),
+            shared: Mutex::new(Shared {
+                out: None,
+                transport,
+                settings: welcome["transport"].clone(),
+                receiver: welcome["receiver"].clone(),
+                dropouts: 0,
+                resends: 0,
+                last_loss_at: None,
+                link: Value::Null,
+                radio: None,
+                gain: UNITY,
+                lost: false,
+            }),
             changed: Condvar::new(),
             writer: Mutex::new(Some(socket)),
             token: Mutex::new(welcome["session"].as_str().unwrap_or("").to_string()),
             answers: Mutex::new(answers),
             quit: AtomicBool::new(false),
-            largest: largest.max(1500),
+            largest: largest.max(128),
             next_stream: Mutex::new(1),
             own_ip: Mutex::new(own_ip),
             controls: Mutex::new(None),
@@ -424,14 +474,26 @@ impl Session {
             *n = n.wrapping_add(1).max(1);
             *n
         };
-        let t = locked(&self.inner.shared).transport.clone();
+        let (t, gain, use_s24le3) = {
+            let s = locked(&self.inner.shared);
+            let g = s.gain;
+            let use_24 = !format.dsd && bits <= 24 && g == UNITY && s.supports_encoding("s24le3");
+            (s.transport.clone(), g, use_24)
+        };
         // A lower volume needs the bits below those of the source
-        let wide = if format.dsd || locked(&self.inner.shared).gain == UNITY { bits } else { bits.max(24) };
+        let wide = if format.dsd || gain == UNITY { bits } else { bits.max(24) };
+        let (encoding, wire_frame_bytes) = if format.dsd {
+            ("dsd_u32be", FRAME)
+        } else if use_s24le3 {
+            ("s24le3", 6)
+        } else {
+            ("s32le", FRAME)
+        };
         let target_ms = reserve_ms.map(|r| (r / 2).max(50));
         let level = target_ms.map_or(t.buffer_ms, |m| m.min(t.buffer_ms));
         let opened = self.request(
             json!({
-                "op": "open", "stream": id, "encoding": if format.dsd { "dsd_u32be" } else { "s32le" }, "rate": format.rate,
+                "op": "open", "stream": id, "encoding": encoding, "rate": format.rate,
                 "channels": 2, "bits": wide, "start_ms": start_ms.min(level * 4 / 5), "buffer_ms": level,
             }),
             |a| a["op"] == "opened" && a["stream"] == id,
@@ -442,6 +504,7 @@ impl Session {
         out.hold = rate * reserve_ms.unwrap_or(0) as u64 / 1000;
         out.not_before += Duration::from_millis(t.start_delay_ms as u64);
         out.target_ms = target_ms;
+        out.wire_frame_bytes = wire_frame_bytes;
         (out.format, out.bits, out.opened) = (format, bits, opened);
         locked(&self.inner.shared).out = Some(out);
         self.inner.changed.notify_all();
@@ -606,6 +669,9 @@ const PACKET_OVERHEAD: usize = wire::IP_OVERHEAD + wire::HEADER + wire::TRAILER;
 
 /// Tries whether packets of this size get through the network cards and the switch.
 fn arrives(udp: &UdpSocket, mtu: u16) -> bool {
+    if (mtu as usize) <= PACKET_OVERHEAD {
+        return false;
+    }
     let size = mtu as usize - PACKET_OVERHEAD;
     let mut packet = Vec::new();
     let mut buf = [0u8; 2048];
@@ -621,6 +687,31 @@ fn arrives(udp: &UdpSocket, mtu: u16) -> bool {
         }
     }
     false
+}
+
+/// Discovers the largest non-fragmented Path MTU, supporting both Jumbo Frames (> 1500)
+/// and constrained links (< 1500, e.g. VLAN / PPPoE / Tailscale / WireGuard).
+fn probe_mtu(udp: &UdpSocket, configured: u16) -> u16 {
+    let _ = udp.set_read_timeout(Some(Duration::from_millis(80)));
+    if configured > 1500 {
+        for cand in [configured, 4000, 1500] {
+            if cand <= configured && arrives(udp, cand) {
+                return cand;
+            }
+        }
+    } else if arrives(udp, configured) {
+        return configured;
+    }
+    // Only step below 1500 when the peer actually answers UDP PROBEs (distinguishing a
+    // constrained network path from a receiver/stub that does not listen on UDP PROBE).
+    if arrives(udp, 576) {
+        for cand in [1472u16, 1400, 1280, 1200, 576] {
+            if cand < configured && arrives(udp, cand) {
+                return cand;
+            }
+        }
+    }
+    configured.min(1500)
 }
 
 fn parse_transport(v: &Value) -> Transport {
@@ -649,8 +740,12 @@ impl Inner {
         while !self.quits() {
             let _ = self.tell(&json!({ "op": "ping" }));
             let radio = wifi::radio(*locked(&self.own_ip));
-            locked(&self.shared).radio = radio;
-            std::thread::sleep(PING);
+            let playing = {
+                let mut s = locked(&self.shared);
+                s.radio = radio;
+                s.out.as_ref().is_some_and(|o| o.status.state == State::Playing)
+            };
+            std::thread::sleep(if playing { PING_PLAYING } else { PING_IDLE });
         }
     }
 
@@ -781,6 +876,9 @@ impl Inner {
                 let news = (o.status.underruns.saturating_sub(ran_dry), o.resend.len().saturating_sub(waiting) as u64);
                 shared.dropouts += news.0;
                 shared.resends += news.1;
+                if news.1 > 0 {
+                    shared.last_loss_at = Some(now);
+                }
                 wake = true;
             }
             drop(shared);
@@ -799,8 +897,9 @@ impl Inner {
         let mut packet = Vec::new();
         let mut last_sent = Instant::now();
         let mut hand = Hand::default();
-        let mut transmit = |id: u32, offset: u64, flags: u16, payload: &[u8]| {
-            wire::encode(&Header { kind: wire::AUDIO, stream: id, offset, seq, flags }, payload, &mut packet);
+        let mut fec = FecAcc::default();
+        let mut transmit = |kind: u8, id: u32, offset: u64, flags: u16, payload: &[u8]| {
+            wire::encode(&Header { kind, stream: id, offset, seq, flags }, payload, &mut packet);
             seq = seq.wrapping_add(1);
             let _ = socket.send(&packet);
         };
@@ -818,7 +917,7 @@ impl Inner {
                         if let Some(id) = id.filter(|_| last_sent.elapsed() >= info) {
                             // Tells the receiver what it should have, and keeps the path open
                             drop(shared);
-                            transmit(id, hand.sent.load(Ordering::Acquire), 0, &[]);
+                            transmit(wire::AUDIO, id, hand.sent.load(Ordering::Acquire), 0, &[]);
                             last_sent = Instant::now();
                         } else {
                             let time = if id.is_some() { info.min(Duration::from_millis(5)) } else { Duration::from_millis(200) };
@@ -832,8 +931,12 @@ impl Inner {
                     }
                 }
             }
-            if let Some((start, data)) = hand.resend.pop_front() {
-                transmit(hand.stream, start, wire::FLAG_RESENT, &data);
+            // Flush up to 4 pending resends immediately so multi-packet Wi-Fi bursts recover
+            // without waiting multiple Fixed pacing intervals, recycling buffers into `spare`.
+            for _ in 0..4 {
+                let Some((start, data)) = hand.resend.pop_front() else { break };
+                transmit(wire::AUDIO, hand.stream, start, wire::FLAG_RESENT, &data);
+                hand.spare.push(data);
             }
             let Some((start, data)) = hand.groups.pop_front() else { continue };
             let t = &hand.transport;
@@ -847,9 +950,20 @@ impl Inner {
             waiter.wait_until(pace.earliest.filter(|_| precise).map_or(moment, |e| e.max(moment)), precise);
             let began = Instant::now();
             let mut at = start;
-            for part in data.chunks(hand.max * FRAME) {
-                transmit(hand.stream, at, 0, part);
-                at += (part.len() / FRAME) as u64;
+            let fb = hand.frame_bytes.max(1);
+            let max_bytes = hand.max * fb;
+            let fec_max_payload = self.largest as usize - PACKET_OVERHEAD;
+            for part in data.chunks(max_bytes) {
+                let part_frames = (part.len() / fb) as u64;
+                transmit(wire::AUDIO, hand.stream, at, 0, part);
+                if hand.fec_active && part.len() + 4 <= fec_max_payload {
+                    if let Some((base, count, fec_payload)) = fec.push(hand.stream, at, part_frames as u32, part) {
+                        transmit(wire::FEC, hand.stream, base, count as u16, fec_payload);
+                    }
+                } else if !hand.fec_active {
+                    fec.reset();
+                }
+                at += part_frames;
                 hand.sent.store(at, Ordering::Release);
             }
             last_sent = Instant::now();
@@ -857,6 +971,59 @@ impl Inner {
             pace.sent(moment, (at - start) as f64 / (hand.rate * hand.speed), began, last_sent, &hand.transport);
             hand.spare.push(data);
         }
+    }
+}
+
+/// Zero-allocation XOR FEC parity accumulator for `k = FEC_GROUP_DEFAULT` equal-sized packets.
+#[derive(Default)]
+struct FecAcc {
+    stream: u32,
+    base_offset: u64,
+    next_offset: u64,
+    frames_per_pkt: u32,
+    count: u8,
+    /// Layout: `[frames_per_pkt: u32 BE][xor parity bytes...]`
+    buf: Vec<u8>,
+}
+
+impl FecAcc {
+    fn reset(&mut self) {
+        self.count = 0;
+    }
+
+    fn push(&mut self, stream: u32, offset: u64, frames: u32, payload: &[u8]) -> Option<(u64, u8, &[u8])> {
+        if frames == 0 || payload.is_empty() {
+            self.count = 0;
+            return None;
+        }
+        let fits = self.count > 0
+            && self.stream == stream
+            && self.next_offset == offset
+            && self.frames_per_pkt == frames
+            && self.buf.len() == 4 + payload.len();
+        if !fits {
+            self.stream = stream;
+            self.base_offset = offset;
+            self.next_offset = offset + frames as u64;
+            self.frames_per_pkt = frames;
+            self.count = 1;
+            self.buf.clear();
+            self.buf.extend_from_slice(&frames.to_be_bytes());
+            self.buf.extend_from_slice(payload);
+            return None;
+        }
+        for (dst, &src) in self.buf[4..].iter_mut().zip(payload.iter()) {
+            *dst ^= src;
+        }
+        self.next_offset += frames as u64;
+        self.count += 1;
+        if self.count >= wire::FEC_GROUP_DEFAULT {
+            let base = self.base_offset;
+            let count = self.count;
+            self.count = 0;
+            return Some((base, count, &self.buf));
+        }
+        None
     }
 }
 
@@ -868,8 +1035,12 @@ struct Hand {
     sent: Arc<AtomicU64>,
     rate: f64,
     speed: f64,
+    /// Wire bytes per frame (6 for `s24le3`, 8 for `s32le` / `dsd_u32be`).
+    frame_bytes: usize,
     /// Frames per packet.
     max: usize,
+    /// Whether optional XOR FEC is currently engaged.
+    fec_active: bool,
     /// First frame and samples of what is sent at one moment.
     groups: VecDeque<(u64, Vec<u8>)>,
     frames: u64,
@@ -883,22 +1054,29 @@ impl Hand {
     /// Takes over what is due next. `false` if there was nothing to take.
     fn refill(&mut self, shared: &mut Shared, pace: &mut Pace, largest: u16, last_sent: Instant) -> bool {
         self.transport = shared.transport.clone();
+        let now = Instant::now();
+        self.fec_active = shared.should_use_fec(now);
         let t = &self.transport;
         let gain = shared.gain;
-        self.max = t.payload().min(largest as usize - PACKET_OVERHEAD) / FRAME;
         let out = shared.out.as_mut().filter(|o| !o.ended && o.failed.is_none());
         if out.as_ref().is_none_or(|o| o.id != self.stream) {
-            self.groups.clear();
-            self.resend.clear();
+            for (_, b) in self.groups.drain(..) {
+                self.spare.push(b);
+            }
+            for (_, b) in self.resend.drain(..) {
+                self.spare.push(b);
+            }
             (self.frames, self.low) = (0, 1);
         }
         let Some(o) = out else { return false };
+        let fb = o.wire_frame_bytes.max(1);
+        self.frame_bytes = fb;
+        self.max = (t.payload().min((largest as usize).saturating_sub(PACKET_OVERHEAD)) / fb).max(1);
         if o.id != self.stream {
             self.stream = o.id;
             self.sent = o.sent.clone();
             *pace = Pace::default();
         }
-        let now = Instant::now();
         (self.rate, self.speed) = (o.rate, o.speed(t, now));
         self.low = ((IN_HAND * o.rate) as u64).max(1);
 
@@ -909,8 +1087,8 @@ impl Hand {
                 o.resend.push_front((start + n as u64, frames - n as u32));
             }
             if start >= o.acked {
-                let mut data = Vec::new();
-                o.copy(start, n, &mut data);
+                let mut data = self.spare.pop().unwrap_or_default();
+                o.copy_wire(start, n, &mut data);
                 self.resend.push_back((start, data));
             }
         }
@@ -933,7 +1111,7 @@ impl Hand {
             let n = group.min(waiting);
             let mut data = self.spare.pop().unwrap_or_default();
             o.adjust(o.taken, n, gain);
-            o.copy(o.taken, n, &mut data);
+            o.copy_wire(o.taken, n, &mut data);
             self.groups.push_back((o.taken, data));
             o.taken += n as u64;
             self.frames += n as u64;
@@ -1125,5 +1303,48 @@ mod tests {
         assert_eq!(micro_max, 9);
         let mut pm = Pace::default();
         assert_eq!(pm.frames(&t, 44_100.0, micro_max), micro_max);
+    }
+
+    #[test]
+    fn fec_accumulator_reconstructs_dropped_packet() {
+        let mut acc = FecAcc::default();
+        let fpp = 16u32;
+        let pkt_bytes = fpp as usize * 6;
+        let pkts: Vec<Vec<u8>> = (0..wire::FEC_GROUP_DEFAULT as usize)
+            .map(|i| (0..pkt_bytes).map(|j| ((i * 37 + j * 13 + 7) & 0xFF) as u8).collect())
+            .collect();
+        let mut emitted = None;
+        for (i, p) in pkts.iter().enumerate() {
+            emitted = acc.push(1, i as u64 * fpp as u64, fpp, p).map(|(b, c, pl)| (b, c, pl.to_vec()));
+        }
+        let (base, count, fec_payload) = emitted.expect("FEC packet emitted after group");
+        assert_eq!((base, count), (0, wire::FEC_GROUP_DEFAULT));
+        assert_eq!(&fec_payload[..4], &fpp.to_be_bytes());
+        let mut recovered = fec_payload[4..].to_vec();
+        for (i, p) in pkts.iter().enumerate() {
+            if i != 5 {
+                for (d, &s) in recovered.iter_mut().zip(p.iter()) {
+                    *d ^= s;
+                }
+            }
+        }
+        assert_eq!(recovered, pkts[5]);
+    }
+
+    #[test]
+    fn s24le3_wire_packing_is_bit_exact() {
+        let mut o = Out::new(1, 96_000, 16, 1024);
+        o.wire_frame_bytes = 6;
+        let raw = [
+            0x00, 0x11, 0x22, 0x33, 0x00, 0x44, 0x55, 0x66,
+            0x00, 0x77, 0x88, 0x99, 0x00, 0xAA, 0xBB, 0xCC,
+        ];
+        o.ring[..raw.len()].copy_from_slice(&raw);
+        let mut wire_out = Vec::new();
+        o.copy_wire(0, 2, &mut wire_out);
+        assert_eq!(
+            wire_out,
+            [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC]
+        );
     }
 }

@@ -838,6 +838,10 @@
       ...(payload || {}),
       coverUrl: (payload && payload.coverUrl) ? payload.coverUrl : null,
     }),
+    dlnaProbeDsdWire: (deviceId) => invoke('dlna_probe_dsd_wire', { deviceId }),
+    dlnaSetDsdWire: (deviceId, mode) => invoke('dlna_set_dsd_wire', { deviceId, mode }),
+    dlnaTestDsdWire: (deviceId, wire, dsdMode = null) =>
+      invoke('dlna_test_dsd_wire', { deviceId, wire, dsdMode }),
     changeDlnaDsp: (deviceId, track, dspOptions = null) => invoke('dlna_change_dsp', { deviceId, track, dspOptions }),
     queueNextDlnaTrack: (deviceId, track, dspOptions = null) =>
       invoke('dlna_queue_next_track', { deviceId, track, dspOptions }),

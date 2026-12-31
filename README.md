@@ -11,7 +11,7 @@
 [![Built with](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-dea584)](#從原始碼編譯)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.4.0 新增](#v040-新增) · [從原始碼編譯](#從原始碼編譯)
+[下載與安裝](#下載與安裝) · [開始使用](#開始使用) · [來源與輸出](#來源與輸出) · [功能介紹](#功能介紹) · [v0.4.1 新增](#v041-新增) · [從原始碼編譯](#從原始碼編譯)
 
 <img src="docs/images/overview.webp" width="900" alt="rooPlayer 總覽頁：左側是曲庫與線上串流選單，中間是近期新增的專輯與稍後聆聽，下方是播放列">
 
@@ -23,7 +23,7 @@
 - **好看的播放畫面**：同步歌詞、黑膠與卡帶等音響外觀、VU 表，以及給電視或平板用的網頁顯示器。
 
 > [!NOTE]
-> 目前的正式版是 **v0.4.0**（Windows 版，含安裝程式與免安裝版；macOS 版仍是 v0.3.8）。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
+> 目前的正式版是 **v0.4.1**（Windows 版，含安裝程式與免安裝版；macOS 版仍是 v0.3.8）。截圖取自發布前的開發版本，部分細節可能與正式版略有不同；圖中的專輯、藝人、封面與量測資料都是自製的示範內容。
 
 ## 下載與安裝
 
@@ -31,15 +31,15 @@ Windows 版請到 [最新版本](https://github.com/tzungli/roop2/releases/lates
 
 | 系統 | 檔案 | 說明 |
 | --- | --- | --- |
-| Windows（安裝版，推薦） | `rooPlayer_0.4.0_x64-setup.exe` | NSIS 安裝程式，支援應用程式內自動更新（`--profile dist` 最佳化） |
-| Windows（MSI） | `rooPlayer_0.4.0_x64_en-US.msi` | Windows Installer 套件，支援自動更新與企業部署 |
-| Windows（免安裝版） | `rooplayer-0.4.0-windows-x64-portable.exe` | `--profile dist` 滿血最佳化免安裝版，下載後直接執行 |
+| Windows（安裝版，推薦） | `rooPlayer_0.4.1_x64-setup.exe` | NSIS 安裝程式，支援應用程式內自動更新（`--profile dist` 最佳化） |
+| Windows（MSI） | `rooPlayer_0.4.1_x64_en-US.msi` | Windows Installer 套件，支援自動更新與企業部署 |
+| Windows（免安裝版） | `rooplayer-0.4.1-windows-x64-portable.exe` | `--profile dist` 滿血最佳化免安裝版，下載後直接執行 |
 | macOS（Apple 晶片） | `rooPlayer_0.3.8_macos_arm64.dmg` | 映像檔（v0.3.8） |
 | macOS（Intel） | `rooPlayer_0.3.8_macos_x64.dmg` | 映像檔（v0.3.8） |
 
 - **處理器**：Windows 版需要支援 AVX2 與 FMA 的 64 位元處理器。
 - **Windows SmartScreen 警告**：執行檔目前沒有數位簽章，第一次執行時可能出現警告。請先用同一頁的 `SHA256SUMS.txt` 核對檔案。
-- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.9 與 v0.4.0 沒有 macOS 版，本頁標示為 v0.3.9／v0.4.0 新增的功能目前只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
+- **macOS 的差異**：WASAPI、ASIO、Spotify Connect、系統音訊擷取與麥克風量測只有 Windows 版提供。v0.3.9 起沒有 macOS 版，本頁標示為 v0.3.9／v0.4.0／v0.4.1 新增的功能目前只有 Windows 版提供。v0.3.8 的 macOS 版尚未在實機上測試。
 - **從舊版升級**：曲庫、歌單、最愛、評分與設定都會保留，資料庫格式沒有改變。首次啟動 v0.4.0 時，若原本 DSD 餘裕為舊預設值 `-4 dB`，會自動平滑升級為新版預設值 `-3 dB`（全 5 款調變器皆為 100% 零壓縮線性區間）。
 
 <details>
@@ -132,7 +132,7 @@ flowchart LR
 
 <img src="docs/images/roodsp.webp" width="900" alt="rooDSP 的取樣率轉換頁：PCM 與 DSD 升頻、轉換濾波器、調變器、位元深度與抖動">
 
-- **升頻**：PCM 最高 768 kHz（16× 即時支援），或轉為 DSD64 至 DSD512。提供 **9 種轉換濾波器**（含旗艦「高斯・最小相位」與 240 dB「百萬階 Sinc」）與 **5 種 DSD 調變器**（含「7 階雙級管線 MASH-7」與「7 階超淨補償 EC-7 Ultra」），內部以 64-bit 浮點運算。
+- **升頻**：PCM 最高 768 kHz（16× 即時支援），或轉為 DSD64 至 DSD512。提供 **8 款黃金陣容轉換濾波器**（含旗艦原創「高斯精粹」線性／中間／最小相位、「高斯短階・中間」與 `-280 dB` 等級「百萬階・磚牆」／「深度切趾・長階」）與 **6 款 DSD 調變器**（含「7 階級聯調變器 CASCADE-7」、「7 階雙級管線 MASH-7」與「7 階超淨補償 EC-7 Ultra」），內部以 64-bit 浮點運算。
 - **音量與保護**：ReplayGain 音量平衡、動態餘量、真峰值保護與削波修復。
 - **耳機與聆聽**：Crossfeed、ISO 226 等響度、聲道延遲、平衡與極性。
 - **類比模擬**：黑膠、盤帶與卡帶音色，以及適合低位元率電台的音質強化。
@@ -182,6 +182,19 @@ flowchart LR
 - **OpenSubsonic 伺服器**：用相容的手機 App 在外面聽家裡的曲庫，可搭配 Tailscale 使用 HTTPS。
 - **執行記錄**：播放中斷或連線失敗時，可在「設定 → 執行記錄」查看與匯出，密碼與金鑰會先移除。
 - 繁體中文與英文介面、深色與淺色主題。
+
+## v0.4.1 新增
+
+| 項目 | 說明 |
+| --- | --- |
+| **全新 8 款黃金陣容濾波器** | 推出原創旗艦「**高斯精粹・線性 / 中間 / 最小**」（641 階，Nyquist `-280 ~ -317.5 dB`）與黑膠自然聽感「**高斯短階・中間**」（321 階，`0.17 ms` 短前振鈴）；「**百萬階・磚牆**」與「**深度切趾・長階**」升級至 `-280.5 ~ -289.3 dB` 阻帶並以共軛對稱 v3 快取與零複製平行轉置大幅降載 CPU |
+| **新增 7 階級聯調變器 (`CASCADE-7 V4`)** | 7 級串聯洩漏積分器 ΔΣ 架構搭配 `-1/448` 穩定回授、自適應高通 XOR-shift 抖動與 OSR 自適應參數，兼顧自然寬鬆類比聽感與優異雜訊整形 |
+| **DLNA DSD 封裝三層相容機制（DSF / DFF）** | 新增 `ConnectionManager:GetProtocolInfo` 自動探測、每台裝置獨立記憶 `自動 / DSF / DFF`、內建 2 秒 `-20 dBFS` 柔和試音按鈕；自動為 Aurender / MPD 採用標準 `.dff` 封裝與無 query-string 串流路徑，確保原生 DSD512 穩定點燈 |
+| **Spotify Connect 串流穩定度與訊號路徑升級** | 修復即時 WAV / DSF / DFF 串流 `Content-Length` 與 `206` Range 標頭跳轉相容性（解決 MPD 迴圈與斷播）；「換歌不中斷（DLNA）」鎖定常駐啟用以消除切歌吃前奏；訊號路徑完整顯示濾波器、調變器、PEQ、卷積與 DSF/DFF 封裝明細 |
+| **Roo Bridge v1 低雜訊與抗掉包優化（100% 向下相容）** | 硬體加速 CRC-32（PCLMULQDQ）、Windows 自適應 Spin-Wait 降 CPU 忙等、UDP DSCP EF QoS 標記、支援 `< 1500` 完整 Path MTU 探測、24-bit PCM 自動走 `s24le3` 省 25% 頻寬、零配置快速重傳，以及搭配新版 [rooNAA](https://github.com/tzungli/rooNAA) 的選用 1-of-8 XOR FEC 0-RTT 抗掉包 |
+| **ASIO 裝置辨識與穩定度修正** | 修正部分 ASIO 裝置誤判為 System Output 導致無法開啟原生 DSD 升頻的問題，並強化 ASIO / Virtual DAC 緩衝回呼相容性 |
+
+完整內容見 [更新說明](https://github.com/tzungli/roop2/releases/tag/v0.4.1)。
 
 ## v0.4.0 新增
 

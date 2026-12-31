@@ -14,6 +14,9 @@ pub const PROBE: u8 = 0x03;
 pub const PROBE_ANSWER: u8 = 0x04;
 pub const AUDIO: u8 = 0x10;
 pub const STATUS: u8 = 0x11;
+/// Optional v1 backward-compatible XOR Forward Error Correction parity packet (`features: ["fec"]`).
+pub const FEC: u8 = 0x12;
+pub const FEC_GROUP_DEFAULT: u8 = 8;
 
 /// The packet was sent before.
 pub const FLAG_RESENT: u16 = 1;
@@ -28,56 +31,11 @@ pub struct Header {
     pub flags: u16,
 }
 
-const CRC: [u32; 256] = {
-    let mut t = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            k += 1;
-        }
-        t[i] = c;
-        i += 1;
-    }
-    t
-};
-
-const CRC8: [[u32; 256]; 8] = {
-    let mut t = [[0u32; 256]; 8];
-    t[0] = CRC;
-    let mut n = 1;
-    while n < 8 {
-        let mut i = 0;
-        while i < 256 {
-            t[n][i] = (t[n - 1][i] >> 8) ^ CRC[(t[n - 1][i] & 0xFF) as usize];
-            i += 1;
-        }
-        n += 1;
-    }
-    t
-};
-
-/// CRC-32 as in Ethernet and zip, eight bytes at a time.
+/// CRC-32 (IEEE 802.3, same as Ethernet and zip), hardware-accelerated via `crc32fast`
+/// (PCLMULQDQ on x86_64, ARMv8 CRC instructions on aarch64) for lower CPU & cache jitter.
+#[inline]
 pub fn crc32(data: &[u8]) -> u32 {
-    let mut c = !0u32;
-    let mut it = data.chunks_exact(8);
-    for b in &mut it {
-        let lo = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) ^ c;
-        c = CRC8[7][(lo & 0xFF) as usize]
-            ^ CRC8[6][(lo >> 8 & 0xFF) as usize]
-            ^ CRC8[5][(lo >> 16 & 0xFF) as usize]
-            ^ CRC8[4][(lo >> 24) as usize]
-            ^ CRC8[3][b[4] as usize]
-            ^ CRC8[2][b[5] as usize]
-            ^ CRC8[1][b[6] as usize]
-            ^ CRC8[0][b[7] as usize];
-    }
-    for b in it.remainder() {
-        c = CRC[((c ^ *b as u32) & 0xFF) as usize] ^ (c >> 8);
-    }
-    !c
+    crc32fast::hash(data)
 }
 
 pub fn encode(h: &Header, payload: &[u8], out: &mut Vec<u8>) {

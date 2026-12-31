@@ -4327,6 +4327,7 @@ name = "roo-bridge"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "roo-slimproto",
  "roo-streamer",
  "serde",
@@ -4468,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "rooplayer"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "chrono",

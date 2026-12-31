@@ -1,13 +1,10 @@
 name: Build macOS (Apple Silicon & Intel)
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional existing GitHub Release tag (e.g. v0.2.7) to upload .dmg assets to'
+        description: 'Optional existing GitHub Release tag (e.g. v0.4.1) to upload .dmg assets to'
         required: false
         default: ''
 
